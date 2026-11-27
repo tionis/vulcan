@@ -1621,7 +1621,8 @@ function __vulcanNormalizeComparable(value) {
     return value.toISOString();
   }
   if (value instanceof VulcanDateTime) {
-    return value.toISO();
+    // The instant, so dates in different zones order by when they are.
+    return value.isValid ? new Date(value.toMillis()).toISOString() : "";
   }
   if (value && typeof value === "object" && value.__vulcanDuration === true) {
     return value.millis;
@@ -1669,7 +1670,9 @@ function __vulcanPlain(value) {
     return value.array().map(__vulcanPlain);
   }
   if (value instanceof VulcanDateTime) {
-    return value.toISO();
+    // The wall clock, which is how Vulcan's evaluator and outputs keep
+    // dates.
+    return value.isValid ? value._date.toISOString() : null;
   }
   if (value instanceof Date) {
     return value.toISOString();
@@ -1772,12 +1775,14 @@ function __vulcanTruthy(value) {
   return !!value;
 }
 
+// A date's wall clock as milliseconds read as UTC, which is how Vulcan's
+// evaluator and formatter take dates; a JS Date reads on the local clock.
 function __vulcanDateMillis(value) {
   if (value instanceof VulcanDateTime) {
-    return value.toMillis();
+    return value.isValid ? value._date.getTime() : null;
   }
   if (value instanceof Date) {
-    return value.getTime();
+    return VulcanDateTime.fromJSDate(value)._date.getTime();
   }
   if (typeof value === "number" && Number.isFinite(value)) {
     return value;
@@ -1787,6 +1792,22 @@ function __vulcanDateMillis(value) {
     return millis == null ? null : millis;
   }
   return null;
+}
+
+// A date as an instant, for differences between dates.
+function __vulcanInstantMillis(value) {
+  if (value instanceof VulcanDateTime) {
+    return value.toMillis();
+  }
+  if (value instanceof Date) {
+    return value.getTime();
+  }
+  if (typeof value === "string") {
+    const parsed = __vulcanParseDataviewDate(value.trim());
+    if (parsed !== null) return parsed.toMillis();
+  }
+  const wall = __vulcanDateMillis(value);
+  return wall == null ? null : new VulcanDateTime(new Date(wall)).toMillis();
 }
 
 function __vulcanReviveFileMetadata(file) {
@@ -1807,10 +1828,23 @@ function __vulcanReviveFileMetadata(file) {
       revived[key] = new DataArray(descriptor.value);
     }
   }
+  // `mtime` and `ctime` are instants, read on the local clock as Dataview
+  // does, and `mday`/`cday` their local days; `day` is a written date.
+  for (const [key, day] of [["mtime", "mday"], ["ctime", "cday"]]) {
+    if (typeof revived[key] === "number") {
+      revived[key] = VulcanDateTime.fromMillis(revived[key]);
+      if (day in revived) {
+        revived[day] = revived[key].startOf("day");
+      }
+    }
+  }
   for (const key of ["day", "mday", "cday", "mtime", "ctime"]) {
-    if (typeof revived[key] === "string" || typeof revived[key] === "number") {
-      const millis = __vulcanDateMillis(revived[key]);
-      if (millis != null) {
+    if (typeof revived[key] === "string") {
+      const parsed = __vulcanParseDataviewDate(revived[key].trim());
+      const millis = parsed === null ? __vulcan_date_millis(revived[key]) : null;
+      if (parsed !== null) {
+        revived[key] = parsed;
+      } else if (millis != null) {
         revived[key] = new VulcanDateTime(new Date(millis));
       }
     }
@@ -2154,16 +2188,70 @@ function __vulcanReduceOperator(left, right, operand) {
 }
 
 // Luxon's DateTime over a wall-clock time kept in UTC.
+// Luxon's DateTime over a wall-clock time and a zone, as Dataview keeps
+// dates: `_date` holds the wall clock in its UTC fields, and `_zone` names
+// the zone (`Europe/Berlin`, `UTC`, `UTC+5`), local unless the text gave
+// one. Calendar fields read the wall clock; millis, comparisons, and
+// `toISO()` account for the zone's offset.
+const __vulcanLocalZone = __vulcanDataviewSettingsLocalZone();
+
+function __vulcanDataviewSettingsLocalZone() {
+  try {
+    const zone = JSON.parse(globalThis.__vulcan_dataview_settings_json ?? "{}").localZone;
+    return typeof zone === "string" && zone ? zone : "UTC";
+  } catch (_) {
+    return "UTC";
+  }
+}
+
+// A zone as Luxon names it, or null when Luxon would not know it.
+function __vulcanZoneName(zone) {
+  if (zone == null || zone === "local" || zone === "system" || zone === "default") {
+    return __vulcanLocalZone;
+  }
+  const text = typeof zone === "string" ? zone : zone?.name;
+  if (typeof text !== "string" || __vulcan_zone_offset(text, 0, false) == null) {
+    return null;
+  }
+  if (/^(utc|z|gmt)$/i.test(text.trim())) {
+    return "UTC";
+  }
+  const fixed = /^(?:utc|gmt)?([+-])(\d{1,2})(?::?(\d{2}))?$/i.exec(text.trim());
+  if (fixed) {
+    const minutes = Number(fixed[3] ?? 0);
+    const hours = Number(fixed[2]);
+    if (hours === 0 && minutes === 0) return "UTC";
+    return `UTC${fixed[1]}${hours}${minutes ? `:${String(minutes).padStart(2, "0")}` : ""}`;
+  }
+  return text.trim();
+}
+
 class VulcanDateTime {
-  constructor(date) {
+  constructor(date, zone = __vulcanLocalZone) {
     this._date = new Date(date.getTime());
+    this._zone = zone;
+  }
+
+  // The same zone at another wall-clock time.
+  __at(date) {
+    return new VulcanDateTime(date, this._zone);
+  }
+
+  // An instant, read on the wall clock of `zone`.
+  static __fromEpoch(millis, zone = __vulcanLocalZone) {
+    const name = __vulcanZoneName(zone);
+    if (name === null || !Number.isFinite(Number(millis))) {
+      return new VulcanDateTime(new Date(NaN), name ?? String(zone));
+    }
+    const offset = __vulcan_zone_offset(name, Number(millis), false) ?? 0;
+    return new VulcanDateTime(new Date(Number(millis) + offset * 60000), name);
   }
 
   static now() {
     if (__vulcanDeterministicStatic) {
       __vulcanStaticTimeError("VulcanDateTime.now()");
     }
-    return new VulcanDateTime(new Date());
+    return VulcanDateTime.__fromEpoch(new Date().getTime());
   }
 
   static local(...parts) {
@@ -2175,27 +2263,39 @@ class VulcanDateTime {
   }
 
   static utc(...parts) {
-    return VulcanDateTime.local(...parts);
+    if (parts.length === 0) {
+      return VulcanDateTime.now().toUTC();
+    }
+    return VulcanDateTime.local(...parts).setZone("UTC", { keepLocalTime: true });
   }
 
-  static fromISO(value) {
+  // Luxon's fromISO: a time with an offset is the same instant in the
+  // local zone (or `options.zone`), unless `setZone` keeps the offset.
+  static fromISO(value, options = {}) {
+    const parsed = __vulcanParseDataviewDate(String(value).trim(), true);
+    if (parsed !== null) {
+      const { date, zoned } = parsed;
+      if (options.setZone && zoned) return date;
+      if (zoned) return date.setZone(options.zone ?? __vulcanLocalZone);
+      return options.zone ? date.setZone(options.zone, { keepLocalTime: true }) : date;
+    }
     const millis = __vulcan_date_millis(String(value));
     return millis == null ? null : new VulcanDateTime(new Date(millis));
   }
 
-  static fromMillis(value) {
-    return new VulcanDateTime(new Date(Number(value)));
+  static fromMillis(value, options = {}) {
+    return VulcanDateTime.__fromEpoch(Number(value), options.zone);
   }
 
-  static fromSeconds(value) {
-    return VulcanDateTime.fromMillis(Number(value) * 1000);
+  static fromSeconds(value, options = {}) {
+    return VulcanDateTime.fromMillis(Number(value) * 1000, options);
   }
 
-  static fromJSDate(value) {
-    return new VulcanDateTime(value instanceof Date ? value : new Date(Number(value)));
+  static fromJSDate(value, options = {}) {
+    return VulcanDateTime.__fromEpoch(value instanceof Date ? value.getTime() : Number(value), options.zone);
   }
 
-  static fromObject(value = {}) {
+  static fromObject(value = {}, options = {}) {
     const date = new Date(
       Date.UTC(
         Number(value.year ?? 1970),
@@ -2207,7 +2307,8 @@ class VulcanDateTime {
         Number(value.millisecond ?? value.milliseconds ?? 0)
       )
     );
-    return new VulcanDateTime(date);
+    const zone = __vulcanZoneName(options.zone);
+    return new VulcanDateTime(zone === null ? new Date(NaN) : date, zone ?? String(options.zone));
   }
 
   static isDateTime(value) {
@@ -2223,23 +2324,36 @@ class VulcanDateTime {
   }
 
   get isValid() {
-    return !Number.isNaN(this._date.getTime());
+    return !Number.isNaN(this._date.getTime()) && __vulcanZoneName(this._zone) !== null;
+  }
+
+  // Luxon's offset text: `Z` for UTC, else `+01:00`.
+  __offsetText() {
+    const offset = this.offset;
+    if (offset === 0 && this._zone === "UTC") {
+      return "Z";
+    }
+    const sign = offset < 0 ? "-" : "+";
+    const minutes = Math.abs(offset);
+    return `${sign}${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
   }
 
   toISO() {
-    return this._date.toISOString();
+    if (!this.isValid) return null;
+    return `${this._date.toISOString().slice(0, 23)}${this.__offsetText()}`;
   }
 
   toISODate() {
-    return this.toFormat("yyyy-MM-dd");
+    return this.isValid ? this.toFormat("yyyy-MM-dd") : null;
   }
 
   toISOTime() {
-    return this._date.toISOString().slice(11);
+    if (!this.isValid) return null;
+    return `${this._date.toISOString().slice(11, 23)}${this.__offsetText()}`;
   }
 
   toString() {
-    return this.toISO();
+    return this.isValid ? this.toISO() : "Invalid DateTime";
   }
 
   toJSON() {
@@ -2250,8 +2364,9 @@ class VulcanDateTime {
     return this.toMillis();
   }
 
+  // The instant, which is the wall clock less the zone's offset.
   toMillis() {
-    return this._date.getTime();
+    return this._date.getTime() - this.offset * 60000;
   }
 
   toSeconds() {
@@ -2259,7 +2374,7 @@ class VulcanDateTime {
   }
 
   toJSDate() {
-    return new Date(this._date.getTime());
+    return new Date(this.toMillis());
   }
 
   toObject() {
@@ -2275,7 +2390,22 @@ class VulcanDateTime {
   }
 
   toFormat(format) {
-    return __vulcan_format_date(this.toMillis(), String(format));
+    if (!this.isValid) return "Invalid DateTime";
+    // Zone tokens first: `ZZZZ`/`ZZZ`/`ZZ`/`Z` offsets and `z` the zone name.
+    const text = String(format).replace(/'[^']*'|Z{1,4}|z+/g, (token) => {
+      if (token.startsWith("'")) return token;
+      if (token.startsWith("z")) return `'${this._zone}'`;
+      const offset = this.offset;
+      const sign = offset < 0 ? "-" : "+";
+      const hours = Math.floor(Math.abs(offset) / 60);
+      const minutes = Math.abs(offset) % 60;
+      const padded = `${String(hours).padStart(2, "0")}`;
+      if (token === "Z") return `'${sign}${hours}${minutes ? `:${String(minutes).padStart(2, "0")}` : ""}'`;
+      if (token === "ZZ") return `'${sign}${padded}:${String(minutes).padStart(2, "0")}'`;
+      if (token === "ZZZ") return `'${sign}${padded}${String(minutes).padStart(2, "0")}'`;
+      return `'${this._zone}'`;
+    });
+    return __vulcan_format_date(this._date.getTime(), text);
   }
 
   toLocaleString() {
@@ -2283,22 +2413,31 @@ class VulcanDateTime {
   }
 
   toLocal() {
-    return this;
+    return this.setZone(__vulcanLocalZone);
   }
 
-  toUTC() {
-    return this;
+  toUTC(_offset = 0, options = {}) {
+    return this.setZone("UTC", options);
   }
 
-  setZone() {
-    return this;
+  // The same instant on another zone's clock, or with `keepLocalTime` the
+  // same clock in another zone; an unknown zone gives an invalid date.
+  setZone(zone, options = {}) {
+    const name = __vulcanZoneName(zone);
+    if (name === null) {
+      return new VulcanDateTime(new Date(NaN), String(zone));
+    }
+    if (options.keepLocalTime || options.keepCalendarTime) {
+      return new VulcanDateTime(this._date, name);
+    }
+    return VulcanDateTime.__fromEpoch(this.toMillis(), name);
   }
 
   // Calendar units move the calendar (a month later is the same day of the
   // next month, clamped); the rest add their length.
   plus(value) {
     const duration = __vulcanToDuration(value);
-    const date = this.toJSDate();
+    const date = new Date(this._date.getTime());
     const months = duration.years * 12 + duration.quarters * 3 + duration.months;
     if (months !== 0) {
       const day = date.getUTCDate();
@@ -2307,8 +2446,10 @@ class VulcanDateTime {
       const lastDay = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate();
       date.setUTCDate(Math.min(day, lastDay));
     }
-    const rest = duration.set({ years: 0, quarters: 0, months: 0 }).toMillis();
-    return new VulcanDateTime(new Date(date.getTime() + rest));
+    date.setUTCDate(date.getUTCDate() + duration.weeks * 7 + duration.days);
+    const time = duration.set({ years: 0, quarters: 0, months: 0, weeks: 0, days: 0 }).toMillis();
+    const calendar = this.__at(date);
+    return time === 0 ? calendar : VulcanDateTime.__fromEpoch(calendar.toMillis() + time, this._zone);
   }
 
   minus(value) {
@@ -2316,7 +2457,7 @@ class VulcanDateTime {
   }
 
   diff(other, unit = "milliseconds") {
-    const millis = this.toMillis() - __vulcanDateMillis(other);
+    const millis = this.toMillis() - __vulcanInstantMillis(other);
     const units = (Array.isArray(unit) ? unit : [unit]).map(__vulcanDurationUnit);
     return VulcanDuration.fromMillis(millis).shiftTo(...units);
   }
@@ -2326,7 +2467,7 @@ class VulcanDateTime {
   }
 
   equals(other) {
-    return other instanceof VulcanDateTime && this.toMillis() === other.toMillis();
+    return other instanceof VulcanDateTime && this.toMillis() === other.toMillis() && this._zone === other._zone;
   }
 
   hasSame(other, unit) {
@@ -2334,7 +2475,7 @@ class VulcanDateTime {
   }
 
   startOf(unit) {
-    const date = this.toJSDate();
+    const date = new Date(this._date.getTime());
     const normalized = String(unit).toLowerCase().replace(/s$/, "");
     if (normalized === "year") {
       date.setUTCMonth(0, 1);
@@ -2358,7 +2499,7 @@ class VulcanDateTime {
     } else if (normalized === "second") {
       date.setUTCMilliseconds(0);
     }
-    return new VulcanDateTime(date);
+    return this.__at(date);
   }
 
   endOf(unit) {
@@ -2372,7 +2513,7 @@ class VulcanDateTime {
   }
 
   set(value = {}) {
-    const date = this.toJSDate();
+    const date = new Date(this._date.getTime());
     if (value.year != null) date.setUTCFullYear(Number(value.year));
     if (value.month != null) date.setUTCMonth(Number(value.month) - 1);
     if (value.day != null) date.setUTCDate(Number(value.day));
@@ -2382,7 +2523,7 @@ class VulcanDateTime {
     if (value.millisecond != null || value.milliseconds != null) {
       date.setUTCMilliseconds(Number(value.millisecond ?? value.milliseconds));
     }
-    return new VulcanDateTime(date);
+    return this.__at(date);
   }
 
   get(unit) {
@@ -2462,11 +2603,46 @@ class VulcanDateTime {
   }
 
   get zoneName() {
-    return "UTC";
+    return this._zone;
   }
 
+  get zone() {
+    const name = this._zone;
+    return {
+      name,
+      type: name === "UTC" || name.startsWith("UTC") ? "fixed" : name === __vulcanLocalZone ? "system" : "iana",
+      isUniversal: name === "UTC" || name.startsWith("UTC"),
+      isValid: __vulcanZoneName(name) !== null,
+      equals: (other) => other?.name === name,
+    };
+  }
+
+  // Minutes east of UTC at this wall-clock time.
   get offset() {
-    return 0;
+    if (this.__offset === undefined || this.__offsetFor !== this._date.getTime()) {
+      this.__offsetFor = this._date.getTime();
+      this.__offset = __vulcan_zone_offset(this._zone, this._date.getTime(), true) ?? 0;
+    }
+    return this.__offset;
+  }
+
+  get isOffsetFixed() {
+    return this._zone === "UTC" || this._zone.startsWith("UTC");
+  }
+
+  get isInDST() {
+    if (this.isOffsetFixed) return false;
+    const january = this.set({ month: 1, day: 1 }).offset;
+    const july = this.set({ month: 7, day: 1 }).offset;
+    return this.offset > Math.min(january, july);
+  }
+
+  get offsetNameShort() {
+    return this._zone;
+  }
+
+  get offsetNameLong() {
+    return this._zone;
   }
 }
 
@@ -2475,7 +2651,9 @@ class VulcanDateTime {
 const __vulcanDatePattern =
   /^(\d{4})-(\d{2})(?:-(\d{2})(?:T(\d{2})(?::(\d{2})(?::(\d{2})(?:\.(\d{3}))?([+-]\d{1,2}(?::\d{2})?|Z|\[[0-9A-Za-z+,\-./]+\])?)?)?)?)?$/;
 
-function __vulcanParseDataviewDate(text) {
+// With `withZone`, returns `{ date, zoned }`, telling whether the text named
+// a zone; Dataview keeps the written clock in that zone.
+function __vulcanParseDataviewDate(text, withZone = false) {
   const match = typeof text === "string" ? __vulcanDatePattern.exec(text) : null;
   if (!match) {
     return null;
@@ -2495,7 +2673,10 @@ function __vulcanParseDataviewDate(text) {
   ) {
     return null;
   }
-  return new VulcanDateTime(date);
+  const written = match[8];
+  const zone = written === undefined ? __vulcanLocalZone : __vulcanZoneName(written.replace(/^\[|\]$/g, ""));
+  const parsed = new VulcanDateTime(date, zone ?? String(written));
+  return withZone ? { date: parsed, zoned: written !== undefined } : parsed;
 }
 
 // Luxon's units, largest first, and its casual conversion matrix (a month
@@ -4008,12 +4189,18 @@ function buildDvFunctions(dv) {
     },
     striptime(value) {
       return __vulcanVectorizeUnary(value, (item) => {
+        if (item instanceof VulcanDateTime) {
+          return item.startOf("day");
+        }
         const millis = __vulcanDateMillis(item);
-        return millis == null ? null : new Date(new Date(millis).setUTCHours(0, 0, 0, 0));
+        return millis == null ? null : new VulcanDateTime(new Date(millis)).startOf("day");
       });
     },
+    // The same instant on the local clock.
     localtime(value) {
-      return value;
+      return __vulcanVectorizeUnary(value, (item) =>
+        item instanceof VulcanDateTime ? item.toLocal() : item
+      );
     },
     default(value, fallback) {
       return __vulcanVectorizeBinary(
@@ -4231,7 +4418,7 @@ const dv = {
       );
     }
     if (typeof input === "string") {
-      const shorthand = __vulcan_date_shorthand_millis(input.trim());
+      const shorthand = __vulcan_date_shorthand_millis(input.trim(), __vulcanLocalZone);
       if (shorthand != null) {
         return new VulcanDateTime(new Date(shorthand));
       }
@@ -4961,7 +5148,10 @@ const vulcan = {
       return millis == null ? null : new VulcanDateTime(new Date(millis));
     },
     format(input, format = "yyyy-MM-dd") {
-      const millis = input instanceof VulcanDateTime ? input.toMillis() : __vulcan_date_millis(String(input));
+      if (input instanceof VulcanDateTime) {
+        return input.toFormat(String(format));
+      }
+      const millis = __vulcan_date_millis(String(input));
       return millis == null ? null : __vulcan_format_date(millis, String(format));
     },
   },
@@ -5776,7 +5966,7 @@ const app = {
         name: page.file?.name ?? page.name ?? "",
         basename: page.file?.name ?? page.name ?? "",
         extension: "md",
-        stat: { mtime: __vulcanDateMillis(page.file?.mtime) ?? 0, ctime: 0, size: 0 },
+        stat: { mtime: __vulcanInstantMillis(page.file?.mtime) ?? 0, ctime: 0, size: 0 },
       }));
     },
     read(file) {
@@ -6003,6 +6193,10 @@ globalThis.this = dv.current();
                             "defaultDateFormat": loaded_config.dataview.default_date_format,
                             "defaultDateTimeFormat":
                                 loaded_config.dataview.default_datetime_format,
+                            "localZone": crate::expression::value::DataviewTimeZone::resolve_local(
+                                loaded_config.dataview.timezone.as_deref(),
+                            )
+                            .name(),
                         })
                         .to_string(),
                     )
@@ -6509,10 +6703,15 @@ globalThis.this = dv.current();
         globals
             .set(
                 "__vulcan_date_shorthand_millis",
-                Func::from(move |ctx: Ctx<'_>, name: String| {
+                Func::from(move |ctx: Ctx<'_>, name: String, zone: String| {
+                    // On the wall clock of the script's local zone, as DQL
+                    // reads `date(today)`.
+                    let now = crate::current_utc_timestamp_ms();
+                    let zone = crate::expression::value::DataviewTimeZone::parse_zone(&zone)
+                        .unwrap_or_default();
                     let Some(millis) = crate::expression::functions::date_shortcut_value(
                         &name,
-                        crate::current_utc_timestamp_ms(),
+                        zone.localize_utc_ms(now),
                     ) else {
                         return Ok(None);
                     };
@@ -6523,6 +6722,29 @@ globalThis.this = dv.current();
                         ));
                     }
                     Ok::<Option<i64>, rquickjs::Error>(Some(millis))
+                }),
+            )
+            .map_err(|error| DataviewJsError::Message(error.to_string()))?;
+
+        globals
+            .set(
+                "__vulcan_zone_offset",
+                Func::from(|zone: String, millis: f64, wall: bool| {
+                    // The offset in minutes of `zone` at an instant, or at a
+                    // wall-clock time when `wall` is set; null for a zone
+                    // Luxon would not know.
+                    let zone = crate::expression::value::DataviewTimeZone::parse_zone(&zone)?;
+                    if !millis.is_finite() {
+                        return None;
+                    }
+                    #[allow(clippy::cast_possible_truncation)]
+                    let millis = millis as i64;
+                    let offset = if wall {
+                        zone.offset_ms_for_wall(millis)
+                    } else {
+                        zone.offset_ms_at(millis)
+                    };
+                    i32::try_from(offset / 60_000).ok()
                 }),
             )
             .map_err(|error| DataviewJsError::Message(error.to_string()))?;
@@ -10114,6 +10336,80 @@ globalThis.this = dv.current();
         }
 
         #[test]
+        fn dataviewjs_dates_carry_zones_as_luxon_does() {
+            let temp_dir = tempdir().expect("temp dir should be created");
+            let vault_root = temp_dir.path().join("vault");
+            copy_fixture_vault("dataview", &vault_root);
+            std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir");
+            std::fs::write(
+                vault_root.join(".vulcan/config.toml"),
+                "[dataview]\ntimezone = \"Europe/Berlin\"\n",
+            )
+            .expect("config should be written");
+            // Modified at 23:30 UTC, which is 00:30 the next day in Berlin.
+            let modified = std::time::UNIX_EPOCH + std::time::Duration::from_mins(29_455_170);
+            std::fs::File::options()
+                .append(true)
+                .open(vault_root.join("Dashboard.md"))
+                .and_then(|file| file.set_modified(modified))
+                .expect("mtime should be set");
+            let paths = VaultPaths::new(&vault_root);
+            scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+
+            let result = evaluate_dataview_js_query(
+                &paths,
+                r#"
+                const { DateTime } = dv.luxon;
+                const summer = dv.date("2026-07-01T10:00");
+                const fixed = dv.date("2026-01-01T10:00:00+05:30");
+                const spring = DateTime.fromObject({ year: 2026, month: 3, day: 29, hour: 1, minute: 30 });
+                const file = dv.page("Dashboard").file;
+                ({
+                  summer: [summer.zoneName, summer.offset, summer.toISO(), summer.toMillis() === Date.UTC(2026, 6, 1, 8)],
+                  fixed: [fixed.zoneName, fixed.hour, fixed.toISO(), fixed.toUTC().toISO()],
+                  utc: [dv.date("2026-01-01T10:00:00Z").zoneName, dv.date("2026-01-01T10:00:00Z").toISO()],
+                  moved: [summer.setZone("America/New_York").hour, summer.setZone("utc").toISO()],
+                  kept: summer.setZone("UTC+3", { keepLocalTime: true }).toISO(),
+                  invalid: summer.setZone("Nowhere/Else").isValid,
+                  fromMillis: DateTime.fromMillis(Date.UTC(2026, 0, 1, 23, 30)).toISO(),
+                  fromISO: [DateTime.fromISO("2026-01-01T10:00:00+05:00").toISO(),
+                            DateTime.fromISO("2026-01-01T10:00:00+05:00", { setZone: true }).toISO()],
+                  dst: [spring.plus({ hours: 1 }).toISO(), spring.plus({ days: 1 }).toISO(), spring.isInDST,
+                        summer.isInDST],
+                  ordered: dv.array([summer, fixed]).sort().map((date) => date.zoneName).array(),
+                  formatted: [summer.toFormat("HH:mm ZZ z"), dv.func.dateformat(summer, "yyyy-MM-dd HH:mm")],
+                  file: [file.mtime.toISO(), file.mday.toISO(), file.mtime.zoneName],
+                  local: [dv.date("today").zoneName, dv.date("today").hour,
+                          dv.date("today").toISODate() === DateTime.now().toISODate(),
+                          dv.date("2026-07-01T10:00:00+02:00").toLocal().equals(summer)],
+                })
+                "#,
+                Some("Dashboard.md"),
+            )
+            .expect("DataviewJS should evaluate");
+
+            let value = result.value.expect("script value");
+            assert_eq!(
+                value,
+                serde_json::json!({
+                    "summer": ["Europe/Berlin", 120, "2026-07-01T10:00:00.000+02:00", true],
+                    "fixed": ["UTC+5:30", 10, "2026-01-01T10:00:00.000+05:30", "2026-01-01T04:30:00.000Z"],
+                    "utc": ["UTC", "2026-01-01T10:00:00.000Z"],
+                    "moved": [4, "2026-07-01T08:00:00.000Z"],
+                    "kept": "2026-07-01T10:00:00.000+03:00",
+                    "invalid": false,
+                    "fromMillis": "2026-01-02T00:30:00.000+01:00",
+                    "fromISO": ["2026-01-01T06:00:00.000+01:00", "2026-01-01T10:00:00.000+05:00"],
+                    "dst": ["2026-03-29T03:30:00.000+02:00", "2026-03-30T01:30:00.000+02:00", false, true],
+                    "ordered": ["UTC+5:30", "Europe/Berlin"],
+                    "formatted": ["10:00 +02:00 Europe/Berlin", "2026-07-01 10:00"],
+                    "file": ["2026-01-02T00:30:00.000+01:00", "2026-01-02T00:00:00.000+01:00", "Europe/Berlin"],
+                    "local": ["Europe/Berlin", 0, true, true],
+                })
+            );
+        }
+
+        #[test]
         fn dataviewjs_table_and_list_cells_show_dates_as_dataview_does() {
             let temp_dir = tempdir().expect("temp dir should be created");
             let vault_root = temp_dir.path().join("vault");
@@ -11914,7 +12210,10 @@ cpu_limit_ms = 25
                 [
                   dv.date("tomorrow").toMillis() - dv.date("today").toMillis() === day,
                   dv.date("start-of-month").toMillis() === dv.date("som").toMillis(),
-                  dv.date("today").toFormat("yyyy-MM-dd") === new Date().toISOString().slice(0, 10),
+                  // Today on the local clock, as Dataview reads it.
+                  dv.date("today").toFormat("yyyy-MM-dd") ===
+                    [new Date().getFullYear(), new Date().getMonth() + 1, new Date().getDate()]
+                      .map((part) => String(part).padStart(2, "0")).join("-"),
                   dv.date("not a date"),
                 ]
             "#;

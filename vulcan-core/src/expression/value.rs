@@ -43,6 +43,8 @@ pub enum DataviewTimeZone {
     #[default]
     System,
     FixedOffsetMinutes(i32),
+    /// An IANA zone such as `Europe/Berlin`.
+    Named(chrono_tz::Tz),
 }
 
 impl DataviewTimeZone {
@@ -54,8 +56,63 @@ impl DataviewTimeZone {
 
         match raw.to_ascii_lowercase().as_str() {
             "system" | "local" => Self::System,
-            "utc" | "z" => Self::FixedOffsetMinutes(0),
-            _ => parse_fixed_offset_minutes(raw).map_or(Self::System, Self::FixedOffsetMinutes),
+            _ => Self::parse_zone(raw).unwrap_or(Self::System),
+        }
+    }
+
+    /// A zone as Luxon names one: `UTC` (or `Z`), a fixed offset (`UTC+5`,
+    /// `UTC-03:30`, `+05:00`), or an IANA name; `None` for anything else.
+    #[must_use]
+    pub fn parse_zone(raw: &str) -> Option<Self> {
+        let raw = raw.trim();
+        let lower = raw.to_ascii_lowercase();
+        if matches!(lower.as_str(), "system" | "local") {
+            return Some(Self::System);
+        }
+        if matches!(lower.as_str(), "utc" | "z" | "gmt" | "utc+0" | "utc-0") {
+            return Some(Self::FixedOffsetMinutes(0));
+        }
+        let offset = lower
+            .strip_prefix("utc")
+            .or_else(|| lower.strip_prefix("gmt"))
+            .unwrap_or(&lower);
+        if let Some(minutes) = parse_luxon_offset_minutes(offset) {
+            return Some(Self::FixedOffsetMinutes(minutes));
+        }
+        raw.parse::<chrono_tz::Tz>().ok().map(Self::Named)
+    }
+
+    /// The zone a script sees as local: the configured one, else the
+    /// device's IANA zone when it can be named, else the system clock.
+    #[must_use]
+    pub fn resolve_local(configured: Option<&str>) -> Self {
+        match Self::parse(configured) {
+            Self::System => crate::mdbase::default_mdbase_timezone()
+                .parse::<chrono_tz::Tz>()
+                .ok()
+                .filter(|zone| *zone != chrono_tz::Tz::UTC || system_local_offset_ms(0) == 0)
+                .map_or(Self::System, Self::Named),
+            zone => zone,
+        }
+    }
+
+    /// The name Luxon gives this zone: `UTC`, `UTC+5`, `UTC-3:30`, or the
+    /// IANA name.
+    #[must_use]
+    pub fn name(self) -> String {
+        match self {
+            Self::System => crate::mdbase::default_mdbase_timezone(),
+            Self::FixedOffsetMinutes(0) => "UTC".to_string(),
+            Self::FixedOffsetMinutes(minutes) => {
+                let sign = if minutes < 0 { '-' } else { '+' };
+                let (hours, rest) = (minutes.abs() / 60, minutes.abs() % 60);
+                if rest == 0 {
+                    format!("UTC{sign}{hours}")
+                } else {
+                    format!("UTC{sign}{hours}:{rest:02}")
+                }
+            }
+            Self::Named(zone) => zone.name().to_string(),
         }
     }
 
@@ -64,6 +121,35 @@ impl DataviewTimeZone {
         match self {
             Self::System => system_local_offset_ms(timestamp_ms),
             Self::FixedOffsetMinutes(minutes) => i64::from(minutes) * 60_000,
+            Self::Named(zone) => {
+                use chrono::{Offset, TimeZone};
+                chrono::DateTime::from_timestamp_millis(timestamp_ms).map_or(0, |instant| {
+                    i64::from(
+                        zone.offset_from_utc_datetime(&instant.naive_utc())
+                            .fix()
+                            .local_minus_utc(),
+                    ) * 1_000
+                })
+            }
+        }
+    }
+
+    /// The offset in force at a wall-clock time in this zone (milliseconds
+    /// since the epoch read as UTC). An ambiguous time takes the earlier
+    /// offset, and a time skipped by a transition the offset before it.
+    #[must_use]
+    pub fn offset_ms_for_wall(self, wall_ms: i64) -> i64 {
+        const DAY_MS: i64 = 86_400_000;
+        let before = self.offset_ms_at(wall_ms - DAY_MS);
+        let after = self.offset_ms_at(wall_ms + DAY_MS);
+        let fits = |offset: i64| self.offset_ms_at(wall_ms - offset) == offset;
+        match (fits(before), fits(after)) {
+            // Twice on the clock: the first time, which has the larger offset.
+            (true, true) => before.max(after),
+            (false, true) => after,
+            // Otherwise the offset before any change, which also reads a
+            // time skipped by the clock.
+            _ => before,
         }
     }
 
@@ -96,32 +182,24 @@ pub fn dataview_value_type(value: &Value) -> DataviewValueType {
     }
 }
 
-fn parse_fixed_offset_minutes(raw: &str) -> Option<i32> {
-    let trimmed = raw.trim();
-    let sign = match trimmed.as_bytes().first().copied() {
+/// `+5`, `-3:30`, `+05:00`, or `+0530`, as Luxon's fixed-offset names allow.
+fn parse_luxon_offset_minutes(raw: &str) -> Option<i32> {
+    let sign = match raw.as_bytes().first().copied() {
         Some(b'+') => 1_i32,
         Some(b'-') => -1_i32,
         _ => return None,
     };
-    let rest = &trimmed[1..];
-
-    let (hours, minutes) = if let Some((hours, minutes)) = rest.split_once(':') {
-        (hours, minutes)
-    } else if rest.len() == 4 {
-        (&rest[..2], &rest[2..])
-    } else if rest.len() == 2 {
-        (rest, "00")
-    } else {
-        return None;
+    let rest = &raw[1..];
+    let (hours, minutes) = match rest.split_once(':') {
+        Some((hours, minutes)) => (hours, minutes),
+        None if rest.len() == 4 => (&rest[..2], &rest[2..]),
+        None if (1..=2).contains(&rest.len()) => (rest, "0"),
+        None => return None,
     };
-
     let hours = hours.parse::<i32>().ok()?;
     let minutes = minutes.parse::<i32>().ok()?;
-    if !(0..=23).contains(&hours) || !(0..=59).contains(&minutes) {
-        return None;
-    }
-
-    Some(sign * (hours * 60 + minutes))
+    ((0..=23).contains(&hours) && (0..=59).contains(&minutes))
+        .then_some(sign * (hours * 60 + minutes))
 }
 
 #[cfg(unix)]
@@ -269,5 +347,52 @@ mod tests {
         let zone = DataviewTimeZone::FixedOffsetMinutes(120);
         assert_eq!(zone.offset_ms_at(0), 7_200_000);
         assert_eq!(zone.localize_utc_ms(1_000), 7_201_000);
+    }
+
+    #[test]
+    fn zones_parse_and_name_as_luxon_does() {
+        let berlin = DataviewTimeZone::parse_zone("Europe/Berlin").expect("IANA zone");
+        assert_eq!(berlin.name(), "Europe/Berlin");
+        assert_eq!(DataviewTimeZone::parse(Some("Europe/Berlin")), berlin);
+        for (raw, minutes, name) in [
+            ("UTC", 0, "UTC"),
+            ("z", 0, "UTC"),
+            ("UTC+5", 300, "UTC+5"),
+            ("+05:30", 330, "UTC+5:30"),
+            ("UTC-0330", -210, "UTC-3:30"),
+        ] {
+            let zone = DataviewTimeZone::parse_zone(raw).expect(raw);
+            assert_eq!(zone, DataviewTimeZone::FixedOffsetMinutes(minutes), "{raw}");
+            assert_eq!(zone.name(), name, "{raw}");
+        }
+        assert_eq!(DataviewTimeZone::parse_zone("Nowhere/Else"), None);
+        assert_eq!(
+            DataviewTimeZone::parse(Some("Nowhere/Else")),
+            DataviewTimeZone::System
+        );
+    }
+
+    #[test]
+    fn wall_clock_offsets_follow_transitions() {
+        let berlin = DataviewTimeZone::parse_zone("Europe/Berlin").expect("IANA zone");
+        let wall = |text: &str| parse_date_like_string(text).expect(text);
+        let hour = 3_600_000;
+        assert_eq!(berlin.offset_ms_for_wall(wall("2026-01-15T12:00:00")), hour);
+        assert_eq!(
+            berlin.offset_ms_for_wall(wall("2026-07-15T12:00:00")),
+            2 * hour
+        );
+        // Just before and after the spring change at 02:00.
+        assert_eq!(berlin.offset_ms_for_wall(wall("2026-03-29T01:30:00")), hour);
+        assert_eq!(
+            berlin.offset_ms_for_wall(wall("2026-03-29T03:30:00")),
+            2 * hour
+        );
+        // 02:30 never happens; 02:30 in October happens twice, first in summer time.
+        assert_eq!(berlin.offset_ms_for_wall(wall("2026-03-29T02:30:00")), hour);
+        assert_eq!(
+            berlin.offset_ms_for_wall(wall("2026-10-25T02:30:00")),
+            2 * hour
+        );
     }
 }
