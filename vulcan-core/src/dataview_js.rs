@@ -1433,11 +1433,11 @@ class DataArray {
   }
 
   sort(key, direction = "asc", comparator = undefined) {
-    const compare = comparator ?? __vulcanDefaultComparator;
+    const { prepare, compare } = __vulcanKeyComparison(comparator);
     const descending = String(direction).toLowerCase().startsWith("desc");
     const keyed = this.values.map((value, index, values) => ({
       value,
-      key: __vulcanResolveKey(value, key, index, values),
+      key: prepare(__vulcanResolveKey(value, key, index, values)),
     }));
     keyed.sort((left, right) =>
       descending ? -compare(left.key, right.key) : compare(left.key, right.key)
@@ -1455,17 +1455,19 @@ class DataArray {
   }
 
   groupBy(key, comparator = undefined) {
-    const compare = comparator ?? __vulcanDefaultComparator;
-    const keyed = this.values
-      .map((value, index, values) => ({ value, key: __vulcanResolveKey(value, key, index, values) }));
-    keyed.sort((left, right) => compare(left.key, right.key));
+    const { prepare, compare } = __vulcanKeyComparison(comparator);
+    const keyed = this.values.map((value, index, values) => {
+      const resolved = __vulcanResolveKey(value, key, index, values);
+      return { value, key: resolved, compared: prepare(resolved) };
+    });
+    keyed.sort((left, right) => compare(left.compared, right.compared));
     const groups = [];
     for (const entry of keyed) {
       const last = groups[groups.length - 1];
-      if (last && compare(last.key, entry.key) === 0) {
+      if (last && compare(last.compared, entry.compared) === 0) {
         last.rows.push(entry.value);
       } else {
-        groups.push({ key: entry.key, rows: [entry.value] });
+        groups.push({ key: entry.key, compared: entry.compared, rows: [entry.value] });
       }
     }
     return new DataArray(groups.map((group) => ({ key: group.key, rows: new DataArray(group.rows) })));
@@ -1488,10 +1490,10 @@ class DataArray {
   }
 
   distinct(key = undefined, comparator = undefined) {
-    const compare = comparator ?? __vulcanDefaultComparator;
+    const { prepare, compare } = __vulcanKeyComparison(comparator);
     const kept = [];
     this.values.forEach((value, index, values) => {
-      const candidate = __vulcanResolveKey(value, key, index, values);
+      const candidate = prepare(__vulcanResolveKey(value, key, index, values));
       if (!kept.some((entry) => compare(entry.key, candidate) === 0)) {
         kept.push({ key: candidate, value });
       }
@@ -1760,6 +1762,14 @@ function __vulcanSerializeComparable(value) {
 }
 
 // Dataview's default ordering of values (Values.compareValue).
+// How sort, groupBy, and distinct compare keys: the default comparator
+// serializes each key once, not on every comparison.
+function __vulcanKeyComparison(comparator) {
+  return comparator == null
+    ? { prepare: __vulcanSerializeComparable, compare: (left, right) => __vulcan_compare(left, right) }
+    : { prepare: (key) => key, compare: comparator };
+}
+
 function __vulcanDefaultComparator(left, right) {
   return __vulcan_compare(__vulcanSerializeComparable(left), __vulcanSerializeComparable(right));
 }
@@ -12412,6 +12422,13 @@ cpu_limit_ms = 25
                   expand: nodes.expand("kids").map((node) => node.name).array().sort(),
                   distinct: rows.distinct((row) => row.k).length,
                   groups: rows.groupBy((row) => row.k).map((group) => [group.key, group.rows.length]).array(),
+                  // Links group and dedupe by where they point; groups keep the key itself.
+                  linkGroups: dv.array([dv.fileLink("B.md"), dv.fileLink("A.md"), dv.fileLink("B.md", false, "shown")])
+                    .groupBy((link) => link)
+                    .map((group) => [group.key instanceof Link, group.key.path, group.rows.length])
+                    .array(),
+                  linkDistinct: dv.array([dv.fileLink("B.md"), dv.fileLink("B.md", false, "shown")]).distinct().length,
+                  nullComparator: numbers.sort((value) => value, "asc", null).array(),
                   indexOf: [numbers.indexOf(2), numbers.indexOf(3, 1), numbers.findIndex((value) => value > 0, 1)],
                   text: numbers.toString(),
                 })
@@ -12433,6 +12450,9 @@ cpu_limit_ms = 25
                     "expand": ["a", "b"],
                     "distinct": 3,
                     "groups": [[null, 1], ["a", 1], ["b", 2]],
+                    "linkGroups": [[true, "A.md", 1], [true, "B.md", 2]],
+                    "linkDistinct": 1,
+                    "nullComparator": [1, 2, 3],
                     "indexOf": [2, -1, 1],
                     "text": "[3, 1, 2]",
                 }))
