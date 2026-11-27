@@ -939,6 +939,45 @@ fn digests_arrive_once_a_day() {
 }
 
 #[test]
+fn agenda_answers_for_the_day_asked() {
+    let fake = Fake::default();
+    let fixture = fixture(&serve(&fake), None, "unrestricted");
+    let tomorrow = jiff::Timestamp::now()
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .date()
+        .tomorrow()
+        .unwrap();
+    std::fs::write(
+        fixture.vault.join(".vulcan/config.toml"),
+        "[tasks.reminders]\ntimezone = \"UTC\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        fixture.vault.join("Plans.md"),
+        format!("- [ ] Dentist 📅 {tomorrow}\n"),
+    )
+    .unwrap();
+    let (stop, handle) = start(&fixture);
+    fake.message(OWNER, "private", "/agenda tomorrow");
+    fake.message(OWNER, "private", "/agenda someday-ish");
+    let sent = fake.wait_for("sendMessage", 2);
+    stop.cancel();
+    handle.join().unwrap().unwrap();
+
+    let text = sent[0]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("📅 Tomorrow, ") && text.contains("Due tomorrow (1):\n• Dentist"),
+        "{text}"
+    );
+    assert_eq!(
+        sent[0]["reply_markup"]["inline_keyboard"][0][0]["text"],
+        "Done: Dentist"
+    );
+    let unknown = sent[1]["text"].as_str().unwrap();
+    assert!(unknown.starts_with("Which day is"), "{unknown}");
+}
+
+#[test]
 fn replies_with_a_time_snooze_reminders_and_move_tasks() {
     let fake = Fake::default();
     let fixture = fixture(&serve(&fake), None, "unrestricted");

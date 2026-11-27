@@ -76,7 +76,8 @@ permission profiles, or diagnoses permission and trust failures.
     sends sync failures and conflicts and needs a daemon restart when it is the first, and also
     reports notes that newly fail mdbase validation,
     `--digest` sends one morning message across the user's vaults: overdue, today's and this
-    week's tasks, today's schedule and reminders, yesterday's completions and the inbox count):
+    week's tasks, today's schedule and reminders, yesterday's completions and the inbox count;
+    the bot's `/agenda [day]` sends it on demand):
     the profile defaults to `readonly` and must stay within each wiki registration's permissions
     profile, so grant writes with a narrow device-local profile rather than `unrestricted`.
     Restart the daemon, then check `vulcan daemon bot-status`: it shows whether the token

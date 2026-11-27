@@ -1,5 +1,5 @@
-//! A vault's agenda for one day: what is late, what is due, what comes up this
-//! week, what happens today, and what got done yesterday. The morning digest
+//! A vault's agenda for one day: what is late, what is due, what comes up the
+//! week after, what happens that day, and, for today, what got done yesterday. The morning digest
 //! renders it; anything else that needs "my day" (an `/agenda` command, a
 //! calendar view, an assistant) reads the same structure.
 //!
@@ -23,27 +23,30 @@ pub const SLIPPING_AFTER_DAYS: i64 = 7;
 /// Days after today that "this week" covers.
 pub const WEEK_DAYS: i64 = 7;
 
-/// One vault's agenda for `today`.
+/// One vault's agenda for `day`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct VaultAgenda {
+    /// The agenda's day (`YYYY-MM-DD`).
+    pub day: String,
     /// Today in the vault's reminder timezone (`YYYY-MM-DD`).
     pub today: String,
-    /// Open tasks due or scheduled before today, oldest first.
+    /// Open tasks due or scheduled before `day`, oldest first.
     pub overdue: Vec<AgendaTask>,
-    /// Open tasks due or scheduled today.
+    /// Open tasks due or scheduled on `day`.
     pub today_tasks: Vec<AgendaTask>,
-    /// Open tasks due or scheduled in the next [`WEEK_DAYS`] days.
+    /// Open tasks due or scheduled in the [`WEEK_DAYS`] days after `day`.
     pub this_week: Vec<AgendaTask>,
-    /// Reminders still to come today.
+    /// Reminders on `day` still to come.
     pub reminders: Vec<AgendaReminder>,
-    /// Events written in today's daily note, then today's events from the
+    /// Events written in `day`'s daily note, then `day`'s events from the
     /// calendar sources the profile may read, in time order.
     pub events: Vec<AgendaEvent>,
-    /// Birthdays today, from the contact sources the profile may read.
+    /// Birthdays on `day`, from the contact sources the profile may read.
     pub birthdays: Vec<crate::pim::SourceBirthday>,
-    /// Titles of tasks completed yesterday.
+    /// Titles of tasks completed yesterday; only on today's agenda.
     pub done_yesterday: Vec<String>,
-    /// Open entries in the inbox note, when the profile can read it.
+    /// Open entries in the inbox note, when the profile can read it; only on
+    /// today's agenda.
     pub inbox: Option<usize>,
 }
 
@@ -79,7 +82,8 @@ pub struct AgendaTask {
     /// The due date, else the scheduled date, as written (`YYYY-MM-DD`,
     /// optionally with a time).
     pub date: String,
-    /// Days past that date: positive when late, zero today, negative ahead.
+    /// Days from that date to the agenda's day: positive when late, zero on
+    /// the day, negative ahead.
     pub days_late: i64,
 }
 
@@ -102,16 +106,30 @@ pub struct AgendaEvent {
     pub source: Option<String>,
 }
 
-/// The agenda of the vault at `paths` at `now_ms`, as `guard` may see it.
-/// The caller refreshes the cache first if it may be stale.
+/// Today's agenda of the vault at `paths` at `now_ms`, as `guard` may see
+/// it. The caller refreshes the cache first if it may be stale.
 pub fn build_vault_agenda(
     paths: &VaultPaths,
     guard: &ProfilePermissionGuard,
     now_ms: i64,
 ) -> Result<VaultAgenda, AppError> {
+    build_vault_agenda_for(paths, guard, now_ms, None)
+}
+
+/// The agenda for `day` (today in the vault's reminder timezone when
+/// `None`) as seen at `now_ms`. A day other than today has no "done
+/// yesterday" and no inbox count; a past day has no reminders still to come.
+pub fn build_vault_agenda_for(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    now_ms: i64,
+    day: Option<Date>,
+) -> Result<VaultAgenda, AppError> {
     let config = load_vault_config(paths).config;
     let settings = ReminderSettings::from_config(&config.tasks.reminders)?;
-    let today = settings.timezone.date_at(now_ms);
+    let real_today = settings.timezone.date_at(now_ms);
+    let today = day.unwrap_or(real_today);
+    let is_today = today == real_today;
     let day = |offset: i64| {
         today
             .checked_add(Span::new().days(offset))
@@ -120,7 +138,8 @@ pub fn build_vault_agenda(
     let after_week = day(WEEK_DAYS + 1)?;
 
     let mut agenda = VaultAgenda {
-        today: today.to_string(),
+        day: today.to_string(),
+        today: real_today.to_string(),
         ..VaultAgenda::default()
     };
     let open = build_tasks_query_result_with_guard(
@@ -145,38 +164,44 @@ pub fn build_vault_agenda(
     }
     agenda.overdue.sort_by_key(|task| -task.days_late);
 
-    let yesterday = day(-1)?;
-    let done = build_tasks_query_result_with_guard(paths, &format!("done on {yesterday}"), guard)?;
-    agenda.done_yesterday = done
-        .tasks
-        .iter()
-        .filter_map(|task| agenda_task(task, today))
-        .map(|task| task.title)
-        .collect();
+    if is_today {
+        let yesterday = day(-1)?;
+        let done =
+            build_tasks_query_result_with_guard(paths, &format!("done on {yesterday}"), guard)?;
+        agenda.done_yesterday = done
+            .tasks
+            .iter()
+            .filter_map(|task| agenda_task(task, today))
+            .map(|task| task.title)
+            .collect();
+    }
 
-    let tomorrow_ms = settings
+    let end_ms = settings
         .timezone
         .instant_ms(day(1)?.to_datetime(jiff::civil::Time::midnight()))
         .unwrap_or(now_ms);
-    let minutes_left = ((tomorrow_ms - now_ms) / 60_000).max(1);
-    let reminders =
-        build_task_reminders_report_with_guard(paths, &format!("{minutes_left}m"), Some(guard))?;
-    agenda.reminders = reminders
-        .reminders
-        .iter()
-        .filter(|reminder| !reminder.overdue)
-        .filter_map(|reminder| {
-            let at = parse_date_like_string(&reminder.notify_at)?;
-            Some(AgendaReminder {
-                time: settings
+    if end_ms > now_ms {
+        let minutes_left = ((end_ms - now_ms) / 60_000).max(1);
+        let reminders = build_task_reminders_report_with_guard(
+            paths,
+            &format!("{minutes_left}m"),
+            Some(guard),
+        )?;
+        agenda.reminders = reminders
+            .reminders
+            .iter()
+            .filter(|reminder| !reminder.overdue)
+            .filter_map(|reminder| {
+                let at = settings
                     .timezone
-                    .local_datetime(at)
-                    .strftime("%H:%M")
-                    .to_string(),
-                title: reminder.title.clone(),
+                    .local_datetime(parse_date_like_string(&reminder.notify_at)?);
+                (at.date() == today).then(|| AgendaReminder {
+                    time: at.strftime("%H:%M").to_string(),
+                    title: reminder.title.clone(),
+                })
             })
-        })
-        .collect();
+            .collect();
+    }
 
     let today_text = today.to_string();
     agenda.events = vulcan_core::list_daily_note_events(paths, &today_text, &today_text)
@@ -200,8 +225,9 @@ pub fn build_vault_agenda(
     // leaves birthdays out.
     agenda.birthdays = crate::pim::birthdays_on(paths, &config, guard, today).unwrap_or_default();
 
-    agenda.inbox = crate::inbox::inbox_path(&config.inbox)
-        .ok()
+    agenda.inbox = is_today
+        .then(|| crate::inbox::inbox_path(&config.inbox).ok())
+        .flatten()
         .filter(|path| guard.check_read_path(path).is_ok())
         .and_then(|path| std::fs::read_to_string(paths.vault_root().join(path)).ok())
         .map(|text| crate::inbox::count_inbox_entries(&text, config.inbox.heading.as_deref()));

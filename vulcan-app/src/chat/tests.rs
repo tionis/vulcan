@@ -924,6 +924,121 @@ fn digests_report_the_whole_day_of_a_vault() {
 }
 
 #[test]
+fn agendas_cover_another_day() {
+    let [before, yesterday, today, tomorrow, later] = [-2, -1, 0, 1, 3].map(utc_day);
+    let fixture = Fixture::new(
+        "[tasks.reminders]\ntimezone = \"UTC\"\n\
+         [periodic.daily]\nschedule_heading = \"Schedule\"\n\
+         [inbox]\npath = \"Inbox\"\n",
+        &[
+            (
+                "Tasks.md",
+                &format!(
+                    "- [ ] Old errand 📅 {before}\n\
+                     - [ ] Water plants 📅 {today}\n\
+                     - [ ] Dentist 📅 {tomorrow}\n\
+                     - [ ] Book flights 📅 {later}\n\
+                     - [ ] Call the bank ⏰ {today} 23:59\n\
+                     - [ ] Pack bags ⏰ {tomorrow} 08:00\n\
+                     - [x] Filed taxes ✅ {yesterday}\n"
+                ),
+            ),
+            (
+                &format!("Journal/Daily/{tomorrow}.md"),
+                "## Schedule\n- 10:00 Workshop\n",
+            ),
+            ("Inbox.md", "- idea\n"),
+        ],
+    );
+    let guard = fixture.guard("unrestricted");
+    let vault = vault_for(&fixture, &guard, "unrestricted");
+    let now = jiff::Timestamp::now().as_millisecond();
+    let agenda = chat_vault_agenda_for(&vault, now, Some(tomorrow)).unwrap();
+
+    let titles = |tasks: &[crate::agenda::AgendaTask]| {
+        tasks
+            .iter()
+            .map(|task| task.title.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(agenda.day, tomorrow.to_string());
+    assert_eq!(agenda.today, today.to_string());
+    // Late and due are counted from the agenda's day.
+    assert_eq!(titles(&agenda.overdue), ["Old errand", "Water plants"]);
+    assert_eq!(titles(&agenda.today_tasks), ["Dentist"]);
+    assert_eq!(titles(&agenda.this_week), ["Book flights"]);
+    assert_eq!(
+        agenda
+            .reminders
+            .iter()
+            .map(|reminder| (reminder.time.as_str(), reminder.title.as_str()))
+            .collect::<Vec<_>>(),
+        [("08:00", "Pack bags")]
+    );
+    assert_eq!(agenda.events.len(), 1);
+    // Yesterday's completions and the inbox belong to today's agenda only.
+    assert!(agenda.done_yesterday.is_empty());
+    assert_eq!(agenda.inbox, None);
+
+    let text = render_chat_agenda(&[("notes".to_string(), agenda)], tomorrow, today).text;
+    assert!(text.starts_with("📅 Tomorrow, "), "{text}");
+    for expected in [
+        "Due tomorrow (1):\n• Dentist",
+        "Plan for tomorrow:\n• 10:00 Workshop\n",
+        "Reminders tomorrow:\n• 08:00 Pack bags\n",
+        "The week after (1):\n• Book flights",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+    }
+
+    // A day long past has no reminders still to come.
+    let past = chat_vault_agenda_for(&vault, now, Some(utc_day(-30))).unwrap();
+    assert!(past.reminders.is_empty());
+}
+
+#[test]
+fn agenda_days_and_empty_agendas_read_naturally() {
+    let fixture = Fixture::new("[tasks.reminders]\ntimezone = \"UTC\"\n", &[]);
+    let guard = fixture.guard("unrestricted");
+    let vault = vault_for(&fixture, &guard, "unrestricted");
+    let now = jiff::Timestamp::now().as_millisecond();
+    let today = vault.today;
+    for (text, expected) in [
+        ("", Some(today)),
+        ("Today", Some(today)),
+        ("tomorrow", today.tomorrow().ok()),
+        ("yesterday", today.yesterday().ok()),
+        ("2031-04-05", Some(jiff::civil::date(2031, 4, 5))),
+        ("banana", None),
+    ] {
+        assert_eq!(
+            parse_chat_agenda_day(&vault, text, now),
+            expected,
+            "{text:?}"
+        );
+    }
+    assert_eq!(
+        parse_chat_message("/agenda friday"),
+        ChatCommand::Agenda {
+            day: "friday".to_string()
+        }
+    );
+    assert_eq!(
+        parse_chat_message("/agenda"),
+        ChatCommand::Agenda { day: String::new() }
+    );
+
+    let tomorrow = today.tomorrow().unwrap();
+    let empty = render_chat_agenda(&[], tomorrow, today);
+    assert_eq!(empty.text, "Nothing on the agenda for tomorrow.");
+    assert!(empty.buttons.is_empty());
+    let far = jiff::civil::date(2031, 4, 5);
+    assert!(render_chat_agenda(&[], far, today)
+        .text
+        .starts_with("Nothing on the agenda for Sat 5 Apr"));
+}
+
+#[test]
 fn digests_respect_the_permission_profile() {
     let today = utc_day(0);
     let fixture = Fixture::new(

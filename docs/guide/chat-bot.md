@@ -75,6 +75,7 @@ write the task's note.
 | `/task <text>` | a TaskNotes task with natural-language dates (`/task call Anna tomorrow 10:00`), or an inline task in the inbox with `bot.task_target = "inline"` |
 | `/daily <text>` | appended to today's daily note |
 | `/qa [choice] [text]` | run an imported QuickAdd capture or template choice by name (`/qa Log slept well`); `/qa` alone lists them |
+| `/agenda [day]` | the [daily digest](#alerts-and-the-daily-digest) for any day, across all your vaults, with Done buttons: `/agenda`, `/agenda tomorrow`, `/agenda friday`, `/agenda 2026-12-04`. Another day shows tasks late or due by then, its daily note's schedule, its reminders, and the week after it |
 | `/today`, `/due [days]` | open tasks due or scheduled by then, each with a Done button |
 | `/reminders [24h]` | upcoming reminders |
 | `/find <words>` | search results, each with a button that sends the note |
@@ -222,7 +223,8 @@ vulcan daemon config set-bot-user 123456789 --wiki notes --profile bot-capture \
   - what was completed yesterday;
   - how many open entries the inbox note holds.
 
-  Overdue and due-today tasks get Done buttons. Everything is read through the user's permission
+  Overdue and due-today tasks get Done buttons. `/agenda` sends the same message on demand, for
+  today or another day. Everything is read through the user's permission
   profile, so a vault's digest never shows a note the profile cannot read. Each vault is included
   once a day at or after that time in its reminder timezone; a vault with nothing to report is
   left out, and nothing is sent when no vault has anything.

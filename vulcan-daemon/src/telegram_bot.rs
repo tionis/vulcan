@@ -25,7 +25,8 @@ use vulcan_app::chat::state::{ChatStateStore, ReminderLedgerEntry, ReminderState
 use vulcan_app::chat::validation::chat_validation_check;
 use vulcan_app::chat::{
     chat_error_text, chat_help_text, chat_undo_id, chat_usage_text, chat_vault_agenda,
-    parse_chat_message, render_chat_digest, run_chat_action, run_chat_attachment, run_chat_command,
+    chat_vault_agenda_for, parse_chat_agenda_day, parse_chat_message, render_chat_agenda,
+    render_chat_digest, run_chat_action, run_chat_attachment, run_chat_command,
     run_chat_reschedule, run_chat_undo, ChatAction, ChatAttachment, ChatButton, ChatCommand,
     ChatDigest, ChatReply, ChatReplyTarget, ChatVault, CHAT_COMMANDS, CHAT_WHEN_HINT,
 };
@@ -495,6 +496,10 @@ impl Bot<'_> {
                 (self.switch_vault(&user, chat_id, name.as_deref()), None)
             }
             ChatCommand::Undo => (self.undo(&user, chat_id), None),
+            ChatCommand::Agenda { day } => {
+                self.send_agenda(&user, chat_id, &day);
+                return;
+            }
             command => match self.active_vault(&user, chat_id) {
                 Ok((wiki, vault_id)) => {
                     match self.with_vault(&user, &wiki, |vault| run_chat_command(vault, &command)) {
@@ -1262,6 +1267,55 @@ impl Bot<'_> {
         if let Err(error) = result {
             self.status.last_error = Some(format!("reminder ledger: {error}"));
         }
+    }
+
+    /// Answer `/agenda [day]` with the agenda of every vault of the user for
+    /// that day, in the digest's format.
+    fn send_agenda(&mut self, user: &DaemonBotUser, chat_id: i64, day: &str) {
+        let now = vulcan_core::current_utc_timestamp_ms();
+        let mut agendas = Vec::new();
+        let mut days = None;
+        let mut errors = Vec::new();
+        for vault in &user.vaults {
+            let result = self.user_vault(user, vault.as_str()).and_then(|wiki| {
+                self.with_vault(user, &wiki, |chat| {
+                    let Some(date) = parse_chat_agenda_day(chat, day, now) else {
+                        return Ok(None);
+                    };
+                    chat_vault_agenda_for(chat, now, Some(date))
+                        .map(|agenda| Some((date, chat.today, agenda)))
+                })
+            });
+            match result {
+                Ok(Some((date, today, agenda))) => {
+                    days.get_or_insert((date, today));
+                    agendas.push((vault.to_string(), agenda));
+                }
+                Ok(None) => {
+                    let reply = ChatReply::text(format!(
+                        "Which day is \"{day}\"? Try /agenda tomorrow, /agenda friday, or \
+                         /agenda 2026-12-04."
+                    ));
+                    self.send_reply(chat_id, None, &reply);
+                    return;
+                }
+                Err(error) => errors.push(format!("{vault}: {error}")),
+            }
+        }
+        let Some((date, today)) = days else {
+            let text = if errors.is_empty() {
+                "No vault is available to you.".to_string()
+            } else {
+                format!("Could not read the agenda. {}", errors.join("; "))
+            };
+            self.send_reply(chat_id, None, &ChatReply::text(text));
+            return;
+        };
+        let mut agenda = render_chat_agenda(&agendas, date, today);
+        if !errors.is_empty() {
+            agenda.text = format!("{}\n\n⚠️ Not shown: {}", agenda.text, errors.join("; "));
+        }
+        self.send_digest(chat_id, &agenda);
     }
 
     /// Send the morning digest; each Done button acts on its own vault.

@@ -44,6 +44,7 @@ pub const CHAT_COMMANDS: &[(&str, &str)] = &[
     ("task", "Create a task, e.g. /task call Anna tomorrow 10:00"),
     ("daily", "Append a line to today's daily note"),
     ("qa", "Run a QuickAdd choice, e.g. /qa Journal slept well"),
+    ("agenda", "Your day across vaults, e.g. /agenda tomorrow"),
     ("today", "Open tasks due or scheduled up to today"),
     ("due", "Open tasks due within N days, e.g. /due 7"),
     ("reminders", "Upcoming reminders, e.g. /reminders 2d"),
@@ -91,6 +92,11 @@ pub enum ChatCommand {
     },
     /// Today's events from the readable calendar sources.
     Meetings,
+    /// The agenda of every vault of the user for the day `day` names
+    /// (today when empty); handled by the adapter, which knows the vaults.
+    Agenda {
+        day: String,
+    },
     /// Handled by the adapter, which owns the chat's active vault.
     Vault {
         name: Option<String>,
@@ -156,6 +162,9 @@ pub fn parse_chat_message(text: &str) -> ChatCommand {
         },
         "capture" | "c" | "inbox" => required("capture", |text| ChatCommand::Capture { text }),
         "today" => ChatCommand::Today,
+        "agenda" | "a" => ChatCommand::Agenda {
+            day: args.to_string(),
+        },
         "due" => match args.trim_end_matches('d') {
             "" => ChatCommand::Due { days: 7 },
             days => days
@@ -401,6 +410,7 @@ pub fn run_chat_command(
         ChatCommand::Help => Ok(ChatReply::text(chat_help_text())),
         ChatCommand::Usage { command } => Ok(ChatReply::text(chat_usage_text(command))),
         ChatCommand::Vault { .. }
+        | ChatCommand::Agenda { .. }
         | ChatCommand::Undo
         | ChatCommand::Unknown { .. }
         | ChatCommand::Empty => Err(AppError::operation(
@@ -1210,8 +1220,36 @@ pub fn chat_vault_agenda(
     vault: &ChatVault<'_>,
     now_ms: i64,
 ) -> Result<crate::agenda::VaultAgenda, AppError> {
+    chat_vault_agenda_for(vault, now_ms, None)
+}
+
+/// One vault's agenda for `day` (today when `None`), as `/agenda` shows it.
+pub fn chat_vault_agenda_for(
+    vault: &ChatVault<'_>,
+    now_ms: i64,
+    day: Option<Date>,
+) -> Result<crate::agenda::VaultAgenda, AppError> {
     ensure_fresh(vault)?;
-    crate::agenda::build_vault_agenda(vault.paths, vault.guard, now_ms)
+    crate::agenda::build_vault_agenda_for(vault.paths, vault.guard, now_ms, day)
+}
+
+/// The day an `/agenda` argument names, in the vault's timezone: empty is
+/// today; `yesterday`, `tomorrow`, a weekday, a date, or anything else a
+/// reply time accepts (its day is taken). `None` when it names no day.
+#[must_use]
+pub fn parse_chat_agenda_day(vault: &ChatVault<'_>, text: &str, now_ms: i64) -> Option<Date> {
+    let text = text.trim().to_lowercase();
+    match text.as_str() {
+        "" | "today" => return Some(vault.today),
+        "yesterday" => return vault.today.yesterday().ok(),
+        _ => {}
+    }
+    let config = load_vault_config(vault.paths).config;
+    let timezone = ReminderTimezone::from_config(&config.tasks.reminders).ok()?;
+    match when::parse_chat_when(&text, &config.tasknotes, &timezone, now_ms)? {
+        when::ChatWhen::Day(day) => Some(day),
+        when::ChatWhen::At(at) => Some(at.date()),
+    }
 }
 
 /// The morning digest: one message for all of a user's vaults.
@@ -1222,26 +1260,27 @@ pub struct ChatDigest {
     pub buttons: Vec<(String, ChatButton)>,
 }
 
-/// Render the agendas of `vaults` (name and agenda, in order) as one morning
-/// message. Vaults with nothing to report are left out; `None` when none has
-/// anything. Late and due-today tasks get Done buttons.
+/// Render the agendas of `vaults` (name and agenda, in order, all for the
+/// same day) as one message. Vaults with nothing to report are left out;
+/// `None` when none has anything. Late and due tasks get Done buttons.
 #[must_use]
 pub fn render_chat_digest(vaults: &[(String, crate::agenda::VaultAgenda)]) -> Option<ChatDigest> {
     let reporting = vaults
         .iter()
         .filter(|(_, agenda)| !agenda.is_empty())
         .collect::<Vec<_>>();
-    let today = reporting
+    let (day, today) = reporting
         .first()
-        .and_then(|(_, agenda)| Date::strptime("%Y-%m-%d", &agenda.today).ok())?;
-    let mut lines = vec![format!("☀️ {}", day_heading(today, today))];
+        .and_then(|(_, agenda)| agenda_days(agenda))?;
+    let icon = if day == today { "☀️" } else { "📅" };
+    let mut lines = vec![format!("{icon} {}", day_heading(day, today))];
     let mut buttons = Vec::new();
     for (name, agenda) in &reporting {
         if reporting.len() > 1 {
             lines.push(String::new());
             lines.push(format!("📂 {name}"));
         }
-        push_agenda_sections(&mut lines, agenda, today);
+        push_agenda_sections(&mut lines, agenda, day, today);
         for task in agenda
             .overdue
             .iter()
@@ -1266,8 +1305,51 @@ pub fn render_chat_digest(vaults: &[(String, crate::agenda::VaultAgenda)]) -> Op
     })
 }
 
+/// The `/agenda` reply: [`render_chat_digest`], or a line saying that `day`
+/// has nothing on it.
+#[must_use]
+pub fn render_chat_agenda(
+    vaults: &[(String, crate::agenda::VaultAgenda)],
+    day: Date,
+    today: Date,
+) -> ChatDigest {
+    render_chat_digest(vaults).unwrap_or_else(|| ChatDigest {
+        text: format!(
+            "Nothing on the agenda {}.",
+            day_phrase(day, today, "for", "for")
+        ),
+        buttons: Vec::new(),
+    })
+}
+
+fn agenda_days(agenda: &crate::agenda::VaultAgenda) -> Option<(Date, Date)> {
+    let parse = |value: &str| Date::strptime("%Y-%m-%d", value).ok();
+    let today = parse(&agenda.today)?;
+    Some((parse(&agenda.day).unwrap_or(today), today))
+}
+
+/// `today`, `tomorrow`, `yesterday`, or `<on> Fri 4 Dec`, after `<relative>`
+/// for the relative words when it is not empty.
+fn day_phrase(day: Date, today: Date, relative: &str, on: &str) -> String {
+    let (prefix, word) = match relative_day(day, today) {
+        Some(word) => (relative, word.to_lowercase()),
+        None => (on, calendar_date(day, today)),
+    };
+    if prefix.is_empty() {
+        word
+    } else {
+        format!("{prefix} {word}")
+    }
+}
+
 /// The sections of one vault's agenda, each after a blank line.
-fn push_agenda_sections(lines: &mut Vec<String>, agenda: &crate::agenda::VaultAgenda, today: Date) {
+fn push_agenda_sections(
+    lines: &mut Vec<String>,
+    agenda: &crate::agenda::VaultAgenda,
+    day: Date,
+    today: Date,
+) {
+    let when = day_phrase(day, today, "", "on");
     let task_line = |task: &crate::agenda::AgendaTask| {
         let when = if task.date.is_empty() {
             String::new()
@@ -1304,11 +1386,15 @@ fn push_agenda_sections(lines: &mut Vec<String>, agenda: &crate::agenda::VaultAg
         limited(&agenda.overdue),
     );
     section(
-        format!("Due today ({}):", agenda.today_tasks.len()),
+        format!("Due {when} ({}):", agenda.today_tasks.len()),
         limited(&agenda.today_tasks),
     );
     section(
-        "Today's plan:".to_string(),
+        if day == today {
+            "Today's plan:".to_string()
+        } else {
+            format!("Plan {}:", day_phrase(day, today, "for", "for"))
+        },
         agenda
             .events
             .iter()
@@ -1319,7 +1405,7 @@ fn push_agenda_sections(lines: &mut Vec<String>, agenda: &crate::agenda::VaultAg
             .collect(),
     );
     section(
-        "Birthdays today:".to_string(),
+        format!("Birthdays {when}:"),
         agenda
             .birthdays
             .iter()
@@ -1330,7 +1416,7 @@ fn push_agenda_sections(lines: &mut Vec<String>, agenda: &crate::agenda::VaultAg
             .collect(),
     );
     section(
-        "Reminders today:".to_string(),
+        format!("Reminders {when}:"),
         agenda
             .reminders
             .iter()
@@ -1339,7 +1425,15 @@ fn push_agenda_sections(lines: &mut Vec<String>, agenda: &crate::agenda::VaultAg
             .collect(),
     );
     section(
-        format!("Later this week ({}):", agenda.this_week.len()),
+        format!(
+            "{} ({}):",
+            if day == today {
+                "Later this week"
+            } else {
+                "The week after"
+            },
+            agenda.this_week.len()
+        ),
         limited(&agenda.this_week),
     );
     if !agenda.done_yesterday.is_empty() {
