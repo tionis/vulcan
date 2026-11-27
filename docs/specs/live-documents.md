@@ -303,8 +303,9 @@ script moved; the error names both. Template code run by Templater actions may c
 too, which the undo does not reach.
 
 Editors offer "Press <label>" code actions on button blocks and `BUTTON[id]` fields
-(`vulcan.metabind.press`); they apply the edits to open buffers and refuse buttons with
-JavaScript actions, which `vulcan metabind press` runs.
+(`vulcan.metabind.press`) and apply the edits to open buffers. A button with JavaScript actions
+cannot be planned as edits, so the language server presses it on disk, once every open buffer is
+saved, and then brings the buffers it changed up to date.
 
 ### Settings
 

@@ -2,14 +2,14 @@
 //! binds to, and the `vulcan.metabind.set` plan behind them (toggles and
 //! options edit the buffer directly; other inputs ask the editor to prompt
 //! for a value and run the command with it), and code actions that press a
-//! button (`vulcan.metabind.press`).
+//! button (`vulcan.metabind.press`), including buttons that run JavaScript.
 
 use super::actions::{EditorAction, EditorActionKind, EditorCodeAction};
 use super::edits::{text_edits, EditorDocumentEdit, EditorEditPlan};
 use super::EditorSession;
 use crate::metabind::{
-    press_metabind_button, ButtonSelector, MetaBindFileWrite, MetaBindPressOptions, MetaBindUndo,
-    MetaBindWriter,
+    press_metabind_button, ButtonSelector, MetaBindFileWrite, MetaBindPressOptions,
+    MetaBindPressReport, MetaBindUndo, MetaBindWriter,
 };
 use crate::AppError;
 use std::collections::{BTreeMap, HashMap};
@@ -34,6 +34,64 @@ impl MetaBindWriter for NoWrites {
     fn undo(&mut self, _undo: &MetaBindUndo) -> Result<(), AppError> {
         Ok(())
     }
+}
+
+/// Writes a pressed button's edits as the session writes planned changes.
+struct SessionWriter<'a> {
+    session: &'a EditorSession,
+    written: Vec<String>,
+}
+
+impl SessionWriter<'_> {
+    fn apply(
+        &mut self,
+        path: &str,
+        before: Option<&str>,
+        after: Option<&str>,
+    ) -> Result<(), AppError> {
+        self.session.apply_disk_changes(
+            &[OrdinaryWriteChange {
+                path: path.to_string(),
+                before: before.map(ToOwned::to_owned),
+                after: after.map(ToOwned::to_owned),
+            }],
+            &BTreeMap::new(),
+        )?;
+        if !self.written.iter().any(|written| written == path) {
+            self.written.push(path.to_string());
+        }
+        Ok(())
+    }
+}
+
+impl MetaBindWriter for SessionWriter<'_> {
+    fn write(&mut self, write: &MetaBindFileWrite) -> Result<(), AppError> {
+        self.apply(
+            &write.path,
+            (!write.created).then_some(write.before.as_str()),
+            Some(&write.after),
+        )
+    }
+
+    fn undo(&mut self, undo: &MetaBindUndo) -> Result<(), AppError> {
+        self.apply(
+            &undo.path,
+            undo.written.as_deref(),
+            undo.previous.as_deref(),
+        )
+    }
+}
+
+fn press_plan(report: &MetaBindPressReport) -> Result<EditorEditPlan, AppError> {
+    Ok(EditorEditPlan {
+        action: "metabind_press",
+        report: serde_json::to_value(report).map_err(AppError::operation)?,
+        disk: Vec::new(),
+        disk_renames: BTreeMap::new(),
+        open: Vec::new(),
+        editor_rename: None,
+        moved: None,
+    })
 }
 
 fn press_action(
@@ -155,13 +213,17 @@ impl EditorSession {
     }
 
     /// Plans pressing a button in the note at `path` (open or on disk):
-    /// its edits, applied to open documents in the editor. Buttons with
-    /// JavaScript actions write through the vault API, so they are pressed
-    /// with `vulcan metabind press` instead.
+    /// its edits, applied to open documents in the editor. A button with
+    /// JavaScript actions (`js`, `inlineJS`) cannot be planned, since its
+    /// scripts write through the vault API: unless `dry_run`, it is pressed
+    /// here, on disk, after checking that no open document has unsaved
+    /// changes, and the plan brings the open documents it changed up to
+    /// date. A dry run runs the scripts read-only.
     pub fn plan_metabind_press(
         &self,
         path: &str,
         selector: &ButtonSelector,
+        dry_run: bool,
     ) -> Result<EditorEditPlan, AppError> {
         let open = self.document(path);
         let source = match open {
@@ -179,10 +241,8 @@ impl EditorSession {
                 Some("js" | "inlineJS")
             )
         });
-        if scripted {
-            return Err(invalid(
-                "this button runs JavaScript; press it with `vulcan metabind press`".to_string(),
-            ));
+        if scripted && !dry_run {
+            return self.press_scripted(path, &source, selector);
         }
         let report = press_metabind_button(
             self.paths(),
@@ -192,20 +252,12 @@ impl EditorSession {
             selector,
             MetaBindPressOptions {
                 dry_run: true,
-                permission_profile: None,
+                permission_profile: self.permission_profile(),
             },
             &mut NoWrites,
         )
         .map_err(|error| AppError::operation_with_code("invalid_request", error))?;
-        let mut plan = EditorEditPlan {
-            action: "metabind_press",
-            report: serde_json::to_value(&report).map_err(AppError::operation)?,
-            disk: Vec::new(),
-            disk_renames: BTreeMap::new(),
-            open: Vec::new(),
-            editor_rename: None,
-            moved: None,
-        };
+        let mut plan = press_plan(&report)?;
         for write in report.writes {
             match self.document(&write.path) {
                 Some(document) if !write.created => plan.open.push(EditorDocumentEdit {
@@ -218,6 +270,72 @@ impl EditorSession {
                     before: (!write.created).then_some(write.before),
                     after: Some(write.after),
                 }),
+            }
+        }
+        Ok(plan)
+    }
+
+    /// Presses a button that runs JavaScript, writing to disk.
+    fn press_scripted(
+        &self,
+        path: &str,
+        source: &str,
+        selector: &ButtonSelector,
+    ) -> Result<EditorEditPlan, AppError> {
+        let mut unsaved = self
+            .documents
+            .iter()
+            .filter(|(open, document)| {
+                std::fs::read_to_string(self.paths().vault_root().join(open))
+                    .map_or(true, |disk| disk != document.text)
+            })
+            .map(|(open, _)| open.clone())
+            .collect::<Vec<_>>();
+        if !unsaved.is_empty() {
+            unsaved.sort();
+            return Err(AppError::operation_with_code(
+                "conflict",
+                format!(
+                    "this button runs JavaScript, which writes to disk; save {} first",
+                    unsaved.join(", ")
+                ),
+            ));
+        }
+        let mut writer = SessionWriter {
+            session: self,
+            written: Vec::new(),
+        };
+        let pressed = press_metabind_button(
+            self.paths(),
+            self.config(),
+            path,
+            source,
+            selector,
+            MetaBindPressOptions {
+                dry_run: false,
+                permission_profile: self.permission_profile(),
+            },
+            &mut writer,
+        );
+        if !writer.written.is_empty() {
+            self.invalidate_cache();
+        }
+        let report = pressed?;
+        let mut plan = press_plan(&report)?;
+        // Scripts may have written open notes too: every open document that
+        // no longer matches the disk is brought up to date.
+        let mut open = self.documents.iter().collect::<Vec<_>>();
+        open.sort_by(|left, right| left.0.cmp(right.0));
+        for (open, document) in open {
+            let Ok(disk) = std::fs::read_to_string(self.paths().vault_root().join(open)) else {
+                continue;
+            };
+            if disk != document.text {
+                plan.open.push(EditorDocumentEdit {
+                    path: open.clone(),
+                    version: document.version,
+                    edits: text_edits(self, &document.text, &disk),
+                });
             }
         }
         Ok(plan)
@@ -330,22 +448,54 @@ mod tests {
         assert_eq!(actions[0].title, "Press bump");
 
         let plan = session
-            .plan_metabind_press("Note.md", &ButtonSelector::Line(4))
+            .plan_metabind_press("Note.md", &ButtonSelector::Line(4), false)
             .unwrap();
         assert!(plan.disk.is_empty());
         assert_eq!(plan.open[0].version, 4);
         assert_eq!(plan.open[0].edits[0].new_text, "2");
+    }
 
-        let scripted =
-            "```meta-bind-button\nlabel: JS\nid: js\naction:\n  type: inlineJS\n  code: 1\n```\n";
-        session.open("Script.md", 1, scripted.into());
-        let error = session
-            .plan_metabind_press("Script.md", &ButtonSelector::Id("js".into()))
-            .unwrap_err();
-        assert!(
-            error.to_string().contains("vulcan metabind press"),
-            "{error}"
+    #[test]
+    fn scripted_buttons_are_pressed_on_disk_once_buffers_are_saved() {
+        let _trust = crate::trust::IsolatedTrust::new();
+        let scripted = concat!(
+            "---\ncount: 1\n---\n",
+            "```meta-bind-button\nlabel: JS\nid: js\nactions:\n",
+            "  - type: updateMetadata\n    bindTarget: count\n    value: 2\n",
+            "  - type: inlineJS\n    code: \"await vault.create('Made.md', 'made')\"\n```\n",
         );
+        let (dir, mut session) = vault(&[
+            (
+                ".vulcan/config.toml",
+                "[metabind]\nenable_js = true\n\n[js_runtime]\ndefault_sandbox = \"fs\"\n",
+            ),
+            ("Script.md", scripted),
+        ]);
+        crate::trust::add_trust(dir.path()).unwrap();
+        session.open("Script.md", 1, format!("{scripted}unsaved\n"));
+        let selector = ButtonSelector::Id("js".into());
+        let error = session
+            .plan_metabind_press("Script.md", &selector, false)
+            .unwrap_err();
+        assert!(error.to_string().contains("save Script.md"), "{error}");
+
+        // A dry run runs the scripts read-only, so this one cannot write.
+        let error = session
+            .plan_metabind_press("Script.md", &selector, true)
+            .unwrap_err();
+        assert!(error.to_string().contains("not allowed"), "{error}");
+        assert!(!dir.path().join("Made.md").exists());
+
+        session.open("Script.md", 2, scripted.into());
+        let plan = session
+            .plan_metabind_press("Script.md", &selector, false)
+            .unwrap();
+        assert!(dir.path().join("Made.md").exists(), "the script ran");
+        let disk = std::fs::read_to_string(dir.path().join("Script.md")).unwrap();
+        assert!(disk.contains("count: 2"), "{disk}");
+        assert!(plan.disk.is_empty());
+        assert_eq!(plan.open[0].path, "Script.md");
+        assert_eq!(plan.open[0].version, 2);
     }
 
     #[test]

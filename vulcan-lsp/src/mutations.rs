@@ -377,7 +377,11 @@ fn execute_command(
                     )))
                 }
             };
-            session.plan_metabind_press(&document("path")?, &selector)?
+            session.plan_metabind_press(
+                &document("path")?,
+                &selector,
+                argument["dryRun"].as_bool() == Some(true),
+            )?
         }
         "vulcan.task.toggle" => {
             let line = argument["line"]

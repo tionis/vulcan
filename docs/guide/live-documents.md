@@ -53,7 +53,7 @@ Health 70%
   `js`/`inlineJS` actions run in a trusted vault with `metabind.enable_js`; Templater actions use
   Vulcan's Templater engine; commands, links, and `input` are reported as Obsidian-only. When an
   action fails, the writes of the actions before it are undone. Editors offer a "Press" code
-  action.
+  action, also for JavaScript buttons once open buffers are saved.
   `meta-bind-embed` blocks embed the note they name.
 - **JS views** (` ```meta-bind-js-view `) run when `metabind.enable_js` is on, wherever DataviewJS
   runs (in the strict sandbox unless the vault is trusted), and never write. `save to {target}`

@@ -344,8 +344,10 @@ with template mutations disabled and follows the existing template trust rules.
 - Meta Bind buttons (`vulcan.metabind.press` with `{ "path", "button"? , "line"?, "dryRun"? }`,
   `line` one-based): on a ` meta-bind-button ` block or a `BUTTON[id]` field, a `Press <label>`
   code action runs the button's actions as `vulcan metabind press` would, applying edits to open
-  buffers (or files when closed). Buttons with `js` or `inlineJS` actions get an
-  `invalid_request` pointing at `vulcan metabind press`.
+  buffers (or files when closed). A button with `js` or `inlineJS` actions writes through the
+  vault API, so it cannot be planned: unless `dryRun` (which runs the scripts read-only), the
+  server presses it on disk, refusing with `conflict` while any open buffer has unsaved changes,
+  and the edit it sends brings each open buffer the press changed up to date.
 - Extract section (`vulcan.section.extract` with `{ "path", "position", "dryRun"? }`, offered as a
   `refactor.extract` code action on a heading line): the heading's section, up to the next heading
   of the same or a higher level, becomes a note named after the heading in the source note's
