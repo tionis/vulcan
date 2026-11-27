@@ -501,8 +501,8 @@ fn ignored_senders_are_counted_within_a_bound() {
 
 /// `minutes` from now as a `⏰` wall-clock time in UTC.
 fn remind_at(minutes: i64) -> String {
-    (chrono::Utc::now() + chrono::Duration::minutes(minutes))
-        .format("%Y-%m-%d %H:%M")
+    (jiff::Timestamp::now() + jiff::SignedDuration::from_mins(minutes))
+        .strftime("%Y-%m-%d %H:%M")
         .to_string()
 }
 
@@ -898,7 +898,9 @@ fn sync_alerts_reach_alert_users_of_the_wiki_only() {
 fn digests_arrive_once_a_day() {
     let fake = Fake::default();
     let fixture = fixture(&serve(&fake), None, "unrestricted");
-    let today = chrono::Utc::now().date_naive();
+    let today = jiff::Timestamp::now()
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .date();
     std::fs::write(
         fixture.vault.join(".vulcan/config.toml"),
         "[tasks.reminders]\ntimezone = \"UTC\"\n",
@@ -1016,7 +1018,11 @@ fn replies_with_a_time_snooze_reminders_and_move_tasks() {
     fake.reply(OWNER, bank, "tomorrow 9:00");
     let edits = fake.wait_for("editMessageText", 1);
     assert_eq!(edits[0]["message_id"], json!(bank));
-    let tomorrow = (chrono::Utc::now() + chrono::Duration::days(1)).date_naive();
+    let tomorrow = jiff::Timestamp::now()
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .date()
+        .tomorrow()
+        .unwrap();
     let calls = std::fs::read_to_string(fixture.vault.join("Calls.md")).unwrap();
     assert!(
         calls.contains(&format!("Call the bank ⏰ {tomorrow} 09:00")),

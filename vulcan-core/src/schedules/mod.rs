@@ -10,10 +10,10 @@
 pub mod time;
 
 use crate::paths::VaultPaths;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use time::{parse_interval, parse_timezone, CronExpression, Trigger};
+use time::{parse_interval, parse_timezone, timezone_name, CronExpression, Trigger};
 
 pub const SCHEDULE_SCHEMA_VERSION: u32 = 1;
 const MAX_JOBS: usize = 256;
@@ -88,7 +88,7 @@ impl ScheduleJob {
     /// missed during downtime, suspend, or a forward clock jump coalesce into
     /// one run, and a backward jump repeats nothing.
     #[must_use]
-    pub fn due(&self, watermark: DateTime<Utc>, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    pub fn due(&self, watermark: Timestamp, now: Timestamp) -> Option<Timestamp> {
         self.trigger
             .latest_at_or_before(now)
             .filter(|occurrence| *occurrence > watermark)
@@ -96,7 +96,7 @@ impl ScheduleJob {
 
     /// The next `count` occurrences after `after`.
     #[must_use]
-    pub fn next_occurrences(&self, after: DateTime<Utc>, count: usize) -> Vec<DateTime<Utc>> {
+    pub fn next_occurrences(&self, after: Timestamp, count: usize) -> Vec<Timestamp> {
         let mut occurrences = Vec::with_capacity(count);
         let mut cursor = after;
         while occurrences.len() < count {
@@ -122,11 +122,15 @@ fn trigger_json(trigger: &Trigger) -> serde_json::Value {
         Trigger::Every {
             every_seconds,
             anchor,
-        } => serde_json::json!({ "every_seconds": every_seconds, "anchor": anchor.to_rfc3339() }),
+        } => {
+            serde_json::json!({ "every_seconds": every_seconds, "anchor": time::rfc3339(*anchor, &jiff::tz::TimeZone::UTC) })
+        }
         Trigger::Cron {
             expression,
             timezone,
-        } => serde_json::json!({ "cron": expression.source(), "timezone": timezone.name() }),
+        } => {
+            serde_json::json!({ "cron": expression.source(), "timezone": timezone_name(timezone) })
+        }
     }
 }
 
@@ -446,18 +450,16 @@ fn parse_trigger(raw: RawTrigger) -> Result<Trigger, String> {
             }
             let every_seconds = parse_interval(&every).map_err(|error| error.to_string())?;
             let anchor = match raw.anchor {
-                None => DateTime::<Utc>::UNIX_EPOCH,
+                None => Timestamp::UNIX_EPOCH,
                 Some(anchor) => {
                     let text = match anchor {
                         toml::Value::Datetime(datetime) => datetime.to_string(),
                         toml::Value::String(text) => text,
                         other => other.to_string(),
                     };
-                    DateTime::parse_from_rfc3339(&text)
-                        .map_err(|_| {
-                            format!("`anchor` must be a date-time with an offset, such as 2026-01-01T00:00:00Z, not `{text}`")
-                        })?
-                        .with_timezone(&Utc)
+                    text.parse::<Timestamp>().map_err(|_| {
+                        format!("`anchor` must be a date-time with an offset, such as 2026-01-01T00:00:00Z, not `{text}`")
+                    })?
                 }
             };
             Ok(Trigger::Every {
@@ -690,15 +692,48 @@ limits = { max_runtime_seconds = 120, retries = 2 }
     }
 
     #[test]
+    fn revision_text_keeps_the_chrono_era_format() {
+        // Revisions hash this JSON; it is what chrono's `to_rfc3339` and
+        // chrono-tz's `name` produced, so existing watermarks stay valid.
+        let every = Trigger::Every {
+            every_seconds: 900,
+            anchor: "2026-01-01T01:00:00+01:00".parse().unwrap(),
+        };
+        assert_eq!(
+            trigger_json(&every),
+            serde_json::json!({ "every_seconds": 900, "anchor": "2026-01-01T00:00:00+00:00" })
+        );
+        for (text, expected) in [
+            ("2026-01-01T00:00:00.5Z", "2026-01-01T00:00:00.500+00:00"),
+            (
+                "2026-01-01T00:00:00.000250Z",
+                "2026-01-01T00:00:00.000250+00:00",
+            ),
+            (
+                "2026-01-01T00:00:00.000000007Z",
+                "2026-01-01T00:00:00.000000007+00:00",
+            ),
+        ] {
+            assert_eq!(
+                time::rfc3339(text.parse().unwrap(), &jiff::tz::TimeZone::UTC),
+                expected
+            );
+        }
+        for name in ["Europe/Berlin", "UTC", "America/New_York", "US/Eastern"] {
+            let cron = Trigger::Cron {
+                expression: CronExpression::parse("30 2 * * *").unwrap(),
+                timezone: parse_timezone(name).unwrap(),
+            };
+            assert_eq!(trigger_json(&cron)["timezone"], name);
+        }
+    }
+
+    #[test]
     fn missed_occurrences_coalesce_and_clock_jumps_repeat_nothing() {
         let (_temporary, paths) = vault(JOB);
         let set = load_schedules(&paths);
         let rescan = set.job("rescan").unwrap();
-        let at = |text: &str| {
-            DateTime::parse_from_rfc3339(text)
-                .unwrap()
-                .with_timezone(&Utc)
-        };
+        let at = |text: &str| text.parse::<Timestamp>().unwrap();
         let activated = at("2026-03-04T10:07:00Z");
         assert_eq!(
             rescan.due(activated, activated),

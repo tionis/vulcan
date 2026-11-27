@@ -10,7 +10,8 @@
 use crate::registry::{WikiRegistration, WikiRegistry};
 use crate::shutdown::ShutdownSignal;
 use crate::worker_gate::HostedWorkerGate;
-use chrono::{DateTime, TimeZone, Utc};
+use jiff::tz::TimeZone;
+use jiff::Timestamp;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -362,12 +363,12 @@ impl Scheduler {
     #[allow(clippy::too_many_lines)]
     pub fn tick(
         &mut self,
-        now: DateTime<Utc>,
+        now: Timestamp,
         vaults: &[ScheduledVault],
         registry: &WikiRegistry,
         gate: Option<&Arc<HostedWorkerGate>>,
-    ) -> Option<DateTime<Utc>> {
-        let now_ms = now.timestamp_millis();
+    ) -> Option<Timestamp> {
+        let now_ms = now.as_millisecond();
         self.collect_finished(now_ms);
         if !self.recovered {
             self.recover(vaults, now_ms);
@@ -397,7 +398,7 @@ impl Scheduler {
                 running.cancellation.cancel();
             }
         }
-        let mut next: Option<DateTime<Utc>> = None;
+        let mut next: Option<Timestamp> = None;
         for vault in vaults {
             let vault_id = vault_key(&vault.registration);
             for job in &vault.jobs {
@@ -412,7 +413,7 @@ impl Scheduler {
                         continue;
                     }
                 };
-                let watermark = Utc.timestamp_millis_opt(watermark).single().unwrap_or(now);
+                let watermark = Timestamp::from_millisecond(watermark).unwrap_or(now);
                 if let Some(upcoming) = job.trigger.next_after(watermark.max(now)) {
                     next = Some(next.map_or(upcoming, |next| next.min(upcoming)));
                 }
@@ -444,7 +445,7 @@ impl Scheduler {
                     vault: vault_id.clone(),
                     job_id: job.id.clone(),
                     revision: job.revision.clone(),
-                    scheduled_ms: occurrence.timestamp_millis(),
+                    scheduled_ms: occurrence.as_millisecond(),
                     manual: false,
                 };
                 match self.ledger.claim(&key, now_ms) {
@@ -634,13 +635,13 @@ impl Scheduler {
     }
 
     /// Asks every run to stop and waits for them.
-    pub fn shutdown(mut self, now: DateTime<Utc>) {
+    pub fn shutdown(mut self, now: Timestamp) {
         for running in self.running.values() {
             running.cancellation.cancel();
         }
         while !self.running.is_empty() {
             thread::sleep(Duration::from_millis(50));
-            self.collect_finished(now.timestamp_millis());
+            self.collect_finished(now.as_millisecond());
         }
     }
 
@@ -663,11 +664,11 @@ pub fn run_scheduler_service(
     let mut scheduler = Scheduler::open(state_root, device_id)?;
     while !stop.is_cancelled() {
         let registrations = registry.poll().map_err(|error| error.to_string())?.vaults;
-        let now = Utc::now();
-        let vaults = scheduled_vaults(&registrations, scheduler.ledger(), now.timestamp_millis());
+        let now = Timestamp::now();
+        let vaults = scheduled_vaults(&registrations, scheduler.ledger(), now.as_millisecond());
         let next = scheduler.tick(now, &vaults, registry, gate);
         let wait = next
-            .and_then(|next| (next - Utc::now()).to_std().ok())
+            .and_then(|next| Duration::try_from(next.duration_since(Timestamp::now())).ok())
             .unwrap_or(RELOAD_INTERVAL)
             .min(RELOAD_INTERVAL)
             .max(Duration::from_millis(200));
@@ -679,7 +680,7 @@ pub fn run_scheduler_service(
         };
         stop.wait_timeout(wait);
     }
-    scheduler.shutdown(Utc::now());
+    scheduler.shutdown(Timestamp::now());
     Ok(())
 }
 
@@ -693,15 +694,16 @@ pub struct OccurrenceTimes {
 }
 
 #[must_use]
-pub fn occurrence_times(job: &ScheduleJob, instant: DateTime<Utc>) -> OccurrenceTimes {
+pub fn occurrence_times(job: &ScheduleJob, instant: Timestamp) -> OccurrenceTimes {
+    use vulcan_core::schedules::time::{rfc3339, timezone_name, Trigger};
     let timezone = match &job.trigger {
-        vulcan_core::schedules::time::Trigger::Cron { timezone, .. } => *timezone,
-        vulcan_core::schedules::time::Trigger::Every { .. } => chrono_tz::UTC,
+        Trigger::Cron { timezone, .. } => timezone.clone(),
+        Trigger::Every { .. } => TimeZone::UTC,
     };
     OccurrenceTimes {
-        utc: instant.to_rfc3339(),
-        local: instant.with_timezone(&timezone).to_rfc3339(),
-        timezone: timezone.name().to_string(),
+        utc: rfc3339(instant, &TimeZone::UTC),
+        local: rfc3339(instant, &timezone),
+        timezone: timezone_name(&timezone).to_string(),
     }
 }
 
@@ -754,7 +756,7 @@ pub fn schedule_status(
     ceiling: Option<&str>,
     device_id: Option<&str>,
     state_root: &Path,
-    now: DateTime<Utc>,
+    now: Timestamp,
     trust: Option<&TrustTarget<'_>>,
 ) -> Result<ScheduleStatusReport, String> {
     let resolution = trust.map(TrustTarget::resolve).transpose()?;
@@ -863,7 +865,7 @@ pub fn run_manually(
         ));
     };
     let mut ledger = ScheduleLedger::open(state_root).map_err(|error| error.to_string())?;
-    let now_ms = Utc::now().timestamp_millis();
+    let now_ms = Timestamp::now().as_millisecond();
     let key = OccurrenceKey {
         vault: vault.to_string(),
         job_id: job.id.clone(),
@@ -875,7 +877,7 @@ pub fn run_manually(
         .claim(&key, now_ms)
         .map_err(|error| error.to_string())?;
     let result = run_job(job, context);
-    let finished = Utc::now().timestamp_millis();
+    let finished = Timestamp::now().as_millisecond();
     let (state, outcome) = match &result {
         Ok(summary) => (OccurrenceState::Succeeded, summary.clone()),
         Err(error) => (OccurrenceState::Failed, error.clone()),
@@ -949,12 +951,12 @@ mod tests {
         )
     }
 
-    fn at(seconds: i64) -> DateTime<Utc> {
-        Utc.timestamp_opt(1_800_000_000 + seconds, 0).unwrap()
+    fn at(seconds: i64) -> Timestamp {
+        Timestamp::from_second(1_800_000_000 + seconds).unwrap()
     }
 
     /// Ticks at `now` until no run is in progress, as the service would.
-    fn settle(scheduler: &mut Scheduler, fixture: &Fixture, now: DateTime<Utc>) {
+    fn settle(scheduler: &mut Scheduler, fixture: &Fixture, now: Timestamp) {
         tick(scheduler, fixture, now, None);
         drain(scheduler, now);
     }
@@ -963,24 +965,24 @@ mod tests {
     fn tick(
         scheduler: &mut Scheduler,
         fixture: &Fixture,
-        now: DateTime<Utc>,
+        now: Timestamp,
         gate: Option<&Arc<HostedWorkerGate>>,
     ) {
         let vaults = scheduled_vaults(
             &fixture.registry.load().unwrap().vaults,
             scheduler.ledger(),
-            now.timestamp_millis(),
+            now.as_millisecond(),
         );
         scheduler.tick(now, &vaults, &fixture.registry, gate);
     }
 
     /// Records runs as they finish until none is in progress.
-    fn drain(scheduler: &mut Scheduler, now: DateTime<Utc>) {
+    fn drain(scheduler: &mut Scheduler, now: Timestamp) {
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
         while !scheduler.running.is_empty() {
             assert!(std::time::Instant::now() < deadline, "a run never finished");
             thread::sleep(Duration::from_millis(20));
-            scheduler.collect_finished(now.timestamp_millis());
+            scheduler.collect_finished(now.as_millisecond());
         }
     }
 
@@ -1058,7 +1060,7 @@ mod tests {
         let runs = history(&fixture, "rescan");
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].state, OccurrenceState::Succeeded, "{runs:?}");
-        assert_eq!(runs[0].scheduled_ms, at(60).timestamp_millis());
+        assert_eq!(runs[0].scheduled_ms, at(60).as_millisecond());
         assert!(
             fixture.vault.join(".vulcan/cache.db").exists(),
             "it scanned"
@@ -1071,7 +1073,7 @@ mod tests {
         settle(&mut scheduler, &fixture, at(665));
         let runs = history(&fixture, "rescan");
         assert_eq!(runs.len(), 2);
-        assert_eq!(runs[0].scheduled_ms, at(660).timestamp_millis());
+        assert_eq!(runs[0].scheduled_ms, at(660).as_millisecond());
         // A clock that jumps back repeats nothing.
         settle(&mut scheduler, &fixture, at(400));
         assert_eq!(history(&fixture, "rescan").len(), 2);
@@ -1113,7 +1115,7 @@ mod tests {
         settle(&mut scheduler, &fixture, at(61 + 100));
         let first = history(&fixture, "rescan")
             .into_iter()
-            .find(|run| run.scheduled_ms == at(60).timestamp_millis())
+            .find(|run| run.scheduled_ms == at(60).as_millisecond())
             .unwrap();
         assert_eq!(first.attempt, 2, "no retries remain");
     }
@@ -1330,7 +1332,7 @@ mod tests {
             let mut ledger = ScheduleLedger::open(&fixture.state).unwrap();
             for job in &jobs {
                 ledger
-                    .watermark(&vault, job, at(0).timestamp_millis())
+                    .watermark(&vault, job, at(0).as_millisecond())
                     .unwrap();
                 assert!(ledger
                     .claim(
@@ -1338,10 +1340,10 @@ mod tests {
                             vault: vault.clone(),
                             job_id: job.id.clone(),
                             revision: job.revision.clone(),
-                            scheduled_ms: at(60).timestamp_millis(),
+                            scheduled_ms: at(60).as_millisecond(),
                             manual: false,
                         },
-                        at(60).timestamp_millis(),
+                        at(60).as_millisecond(),
                     )
                     .unwrap());
             }
@@ -1406,7 +1408,7 @@ mod tests {
         let runs = history(&fixture, "rescan");
         assert_eq!(runs.len(), 2, "{runs:?}");
         assert_eq!(runs[0].state, OccurrenceState::Succeeded, "{runs:?}");
-        assert_eq!(runs[0].scheduled_ms, at(120).timestamp_millis());
+        assert_eq!(runs[0].scheduled_ms, at(120).as_millisecond());
         assert_ne!(runs[0].revision, runs[1].revision);
 
         // A malformed reload runs nothing until it is fixed; the unchanged
@@ -1418,7 +1420,7 @@ mod tests {
         settle(&mut scheduler, &fixture, at(250));
         let runs = history(&fixture, "rescan");
         assert_eq!(runs.len(), 3, "{runs:?}");
-        assert_eq!(runs[0].scheduled_ms, at(240).timestamp_millis());
+        assert_eq!(runs[0].scheduled_ms, at(240).as_millisecond());
         settle(&mut scheduler, &fixture, at(365));
         assert_eq!(history(&fixture, "rescan").len(), 4);
     }
@@ -1462,7 +1464,7 @@ mod tests {
         assert_eq!(history_in(&fixture, &fixture.state, "rescan").len(), 2);
         let runs_b = history_in(&fixture, &state_b, "rescan");
         assert_eq!(runs_b.len(), 1, "{runs_b:?}");
-        assert_eq!(runs_b[0].scheduled_ms, at(180).timestamp_millis());
+        assert_eq!(runs_b[0].scheduled_ms, at(180).as_millisecond());
 
         // Reassigned to `b` alone while `a` is offline: `b` keeps running it
         // under the new definition from when it first sees it, and `a`, back
@@ -1477,7 +1479,7 @@ mod tests {
         settle(&mut b, &fixture, at(245));
         let runs_b = history_in(&fixture, &state_b, "rescan");
         assert_eq!(runs_b.len(), 2, "{runs_b:?}");
-        assert_eq!(runs_b[0].scheduled_ms, at(240).timestamp_millis());
+        assert_eq!(runs_b[0].scheduled_ms, at(240).as_millisecond());
         assert_ne!(runs_b[0].revision, runs_b[1].revision);
         settle(&mut a, &fixture, at(665));
         assert_eq!(history_in(&fixture, &fixture.state, "rescan").len(), 2);
@@ -1553,7 +1555,7 @@ mod tests {
             .unwrap();
         tick(&mut scheduler, &fixture, at(61), None);
         thread::sleep(Duration::from_millis(300));
-        scheduler.collect_finished(at(61).timestamp_millis());
+        scheduler.collect_finished(at(61).as_millisecond());
         assert!(scheduler.is_running(&vault, "rescan"));
         assert!(!fixture.vault.join(".vulcan/cache.db").exists());
         drop(manual);

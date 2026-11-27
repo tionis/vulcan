@@ -5,8 +5,9 @@
 //! scheduler's clock is injected and DST, downtime, and clock jumps are
 //! tested without real time.
 
-use chrono::{DateTime, Duration, LocalResult, NaiveDate, NaiveDateTime, TimeZone, Utc};
-use chrono_tz::Tz;
+use jiff::civil::{Date, DateTime};
+use jiff::tz::{AmbiguousOffset, TimeZone};
+use jiff::{SignedDuration, Span, Timestamp};
 use std::fmt::{Display, Formatter};
 
 /// The shortest and longest interval a job may use.
@@ -22,56 +23,62 @@ pub enum Trigger {
     /// Every `every_seconds`, at `anchor + k × every`.
     Every {
         every_seconds: i64,
-        anchor: DateTime<Utc>,
+        anchor: Timestamp,
     },
     Cron {
         expression: CronExpression,
-        timezone: Tz,
+        timezone: TimeZone,
     },
 }
 
 impl Trigger {
     /// The first occurrence strictly after `instant`.
     #[must_use]
-    pub fn next_after(&self, instant: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    pub fn next_after(&self, instant: Timestamp) -> Option<Timestamp> {
         match self {
             Self::Every {
                 every_seconds,
                 anchor,
             } => {
                 let step = *every_seconds;
-                let elapsed = (instant - *anchor).num_seconds();
+                let elapsed = instant.duration_since(*anchor).as_secs();
                 let steps = if elapsed < 0 {
                     0
                 } else {
                     elapsed.div_euclid(step) + 1
                 };
-                Some(*anchor + Duration::seconds(steps * step))
+                anchor
+                    .checked_add(SignedDuration::from_secs(steps.checked_mul(step)?))
+                    .ok()
             }
             Self::Cron {
                 expression,
                 timezone,
-            } => expression.next_after(instant, *timezone),
+            } => expression.next_after(instant, timezone),
         }
     }
 
     /// The latest occurrence at or before `instant`.
     #[must_use]
-    pub fn latest_at_or_before(&self, instant: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    pub fn latest_at_or_before(&self, instant: Timestamp) -> Option<Timestamp> {
         match self {
             Self::Every {
                 every_seconds,
                 anchor,
             } => {
-                let elapsed = (instant - *anchor).num_seconds();
-                (elapsed >= 0).then(|| {
-                    *anchor + Duration::seconds(elapsed.div_euclid(*every_seconds) * every_seconds)
-                })
+                let elapsed = instant.duration_since(*anchor).as_secs();
+                if elapsed < 0 {
+                    return None;
+                }
+                let steps = elapsed.div_euclid(*every_seconds);
+                anchor
+                    .checked_add(SignedDuration::from_secs(steps * every_seconds))
+                    .ok()
             }
             Self::Cron {
                 expression,
                 timezone,
-            } => expression.latest_at_or_before(instant, *timezone),
+            } => expression.latest_at_or_before(instant, timezone),
         }
     }
 }
@@ -156,13 +163,12 @@ impl CronExpression {
         &self.source
     }
 
-    fn matches_day(&self, date: NaiveDate) -> bool {
-        use chrono::Datelike;
+    fn matches_day(&self, date: Date) -> bool {
         if self.months & (1 << date.month()) == 0 {
             return false;
         }
         let day_of_month = self.days_of_month & (1 << date.day()) != 0;
-        let day_of_week = self.days_of_week & (1 << date.weekday().num_days_from_sunday()) != 0;
+        let day_of_week = self.days_of_week & (1 << date.weekday().to_sunday_zero_offset()) != 0;
         match (self.day_of_month_restricted, self.day_of_week_restricted) {
             (true, true) => day_of_month || day_of_week,
             (true, false) => day_of_month,
@@ -172,25 +178,25 @@ impl CronExpression {
     }
 
     /// The matching local times of one day, earliest first.
-    fn times_of_day(&self) -> impl DoubleEndedIterator<Item = (u32, u32)> + '_ {
-        (0..24u32)
+    fn times_of_day(&self) -> impl DoubleEndedIterator<Item = (i8, i8)> + '_ {
+        (0..24i8)
             .filter(|hour| self.hours & (1 << hour) != 0)
             .flat_map(move |hour| {
-                (0..60u32)
+                (0..60i8)
                     .filter(|minute| self.minutes & (1 << minute) != 0)
                     .map(move |minute| (hour, minute))
             })
     }
 
-    fn next_after(&self, instant: DateTime<Utc>, timezone: Tz) -> Option<DateTime<Utc>> {
-        let start = instant.with_timezone(&timezone).date_naive();
+    fn next_after(&self, instant: Timestamp, timezone: &TimeZone) -> Option<Timestamp> {
+        let start = instant.to_zoned(timezone.clone()).date();
         for offset in 0..CRON_SEARCH_DAYS {
-            let date = start + Duration::days(offset);
+            let date = start.checked_add(Span::new().days(offset)).ok()?;
             if !self.matches_day(date) {
                 continue;
             }
             for (hour, minute) in self.times_of_day() {
-                let local = date.and_hms_opt(hour, minute, 0)?;
+                let local = date.at(hour, minute, 0, 0);
                 if let Some(occurrence) = resolve_local(local, timezone) {
                     if occurrence > instant {
                         return Some(occurrence);
@@ -201,15 +207,15 @@ impl CronExpression {
         None
     }
 
-    fn latest_at_or_before(&self, instant: DateTime<Utc>, timezone: Tz) -> Option<DateTime<Utc>> {
-        let start = instant.with_timezone(&timezone).date_naive();
+    fn latest_at_or_before(&self, instant: Timestamp, timezone: &TimeZone) -> Option<Timestamp> {
+        let start = instant.to_zoned(timezone.clone()).date();
         for offset in 0..CRON_SEARCH_DAYS {
-            let date = start - Duration::days(offset);
+            let date = start.checked_sub(Span::new().days(offset)).ok()?;
             if !self.matches_day(date) {
                 continue;
             }
             for (hour, minute) in self.times_of_day().rev() {
-                let local = date.and_hms_opt(hour, minute, 0)?;
+                let local = date.at(hour, minute, 0, 0);
                 if let Some(occurrence) = resolve_local(local, timezone) {
                     if occurrence <= instant {
                         return Some(occurrence);
@@ -224,26 +230,19 @@ impl CronExpression {
 /// The instant a local wall-clock time names. A repeated time (fall back)
 /// is its first occurrence, so it fires once. A time inside a gap (spring
 /// forward) moves to the first valid instant after the gap.
-fn resolve_local(local: NaiveDateTime, timezone: Tz) -> Option<DateTime<Utc>> {
-    match timezone.from_local_datetime(&local) {
-        LocalResult::Single(time) => Some(time.with_timezone(&Utc)),
-        LocalResult::Ambiguous(first, _) => Some(first.with_timezone(&Utc)),
-        LocalResult::None => {
-            // Gaps last at most a few hours and end on a whole minute in
-            // every real zone, so the first local minute that exists is the
-            // first instant after the gap.
-            let mut probe = local;
-            for _ in 0..(4 * 60) {
-                probe += Duration::minutes(1);
-                if let LocalResult::Single(time) | LocalResult::Ambiguous(time, _) =
-                    timezone.from_local_datetime(&probe)
-                {
-                    return Some(time.with_timezone(&Utc));
-                }
-            }
-            None
+fn resolve_local(local: DateTime, timezone: &TimeZone) -> Option<Timestamp> {
+    // Gaps last at most a few hours and end on a whole minute in every real
+    // zone, so the first local minute that exists is the first instant after
+    // the gap.
+    let mut probe = local;
+    for _ in 0..=(4 * 60) {
+        let ambiguous = timezone.to_ambiguous_timestamp(probe);
+        if !matches!(ambiguous.offset(), AmbiguousOffset::Gap { .. }) {
+            return ambiguous.earlier().ok();
         }
+        probe = probe.checked_add(SignedDuration::from_mins(1)).ok()?;
     }
+    None
 }
 
 /// Parses one cron field into a bit set over `low..=high`.
@@ -318,19 +317,45 @@ impl Display for ScheduleTimeError {
 impl std::error::Error for ScheduleTimeError {}
 
 /// Parses an IANA time-zone name such as `Europe/Berlin` or `UTC`.
-pub fn parse_timezone(name: &str) -> Result<Tz, ScheduleTimeError> {
-    name.parse::<Tz>()
-        .map_err(|_| ScheduleTimeError::Timezone(name.to_string()))
+pub fn parse_timezone(name: &str) -> Result<TimeZone, ScheduleTimeError> {
+    crate::timefmt::time_zone(name).ok_or_else(|| ScheduleTimeError::Timezone(name.to_string()))
+}
+
+/// An instant as RFC 3339 in `timezone`, with a numeric offset (`+00:00`
+/// in UTC) and 0, 3, 6, or 9 fraction digits: the text chrono's
+/// `to_rfc3339` produced. Job revisions hash it, so it must not change.
+#[must_use]
+pub fn rfc3339(instant: Timestamp, timezone: &TimeZone) -> String {
+    let zoned = instant.to_zoned(timezone.clone());
+    let nanos = instant.subsec_nanosecond();
+    let fraction = if nanos == 0 {
+        String::new()
+    } else if nanos % 1_000_000 == 0 {
+        format!(".{:03}", nanos / 1_000_000)
+    } else if nanos % 1_000 == 0 {
+        format!(".{:06}", nanos / 1_000)
+    } else {
+        format!(".{nanos:09}")
+    };
+    format!(
+        "{}{fraction}{}",
+        zoned.strftime("%Y-%m-%dT%H:%M:%S"),
+        zoned.strftime("%:z")
+    )
+}
+
+/// The IANA name of a zone from [`parse_timezone`].
+#[must_use]
+pub fn timezone_name(timezone: &TimeZone) -> &str {
+    timezone.iana_name().unwrap_or("UTC")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn utc(text: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(text)
-            .unwrap()
-            .with_timezone(&Utc)
+    fn utc(text: &str) -> Timestamp {
+        text.parse().unwrap()
     }
 
     fn cron(expression: &str, timezone: &str) -> Trigger {

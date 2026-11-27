@@ -79,7 +79,7 @@ impl ReminderTimezone {
     /// The IANA timezone `name`, such as `Europe/Berlin`.
     #[must_use]
     pub fn named(name: &str) -> Option<Self> {
-        TimeZone::get(name).ok().map(Self)
+        vulcan_core::timefmt::time_zone(name).map(Self)
     }
 
     /// The device's local timezone.

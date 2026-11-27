@@ -1,5 +1,6 @@
 use crate::AppError;
-use chrono::{Datelike, Months, NaiveDate, TimeDelta, Weekday};
+use jiff::civil::{Date, Weekday};
+use jiff::Span;
 use serde::Serialize;
 use serde_json::Value;
 use std::fs;
@@ -87,10 +88,10 @@ pub fn normalize_date_argument_at(date: Option<&str>, today: &str) -> Result<Str
     else {
         return Ok(today.to_string());
     };
-    let anchor = NaiveDate::parse_from_str(today, "%Y-%m-%d")
+    let anchor = Date::strptime("%Y-%m-%d", today)
         .map_err(|error| AppError::operation(format!("invalid reference date {today}: {error}")))?;
     if let Some(resolved) = resolve_relative_date(&value, anchor) {
-        return Ok(resolved.format("%Y-%m-%d").to_string());
+        return Ok(resolved.strftime("%Y-%m-%d").to_string());
     }
     let timestamp = parse_date_like_string(&value).ok_or_else(|| {
         AppError::operation(format!(
@@ -101,18 +102,18 @@ pub fn normalize_date_argument_at(date: Option<&str>, today: &str) -> Result<Str
     Ok(format!("{year:04}-{month:02}-{day:02}"))
 }
 
-fn resolve_relative_date(value: &str, today: NaiveDate) -> Option<NaiveDate> {
+fn resolve_relative_date(value: &str, today: Date) -> Option<Date> {
     match value {
         "today" => return Some(today),
-        "yesterday" => return today.pred_opt(),
-        "tomorrow" => return today.succ_opt(),
+        "yesterday" => return today.yesterday().ok(),
+        "tomorrow" => return today.tomorrow().ok(),
         _ => {}
     }
     if let Some((direction, weekday)) = value.split_once(char::is_whitespace) {
-        let weekday = weekday.trim().parse::<Weekday>().ok()?;
+        let weekday = parse_weekday(weekday.trim())?;
         return match direction {
-            "last" => Some(step_to_weekday(today, weekday, false)),
-            "next" => Some(step_to_weekday(today, weekday, true)),
+            "last" => step_to_weekday(today, weekday, false),
+            "next" => step_to_weekday(today, weekday, true),
             _ => None,
         };
     }
@@ -120,7 +121,7 @@ fn resolve_relative_date(value: &str, today: NaiveDate) -> Option<NaiveDate> {
 }
 
 /// `+N`, `-N`, `-Nd`, `+Nw`, `-Nm`: signed day, week, or month offsets.
-fn resolve_offset_date(value: &str, today: NaiveDate) -> Option<NaiveDate> {
+fn resolve_offset_date(value: &str, today: Date) -> Option<Date> {
     let (negative, rest) = match value.as_bytes().first()? {
         b'+' => (false, &value[1..]),
         b'-' => (true, &value[1..]),
@@ -133,30 +134,42 @@ fn resolve_offset_date(value: &str, today: NaiveDate) -> Option<NaiveDate> {
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    let amount = digits.parse::<u32>().ok()?;
-    if unit == 'm' {
-        let months = Months::new(amount);
-        return if negative {
-            today.checked_sub_months(months)
-        } else {
-            today.checked_add_months(months)
-        };
-    }
-    let days = i64::from(amount) * if unit == 'w' { 7 } else { 1 };
-    let delta = TimeDelta::try_days(if negative { -days } else { days })?;
-    today.checked_add_signed(delta)
+    let amount = i64::from(digits.parse::<u32>().ok()?);
+    let amount = if negative { -amount } else { amount };
+    // Month steps clamp to the month's last day (31 January + 1m is the
+    // 28th or 29th of February).
+    let span = match unit {
+        'm' => Span::new().try_months(amount).ok()?,
+        'w' => Span::new().try_days(amount.checked_mul(7)?).ok()?,
+        _ => Span::new().try_days(amount).ok()?,
+    };
+    today.checked_add(span).ok()
+}
+
+/// A weekday name or its three-letter abbreviation, in lower case.
+fn parse_weekday(name: &str) -> Option<Weekday> {
+    Some(match name {
+        "monday" | "mon" => Weekday::Monday,
+        "tuesday" | "tue" => Weekday::Tuesday,
+        "wednesday" | "wed" => Weekday::Wednesday,
+        "thursday" | "thu" => Weekday::Thursday,
+        "friday" | "fri" => Weekday::Friday,
+        "saturday" | "sat" => Weekday::Saturday,
+        "sunday" | "sun" => Weekday::Sunday,
+        _ => return None,
+    })
 }
 
 /// The nearest `weekday` strictly before (`forward == false`) or after `today`.
-fn step_to_weekday(today: NaiveDate, weekday: Weekday, forward: bool) -> NaiveDate {
-    let today_index = i64::from(today.weekday().num_days_from_monday());
-    let target_index = i64::from(weekday.num_days_from_monday());
+fn step_to_weekday(today: Date, weekday: Weekday, forward: bool) -> Option<Date> {
+    let today_index = i64::from(today.weekday().to_monday_zero_offset());
+    let target_index = i64::from(weekday.to_monday_zero_offset());
     let distance = if forward {
         (target_index - today_index - 1).rem_euclid(7) + 1
     } else {
         -((today_index - target_index - 1).rem_euclid(7) + 1)
     };
-    today + TimeDelta::days(distance)
+    today.checked_add(Span::new().days(distance)).ok()
 }
 
 pub fn resolve_periodic_target(

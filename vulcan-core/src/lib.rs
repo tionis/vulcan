@@ -118,6 +118,7 @@ pub mod suggestions;
 pub mod tasknotes;
 pub mod tasks;
 pub mod textbundle;
+pub mod timefmt;
 pub mod vault_discovery;
 #[cfg(feature = "vectors")]
 pub mod vector;

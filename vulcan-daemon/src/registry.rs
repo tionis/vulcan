@@ -1936,7 +1936,7 @@ fn validate_telegram_bot_config(bot: &DaemonTelegramBotConfig) -> Result<(), Reg
             }
         }
         if let Some(digest) = &user.digest {
-            if chrono::NaiveTime::parse_from_str(digest, "%H:%M").is_err() {
+            if jiff::civil::Time::strptime("%H:%M", digest).is_err() {
                 return Err(RegistryError::InvalidDaemonSetting(format!(
                     "bot user {}'s digest time `{digest}` must be HH:MM",
                     user.telegram_id

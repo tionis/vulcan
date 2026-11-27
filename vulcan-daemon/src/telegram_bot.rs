@@ -1405,7 +1405,7 @@ impl Bot<'_> {
 /// The file a message carries, with the name to save it under: the
 /// sender's for documents, otherwise one made from the kind and time.
 fn attachment_of(message: &TelegramMessage) -> Option<(&TelegramFileRef, String)> {
-    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    let stamp = jiff::Timestamp::now().strftime("%Y%m%d-%H%M%S");
     let named = |file: &TelegramFileRef, kind: &str, extension: &str| {
         file.file_name
             .clone()

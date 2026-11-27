@@ -111,7 +111,7 @@ pub(crate) fn handle_schedule_command(
     command: &ScheduleCommand,
 ) -> Result<(), CliError> {
     let context = schedule_context(cli, paths)?;
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     match command {
         ScheduleCommand::List | ScheduleCommand::Show { .. } => {
             list(cli, paths, &context, command, now)
@@ -131,7 +131,7 @@ fn list(
     paths: &VaultPaths,
     context: &ScheduleContext,
     command: &ScheduleCommand,
-    now: chrono::DateTime<chrono::Utc>,
+    now: jiff::Timestamp,
 ) -> Result<(), CliError> {
     let report = schedule_status(
         paths,
@@ -192,7 +192,7 @@ fn next(
     context: &ScheduleContext,
     id: &str,
     count: usize,
-    now: chrono::DateTime<chrono::Utc>,
+    now: jiff::Timestamp,
 ) -> Result<(), CliError> {
     let job = find_job(paths, context, id)?;
     let occurrences = job
@@ -224,8 +224,10 @@ fn history(cli: &Cli, context: &ScheduleContext, id: &str, limit: usize) -> Resu
         println!("No recorded runs of `{id}`.");
     }
     for run in history {
-        let scheduled = chrono::DateTime::from_timestamp_millis(run.scheduled_ms)
-            .map_or_default(|instant| instant.to_rfc3339());
+        let scheduled =
+            jiff::Timestamp::from_millisecond(run.scheduled_ms).map_or_default(|instant| {
+                vulcan_core::schedules::time::rfc3339(instant, &jiff::tz::TimeZone::UTC)
+            });
         println!(
             "{scheduled} {:?}{} attempt {}{}",
             run.state,
@@ -332,9 +334,9 @@ fn trust(
     cli: &Cli,
     context: &ScheduleContext,
     command: &ScheduleTrustCommand,
-    now: chrono::DateTime<chrono::Utc>,
+    now: jiff::Timestamp,
 ) -> Result<(), CliError> {
-    let now_ms = now.timestamp_millis();
+    let now_ms = now.as_millisecond();
     match command {
         ScheduleTrustCommand::Status => trust_status(cli, context),
         ScheduleTrustCommand::Enable {
@@ -604,8 +606,9 @@ fn print_job(job: &JobStatus) {
         println!("  not authorized: {error}");
     }
     if let Some(last) = &job.last_success {
-        let at = chrono::DateTime::from_timestamp_millis(last.started_ms)
-            .map_or_default(|instant| instant.to_rfc3339());
+        let at = jiff::Timestamp::from_millisecond(last.started_ms).map_or_default(|instant| {
+            vulcan_core::schedules::time::rfc3339(instant, &jiff::tz::TimeZone::UTC)
+        });
         println!("  last success: {at}");
     }
     if let Some(last) = &job.last_failure {
