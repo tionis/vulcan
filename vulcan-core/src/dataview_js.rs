@@ -2240,13 +2240,69 @@ function __vulcanDataviewSettingsLocalZone() {
   }
 }
 
+// Zone offsets in minutes, by zone, clock (instant or wall), and day:
+// fixed-offset zones are worked out here, and a named zone asks the zone
+// database for each day it sees. A day whose start, middle, and end agree
+// keeps one offset; a day with a transition asks again for every time.
+const __vulcanZoneNames = new Map();
+const __vulcanFixedOffsets = new Map();
+const __vulcanOffsetCache = new Map();
+const __vulcanTransitionDay = Symbol("transition day");
+
+function __vulcanFixedOffset(name) {
+  let offset = __vulcanFixedOffsets.get(name);
+  if (offset === undefined) {
+    const fixed = name === "UTC" ? null : /^UTC([+-])(\d{1,2})(?::(\d{2}))?$/.exec(name);
+    offset =
+      name === "UTC"
+        ? 0
+        : fixed
+          ? (fixed[1] === "-" ? -1 : 1) * (Number(fixed[2]) * 60 + Number(fixed[3] ?? 0))
+          : null;
+    __vulcanFixedOffsets.set(name, offset);
+  }
+  return offset;
+}
+
+function __vulcanZoneOffset(zone, millis, wall) {
+  const fixed = __vulcanFixedOffset(zone);
+  if (fixed !== null) return fixed;
+  const day = Math.floor(millis / 86400000);
+  const key = `${zone}|${wall ? "w" : "i"}|${day}`;
+  let offset = __vulcanOffsetCache.get(key);
+  if (offset === undefined) {
+    if (__vulcanOffsetCache.size >= 10000) __vulcanOffsetCache.clear();
+    const start = day * 86400000;
+    const first = __vulcan_zone_offset(zone, start, wall);
+    offset =
+      first === __vulcan_zone_offset(zone, start + 43200000, wall) &&
+      first === __vulcan_zone_offset(zone, start + 86399999, wall)
+        ? first
+        : __vulcanTransitionDay;
+    __vulcanOffsetCache.set(key, offset);
+  }
+  return offset === __vulcanTransitionDay ? __vulcan_zone_offset(zone, millis, wall) : offset;
+}
+
 // A zone as Luxon names it, or null when Luxon would not know it.
 function __vulcanZoneName(zone) {
   if (zone == null || zone === "local" || zone === "system" || zone === "default") {
     return __vulcanLocalZone;
   }
   const text = typeof zone === "string" ? zone : zone?.name;
-  if (typeof text !== "string" || __vulcan_zone_offset(text, 0, false) == null) {
+  if (typeof text !== "string") {
+    return null;
+  }
+  let name = __vulcanZoneNames.get(text);
+  if (name === undefined) {
+    name = __vulcanUncachedZoneName(text);
+    __vulcanZoneNames.set(text, name);
+  }
+  return name;
+}
+
+function __vulcanUncachedZoneName(text) {
+  if (__vulcan_zone_offset(text, 0, false) == null) {
     return null;
   }
   if (/^(utc|z|gmt)$/i.test(text.trim())) {
@@ -2263,9 +2319,14 @@ function __vulcanZoneName(zone) {
 }
 
 class VulcanDateTime {
-  constructor(date, zone = __vulcanLocalZone) {
+  // `offset`, when given, is the zone's offset at this instant, which an
+  // instant knows even where the clock is set back and its wall-clock time
+  // comes twice.
+  constructor(date, zone = __vulcanLocalZone, offset = undefined) {
     this._date = new Date(date.getTime());
     this._zone = zone;
+    this.__offsetFor = offset === undefined ? undefined : this._date.getTime();
+    this.__offset = offset;
   }
 
   // The same zone at another wall-clock time.
@@ -2279,8 +2340,8 @@ class VulcanDateTime {
     if (name === null || !Number.isFinite(Number(millis))) {
       return new VulcanDateTime(new Date(NaN), name ?? String(zone));
     }
-    const offset = __vulcan_zone_offset(name, Number(millis), false) ?? 0;
-    return new VulcanDateTime(new Date(Number(millis) + offset * 60000), name);
+    const offset = __vulcanZoneOffset(name, Number(millis), false) ?? 0;
+    return new VulcanDateTime(new Date(Number(millis) + offset * 60000), name, offset);
   }
 
   static now() {
@@ -2483,7 +2544,8 @@ class VulcanDateTime {
       date.setUTCDate(Math.min(day, lastDay));
     }
     date.setUTCDate(date.getUTCDate() + duration.weeks * 7 + duration.days);
-    const time = duration.set({ years: 0, quarters: 0, months: 0, weeks: 0, days: 0 }).toMillis();
+    const time =
+      duration.hours * 3600000 + duration.minutes * 60000 + duration.seconds * 1000 + duration.milliseconds;
     const calendar = this.__at(date);
     return time === 0 ? calendar : VulcanDateTime.__fromEpoch(calendar.toMillis() + time, this._zone);
   }
@@ -2657,7 +2719,7 @@ class VulcanDateTime {
   get offset() {
     if (this.__offset === undefined || this.__offsetFor !== this._date.getTime()) {
       this.__offsetFor = this._date.getTime();
-      this.__offset = __vulcan_zone_offset(this._zone, this._date.getTime(), true) ?? 0;
+      this.__offset = __vulcanZoneOffset(this._zone, this._date.getTime(), true) ?? 0;
     }
     return this.__offset;
   }
@@ -2694,9 +2756,14 @@ function __vulcanParseDataviewDate(text, withZone = false) {
   if (!match) {
     return null;
   }
-  const [year, month, day = 1, hour = 0, minute = 0, second = 0, millisecond = 0] = match
-    .slice(1, 8)
-    .map((part) => (part === undefined ? undefined : Number(part)));
+  const part = (index, fallback) => (match[index] === undefined ? fallback : Number(match[index]));
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = part(3, 1);
+  const hour = part(4, 0);
+  const minute = part(5, 0);
+  const second = part(6, 0);
+  const millisecond = part(7, 0);
   const date = new Date(Date.UTC(year, month - 1, day, hour, minute, second, millisecond));
   // Luxon refuses out-of-range parts rather than rolling them over.
   if (
@@ -2744,10 +2811,13 @@ function __vulcanDurationFactor(larger, smaller) {
   );
 }
 
+const __vulcanDurationUnitNames = new Map(
+  __vulcanDurationUnits.flatMap((plural) => [[plural, plural], [plural.slice(0, -1), plural]])
+);
+
 function __vulcanDurationUnit(unit) {
-  const name = String(unit);
-  const plural = name.endsWith("s") ? name : `${name}s`;
-  if (!__vulcanDurationUnits.includes(plural)) {
+  const plural = __vulcanDurationUnitNames.get(String(unit));
+  if (plural === undefined) {
     throw new Error(`Invalid unit ${unit}`);
   }
   return plural;
@@ -2806,15 +2876,15 @@ class VulcanDuration {
     return this.values[__vulcanDurationUnit(unit)] ?? 0;
   }
 
-  get years() { return this.get("years"); }
-  get quarters() { return this.get("quarters"); }
-  get months() { return this.get("months"); }
-  get weeks() { return this.get("weeks"); }
-  get days() { return this.get("days"); }
-  get hours() { return this.get("hours"); }
-  get minutes() { return this.get("minutes"); }
-  get seconds() { return this.get("seconds"); }
-  get milliseconds() { return this.get("milliseconds"); }
+  get years() { return this.values.years ?? 0; }
+  get quarters() { return this.values.quarters ?? 0; }
+  get months() { return this.values.months ?? 0; }
+  get weeks() { return this.values.weeks ?? 0; }
+  get days() { return this.values.days ?? 0; }
+  get hours() { return this.values.hours ?? 0; }
+  get minutes() { return this.values.minutes ?? 0; }
+  get seconds() { return this.values.seconds ?? 0; }
+  get milliseconds() { return this.values.milliseconds ?? 0; }
   get isValid() { return true; }
 
   toObject() {
@@ -10489,6 +10559,9 @@ globalThis.this = dv.current();
                             DateTime.fromISO("2026-01-01T10:00:00+05:00", { setZone: true }).toISO()],
                   dst: [spring.plus({ hours: 1 }).toISO(), spring.plus({ days: 1 }).toISO(), spring.isInDST,
                         summer.isInDST],
+                  transitions: [spring.offset, DateTime.fromObject({ year: 2026, month: 3, day: 29, hour: 3 }).offset,
+                                DateTime.fromMillis(Date.UTC(2026, 9, 25, 0, 30)).offset,
+                                DateTime.fromMillis(Date.UTC(2026, 9, 25, 1, 30)).offset],
                   ordered: dv.array([summer, fixed]).sort().map((date) => date.zoneName).array(),
                   formatted: [summer.toFormat("HH:mm ZZ z"), dv.func.dateformat(summer, "yyyy-MM-dd HH:mm")],
                   file: [file.mtime.toISO(), file.mday.toISO(), file.mtime.zoneName],
@@ -10514,6 +10587,7 @@ globalThis.this = dv.current();
                     "fromMillis": "2026-01-02T00:30:00.000+01:00",
                     "fromISO": ["2026-01-01T06:00:00.000+01:00", "2026-01-01T10:00:00.000+05:00"],
                     "dst": ["2026-03-29T03:30:00.000+02:00", "2026-03-30T01:30:00.000+02:00", false, true],
+                    "transitions": [60, 120, 120, 60],
                     "ordered": ["UTC+5:30", "Europe/Berlin"],
                     "formatted": ["10:00 +02:00 Europe/Berlin", "2026-07-01 10:00"],
                     "file": ["2026-01-02T00:30:00.000+01:00", "2026-01-02T00:00:00.000+01:00", "Europe/Berlin"],
