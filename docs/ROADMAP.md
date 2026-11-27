@@ -8916,6 +8916,7 @@ Design: `docs/specs/editor-integration.md`, sections "`vulcan.vim`" and "Other e
 - [x] `[numerals]` config (off by default) and settings import; `docs/guide/live-documents.md`, skills, tests.
 - [x] Engine cost: build-time QuickJS bytecode for mathjs and the prelude, a checked typed-function sort patch, and per-thread engine reuse that discards engines an expression changed (`createUnit`, `config`, `import`).
 - [x] `numerals eval` and `metabind list` route to a resident daemon (`--route daemon|auto`), whose warm engines answer in about 50 ms instead of 0.6 to 0.8 s.
+- [x] The daemon evaluates routed live fields on one long-lived thread (tokio's blocking threads exit when idle, taking their engines along) and loads each Numerals vault's engine when the vault registers.
 - [x] `.vulcan/numerals-cache` keeps evaluated notes keyed by everything evaluation reads, so an unchanged note does not load mathjs again.
 
 ## Phase 9.43: MCP redesign

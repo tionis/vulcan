@@ -334,7 +334,10 @@ Engine cost. Loading mathjs dominates evaluation, so:
   released.
 - Each thread keeps up to two loaded engines, keyed by the `[numerals]` settings and
   `[js_runtime]` limits, and reuses them for later notes, so the language server, the daemon, and
-  renders of many notes pay the load once. Note state (metadata, `$` globals, `@prev`) is reset per
+  renders of many notes pay the load once. The daemon answers routed `numerals eval` and
+  `metabind list` reads on one long-lived thread (tokio's blocking threads exit when idle, and
+  their engines with them), and loads the engine of each registered vault that enables Numerals
+  when it registers. Note state (metadata, `$` globals, `@prev`) is reset per
   note. An engine is discarded instead of reused when a call was interrupted or ran out of memory,
   or when an expression changed mathjs itself (`createUnit(...)`, `config(...)`, `import(...)`), so
   one note's units or settings never reach another.

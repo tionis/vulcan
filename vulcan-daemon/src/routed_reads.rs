@@ -55,6 +55,7 @@ impl RoutedVault {
         tracker: Arc<VaultScanTracker>,
         permissions_profile: Option<String>,
     ) -> Self {
+        live_fields::prewarm(&paths);
         Self {
             session: NoteStoreSession::new(paths.clone()),
             graph: RetainedGraph::default(),
@@ -239,19 +240,108 @@ pub struct RoutedNoteRead {
     pub refresh: bool,
 }
 
-/// Answer a routed single-note read from the vault's fresh cache.
+/// Answer a routed single-note read from the vault's fresh cache. Live
+/// fields (`numerals eval`, `metabind list`) are evaluated on the
+/// [`live_fields`] thread, whose mathjs engines stay loaded between reads.
 pub fn routed_note_read(
     vault: &RoutedVault,
     read: &RoutedNoteRead,
 ) -> Result<vulcan_app::routed::note::NoteReadAnswer, RoutedReadError> {
+    use vulcan_app::routed::note::{run_note_read, NoteReadRequest};
     let guard = prepare_read(vault, read.permissions.as_deref(), read.refresh)?;
-    vulcan_app::routed::note::run_note_read(
-        &vault.paths,
-        &read.request,
-        &guard,
-        read.permissions.as_deref(),
-    )
-    .map_err(|error| RoutedReadError::Failed(error.to_string()))
+    let live = matches!(
+        read.request,
+        NoteReadRequest::Numerals { .. } | NoteReadRequest::Metabind { .. }
+    );
+    if !live {
+        return run_note_read(
+            &vault.paths,
+            &read.request,
+            &guard,
+            read.permissions.as_deref(),
+        )
+        .map_err(|error| RoutedReadError::Failed(error.to_string()));
+    }
+    let paths = vault.paths.clone();
+    let read = read.clone();
+    live_fields::run(move || {
+        run_note_read(&paths, &read.request, &guard, read.permissions.as_deref())
+            .map_err(|error| RoutedReadError::Failed(error.to_string()))
+    })?
+}
+
+/// The thread that evaluates live fields. Numerals and Meta Bind math keep
+/// their loaded mathjs engines per thread, and loading one is most of the
+/// cost of a read; tokio's blocking threads exit when idle, so these reads
+/// run on one thread that lives as long as the daemon.
+pub(crate) mod live_fields {
+    use std::sync::mpsc::{channel, Sender};
+    use std::sync::{Mutex, OnceLock};
+
+    use super::RoutedReadError;
+
+    type Job = Box<dyn FnOnce() + Send>;
+
+    fn worker() -> &'static Mutex<Sender<Job>> {
+        static WORKER: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
+        WORKER.get_or_init(|| {
+            let (sender, receiver) = channel::<Job>();
+            std::thread::Builder::new()
+                .name("vulcan-live-fields".to_string())
+                // mathjs needs more stack than a default thread's 2 MB in
+                // debug builds; renders get 16 MB elsewhere too.
+                .stack_size(16 * 1024 * 1024)
+                .spawn(move || {
+                    for job in receiver {
+                        job();
+                    }
+                })
+                .expect("the live-fields thread should start");
+            Mutex::new(sender)
+        })
+    }
+
+    /// Runs `job` on the live-fields thread and waits for its result.
+    pub(crate) fn run<T: Send + 'static>(
+        job: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, RoutedReadError> {
+        let (sender, receiver) = channel();
+        let job: Job = Box::new(move || {
+            // A panicking evaluation reports as a failure, and the thread
+            // carries on with the next read.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+            let _ = sender.send(result);
+        });
+        worker()
+            .lock()
+            .map_err(|_| RoutedReadError::Unavailable("the live-fields thread failed".to_string()))?
+            .send(job)
+            .map_err(|_| {
+                RoutedReadError::Unavailable("the live-fields thread stopped".to_string())
+            })?;
+        match receiver.recv() {
+            Ok(Ok(result)) => Ok(result),
+            Ok(Err(_)) => Err(RoutedReadError::Failed(
+                "evaluating the note's live fields panicked".to_string(),
+            )),
+            Err(_) => Err(RoutedReadError::Unavailable(
+                "the live-fields thread stopped".to_string(),
+            )),
+        }
+    }
+
+    /// Loads a vault's Numerals engine ahead of its first read, when the
+    /// vault enables Numerals.
+    pub(crate) fn prewarm(paths: &vulcan_core::VaultPaths) {
+        let paths = paths.clone();
+        let job: Job = Box::new(move || {
+            let config = vulcan_core::load_vault_config(&paths).config;
+            vulcan_core::numerals::prewarm(&config);
+        });
+        if let Ok(worker) = worker().lock() {
+            let _ = worker.send(job);
+        }
+    }
 }
 
 /// The checks every routed read passes before it runs: the registration's
@@ -376,4 +466,59 @@ pub fn routed_search(
     )?);
     search::run_search(&vault.paths, &search.query, filter.as_ref())
         .map_err(|error| RoutedReadError::Failed(error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vulcan_app::routed::note::{NoteReadAnswer, NoteReadRequest};
+
+    #[test]
+    fn live_field_reads_reuse_the_engine_the_daemon_loaded() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("vault");
+        std::fs::create_dir_all(root.join(".vulcan")).unwrap();
+        std::fs::write(
+            root.join(".vulcan/config.toml"),
+            "[numerals]\nenabled = true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Live.md"),
+            "---\nlevel: 2\n---\n`VIEW[{level} * 3]`\n\n```math\n2 + 3\n```\n",
+        )
+        .unwrap();
+        let paths = VaultPaths::new(&root);
+        vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Full).unwrap();
+        let vault = RoutedVault::new(paths, Arc::new(VaultScanTracker::default()), None);
+        // Runs after the prewarm the registration queued.
+        let before = live_fields::run(vulcan_core::numerals::engine_loads_on_this_thread).unwrap();
+        assert!(before >= 1, "registering a Numerals vault loads its engine");
+        for _ in 0..3 {
+            for request in [
+                NoteReadRequest::Numerals {
+                    path: "Live.md".to_string(),
+                },
+                NoteReadRequest::Metabind {
+                    path: "Live.md".to_string(),
+                },
+            ] {
+                let answer = routed_note_read(
+                    &vault,
+                    &RoutedNoteRead {
+                        request,
+                        permissions: None,
+                        refresh: false,
+                    },
+                )
+                .unwrap();
+                assert!(matches!(
+                    answer,
+                    NoteReadAnswer::Numerals(_) | NoteReadAnswer::Metabind(_)
+                ));
+            }
+        }
+        let after = live_fields::run(vulcan_core::numerals::engine_loads_on_this_thread).unwrap();
+        assert_eq!(after, before, "every read reused the loaded engine");
+    }
 }

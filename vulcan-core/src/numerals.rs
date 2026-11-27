@@ -771,6 +771,13 @@ pub fn prewarm(config: &crate::config::VaultConfig) {
     }
 }
 
+/// How many mathjs engines this thread has loaded, for hosts that keep a
+/// thread's engines warm (the daemon) and their tests.
+#[must_use]
+pub fn engine_loads_on_this_thread() -> usize {
+    engine::loads()
+}
+
 /// A mathjs engine for one render's Meta Bind math views, started on
 /// first use; see [`crate::metabind`].
 pub struct MathEvaluator {
@@ -827,7 +834,6 @@ mod engine {
     }
 
     /// How many engines this thread has loaded.
-    #[cfg(test)]
     pub(super) fn loads() -> usize {
         LOADS.with(Cell::get)
     }
