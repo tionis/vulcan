@@ -10,8 +10,6 @@ use crate::query::{
     QueryNamedExpression, QueryOrderKey, QuerySelection, QuerySource, QuerySummarySpec,
     StructuredQueryPlan,
 };
-use chrono::{DateTime, Utc};
-use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -179,7 +177,7 @@ pub fn compile_mdbase_prepared_query(
     let query = serde_json::from_value::<PortableQuery>(value.clone())
         .map_err(|error| query_error("invalid_query", error.to_string(), None, None))?;
     if let Some(timezone) = query.timezone.as_deref() {
-        timezone.parse::<Tz>().map_err(|_| {
+        crate::timefmt::time_zone(timezone).ok_or_else(|| {
             query_error(
                 "invalid_query",
                 format!("`{timezone}` is not an IANA timezone identifier"),
@@ -306,7 +304,7 @@ impl MdbasePreparedQuery {
         types: &MdbaseTypeRegistry,
         id_field: &str,
         collection_timezone: Option<&str>,
-        now: DateTime<Utc>,
+        now: jiff::Timestamp,
         metrics: &mut MdbaseQueryExecutionMetrics,
     ) -> Result<MdbaseQueryResult, MdbaseQueryError> {
         *metrics = MdbaseQueryExecutionMetrics::default();
@@ -401,7 +399,7 @@ impl MdbasePreparedQuery {
         types: &MdbaseTypeRegistry,
         id_field: &str,
         collection_timezone: Option<&str>,
-        now: DateTime<Utc>,
+        now: jiff::Timestamp,
     ) -> Result<MdbaseQueryResult, MdbaseQueryError> {
         execute_prepared_query(
             records,
@@ -517,7 +515,7 @@ pub fn execute_mdbase_query(
     plan: &StructuredQueryPlan,
     id_field: &str,
     collection_timezone: Option<&str>,
-    now: DateTime<Utc>,
+    now: jiff::Timestamp,
 ) -> Result<MdbaseQueryResult, MdbaseQueryError> {
     MdbasePreparedQuery::new(plan).execute(records, types, id_field, collection_timezone, now)
 }
@@ -529,7 +527,7 @@ fn execute_prepared_query(
     plan: &StructuredQueryPlan,
     link_index: &QueryLinkIndex<'_>,
     collection_timezone: Option<&str>,
-    now: DateTime<Utc>,
+    now: jiff::Timestamp,
     engine: &QueryPrograms,
     work: &mut QueryExecutionWork<'_>,
 ) -> Result<MdbaseQueryResult, MdbaseQueryError> {
@@ -597,7 +595,7 @@ fn execute_prepared_query(
 fn query_clock(
     plan: &StructuredQueryPlan,
     collection_timezone: Option<&str>,
-    now: DateTime<Utc>,
+    now: jiff::Timestamp,
 ) -> Result<MdbaseCelClock, MdbaseQueryError> {
     let timezone =
         crate::mdbase::mdbase_timezone_or_default(plan.timezone.as_deref().or(collection_timezone));
@@ -715,7 +713,7 @@ impl MdbasePreparedQuery {
     pub(super) fn clock(
         &self,
         collection_timezone: Option<&str>,
-        now: DateTime<Utc>,
+        now: jiff::Timestamp,
     ) -> Result<MdbaseCelClock, MdbaseQueryError> {
         query_clock(&self.plan, collection_timezone, now)
     }
@@ -1569,7 +1567,7 @@ mod tests {
             BTreeSet::from(["b.md".to_string()]),
         );
         let types = MdbaseTypeRegistry::default();
-        let now = Utc::now();
+        let now = jiff::Timestamp::now();
         let mut metrics = MdbaseQueryExecutionMetrics::default();
         assert_eq!(
             prepared
@@ -1689,7 +1687,7 @@ mod tests {
             &plan,
             "id",
             None,
-            Utc::now(),
+            jiff::Timestamp::now(),
         )
         .unwrap();
         assert_eq!(
@@ -1781,7 +1779,9 @@ mod tests {
             ]
         }))
         .unwrap();
-        let result = execute_mdbase_query(&records, &types, &plan, "id", None, Utc::now()).unwrap();
+        let result =
+            execute_mdbase_query(&records, &types, &plan, "id", None, jiff::Timestamp::now())
+                .unwrap();
         assert_eq!(result.diagnostics, []);
         assert_eq!(
             result.results[0].values,
@@ -1826,9 +1826,7 @@ mod tests {
                 .collect(),
         };
         let types = MdbaseTypeRegistry::default();
-        let now = DateTime::parse_from_rfc3339("2026-06-14T08:15:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let now = "2026-06-14T08:15:00Z".parse::<jiff::Timestamp>().unwrap();
         for uncached in [true, false] {
             let mut prepared = MdbasePreparedQuery::new(&plan);
             prepared.programs.uncached = uncached;
@@ -1888,9 +1886,7 @@ mod tests {
             (20, "2026-06-14T23:15:00Z", "Europe/Berlin"),
             (3, "2026-06-16T08:15:00Z", "UTC"),
         ] {
-            let now = DateTime::parse_from_rfc3339(timestamp)
-                .unwrap()
-                .with_timezone(&Utc);
+            let now = timestamp.parse::<jiff::Timestamp>().unwrap();
             let records = MdbaseRecordSet {
                 records: (0..size)
                     .map(|i| record(&format!("{i}.md"), &format!("Title {i}"), "open"))
@@ -1968,7 +1964,7 @@ mod tests {
             eager.programs.eager_links = true;
             let types = MdbaseTypeRegistry::default();
             let links = QueryLinkIndex::new(&records, "id");
-            let now = Utc::now();
+            let now = jiff::Timestamp::now();
             let actual = execute_prepared_query(
                 &records,
                 &types,
@@ -2002,7 +1998,7 @@ mod tests {
         let mut eager = compile_mdbase_prepared_query(&query).unwrap();
         eager.programs.eager_links = true;
         let types = MdbaseTypeRegistry::default();
-        let now = Utc::now();
+        let now = jiff::Timestamp::now();
         for title in [Some("Before"), None, Some("Replacement")] {
             let mut records = MdbaseRecordSet {
                 records: vec![record("source.md", "Source", "open")],
@@ -2053,7 +2049,7 @@ mod tests {
         let mut eager = compile_mdbase_prepared_query(&query).unwrap();
         eager.programs.eager_links = true;
         let types = MdbaseTypeRegistry::default();
-        let now = Utc::now();
+        let now = jiff::Timestamp::now();
         let mut records = MdbaseRecordSet {
             records: vec![record("a.md", "A", "open")],
         };
@@ -2111,9 +2107,7 @@ mod tests {
         let mut uncached = MdbasePreparedQuery::new(&plan);
         uncached.programs.uncached = true;
         let types = MdbaseTypeRegistry::default();
-        let now = DateTime::parse_from_rfc3339("2026-06-14T08:15:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let now = "2026-06-14T08:15:00Z".parse::<jiff::Timestamp>().unwrap();
         for count in [0, 1, 20, 3, 0] {
             let records = MdbaseRecordSet {
                 records: (0..count)
@@ -2156,9 +2150,7 @@ mod tests {
             ("2026-06-14T23:15:00Z", "Changed", "Europe/Berlin"),
             ("2026-06-16T08:15:00Z", "New", "UTC"),
         ] {
-            let now = DateTime::parse_from_rfc3339(timestamp)
-                .unwrap()
-                .with_timezone(&Utc);
+            let now = timestamp.parse::<jiff::Timestamp>().unwrap();
             let records = MdbaseRecordSet {
                 records: vec![record("visible.md", title, "open")],
             };
@@ -2192,7 +2184,7 @@ mod tests {
         .unwrap();
         let prepared = MdbasePreparedQuery::new(&plan);
         let types = MdbaseTypeRegistry::default();
-        let now = Utc::now();
+        let now = jiff::Timestamp::now();
         let mut records = MdbaseRecordSet {
             records: vec![record("context.md", "Visible", "open")],
         };
@@ -2229,7 +2221,7 @@ mod tests {
         plan.filter = Some(cel_expression("broken(".to_string()));
         let prepared = MdbasePreparedQuery::new(&plan);
         let types = MdbaseTypeRegistry::default();
-        let now = Utc::now();
+        let now = jiff::Timestamp::now();
         prepared
             .execute(
                 &MdbaseRecordSet { records: vec![] },
@@ -2286,9 +2278,9 @@ mod tests {
             "offset": 0
         }))
         .expect("query compiles");
-        let now = DateTime::parse_from_rfc3339("2026-06-14T08:15:00Z")
-            .expect("timestamp")
-            .with_timezone(&Utc);
+        let now = "2026-06-14T08:15:00Z"
+            .parse::<jiff::Timestamp>()
+            .expect("timestamp");
 
         let result = execute_mdbase_query(
             &records,

@@ -2,9 +2,8 @@
 
 use super::{load_collection_authorized, load_query_records, registry_diagnostics};
 use crate::AppError;
-use chrono::{DateTime, Utc};
 use serde::Serialize;
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 use vulcan_core::mdbase::{
     compile_mdbase_prepared_query, MdbaseCachedLoadMetrics, MdbaseQueryResult,
 };
@@ -66,7 +65,7 @@ pub fn build_mdbase_query_report_profiled(
         let prepared = time(&mut metrics.query_preparation_seconds, || {
             compile_mdbase_prepared_query(query).map_err(AppError::from)
         })?;
-        let now = DateTime::<Utc>::from(SystemTime::now());
+        let now = jiff::Timestamp::now();
         let mut indexed = super::try_indexed_query(paths, &loaded, filter, &prepared, now, metrics);
         if indexed.is_none() && metrics.indexed.freshness_miss {
             // Bring the cache up to date incrementally, then serve the indexed

@@ -1,6 +1,5 @@
 use super::*;
 use crate::mdbase::*;
-use chrono::TimeZone;
 use std::fs;
 use vulcan_core::mdbase::{
     list_mdbase_write_outbox, load_mdbase_collection, load_mdbase_record, load_mdbase_type_registry,
@@ -20,8 +19,12 @@ fn fixture(policy: &str, collection: &str) -> (tempfile::TempDir, VaultPaths) {
     (dir, paths)
 }
 
-fn now() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 9, 13, 23, 30, 0).unwrap()
+fn now() -> jiff::Timestamp {
+    jiff::civil::date(2026, 9, 13)
+        .at(23, 30, 0, 0)
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .unwrap()
+        .timestamp()
 }
 
 fn request(
@@ -56,7 +59,7 @@ fn apply(paths: &VaultPaths, plan: &MdbaseWritePlanReport, key: &str) -> MdbaseW
             no_commit: true,
             verbosity: Verbosity::Quiet,
         },
-        now() + chrono::Duration::seconds(2),
+        now() + jiff::SignedDuration::from_secs(2),
     )
     .unwrap()
 }

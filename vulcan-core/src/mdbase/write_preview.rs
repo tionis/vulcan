@@ -4,7 +4,6 @@ use super::{
 };
 use crate::paths::secure_read_to_string;
 use crate::permissions::PermissionFilter;
-use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,8 +20,8 @@ pub struct MdbaseWritePreviewRequest {
     pub caller_id: String,
     pub instance_id: String,
     pub operation: String,
-    pub issued_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub issued_at: jiff::Timestamp,
+    pub expires_at: jiff::Timestamp,
     pub permission_revision: String,
     pub config_revision: String,
     pub changes: Vec<MdbaseWritePreviewChangeRequest>,
@@ -50,7 +49,7 @@ pub struct MdbaseWritePreviewVerification<'a> {
     pub operation: &'a str,
     pub permission_revision: &'a str,
     pub config_revision: &'a str,
-    pub now: DateTime<Utc>,
+    pub now: jiff::Timestamp,
     /// Fingerprint-proven revisions that spare re-reading unchanged records.
     pub known_revisions: Option<&'a super::MdbaseKnownRevisions>,
 }
@@ -290,9 +289,8 @@ pub fn verify_mdbase_write_preview_with_control_filter(
             "mdbase write preview is not bound to this caller, instance, and operation",
         ));
     }
-    let expires_at = DateTime::parse_from_rfc3339(&preview.expires_at)
-        .map_err(|_| MdbaseWritePreviewError::new("preview_invalid", "invalid preview expiry"))?
-        .with_timezone(&Utc);
+    let expires_at = crate::timefmt::parse_rfc3339(&preview.expires_at)
+        .ok_or_else(|| MdbaseWritePreviewError::new("preview_invalid", "invalid preview expiry"))?;
     if verification.now >= expires_at {
         return Err(MdbaseWritePreviewError::new(
             "preview_expired",
@@ -548,16 +546,14 @@ pub(crate) fn preview_digest_for_test(preview: &MdbaseWritePreview) -> String {
     preview_digest(preview).expect("test preview serializes")
 }
 
-fn timestamp(value: DateTime<Utc>) -> String {
-    value.to_rfc3339_opts(SecondsFormat::Secs, true)
+fn timestamp(value: jiff::Timestamp) -> String {
+    value.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::mdbase::load_mdbase_collection;
-    use chrono::Duration;
-    use chrono::TimeZone;
     use std::fs;
     use tempfile::tempdir;
 
@@ -589,7 +585,11 @@ mod tests {
     fn preview_capture_and_verification_enforce_control_filter() {
         use crate::permissions::{PathPermission, ResourceSpecifier};
         let (directory, collection) = fixture();
-        let now = Utc.with_ymd_and_hms(2026, 9, 13, 12, 0, 0).unwrap();
+        let now = jiff::civil::date(2026, 9, 13)
+            .at(12, 0, 0, 0)
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .unwrap()
+            .timestamp();
         let complete = PermissionFilter::new(PathPermission {
             allow: vec![ResourceSpecifier::All],
             deny: Vec::new(),
@@ -655,14 +655,14 @@ mod tests {
         .unwrap();
     }
 
-    fn request(now: DateTime<Utc>) -> MdbaseWritePreviewRequest {
+    fn request(now: jiff::Timestamp) -> MdbaseWritePreviewRequest {
         MdbaseWritePreviewRequest {
             plan_id: "01k4mk7j28dawhqbf8jvx4q2p8".to_string(),
             caller_id: "caller".to_string(),
             instance_id: "instance".to_string(),
             operation: "update".to_string(),
             issued_at: now,
-            expires_at: now + Duration::minutes(5),
+            expires_at: now + jiff::SignedDuration::from_mins(5),
             permission_revision: "grant:v1".to_string(),
             config_revision: "config:v1".to_string(),
             changes: vec![MdbaseWritePreviewChangeRequest {
@@ -682,7 +682,7 @@ mod tests {
     fn verify(
         collection: &MdbaseCollection,
         preview: &MdbaseWritePreview,
-        now: DateTime<Utc>,
+        now: jiff::Timestamp,
     ) -> Result<(), MdbaseWritePreviewError> {
         verify_mdbase_write_preview(
             collection,
@@ -959,9 +959,13 @@ mod tests {
             "permission_denied"
         );
         assert_eq!(
-            verify(&collection, &preview, now + Duration::minutes(5))
-                .unwrap_err()
-                .code,
+            verify(
+                &collection,
+                &preview,
+                now + jiff::SignedDuration::from_mins(5)
+            )
+            .unwrap_err()
+            .code,
             "preview_expired"
         );
 
@@ -979,14 +983,23 @@ mod tests {
     #[test]
     fn matched_types_are_normalized_and_integrity_bound() {
         let (_directory, collection) = fixture();
-        let now = Utc.with_ymd_and_hms(2026, 9, 8, 12, 0, 0).unwrap();
+        let now = jiff::civil::date(2026, 9, 8)
+            .at(12, 0, 0, 0)
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .unwrap()
+            .timestamp();
         let mut request = request(now);
         request.matched_types = vec![" task ".to_string(), "task".to_string()];
         let mut preview = build_mdbase_write_preview(&collection, request).expect("preview");
         assert_eq!(preview.matched_types, vec!["task"]);
 
         preview.matched_types.push("secret".to_string());
-        let error = verify(&collection, &preview, now + Duration::minutes(1)).unwrap_err();
+        let error = verify(
+            &collection,
+            &preview,
+            now + jiff::SignedDuration::from_mins(1),
+        )
+        .unwrap_err();
         assert_eq!(error.code, "preview_invalid");
     }
 }

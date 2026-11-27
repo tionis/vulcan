@@ -611,7 +611,7 @@ fn benchmark_structural_writes(paths: &VaultPaths, samples: usize) {
     let mut latencies = Vec::new();
     for index in 0..=samples * 2 {
         let create = index % 2 == 0;
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let start = Instant::now();
         let plan = plan_mdbase_write(
             paths,
@@ -641,10 +641,7 @@ fn benchmark_structural_writes(paths: &VaultPaths, samples: usize) {
             paths,
             &plan,
             &MdbaseWriteExecutionOptions {
-                idempotency_key: format!(
-                    "structural-{}-{index}",
-                    now.timestamp_nanos_opt().unwrap()
-                ),
+                idempotency_key: format!("structural-{}-{index}", now.as_nanosecond()),
                 no_commit: true,
                 verbosity: Verbosity::Quiet,
             },
@@ -690,7 +687,7 @@ fn benchmark_writes(
     let original = std::fs::read_to_string(paths.vault_root().join(path)).unwrap();
     let mut latencies = Vec::new();
     let write = |index: usize, after: String| {
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let start = Instant::now();
         let plan = plan_mdbase_write(
             paths,
@@ -717,10 +714,7 @@ fn benchmark_writes(
             paths,
             &plan,
             &MdbaseWriteExecutionOptions {
-                idempotency_key: format!(
-                    "benchmark-{}-{index}",
-                    now.timestamp_nanos_opt().unwrap()
-                ),
+                idempotency_key: format!("benchmark-{}-{index}", now.as_nanosecond()),
                 no_commit: true,
                 verbosity: Verbosity::Quiet,
             },

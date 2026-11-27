@@ -1815,12 +1815,12 @@ fn completing_a_recurring_instance_advances_the_task_to_its_next_occurrence() {
             today.replace('-', "")
         ))
     );
-    let next =
-        chrono::NaiveDate::parse_from_str(&today, "%Y-%m-%d").unwrap() + chrono::Duration::days(3);
-    assert_eq!(
-        field(&water, &mapping.scheduled),
-        Some(next.format("%Y-%m-%d").to_string())
-    );
+    let next = today
+        .parse::<jiff::civil::Date>()
+        .unwrap()
+        .checked_add(jiff::Span::new().days(3))
+        .unwrap();
+    assert_eq!(field(&water, &mapping.scheduled), Some(next.to_string()));
 }
 
 #[test]
@@ -4250,7 +4250,7 @@ fn task_add_uses_the_tasknotes_zettel_filename_setting() {
 #[test]
 fn tasknote_metadata_timestamps_use_local_offsets() {
     let timestamp = super::tasknote_metadata_timestamp();
-    let parsed = chrono::DateTime::parse_from_rfc3339(&timestamp).unwrap();
+    let parsed = jiff::fmt::strtime::parse("%Y-%m-%dT%H:%M:%S%.f%:z", &timestamp).unwrap();
     let (date_time, offset) = timestamp.split_at(timestamp.len() - 6);
     assert!(
         date_time.len() == 23 && date_time.as_bytes()[19] == b'.',
@@ -4261,8 +4261,8 @@ fn tasknote_metadata_timestamps_use_local_offsets() {
         "{timestamp}"
     );
     assert_eq!(
-        parsed.offset().local_minus_utc(),
-        chrono::Local::now().offset().local_minus_utc()
+        parsed.offset().unwrap().seconds(),
+        jiff::Zoned::now().offset().seconds()
     );
 
     let temp = tempdir().unwrap();
@@ -4294,7 +4294,7 @@ fn tasknote_metadata_timestamps_use_local_offsets() {
             .unwrap_or_else(|| panic!("{key} in {source}"))
             .trim_matches(['"', '\'']);
         assert!(!value.ends_with('Z'), "{value}");
-        chrono::DateTime::parse_from_rfc3339(value).unwrap();
+        value.parse::<jiff::Timestamp>().unwrap();
     }
 }
 
@@ -4578,9 +4578,10 @@ fn task_dates_are_read_from_the_local_day_after_local_midnight() {
     let mut config = VaultConfig::default();
     config.tasks.reminders.timezone = Some("Europe/Berlin".to_string());
     // 00:13 in Berlin on Sunday 8 November is still Saturday in UTC.
-    let now = chrono::DateTime::parse_from_rfc3339("2026-11-07T23:13:00Z")
+    let now = "2026-11-07T23:13:00Z"
+        .parse::<jiff::Timestamp>()
         .unwrap()
-        .timestamp_millis();
+        .as_millisecond();
     let reference = super::tasknote_reference_ms_at(&config, now);
     let parsed = vulcan_core::parse_tasknote_natural_language(
         "call Anna tomorrow",

@@ -27,7 +27,6 @@ use crate::mdbase::{
     MDBASE_RECORD_MODEL_VERSION,
 };
 use crate::permissions::PermissionFilter;
-use chrono::{DateTime, Utc};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
@@ -85,7 +84,7 @@ pub fn execute_indexed_mdbase_query(
     contracts: &MdbaseContractRegistry,
     query: &MdbasePreparedQuery,
     filter: Option<&PermissionFilter>,
-    now: DateTime<Utc>,
+    now: jiff::Timestamp,
     metrics: &mut MdbaseIndexedQueryMetrics,
 ) -> Result<Option<MdbaseQueryResult>, MdbaseQueryError> {
     *metrics = MdbaseIndexedQueryMetrics::default();
@@ -200,7 +199,7 @@ fn execute_proven(
     dependency_digest: &str,
     visible: &BTreeSet<String>,
     filter: Option<&PermissionFilter>,
-    now: DateTime<Utc>,
+    now: jiff::Timestamp,
     metrics: &mut MdbaseIndexedQueryMetrics,
 ) -> Result<Option<MdbaseQueryResult>, MdbaseQueryError> {
     let plan = query.plan();
@@ -1291,7 +1290,7 @@ pub fn execute_retained_mdbase_query(
     contracts: &MdbaseContractRegistry,
     query: &MdbasePreparedQuery,
     filter: Option<&PermissionFilter>,
-    now: DateTime<Utc>,
+    now: jiff::Timestamp,
     retained: &MdbaseRetainedRows,
     proof: &MdbaseRetainedProof,
     verify_controls: bool,
@@ -1976,10 +1975,8 @@ mod tests {
         (collection, types, contracts)
     }
 
-    fn now() -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-10-05T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc)
+    fn now() -> jiff::Timestamp {
+        "2026-10-05T00:00:00Z".parse::<jiff::Timestamp>().unwrap()
     }
 
     /// Run the indexed path and ordinary source-derived execution on the same

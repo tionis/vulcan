@@ -344,7 +344,6 @@ fn snapshot_changed(path: &str) -> AppError {
 mod tests {
     use super::*;
     use crate::mdbase::*;
-    use chrono::{TimeZone, Utc};
     use std::fs;
     use vulcan_core::mdbase::list_mdbase_write_outbox;
     use vulcan_core::VaultPaths;
@@ -382,8 +381,12 @@ mod tests {
         }
     }
 
-    fn now() -> chrono::DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 9, 13, 12, 0, 0).unwrap()
+    fn now() -> jiff::Timestamp {
+        jiff::civil::date(2026, 9, 13)
+            .at(12, 0, 0, 0)
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .unwrap()
+            .timestamp()
     }
 
     #[test]
@@ -614,7 +617,8 @@ mod tests {
         let draft = request(&[("a.md", Some("No persisted id\n".to_string()))]);
         let error = plan_mdbase_write(&paths, &draft, now()).unwrap_err();
         assert!(error.message().contains("schema_required"));
-        let plan = plan_mdbase_write(&paths, &draft, now() + chrono::Duration::days(1)).unwrap();
+        let plan = plan_mdbase_write(&paths, &draft, now() + jiff::SignedDuration::from_hours(24))
+            .unwrap();
         assert!(plan.preview.matched_types.is_empty());
         assert!(plan.diagnostics.is_empty());
     }

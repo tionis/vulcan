@@ -37,13 +37,11 @@ pub use views::{
 };
 
 use crate::{plugins, AppError};
-use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::SystemTime;
 use vulcan_core::mdbase::{
     apply_mdbase_write_transaction_with_control_filter, authorize_mdbase_write_validation_scope,
     discover_mdbase_files, is_mdbase_record_path, load_mdbase_collection,
@@ -698,7 +696,7 @@ fn try_indexed_query(
     loaded: &LoadedCollection,
     filter: Option<&PermissionFilter>,
     query: &vulcan_core::mdbase::MdbasePreparedQuery,
-    now: chrono::DateTime<chrono::Utc>,
+    now: jiff::Timestamp,
     metrics: &mut MdbaseQueryMetrics,
 ) -> Option<MdbaseQueryResult> {
     if !indexed_query_allowed(filter) {
@@ -796,7 +794,7 @@ fn try_indexed_query_with(
     loaded: &LoadedCollection,
     filter: Option<&PermissionFilter>,
     query: &vulcan_core::mdbase::MdbasePreparedQuery,
-    now: chrono::DateTime<chrono::Utc>,
+    now: jiff::Timestamp,
     metrics: &mut MdbaseQueryMetrics,
 ) -> Option<MdbaseQueryResult> {
     metrics.indexed_attempts += 1;
@@ -1054,7 +1052,7 @@ pub fn parse_mdbase_query(source: &str) -> Result<serde_json::Value, AppError> {
 pub fn plan_mdbase_write(
     paths: &VaultPaths,
     request: &MdbaseWritePlanRequest,
-    now: DateTime<Utc>,
+    now: jiff::Timestamp,
 ) -> Result<MdbaseWritePlanReport, AppError> {
     plan_mdbase_write_in_mode(paths, request, now, MdbaseManagedWriteMode::Validated)
 }
@@ -1062,7 +1060,7 @@ pub fn plan_mdbase_write(
 fn plan_mdbase_write_in_mode(
     paths: &VaultPaths,
     request: &MdbaseWritePlanRequest,
-    now: DateTime<Utc>,
+    now: jiff::Timestamp,
     mode: MdbaseManagedWriteMode,
 ) -> Result<MdbaseWritePlanReport, AppError> {
     validate_plan_request(request)?;
@@ -1094,7 +1092,7 @@ fn plan_mdbase_write_in_mode(
         instance_id: request.instance_id.clone(),
         operation: request.operation.name().to_string(),
         issued_at: now,
-        expires_at: now + TimeDelta::seconds(ttl),
+        expires_at: now + jiff::SignedDuration::from_secs(ttl),
         permission_revision: permission_revision(guard.selection())?,
         config_revision: config_revision(&config)?,
         changes: request
@@ -1207,7 +1205,7 @@ pub fn apply_mdbase_write(
     paths: &VaultPaths,
     plan: &MdbaseWritePlanReport,
     options: &MdbaseWriteExecutionOptions,
-    now: DateTime<Utc>,
+    now: jiff::Timestamp,
 ) -> Result<MdbaseWriteApplyReport, AppError> {
     apply_mdbase_write_profiled(
         paths,
@@ -1244,7 +1242,7 @@ pub fn apply_mdbase_write_profiled(
     paths: &VaultPaths,
     plan: &MdbaseWritePlanReport,
     options: &MdbaseWriteExecutionOptions,
-    now: DateTime<Utc>,
+    now: jiff::Timestamp,
     metrics: &mut MdbaseWriteMetrics,
 ) -> Result<MdbaseWriteApplyReport, AppError> {
     *metrics = MdbaseWriteMetrics::default();
@@ -1259,7 +1257,7 @@ fn apply_mdbase_write_timed(
     paths: &VaultPaths,
     plan: &MdbaseWritePlanReport,
     options: &MdbaseWriteExecutionOptions,
-    now: DateTime<Utc>,
+    now: jiff::Timestamp,
     metrics: &mut MdbaseWriteMetrics,
 ) -> Result<MdbaseWriteApplyReport, AppError> {
     let stage = std::time::Instant::now();
@@ -1581,7 +1579,7 @@ pub fn apply_managed_mdbase_note_writes(
             .map_err(AppError::operation)?;
     }
 
-    let now = DateTime::<Utc>::from(SystemTime::now());
+    let now = jiff::Timestamp::now();
     let plan = plan_mdbase_write_in_mode(
         paths,
         &MdbaseWritePlanRequest {
@@ -1618,7 +1616,7 @@ pub fn apply_managed_mdbase_note_writes(
                 no_commit: true,
                 verbosity: request.verbosity,
             },
-            DateTime::<Utc>::from(SystemTime::now()),
+            jiff::Timestamp::now(),
         )?)
     };
     Ok(Some(MdbaseManagedNoteWriteReport {
@@ -1988,7 +1986,6 @@ mod tests {
         MarkdownTarget, NoteAppendMode, NoteAppendRequest, NoteCreateRequest, NoteDeleteRequest,
         NotePatchRequest, NoteSetRequest,
     };
-    use chrono::TimeZone;
     use std::collections::BTreeMap;
     use std::fs;
     use tempfile::tempdir;
@@ -2412,7 +2409,7 @@ mod tests {
                 &loaded.types,
                 &loaded.collection.config.settings.id_field,
                 loaded.collection.config.settings.timezone.as_deref(),
-                Utc::now(),
+                jiff::Timestamp::now(),
             )
             .unwrap();
         oracle
@@ -2439,14 +2436,18 @@ mod tests {
     fn preview_refuses_new_revisions_when_loaded_control_bytes_are_stale() {
         let (directory, paths) = fixture();
         let mut loaded = load_collection(&paths).unwrap();
-        let now = Utc.with_ymd_and_hms(2026, 9, 13, 12, 0, 0).unwrap();
+        let now = jiff::civil::date(2026, 9, 13)
+            .at(12, 0, 0, 0)
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .unwrap()
+            .timestamp();
         let request = MdbaseWritePreviewRequest {
             plan_id: "stale-controls".into(),
             caller_id: "caller".into(),
             instance_id: "instance".into(),
             operation: "update".into(),
             issued_at: now,
-            expires_at: now + TimeDelta::minutes(5),
+            expires_at: now + jiff::SignedDuration::from_mins(5),
             permission_revision: "grant".into(),
             config_revision: "config".into(),
             changes: vec![MdbaseWritePreviewChangeRequest {
@@ -2481,7 +2482,11 @@ mod tests {
         let collection = load_mdbase_collection(directory.path())
             .expect("load collection")
             .expect("collection");
-        let issued_at = Utc.with_ymd_and_hms(2026, 9, 13, 12, 0, 0).unwrap();
+        let issued_at = jiff::civil::date(2026, 9, 13)
+            .at(12, 0, 0, 0)
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .unwrap()
+            .timestamp();
         let preview = build_mdbase_write_preview(
             &collection,
             MdbaseWritePreviewRequest {
@@ -2490,7 +2495,11 @@ mod tests {
                 instance_id: "instance".to_string(),
                 operation: "update".to_string(),
                 issued_at,
-                expires_at: Utc.with_ymd_and_hms(2026, 9, 13, 12, 10, 0).unwrap(),
+                expires_at: jiff::civil::date(2026, 9, 13)
+                    .at(12, 10, 0, 0)
+                    .to_zoned(jiff::tz::TimeZone::UTC)
+                    .unwrap()
+                    .timestamp(),
                 permission_revision: "grant:v1".to_string(),
                 config_revision: "config:v1".to_string(),
                 changes: vec![MdbaseWritePreviewChangeRequest {
@@ -2512,7 +2521,11 @@ mod tests {
                 operation: "update",
                 permission_revision: "grant:v1",
                 config_revision: "config:v1",
-                now: Utc.with_ymd_and_hms(2026, 9, 13, 12, 1, 0).unwrap(),
+                now: jiff::civil::date(2026, 9, 13)
+                    .at(12, 1, 0, 0)
+                    .to_zoned(jiff::tz::TimeZone::UTC)
+                    .unwrap()
+                    .timestamp(),
                 known_revisions: None,
             },
             idempotency_key: "read-boundary",
@@ -2542,7 +2555,11 @@ mod tests {
     #[test]
     fn dry_run_then_apply_updates_cache_and_replay_has_no_follow_up_work() {
         let (directory, paths) = fixture();
-        let now = Utc.with_ymd_and_hms(2026, 9, 13, 12, 0, 0).unwrap();
+        let now = jiff::civil::date(2026, 9, 13)
+            .at(12, 0, 0, 0)
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .unwrap()
+            .timestamp();
         let plan = plan_mdbase_write(
             &paths,
             &write_plan_request(
@@ -2568,9 +2585,13 @@ mod tests {
             no_commit: true,
             verbosity: Verbosity::Quiet,
         };
-        let report =
-            apply_mdbase_write(&paths, &plan, &options, now + chrono::Duration::seconds(1))
-                .expect("apply update");
+        let report = apply_mdbase_write(
+            &paths,
+            &plan,
+            &options,
+            now + jiff::SignedDuration::from_secs(1),
+        )
+        .expect("apply update");
         assert!(!report.outcome.replayed);
         assert!(report.scan.is_some());
         assert!(report.follow_up_errors.is_empty());
@@ -2578,9 +2599,13 @@ mod tests {
             .unwrap()
             .contains("title: Updated"));
 
-        let replay =
-            apply_mdbase_write(&paths, &plan, &options, now + chrono::Duration::seconds(2))
-                .expect("idempotent replay");
+        let replay = apply_mdbase_write(
+            &paths,
+            &plan,
+            &options,
+            now + jiff::SignedDuration::from_secs(2),
+        )
+        .expect("idempotent replay");
         assert!(replay.outcome.replayed);
         assert!(replay.scan.is_none());
         assert!(replay.auto_commit.is_none());
@@ -2751,7 +2776,11 @@ mod tests {
         initialize_vulcan_dir(&paths).unwrap();
         let query = json!({"types": ["task"], "select": ["title"]});
         build_mdbase_query_report(&paths, &query, None).unwrap();
-        let now = Utc.with_ymd_and_hms(2026, 9, 13, 12, 0, 0).unwrap();
+        let now = jiff::civil::date(2026, 9, 13)
+            .at(12, 0, 0, 0)
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .unwrap()
+            .timestamp();
         let create = |path: &str, key: &str| {
             let plan = plan_mdbase_write(
                 &paths,
@@ -2818,7 +2847,11 @@ mod tests {
             allow,
             deny: vec![ResourceSpecifier::Folder("tasks/private/**".into())],
         });
-        let now = Utc.with_ymd_and_hms(2026, 9, 13, 12, 0, 0).unwrap();
+        let now = jiff::civil::date(2026, 9, 13)
+            .at(12, 0, 0, 0)
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .unwrap()
+            .timestamp();
         let plan = plan_mdbase_write(
             &paths,
             &write_plan_request(
@@ -2897,7 +2930,11 @@ mod tests {
     #[test]
     fn if_revision_rejects_stale_plans_and_preserves_external_bytes() {
         let (directory, paths) = fixture();
-        let now = Utc.with_ymd_and_hms(2026, 9, 13, 12, 0, 0).unwrap();
+        let now = jiff::civil::date(2026, 9, 13)
+            .at(12, 0, 0, 0)
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .unwrap()
+            .timestamp();
         let original =
             fs::read_to_string(directory.path().join("tasks/public.md")).expect("original source");
         let revision = mdbase_content_revision(&original);
@@ -2946,7 +2983,7 @@ mod tests {
                 no_commit: true,
                 verbosity: Verbosity::Quiet,
             },
-            now + chrono::Duration::seconds(1),
+            now + jiff::SignedDuration::from_secs(1),
         )
         .expect_err("changed revision should fail while applying");
         assert_eq!(error.code(), Some("concurrent_modification"));
@@ -2960,7 +2997,11 @@ mod tests {
     #[test]
     fn operation_shapes_cover_create_delete_rename_and_batch_without_mutation() {
         let (directory, paths) = fixture();
-        let now = Utc.with_ymd_and_hms(2026, 9, 13, 12, 0, 0).unwrap();
+        let now = jiff::civil::date(2026, 9, 13)
+            .at(12, 0, 0, 0)
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .unwrap()
+            .timestamp();
         let create = plan_mdbase_write(
             &paths,
             &write_plan_request(
@@ -3062,7 +3103,11 @@ mod tests {
         );
         request.matched_types.clear();
         request.permission_profile = Some("scoped".to_string());
-        let now = Utc.with_ymd_and_hms(2026, 9, 13, 12, 0, 0).unwrap();
+        let now = jiff::civil::date(2026, 9, 13)
+            .at(12, 0, 0, 0)
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .unwrap()
+            .timestamp();
         let before = plan_mdbase_write(&paths, &request, now).unwrap_err();
         fs::write(
             directory.path().join("tasks/private/secret.md"),
@@ -3207,7 +3252,11 @@ mod tests {
             }],
         );
         request.permission_profile = Some("scoped".into());
-        let now = Utc.with_ymd_and_hms(2026, 9, 13, 12, 0, 0).unwrap();
+        let now = jiff::civil::date(2026, 9, 13)
+            .at(12, 0, 0, 0)
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .unwrap()
+            .timestamp();
         let plan = plan_mdbase_write(&paths, &request, now).unwrap();
         let options = MdbaseWriteExecutionOptions {
             idempotency_key: "denied-controls".into(),
@@ -3275,7 +3324,11 @@ mod tests {
             }],
         );
         request.permission_profile = Some("scoped".into());
-        let now = Utc.with_ymd_and_hms(2026, 9, 13, 12, 0, 0).unwrap();
+        let now = jiff::civil::date(2026, 9, 13)
+            .at(12, 0, 0, 0)
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .unwrap()
+            .timestamp();
         let plan = plan_mdbase_write(&paths, &request, now).unwrap();
         fs::write(directory.path().join("_types/task.md"), "---\nkind: mdbase.type\nname: task\nschema:\n  dialect: json-schema-2020-12\n  ref: ../hidden.txt\n---\n").unwrap();
         for contents in [None, Some("invalid: [SECRET"), Some("type: object\n")] {
@@ -3324,7 +3377,11 @@ mod tests {
     #[test]
     fn operation_shape_mismatch_is_rejected() {
         let (_directory, paths) = fixture();
-        let now = Utc.with_ymd_and_hms(2026, 9, 13, 12, 0, 0).unwrap();
+        let now = jiff::civil::date(2026, 9, 13)
+            .at(12, 0, 0, 0)
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .unwrap()
+            .timestamp();
         let error = plan_mdbase_write(
             &paths,
             &write_plan_request(

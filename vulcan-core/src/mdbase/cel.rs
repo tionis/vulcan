@@ -7,8 +7,8 @@ use cel::common::ast::{EntryExpr, Expr, IdedEntryExpr, IdedExpr};
 use cel::extractors::This;
 use cel::parser::Macro;
 use cel::{Context, Env, ExecutionError, Program, Value};
-use chrono::{DateTime, FixedOffset, Utc};
-use chrono_tz::Tz;
+use jiff::tz::TimeZone;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Display, Formatter};
@@ -559,7 +559,7 @@ impl MdbaseCelContextKind {
 pub fn default_mdbase_timezone() -> String {
     let named = |name: &str| {
         let name = name.trim().trim_start_matches(':');
-        name.parse::<Tz>().ok().map(|zone| zone.name().to_string())
+        crate::timefmt::time_zone(name).and_then(|zone| zone.iana_name().map(str::to_string))
     };
     std::env::var("TZ")
         .ok()
@@ -569,7 +569,7 @@ pub fn default_mdbase_timezone() -> String {
                 .ok()
                 .and_then(|value| named(&value))
         })
-        .unwrap_or_else(|| Tz::UTC.name().to_string())
+        .unwrap_or_else(|| "UTC".to_string())
 }
 
 /// `configured`, or the device's timezone when the collection sets none.
@@ -580,13 +580,13 @@ pub fn mdbase_timezone_or_default(configured: Option<&str>) -> String {
 
 #[derive(Debug, Clone)]
 pub struct MdbaseCelClock {
-    now_utc: DateTime<Utc>,
-    timezone: Tz,
+    now_utc: Timestamp,
+    timezone: TimeZone,
 }
 
 impl MdbaseCelClock {
-    pub fn new(now_utc: DateTime<Utc>, timezone: &str) -> Result<Self, MdbaseCelError> {
-        let timezone = timezone.parse::<Tz>().map_err(|_| {
+    pub fn new(now_utc: Timestamp, timezone: &str) -> Result<Self, MdbaseCelError> {
+        let timezone = crate::timefmt::time_zone(timezone).ok_or_else(|| {
             MdbaseCelError::new(
                 "expression_timezone_invalid",
                 format!("`{timezone}` is not an IANA timezone identifier"),
@@ -596,35 +596,34 @@ impl MdbaseCelClock {
     }
 
     #[must_use]
-    pub const fn now_utc(&self) -> DateTime<Utc> {
+    pub const fn now_utc(&self) -> Timestamp {
         self.now_utc
     }
 
     #[must_use]
     pub fn timezone(&self) -> &str {
-        self.timezone.name()
+        self.timezone.iana_name().unwrap_or("UTC")
     }
 
     /// The clock's instant as RFC 3339 with milliseconds, in the
     /// collection's timezone: `Z` for UTC, a numeric offset otherwise.
     #[must_use]
     pub fn now_rfc3339(&self) -> String {
-        if self.timezone == Tz::UTC {
-            return self
-                .now_utc
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        if self.timezone() == "UTC" {
+            return format!("{:.3}", self.now_utc);
         }
         self.now_utc
-            .with_timezone(&self.timezone)
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, false)
+            .to_zoned(self.timezone.clone())
+            .strftime("%Y-%m-%dT%H:%M:%S%.3f%:z")
+            .to_string()
     }
 
     #[must_use]
     pub fn today(&self) -> String {
         self.now_utc
-            .with_timezone(&self.timezone)
-            .date_naive()
-            .format("%Y-%m-%d")
+            .to_zoned(self.timezone.clone())
+            .date()
+            .strftime("%Y-%m-%d")
             .to_string()
     }
 }
@@ -1194,7 +1193,14 @@ fn add_mdbase_functions(
     link_index: Option<&Arc<MdbaseCelLinkIndex>>,
     link_budget: MdbaseCelLinkBudget,
 ) {
-    let now: DateTime<FixedOffset> = clock.now_utc.fixed_offset();
+    // cel's timestamps are chrono values; this is the only place Vulcan's
+    // clock crosses into them.
+    let now = chrono::DateTime::from_timestamp(
+        clock.now_utc.as_second(),
+        u32::try_from(clock.now_utc.subsec_nanosecond()).unwrap_or(0),
+    )
+    .unwrap_or_default()
+    .fixed_offset();
     let today = Arc::new(clock.today());
     // Names that clash with standard overloads are rejected; none of these
     // do, so a failure is a programming error caught by every evaluation test.
@@ -1834,9 +1840,7 @@ mod tests {
 
     fn fixed_clock() -> MdbaseCelClock {
         MdbaseCelClock::new(
-            DateTime::parse_from_rfc3339("2026-06-14T22:30:00Z")
-                .expect("valid time")
-                .with_timezone(&Utc),
+            "2026-06-14T22:30:00Z".parse().expect("valid time"),
             "Europe/Berlin",
         )
         .expect("valid timezone")
@@ -2229,8 +2233,8 @@ mod tests {
     fn collections_without_a_timezone_use_a_valid_device_zone() {
         assert_eq!(mdbase_timezone_or_default(Some("Asia/Tokyo")), "Asia/Tokyo");
         let device = mdbase_timezone_or_default(None);
-        assert!(device.parse::<Tz>().is_ok(), "{device}");
-        assert!(MdbaseCelClock::new(Utc::now(), &device).is_ok());
+        assert!(crate::timefmt::time_zone(&device).is_some(), "{device}");
+        assert!(MdbaseCelClock::new(Timestamp::now(), &device).is_ok());
     }
 
     #[test]

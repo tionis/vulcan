@@ -143,11 +143,11 @@ impl McpOperationRecord {
 /// Milliseconds since the Unix epoch as an RFC 3339 UTC time.
 #[must_use]
 pub fn iso_timestamp(unix_ms: u64) -> String {
-    i64::try_from(unix_ms)
+    let instant = i64::try_from(unix_ms)
         .ok()
-        .and_then(chrono::DateTime::from_timestamp_millis)
-        .unwrap_or_default()
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+        .unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+    format!("{instant:.3}")
 }
 
 /// Operation records held by one server process or listener, each visible
@@ -383,6 +383,13 @@ pub fn indeterminate_response(id: Value, operation_id: &str, timeout: Duration) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn iso_timestamps_carry_milliseconds_and_z() {
+        assert_eq!(iso_timestamp(1_795_701_858_042), "2026-11-26T14:04:18.042Z");
+        assert_eq!(iso_timestamp(1_795_701_858_000), "2026-11-26T14:04:18.000Z");
+        assert_eq!(iso_timestamp(u64::MAX), "1970-01-01T00:00:00.000Z");
+    }
 
     #[test]
     fn operations_record_how_calls_ended_and_forget_the_oldest() {

@@ -168,12 +168,12 @@ fn daily_captures_use_the_configured_heading_and_format_in_local_time() {
          [periodic.daily]\nfolder = \"Journal\"\n[tasks.reminders]\ntimezone = \"Pacific/Kiritimati\"\n",
         &[("Journal/2026-11-07.md", "# 2026-11-07\n\n## Notes\n- 08:00 earlier\n\n## Tasks\n- [ ] keep\n")],
     );
-    let before = (chrono::Utc::now() + chrono::Duration::hours(14))
-        .format("%H:%M")
+    let before = (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(14))
+        .strftime("%H:%M")
         .to_string();
     let reply = fixture.run("unrestricted", "met Anna for lunch").unwrap();
-    let after = (chrono::Utc::now() + chrono::Duration::hours(14))
-        .format("%H:%M")
+    let after = (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(14))
+        .strftime("%H:%M")
         .to_string();
     let note = fixture.read("Journal/2026-11-07.md");
     let line = note.lines().nth(4).unwrap_or_default().to_string();
@@ -247,7 +247,7 @@ fn tasknotes_target_creates_a_task_note() {
 
 #[test]
 fn task_replies_show_dates_and_reminders_in_words() {
-    let tomorrow = chrono::Local::now().date_naive() + chrono::Duration::days(1);
+    let tomorrow = jiff::Zoned::now().date().tomorrow().unwrap();
     let fixture = Fixture::new(
         "[tasknotes]\nnlp_default_to_scheduled = true\n\
          [[tasknotes.task_creation_defaults.default_reminders]]\n\
@@ -272,7 +272,7 @@ fn task_replies_show_dates_and_reminders_in_words() {
     assert_eq!(lines[3], reply.changed_paths[0], "{}", reply.text);
     assert!(fixture.read(&reply.changed_paths[0]).contains(&format!(
         "scheduled: {}T10:00:00",
-        tomorrow.format("%Y-%m-%d")
+        tomorrow.strftime("%Y-%m-%d")
     )));
     assert_eq!(reply.undo.len(), 1, "the reply offers undo");
 }
@@ -537,13 +537,13 @@ fn reminder_buttons_complete_and_snooze_inline_tasks() {
     );
     let [bank, plants, rent] = [0, 1, 2].map(|i| plan.reminders[i].occurrence_id.clone());
 
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = jiff::Timestamp::now().as_millisecond();
     let snoozed = reminders::run_reminder_action(&vault, &bank, "1h", now).unwrap();
     let at = now + 60 * 60 * 1_000;
     let at = at + (60_000 - at % 60_000) % 60_000;
-    let expected = chrono::DateTime::from_timestamp_millis(at)
+    let expected = jiff::Timestamp::from_millisecond(at)
         .unwrap()
-        .format("%Y-%m-%d %H:%M")
+        .strftime("%Y-%m-%d %H:%M")
         .to_string();
     let local = jiff::Timestamp::from_millisecond(at)
         .unwrap()
@@ -566,7 +566,12 @@ fn reminder_buttons_complete_and_snooze_inline_tasks() {
         "a second press finds the old occurrence gone"
     );
 
-    let tomorrow = (chrono::Utc::now().date_naive() + chrono::Duration::days(1)).format("%Y-%m-%d");
+    let tomorrow = jiff::Timestamp::now()
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .date()
+        .tomorrow()
+        .unwrap()
+        .strftime("%Y-%m-%d");
     reminders::run_reminder_action(&vault, &rent, "tomorrow", now).unwrap();
     assert!(
         fixture
@@ -604,8 +609,8 @@ fn snoozing_a_task_note_adds_an_absolute_reminder() {
         &crate::tasks::TaskReminderAddRequest {
             task: path.clone(),
             // Later than the task's creation: an earlier one was never missed.
-            spec: (chrono::Utc::now() + chrono::Duration::days(1))
-                .format("%Y-%m-%dT10:00")
+            spec: (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24))
+                .strftime("%Y-%m-%dT10:00")
                 .to_string(),
             description: None,
             dry_run: false,
@@ -627,7 +632,7 @@ fn snoozing_a_task_note_adds_an_absolute_reminder() {
         &vault,
         &occurrence,
         "tomorrow",
-        chrono::Utc::now().timestamp_millis(),
+        jiff::Timestamp::now().as_millisecond(),
     )
     .unwrap();
     assert!(outcome.starts_with("Snoozed until "), "{outcome}");
@@ -643,7 +648,7 @@ fn snoozing_a_task_note_adds_an_absolute_reminder() {
     assert_eq!(times.len(), 2, "{note}");
     for time in times {
         assert!(
-            chrono::DateTime::parse_from_rfc3339(time).is_ok() && time.ends_with('Z'),
+            time.parse::<jiff::Timestamp>().is_ok() && time.ends_with('Z'),
             "{time} in {note}"
         );
     }
@@ -1361,7 +1366,7 @@ fn replies_reschedule_tasks_in_their_own_date_field() {
     );
     let guard = fixture.guard("unrestricted");
     let vault = vault_for(&fixture, &guard, "unrestricted");
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = jiff::Timestamp::now().as_millisecond();
     let created =
         run_chat_command(&vault, &parse_chat_message("/task Renew passport tomorrow")).unwrap();
     let Some(ChatReplyTarget::Task { task }) = created.reply_target else {
@@ -1486,7 +1491,7 @@ folders = ["Projects"]
 
 #[test]
 fn quickadd_lists_and_runs_choices_by_name() {
-    let year = chrono::Local::now().format("%Y").to_string();
+    let year = jiff::Zoned::now().strftime("%Y").to_string();
     let fixture = Fixture::new(
         QUICKADD_CONFIG,
         &[

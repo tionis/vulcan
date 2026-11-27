@@ -13,7 +13,6 @@ use super::{
 use super::{load_collection_authorized, load_query_records, registry_diagnostics, AppError};
 use serde::Serialize;
 use std::collections::BTreeMap;
-use std::time::SystemTime;
 use vulcan_core::mdbase::{
     compile_mdbase_prepared_query, execute_mdbase_view, is_mdbase_view_record, list_mdbase_views,
     mdbase_content_revision, validate_mdbase_view_source, MdbaseQueryResult, MdbaseQuerySnapshot,
@@ -67,7 +66,7 @@ pub fn build_mdbase_view_report(
         invocation,
         &loaded.collection.config.settings.id_field,
         loaded.collection.config.settings.timezone.as_deref(),
-        chrono::DateTime::<chrono::Utc>::from(SystemTime::now()),
+        jiff::Timestamp::now(),
     )
     .map_err(AppError::from)?;
     report
@@ -312,7 +311,7 @@ fn plan_source_write(
             permission_profile: options.permission_profile.clone(),
             ttl_seconds: None,
         },
-        chrono::DateTime::<chrono::Utc>::from(SystemTime::now()),
+        jiff::Timestamp::now(),
     )
 }
 
@@ -332,7 +331,7 @@ fn apply_source_write(
             no_commit: options.no_commit,
             verbosity: options.verbosity,
         },
-        chrono::DateTime::<chrono::Utc>::from(SystemTime::now()),
+        jiff::Timestamp::now(),
     )
     .map(|_| ())
 }

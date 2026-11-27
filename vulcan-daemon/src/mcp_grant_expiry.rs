@@ -6,9 +6,9 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{
-    DateTime, Datelike, Days, FixedOffset, Local, NaiveDate, NaiveTime, Offset, TimeZone, Utc,
-};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{Span, Timestamp, Zoned};
 
 /// Form field carrying a preset value or [`CUSTOM_EXPIRY`].
 pub const EXPIRY_FIELD: &str = "expiry";
@@ -66,57 +66,63 @@ pub const EXPIRY_PRESETS: &[ExpiryPreset] = &[
 
 /// The current time and the time zone in which the consent page shows dates
 /// and reads a custom last day.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GrantClock {
     pub now: u64,
-    pub offset: FixedOffset,
+    pub timezone: TimeZone,
 }
 
 impl GrantClock {
     /// The clock in this host's local time zone at `now`.
     #[must_use]
     pub fn local(now: u64) -> Self {
-        let offset = i64::try_from(now)
-            .ok()
-            .and_then(|seconds| Local.timestamp_opt(seconds, 0).single())
-            .map_or_else(|| Utc.fix(), |instant| instant.offset().fix());
-        Self { now, offset }
+        Self {
+            now,
+            timezone: TimeZone::system(),
+        }
     }
 
     #[must_use]
     pub fn utc(now: u64) -> Self {
         Self {
             now,
-            offset: Utc.fix(),
+            timezone: TimeZone::UTC,
         }
     }
 
-    fn at(&self, timestamp: u64) -> Option<DateTime<FixedOffset>> {
+    fn at(&self, timestamp: u64) -> Option<Zoned> {
         let seconds = i64::try_from(timestamp).ok()?;
-        self.offset.timestamp_opt(seconds, 0).single()
+        Some(
+            Timestamp::from_second(seconds)
+                .ok()?
+                .to_zoned(self.timezone.clone()),
+        )
     }
 
     /// Today's date in this clock's time zone.
     #[must_use]
-    pub fn today(&self) -> NaiveDate {
+    pub fn today(&self) -> Date {
         self.at(self.now)
-            .map_or(NaiveDate::MIN, |instant| instant.date_naive())
+            .map_or(Date::MIN, |instant| instant.date())
     }
 
     /// The latest last day a custom expiry accepts.
     #[must_use]
-    pub fn latest_custom_date(&self) -> NaiveDate {
-        self.today()
-            .checked_add_days(Days::new(MAX_CUSTOM_DAYS))
-            .unwrap_or(NaiveDate::MAX)
+    pub fn latest_custom_date(&self) -> Date {
+        let days = i64::try_from(MAX_CUSTOM_DAYS).unwrap_or(i64::MAX);
+        Span::new()
+            .try_days(days)
+            .ok()
+            .and_then(|span| self.today().checked_add(span).ok())
+            .unwrap_or(Date::MAX)
     }
 
-    /// The instant a grant whose last day is `date` ends: midnight after it.
+    /// The instant a grant whose last day is `date` ends: midnight after it,
+    /// in the zone's offset on that day (not today's, across a DST change).
     #[must_use]
-    pub fn end_of_day(&self, date: NaiveDate) -> Option<u64> {
-        let next = date.succ_opt()?.and_time(NaiveTime::MIN);
-        let instant = self.offset.from_local_datetime(&next).single()?;
-        u64::try_from(instant.timestamp()).ok()
+    pub fn end_of_day(&self, date: Date) -> Option<u64> {
+        let next = date.tomorrow().ok()?.to_zoned(self.timezone.clone()).ok()?;
+        u64::try_from(next.timestamp().as_second()).ok()
     }
 
     /// When a grant created now with `preset` ends.
@@ -133,21 +139,23 @@ impl GrantClock {
             return String::new();
         };
         if timestamp.saturating_sub(self.now) < DAY {
-            instant.format("%H:%M").to_string()
+            instant.strftime("%H:%M").to_string()
         } else if instant.year() == self.today().year() {
-            instant.format("%-d %b").to_string()
+            instant.strftime("%-d %b").to_string()
         } else {
-            instant.format("%-d %b %Y").to_string()
+            instant.strftime("%-d %b %Y").to_string()
         }
     }
 
-    /// The time zone as the consent page names it, such as `UTC+01:00`.
+    /// The time zone as the consent page names it, such as `UTC+01:00`:
+    /// its offset now.
     #[must_use]
     pub fn zone_label(&self) -> String {
-        if self.offset.local_minus_utc() == 0 {
-            "UTC".to_string()
-        } else {
-            format!("UTC{}", self.offset)
+        match self.at(self.now) {
+            Some(now) if now.offset().seconds() != 0 => {
+                format!("UTC{}", now.strftime("%:z"))
+            }
+            _ => "UTC".to_string(),
         }
     }
 }
@@ -170,7 +178,7 @@ pub fn resolve_grant_expiry(
             .map(|value| value.trim())
             .filter(|value| !value.is_empty())
             .ok_or_else(|| "choose the last day for a custom expiry".to_string())?;
-        let date = NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+        let date = Date::strptime("%Y-%m-%d", raw)
             .map_err(|_| "the custom expiry date must be a date such as 2027-01-31".to_string())?;
         if date < clock.today() {
             return Err("the custom expiry date is in the past".to_string());
@@ -178,7 +186,7 @@ pub fn resolve_grant_expiry(
         if date > clock.latest_custom_date() {
             return Err(format!(
                 "the custom expiry date must be no later than {}",
-                clock.latest_custom_date().format("%Y-%m-%d")
+                clock.latest_custom_date().strftime("%Y-%m-%d")
             ));
         }
         return clock
@@ -219,7 +227,7 @@ mod tests {
     fn cet() -> GrantClock {
         GrantClock {
             now: NOW,
-            offset: FixedOffset::east_opt(3600).unwrap(),
+            timezone: TimeZone::fixed(jiff::tz::offset(1)),
         }
     }
 
@@ -275,6 +283,26 @@ mod tests {
         )
         .unwrap();
         assert!(today > NOW && today - NOW < DAY);
+    }
+
+    #[test]
+    fn a_custom_date_after_a_clock_change_ends_at_that_days_midnight() {
+        // Chosen in November (UTC+01:00) for a July day (UTC+02:00).
+        let clock = GrantClock {
+            now: NOW,
+            timezone: TimeZone::get("Europe/Berlin").unwrap(),
+        };
+        let end = resolve_grant_expiry(
+            &form(&[
+                (EXPIRY_FIELD, CUSTOM_EXPIRY),
+                (EXPIRY_DATE_FIELD, "2027-07-01"),
+            ]),
+            &clock,
+        )
+        .unwrap();
+        let expected: Timestamp = "2027-07-01T22:00:00Z".parse().unwrap();
+        assert_eq!(end, u64::try_from(expected.as_second()).unwrap());
+        assert_eq!(clock.zone_label(), "UTC+01:00");
     }
 
     #[test]

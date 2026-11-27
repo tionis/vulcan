@@ -31,11 +31,10 @@ use super::{
     registry_diagnostics, LoadedCollection, MdbaseMetadataReadReport, MdbaseRecordMetadata,
 };
 use crate::AppError;
-use chrono::{DateTime, Utc};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 use vulcan_core::mdbase::{
     compile_mdbase_prepared_query, execute_retained_mdbase_query, load_mdbase_collection,
     mdbase_query_is_retainable, read_retained_mdbase_record, walk_mdbase_retained_scope,
@@ -187,7 +186,7 @@ impl MdbaseQuerySession {
         if !allowed(filter, "mdbase.yaml") {
             return Err(control_permission_denied());
         }
-        let now = DateTime::<Utc>::from(SystemTime::now());
+        let now = jiff::Timestamp::now();
         let admitted = indexed_query_allowed(filter)
             && time(&mut metrics.collection_seconds, || {
                 vulcan_core::mdbase::check_mdbase_lock_free_read(&self.paths).is_ok()
@@ -338,7 +337,7 @@ impl MdbaseQuerySession {
         loaded: &LoadedCollection,
         plan: &MdbasePreparedQuery,
         filter: Option<&PermissionFilter>,
-        now: DateTime<Utc>,
+        now: jiff::Timestamp,
         metrics: &mut MdbaseQueryMetrics,
     ) -> Option<MdbaseQueryResult> {
         let execute = |rows: &MdbaseRetainedRows,

@@ -7,8 +7,6 @@
 use crate::config::VaultConfig;
 use crate::parser::parse_document;
 use crate::paths::{normalize_relative_input_path, secure_read_to_string, RelativePathOptions};
-use chrono::{DateTime, NaiveDate, Utc};
-use chrono_tz::Tz;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -1702,7 +1700,7 @@ pub fn match_mdbase_record_types(
     frontmatter: &serde_json::Value,
 ) -> MdbaseTypeMatchResult {
     let clock = MdbaseCelClock::new(
-        DateTime::<Utc>::from(std::time::SystemTime::now()),
+        jiff::Timestamp::now(),
         &collection
             .config
             .settings
@@ -2451,27 +2449,25 @@ fn compare_match_values(
     left: &serde_json::Value,
     right: &serde_json::Value,
 ) -> Option<std::cmp::Ordering> {
+    use crate::timefmt::parse_rfc3339;
     if let (Some(left), Some(right)) = (left.as_f64(), right.as_f64()) {
         return left.partial_cmp(&right);
     }
     let (Some(left), Some(right)) = (left.as_str(), right.as_str()) else {
         return None;
     };
-    if let (Ok(left), Ok(right)) = (
-        DateTime::parse_from_rfc3339(left),
-        DateTime::parse_from_rfc3339(right),
-    ) {
+    if let (Some(left), Some(right)) = (parse_rfc3339(left), parse_rfc3339(right)) {
         return Some(left.cmp(&right));
     }
     if let (Ok(left), Ok(right)) = (
-        NaiveDate::parse_from_str(left, "%Y-%m-%d"),
-        NaiveDate::parse_from_str(right, "%Y-%m-%d"),
+        jiff::civil::Date::strptime("%Y-%m-%d", left),
+        jiff::civil::Date::strptime("%Y-%m-%d", right),
     ) {
         return Some(left.cmp(&right));
     }
-    if let (Ok(left), Ok(right)) = (
-        DateTime::parse_from_rfc3339(&format!("1970-01-01T{left}")),
-        DateTime::parse_from_rfc3339(&format!("1970-01-01T{right}")),
+    if let (Some(left), Some(right)) = (
+        parse_rfc3339(&format!("1970-01-01T{left}")),
+        parse_rfc3339(&format!("1970-01-01T{right}")),
     ) {
         return Some(left.cmp(&right));
     }
@@ -3089,7 +3085,7 @@ fn normalize_settings(
     let defaults = MdbaseSettings::default();
     let timezone = raw.timezone;
     if let Some(value) = timezone.as_deref() {
-        if value == "local" || value.parse::<Tz>().is_err() {
+        if value == "local" || crate::timefmt::time_zone(value).is_none() {
             return invalid_config(
                 path,
                 "settings.timezone",

@@ -13,7 +13,6 @@ use super::{
     MdbaseQueryViewMeta, MdbaseRecordDocument, MdbaseRecordSet, MdbaseTypeRegistry,
     MDBASE_CANONICAL_SCHEMA_BASE,
 };
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -260,7 +259,7 @@ pub fn execute_mdbase_view(
     invocation: &MdbaseViewInvocation,
     id_field: &str,
     collection_timezone: Option<&str>,
-    now: DateTime<Utc>,
+    now: jiff::Timestamp,
 ) -> Result<MdbaseQueryResult, MdbaseQueryError> {
     let resolved = resolve_mdbase_view(records, invocation)?;
     let mut result = compile_mdbase_prepared_query(&resolved.query)?.execute(

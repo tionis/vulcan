@@ -292,7 +292,7 @@ mod tests {
         let context = MdbaseCelContext {
             kind: MdbaseCelContextKind::QueryFilter,
             bindings: bindings.clone(),
-            clock: MdbaseCelClock::new(chrono::Utc::now(), "UTC").unwrap(),
+            clock: MdbaseCelClock::new(jiff::Timestamp::now(), "UTC").unwrap(),
             path: None,
             link_index: None,
         };

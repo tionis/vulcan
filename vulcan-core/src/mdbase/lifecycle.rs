@@ -247,7 +247,7 @@ pub fn evaluate_mdbase_lifecycle_provider(
             )))
         }
         "ulid" => {
-            let millis = u64::try_from(clock.now_utc().timestamp_millis())
+            let millis = u64::try_from(clock.now_utc().as_millisecond())
                 .ok()
                 .filter(|millis| *millis < (1_u64 << 48))
                 .ok_or_else(|| MdbaseLifecycleProviderError::new("clock is outside ULID range"))?;
@@ -368,7 +368,7 @@ mod tests {
         let parsed: ulid::Ulid = sortable_id.as_str().unwrap().parse().unwrap();
         assert_eq!(
             parsed.timestamp_ms(),
-            u64::try_from(clock().now_utc().timestamp_millis()).unwrap()
+            u64::try_from(clock().now_utc().as_millisecond()).unwrap()
         );
         assert_eq!(parsed.random(), (1_u128 << 80) - 1);
         assert_eq!(sortable_id.as_str().unwrap(), parsed.to_string());

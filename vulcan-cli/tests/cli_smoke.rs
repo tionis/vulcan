@@ -15364,10 +15364,7 @@ fn tasks_reminder_commands_add_and_remove_reminders_from_the_cli() {
         .as_str()
         .expect("absolute time");
     assert!(absolute.starts_with("2026-11-05T09:00:00"), "{added}");
-    assert!(
-        chrono::DateTime::parse_from_rfc3339(absolute).is_ok(),
-        "{added}"
-    );
+    assert!(absolute.parse::<jiff::Timestamp>().is_ok(), "{added}");
     let path = added["path"].as_str().expect("task path").to_string();
 
     let report = run(&[
@@ -15574,12 +15571,12 @@ fn inbox_templates_and_scripts_use_the_local_date_and_offset() {
         fs::write(root.join("capture.js"), "vault.inbox(\"scripted\");\n").unwrap();
 
         let local_day = || {
-            (chrono::Utc::now() + chrono::Duration::hours(offset_hours))
-                .format("%Y-%m-%d")
+            (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(offset_hours))
+                .strftime("%Y-%m-%d")
                 .to_string()
         };
         let before = local_day();
-        let started = chrono::Utc::now().timestamp();
+        let started = jiff::Timestamp::now().as_second();
         vulcan()
             .args(["inbox", "captured", "--no-commit"])
             .assert()
@@ -15621,7 +15618,7 @@ fn inbox_templates_and_scripts_use_the_local_date_and_offset() {
         assert_eq!(parts[2], suffix, "{zone}: {stamp}");
         let unix: i64 = parts[3].parse().unwrap();
         assert!(
-            (started..=chrono::Utc::now().timestamp()).contains(&unix),
+            (started..=jiff::Timestamp::now().as_second()).contains(&unix),
             "{zone}: {stamp}"
         );
     }
@@ -15647,7 +15644,9 @@ fn tasks_complete_records_the_local_completion_date() {
         let vault = vault_root
             .to_str()
             .expect("vault path should be valid utf-8");
-        let before = (chrono::Utc::now() + chrono::Duration::hours(offset_hours)).date_naive();
+        let before = (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(offset_hours))
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .date();
         Command::cargo_bin("vulcan")
             .expect("binary should build")
             .env("TZ", zone)
@@ -15661,7 +15660,9 @@ fn tasks_complete_records_the_local_completion_date() {
             ])
             .assert()
             .success();
-        let after = (chrono::Utc::now() + chrono::Duration::hours(offset_hours)).date_naive();
+        let after = (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(offset_hours))
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .date();
         let note = fs::read_to_string(vault_root.join("TaskNotes/Tasks/Pay Rent.md"))
             .expect("task note should be readable");
         let recorded = note
@@ -15674,7 +15675,7 @@ fn tasks_complete_records_the_local_completion_date() {
         assert!(
             [before, after]
                 .iter()
-                .any(|day| day.format("%Y-%m-%d").to_string() == recorded),
+                .any(|day| day.strftime("%Y-%m-%d").to_string() == recorded),
             "{zone}: {recorded} is not the local day {before}"
         );
     }

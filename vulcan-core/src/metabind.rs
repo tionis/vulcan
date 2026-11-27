@@ -1273,9 +1273,9 @@ impl InputSettings {
             ValueKind::Date | ValueKind::Time | ValueKind::DateTime => {
                 let text = text.trim();
                 let valid = match kind {
-                    ValueKind::Date => chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok(),
-                    ValueKind::Time => chrono::NaiveTime::parse_from_str(text, "%H:%M").is_ok(),
-                    _ => chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M").is_ok(),
+                    ValueKind::Date => jiff::civil::Date::strptime("%Y-%m-%d", text).is_ok(),
+                    ValueKind::Time => jiff::civil::Time::strptime("%H:%M", text).is_ok(),
+                    _ => jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M", text).is_ok(),
                 };
                 let format = match kind {
                     ValueKind::Date => "YYYY-MM-DD",

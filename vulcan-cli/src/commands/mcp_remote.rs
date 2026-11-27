@@ -431,11 +431,8 @@ fn state_at(revoked: bool, expires_at: u64, now: u64) -> &'static str {
 fn unix_time(seconds: u64) -> String {
     i64::try_from(seconds)
         .ok()
-        .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0))
-        .map_or_else(
-            || seconds.to_string(),
-            |time| time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-        )
+        .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
+        .map_or_else(|| seconds.to_string(), |time| format!("{time:.0}"))
 }
 
 fn show_remote(

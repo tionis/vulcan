@@ -136,7 +136,13 @@ fn execute(root: &Path, resolved: &MdbaseResolvedView) -> crate::mdbase::MdbaseQ
     let types = load_mdbase_type_registry(&collection).unwrap();
     compile_mdbase_prepared_query(&resolved.query)
         .unwrap()
-        .execute(&load_records(root), &types, "id", None, chrono::Utc::now())
+        .execute(
+            &load_records(root),
+            &types,
+            "id",
+            None,
+            jiff::Timestamp::now(),
+        )
         .unwrap()
 }
 
@@ -440,7 +446,7 @@ fn rendered_output_is_unsupported_while_headless_execution_succeeds() {
         },
         "id",
         None,
-        chrono::Utc::now(),
+        jiff::Timestamp::now(),
     )
     .unwrap();
     assert_eq!(shared.results, result.results);

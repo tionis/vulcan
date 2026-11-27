@@ -749,11 +749,8 @@ fn scan_timestamp(indexed_at: &str) -> String {
     indexed_at
         .parse::<i64>()
         .ok()
-        .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0))
-        .map_or_else(
-            || indexed_at.to_string(),
-            |time| time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-        )
+        .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
+        .map_or_else(|| indexed_at.to_string(), |time| format!("{time:.0}"))
 }
 
 pub fn build_vault_status_report(paths: &VaultPaths) -> Result<VaultStatusReport, AppError> {
@@ -1249,10 +1246,7 @@ mod tests {
         assert_eq!(report.attachment_count, 0);
         assert!(report.cache_bytes > 0);
         let last_scan = report.last_scan.as_deref().expect("last scan");
-        assert!(
-            chrono::DateTime::parse_from_rfc3339(last_scan).is_ok(),
-            "{last_scan}"
-        );
+        assert!(last_scan.parse::<jiff::Timestamp>().is_ok(), "{last_scan}");
         assert_eq!(super::scan_timestamp("1795701858"), "2026-11-26T14:04:18Z");
         assert_eq!(super::scan_timestamp("not a number"), "not a number");
     }

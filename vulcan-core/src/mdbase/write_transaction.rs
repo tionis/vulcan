@@ -5,7 +5,6 @@ use super::{
 use crate::paths::{ensure_vulcan_dir, secure_read_to_string, VaultPaths};
 use crate::permissions::PermissionFilter;
 use crate::write_lock::{acquire_read_lock, acquire_write_lock, ReadLockGuard};
-use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -2123,7 +2122,9 @@ fn sha256(bytes: &[u8]) -> String {
 }
 
 fn timestamp_now() -> String {
-    chrono::DateTime::<Utc>::from(SystemTime::now()).to_rfc3339_opts(SecondsFormat::Millis, true)
+    jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
 }
 
 fn bounded_message(message: &str) -> String {
@@ -2153,7 +2154,6 @@ mod tests {
         MdbaseWritePreviewRequest,
     };
     use crate::paths::initialize_vulcan_dir;
-    use chrono::TimeZone;
     use std::cell::Cell;
     use tempfile::tempdir;
 
@@ -2335,8 +2335,16 @@ mod tests {
                 caller_id: "caller".to_string(),
                 instance_id: "instance".to_string(),
                 operation: "batch".to_string(),
-                issued_at: Utc.with_ymd_and_hms(2026, 9, 13, 12, 0, 0).unwrap(),
-                expires_at: Utc.with_ymd_and_hms(2026, 9, 13, 12, 10, 0).unwrap(),
+                issued_at: jiff::civil::date(2026, 9, 13)
+                    .at(12, 0, 0, 0)
+                    .to_zoned(jiff::tz::TimeZone::UTC)
+                    .unwrap()
+                    .timestamp(),
+                expires_at: jiff::civil::date(2026, 9, 13)
+                    .at(12, 10, 0, 0)
+                    .to_zoned(jiff::tz::TimeZone::UTC)
+                    .unwrap()
+                    .timestamp(),
                 permission_revision: "grant:v1".to_string(),
                 config_revision: "config:v1".to_string(),
                 changes,
@@ -2355,7 +2363,11 @@ mod tests {
             operation: "batch",
             permission_revision: "grant:v1",
             config_revision: "config:v1",
-            now: Utc.with_ymd_and_hms(2026, 9, 13, 12, 1, 0).unwrap(),
+            now: jiff::civil::date(2026, 9, 13)
+                .at(12, 1, 0, 0)
+                .to_zoned(jiff::tz::TimeZone::UTC)
+                .unwrap()
+                .timestamp(),
             known_revisions: None,
         }
     }
@@ -2393,7 +2405,7 @@ mod tests {
                 &contracts,
                 &query,
                 None,
-                Utc::now(),
+                jiff::Timestamp::now(),
                 rows,
                 proof,
                 false,
@@ -2492,7 +2504,7 @@ mod tests {
             &contracts,
             &query,
             None,
-            Utc::now(),
+            jiff::Timestamp::now(),
             &rows,
             &proof,
             true,
@@ -2528,7 +2540,7 @@ mod tests {
             &contracts,
             &query,
             None,
-            Utc::now(),
+            jiff::Timestamp::now(),
             &rows,
             &fresh,
             true,

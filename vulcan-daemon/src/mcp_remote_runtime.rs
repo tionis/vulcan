@@ -525,7 +525,7 @@ mod tests {
             )
             .expect("durable grant");
         let clock = GrantClock::local(1_700_000_000);
-        let last_day = chrono::NaiveDate::from_ymd_opt(2023, 12, 1).expect("date");
+        let last_day = jiff::civil::date(2023, 12, 1);
         assert_eq!(Some(grant.expires_at), clock.end_of_day(last_day));
 
         let (_empty_state, empty) = self::runtime();

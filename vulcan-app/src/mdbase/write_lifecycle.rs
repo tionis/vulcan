@@ -2,7 +2,6 @@ use super::{
     write_validation, AppError, LoadedCollection, MdbaseManagedWriteMode, MdbaseWriteOperation,
     MdbaseWritePreview, MdbaseWritePreviewRequest,
 };
-use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -163,8 +162,12 @@ fn add_existing_metadata(
                     "mdbase lifecycle metadata changed while planning",
                 )
             })?;
-        let timestamp =
-            |time| DateTime::<Utc>::from(time).to_rfc3339_opts(SecondsFormat::Millis, true);
+        let timestamp = |time| {
+            jiff::Timestamp::try_from(time)
+                .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
+                .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+                .to_string()
+        };
         record.file.mtime = metadata.modified().ok().map(timestamp);
         record.file.ctime = metadata.created().ok().map(timestamp);
     }

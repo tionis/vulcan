@@ -43,8 +43,28 @@ pub enum DataviewTimeZone {
     #[default]
     System,
     FixedOffsetMinutes(i32),
-    /// An IANA zone such as `Europe/Berlin`.
-    Named(chrono_tz::Tz),
+    /// An IANA zone such as `Europe/Berlin`, interned so the zone stays
+    /// `Copy` (see [`named_zone`]).
+    Named(&'static jiff::tz::TimeZone),
+}
+
+/// The zone an IANA name names, loaded once per distinct name and kept for
+/// the process: there are a few hundred names, and zones are compared and
+/// copied freely while rendering.
+fn named_zone(name: &str) -> Option<&'static jiff::tz::TimeZone> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static ZONES: OnceLock<Mutex<HashMap<String, &'static jiff::tz::TimeZone>>> = OnceLock::new();
+    let zones = ZONES.get_or_init(Mutex::default);
+    let mut zones = zones
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(zone) = zones.get(name) {
+        return Some(zone);
+    }
+    let zone: &'static jiff::tz::TimeZone = Box::leak(Box::new(crate::timefmt::time_zone(name)?));
+    zones.insert(name.to_string(), zone);
+    Some(zone)
 }
 
 impl DataviewTimeZone {
@@ -79,7 +99,7 @@ impl DataviewTimeZone {
         if let Some(minutes) = parse_luxon_offset_minutes(offset) {
             return Some(Self::FixedOffsetMinutes(minutes));
         }
-        raw.parse::<chrono_tz::Tz>().ok().map(Self::Named)
+        named_zone(raw).map(Self::Named)
     }
 
     /// The zone a script sees as local: the configured one, else the
@@ -87,10 +107,8 @@ impl DataviewTimeZone {
     #[must_use]
     pub fn resolve_local(configured: Option<&str>) -> Self {
         match Self::parse(configured) {
-            Self::System => crate::mdbase::default_mdbase_timezone()
-                .parse::<chrono_tz::Tz>()
-                .ok()
-                .filter(|zone| *zone != chrono_tz::Tz::UTC || system_local_offset_ms(0) == 0)
+            Self::System => named_zone(&crate::mdbase::default_mdbase_timezone())
+                .filter(|zone| zone.iana_name() != Some("UTC") || system_local_offset_ms(0) == 0)
                 .map_or(Self::System, Self::Named),
             zone => zone,
         }
@@ -112,7 +130,7 @@ impl DataviewTimeZone {
                     format!("UTC{sign}{hours}:{rest:02}")
                 }
             }
-            Self::Named(zone) => zone.name().to_string(),
+            Self::Named(zone) => zone.iana_name().unwrap_or("UTC").to_string(),
         }
     }
 
@@ -121,16 +139,10 @@ impl DataviewTimeZone {
         match self {
             Self::System => system_local_offset_ms(timestamp_ms),
             Self::FixedOffsetMinutes(minutes) => i64::from(minutes) * 60_000,
-            Self::Named(zone) => {
-                use chrono::{Offset, TimeZone};
-                chrono::DateTime::from_timestamp_millis(timestamp_ms).map_or(0, |instant| {
-                    i64::from(
-                        zone.offset_from_utc_datetime(&instant.naive_utc())
-                            .fix()
-                            .local_minus_utc(),
-                    ) * 1_000
-                })
-            }
+            Self::Named(zone) => jiff::Timestamp::from_millisecond(timestamp_ms)
+                .map_or(0, |instant| {
+                    i64::from(zone.to_offset(instant).seconds()) * 1_000
+                }),
         }
     }
 

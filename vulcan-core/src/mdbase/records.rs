@@ -8,7 +8,6 @@ use crate::config::VaultConfig;
 use crate::parser::{parse_document, ParseDiagnosticKind};
 use crate::paths::secure_read_to_string;
 use crate::permissions::PermissionFilter;
-use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -598,7 +597,7 @@ fn analyze_record_source_with_frontmatter(
 
 pub(super) fn operation_clock(collection: &MdbaseCollection) -> MdbaseCelClock {
     MdbaseCelClock::new(
-        DateTime::<Utc>::from(SystemTime::now()),
+        jiff::Timestamp::now(),
         &collection
             .config
             .settings
@@ -1200,7 +1199,10 @@ pub(super) fn file_metadata(
 }
 
 fn format_system_time(time: SystemTime) -> String {
-    DateTime::<Utc>::from(time).to_rfc3339_opts(SecondsFormat::Millis, true)
+    jiff::Timestamp::try_from(time)
+        .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
+        .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
 }
 
 fn validation_severity(level: MdbaseValidationLevel) -> MdbaseRecordDiagnosticSeverity {

@@ -15,7 +15,6 @@ use super::{
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::SystemTime;
 use vulcan_core::mdbase::{is_mdbase_record_path, mdbase_content_revision};
 use vulcan_core::paths::secure_read_to_string;
 use vulcan_core::Verbosity;
@@ -89,7 +88,7 @@ pub fn patch_mdbase_frontmatter(
             revision_before,
         });
     }
-    let now = chrono::DateTime::<chrono::Utc>::from(SystemTime::now());
+    let now = jiff::Timestamp::now();
     let plan = plan_mdbase_write(
         paths,
         &MdbaseWritePlanRequest {

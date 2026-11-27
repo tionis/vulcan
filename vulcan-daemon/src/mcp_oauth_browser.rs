@@ -222,8 +222,8 @@ fn render_expiry_control(clock: &GrantClock) -> String {
         )
         .expect("writing to a String cannot fail");
     }
-    let today = clock.today().format("%Y-%m-%d");
-    let latest = clock.latest_custom_date().format("%Y-%m-%d");
+    let today = clock.today().strftime("%Y-%m-%d");
+    let latest = clock.latest_custom_date().strftime("%Y-%m-%d");
     format!(
         "<section><fieldset class=\"expiry\"><legend><h2>Expires</h2></legend>\
          <div class=\"choices\">{choices}<label class=\"choice\"><input type=\"radio\" name=\"{EXPIRY_FIELD}\" value=\"{CUSTOM_EXPIRY}\"><span><strong>Pick a date</strong><small>up to 1 year</small></span></label></div>\

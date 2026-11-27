@@ -14,7 +14,6 @@ use super::{
 };
 use crate::mdbase_conformance::{MdbaseConformanceCaseResult, MdbaseConformanceCaseStatus};
 use crate::AppError;
-use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs;
@@ -290,8 +289,8 @@ impl Collection {
     }
 }
 
-fn now() -> DateTime<Utc> {
-    Utc::now()
+fn now() -> jiff::Timestamp {
+    jiff::Timestamp::now()
 }
 
 fn ensure(condition: bool, message: &str) -> Result<(), String> {

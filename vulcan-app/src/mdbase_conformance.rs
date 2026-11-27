@@ -1,12 +1,10 @@
 //! Adapter for the pinned upstream mdbase v0.3 semantic fixture DSL.
 
 use crate::AppError;
-use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
-use std::time::SystemTime;
 use vulcan_core::mdbase::{
     compile_mdbase_query, compose_mdbase_type_behavior, execute_mdbase_query, execute_mdbase_view,
     list_mdbase_views, load_mdbase_collection, load_mdbase_contract_registry,
@@ -487,8 +485,9 @@ fn cel_query_rich_plan_gate() -> Result<(), String> {
 pub fn build_mdbase_conformance_claim(
     report: &MdbaseConformanceEvidenceReport,
 ) -> Result<MdbaseConformanceClaim, AppError> {
-    let verified_at =
-        DateTime::<Utc>::from(SystemTime::now()).to_rfc3339_opts(SecondsFormat::Secs, true);
+    let verified_at = jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
     build_mdbase_conformance_claim_at(report, &verified_at)
 }
 
@@ -1231,9 +1230,9 @@ fn query_failure(error: &vulcan_core::mdbase::MdbaseQueryError) -> serde_json::V
 }
 
 fn conformance_clock() -> Result<MdbaseCelClock, AppError> {
-    let now = DateTime::parse_from_rfc3339("2026-06-14T08:15:00Z")
-        .map_err(AppError::operation)?
-        .with_timezone(&Utc);
+    let now = "2026-06-14T08:15:00Z"
+        .parse::<jiff::Timestamp>()
+        .map_err(AppError::operation)?;
     MdbaseCelClock::new(now, "UTC").map_err(AppError::operation)
 }
 

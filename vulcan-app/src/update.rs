@@ -408,13 +408,8 @@ fn validate_payload(
             "update source commit must be a 40-character hexadecimal Git object id",
         ));
     }
-    let published_at = chrono::DateTime::parse_from_rfc3339(&payload.published_at);
-    if !payload.published_at.ends_with('Z')
-        || published_at.is_err()
-        || published_at
-            .as_ref()
-            .is_ok_and(|timestamp| timestamp.offset().local_minus_utc() != 0)
-    {
+    // RFC 3339 in UTC with a literal `Z`.
+    if jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S%.fZ", &payload.published_at).is_err() {
         return Err(AppError::operation(
             "update publication time must be a UTC timestamp",
         ));

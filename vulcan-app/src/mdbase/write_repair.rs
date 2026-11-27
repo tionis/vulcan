@@ -251,7 +251,7 @@ pub(super) fn interrupt_update_for_gate(
         MdbaseWritePreviewVerification,
     };
     let text = |error: AppError| error.to_string();
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     let plan = plan_mdbase_write(
         paths,
         &MdbaseWritePlanRequest {
