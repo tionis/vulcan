@@ -68,6 +68,7 @@ pub fn evaluate_numerals_note(
             Some(path),
             source,
             &parsed,
+            Some(paths),
         ),
     })
 }

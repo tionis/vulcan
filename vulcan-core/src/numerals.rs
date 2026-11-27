@@ -115,6 +115,9 @@ pub struct NumeralsNote<'a> {
     pub parsed: &'a ParsedDocument,
     pub metadata: Value,
     pub references: BTreeMap<String, Value>,
+    /// The vault whose `numerals-cache` keeps evaluated notes, so an
+    /// unchanged note is not evaluated again; see [`result_cache`].
+    pub cache: Option<&'a crate::paths::VaultPaths>,
 }
 
 /// The style a block's fence language selects; `math` uses the configured
@@ -219,42 +222,59 @@ pub fn evaluate_note_numerals(
         return Vec::new();
     }
 
-    let mut engine = engine::NoteEngine::start(config, note);
-    let mut previous_inline_end = None;
+    let calls = numerals_calls(note.source, &regions, numerals);
+    let key = note
+        .cache
+        .and_then(|_| result_cache::key(config, note, &calls));
+    let cached = note
+        .cache
+        .zip(key.as_deref())
+        .and_then(|(paths, key)| result_cache::load(paths, key, calls.len()));
+    let answers = cached.unwrap_or_else(|| {
+        let mut engine = engine::NoteEngine::start(config, note);
+        let answers = calls
+            .iter()
+            .map(|call| match call {
+                result_cache::Call::Block { text, style } => {
+                    engine.block(text, *style).map(result_cache::Answer::Block)
+                }
+                result_cache::Call::Inline {
+                    expression,
+                    mode,
+                    continues,
+                } => engine
+                    .inline(expression, *mode, *continues)
+                    .map(|(text, tex)| result_cache::Answer::Inline { text, tex }),
+            })
+            .collect::<Vec<_>>();
+        if let (Some(paths), Some(key)) = (note.cache, key.as_deref()) {
+            result_cache::store(paths, key, &calls, &answers);
+        }
+        answers
+    });
     regions
         .into_iter()
-        .map(|region| {
-            let outcome = match &region {
-                Region::Block(block) => {
-                    previous_inline_end = None;
-                    let style = block_style(&block.language, numerals);
-                    match engine.block(&block.text, style) {
-                        Ok(output) => NumeralsOutcome::Block {
-                            style,
-                            separator: numerals.result_separator.clone(),
-                            output,
-                        },
-                        Err(message) => NumeralsOutcome::Error {
-                            message,
-                            inline: false,
-                        },
-                    }
-                }
-                Region::Inline(inline) => {
-                    let continues = previous_inline_end.is_some_and(|end: usize| {
-                        note.source
-                            .get(end..inline.byte_range.start)
-                            .is_some_and(|between| !has_blank_line(between))
-                    });
-                    previous_inline_end = Some(inline.byte_range.end);
-                    match engine.inline(&inline.expression, inline.mode, continues) {
-                        Ok((text, tex)) => NumeralsOutcome::Inline { text, tex },
-                        Err(message) => NumeralsOutcome::Error {
-                            message,
-                            inline: true,
-                        },
-                    }
-                }
+        .zip(calls.iter().zip(answers))
+        .map(|(region, (call, answer))| {
+            let inline = matches!(call, result_cache::Call::Inline { .. });
+            let outcome = match (answer, call) {
+                (
+                    Ok(result_cache::Answer::Block(output)),
+                    result_cache::Call::Block { style, .. },
+                ) => NumeralsOutcome::Block {
+                    style: *style,
+                    separator: numerals.result_separator.clone(),
+                    output,
+                },
+                (
+                    Ok(result_cache::Answer::Inline { text, tex }),
+                    result_cache::Call::Inline { .. },
+                ) => NumeralsOutcome::Inline { text, tex },
+                (Ok(_), _) => NumeralsOutcome::Error {
+                    message: "a cached result does not fit the note".to_string(),
+                    inline,
+                },
+                (Err(message), _) => NumeralsOutcome::Error { message, inline },
             };
             NumeralsRegion {
                 byte_range: region.range().clone(),
@@ -265,11 +285,47 @@ pub fn evaluate_note_numerals(
         .collect()
 }
 
+/// The engine calls `regions` make, in order; whether an inline calculation
+/// continues the one before depends only on the source between them.
+fn numerals_calls(
+    source: &str,
+    regions: &[Region<'_>],
+    numerals: &NumeralsConfig,
+) -> Vec<result_cache::Call> {
+    let mut previous_inline_end = None;
+    regions
+        .iter()
+        .map(|region| match region {
+            Region::Block(block) => {
+                previous_inline_end = None;
+                result_cache::Call::Block {
+                    text: block.text.clone(),
+                    style: block_style(&block.language, numerals),
+                }
+            }
+            Region::Inline(inline) => {
+                let continues = previous_inline_end.is_some_and(|end: usize| {
+                    source
+                        .get(end..inline.byte_range.start)
+                        .is_some_and(|between| !has_blank_line(between))
+                });
+                previous_inline_end = Some(inline.byte_range.end);
+                result_cache::Call::Inline {
+                    expression: inline.expression.clone(),
+                    mode: inline.mode,
+                    continues,
+                }
+            }
+        })
+        .collect()
+}
+
 /// Evaluate `source` (the note at `source_path`, when known) with its
 /// scope: the note's metadata from `note_index`, or the frontmatter of an
 /// unindexed source, and the metadata of the notes its `[[Note]].property`
 /// references resolve to in `note_index`. A permission-scoped index keeps
-/// unreadable notes out of reach.
+/// unreadable notes out of reach. With `cache`, unchanged notes are answered
+/// from that vault's result cache.
 #[must_use]
 pub fn evaluate_numerals_in_source<S: std::hash::BuildHasher>(
     config: &crate::config::VaultConfig,
@@ -277,6 +333,7 @@ pub fn evaluate_numerals_in_source<S: std::hash::BuildHasher>(
     source_path: Option<&str>,
     source: &str,
     parsed: &ParsedDocument,
+    cache: Option<&crate::paths::VaultPaths>,
 ) -> Vec<NumeralsRegion> {
     if !has_numerals(parsed, &config.numerals) {
         return Vec::new();
@@ -329,6 +386,7 @@ pub fn evaluate_numerals_in_source<S: std::hash::BuildHasher>(
             parsed,
             metadata,
             references,
+            cache,
         },
     )
 }
@@ -534,6 +592,173 @@ pub fn outcome_markdown(outcome: &NumeralsOutcome) -> (bool, String) {
                 callout.push_str(line);
             }
             (true, callout)
+        }
+    }
+}
+
+/// Evaluated notes kept in `numerals-cache` next to the cache database
+/// (`.vulcan/numerals-cache`), one file per note
+/// state: everything evaluation reads (the engine, the settings, the note's
+/// metadata, the referenced notes' metadata, and every call in order) hashes
+/// to the file's name, so a note evaluates again only when something it
+/// reads changed. Results that may differ between runs (`random`) and
+/// interrupted calls are not kept. The cache is derived state: deleting it
+/// only costs time.
+mod result_cache {
+    use std::path::PathBuf;
+
+    use serde::{Deserialize, Serialize};
+
+    use super::{NumeralsBlockOutput, NumeralsNote, NumeralsStyle};
+    use crate::parser::types::InlineNumeralsMode;
+    use crate::paths::VaultPaths;
+
+    /// Bumped when the stored form or the evaluation semantics change.
+    const FORMAT: u32 = 1;
+    /// Files kept before the oldest are pruned.
+    const MAX_ENTRIES: usize = 4096;
+
+    pub(super) enum Call {
+        Block {
+            text: String,
+            style: NumeralsStyle,
+        },
+        Inline {
+            expression: String,
+            mode: InlineNumeralsMode,
+            continues: bool,
+        },
+    }
+
+    #[derive(Serialize, Deserialize)]
+    pub(super) enum Answer {
+        Block(NumeralsBlockOutput),
+        Inline { text: String, tex: bool },
+    }
+
+    /// Next to the cache database: `.vulcan/numerals-cache`, or the
+    /// device-local cache directory where the database lives outside the
+    /// vault.
+    fn directory(paths: &VaultPaths) -> PathBuf {
+        paths
+            .cache_db()
+            .parent()
+            .unwrap_or_else(|| paths.vulcan_dir())
+            .join("numerals-cache")
+    }
+
+    /// The note's key, or `None` when its results may change between runs.
+    pub(super) fn key(
+        config: &crate::config::VaultConfig,
+        note: &NumeralsNote<'_>,
+        calls: &[Call],
+    ) -> Option<String> {
+        let engine = super::engine::identity()?;
+        let mut hasher = blake3::Hasher::new();
+        let mut part = |bytes: &[u8]| {
+            hasher.update(&(bytes.len() as u64).to_le_bytes());
+            hasher.update(bytes);
+        };
+        part(&FORMAT.to_le_bytes());
+        part(engine.as_bytes());
+        part(super::engine::settings_key(config).as_bytes());
+        part(serde_json::to_string(&note.metadata).ok()?.as_bytes());
+        part(serde_json::to_string(&note.references).ok()?.as_bytes());
+        for call in calls {
+            let text = match call {
+                Call::Block { text, style } => {
+                    part(format!("block {style:?}").as_bytes());
+                    text
+                }
+                Call::Inline {
+                    expression,
+                    mode,
+                    continues,
+                } => {
+                    part(format!("inline {mode:?} {continues}").as_bytes());
+                    expression
+                }
+            };
+            if text.contains("random") {
+                return None;
+            }
+            part(text.as_bytes());
+        }
+        Some(hasher.finalize().to_hex().to_string())
+    }
+
+    pub(super) fn load(
+        paths: &VaultPaths,
+        key: &str,
+        calls: usize,
+    ) -> Option<Vec<Result<Answer, String>>> {
+        let bytes = std::fs::read(directory(paths).join(key)).ok()?;
+        let answers: Vec<Result<Answer, String>> = serde_json::from_slice(&bytes).ok()?;
+        (answers.len() == calls).then_some(answers)
+    }
+
+    /// Keeps `answers` under `key`, unless a call was interrupted or ran
+    /// out of memory. Failing to write only loses the cache.
+    pub(super) fn store(
+        paths: &VaultPaths,
+        key: &str,
+        calls: &[Call],
+        answers: &[Result<Answer, String>],
+    ) {
+        let transient = |message: &String| {
+            [
+                "interrupted",
+                "out of memory",
+                "stack overflow",
+                "failed to load",
+            ]
+            .iter()
+            .any(|fatal| message.contains(fatal))
+        };
+        if answers.len() != calls.len()
+            || answers
+                .iter()
+                .filter_map(|a| a.as_ref().err())
+                .any(transient)
+        {
+            return;
+        }
+        let directory = directory(paths);
+        let Ok(json) = serde_json::to_vec(answers) else {
+            return;
+        };
+        if std::fs::create_dir_all(&directory).is_err() {
+            return;
+        }
+        let target = directory.join(key);
+        let temporary = directory.join(format!(".{key}.{}", std::process::id()));
+        if std::fs::write(&temporary, json).is_ok() && std::fs::rename(&temporary, &target).is_err()
+        {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        // Prune now and then (one write in 16), oldest first.
+        if key.starts_with('0') {
+            prune(&directory);
+        }
+    }
+
+    fn prune(directory: &std::path::Path) {
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            return;
+        };
+        let mut files = entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let modified = entry.metadata().ok()?.modified().ok()?;
+                Some((modified, entry.path()))
+            })
+            .collect::<Vec<_>>();
+        if files.len() <= MAX_ENTRIES {
+            return;
+        }
+        files.sort();
+        for (_, path) in &files[..files.len() - MAX_ENTRIES / 2] {
+            let _ = std::fs::remove_file(path);
         }
     }
 }
@@ -768,6 +993,19 @@ mod engine {
         }
     }
 
+    /// What identifies this engine's evaluation: the bundled mathjs and
+    /// prelude, as their bytecode's hash.
+    #[allow(clippy::unnecessary_wraps)] // `None` in builds without QuickJS
+    pub(super) fn identity() -> Option<&'static str> {
+        static IDENTITY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        Some(IDENTITY.get_or_init(|| blake3::hash(BYTECODE).to_hex().to_string()))
+    }
+
+    /// The settings and limits an evaluation runs under.
+    pub(super) fn settings_key(config: &VaultConfig) -> String {
+        engine_key(config)
+    }
+
     fn engine_key(config: &VaultConfig) -> String {
         let limits = &config.js_runtime;
         format!(
@@ -981,7 +1219,7 @@ mod tests {
     fn evaluate(config: &crate::config::VaultConfig, source: &str) -> Vec<String> {
         let parsed = crate::parse_document(source, config);
         evaluate_numerals_in_source::<std::collections::hash_map::RandomState>(
-            config, None, None, source, &parsed,
+            config, None, None, source, &parsed, None,
         )
         .iter()
         .map(|region| outcome_markdown(&region.outcome).1)
@@ -1050,6 +1288,51 @@ mod tests {
         config.numerals.dollar_currency = "USD".to_string();
         evaluate(&config, "`#: 1 + 1`\n");
         assert_eq!(engine::loads(), loads + 3, "and the first one is kept");
+    }
+
+    #[test]
+    fn unchanged_notes_come_from_the_result_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::paths::VaultPaths::new(dir.path());
+        std::fs::create_dir_all(paths.vulcan_dir()).unwrap();
+        let mut config = crate::config::VaultConfig::default();
+        config.numerals.enabled = true;
+        let run = |source: &str| {
+            let parsed = crate::parse_document(source, &config);
+            evaluate_numerals_in_source::<std::collections::hash_map::RandomState>(
+                &config,
+                None,
+                None,
+                source,
+                &parsed,
+                Some(&paths),
+            )
+            .iter()
+            .map(|region| outcome_markdown(&region.outcome).1)
+            .collect::<Vec<_>>()
+        };
+        let cache = paths.vulcan_dir().join("numerals-cache");
+        let entries = || {
+            std::fs::read_dir(&cache)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect::<Vec<_>>()
+        };
+        let source = "```math\nx = 6 * 7\nx + 1\n```\nThen `@[x + 1]`.\n";
+        let first = run(source);
+        assert!(first[0].contains("43"), "{first:?}");
+        // Doctor the kept answer: the next evaluation of the same note
+        // shows it, so it did not evaluate again.
+        let [kept] = entries().try_into().unwrap();
+        let json = std::fs::read_to_string(&kept).unwrap();
+        std::fs::write(&kept, json.replace("43", "4300")).unwrap();
+        let second = run(source);
+        assert!(second[0].contains("4300"), "{second:?}");
+
+        let changed = run("```math\nx = 6 * 8\nx + 1\n```\n");
+        assert!(changed[0].contains("49"), "{changed:?}");
+        run("```math\nrandom() < 2\n```\n");
+        assert_eq!(entries().len(), 2, "notes that use random are not kept");
     }
 
     #[test]

@@ -339,6 +339,13 @@ Engine cost. Loading mathjs dominates evaluation, so:
   or when an expression changed mathjs itself (`createUnit(...)`, `config(...)`, `import(...)`), so
   one note's units or settings never reach another.
 
+- Evaluated notes are kept in `numerals-cache` next to the cache database (`.vulcan/numerals-cache`,
+  ignored by the `.vulcan/.gitignore`), one file named by the hash of everything
+  evaluation reads: the bundled engine, the settings and limits, the note's metadata, the
+  referenced notes' metadata, and every block and inline call in order. A note whose inputs did
+  not change is answered from its file without loading mathjs. Notes that call `random` and
+  calls that were interrupted or ran out of memory are not kept; the cache is pruned to the
+  newest entries and can be deleted at any time.
 - Meta Bind math views that are plain arithmetic over numbers (`+ - * /`, parentheses, numeric
   literals and bound numbers) are evaluated natively, with mathjs's IEEE arithmetic and its
   `format(value, { precision: 14 })` text, so a note whose views need nothing else never loads

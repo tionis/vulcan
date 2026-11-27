@@ -474,6 +474,7 @@ fn push_numerals_regions(
         source_path,
         source,
         parsed,
+        Some(ctx.paths),
     ) {
         regions.push(DynamicRegion {
             start: region.byte_range.start,
