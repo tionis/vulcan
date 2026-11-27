@@ -189,6 +189,14 @@ mod tests {
                 .as_object()
                 .cloned()
                 .unwrap_or_default(),
+            list_line: Some(3),
+            position: Some(vulcan_core::properties::ListItemPosition {
+                start_col: 0,
+                start_offset: 40,
+                end_line: 3,
+                end_col: 12,
+                end_offset: 52,
+            }),
         };
         let mut task_properties = serde_json::Map::new();
         task_properties.insert("due".into(), serde_json::json!("2026-10-15"));

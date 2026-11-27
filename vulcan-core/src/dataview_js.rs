@@ -9362,7 +9362,12 @@ globalThis.this = dv.current();
         }))
     }
 
+    /// The note's source when its list items need it for Dataview's
+    /// `list` and `position`: only rows indexed before those were stored do.
     fn note_source(note: &NoteRecord, vault_root: Option<&Path>) -> Option<String> {
+        if !crate::file_metadata::dataview_lists_need_source(note) {
+            return None;
+        }
         vault_root.and_then(|root| secure_read_to_string(root, Path::new(&note.document_path)).ok())
     }
 

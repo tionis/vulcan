@@ -1,5 +1,5 @@
 use crate::expression::functions::date_components;
-use crate::properties::{NoteListItemRecord, NoteRecord, NoteTaskRecord};
+use crate::properties::{ListItemPosition, NoteListItemRecord, NoteRecord, NoteTaskRecord};
 use crate::tasks::inject_task_recurrence_fields;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -328,8 +328,40 @@ fn dataview_list_values(note: &NoteRecord, source: Option<&str>, by_index: bool)
             children.entry(parent).or_default().push(item);
         }
     }
-    let lines = source.map(SourceLines::new);
-    let lists = list_start_lines(&items, &by_id, lines.as_ref());
+    let geometry = if dataview_lists_need_source(note) {
+        let index_of = items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (item.id.as_str(), index))
+            .collect::<HashMap<_, _>>();
+        let spans = items
+            .iter()
+            .map(|item| ListItemSpan {
+                line: item.line_number - 1,
+                line_count: item.line_count,
+                parent: item
+                    .parent_item_id
+                    .as_deref()
+                    .and_then(|parent| index_of.get(parent).copied()),
+            })
+            .collect::<Vec<_>>();
+        list_item_geometry(&spans, source)
+    } else {
+        items
+            .iter()
+            .map(|item| {
+                (
+                    item.list_line.unwrap_or(item.line_number - 1),
+                    item.position,
+                )
+            })
+            .collect()
+    };
+    let geometry = items
+        .iter()
+        .zip(geometry)
+        .map(|(item, geometry)| (item.id.as_str(), geometry))
+        .collect::<HashMap<_, _>>();
     let indexes = by_index.then(|| {
         items
             .iter()
@@ -342,8 +374,7 @@ fn dataview_list_values(note: &NoteRecord, source: Option<&str>, by_index: bool)
         by_id: &by_id,
         tasks: &tasks,
         children: &children,
-        lists: &lists,
-        lines: lines.as_ref(),
+        geometry: &geometry,
         indexes: indexes.as_ref(),
     };
     items.iter().map(|item| context.object(item)).collect()
@@ -354,8 +385,8 @@ struct DataviewListContext<'a> {
     by_id: &'a HashMap<&'a str, &'a NoteListItemRecord>,
     tasks: &'a HashMap<&'a str, &'a NoteTaskRecord>,
     children: &'a HashMap<&'a str, Vec<&'a NoteListItemRecord>>,
-    lists: &'a HashMap<&'a str, i64>,
-    lines: Option<&'a SourceLines<'a>>,
+    /// Each item's list start line and position.
+    geometry: &'a HashMap<&'a str, (i64, Option<ListItemPosition>)>,
     /// Each item's index in the flat list, when children are written as
     /// indexes.
     indexes: Option<&'a HashMap<&'a str, usize>>,
@@ -397,16 +428,12 @@ impl DataviewListContext<'_> {
             "lineCount".to_string(),
             Value::Number(item.line_count.into()),
         );
-        object.insert(
-            "list".to_string(),
-            Value::Number(
-                self.lists
-                    .get(item.id.as_str())
-                    .copied()
-                    .unwrap_or(line)
-                    .into(),
-            ),
-        );
+        let (list, position) = self
+            .geometry
+            .get(item.id.as_str())
+            .copied()
+            .unwrap_or((line, None));
+        object.insert("list".to_string(), Value::Number(list.into()));
         object.insert(
             "outlinks".to_string(),
             json_string_array(item.outlinks.clone()),
@@ -420,8 +447,7 @@ impl DataviewListContext<'_> {
         object.insert("annotated".to_string(), Value::Bool(item.annotated));
         object.insert(
             "position".to_string(),
-            self.lines
-                .map_or(Value::Null, |lines| lines.position(line, item.line_count)),
+            position.map_or(Value::Null, |position| position.to_json(line)),
         );
         if let Some(parent) = item
             .parent_item_id
@@ -472,42 +498,70 @@ impl DataviewListContext<'_> {
     }
 }
 
-/// Each item's list: the 0-based line where its run of list items starts.
-/// Nested items share their parent's list; a root item continues the
-/// previous list when only blank lines (or, without the source, nothing)
-/// separate them.
-fn list_start_lines<'a>(
-    items: &[&'a NoteListItemRecord],
-    by_id: &HashMap<&str, &NoteListItemRecord>,
-    lines: Option<&SourceLines<'_>>,
-) -> HashMap<&'a str, i64> {
-    let mut lists = HashMap::new();
+/// Whether [`dataview_list_objects`] needs the note's source: some item was
+/// indexed before list start lines and positions were stored.
+#[must_use]
+pub fn dataview_lists_need_source(note: &NoteRecord) -> bool {
+    note.list_items.iter().any(|item| item.list_line.is_none())
+}
+
+/// A list item as list geometry sees it: its 0-based line, its line count,
+/// and its parent's index in the same slice.
+pub(crate) struct ListItemSpan {
+    pub line: i64,
+    pub line_count: i64,
+    pub parent: Option<usize>,
+}
+
+/// Each item's list (the 0-based line where its run of list items starts)
+/// and Obsidian's UTF-16 position, in the order of `spans`. Nested items
+/// share their parent's list; a root item continues the previous list when
+/// only blank lines (or, without the source, nothing) separate them.
+/// Positions need the source and are `None` without it.
+pub(crate) fn list_item_geometry(
+    spans: &[ListItemSpan],
+    source: Option<&str>,
+) -> Vec<(i64, Option<ListItemPosition>)> {
+    let lines = source.map(SourceLines::new);
+    let mut order = (0..spans.len()).collect::<Vec<_>>();
+    order.sort_by_key(|&index| spans[index].line);
+    let mut lists = vec![None::<i64>; spans.len()];
     let mut current: Option<(i64, i64)> = None;
-    for item in items {
-        let line = item.line_number - 1;
-        let end = line + item.line_count.max(1) - 1;
-        let parent_list = item
-            .parent_item_id
-            .as_deref()
-            .and_then(|parent| by_id.get(parent))
-            .and_then(|parent| lists.get(parent.id.as_str()).copied());
+    for index in order {
+        let span = &spans[index];
+        let line = span.line;
+        let end = line + span.line_count.max(1) - 1;
+        let parent_list = span
+            .parent
+            .and_then(|parent| lists.get(parent).copied().flatten());
         let start = match (parent_list, current) {
             (Some(start), _) => start,
             (None, Some((start, previous_end)))
                 if (previous_end + 1..line)
-                    .all(|gap| lines.is_some_and(|lines| lines.is_blank(gap))) =>
+                    .all(|gap| lines.as_ref().is_some_and(|lines| lines.is_blank(gap))) =>
             {
                 start
             }
             _ => line,
         };
-        lists.insert(item.id.as_str(), start);
+        lists[index] = Some(start);
         current = Some((
             start,
             current.map_or(end, |(_, previous)| previous.max(end)),
         ));
     }
-    lists
+    spans
+        .iter()
+        .zip(lists)
+        .map(|(span, list)| {
+            (
+                list.unwrap_or(span.line),
+                lines
+                    .as_ref()
+                    .and_then(|lines| lines.position(span.line, span.line_count)),
+            )
+        })
+        .collect()
 }
 
 /// A note's lines with their UTF-16 offsets, as Obsidian positions count.
@@ -538,26 +592,27 @@ impl<'a> SourceLines<'a> {
 
     /// Obsidian's position for a list item: from its marker (after any
     /// indentation and `>` quoting) to the end of its last line.
-    fn position(&self, line: i64, line_count: i64) -> Value {
+    fn position(&self, line: i64, line_count: i64) -> Option<ListItemPosition> {
         let at = |line: i64| {
             usize::try_from(line)
                 .ok()
                 .and_then(|line| self.lines.get(line))
         };
         let end_line = line + line_count.max(1) - 1;
-        let (Some((text, start_offset)), Some((end_text, end_offset))) = (at(line), at(end_line))
-        else {
-            return Value::Null;
-        };
+        let ((text, start_offset), (end_text, end_offset)) = (at(line)?, at(end_line)?);
         let col = text
             .chars()
             .take_while(|ch| ch.is_whitespace() || *ch == '>')
             .map(char::len_utf16)
             .sum::<usize>();
         let end_col = end_text.encode_utf16().count();
-        serde_json::json!({
-            "start": { "line": line, "col": col, "offset": start_offset + col },
-            "end": { "line": end_line, "col": end_col, "offset": end_offset + end_col },
+        let int = |value: usize| i64::try_from(value).unwrap_or(i64::MAX);
+        Some(ListItemPosition {
+            start_col: int(col),
+            start_offset: int(start_offset + col),
+            end_line,
+            end_col: int(end_col),
+            end_offset: int(end_offset + end_col),
         })
     }
 }
@@ -840,6 +895,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn resolves_task_and_list_metadata() {
         let mut note = note_record();
         note.list_items = vec![
@@ -858,6 +914,8 @@ mod tests {
                 annotated: true,
                 symbol: "-".to_string(),
                 properties: Map::new(),
+                list_line: None,
+                position: None,
             },
             NoteListItemRecord {
                 id: "list-2".to_string(),
@@ -874,6 +932,8 @@ mod tests {
                 annotated: false,
                 symbol: "-".to_string(),
                 properties: Map::new(),
+                list_line: None,
+                position: None,
             },
         ];
         note.tasks = vec![NoteTaskRecord {
@@ -966,6 +1026,8 @@ mod tests {
             annotated: false,
             symbol: "-".to_string(),
             properties: Map::new(),
+            list_line: None,
+            position: None,
         }
     }
 
@@ -1117,6 +1179,44 @@ mod tests {
     }
 
     #[test]
+    fn stored_list_geometry_needs_no_source() {
+        let mut note = dataview_list_note();
+        assert!(dataview_lists_need_source(&note));
+        let from_source = dataview_list_objects(&note, Some(DATAVIEW_LIST_SOURCE));
+        let mut sorted = note.list_items.iter().collect::<Vec<_>>();
+        sorted.sort_by_key(|item| item.line_number);
+        let index_of = sorted
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (item.id.clone(), index))
+            .collect::<HashMap<_, _>>();
+        let spans = sorted
+            .iter()
+            .map(|item| ListItemSpan {
+                line: item.line_number - 1,
+                line_count: item.line_count,
+                parent: item
+                    .parent_item_id
+                    .as_ref()
+                    .and_then(|parent| index_of.get(parent).copied()),
+            })
+            .collect::<Vec<_>>();
+        let geometry = list_item_geometry(&spans, Some(DATAVIEW_LIST_SOURCE));
+        let stored = sorted
+            .iter()
+            .zip(&geometry)
+            .map(|(item, geometry)| (item.id.clone(), *geometry))
+            .collect::<HashMap<_, _>>();
+        for item in &mut note.list_items {
+            let (list, position) = stored[&item.id];
+            item.list_line = Some(list);
+            item.position = position;
+        }
+        assert!(!dataview_lists_need_source(&note));
+        assert_eq!(dataview_list_objects(&note, None), from_source);
+    }
+
+    #[test]
     fn fully_completed_uses_precomputed_completion_flags() {
         let mut note = note_record();
         note.list_items = vec![
@@ -1135,6 +1235,8 @@ mod tests {
                 annotated: false,
                 symbol: "-".to_string(),
                 properties: Map::new(),
+                list_line: None,
+                position: None,
             },
             NoteListItemRecord {
                 id: "list-child".to_string(),
@@ -1151,6 +1253,8 @@ mod tests {
                 annotated: false,
                 symbol: "-".to_string(),
                 properties: Map::new(),
+                list_line: None,
+                position: None,
             },
         ];
         note.tasks = vec![

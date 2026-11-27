@@ -233,6 +233,37 @@ pub struct NoteListItemRecord {
     /// the item itself.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub properties: Map<String, Value>,
+    /// The 0-based line the item's list starts on, as Dataview's `list`
+    /// reports it; `None` for rows indexed before it was stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_line: Option<i64>,
+    /// Obsidian's UTF-16 position of the item; `None` when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<ListItemPosition>,
+}
+
+/// Where Obsidian places a list item, counted in UTF-16 code units as its
+/// positions are: from the item's marker (after any indentation and `>`
+/// quoting) on its first line to the end of its last line. The start line is
+/// the item's own line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListItemPosition {
+    pub start_col: i64,
+    pub start_offset: i64,
+    pub end_line: i64,
+    pub end_col: i64,
+    pub end_offset: i64,
+}
+
+impl ListItemPosition {
+    /// The position as Obsidian writes it, for an item on 0-based `line`.
+    #[must_use]
+    pub fn to_json(self, line: i64) -> Value {
+        serde_json::json!({
+            "start": { "line": line, "col": self.start_col, "offset": self.start_offset },
+            "end": { "line": self.end_line, "col": self.end_col, "offset": self.end_offset },
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2296,7 +2327,8 @@ fn load_list_item_map(
     let list_item_sql = String::from(
         "SELECT id, document_id, text, tags_json, outlinks_json, line_number, line_count, \
          byte_offset, section_heading, parent_item_id, is_task, block_id, annotated, symbol, \
-         properties_json \
+         properties_json, list_line, position_start_col, position_start_offset, \
+         position_end_line, position_end_col, position_end_offset \
          FROM list_items WHERE document_id IN (SELECT value FROM json_each(?1))",
     );
     let mut list_item_stmt = connection.prepare(&list_item_sql)?;
@@ -2318,6 +2350,8 @@ fn load_list_item_map(
                 row.get::<_, i64>(12)? != 0,
                 row.get::<_, String>(13)?,
                 row.get::<_, String>(14)?,
+                row.get::<_, Option<i64>>(15)?,
+                list_item_position_columns(row, 16)?,
             ),
         ))
     })?;
@@ -2339,6 +2373,8 @@ fn load_list_item_map(
                 annotated,
                 symbol,
                 properties_json,
+                list_line,
+                position,
             ),
         ) = list_item_row?;
         let list_item = NoteListItemRecord {
@@ -2358,10 +2394,39 @@ fn load_list_item_map(
             properties: serde_json::from_str(&properties_json).map_err(|error| {
                 rusqlite::Error::FromSqlConversionFailure(14, SqlType::Text, Box::new(error))
             })?,
+            list_line,
+            position,
         };
         list_item_map.entry(doc_id).or_default().push(list_item);
     }
     Ok(list_item_map)
+}
+
+/// A stored list item position from the five columns starting at `first`;
+/// `None` when any is NULL.
+fn list_item_position_columns(
+    row: &rusqlite::Row<'_>,
+    first: usize,
+) -> Result<Option<ListItemPosition>, rusqlite::Error> {
+    let column = |offset: usize| row.get::<_, Option<i64>>(first + offset);
+    Ok(
+        match (column(0)?, column(1)?, column(2)?, column(3)?, column(4)?) {
+            (
+                Some(start_col),
+                Some(start_offset),
+                Some(end_line),
+                Some(end_col),
+                Some(end_offset),
+            ) => Some(ListItemPosition {
+                start_col,
+                start_offset,
+                end_line,
+                end_col,
+                end_offset,
+            }),
+            _ => None,
+        },
+    )
 }
 
 fn build_tasknote_task_record(

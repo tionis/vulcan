@@ -1,5 +1,20 @@
 use rusqlite::Transaction;
 
+/// Where Obsidian places each list item: the 0-based line its list starts
+/// on and its UTF-16 position, computed from the source at scan time so
+/// reading `file.lists` needs no file read. Rows from before the parser
+/// version bump that came with it hold NULL until re-parsed.
+pub fn apply_schema_v41(transaction: &Transaction<'_>) -> Result<(), rusqlite::Error> {
+    transaction.execute_batch(
+        "ALTER TABLE list_items ADD COLUMN list_line INTEGER;
+         ALTER TABLE list_items ADD COLUMN position_start_col INTEGER;
+         ALTER TABLE list_items ADD COLUMN position_start_offset INTEGER;
+         ALTER TABLE list_items ADD COLUMN position_end_line INTEGER;
+         ALTER TABLE list_items ADD COLUMN position_end_col INTEGER;
+         ALTER TABLE list_items ADD COLUMN position_end_offset INTEGER;",
+    )
+}
+
 /// Each note's property keys in Dataview's order, which the canonical
 /// (sorted) properties JSON does not keep. The parser version bump that
 /// came with it re-parses existing notes.

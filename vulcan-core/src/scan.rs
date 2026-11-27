@@ -2083,7 +2083,13 @@ fn replace_derived_rows(
             insert_tasknote_task(transaction, document_id, &tasknote)?;
         }
     }
-    let list_item_ids = insert_list_items(transaction, document_id, &parsed.list_items, config)?;
+    let list_item_ids = insert_list_items(
+        transaction,
+        document_id,
+        &parsed.list_items,
+        &note.source,
+        config,
+    )?;
     insert_tasks(
         transaction,
         document_id,
@@ -3008,11 +3014,24 @@ fn insert_list_items(
     transaction: &Transaction<'_>,
     document_id: &str,
     list_items: &[crate::RawListItem],
+    source: &str,
     config: &crate::VaultConfig,
 ) -> Result<Vec<String>, ScanError> {
     if list_items.is_empty() {
         return Ok(Vec::new());
     }
+    let to_i64 = |value: usize| i64::try_from(value).unwrap_or(i64::MAX);
+    let geometry = crate::file_metadata::list_item_geometry(
+        &list_items
+            .iter()
+            .map(|item| crate::file_metadata::ListItemSpan {
+                line: to_i64(item.line_number) - 1,
+                line_count: to_i64(item.line_count),
+                parent: item.parent_item_index,
+            })
+            .collect::<Vec<_>>(),
+        Some(source),
+    );
 
     let list_item_ids = list_items
         .iter()
@@ -3035,13 +3054,21 @@ fn insert_list_items(
             block_id,
             annotated,
             symbol,
-            properties_json
+            properties_json,
+            list_line,
+            position_start_col,
+            position_start_offset,
+            position_end_line,
+            position_end_col,
+            position_end_offset
         )
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                ?18, ?19, ?20, ?21)
         ",
     )?;
 
     for (index, list_item) in list_items.iter().enumerate() {
+        let position = geometry[index].1;
         statement.execute(params![
             &list_item_ids[index],
             document_id,
@@ -3076,6 +3103,12 @@ fn insert_list_items(
                 config,
             ))
             .map_err(|error| ScanError::Io(std::io::Error::other(error)))?,
+            geometry[index].0,
+            position.map(|position| position.start_col),
+            position.map(|position| position.start_offset),
+            position.map(|position| position.end_line),
+            position.map(|position| position.end_col),
+            position.map(|position| position.end_offset),
         ])?;
     }
 
@@ -4482,6 +4515,23 @@ mod tests {
         assert_eq!(
             dashboard_lists[1]["link"],
             Value::String("[[Dashboard#^list-child]]".to_string())
+        );
+
+        // The scan stores each item's list and position, so Dataview's
+        // shape needs no read of the note.
+        assert!(!crate::file_metadata::dataview_lists_need_source(dashboard));
+        let source = fs::read_to_string(paths.vault_root().join(&dashboard.document_path))
+            .expect("dashboard should be readable");
+        let mut from_source = dashboard.clone();
+        for item in &mut from_source.list_items {
+            item.list_line = None;
+            item.position = None;
+        }
+        let stored = crate::file_metadata::dataview_list_objects(dashboard, None);
+        assert!(stored.iter().all(|item| item["position"].is_object()));
+        assert_eq!(
+            stored,
+            crate::file_metadata::dataview_list_objects(&from_source, Some(&source))
         );
     }
 

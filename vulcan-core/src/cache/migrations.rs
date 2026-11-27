@@ -222,6 +222,11 @@ impl MigrationRegistry {
                 "store each note's property key order",
                 schema::apply_schema_v40,
             ),
+            Migration::new(
+                41,
+                "store where Obsidian places each list item",
+                schema::apply_schema_v41,
+            ),
         ])
     }
 
