@@ -8903,6 +8903,7 @@ Design: `docs/specs/editor-integration.md`, sections "`vulcan.vim`" and "Other e
 - [x] `regexpReplaceInNote` runs in QuickJS, so every JavaScript pattern works (lookaround, backreferences, all flags).
 - [x] Presses: `getMetadata()` takes any bind target (computed ones too), Templater actions (`templaterCreateNote`, `runTemplaterFile`, `templater: true`) use Vulcan's Templater engine, `sleep` waits, and a failed action undoes the earlier actions' writes, including what scripts wrote through the vault API.
 - [x] Editors press buttons with JavaScript actions too: on disk once open buffers are saved, then the changed buffers are brought up to date.
+- [x] Plain-arithmetic math views evaluate natively, matching mathjs's results and formatting, so notes whose views need no mathjs skip loading it.
 - [x] Daemon REST routes for web clients: `GET /{id}/metabind/fields/{path}` and `POST /{id}/metabind/{set|apply|press}/{path}`.
 - [x] Run `meta-bind-js-view` blocks under the render's DataviewJS policy where `metabind.enable_js` is on, with `save to` write-backs in `vulcan metabind apply`.
 - [x] Guide (`docs/guide/live-documents.md`), the `dataview-and-bases` skill, tests.

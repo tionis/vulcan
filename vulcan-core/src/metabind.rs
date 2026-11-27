@@ -18,6 +18,7 @@ use std::fmt::Write as _;
 use std::ops::Range;
 
 pub mod buttons;
+pub mod math;
 
 // ---------------------------------------------------------------- targets
 
@@ -2211,6 +2212,40 @@ fn first_error(diagnostics: &[MetaBindDiagnostic]) -> MetaBindOutcome {
     }
 }
 
+/// A `math` view's result: plain arithmetic natively, anything else with
+/// mathjs, whose engine (most of a second to load) starts on first use.
+fn math_view(
+    view: &ViewDeclaration,
+    read: &[Option<Value>],
+    config: &VaultConfig,
+    math: &mut Option<crate::numerals::MathEvaluator>,
+) -> Result<(String, Value), String> {
+    let mut expression = String::new();
+    let mut scope = Map::new();
+    let mut index = 0;
+    for part in &view.parts {
+        match part {
+            ViewPart::Text { text } => expression.push_str(text),
+            ViewPart::Target { .. } => {
+                let name = format!("__mb{index}");
+                let value = read[index]
+                    .clone()
+                    .filter(|value| !value.is_null())
+                    .unwrap_or_else(|| Value::String(String::new()));
+                scope.insert(name.clone(), value);
+                expression.push_str(&name);
+                index += 1;
+            }
+        }
+    }
+    match crate::metabind::math::evaluate(&expression, &scope) {
+        Some(answer) => Ok(answer),
+        None => math
+            .get_or_insert_with(|| crate::numerals::MathEvaluator::start(config))
+            .evaluate(&expression, &Value::Object(scope)),
+    }
+}
+
 fn render_view<S: std::hash::BuildHasher>(
     view: &ViewDeclaration,
     settings: &MetaBindConfig,
@@ -2243,27 +2278,7 @@ fn render_view<S: std::hash::BuildHasher>(
     }
     let (text, value, markdown) = match view.view_type.as_str() {
         "math" => {
-            let mut expression = String::new();
-            let mut scope = Map::new();
-            let mut index = 0;
-            for part in &view.parts {
-                match part {
-                    ViewPart::Text { text } => expression.push_str(text),
-                    ViewPart::Target { .. } => {
-                        let name = format!("__mb{index}");
-                        let value = read[index]
-                            .clone()
-                            .filter(|value| !value.is_null())
-                            .unwrap_or_else(|| Value::String(String::new()));
-                        scope.insert(name.clone(), value);
-                        expression.push_str(&name);
-                        index += 1;
-                    }
-                }
-            }
-            let evaluator =
-                math.get_or_insert_with(|| crate::numerals::MathEvaluator::start(config));
-            let (text, value) = evaluator.evaluate(&expression, &Value::Object(scope))?;
+            let (text, value) = math_view(view, &read, config, math)?;
             (text, value, false)
         }
         "text" => {

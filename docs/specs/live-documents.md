@@ -339,6 +339,12 @@ Engine cost. Loading mathjs dominates evaluation, so:
   or when an expression changed mathjs itself (`createUnit(...)`, `config(...)`, `import(...)`), so
   one note's units or settings never reach another.
 
+- Meta Bind math views that are plain arithmetic over numbers (`+ - * /`, parentheses, numeric
+  literals and bound numbers) are evaluated natively, with mathjs's IEEE arithmetic and its
+  `format(value, { precision: 14 })` text, so a note whose views need nothing else never loads
+  mathjs. Any other view (units, functions, `^`, `%`, implicit multiplication, non-number values,
+  results that are not finite) goes to mathjs.
+
 Numerals is off until configured (`[numerals] enabled = true`, or `vulcan config import numerals`,
 which turns it on): other tools render ` ```math ` blocks as LaTeX.
 
