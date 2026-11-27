@@ -1297,13 +1297,41 @@ function __vulcanCreateEl(tag, options = {}) {
 class VulcanContainer extends VulcanElement {
   constructor() {
     super("div");
-    this.__nodes = [];
+    // What each output made from a child shows: `{ index, node, text }`,
+    // `text` set for an element dv.paragraph() and its kin rendered.
+    this.__tracked = [];
+    this.__adopting = false;
   }
 
   __attached(child) {
-    const index = this.__nodes.push(child) - 1;
-    __vulcan_emit(JSON.stringify({ kind: "html", html: `\u0000vulcan-node:${index}`, text: "" }));
+    if (this.__adopting) {
+      return;
+    }
+    const index = __vulcan_emit(JSON.stringify({ kind: "html", html: "", text: "" }));
+    this.__tracked.push({ index, node: child });
   }
+
+  // Keep an element that already has its output (dv.paragraph() and its
+  // kin), so the script can reach it through the container.
+  __adopt(node, index, text) {
+    this.__adopting = true;
+    try {
+      this.appendChild(node);
+    } finally {
+      this.__adopting = false;
+    }
+    this.__tracked.push({ index, node, text });
+  }
+}
+
+// Dataview's dv.el(): the output, plus the element it rendered into, kept
+// in dv.container and returned; a later change to its text shows.
+function __vulcanRenderedElement(tag, index, text, options) {
+  const settings = options && typeof options === "object" ? options : {};
+  const element = __vulcanCreateEl(String(tag), { cls: settings.cls, attr: settings.attr });
+  element.textContent = text;
+  globalThis.dv?.container?.__adopt?.(element, index, text);
+  return element;
 }
 
 const __vulcanDocument = {
@@ -1320,23 +1348,31 @@ __vulcanDocument.body = new VulcanElement("body");
 __vulcanDocument.head = new VulcanElement("head");
 __vulcanDocument.documentElement = new VulcanElement("html");
 
-// The final HTML and text of each node attached to `dv.container` since
-// the last call, in attachment order; the container starts over.
+// What the outputs made from `dv.container`'s children should now show,
+// as `{ index, html?, text?, removed? }` by output index; the container
+// starts over. An attached node shows its final HTML, an element that
+// dv.paragraph() and its kin rendered its new text, and a node taken off
+// the container again nothing.
 function __vulcanTakeContainerNodes() {
   const container = globalThis.dv?.container;
   if (!(container instanceof VulcanContainer)) {
     return "[]";
   }
-  // A node taken off the container again renders nothing.
-  const nodes = container.__nodes
-    .splice(0)
-    .map((node) =>
-      node.parentNode === container ? { html: node.outerHTML, text: node.textContent } : { html: "", text: "" }
-    );
+  const updates = [];
+  for (const { index, node, text } of container.__tracked.splice(0)) {
+    const attached = node.parentNode === container;
+    if (text === undefined) {
+      updates.push(attached ? { index, html: node.outerHTML, text: node.textContent } : { index, html: "", text: "" });
+    } else if (!attached) {
+      updates.push({ index, removed: true });
+    } else if (node.textContent !== text) {
+      updates.push({ index, text: node.textContent });
+    }
+  }
   for (const child of container.childNodes.splice(0)) {
     child.parentNode = null;
   }
-  return JSON.stringify(nodes);
+  return JSON.stringify(updates);
 }
 
 class DataArray {
@@ -4348,22 +4384,24 @@ const dv = {
     );
     __vulcan_emit(JSON.stringify({ kind: "task_list", tasks: roots.map(__vulcanPlain), group_by_file: !!groupByFile }));
   },
-  paragraph(text) {
-    __vulcan_emit(JSON.stringify({ kind: "paragraph", text: String(text) }));
+  // Each returns the element it rendered into, as Dataview's do.
+  paragraph(text, options) {
+    const index = __vulcan_emit(JSON.stringify({ kind: "paragraph", text: String(text) }));
+    return __vulcanRenderedElement("p", index, String(text), options);
   },
-  header(level, text) {
-    __vulcan_emit(JSON.stringify({ kind: "header", level: Number(level), text: String(text) }));
+  header(level, text, options) {
+    const index = __vulcan_emit(JSON.stringify({ kind: "header", level: Number(level), text: String(text) }));
+    return __vulcanRenderedElement(`h${Number(level)}`, index, String(text), options);
   },
   el(element, text, attrs = {}) {
-    __vulcan_emit(JSON.stringify({ kind: "element", element: String(element), text: String(text), attrs: __vulcanPlain(attrs) }));
-    // Dataview returns the element; changes to it after the call are not
-    // rendered, since the output above is already fixed.
-    const created = __vulcanCreateEl(String(element), { cls: attrs?.cls, attr: attrs?.attr });
-    created.textContent = String(text);
-    return created;
+    const index = __vulcan_emit(
+      JSON.stringify({ kind: "element", element: String(element), text: String(text), attrs: __vulcanPlain(attrs) })
+    );
+    return __vulcanRenderedElement(String(element), index, String(text), attrs);
   },
-  span(text) {
-    __vulcan_emit(JSON.stringify({ kind: "span", text: String(text) }));
+  span(text, options) {
+    const index = __vulcan_emit(JSON.stringify({ kind: "span", text: String(text) }));
+    return __vulcanRenderedElement("span", index, String(text), options);
   },
   container: new VulcanContainer(),
   io: {
@@ -6353,29 +6391,46 @@ globalThis.this = dv.current();
         }
     }
 
-    /// Give each `html` output left by a node attached to `dv.container`
-    /// that node's final HTML and text, from the prelude's
-    /// `__vulcanTakeContainerNodes()`.
-    fn fill_container_outputs(outputs: &mut [DataviewJsOutput], nodes_json: &str) {
+    /// Bring the outputs made from `dv.container`'s children up to date,
+    /// from the prelude's `__vulcanTakeContainerNodes()`: an attached node's
+    /// final HTML, a rendered element's new text, or nothing for one taken
+    /// off the container.
+    fn fill_container_outputs(outputs: &mut [DataviewJsOutput], updates_json: &str) {
         #[derive(Deserialize)]
-        struct ContainerNode {
-            html: String,
-            text: String,
+        struct ContainerUpdate {
+            index: usize,
+            html: Option<String>,
+            text: Option<String>,
+            #[serde(default)]
+            removed: bool,
         }
-        let nodes: Vec<ContainerNode> = serde_json::from_str(nodes_json).unwrap_or_default();
-        for output in outputs {
-            let DataviewJsOutput::Html { html, text } = output else {
+        let updates: Vec<ContainerUpdate> = serde_json::from_str(updates_json).unwrap_or_default();
+        for update in updates {
+            let Some(output) = outputs.get_mut(update.index) else {
                 continue;
             };
-            let Some(node) = html
-                .strip_prefix("\u{0}vulcan-node:")
-                .and_then(|index| index.parse::<usize>().ok())
-                .and_then(|index| nodes.get(index))
-            else {
+            if update.removed {
+                *output = DataviewJsOutput::Html {
+                    html: String::new(),
+                    text: String::new(),
+                };
                 continue;
-            };
-            html.clone_from(&node.html);
-            text.clone_from(&node.text);
+            }
+            match (output, update.html, update.text) {
+                (DataviewJsOutput::Html { html, text }, Some(new_html), new_text) => {
+                    *html = new_html;
+                    *text = new_text.unwrap_or_default();
+                }
+                (
+                    DataviewJsOutput::Paragraph { text }
+                    | DataviewJsOutput::Header { text, .. }
+                    | DataviewJsOutput::Span { text }
+                    | DataviewJsOutput::Element { text, .. },
+                    None,
+                    Some(new_text),
+                ) => *text = new_text,
+                _ => {}
+            }
         }
     }
 
@@ -6446,15 +6501,15 @@ globalThis.this = dv.current();
         globals
             .set(
                 "__vulcan_emit",
+                // Returns the output's index, which `dv.container` uses to
+                // update it when the script finishes.
                 Func::from(move |ctx: Ctx<'_>, json: String| {
                     let output: DataviewJsOutput = parse_json_string(&ctx, &json)?;
-                    outputs
-                        .lock()
-                        .map_err(|_| {
-                            Exception::throw_message(&ctx, "DataviewJS output lock poisoned")
-                        })?
-                        .push(output);
-                    Ok::<(), rquickjs::Error>(())
+                    let mut outputs = outputs.lock().map_err(|_| {
+                        Exception::throw_message(&ctx, "DataviewJS output lock poisoned")
+                    })?;
+                    outputs.push(output);
+                    Ok::<usize, rquickjs::Error>(outputs.len() - 1)
                 }),
             )
             .map_err(|error| DataviewJsError::Message(error.to_string()))?;
@@ -10444,6 +10499,62 @@ globalThis.this = dv.current();
                         items: vec![Value::String("October 05, 2026".to_string())],
                     },
                 ]
+            );
+        }
+
+        #[test]
+        fn dataviewjs_output_helpers_return_their_elements() {
+            let temp_dir = tempdir().expect("temp dir should be created");
+            let vault_root = temp_dir.path().join("vault");
+            copy_fixture_vault("dataview", &vault_root);
+            let paths = VaultPaths::new(&vault_root);
+            scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+
+            let result = evaluate_dataview_js_query(
+                &paths,
+                r#"
+                dv.paragraph("note", { cls: "callout" }).addClass("wide");
+                const title = dv.header(2, "Draft");
+                const status = dv.span("loading");
+                const gone = dv.el("b", "gone");
+                status.setText("ready");
+                gone.remove();
+                ({
+                  title: title.tagName,
+                  children: dv.container.children.map((child) => child.tagName),
+                  html: dv.container.innerHTML,
+                })
+                "#,
+                Some("Dashboard.md"),
+            )
+            .expect("DataviewJS should evaluate");
+
+            assert_eq!(
+                result.outputs,
+                vec![
+                    DataviewJsOutput::Paragraph {
+                        text: "note".to_string()
+                    },
+                    DataviewJsOutput::Header {
+                        level: 2,
+                        text: "Draft".to_string()
+                    },
+                    // Text set after the call shows; a removed element shows nothing.
+                    DataviewJsOutput::Span {
+                        text: "ready".to_string()
+                    },
+                    DataviewJsOutput::Html {
+                        html: String::new(),
+                        text: String::new()
+                    },
+                ]
+            );
+            let value = result.value.expect("script value");
+            assert_eq!(value["title"], "H2");
+            assert_eq!(value["children"], serde_json::json!(["P", "H2", "SPAN"]));
+            assert_eq!(
+                value["html"],
+                "<p class=\"callout wide\">note</p><h2>Draft</h2><span>ready</span>"
             );
         }
 
