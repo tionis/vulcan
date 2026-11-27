@@ -226,6 +226,12 @@ vulcan daemon config set-bot-user 123456789 --wiki notes --profile bot-capture \
     `{date}`), without their date and time;
   - how many open entries the inbox note holds.
 
+  A task whose due or scheduled date was moved later at least twice in the last 30 days is marked
+  "postponed N×". This is read from the vault's Git history (the commits that removed the task's
+  open line and added it back with a later date), so it needs a Git-backed vault with regular
+  commits, such as auto-commit or sync, and it ignores recurring tasks, which move on with each
+  completion.
+
   Overdue and due-today tasks get Done buttons. `/agenda` sends the same message on demand, for
   today or another day. Everything is read through the user's permission
   profile, so a vault's digest never shows a note the profile cannot read. Each vault is included

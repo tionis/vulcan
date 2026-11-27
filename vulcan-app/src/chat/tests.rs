@@ -1052,6 +1052,64 @@ fn agendas_list_what_was_captured_yesterday() {
 }
 
 #[test]
+fn agendas_mark_tasks_postponed_again_and_again() {
+    let [today, d1, d2, d3] = [0, 1, 2, 3].map(utc_day);
+    let tasks = |report: jiff::civil::Date, standup: jiff::civil::Date, mum: jiff::civil::Date| {
+        format!(
+            "- [ ] Write report 📅 {report}\n\
+             - [ ] Standup 🔁 every day 📅 {standup}\n\
+             - [ ] Call mum 📅 {mum}\n"
+        )
+    };
+    let fixture = Fixture::new(
+        "[tasks.reminders]\ntimezone = \"UTC\"\n",
+        &[("Tasks.md", &tasks(d1, d1, d1))],
+    );
+    let root = fixture.paths.vault_root().to_path_buf();
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(status.status.success(), "{status:?}");
+    };
+    let commit = |text: &str| {
+        fs::write(root.join("Tasks.md"), text).unwrap();
+        git(&["add", "Tasks.md"]);
+        git(&["commit", "-q", "-m", "edit"]);
+    };
+    git(&["init", "-q"]);
+    commit(&tasks(d1, d1, d1));
+    // The report moves later twice; the recurring standup moves on as it is
+    // completed; the call moves earlier.
+    commit(&tasks(d2, d2, today));
+    commit(&tasks(d3, d2, today));
+
+    let guard = fixture.guard("unrestricted");
+    let vault = vault_for(&fixture, &guard, "unrestricted");
+    let agenda = chat_vault_agenda(&vault, jiff::Timestamp::now().as_millisecond()).unwrap();
+    let postponed = agenda
+        .today_tasks
+        .iter()
+        .chain(&agenda.this_week)
+        .map(|task| (task.title.as_str(), task.postponed))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        postponed,
+        [("Call mum", 0), ("Standup", 0), ("Write report", 2)]
+    );
+    let text = render_chat_digest(&[("notes".to_string(), agenda)])
+        .unwrap()
+        .text;
+    assert!(text.contains("• Write report · "), "{text}");
+    assert!(text.contains(" (postponed 2×)"), "{text}");
+    assert_eq!(text.matches("postponed").count(), 1, "{text}");
+}
+
+#[test]
 fn agenda_days_and_empty_agendas_read_naturally() {
     let fixture = Fixture::new("[tasks.reminders]\ntimezone = \"UTC\"\n", &[]);
     let guard = fixture.guard("unrestricted");
@@ -1248,6 +1306,7 @@ fn digests_merge_vaults_into_one_message() {
         title: title.to_string(),
         date: today.clone(),
         days_late: 0,
+        postponed: 0,
     };
     let quiet = VaultAgenda {
         today: today.clone(),

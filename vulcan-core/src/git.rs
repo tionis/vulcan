@@ -623,6 +623,94 @@ pub fn git_diff_revisions(
     })
 }
 
+/// The lines one commit removed from and added to one file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitLineChange {
+    /// Commit time, in seconds since the epoch.
+    pub commit_time: i64,
+    /// Vault-relative path.
+    pub path: String,
+    pub removed: Vec<String>,
+    pub added: Vec<String>,
+}
+
+/// What the commits since `since_secs` (seconds since the epoch) changed in
+/// the vault-relative `paths`, line by line, oldest commit first. Merges and
+/// renames are not followed; a vault that is not in a Git repository has
+/// no history and gets an error.
+pub fn git_line_changes_since(
+    vault_root: &Path,
+    paths: &[String],
+    since_secs: i64,
+) -> Result<Vec<GitLineChange>, GitError> {
+    ensure_git_repo(vault_root)?;
+    let paths = paths
+        .iter()
+        .map(|path| validate_git_path(path))
+        .collect::<Result<Vec<_>, _>>()?;
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let output = run_git_capture(vault_root, |command| {
+        command
+            .args([
+                "-c",
+                "core.quotePath=false",
+                "log",
+                "--reverse",
+                "--no-color",
+            ])
+            .args([
+                "--no-renames",
+                "--relative",
+                "-p",
+                "-U0",
+                "--format=%x1e%ct",
+            ])
+            .arg(format!("--since=@{since_secs}"))
+            .arg("--");
+        for path in &paths {
+            command.arg(format!("./{path}"));
+        }
+    })?;
+    let mut changes: Vec<GitLineChange> = Vec::new();
+    for record in output
+        .split('\x1e')
+        .filter(|record| !record.trim().is_empty())
+    {
+        let mut lines = record.lines();
+        let Some(commit_time) = lines.next().and_then(|line| line.trim().parse().ok()) else {
+            continue;
+        };
+        let mut current: Option<GitLineChange> = None;
+        for line in lines {
+            if line.starts_with("diff --git ") {
+                changes.extend(current.take());
+            } else if let Some(path) = line.strip_prefix("+++ ") {
+                current =
+                    path.trim_end_matches('\t')
+                        .strip_prefix("b/")
+                        .map(|path| GitLineChange {
+                            commit_time,
+                            path: path.to_string(),
+                            removed: Vec::new(),
+                            added: Vec::new(),
+                        });
+            } else if line.starts_with("--- ") || line.starts_with("@@") {
+                // File and hunk headers carry no lines.
+            } else if let Some(change) = current.as_mut() {
+                if let Some(added) = line.strip_prefix('+') {
+                    change.added.push(added.to_string());
+                } else if let Some(removed) = line.strip_prefix('-') {
+                    change.removed.push(removed.to_string());
+                }
+            }
+        }
+        changes.extend(current);
+    }
+    Ok(changes)
+}
+
 pub fn git_recent_log(vault_root: &Path, limit: usize) -> Result<Vec<GitLogEntry>, GitError> {
     ensure_git_repo(vault_root)?;
     collect_git_log(vault_root, limit, None)
@@ -1229,6 +1317,47 @@ mod tests {
         assert!(!git_init(&root.join("nested")).expect("nested init"));
         assert!(!root.join("nested/.git").exists());
         assert!(git_init(&temp_dir.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn line_changes_list_each_commits_lines_per_file() {
+        let temp_dir = TempDir::new().expect("temp dir");
+        let root = temp_dir.path();
+        init_git_repo(root);
+        fs::create_dir_all(root.join("Some Folder")).expect("folder");
+        fs::write(
+            root.join("Some Folder/Tasks.md"),
+            "- [ ] a 📅 2026-01-01\nkeep\n",
+        )
+        .expect("write");
+        fs::write(root.join("Other.md"), "x\n").expect("write");
+        commit_all(root, "first");
+        fs::write(
+            root.join("Some Folder/Tasks.md"),
+            "- [ ] a 📅 2026-01-05\nkeep\n",
+        )
+        .expect("write");
+        fs::write(root.join("Other.md"), "y\n").expect("write");
+        commit_all(root, "second");
+
+        let changes =
+            git_line_changes_since(root, &["Some Folder/Tasks.md".to_string()], 0).expect("log");
+        assert_eq!(changes.len(), 2, "{changes:?}");
+        assert_eq!(changes[0].path, "Some Folder/Tasks.md");
+        assert!(changes[0].removed.is_empty());
+        assert_eq!(changes[0].added, ["- [ ] a 📅 2026-01-01", "keep"]);
+        assert_eq!(changes[1].removed, ["- [ ] a 📅 2026-01-01"]);
+        assert_eq!(changes[1].added, ["- [ ] a 📅 2026-01-05"]);
+        assert!(changes[0].commit_time <= changes[1].commit_time);
+
+        // Commits before the cut-off are left out.
+        let future = changes[1].commit_time + 3600;
+        assert!(
+            git_line_changes_since(root, &["Other.md".to_string()], future)
+                .expect("log")
+                .is_empty()
+        );
+        assert!(git_line_changes_since(root, &["../outside".to_string()], 0).is_err());
     }
 
     fn init_git_repo(vault_root: &Path) {

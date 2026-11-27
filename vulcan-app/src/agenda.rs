@@ -13,6 +13,7 @@ use jiff::civil::Date;
 use jiff::Span;
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::HashMap;
 use vulcan_core::expression::functions::parse_date_like_string;
 use vulcan_core::tasks::inline_task_title;
 use vulcan_core::{load_vault_config, PermissionGuard, ProfilePermissionGuard, VaultPaths};
@@ -22,6 +23,13 @@ pub const SLIPPING_AFTER_DAYS: i64 = 7;
 
 /// Days after today that "this week" covers.
 pub const WEEK_DAYS: i64 = 7;
+
+/// Days of Git history searched for postponed tasks.
+pub const POSTPONE_WINDOW_DAYS: i64 = 30;
+
+/// Postponements in [`POSTPONE_WINDOW_DAYS`] from which a task is shown as
+/// postponed.
+pub const POSTPONED_MARK: u32 = 2;
 
 /// One vault's agenda for `day`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -93,6 +101,11 @@ pub struct AgendaTask {
     /// Days from that date to the agenda's day: positive when late, zero on
     /// the day, negative ahead.
     pub days_late: i64,
+    /// How often its due or scheduled date moved later in the last
+    /// [`POSTPONE_WINDOW_DAYS`] days, from the vault's Git history. Zero
+    /// without history and for recurring tasks, whose dates move on with
+    /// each completion.
+    pub postponed: u32,
 }
 
 /// A reminder still to come today.
@@ -159,11 +172,13 @@ pub fn build_vault_agenda_for(
         ),
         guard,
     )?;
-    for task in open
+    let postponed = postponements(paths, &open.tasks, now_ms);
+    for mut task in open
         .tasks
         .iter()
         .filter_map(|task| agenda_task(task, today))
     {
+        task.postponed = postponed.get(&task.reference).copied().unwrap_or(0);
         match task.days_late {
             late if late > 0 => agenda.overdue.push(task),
             0 => agenda.today_tasks.push(task),
@@ -183,12 +198,10 @@ pub fn build_vault_agenda_for(
             .map(|task| task.title)
             .collect();
         agenda.captured_yesterday = captured_on(paths, guard, &config, yesterday);
-        
+
         // Find tasks that were postponed (rescheduled to later dates) in the past 7 days.
         let week_ago = day(-7)?;
-        agenda.postponed = detect_postponed_tasks(
-            paths, guard, today, week_ago, &open.tasks
-        );
+        agenda.postponed = detect_postponed_tasks(paths, guard, today, week_ago, &open.tasks);
     }
 
     let end_ms = settings
@@ -406,9 +419,125 @@ fn agenda_task(task: &Value, today: Date) -> Option<AgendaTask> {
         title,
         date,
         days_late,
+        postponed: 0,
     })
 }
 
+/// How a task is recognized in a diff: a task note by its path, an inline
+/// task by its path and title.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum TaskKey {
+    File(String),
+    Inline(String, String),
+}
+
+/// How often each of `tasks` had its date moved later in the commits of the
+/// last [`POSTPONE_WINDOW_DAYS`] days, by agenda reference. A commit counts
+/// once per task when it removes the task's open line or date property and
+/// adds one with a later date. Empty without Git history.
+fn postponements(paths: &VaultPaths, tasks: &[Value], now_ms: i64) -> HashMap<String, u32> {
+    const MAX_FILES: usize = 200;
+    let mut references = HashMap::new();
+    for task in tasks {
+        let recurring = ["recurrenceRaw", "repeat", "recurrence"]
+            .iter()
+            .any(|field| {
+                task.get(*field)
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| !value.trim().is_empty())
+            });
+        let Some(agenda) = (!recurring)
+            .then(|| agenda_task(task, Date::constant(2000, 1, 1)))
+            .flatten()
+        else {
+            continue;
+        };
+        let path = task.get("path").and_then(Value::as_str).unwrap_or_default();
+        let key = if task.get("taskSource").and_then(Value::as_str) == Some("file") {
+            TaskKey::File(path.to_string())
+        } else {
+            TaskKey::Inline(path.to_string(), agenda.title)
+        };
+        references.insert(key, agenda.reference);
+    }
+    let mut files = references
+        .keys()
+        .map(|key| match key {
+            TaskKey::File(path) | TaskKey::Inline(path, _) => path.clone(),
+        })
+        .collect::<Vec<_>>();
+    files.sort();
+    files.dedup();
+    files.truncate(MAX_FILES);
+    let since = now_ms / 1000 - POSTPONE_WINDOW_DAYS * 86_400;
+    let Ok(changes) = vulcan_core::git_line_changes_since(paths.vault_root(), &files, since) else {
+        return HashMap::new();
+    };
+    let mut counts = HashMap::new();
+    let mut count = |key: TaskKey| {
+        if let Some(reference) = references.get(&key) {
+            *counts.entry(reference.clone()).or_insert(0) += 1;
+        }
+    };
+    for change in &changes {
+        if let (Some(before), Some(after)) =
+            (property_date(&change.removed), property_date(&change.added))
+        {
+            if after > before {
+                count(TaskKey::File(change.path.clone()));
+            }
+        }
+        let before = change
+            .removed
+            .iter()
+            .filter_map(|line| open_task_date(line))
+            .collect::<HashMap<_, _>>();
+        for (title, after) in change.added.iter().filter_map(|line| open_task_date(line)) {
+            if before.get(&title).is_some_and(|before| after > *before) {
+                count(TaskKey::Inline(change.path.clone(), title));
+            }
+        }
+    }
+    counts
+}
+
+/// The `due`, else `scheduled`, frontmatter date among diff `lines`.
+fn property_date(lines: &[String]) -> Option<String> {
+    ["due:", "scheduled:"].iter().find_map(|key| {
+        lines.iter().find_map(|line| {
+            let value = line.strip_prefix(key)?.trim().trim_matches(['"', '\'']);
+            date_prefix(value)
+        })
+    })
+}
+
+/// The title and due (else scheduled) date of an open, non-recurring task
+/// list line.
+fn open_task_date(line: &str) -> Option<(String, String)> {
+    let item = line.trim_start();
+    let text = ["- [ ] ", "* [ ] ", "+ [ ] "]
+        .iter()
+        .find_map(|marker| item.strip_prefix(marker))?;
+    if text.contains('🔁') {
+        return None;
+    }
+    let after = |marker: &str| {
+        text.split_once(marker)
+            .and_then(|(_, rest)| date_prefix(rest.trim_start()))
+    };
+    let date = after("📅")
+        .or_else(|| after("[due::"))
+        .or_else(|| after("⏳"))
+        .or_else(|| after("[scheduled::"))?;
+    Some((inline_task_title(text), date))
+}
+
+/// `YYYY-MM-DD` at the start of `value`.
+fn date_prefix(value: &str) -> Option<String> {
+    let day = value.get(..10)?;
+    Date::strptime("%Y-%m-%d", day).ok()?;
+    Some(day.to_string())
+}
 
 /// Find tasks that were rescheduled to later dates in the past 7 days.
 /// For now, this returns an empty list; a full implementation would analyze git history
@@ -427,7 +556,39 @@ fn detect_postponed_tasks(
 
 #[cfg(test)]
 mod tests {
-    use super::capture_text;
+    use super::{capture_text, open_task_date, property_date};
+
+    #[test]
+    fn task_lines_and_properties_give_their_dates() {
+        let pair = |title: &str, date: &str| Some((title.to_string(), date.to_string()));
+        assert_eq!(
+            open_task_date("- [ ] Write report 📅 2026-12-01 ⏳ 2026-11-30"),
+            pair("Write report", "2026-12-01")
+        );
+        assert_eq!(
+            open_task_date("  * [ ] Plan trip [scheduled:: 2026-12-02]"),
+            pair("Plan trip", "2026-12-02")
+        );
+        assert_eq!(
+            open_task_date("- [x] Done 📅 2026-12-01 ✅ 2026-11-27"),
+            None
+        );
+        assert_eq!(
+            open_task_date("- [ ] Daily 🔁 every day 📅 2026-12-01"),
+            None
+        );
+        assert_eq!(open_task_date("- [ ] No date"), None);
+        let lines = |lines: &[&str]| lines.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert_eq!(
+            property_date(&lines(&["title: Fix bike", "due: \"2026-12-03T10:00\""])),
+            Some("2026-12-03".to_string())
+        );
+        assert_eq!(
+            property_date(&lines(&["scheduled: 2026-12-04"])),
+            Some("2026-12-04".to_string())
+        );
+        assert_eq!(property_date(&lines(&["status: open"])), None);
+    }
 
     #[test]
     fn capture_text_drops_the_checkbox_date_and_time() {

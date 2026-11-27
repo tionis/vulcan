@@ -1356,12 +1356,19 @@ fn push_agenda_sections(
         } else {
             format!(" · {}", friendly_task_date(&task.date, today))
         };
-        let slipping = if task.days_late >= crate::agenda::SLIPPING_AFTER_DAYS {
-            format!(" ({} days late)", task.days_late)
-        } else {
+        let mut notes = Vec::new();
+        if task.days_late >= crate::agenda::SLIPPING_AFTER_DAYS {
+            notes.push(format!("{} days late", task.days_late));
+        }
+        if task.postponed >= crate::agenda::POSTPONED_MARK {
+            notes.push(format!("postponed {}×", task.postponed));
+        }
+        let notes = if notes.is_empty() {
             String::new()
+        } else {
+            format!(" ({})", notes.join(", "))
         };
-        format!("• {}{when}{slipping}", task.title)
+        format!("• {}{when}{notes}", task.title)
     };
     let mut section = |title: String, items: Vec<String>| {
         if !items.is_empty() {

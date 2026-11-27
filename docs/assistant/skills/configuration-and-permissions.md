@@ -1,7 +1,7 @@
 ---
 name: configuration-and-permissions
 description: Configure Vulcan safely, manage device-local wiki registrations and groups, inspect settings, manage permission profiles, schedule vault jobs, and understand trust boundaries. Use when the user asks about registered vaults, daemon.toml, setting up a device (`daemon plan`/`apply`), config, permissions, profiles, access control, sandboxing, trust, scheduled or recurring jobs, the Telegram chat bot, setup, or why a command/tool is denied.
-version: 43
+version: 44
 tools:
   - config_get
   - config_get
@@ -76,7 +76,7 @@ permission profiles, or diagnoses permission and trust failures.
     sends sync failures and conflicts and needs a daemon restart when it is the first, and also
     reports notes that newly fail mdbase validation,
     `--digest` sends one morning message across the user's vaults: overdue, today's and this
-    week's tasks, today's schedule and reminders, yesterday's completions and captures, and the inbox count;
+    week's tasks, today's schedule and reminders, yesterday's completions and captures, and the inbox count, marking tasks postponed again and again;
     the bot's `/agenda [day]` sends it on demand):
     the profile defaults to `readonly` and must stay within each wiki registration's permissions
     profile, so grant writes with a narrow device-local profile rather than `unrestricted`.
