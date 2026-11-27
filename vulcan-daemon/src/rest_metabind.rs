@@ -15,7 +15,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use vulcan_app::metabind::{
     list_metabind_fields, plan_metabind_apply, plan_metabind_set, press_metabind_button,
-    ButtonSelector, MetaBindFileWrite, MetaBindPressOptions, MetaBindWritePlan, MetaBindWriter,
+    undo_metabind_write, ButtonSelector, MetaBindFileWrite, MetaBindPressOptions, MetaBindUndo,
+    MetaBindWritePlan, MetaBindWriter,
 };
 use vulcan_app::AppError;
 use vulcan_core::{PermissionGuard, VaultConfig, VaultPaths, Verbosity};
@@ -222,6 +223,23 @@ impl MetaBindWriter for RestWriter<'_, '_> {
             .map_err(|error| AppError::operation(error.error.detail.clone()))?;
         if !self.written.contains(&write.path) {
             self.written.push(write.path.clone());
+        }
+        Ok(())
+    }
+
+    fn undo(&mut self, undo: &MetaBindUndo) -> Result<(), AppError> {
+        self.request
+            .guard
+            .check_write_path(&undo.path)
+            .map_err(AppError::operation)?;
+        undo_metabind_write(
+            self.request.paths,
+            undo,
+            Some(self.request.profile),
+            Verbosity::Quiet,
+        )?;
+        if !self.written.contains(&undo.path) {
+            self.written.push(undo.path.clone());
         }
         Ok(())
     }

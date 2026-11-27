@@ -685,7 +685,7 @@ pub fn render_template_request_with_filter(
     render_template_request_with_authority(request, read_filter, None, None)
 }
 
-fn render_template_request_with_authority(
+pub(crate) fn render_template_request_with_authority(
     request: TemplateRenderRequest<'_>,
     read_filter: Option<&PermissionFilter>,
     mutation_guard: Option<&ProfilePermissionGuard>,

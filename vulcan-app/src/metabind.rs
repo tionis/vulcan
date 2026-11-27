@@ -19,8 +19,8 @@ use crate::AppError;
 
 mod press;
 pub use press::{
-    press_metabind_button, MetaBindActionReport, MetaBindPressOptions, MetaBindPressReport,
-    MetaBindWriter,
+    press_metabind_button, undo_metabind_write, MetaBindActionReport, MetaBindPressOptions,
+    MetaBindPressReport, MetaBindUndo, MetaBindWriter,
 };
 pub use vulcan_core::metabind::buttons::ButtonSelector;
 

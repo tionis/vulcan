@@ -270,30 +270,39 @@ entry. Its `actions` (or single `action`) run in order, each seeing the edits be
 
 - `updateMetadata` writes `value` to `bindTarget` (same note, `File#prop`, nested paths). With
   `evaluate: true` (which needs `enable_js`), `value` is a JavaScript expression evaluated in the
-  strict sandbox with `x`, the target's current value, and `getMetadata('target')` for targets
-  written as string literals in the expression.
+  strict sandbox with `x`, the target's current value, and `getMetadata(target)`, which reads any
+  bind target (computed targets too) from the notes as earlier actions left them.
 - `createNote` creates an empty note `folderPath/fileName.md` (default `Untitled`); a taken name
   becomes `fileName 1`, `fileName 2`, …, unless `openIfAlreadyExists` is set, which keeps the
-  existing note. `openNote` is reported.
+  existing note. `openNote` is reported. `templaterCreateNote` does the same with the rendered
+  `templateFile` (a vault path, or a template name as `vulcan template` takes it) as the note's
+  text.
 - `replaceInNote` (`fromLine`, `toLine`, inclusive), `insertIntoNote` (`line`: the inserted text
   starts at that line; one past the end appends), and `replaceSelf` (the button's own block) edit
   the button's note. Lines are one-based numbers or `selfStart`/`selfEnd` with `+ n`/`- n`,
-  relative to the block as it is when the action runs (a template has no block). `templater: true`
-  is reported as running in Obsidian and skipped.
-- `regexpReplaceInNote` replaces `regexp` matches with JavaScript flags (`regexpFlags`, default
-  `g`; `i`, `m`, `s` apply) and replacement syntax (`$1`, `$<name>`, `$&`, `$$`). Patterns use the
-  Rust `regex` dialect: lookaround and backreferences fail with an error.
+  relative to the block as it is when the action runs (a template has no block). With
+  `templater: true` the text is rendered by Vulcan's Templater engine for the button's note first.
+- `regexpReplaceInNote` runs `source.replace(new RegExp(regexp, regexpFlags), replacement)` in
+  QuickJS (`regexpFlags` defaults to `g`), so every JavaScript pattern, flag, and replacement
+  works; a pattern that runs longer than five seconds fails.
+- `runTemplaterFile` renders `templateFile` for the button's note and drops the text, for the
+  template code's effects (none in a dry run).
 - `js` (a vault `file` with `args`) and `inlineJS` (`code`) need `enable_js` and a trusted vault.
   Edits before the script are written first; the script runs as an async function body in a
   DataviewJS session at the configured tier, with vault writes allowed (read-only for
   `--dry-run`), and sees `context.args`, `context.file.path`, `context.jsFile.path`,
   `context.buttonConfig`, and `context.buttonContext` (`position.lineStart`/`lineEnd`, zero-based,
   `isInline`). `new Notice(text)` messages are reported.
-- `sleep` does nothing outside Obsidian. `command`, `open`, `input`, `runTemplaterFile`, and
-  `templaterCreateNote` are reported as running in Obsidian and skipped, as are unknown types.
+- `sleep` waits `ms` milliseconds, at most a minute (not in a dry run). `command`, `open`, and
+  `input` are reported as running in Obsidian and skipped, as are unknown types.
 
-An action that fails stops the press; edits already written by an earlier script stay. Editors
-offer "Press <label>" code actions on button blocks and `BUTTON[id]` fields
+An action that fails stops the press and undoes the writes of the actions before it, newest
+first: the edits written before a script, the notes it created, and what scripts wrote through
+the vault API. A file changed since by something else is left as it is, and so are notes a
+script moved; the error names both. Template code run by Templater actions may change other notes
+too, which the undo does not reach.
+
+Editors offer "Press <label>" code actions on button blocks and `BUTTON[id]` fields
 (`vulcan.metabind.press`); they apply the edits to open buffers and refuse buttons with
 JavaScript actions, which `vulcan metabind press` runs.
 

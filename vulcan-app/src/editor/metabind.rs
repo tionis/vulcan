@@ -8,7 +8,8 @@ use super::actions::{EditorAction, EditorActionKind, EditorCodeAction};
 use super::edits::{text_edits, EditorDocumentEdit, EditorEditPlan};
 use super::EditorSession;
 use crate::metabind::{
-    press_metabind_button, ButtonSelector, MetaBindFileWrite, MetaBindPressOptions, MetaBindWriter,
+    press_metabind_button, ButtonSelector, MetaBindFileWrite, MetaBindPressOptions, MetaBindUndo,
+    MetaBindWriter,
 };
 use crate::AppError;
 use std::collections::{BTreeMap, HashMap};
@@ -27,6 +28,10 @@ struct NoWrites;
 
 impl MetaBindWriter for NoWrites {
     fn write(&mut self, _write: &MetaBindFileWrite) -> Result<(), AppError> {
+        Ok(())
+    }
+
+    fn undo(&mut self, _undo: &MetaBindUndo) -> Result<(), AppError> {
         Ok(())
     }
 }

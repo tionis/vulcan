@@ -155,17 +155,30 @@ pub(crate) fn invocation_session(
     permission_profile: Option<&str>,
     dry_run: bool,
 ) -> Result<DataviewJsSession, AppError> {
+    invocation_session_with(paths, permission_profile, dry_run, |committer| committer)
+}
+
+/// [`invocation_session`] whose vault writes go through `wrap`'s committer,
+/// which receives the one they would otherwise go through.
+pub(crate) fn invocation_session_with(
+    paths: &VaultPaths,
+    permission_profile: Option<&str>,
+    dry_run: bool,
+    wrap: impl FnOnce(
+        std::sync::Arc<dyn vulcan_core::DataviewJsMutationCommitter>,
+    ) -> std::sync::Arc<dyn vulcan_core::DataviewJsMutationCommitter>,
+) -> Result<DataviewJsSession, AppError> {
     DataviewJsSession::new(
         paths,
         None,
         DataviewJsEvalOptions {
             permission_profile: permission_profile.map(ToOwned::to_owned),
             read_only: dry_run,
-            mutation_committer: Some(mdbase_js_mutation_committer(
+            mutation_committer: Some(wrap(mdbase_js_mutation_committer(
                 paths,
                 permission_profile,
                 Verbosity::Quiet,
-            )),
+            ))),
             tool_registry: Some(build_custom_tool_js_registry(
                 paths,
                 permission_profile,

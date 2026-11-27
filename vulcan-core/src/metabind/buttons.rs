@@ -6,7 +6,6 @@
 //! Reimplemented from Meta Bind's documentation; none of the plugin's
 //! GPL-3.0 code is used.
 
-use std::fmt::Write as _;
 use std::ops::Range;
 
 use serde_json::Value;
@@ -260,87 +259,55 @@ pub fn replace_block(
     ))
 }
 
-/// Applies a JavaScript-style regular expression replacement: `flags` as
-/// in JavaScript (`g` replaces every match, `i`, `m`, `s`; default `g`) and
-/// `$1`, `$<name>`, `$&`, `$$` in `replacement`. Lookaround and
-/// backreferences in the pattern are not supported.
+/// Applies a JavaScript regular expression replacement as Meta Bind does,
+/// `source.replace(new RegExp(pattern, flags), replacement)` with `flags`
+/// defaulting to `g`, in `QuickJS`: every JavaScript pattern, flag, and
+/// replacement works. A pattern that runs longer than five seconds fails.
 pub fn regexp_replace(
     source: &str,
     pattern: &str,
     flags: Option<&str>,
     replacement: &str,
 ) -> Result<String, String> {
-    let flags = flags.unwrap_or("g");
-    let mut inline = String::new();
-    for flag in flags.chars() {
-        match flag {
-            'i' | 'm' | 's' => inline.push(flag),
-            'g' | 'u' | 'd' => {}
-            other => {
-                return Err(format!(
-                    "regular expression flag `{other}` is not supported"
-                ))
+    /// A runaway pattern (catastrophic backtracking) stops here.
+    const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+    let transform = crate::js_transform::PureJsTransform::new(
+        "function replace(input) { \
+           return input.source.replace(new RegExp(input.pattern, input.flags), input.replacement); \
+         }",
+        "replace",
+        crate::js_transform::PureJsTransformOptions {
+            memory_limit_bytes: 256 * 1024 * 1024,
+            stack_limit_bytes: 1024 * 1024,
+            timeout: TIMEOUT,
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    let replaced = transform
+        .call(&serde_json::json!({
+            "source": source,
+            "pattern": pattern,
+            "flags": flags.unwrap_or("g"),
+            "replacement": replacement,
+        }))
+        .map_err(|error| {
+            let message = error.to_string();
+            if message.contains("timed out") {
+                format!(
+                    "the regular expression ran longer than {} seconds",
+                    TIMEOUT.as_secs()
+                )
+            } else {
+                message
+                    .strip_prefix("Error: ")
+                    .unwrap_or(&message)
+                    .to_string()
             }
-        }
-    }
-    let pattern = if inline.is_empty() {
-        pattern.to_string()
-    } else {
-        format!("(?{inline}){pattern}")
-    };
-    let regex = regex::Regex::new(&pattern).map_err(|error| error.to_string())?;
-    let replacement = js_replacement(replacement);
-    Ok(if flags.contains('g') {
-        regex.replace_all(source, replacement.as_str()).into_owned()
-    } else {
-        regex.replace(source, replacement.as_str()).into_owned()
-    })
-}
-
-/// A JavaScript replacement string in the `regex` crate's syntax.
-fn js_replacement(replacement: &str) -> String {
-    let mut out = String::new();
-    let mut chars = replacement.chars().peekable();
-    while let Some(character) = chars.next() {
-        if character != '$' {
-            out.push(character);
-            continue;
-        }
-        match chars.peek().copied() {
-            Some('$') => {
-                chars.next();
-                out.push_str("$$");
-            }
-            Some('&') => {
-                chars.next();
-                out.push_str("${0}");
-            }
-            Some(digit) if digit.is_ascii_digit() => {
-                let mut group = String::new();
-                while let Some(digit) = chars.peek().copied().filter(char::is_ascii_digit) {
-                    group.push(digit);
-                    chars.next();
-                    if group.len() == 2 {
-                        break;
-                    }
-                }
-                let _ = write!(out, "${{{group}}}");
-            }
-            Some('<') => {
-                let rest: String = chars.clone().collect();
-                if let Some(end) = rest.find('>') {
-                    let _ = write!(out, "${{{}}}", &rest[1..end]);
-                    for _ in 0..=end {
-                        chars.next();
-                    }
-                } else {
-                    out.push_str("$$");
-                }
-            }
-            _ => out.push_str("$$"),
-        }
-    }
-    out
+        })?;
+    replaced
+        .as_str()
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| "the replacement did not produce text".to_string())
 }
 
 #[cfg(test)]
@@ -445,5 +412,26 @@ mod tests {
             regexp_replace("k=v", "(?<key>k)=(?<val>v)", None, "$<val>=$<key>").expect("named"),
             "v=k"
         );
+        assert!(regexp_replace("x", "(", None, "y").is_err());
+    }
+
+    #[test]
+    fn regexp_replacements_take_every_javascript_pattern() {
+        assert_eq!(
+            regexp_replace("price 10 USD, 20 EUR", r"\d+(?= USD)", None, "$&.00")
+                .expect("lookahead"),
+            "price 10.00 USD, 20 EUR"
+        );
+        assert_eq!(
+            regexp_replace("a-a b-c", r"(\w)-\1", None, "same").expect("backreference"),
+            "same b-c"
+        );
+        assert_eq!(
+            regexp_replace("x1 y2", r"(?<=y)\d", Some("y"), "!").expect("sticky"),
+            "x1 y2",
+            "a sticky regex matches only at lastIndex 0"
+        );
+        let error = regexp_replace("x", "a", Some("q"), "y").expect_err("bad flag");
+        assert!(error.contains("flag"), "{error}");
     }
 }

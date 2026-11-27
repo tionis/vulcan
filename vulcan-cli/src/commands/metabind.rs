@@ -4,8 +4,8 @@
 use serde::Serialize;
 use vulcan_app::metabind::{
     list_metabind_fields, plan_metabind_apply, plan_metabind_set, press_metabind_button,
-    ButtonSelector, MetaBindChange, MetaBindFileWrite, MetaBindPressOptions, MetaBindPressReport,
-    MetaBindWritePlan, MetaBindWriter,
+    undo_metabind_write, ButtonSelector, MetaBindChange, MetaBindFileWrite, MetaBindPressOptions,
+    MetaBindPressReport, MetaBindUndo, MetaBindWritePlan, MetaBindWriter,
 };
 use vulcan_app::routed::note::{NoteReadAnswer, NoteReadRequest};
 use vulcan_app::AppError;
@@ -159,12 +159,13 @@ fn press(
             permission_profile: cli.permissions.as_deref(),
         },
         &mut writer,
-    )
-    .map_err(CliError::operation)?;
+    );
+    // A failed press may have written and undone files: the index catches
+    // up either way.
     if !writer.written.is_empty() {
         refresh_after_write(paths, &writer.written)?;
     }
-    print_press_report(cli, &report)
+    print_press_report(cli, &report.map_err(CliError::operation)?)
 }
 
 /// Writes a pressed button's edits as `set` and `apply` write theirs.
@@ -200,6 +201,19 @@ impl MetaBindWriter for CliWriter<'_> {
         )?;
         if !self.written.contains(&write.path) {
             self.written.push(write.path.clone());
+        }
+        Ok(())
+    }
+
+    fn undo(&mut self, undo: &MetaBindUndo) -> Result<(), AppError> {
+        undo_metabind_write(
+            self.paths,
+            undo,
+            self.cli.permissions.as_deref(),
+            self.cli.verbosity(),
+        )?;
+        if !self.written.contains(&undo.path) {
+            self.written.push(undo.path.clone());
         }
         Ok(())
     }
