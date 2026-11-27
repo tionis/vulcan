@@ -227,6 +227,11 @@ impl MigrationRegistry {
                 "store where Obsidian places each list item",
                 schema::apply_schema_v41,
             ),
+            Migration::new(
+                42,
+                "store each note's frontmatter as JSON",
+                schema::apply_schema_v42,
+            ),
         ])
     }
 

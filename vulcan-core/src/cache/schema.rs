@@ -1,5 +1,12 @@
 use rusqlite::Transaction;
 
+/// Each note's frontmatter as JSON, so loading notes parses no YAML. Rows
+/// from before the parser version bump that came with it hold NULL and
+/// parse their raw YAML until re-parsed.
+pub fn apply_schema_v42(transaction: &Transaction<'_>) -> Result<(), rusqlite::Error> {
+    transaction.execute_batch("ALTER TABLE properties ADD COLUMN frontmatter_json TEXT;")
+}
+
 /// Where Obsidian places each list item: the 0-based line its list starts
 /// on and its UTF-16 position, computed from the source at scan time so
 /// reading `file.lists` needs no file read. Rows from before the parser

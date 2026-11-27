@@ -32,6 +32,9 @@ const PROPERTY_NAMESPACE_INLINE: &str = "inline";
 pub struct IndexedProperties {
     pub raw_yaml: String,
     pub canonical_json: String,
+    /// The frontmatter as JSON, untyped as Dataview's `file.frontmatter`
+    /// holds it, from the parser's YAML (recovery included).
+    pub frontmatter_json: String,
     pub values: Vec<IndexedPropertyValue>,
     pub list_items: Vec<IndexedPropertyListItem>,
     pub diagnostics: Vec<PropertyTypeDiagnostic>,
@@ -326,6 +329,7 @@ pub fn extract_indexed_properties(
         .frontmatter
         .as_ref()
         .map_or_default(yaml_to_json_object);
+    let frontmatter_json = serde_json::to_string(&Value::Object(merged_properties.clone()))?;
     let mut inline_json_values: BTreeMap<String, Vec<Value>> = BTreeMap::new();
 
     if let Some(mapping) = parsed
@@ -382,6 +386,7 @@ pub fn extract_indexed_properties(
     Ok(Some(IndexedProperties {
         raw_yaml,
         canonical_json: serde_json::to_string(&Value::Object(merged_properties))?,
+        frontmatter_json,
         values,
         list_items,
         diagnostics,
@@ -1774,13 +1779,16 @@ type StoredNoteRow = (
     Option<String>,
     Option<i64>,
     String,
+    Option<String>,
 );
 
 const STORED_NOTE_COLUMNS: &str = "documents.id, documents.path, documents.filename, \
      documents.extension, documents.file_mtime, documents.file_size, \
-     COALESCE(properties.canonical_json, '{}'), COALESCE(properties.raw_yaml, ''), \
+     COALESCE(properties.canonical_json, '{}'), \
+     CASE WHEN properties.frontmatter_json IS NULL THEN COALESCE(properties.raw_yaml, '') \
+     ELSE '' END, \
      documents.periodic_type, documents.periodic_date, documents.file_ctime, \
-     COALESCE(properties.key_order_json, '[]')";
+     COALESCE(properties.key_order_json, '[]'), properties.frontmatter_json";
 
 fn stored_note_row(row: &rusqlite::Row<'_>) -> Result<StoredNoteRow, rusqlite::Error> {
     Ok((
@@ -1796,6 +1804,7 @@ fn stored_note_row(row: &rusqlite::Row<'_>) -> Result<StoredNoteRow, rusqlite::E
         row.get(9)?,
         row.get(10)?,
         row.get(11)?,
+        row.get(12)?,
     ))
 }
 
@@ -1819,7 +1828,12 @@ fn stored_note_record(
         periodic_date,
         recorded_ctime,
         key_order_json,
+        frontmatter_json,
     ) = row;
+    // Notes indexed before the frontmatter JSON was stored parse their YAML.
+    let frontmatter = frontmatter_json
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_else(|| parse_frontmatter_json_object(&raw_yaml));
     let properties =
         serde_json::from_str(&props_json).unwrap_or(Value::Object(serde_json::Map::default()));
     (
@@ -1839,7 +1853,7 @@ fn stored_note_record(
             starred: bookmarked_paths.contains(&path),
             inlinks: vec![],
             aliases: vec![],
-            frontmatter: parse_frontmatter_json_object(&raw_yaml),
+            frontmatter,
             periodic_type,
             periodic_date,
             list_items: vec![],
@@ -3747,6 +3761,62 @@ fn sort_key_rank(key: &SortKey) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Loading notes reads the frontmatter the scan stored as JSON, which
+    /// keeps the parser's recovery of malformed block scalars; rows without
+    /// it fall back to parsing their raw YAML.
+    #[test]
+    fn note_frontmatter_comes_from_the_stored_json() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(temp_dir.path());
+        crate::initialize_vulcan_dir(&paths).unwrap();
+        std::fs::write(
+            temp_dir.path().join("Plain.md"),
+            "---\ndue: 2026-01-02\ntags: [a]\n---\nbody [inline:: 1]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            temp_dir.path().join("Card.md"),
+            concat!(
+                "---\n",
+                "title: Card\n",
+                "message: |-\n",
+                "  First line.\n",
+                "![Image](assets/example.webp) unindented\n",
+                "summary: Summary\n",
+                "---\n",
+            ),
+        )
+        .unwrap();
+        crate::scan_vault(&paths, crate::ScanMode::Full).unwrap();
+        let frontmatter = |path: &str| {
+            load_note_index(&paths)
+                .unwrap()
+                .into_values()
+                .find(|note| note.document_path == path)
+                .unwrap()
+                .frontmatter
+        };
+        // Untyped, as Dataview's file.frontmatter holds it, without inline
+        // fields.
+        assert_eq!(
+            frontmatter("Plain.md"),
+            serde_json::json!({ "due": "2026-01-02", "tags": ["a"] })
+        );
+        assert!(frontmatter("Card.md")["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("unindented")));
+
+        let database = CacheDatabase::open(&paths).unwrap();
+        database
+            .connection()
+            .execute("UPDATE properties SET frontmatter_json = NULL", [])
+            .unwrap();
+        assert_eq!(
+            frontmatter("Plain.md"),
+            serde_json::json!({ "due": "2026-01-02", "tags": ["a"] })
+        );
+    }
 
     /// A note's incoming links are ordered by source, whatever order their
     /// rows were written in: here the later source sorts first.
