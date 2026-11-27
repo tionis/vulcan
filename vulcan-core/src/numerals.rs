@@ -538,11 +538,6 @@ pub fn outcome_markdown(outcome: &NumeralsOutcome) -> (bool, String) {
     }
 }
 
-/// The message shown where Numerals cannot evaluate.
-#[cfg(not(feature = "js_runtime"))]
-pub(crate) const RUNTIME_REQUIRED: &str =
-    "Numerals calculations need Vulcan built with the `js_runtime` feature";
-
 /// Loads a Numerals engine on this thread ahead of its first render when
 /// the vault enables Numerals; later renders on the thread reuse it.
 pub fn prewarm(config: &crate::config::VaultConfig) {
@@ -572,7 +567,6 @@ impl MathEvaluator {
     }
 }
 
-#[cfg(feature = "js_runtime")]
 mod engine {
     use std::cell::{Cell, RefCell};
     use std::time::{Duration, Instant};
@@ -980,65 +974,10 @@ mod engine {
     }
 }
 
-#[cfg(not(feature = "js_runtime"))]
-mod engine {
-    use super::{InlineNumeralsMode, NumeralsBlockOutput, NumeralsNote, NumeralsStyle};
-
-    pub(super) struct NoteEngine;
-
-    impl NoteEngine {
-        pub(super) fn start(
-            _config: &crate::config::VaultConfig,
-            _note: &NumeralsNote<'_>,
-        ) -> Self {
-            Self
-        }
-
-        #[allow(clippy::unused_self)]
-        pub(super) fn block(
-            &mut self,
-            _source: &str,
-            _style: NumeralsStyle,
-        ) -> Result<NumeralsBlockOutput, String> {
-            Err(super::RUNTIME_REQUIRED.to_string())
-        }
-
-        #[allow(clippy::unused_self)]
-        pub(super) fn inline(
-            &mut self,
-            _expression: &str,
-            _mode: InlineNumeralsMode,
-            _continues: bool,
-        ) -> Result<(String, bool), String> {
-            Err(super::RUNTIME_REQUIRED.to_string())
-        }
-    }
-
-    pub(super) fn prewarm(_config: &crate::config::VaultConfig) {}
-
-    pub(super) struct MathEngine;
-
-    impl MathEngine {
-        pub(super) fn start(_config: &crate::config::VaultConfig) -> Self {
-            Self
-        }
-
-        #[allow(clippy::unused_self)]
-        pub(super) fn evaluate(
-            &mut self,
-            _expression: &str,
-            _scope: &serde_json::Value,
-        ) -> Result<(String, serde_json::Value), String> {
-            Err(super::RUNTIME_REQUIRED.to_string())
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[cfg(feature = "js_runtime")]
     fn evaluate(config: &crate::config::VaultConfig, source: &str) -> Vec<String> {
         let parsed = crate::parse_document(source, config);
         evaluate_numerals_in_source::<std::collections::hash_map::RandomState>(
@@ -1049,7 +988,6 @@ mod tests {
         .collect()
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn engines_load_the_precompiled_bytecode() {
         assert!(engine::bytecode_loads());
@@ -1059,7 +997,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn mathjs_loads_whatever_the_script_stack_limit() {
         // The script limit can be far below what loading mathjs needs; the
@@ -1070,7 +1007,6 @@ mod tests {
         assert_eq!(evaluate(&config, "`#: 2 + 3`\n"), ["5"]);
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn engines_are_reused_until_an_expression_changes_mathjs() {
         let mut config = crate::config::VaultConfig::default();

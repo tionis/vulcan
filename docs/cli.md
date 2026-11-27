@@ -1116,7 +1116,7 @@ Templater compatibility:
 
 - Templater tags `<% ... %>`, `<%* ... %>`, `<%+ ... %>`, `<%_`, `_%>`, `<%-`, and `-%>` are supported alongside the original `{{date}}` and `{{title}}` variables.
 - Native `tp.date`, `tp.file`, `tp.frontmatter`, `tp.system`, and `tp.config` helpers work without any extra setup.
-- JS-backed helpers such as `tp.web.*`, `tp.user.*`, `tp.hooks.on_all_templates_executed()`, and `tp.obsidian.requestUrl()` require the default `js_runtime` feature.
+- JS-backed helpers such as `tp.web.*`, `tp.user.*`, `tp.hooks.on_all_templates_executed()`, and `tp.obsidian.requestUrl()` run in the embedded JavaScript runtime.
 - `[templates].user_scripts_folder` controls `tp.user.<name>()` script discovery, and `[templates].web_allowlist` gates outbound hosts for `tp.web.request()`, `tp.web.daily_quote()`, and `tp.obsidian.requestUrl()`.
 
 Supported template variables:

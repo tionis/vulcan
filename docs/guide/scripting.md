@@ -4,7 +4,8 @@ Vulcan embeds QuickJS for vault automation, computed views, compatibility workfl
 tools, and lifecycle hooks. Prefer a dedicated CLI command when one already expresses the task;
 use JavaScript when the workflow needs custom computation or orchestration.
 
-JavaScript-dependent features require the default `js_runtime` Cargo feature.
+The `[js_runtime]` config section sets the default sandbox tier, the timeout, and the memory and
+stack limits.
 
 ## Runtime surfaces
 

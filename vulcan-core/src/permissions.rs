@@ -1926,7 +1926,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "js_runtime")]
     fn read_policy_snapshot_keeps_one_revision_and_detects_drift() {
         use super::{PermissionGuard, ProfilePermissionGuard};
         use std::fs;

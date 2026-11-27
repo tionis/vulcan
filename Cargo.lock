@@ -3807,16 +3807,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rquickjs-serde"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9382258c8bd1cc5c555887e5e379ab1491ff0287ca68ceb07be39ea561beb23"
-dependencies = [
- "rquickjs",
- "serde",
-]
-
-[[package]]
 name = "rquickjs-sys"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5272,7 +5262,6 @@ dependencies = [
  "regex",
  "reqwest",
  "rquickjs",
- "rquickjs-serde",
  "rs-trafilatura",
  "rusqlite",
  "serde",

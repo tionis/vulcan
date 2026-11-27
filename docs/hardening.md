@@ -47,8 +47,8 @@ cargo check -p vulcan-cli --no-default-features --features oauth,vectors,web
 scripts/compare_feature_matrix.sh
 ```
 
-The `oauth,vectors,web` checks intentionally omit `js_runtime`; they verify the
-full non-JS backend combination still compiles. `scripts/compare_feature_matrix.sh`
+The `oauth,vectors,web` checks verify the full backend combination still
+compiles; JavaScript is always compiled in. `scripts/compare_feature_matrix.sh`
 writes comparable `cargo tree` outputs and a short optional-dependency summary
 under `target/feature-matrix/`.
 

@@ -9,7 +9,6 @@ pub use ast::{
     DqlSortDirection, DqlSortKey, DqlSourceExpr,
 };
 pub(crate) use eval::evaluate_dql_with_note_index_and_config;
-#[cfg(feature = "js_runtime")]
 pub(crate) use eval::select_source_paths;
 pub use eval::{
     evaluate_dql, evaluate_dql_in, evaluate_dql_with_filter, evaluate_dql_with_guard,

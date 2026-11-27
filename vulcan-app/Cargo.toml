@@ -6,8 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-default = ["js_runtime", "oauth", "vectors", "web"]
-js_runtime = ["dep:rquickjs", "vulcan-core/js_runtime"]
+default = ["oauth", "vectors", "web"]
 oauth = ["vulcan-core/oauth"]
 vectors = ["vulcan-core/vectors"]
 web = ["dep:reqwest", "dep:roxmltree", "vulcan-core/web"]
@@ -48,7 +47,7 @@ vulcan-sync = { path = "../vulcan-sync", version = "0.4.0" }
 vulcan-secrets = { path = "../vulcan-secrets", version = "0.4.0" }
 yaml_serde.workspace = true
 zeroize.workspace = true
-rquickjs = { workspace = true, optional = true }
+rquickjs.workspace = true
 zip.workspace = true
 
 [target.'cfg(unix)'.dependencies]

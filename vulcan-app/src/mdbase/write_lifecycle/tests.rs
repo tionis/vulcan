@@ -143,7 +143,6 @@ fn note_create_append_and_patch_report_policy_output_including_dry_run() {
     );
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn script_results_refresh_after_implicit_and_explicit_lifecycle_commits() {
     use vulcan_core::config::JsRuntimeSandbox;

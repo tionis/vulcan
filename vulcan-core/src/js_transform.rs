@@ -1,5 +1,3 @@
-#[cfg(not(feature = "js_runtime"))]
-use serde_json::Value;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,16 +19,12 @@ impl Default for PureJsTransformOptions {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PureJsTransformError {
-    Disabled,
     Message(String),
 }
 
 impl std::fmt::Display for PureJsTransformError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Disabled => {
-                formatter.write_str("JavaScript transforms require Vulcan's `js_runtime` feature")
-            }
             Self::Message(message) => formatter.write_str(message),
         }
     }
@@ -38,26 +32,6 @@ impl std::fmt::Display for PureJsTransformError {
 
 impl std::error::Error for PureJsTransformError {}
 
-#[cfg(not(feature = "js_runtime"))]
-#[derive(Debug)]
-pub struct PureJsTransform;
-
-#[cfg(not(feature = "js_runtime"))]
-impl PureJsTransform {
-    pub fn new(
-        _source: &str,
-        _handler_name: &str,
-        _options: PureJsTransformOptions,
-    ) -> Result<Self, PureJsTransformError> {
-        Err(PureJsTransformError::Disabled)
-    }
-
-    pub fn call(&self, _input: &Value) -> Result<Value, PureJsTransformError> {
-        Err(PureJsTransformError::Disabled)
-    }
-}
-
-#[cfg(feature = "js_runtime")]
 mod runtime {
     use super::{PureJsTransformError, PureJsTransformOptions};
     use rquickjs::{CatchResultExt, CaughtError, Context, Runtime};
@@ -213,16 +187,13 @@ return JSON.stringify(__vulcanTransformResult);\n\
     }
 }
 
-#[cfg(feature = "js_runtime")]
 pub use runtime::PureJsTransform;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(feature = "js_runtime")]
     use serde_json::{json, Value};
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn pure_transform_calls_a_typed_synchronous_handler() {
         let transform = PureJsTransform::new(
@@ -237,21 +208,6 @@ mod tests {
         );
     }
 
-    #[cfg(not(feature = "js_runtime"))]
-    #[test]
-    fn pure_transform_reports_disabled_without_the_runtime_feature() {
-        assert_eq!(
-            PureJsTransform::new(
-                "function transform(value) { return value; }",
-                "transform",
-                PureJsTransformOptions::default(),
-            )
-            .unwrap_err(),
-            PureJsTransformError::Disabled
-        );
-    }
-
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn pure_transform_rejects_nondeterminism_and_times_out() {
         let random = PureJsTransform::new(

@@ -3528,7 +3528,6 @@ mod tests {
         assert!(root.join("Main.md").is_file());
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn scoped_note_create_rejects_template_side_effect_outside_the_grant() {
         let temp_dir = tempdir().expect("temp dir");
@@ -3582,7 +3581,6 @@ mod tests {
         assert!(root.join("Allowed/Main.md").exists());
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn note_create_does_not_publish_template_side_effect_when_final_path_collides() {
         let temp = tempdir().expect("temp dir");
@@ -3615,7 +3613,6 @@ mod tests {
         assert!(!root.join("Side.md").exists());
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn note_create_publishes_staged_template_side_effect_with_final_note() {
         let temp = tempdir().expect("temp dir");
@@ -3656,7 +3653,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn scoped_note_create_rejects_template_target_move_outside_the_grant() {
         let temp_dir = tempdir().expect("temp dir");
@@ -3689,7 +3685,6 @@ mod tests {
         assert!(!root.join("Allowed/Main.md").exists());
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn scoped_note_create_rejects_creation_trigger_side_effect_outside_the_grant() {
         let temp_dir = tempdir().expect("temp dir");
@@ -3722,7 +3717,6 @@ mod tests {
         assert!(!root.join("Allowed/Main.md").exists());
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn creation_trigger_stages_side_effect_until_final_note_can_publish() {
         let temp = tempdir().expect("temp dir");

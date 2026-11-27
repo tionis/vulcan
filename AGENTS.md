@@ -61,9 +61,9 @@ Contributor boundary rule: new reusable business logic must not land in `vulcan-
 - `rusqlite` with `bundled` feature, WAL mode, `user_version` pragma for migrations
 - `sqlite-vec` 0.1.x for vector search (statically compiled from bundled C source)
 - `blake3` for content hashing, `clap` for CLI, `ratatui` + `crossterm` for TUI
-- `rquickjs` for DataviewJS/Templater JS sandbox (behind `js_runtime` feature flag)
+- `rquickjs` for the DataviewJS/Templater JS sandbox, always compiled in; only the `vulcan-core/src/dataview_js.rs`, `js_transform.rs`, `customjs.rs`, `numerals.rs`, and `vulcan-app/src/templates.rs` modules touch it directly (enforced by `vulcan-cli/tests/boundary_guard.rs`)
 - `reqwest` for web search/fetch (blocking client, gated on `net` sandbox tier)
-- **Feature flag:** `js_runtime` (default on). Disables rquickjs, DataviewJS, Templater JS execution, and `web.*` JS APIs when off. Build without it via `cargo build --no-default-features`. All JS-dependent code must be gated with `#[cfg(feature = "js_runtime")]`.
+- **Feature flags:** `oauth`, `vectors`, and `web` (all default on). JavaScript is not optional: the `js_runtime` feature was removed (2026-11-27) because JavaScript became integral and the embedded engine adds only about 2 MB. `[js_runtime]` remains the config section for sandbox tier and limits.
 - `axum` + `tokio` in `vulcan-daemon` only; planned: `automerge` for collaborative editing
 
 ## Current implementation status

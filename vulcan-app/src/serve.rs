@@ -199,12 +199,6 @@ fn route_capability(definition: ServeRouteDefinition) -> ServeRouteCapability {
             &["vectors"][..],
         ),
         ServeRouteId::Search => (true, None, &["vectors"][..]),
-        ServeRouteId::DataviewQueryJs => (
-            cfg!(feature = "js_runtime"),
-            (!cfg!(feature = "js_runtime")).then_some("requires the `js_runtime` feature"),
-            &["js_runtime"][..],
-        ),
-        ServeRouteId::DataviewEval => (true, None, &["js_runtime"][..]),
         _ => (true, None, &[][..]),
     };
     ServeRouteCapability {
@@ -1185,7 +1179,7 @@ mod tests {
             .iter()
             .find(|route| route["path"] == "/dataview/query-js")
             .unwrap();
-        assert_eq!(query_js["available"], cfg!(feature = "js_runtime"));
+        assert_eq!(query_js["available"], true);
     }
 
     fn copy_fixture_vault(name: &str, destination: &std::path::Path) {

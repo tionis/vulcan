@@ -234,7 +234,7 @@ const LIST_CLASSES: &str = r#"(() => {
   return { classes, errors };
 })()"#;
 
-#[cfg(all(test, feature = "js_runtime"))]
+#[cfg(test)]
 mod tests {
     use super::{build_customjs_report, invoke_customjs, run_customjs_startup};
     use crate::trust::IsolatedTrust;

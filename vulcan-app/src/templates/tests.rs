@@ -10,11 +10,10 @@ use super::{
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
-#[cfg(feature = "js_runtime")]
+#[cfg(feature = "web")]
 use std::io::{Read, Write};
-#[cfg(feature = "js_runtime")]
+#[cfg(feature = "web")]
 use std::net::TcpListener;
-#[cfg(feature = "js_runtime")]
 use std::path::Path;
 use std::path::PathBuf;
 use tempfile::tempdir;
@@ -276,7 +275,6 @@ fn staged_template_move_rechecks_a_narrowed_refactor_profile() {
     );
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn js_template_repeated_moves_remain_staged_and_final_render_failure_is_atomic() {
     let (temporary, paths) = staged_move_fixture(
@@ -289,7 +287,6 @@ fn js_template_repeated_moves_remain_staged_and_final_render_failure_is_atomic()
     assert!(!temporary.path().join("Companion.md").exists());
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn js_template_repeated_moves_publish_only_the_final_destination() {
     let (temporary, paths) = staged_move_fixture(
@@ -655,7 +652,6 @@ fn native_renderer_supports_quickadd_global_variables() {
     );
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn templater_js_interpolation_supports_string_methods() {
     let temp_dir = tempdir().expect("temp dir");
@@ -682,7 +678,6 @@ fn templater_js_interpolation_supports_string_methods() {
     assert_eq!(rendered.content, "ALPHA");
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn templater_js_execution_uses_tr_output_accumulator() {
     let temp_dir = tempdir().expect("temp dir");
@@ -709,7 +704,6 @@ fn templater_js_execution_uses_tr_output_accumulator() {
     assert_eq!(rendered.content, "Alpha-ok");
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn templater_loads_user_scripts_from_configured_folder() {
     let temp_dir = tempdir().expect("temp dir");
@@ -749,7 +743,6 @@ fn templater_loads_user_scripts_from_configured_folder() {
     assert_eq!(rendered.content, "echo:Hello");
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn templater_hooks_run_after_rendering() {
     let temp_dir = tempdir().expect("temp dir");
@@ -785,7 +778,6 @@ fn templater_hooks_run_after_rendering() {
     );
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn templater_file_create_waits_for_the_vault_write_lock() {
     use std::sync::mpsc;
@@ -833,7 +825,6 @@ fn templater_file_create_waits_for_the_vault_write_lock() {
     );
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn templater_system_command_functions_expand_internal_templates() {
     let temp_dir = tempdir().expect("temp dir");
@@ -865,7 +856,7 @@ fn templater_system_command_functions_expand_internal_templates() {
     assert_eq!(rendered.content.trim(), "Alpha");
 }
 
-#[cfg(feature = "js_runtime")]
+#[cfg(feature = "web")]
 #[test]
 fn templater_web_requests_respect_allowlist_and_json_path() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
@@ -911,35 +902,6 @@ fn templater_web_requests_respect_allowlist_and_json_path() {
     .expect("template should render");
 
     assert_eq!(rendered.content, "Vulcan");
-}
-
-#[cfg(not(feature = "js_runtime"))]
-#[test]
-fn templater_web_helpers_emit_diagnostics_without_js_runtime() {
-    let temp_dir = tempdir().expect("temp dir");
-    let paths = VaultPaths::new(temp_dir.path());
-    let config = VaultConfig::default();
-    let vars = HashMap::new();
-
-    let rendered = render_template_request(TemplateRenderRequest {
-        paths: &paths,
-        vault_config: &config,
-        templates: &[],
-        template_path: None,
-        template_text: "<% tp.web.request(\"https://example.com\") %>",
-        target_path: "Projects/Alpha.md",
-        target_contents: Some("Body\n"),
-        engine: TemplateEngineKind::Templater,
-        vars: &vars,
-        allow_mutations: false,
-        run_mode: TemplateRunMode::Dynamic,
-        reference_date: None,
-    })
-    .expect("template should render");
-
-    assert_eq!(rendered.content, "");
-    assert_eq!(rendered.diagnostics.len(), 1);
-    assert!(rendered.diagnostics[0].contains("js_runtime"));
 }
 
 #[test]
@@ -1463,7 +1425,6 @@ fn creation_trigger_stages_companion_until_existing_note_update_succeeds() {
         .ends_with("Main body"));
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn creation_trigger_writes_to_a_template_moved_target() {
     let temp_dir = tempdir().expect("temp dir");
@@ -1499,7 +1460,6 @@ fn creation_trigger_writes_to_a_template_moved_target() {
     );
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn template_moves_of_collection_records_are_refused_unwritten() {
     let temp_dir = tempdir().expect("temp dir");
@@ -1719,7 +1679,6 @@ fn template_insert_does_not_publish_companion_when_final_note_changes() {
     );
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn template_insert_commits_js_companion_with_final_note() {
     let temp_dir = tempdir().expect("temp dir");
@@ -1842,7 +1801,6 @@ fn template_insert_writes_collection_records_through_managed_writes() {
     assert!(written.contains("Inserted"), "{written}");
 }
 
-#[cfg(feature = "js_runtime")]
 fn render_js_text(
     paths: &VaultPaths,
     config: &VaultConfig,
@@ -1866,7 +1824,6 @@ fn render_js_text(
     })
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn templater_control_flow_and_declarations_span_tags() {
     let temp_dir = tempdir().expect("temp dir");
@@ -1883,7 +1840,6 @@ fn templater_control_flow_and_declarations_span_tags() {
     assert_eq!(rendered.content, "- a\n- b\ndated\n");
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn templater_awaits_real_promises_without_rewriting_source() {
     let temp_dir = tempdir().expect("temp dir");
@@ -1900,7 +1856,6 @@ fn templater_awaits_real_promises_without_rewriting_source() {
     assert_eq!(rendered.content, "settled please await your turn");
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn templater_script_errors_name_the_template_line_and_message() {
     let temp_dir = tempdir().expect("temp dir");
@@ -1947,7 +1902,6 @@ fn templater_script_errors_name_the_template_line_and_message() {
     assert!(error.message().contains("uncaught value: plain string"));
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn templater_host_errors_name_the_failing_api() {
     let temp_dir = tempdir().expect("temp dir");
@@ -2012,7 +1966,6 @@ fn unterminated_templater_tags_report_their_line() {
         .starts_with("template `inline template` failed at line 2: unterminated Templater tag"));
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn templater_scripts_time_out_with_a_clear_error() {
     let temp_dir = tempdir().expect("temp dir");
@@ -2031,7 +1984,6 @@ fn templater_scripts_time_out_with_a_clear_error() {
     assert!(error.message().contains("did not finish within 1s"));
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn templater_user_script_errors_point_at_the_script() {
     let temp_dir = tempdir().expect("temp dir");
@@ -2084,7 +2036,6 @@ fn templater_user_script_errors_point_at_the_script() {
     );
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn templater_js_include_renders_the_included_template_and_frontmatter() {
     let temp_dir = tempdir().expect("temp dir");
@@ -2109,7 +2060,6 @@ fn templater_js_include_renders_the_included_template_and_frontmatter() {
     );
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn templater_js_create_new_renders_a_found_template_for_the_new_note() {
     let temp_dir = tempdir().expect("temp dir");
@@ -2136,7 +2086,6 @@ fn templater_js_create_new_renders_a_found_template_for_the_new_note() {
     );
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn templater_js_file_lookups_respect_the_read_filter() {
     let temp_dir = tempdir().expect("temp dir");
@@ -2171,7 +2120,6 @@ fn templater_js_file_lookups_respect_the_read_filter() {
     assert_eq!(rendered.content, "false/true");
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn templater_hook_failures_are_reported() {
     let temp_dir = tempdir().expect("temp dir");
@@ -2192,7 +2140,6 @@ fn templater_hook_failures_are_reported() {
     );
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn templater_suggester_returns_the_chosen_item_and_validates_vars() {
     let temp_dir = tempdir().expect("temp dir");
@@ -2225,7 +2172,6 @@ fn templater_suggester_returns_the_chosen_item_and_validates_vars() {
     );
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn templater_multi_suggester_and_prompt_answers() {
     let temp_dir = tempdir().expect("temp dir");
@@ -2246,7 +2192,6 @@ fn templater_multi_suggester_and_prompt_answers() {
     assert_eq!(rendered.content, "b+c Vulcan me");
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn templater_prompts_use_an_installed_interactive_prompter() {
     use std::cell::RefCell;
@@ -2313,7 +2258,6 @@ fn native_suggester_reads_options_from_frontmatter() {
     assert_eq!(rendered.content, "beta");
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn templater_exposes_moment_like_obsidian() {
     let temp_dir = tempdir().expect("temp dir");
@@ -2413,7 +2357,6 @@ fn templater_include_extracts_heading_and_block_subpaths() {
     }
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn templater_app_shim_reads_the_vault_and_rejects_unknown_apis() {
     let temp_dir = tempdir().expect("temp dir");
@@ -2454,7 +2397,6 @@ fn templater_app_shim_reads_the_vault_and_rejects_unknown_apis() {
         .contains("app.commands is not available in Vulcan templates"));
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn templater_process_front_matter_updates_the_rendered_note_in_hooks() {
     let temp_dir = tempdir().expect("temp dir");
@@ -2483,7 +2425,6 @@ fn templater_process_front_matter_updates_the_rendered_note_in_hooks() {
         .contains("must run inside tp.hooks.on_all_templates_executed()"));
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn templater_obsidian_helpers_cover_yaml_and_notices() {
     let temp_dir = tempdir().expect("temp dir");

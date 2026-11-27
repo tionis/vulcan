@@ -6,8 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-default = ["js_runtime", "oauth", "vectors", "web"]
-js_runtime = ["dep:rquickjs", "dep:rquickjs-serde"]
+default = ["oauth", "vectors", "web"]
 oauth = ["dep:base64", "dep:jsonwebtoken", "dep:reqwest"]
 vectors = ["dep:vulcan-embed"]
 web = ["dep:reqwest", "dep:rs-trafilatura"]
@@ -34,8 +33,7 @@ pulldown-cmark.workspace = true
 rayon.workspace = true
 regex.workspace = true
 reqwest = { workspace = true, optional = true }
-rquickjs = { workspace = true, optional = true }
-rquickjs-serde = { workspace = true, optional = true }
+rquickjs.workspace = true
 rs-trafilatura = { workspace = true, optional = true }
 rusqlite.workspace = true
 serde.workspace = true
@@ -53,7 +51,7 @@ zip.workspace = true
 
 [build-dependencies]
 # Compiles the Numerals engine (mathjs) to QuickJS bytecode; see build.rs.
-rquickjs = { workspace = true, optional = true }
+rquickjs.workspace = true
 
 [dev-dependencies]
 # Tests stamp `Utc::now()`; the library itself takes the clock from callers.

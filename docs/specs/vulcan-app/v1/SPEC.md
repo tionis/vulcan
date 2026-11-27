@@ -268,7 +268,7 @@ Note embeds receive the same isolated view with an embed context and tighter siz
 
 ### 9.1 QuickJS
 
-QuickJS remains behind `js_runtime`. Modules are ESM loaded only from the validated package VFS. Imports are relative package paths or the exact virtual module `@vulcan/app`; host paths, dynamic network imports, Node/Bun APIs, CommonJS resolution, environment variables, and native modules are absent.
+QuickJS is always compiled in. Modules are ESM loaded only from the validated package VFS. Imports are relative package paths or the exact virtual module `@vulcan/app`; host paths, dynamic network imports, Node/Bun APIs, CommonJS resolution, environment variables, and native modules are absent.
 
 Each declared function export receives `(input, context)` and returns a JSON-compatible value or Promise. `context` contains non-secret invocation IDs, deadline, cancellation observation, and an App API client restricted to the effective grant. The host drives promises only while the invocation is alive. Functions cannot retain handles across invocations unless the API explicitly returns a durable opaque ID.
 

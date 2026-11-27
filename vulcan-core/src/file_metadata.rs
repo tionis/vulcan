@@ -297,7 +297,6 @@ fn task_object(
 /// `completed`, and `fullyCompleted` but no page fields. `position` holds
 /// Obsidian's UTF-16 line, column, and offset, and needs the note's
 /// `source`; without it, it is null.
-#[cfg(feature = "js_runtime")]
 #[must_use]
 pub fn dataview_list_objects(note: &NoteRecord, source: Option<&str>) -> Vec<Value> {
     let mut items = note.list_items.iter().collect::<Vec<_>>();
@@ -330,7 +329,6 @@ pub fn dataview_list_objects(note: &NoteRecord, source: Option<&str>) -> Vec<Val
     items.iter().map(|item| context.object(item)).collect()
 }
 
-#[cfg(feature = "js_runtime")]
 struct DataviewListContext<'a> {
     note: &'a NoteRecord,
     by_id: &'a HashMap<&'a str, &'a NoteListItemRecord>,
@@ -340,7 +338,6 @@ struct DataviewListContext<'a> {
     lines: Option<&'a SourceLines<'a>>,
 }
 
-#[cfg(feature = "js_runtime")]
 impl DataviewListContext<'_> {
     fn object(&self, item: &NoteListItemRecord) -> Value {
         let note = self.note;
@@ -446,7 +443,6 @@ impl DataviewListContext<'_> {
 /// Nested items share their parent's list; a root item continues the
 /// previous list when only blank lines (or, without the source, nothing)
 /// separate them.
-#[cfg(feature = "js_runtime")]
 fn list_start_lines<'a>(
     items: &[&'a NoteListItemRecord],
     by_id: &HashMap<&str, &NoteListItemRecord>,
@@ -482,12 +478,10 @@ fn list_start_lines<'a>(
 }
 
 /// A note's lines with their UTF-16 offsets, as Obsidian positions count.
-#[cfg(feature = "js_runtime")]
 struct SourceLines<'a> {
     lines: Vec<(&'a str, usize)>,
 }
 
-#[cfg(feature = "js_runtime")]
 impl<'a> SourceLines<'a> {
     fn new(source: &'a str) -> Self {
         let mut offset = 0;
@@ -918,7 +912,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "js_runtime")]
     fn dataview_list_item(
         id: &str,
         line: i64,
@@ -943,7 +936,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "js_runtime")]
     fn dataview_task(id: &str, item: &str, line: i64, status: &str) -> NoteTaskRecord {
         NoteTaskRecord {
             id: id.to_string(),
@@ -963,7 +955,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "js_runtime")]
     const DATAVIEW_LIST_SOURCE: &str = concat!(
         "# Lists\n",
         "- Plain [kind:: note] 🎉\n",
@@ -976,7 +967,6 @@ mod tests {
     );
 
     /// The note behind [`DATAVIEW_LIST_SOURCE`].
-    #[cfg(feature = "js_runtime")]
     fn dataview_list_note() -> NoteRecord {
         let mut note = note_record();
         let mut plain = dataview_list_item("a", 2, None, false);
@@ -1003,7 +993,6 @@ mod tests {
         note
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn dataview_list_objects_follow_dataview_serialization() {
         let items = dataview_list_objects(&dataview_list_note(), Some(DATAVIEW_LIST_SOURCE));
@@ -1039,7 +1028,6 @@ mod tests {
         assert_eq!(items[4]["list"], 7);
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn dataview_list_positions_count_utf16_from_the_source() {
         let note = dataview_list_note();

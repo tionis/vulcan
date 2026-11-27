@@ -37,8 +37,9 @@ Apache-2.0 and ships with its `LICENSE`, `NOTICE`, and bundled-dependency notice
 4. **Everything is a diagnostic or a value.** Unsupported syntax (Meta Bind buttons that need
    Obsidian commands, `memory^` targets that cannot persist) renders a visible notice and a
    diagnostic, never silently nothing.
-5. **`js_runtime` gating.** Features that need JavaScript (CustomJS, mathjs) are behind the
-   `js_runtime` feature. Without it, their regions render a "requires `js_runtime`" notice.
+5. **JavaScript is always available.** Features that need JavaScript (CustomJS, mathjs) run in
+   the embedded QuickJS runtime, which every build includes (the `js_runtime` feature that gated
+   it was removed on 2026-11-27).
 
 ## 9.42.1 One scope per note (implemented)
 
@@ -114,8 +115,8 @@ fmt = "Util.fmt"        # = fmt(this.price) calls customJS.Util.fmt(price)
   `dv`, no vault reads, no network, under the vault's `js_runtime` memory, stack, and timeout
   limits. A function sees only its arguments, so it is safe in any vault and cannot read past a
   permission-scoped query; class files the reader cannot read are not loaded. Methods must return
-  synchronously: a Promise is an error. Without `js_runtime`, or for a class or method that does
-  not exist, the call is a DQL error.
+  synchronously: a Promise is an error. For a class or method that does not exist, the call is a
+  DQL error.
 - The bridge applies to DQL (queries, inline `` `= …` ``, `dataview` blocks), not to Bases
   formulas, whose function set follows Obsidian.
 
@@ -308,8 +309,7 @@ JavaScript actions, which `vulcan metabind press` runs.
 Numerals evaluates with mathjs; Vulcan bundles mathjs 15.2.0 (Apache-2.0, vendored under
 `vulcan-core/vendor/mathjs/` with its license) and a port of the plugin's processing
 (`vulcan-core/src/numerals_prelude.js`, MIT, from Numerals 1.10.2) into a dedicated QuickJS engine
-with no vault access, so calculator blocks evaluate in every vault, trusted or not, whenever
-`js_runtime` is compiled in. Each rendered note that has Numerals regions starts from a clean
+with no vault access, so calculator blocks evaluate in every vault, trusted or not. Each rendered note that has Numerals regions starts from a clean
 note state; the note's metadata and the metadata of the notes its references name are passed in as
 data.
 

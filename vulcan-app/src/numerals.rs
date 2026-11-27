@@ -97,7 +97,7 @@ pub fn plan_numerals_apply(source: &str, report: &NumeralsReport) -> NumeralsApp
     }
 }
 
-#[cfg(all(test, feature = "js_runtime"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

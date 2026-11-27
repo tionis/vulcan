@@ -709,7 +709,6 @@ fn render_template_request_at_depth(
     session.include_depth = include_depth;
     let content = session.render_source(template_text, engine, include_depth, &source_name)?;
     let content = session.merge_pending_frontmatter(&content)?;
-    #[cfg(feature = "js_runtime")]
     let content = session.run_post_render_hooks(content)?;
     if let Some(staged) = session.staged_creates.as_ref() {
         let staged = staged
@@ -1486,10 +1485,8 @@ struct TemplateSession<'a> {
     staged_creates: Option<StagedTemplateCreates>,
     /// Include nesting of this render; nested renders start one deeper.
     include_depth: usize,
-    #[cfg(feature = "js_runtime")]
     js_runtime: Option<JsTemplateRuntime>,
     /// The last JS program run, kept to locate errors from hooks it registered.
-    #[cfg(feature = "js_runtime")]
     last_js_program: Option<(String, String, program::CompiledProgram)>,
 }
 
@@ -1523,9 +1520,7 @@ impl<'a> TemplateSession<'a> {
             mutation_guard: mutation_guard.cloned(),
             staged_creates,
             include_depth: 0,
-            #[cfg(feature = "js_runtime")]
             js_runtime: None,
-            #[cfg(feature = "js_runtime")]
             last_js_program: None,
         }
     }
@@ -1850,7 +1845,6 @@ impl<'a> TemplateSession<'a> {
             )
         })?;
 
-        #[cfg(feature = "js_runtime")]
         if segments.iter().any(|segment| {
             matches!(segment, program::TemplateSegment::Tag { tag, .. } if tag_requires_js(tag))
         }) {
@@ -1874,9 +1868,10 @@ impl<'a> TemplateSession<'a> {
         Ok(output)
     }
 
-    /// Evaluates one tag with the native interpreter. With `js_runtime`,
-    /// templates that need JavaScript never reach this; without it, those
-    /// tags render empty and leave a diagnostic.
+    /// Evaluates one tag with the native interpreter. Templates that need
+    /// JavaScript run as a JavaScript program instead and never reach this;
+    /// a tag the interpreter still cannot evaluate renders empty and leaves
+    /// a diagnostic.
     fn evaluate_tag(
         &mut self,
         tag: &TemplaterTag<'_>,
@@ -1891,7 +1886,7 @@ impl<'a> TemplateSession<'a> {
 
         if tag.execution {
             self.push_diagnostic(
-                "Templater execution tags (`<%* %>`) require the `js_runtime` feature".to_string(),
+                "Templater execution tags (`<%* %>`) are not supported by the native template interpreter".to_string(),
             );
             return Ok(String::new());
         }
@@ -1953,12 +1948,12 @@ impl<'a> TemplateSession<'a> {
 
         if path.len() == 1 {
             return Err(NativeExpressionError::RequiresJsRuntime(format!(
-                "templater expression `{root}` requires the `js_runtime` feature"
+                "templater expression `{root}` is not supported by the native template interpreter"
             )));
         }
 
         Err(NativeExpressionError::RequiresJsRuntime(
-            "templater expression requires the `js_runtime` feature".to_string(),
+            "templater expression is not supported by the native template interpreter".to_string(),
         ))
     }
 
@@ -1975,7 +1970,8 @@ impl<'a> TemplateSession<'a> {
             Some("frontmatter") => Ok(self.resolve_tp_frontmatter_path(path)),
             Some("config") => Ok(self.resolve_tp_config_path(path)),
             Some("obsidian") => Err(NativeExpressionError::RequiresJsRuntime(
-                "tp.obsidian helpers require the `js_runtime` feature".to_string(),
+                "tp.obsidian helpers are not supported by the native template interpreter"
+                    .to_string(),
             )),
             Some("app") => {
                 self.push_diagnostic("tp.app.* is not available in CLI templates".to_string());
@@ -1986,7 +1982,7 @@ impl<'a> TemplateSession<'a> {
                 join_native_path(path)
             ))),
             _ => Err(NativeExpressionError::RequiresJsRuntime(format!(
-                "templater path `{}` requires the `js_runtime` feature",
+                "templater path `{}` is not supported by the native template interpreter",
                 join_native_path(path)
             ))),
         }
@@ -2011,7 +2007,7 @@ impl<'a> TemplateSession<'a> {
             Some("path") if path.len() == 3 => Ok(TemplateValue::String(self.target_path.clone())),
             Some("folder") if path.len() == 3 => Ok(TemplateValue::String(self.relative_folder())),
             Some(name) => Err(NativeExpressionError::RequiresJsRuntime(format!(
-                "templater path `tp.file.{name}` requires the `js_runtime` feature"
+                "templater path `tp.file.{name}` is not supported by the native template interpreter"
             ))),
             None => Ok(TemplateValue::Null),
         }
@@ -2107,11 +2103,11 @@ impl<'a> TemplateSession<'a> {
                     || signature.starts_with("tp.obsidian.") =>
             {
                 Err(NativeExpressionError::RequiresJsRuntime(format!(
-                    "templater function `{signature}` requires the `js_runtime` feature"
+                    "templater function `{signature}` is not supported by the native template interpreter"
                 )))
             }
             _ => Err(NativeExpressionError::RequiresJsRuntime(format!(
-                "templater function `{signature}` requires the `js_runtime` feature"
+                "templater function `{signature}` is not supported by the native template interpreter"
             ))),
         }
     }
@@ -2661,7 +2657,6 @@ impl<'a> TemplateSession<'a> {
     }
 }
 
-#[cfg(feature = "js_runtime")]
 impl TemplateSession<'_> {
     /// Hands session state to the JS runtime before it runs, so a runtime
     /// reused across includes never acts on a stale target or path set.
@@ -2786,18 +2781,14 @@ impl TemplateSession<'_> {
 }
 
 /// Moment.js 2.30.1, which Obsidian exposes to templates as `moment`.
-#[cfg(feature = "js_runtime")]
 const MOMENT_JS: &str = include_str!("templates/vendor/moment.min.js");
 
-#[cfg(feature = "js_runtime")]
 const TEMPLATER_PRELUDE_FILENAME: &str = "templater-prelude.js";
 
-#[cfg(feature = "js_runtime")]
 const TEMPLATER_HOOKS_SOURCE: &str = "(async () => { const hooks = globalThis.__tpHooks ?? []; globalThis.__tpHooks = []; for (const hook of hooks) { if (typeof hook === 'function') { await hook(); } } return ''; })()";
 
 /// A JavaScript failure while running a template, kept raw until the
 /// session can point it at a template line.
-#[cfg(feature = "js_runtime")]
 #[derive(Debug, Clone, Default)]
 struct JsFailure {
     name: String,
@@ -2807,7 +2798,6 @@ struct JsFailure {
     input_required: bool,
 }
 
-#[cfg(feature = "js_runtime")]
 impl JsFailure {
     fn message(message: impl Into<String>) -> Self {
         Self {
@@ -2883,10 +2873,8 @@ impl JsFailure {
     }
 }
 
-#[cfg(feature = "js_runtime")]
 type JsDeadline = Arc<Mutex<Option<std::time::Instant>>>;
 
-#[cfg(feature = "js_runtime")]
 struct JsTemplateRuntime {
     runtime: rquickjs::Runtime,
     context: rquickjs::Context,
@@ -2895,7 +2883,6 @@ struct JsTemplateRuntime {
     timeout: Option<std::time::Duration>,
 }
 
-#[cfg(feature = "js_runtime")]
 impl JsTemplateRuntime {
     fn new(session: &mut TemplateSession<'_>) -> Result<Self, CliError> {
         use rquickjs::function::Func;
@@ -3078,7 +3065,6 @@ impl JsTemplateRuntime {
     }
 }
 
-#[cfg(feature = "js_runtime")]
 fn js_eval_options(filename: &str) -> rquickjs::context::EvalOptions {
     let mut options = rquickjs::context::EvalOptions::default();
     options.global = true;
@@ -3088,7 +3074,6 @@ fn js_eval_options(filename: &str) -> rquickjs::context::EvalOptions {
     options
 }
 
-#[cfg(feature = "js_runtime")]
 #[derive(Debug, Clone)]
 struct JsTemplateState {
     paths: VaultPaths,
@@ -3118,7 +3103,6 @@ struct JsTemplateState {
     in_hooks: bool,
 }
 
-#[cfg(feature = "js_runtime")]
 impl JsTemplateState {
     fn from_session(session: &TemplateSession<'_>) -> Self {
         Self {
@@ -3219,7 +3203,6 @@ impl JsTemplateState {
     }
 }
 
-#[cfg(feature = "js_runtime")]
 const TEMPLATER_JS_PRELUDE: &str = r#"
 function __tpCall(name, ...args) {
   const response = JSON.parse(__tp_call_json(name, JSON.stringify(args)));
@@ -3426,7 +3409,6 @@ globalThis.window = globalThis;
 globalThis.tp = tp;
 "#;
 
-#[cfg(feature = "js_runtime")]
 fn load_user_scripts(
     ctx: &rquickjs::Ctx<'_>,
     state: &Arc<Mutex<JsTemplateState>>,
@@ -3520,7 +3502,6 @@ fn load_user_scripts(
     Ok(())
 }
 
-#[cfg(feature = "js_runtime")]
 fn dispatch_js_call(
     ctx: &rquickjs::Ctx<'_>,
     state: &Arc<Mutex<JsTemplateState>>,
@@ -3541,7 +3522,6 @@ fn dispatch_js_call(
         .map_err(|error| rquickjs::Exception::throw_message(ctx, &error.to_string()))
 }
 
-#[cfg(feature = "js_runtime")]
 fn js_call_display_name(name: &str) -> String {
     match name {
         "frontmatter" | "config" | "file.title" | "file.content" | "file.tags" => {
@@ -3552,7 +3532,6 @@ fn js_call_display_name(name: &str) -> String {
     }
 }
 
-#[cfg(feature = "js_runtime")]
 #[allow(clippy::too_many_lines)]
 fn js_call_response(
     state: &std::sync::Arc<std::sync::Mutex<JsTemplateState>>,
@@ -3705,7 +3684,6 @@ fn js_call_response(
     ])))
 }
 
-#[cfg(feature = "js_runtime")]
 fn js_reference_timestamp(
     _state: &JsTemplateState,
     reference: Option<&str>,
@@ -3722,7 +3700,6 @@ fn js_reference_timestamp(
     Ok(current_timestamp_millis())
 }
 
-#[cfg(feature = "js_runtime")]
 fn js_apply_offset(millis: i64, offset: Option<&JsonValue>) -> Result<i64, String> {
     match offset {
         None | Some(JsonValue::Null) => Ok(millis),
@@ -3738,7 +3715,6 @@ fn js_apply_offset(millis: i64, offset: Option<&JsonValue>) -> Result<i64, Strin
     }
 }
 
-#[cfg(feature = "js_runtime")]
 fn js_web_request_string(
     state: &JsTemplateState,
     url: &str,
@@ -3749,7 +3725,6 @@ fn js_web_request_string(
     extract_web_response(response, json_path)
 }
 
-#[cfg(feature = "js_runtime")]
 fn js_date_now(state: &JsTemplateState, args: &[JsonValue]) -> Result<String, String> {
     let format = args
         .first()
@@ -3764,7 +3739,6 @@ fn js_date_now(state: &JsTemplateState, args: &[JsonValue]) -> Result<String, St
     Ok(format_date(millis, format))
 }
 
-#[cfg(feature = "js_runtime")]
 fn js_date_fixed_offset(args: &[JsonValue], day_offset: i64) -> String {
     let format = args
         .first()
@@ -3773,7 +3747,6 @@ fn js_date_fixed_offset(args: &[JsonValue], day_offset: i64) -> String {
     format_date(current_timestamp_millis() + day_offset * 86_400_000, format)
 }
 
-#[cfg(feature = "js_runtime")]
 fn js_date_weekday(state: &JsTemplateState, args: &[JsonValue]) -> Result<String, String> {
     let format = args
         .first()
@@ -3811,7 +3784,6 @@ fn templater_file_folder(target_path: &str, absolute: bool) -> String {
     }
 }
 
-#[cfg(feature = "js_runtime")]
 fn js_file_timestamp(state: &JsTemplateState, args: &[JsonValue], creation: bool) -> String {
     let format = args
         .first()
@@ -3823,7 +3795,6 @@ fn js_file_timestamp(state: &JsTemplateState, args: &[JsonValue], creation: bool
     format_date(millis, format)
 }
 
-#[cfg(feature = "js_runtime")]
 fn js_file_include(state: &mut JsTemplateState, args: &[JsonValue]) -> Result<String, String> {
     if state.include_depth >= MAX_TEMPLATE_INCLUDE_DEPTH {
         return Err(format!(
@@ -3870,7 +3841,6 @@ fn normalize_template_include_path(path: &str) -> Option<String> {
 /// Content for `tp.file.create_new()`, following Templater: a `TFile` renders
 /// that template file for the new note, and a string is itself template
 /// content rendered for the new note.
-#[cfg(feature = "js_runtime")]
 fn js_create_new_content(
     state: &mut JsTemplateState,
     template: Option<&JsonValue>,
@@ -3898,7 +3868,6 @@ fn js_create_new_content(
     Ok(rendered.content)
 }
 
-#[cfg(feature = "js_runtime")]
 fn js_file_create_new(
     state: &mut JsTemplateState,
     args: &[JsonValue],
@@ -3927,7 +3896,6 @@ fn js_file_create_new(
 
 /// Writes a new note as a template side effect, staged with the render
 /// when a batch is open, and under the active permission profile.
-#[cfg(feature = "js_runtime")]
 fn js_write_new_note(
     state: &mut JsTemplateState,
     normalized: &str,
@@ -3959,7 +3927,6 @@ fn js_write_new_note(
     Ok(JsonValue::Object(file_object_json(&normalized)))
 }
 
-#[cfg(feature = "js_runtime")]
 fn js_file_move(state: &mut JsTemplateState, args: &[JsonValue]) -> Result<(), String> {
     if !state.allow_mutations {
         state.push_diagnostic("tp.file.move() is disabled during template preview".to_string());
@@ -4001,7 +3968,6 @@ fn js_file_move(state: &mut JsTemplateState, args: &[JsonValue]) -> Result<(), S
     Ok(())
 }
 
-#[cfg(feature = "js_runtime")]
 fn js_file_rename(state: &mut JsTemplateState, args: &[JsonValue]) -> Result<(), String> {
     let name = args.first().and_then(JsonValue::as_str).unwrap_or_default();
     if name.contains(['\\', '/', ':']) {
@@ -4018,7 +3984,6 @@ fn js_file_rename(state: &mut JsTemplateState, args: &[JsonValue]) -> Result<(),
     js_file_move(state, &[JsonValue::String(target)])
 }
 
-#[cfg(feature = "js_runtime")]
 fn js_system_prompt(state: &mut JsTemplateState, args: &[JsonValue]) -> Result<JsonValue, String> {
     state.prompt_count += 1;
     let message = args.first().map_or_default(json_value_to_js_string);
@@ -4042,7 +4007,6 @@ fn js_system_prompt(state: &mut JsTemplateState, args: &[JsonValue]) -> Result<J
 
 /// Resolves a suggester to the chosen index (or indices for
 /// `multi_suggester`); the prelude maps them back onto the original items.
-#[cfg(feature = "js_runtime")]
 fn js_system_suggester(
     state: &mut JsTemplateState,
     args: &[JsonValue],
@@ -4087,7 +4051,6 @@ fn js_system_suggester(
 
 /// The subset of Obsidian's `app` API templates commonly use, backed by the
 /// vault and cache. Writes stay inside the template's authority.
-#[cfg(feature = "js_runtime")]
 fn js_app_call(
     state: &mut JsTemplateState,
     name: &str,
@@ -4191,7 +4154,6 @@ fn js_app_call(
     }
 }
 
-#[cfg(feature = "js_runtime")]
 fn js_app_resolve(state: &JsTemplateState, identifier: &str) -> Option<String> {
     let identifier = identifier.trim().trim_start_matches('/');
     if identifier == state.target_path {
@@ -4201,7 +4163,6 @@ fn js_app_resolve(state: &JsTemplateState, identifier: &str) -> Option<String> {
 }
 
 /// A note's content; the note being rendered reads as its current contents.
-#[cfg(feature = "js_runtime")]
 fn js_app_read(state: &JsTemplateState, identifier: &str) -> Result<String, String> {
     let path = js_app_resolve(state, identifier)
         .ok_or_else(|| format!("File {identifier} doesn't exist"))?;
@@ -4213,7 +4174,6 @@ fn js_app_read(state: &JsTemplateState, identifier: &str) -> Result<String, Stri
 
 /// Writes to a note are limited to the note being rendered, after the
 /// template output exists, which is when Templater users make them.
-#[cfg(feature = "js_runtime")]
 fn js_app_require_target_in_hooks(
     state: &JsTemplateState,
     identifier: &str,
@@ -4236,7 +4196,6 @@ fn js_app_require_target_in_hooks(
 
 /// The `CachedMetadata` fields templates read: frontmatter, tags,
 /// headings, and links.
-#[cfg(feature = "js_runtime")]
 fn js_app_file_cache(content: &str, config: &VaultConfig) -> JsonValue {
     let parsed = parse_document(content, config);
     json!({
@@ -4265,7 +4224,6 @@ fn js_app_file_cache(content: &str, config: &VaultConfig) -> JsonValue {
     })
 }
 
-#[cfg(feature = "js_runtime")]
 fn js_system_user_command(
     state: &JsTemplateState,
     name: &str,
@@ -4321,7 +4279,6 @@ fn js_system_user_command(
     ))
 }
 
-#[cfg(feature = "js_runtime")]
 fn json_value_to_js_string(value: &JsonValue) -> String {
     match value {
         JsonValue::Null => String::new(),
@@ -4337,7 +4294,6 @@ fn json_value_to_js_string(value: &JsonValue) -> String {
     }
 }
 
-#[cfg(feature = "js_runtime")]
 fn extract_web_response(body: String, json_path: Option<&str>) -> Result<String, String> {
     let Some(path) = json_path.filter(|value| !value.trim().is_empty()) else {
         return Ok(body);
@@ -4353,7 +4309,6 @@ fn extract_web_response(body: String, json_path: Option<&str>) -> Result<String,
 }
 
 /// The value at a dotted `path` (array indices allowed) inside `value`.
-#[cfg(feature = "js_runtime")]
 fn json_path_value(mut value: JsonValue, path: &str) -> Result<JsonValue, String> {
     for segment in path.split('.') {
         value = match value {
@@ -4370,7 +4325,6 @@ fn json_path_value(mut value: JsonValue, path: &str) -> Result<JsonValue, String
     Ok(value)
 }
 
-#[cfg(feature = "js_runtime")]
 #[derive(Debug, serde::Deserialize)]
 struct DailyQuote {
     quote: String,
@@ -4549,7 +4503,7 @@ fn parse_native_expression(source: &str) -> Result<NativeExpression, NativeExpre
     parser.skip_ws();
     if !parser.is_done() {
         return Err(NativeExpressionError::RequiresJsRuntime(
-            "templater expression requires the `js_runtime` feature".to_string(),
+            "templater expression is not supported by the native template interpreter".to_string(),
         ));
     }
     Ok(expression)
@@ -4665,7 +4619,7 @@ impl<'a> NativeExpressionParser<'a> {
                     }
                     _ => {
                         return Err(NativeExpressionError::RequiresJsRuntime(
-                            "templater expression requires the `js_runtime` feature".to_string(),
+                            "templater expression is not supported by the native template interpreter".to_string(),
                         ));
                     }
                 }
@@ -4721,7 +4675,8 @@ impl<'a> NativeExpressionParser<'a> {
         }
         if start == self.cursor {
             return Err(NativeExpressionError::RequiresJsRuntime(
-                "templater expression requires the `js_runtime` feature".to_string(),
+                "templater expression is not supported by the native template interpreter"
+                    .to_string(),
             ));
         }
         Ok(self.source[start..self.cursor].to_string())
@@ -4777,7 +4732,6 @@ fn bool_arg(args: &[NativeExpression], index: usize) -> Option<bool> {
     }
 }
 
-#[cfg(feature = "js_runtime")]
 fn template_run_mode_from_code(code: i64) -> TemplateRunMode {
     match code {
         1 => TemplateRunMode::Append,
@@ -4970,7 +4924,6 @@ fn located_template_error(
 }
 
 /// Native-interpreter calls; anything else in a tag needs JavaScript.
-#[cfg(feature = "js_runtime")]
 const NATIVE_TEMPLATER_CALLS: &[&str] = &[
     "tp.date.now",
     "tp.date.tomorrow",
@@ -4994,7 +4947,6 @@ const NATIVE_TEMPLATER_CALLS: &[&str] = &[
 
 /// Whether a tag needs the JS runtime. Decided before rendering, so a
 /// template never runs half natively and half in JavaScript.
-#[cfg(feature = "js_runtime")]
 fn tag_requires_js(tag: &TemplaterTag<'_>) -> bool {
     tag.execution
         || parse_native_expression(tag.body).map_or(true, |expression| {
@@ -5002,7 +4954,6 @@ fn tag_requires_js(tag: &TemplaterTag<'_>) -> bool {
         })
 }
 
-#[cfg(feature = "js_runtime")]
 fn native_expression_requires_js(expression: &NativeExpression) -> bool {
     match expression {
         NativeExpression::String(_)
@@ -5017,7 +4968,6 @@ fn native_expression_requires_js(expression: &NativeExpression) -> bool {
     }
 }
 
-#[cfg(feature = "js_runtime")]
 fn native_path_supported(path: &[NativePathPart]) -> bool {
     match (path_name(path, 0), path_name(path, 1), path_name(path, 2)) {
         (Some("tp"), Some("frontmatter" | "config"), _) => true,
@@ -5512,7 +5462,6 @@ fn run_clipboard_command(command: &[&str]) -> Result<String, String> {
         .to_string())
 }
 
-#[cfg(feature = "js_runtime")]
 fn default_system_shell() -> &'static Path {
     #[cfg(target_os = "windows")]
     {
@@ -5524,7 +5473,6 @@ fn default_system_shell() -> &'static Path {
     }
 }
 
-#[cfg(feature = "js_runtime")]
 fn configure_shell_command(process: &mut ProcessCommand, shell: Option<&Path>, command: &str) {
     #[cfg(target_os = "windows")]
     {
@@ -5637,7 +5585,6 @@ fn file_timestamp_millis(path: &Path, creation: bool) -> Option<i64> {
         .map(local_wall_millis)
 }
 
-#[cfg(feature = "js_runtime")]
 fn current_timestamp_millis() -> i64 {
     local_wall_millis(vulcan_core::current_utc_timestamp_ms())
 }
@@ -5658,7 +5605,6 @@ fn utc_offset_suffix(offset_ms: i64) -> String {
     format!("{sign}{:02}:{:02}", minutes / 60, minutes % 60)
 }
 
-#[cfg(feature = "js_runtime")]
 fn js_daily_quote(state: &JsTemplateState) -> Result<String, String> {
     const DAILY_QUOTE_URL: &str =
         "https://raw.githubusercontent.com/Zachatoo/quotes-database/refs/heads/main/quotes.json";
@@ -5720,7 +5666,6 @@ fn path_to_relative_file_json(paths: &VaultPaths, path: &Path) -> JsonMap<String
     file_object_json(&relative.to_string_lossy().replace('\\', "/"))
 }
 
-#[cfg(feature = "js_runtime")]
 fn resolve_vault_path_from_state(state: &JsTemplateState, identifier: &str) -> Option<String> {
     resolve_unfiltered_vault_path_from_state(state, identifier).filter(|path| {
         state
@@ -5730,7 +5675,6 @@ fn resolve_vault_path_from_state(state: &JsTemplateState, identifier: &str) -> O
     })
 }
 
-#[cfg(feature = "js_runtime")]
 fn resolve_unfiltered_vault_path_from_state(
     state: &JsTemplateState,
     identifier: &str,
@@ -5753,11 +5697,11 @@ fn resolve_unfiltered_vault_path_from_state(
 }
 
 /// Why template web requests fail in a build without the `web` feature.
-#[cfg(all(feature = "js_runtime", not(feature = "web")))]
+#[cfg(not(feature = "web"))]
 const TEMPLATE_WEB_UNAVAILABLE: &str =
     "templater web requests need a Vulcan build with the `web` feature";
 
-#[cfg(all(feature = "js_runtime", feature = "web"))]
+#[cfg(feature = "web")]
 fn http_get_text(url: &str) -> Result<String, String> {
     reqwest::blocking::get(url)
         .map_err(|error| error.to_string())?
@@ -5765,17 +5709,17 @@ fn http_get_text(url: &str) -> Result<String, String> {
         .map_err(|error| error.to_string())
 }
 
-#[cfg(all(feature = "js_runtime", not(feature = "web")))]
+#[cfg(not(feature = "web"))]
 fn http_get_text(_url: &str) -> Result<String, String> {
     Err(TEMPLATE_WEB_UNAVAILABLE.to_string())
 }
 
-#[cfg(all(feature = "js_runtime", not(feature = "web")))]
+#[cfg(not(feature = "web"))]
 fn ensure_allowlisted_url(_config: &TemplatesConfig, _url: &str) -> Result<(), String> {
     Err(TEMPLATE_WEB_UNAVAILABLE.to_string())
 }
 
-#[cfg(all(feature = "js_runtime", feature = "web"))]
+#[cfg(feature = "web")]
 fn ensure_allowlisted_url(config: &TemplatesConfig, url: &str) -> Result<(), String> {
     let parsed = reqwest::Url::parse(url).map_err(|error| error.to_string())?;
     let Some(host) = parsed.host_str() else {
@@ -5794,7 +5738,6 @@ fn ensure_allowlisted_url(config: &TemplatesConfig, url: &str) -> Result<(), Str
     }
 }
 
-#[cfg(any(feature = "js_runtime", test))]
 fn random_picture_markdown(size: Option<&str>, query: Option<&str>, include_size: bool) -> String {
     let mut url = "https://source.unsplash.com/random".to_string();
     if let Some(size) = size.filter(|value| !value.trim().is_empty()) {
@@ -5815,7 +5758,6 @@ fn random_picture_markdown(size: Option<&str>, query: Option<&str>, include_size
     }
 }
 
-#[cfg(feature = "js_runtime")]
 fn html_to_markdown(html: &str) -> String {
     html.replace("<strong>", "**")
         .replace("</strong>", "**")

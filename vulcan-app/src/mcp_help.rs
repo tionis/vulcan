@@ -824,7 +824,7 @@ mod tests {
         assert!(scripting.body.starts_with("# JavaScript Scripting"));
         assert!(scripting.body.contains("JavaScript plugins"));
         assert!(scripting.body.contains("`host.exec()`"));
-        assert!(scripting.body.contains("`js_runtime`"));
+        assert!(scripting.body.contains("`[js_runtime]`"));
     }
 
     #[test]

@@ -155,13 +155,11 @@ fn vault_js_files(vault_root: &Path) -> Vec<String> {
 /// through one. The engine starts on the first call.
 // Without the runtime only the configuration is kept, to name the feature
 // in the error.
-#[cfg_attr(not(feature = "js_runtime"), allow(dead_code))]
 pub struct DqlBridge {
     paths: VaultPaths,
     customjs: CustomJsConfig,
     limits: crate::config::JsRuntimeConfig,
     filter: Option<crate::permissions::PermissionFilter>,
-    #[cfg(feature = "js_runtime")]
     engine: std::cell::RefCell<Option<Result<bridge::Engine, String>>>,
 }
 
@@ -182,12 +180,10 @@ impl DqlBridge {
             customjs: config.customjs.clone(),
             limits: config.js_runtime.clone(),
             filter: filter.cloned(),
-            #[cfg(feature = "js_runtime")]
             engine: std::cell::RefCell::new(None),
         })
     }
 
-    #[cfg_attr(not(feature = "js_runtime"), allow(dead_code))]
     fn sources(&self) -> CustomJsSources {
         let mut sources = load_customjs_sources(&self.paths, &self.customjs, None);
         if let Some(filter) = &self.filter {
@@ -211,18 +207,6 @@ impl crate::expression::eval::ExternalFunctions for DqlBridge {
         self.customjs.dql_functions.contains_key(name)
     }
 
-    #[cfg(not(feature = "js_runtime"))]
-    fn call_function(
-        &self,
-        name: &str,
-        _args: Vec<serde_json::Value>,
-    ) -> Result<serde_json::Value, String> {
-        Err(format!(
-            "DQL function `{name}` is a CustomJS function, which requires the `js_runtime` feature"
-        ))
-    }
-
-    #[cfg(feature = "js_runtime")]
     fn call_function(
         &self,
         name: &str,
@@ -248,7 +232,6 @@ impl crate::expression::eval::ExternalFunctions for DqlBridge {
     }
 }
 
-#[cfg(feature = "js_runtime")]
 mod bridge {
     use std::time::{Duration, Instant};
 
@@ -328,7 +311,6 @@ globalThis.console = { log() {}, info() {}, warn() {}, error() {}, debug() {} };
 
 /// Defines `customJS`, `cJS()`, `forceLoadCustomJS()`, and the bridge's
 /// `__vulcanCustomJsCall()` over `__vulcan_customjs_sources()`.
-#[cfg_attr(not(feature = "js_runtime"), allow(dead_code))]
 pub(crate) const CUSTOMJS_PRELUDE: &str = include_str!("customjs_prelude.js");
 
 #[cfg(test)]
@@ -416,7 +398,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "js_runtime"))]
+#[cfg(test)]
 mod bridge_tests {
     use crate::{evaluate_dql, scan_vault, ScanMode, VaultPaths};
 

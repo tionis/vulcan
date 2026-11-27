@@ -15,7 +15,6 @@ pub(crate) const MAX_EVALUATION_TIME: Duration = Duration::from_secs(1);
 /// cap there, and mathjs a 1 MiB one. Debug Windows builds therefore get at
 /// least 4 MiB; their test runs set `RUST_MIN_STACK` so threads have room
 /// (CI uses 16 MiB). Everywhere else the configured limit applies as is.
-#[cfg(feature = "js_runtime")]
 #[must_use]
 pub(crate) fn quickjs_stack_bytes(configured: usize) -> usize {
     if cfg!(all(windows, debug_assertions)) {
@@ -164,7 +163,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "js_runtime"))]
+#[cfg(test)]
 mod quickjs_stack_tests {
     use super::quickjs_stack_bytes;
 

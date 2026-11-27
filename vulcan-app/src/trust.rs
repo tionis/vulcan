@@ -27,14 +27,14 @@ pub(crate) fn test_env_lock() -> &'static Mutex<()> {
 
 /// Points the trust store at a temporary config home for the test's
 /// lifetime, under the lock that serializes environment changes.
-#[cfg(all(test, feature = "js_runtime"))]
+#[cfg(test)]
 pub(crate) struct IsolatedTrust {
     _lock: std::sync::MutexGuard<'static, ()>,
     _home: tempfile::TempDir,
     previous: Option<std::ffi::OsString>,
 }
 
-#[cfg(all(test, feature = "js_runtime"))]
+#[cfg(test)]
 impl IsolatedTrust {
     pub(crate) fn new() -> Self {
         let lock = test_env_lock()
@@ -51,7 +51,7 @@ impl IsolatedTrust {
     }
 }
 
-#[cfg(all(test, feature = "js_runtime"))]
+#[cfg(test)]
 impl Drop for IsolatedTrust {
     fn drop(&mut self) {
         match self.previous.take() {

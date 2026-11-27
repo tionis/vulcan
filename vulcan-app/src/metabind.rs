@@ -406,7 +406,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn apply_writes_js_view_results_when_js_is_enabled() {
         let note = concat!(

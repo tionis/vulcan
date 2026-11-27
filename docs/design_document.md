@@ -180,12 +180,13 @@ Current Phase 9.29 feature matrix:
 
 | Feature | Default | Scope |
 | --- | --- | --- |
-| `js_runtime` | enabled | QuickJS-backed DataviewJS, Templater JS execution, JS runtime helpers, and skill command execution that requires the embedded JS runtime. |
 | `vectors` | enabled | `vulcan-core::vector`, vector indexing/repair/duplicates/clustering/related-note APIs, sqlite-vec extension registration, and vector-backed suggestion/search signals. |
 | `web` | enabled | `vulcan-core::web`, normalized web search/fetch helpers, HTML main-content extraction, and app-layer web workflows. |
 | `oauth` | enabled | Embedded OAuth/IndieAuth issuer/resource-server helpers used by MCP HTTP auth and future server transports. |
 
-Library consumers that only need parser/index/query/render basics should depend on `vulcan-core` with `default-features = false`. That build excludes `vulcan-embed`, `sqlite-vec`, `reqwest`, `rs-trafilatura`, `jsonwebtoken`, `sha2`, and `base64` from `vulcan-core` unless another crate enables the corresponding feature. The CLI default build enables `js_runtime`, `vectors`, `web`, and `oauth` for the full local command surface. `vulcan-cli --no-default-features` now preserves the command parser while compiling without those app/core backend features; feature-disabled command groups return explicit diagnostics such as "`web` feature enabled" or "`vectors` feature enabled" instead of silently degrading.
+The QuickJS runtime (DataviewJS, Templater JS execution, JS runtime helpers, CustomJS, Numerals, and skill commands) is not a feature: it is always compiled in. A `js_runtime` feature gated it until 2026-11-27; it was removed because JavaScript had become integral to the application, the engine adds only about 2 MB, and the repository is `vulcan-core`'s only consumer.
+
+Library consumers that only need parser/index/query/render basics should depend on `vulcan-core` with `default-features = false`. That build excludes `vulcan-embed`, `sqlite-vec`, `reqwest`, `rs-trafilatura`, `jsonwebtoken`, `sha2`, and `base64` from `vulcan-core` unless another crate enables the corresponding feature. The CLI default build enables `vectors`, `web`, and `oauth` for the full local command surface. `vulcan-cli --no-default-features` now preserves the command parser while compiling without those app/core backend features; feature-disabled command groups return explicit diagnostics such as "`web` feature enabled" or "`vectors` feature enabled" instead of silently degrading.
 
 Regression strategy for boundary cleanup:
 
@@ -1247,16 +1248,15 @@ Inline expression evaluation is primarily a rendering concern. For Vulcan's purp
 
 Dataview also supports JavaScript queries in ` ```dataviewjs ` code blocks. These are arbitrary JS programs with access to a Dataview API object (`dv`) that provides methods like `dv.pages()`, `dv.table()`, `dv.list()`, `dv.taskList()`, and direct access to the Dataview index.
 
-**DataviewJS is gated behind the `js_runtime` compile-time feature flag (enabled by default).** The core Dataview support (DQL, inline fields, inline expressions) works without it. The flag adds an embedded JavaScript runtime for vaults that depend on JS-based queries; disable it in the CLI build with `cargo build --release -p vulcan-cli --no-default-features` for a smaller binary.
+DataviewJS runs in the embedded JavaScript runtime, which every build includes. Whether a render runs it is a per-vault and per-render policy (`dataview.enable_dataview_js`, `dataview.render_dataview_js`, trust), not a build option.
 
-**Detection and fallback (always available):**
+**Detection:**
 - Detect `dataviewjs` code blocks during parsing and store as block metadata.
-- When the `js_runtime` feature is not compiled in, emit a diagnostic: "DataviewJS blocks require the `js_runtime` feature flag."
 - Exclude from FTS indexing (they are code, not content).
 
 **One scope per note.** A note's `DataviewJS` (inline `` `$= …` `` expressions and `dataviewjs` blocks) runs top to bottom in one session, as non-strict global code, the way Dataview's `new Function` evaluation behaves in Obsidian. A plain assignment in one place (`$= test = 3`, or `fmt = (x) => …` in a block) is visible to every later expression and block, so a note can define values and helpers once and use them inline (`$= test + 3`). Each block runs inside its own braces, so its `const`, `let`, and `class` declarations stay local and two blocks may declare the same name, as in Dataview, where each block is a separate function. A block that uses `await` runs as an async function, as Dataview runs every block, so `await dv.io.load()` and CustomJS's `await cJS()` work. CustomJS classes (`[customjs]`, §9.42.2 of the roadmap and `docs/specs/live-documents.md`) load lazily into every session as `customJS.<ClassName>`. Rendering, `dataview inline`, and `dataview eval` all follow this order; `dataview eval --block N` first runs the scripts above block N. Obsidian evaluates the same notes by leaking globals without a guaranteed order, so notes that must render identically there should assign before use in document order.
 
-**Sandboxed evaluation (behind `js_runtime` feature flag):**
+**Sandboxed evaluation:**
 - Use the shared embedded QuickJS runtime ([rquickjs](https://github.com/DelSkayn/rquickjs)); §17c records why it was chosen over Boa and V8.
 - Sandbox constraints follow the §17c tiers. DataviewJS blocks run at the configured default tier (`strict` unless changed): indexed vault reads such as `dv.pages()` and `dv.page()` work, raw file reads (`dv.io.load()`, `dv.io.csv()`, `dv.view()`) and vault writes need `fs`, network access needs `net`, and resource limits (timeout, memory, stack) apply at every tier except `none`. No `eval` of external scripts.
 - Provide a `dv` API object that proxies to Vulcan's query engine:
@@ -1316,8 +1316,7 @@ Dataview also supports JavaScript queries in ` ```dataviewjs ` code blocks. Thes
 - `file.etags` and `file.tags` carry `#` as in Dataview, body tags before frontmatter tags (frontmatter `tags`/`tag` strings split on commas and spaces), and `file.tags` lists each tag's parents after it (`#a/b`, `#a`). This shaping is DataviewJS-only; DQL and Bases keep the shared `file.*` resolver's tags.
 - A promise rejected with no handler fails the evaluation with its error once pending jobs have run, where Obsidian would only log it to the console.
 - `tests/fixtures/vaults/dataview-probe/` holds a note that reports the types and shapes Dataview gives scripts; `tests/fixtures/dataview-probe-obsidian.json` is its output in Obsidian, and a test compares Vulcan's output against it with the remaining divergences listed.
-- CLI surface: `vulcan dataview eval <file> [--block <n>]` evaluates DataviewJS blocks when the feature is compiled in; `vulcan dataview query-js <js-string>` evaluates a JS snippet directly.
-- Build: `js_runtime` is enabled by default. To exclude the JS runtime from the CLI binary: `cargo build --release -p vulcan-cli --no-default-features`.
+- CLI surface: `vulcan dataview eval <file> [--block <n>]` evaluates DataviewJS blocks; `vulcan dataview query-js <js-string>` evaluates a JS snippet directly.
 
 ### Relationship to existing query surfaces
 
@@ -1337,7 +1336,7 @@ All five share the same filter and expression evaluation engine and run against 
 
 The Dataview foundation in §12b is one compatibility surface over shared query, expression, property, and task capabilities. Subsequent integrations should reuse those native layers rather than making Dataview the owner of otherwise general semantics. Cross-references:
 
-- **Templater (Roadmap 9.9):** Templater's `<% %>` tags contain JavaScript expressions, not Dataview expressions. Vulcan evaluates a native subset (literals and `tp.*` property paths and calls) in Rust and hands any other expression to the QuickJS runtime when `js_runtime` is compiled in; without it such tags produce a diagnostic. The DataviewJS sandbox (§12b DataviewJS) provides the JS runtime for Templater's `<%* %>` execution commands and `tp.web`/user script features. Native `tp.date`, `tp.file`, `tp.frontmatter` modules are implemented in Rust without the JS runtime.
+- **Templater (Roadmap 9.9):** Templater's `<% %>` tags contain JavaScript expressions, not Dataview expressions. Vulcan evaluates a native subset (literals and `tp.*` property paths and calls) in Rust and hands any template with another expression to the QuickJS runtime. The DataviewJS sandbox (§12b DataviewJS) provides the JS runtime for Templater's `<%* %>` execution commands and `tp.web`/user script features. Native `tp.date`, `tp.file`, `tp.frontmatter` modules are implemented in Rust without the JS runtime.
 
 - **Tasks plugin (Roadmap 9.10):** The Tasks adapter extends the task extraction from §12b (Task metadata) with a separate Tasks DSL parser for `` ```tasks `` query blocks. The Tasks plugin emoji shorthand (📅, ⏳, 🔁, etc.) is already parsed by §12b's task extraction. Recurrence (RRULE), dependencies, priorities, and custom statuses belong to Vulcan's shared task domain and are queryable through canonical queries, DQL, and the Tasks DSL.
 

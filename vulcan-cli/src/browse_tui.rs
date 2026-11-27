@@ -5908,7 +5908,6 @@ mod tests {
         assert_eq!(state.preview_title(), "Rendered: Dashboard.md");
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn rendered_preview_runs_dataviewjs() {
         let temp_dir = TempDir::new().expect("temp dir should be created");

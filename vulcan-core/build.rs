@@ -5,11 +5,9 @@
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    #[cfg(feature = "js_runtime")]
     numerals::prepare();
 }
 
-#[cfg(feature = "js_runtime")]
 mod numerals {
     use std::path::PathBuf;
 

@@ -2670,7 +2670,6 @@ metadata:
         .stderr(predicate::str::contains("requires --sandbox none"));
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn customjs_settings_import_and_class_listing() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
@@ -2718,7 +2717,6 @@ fn customjs_settings_import_and_class_listing() {
     );
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn numerals_import_eval_and_apply_round_trip() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
@@ -5250,7 +5248,6 @@ fn note_get_evaluate_replaces_dynamic_content() {
     assert_eq!(json["diagnostics"][0]["kind"], "dataviewjs_disabled");
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn note_get_evaluate_runs_dataviewjs_in_the_sandbox_by_default() {
     // A temporary vault is never trusted, so the default is the strict
@@ -5273,7 +5270,6 @@ fn note_get_evaluate_runs_dataviewjs_in_the_sandbox_by_default() {
     assert_eq!(json["metadata"]["dataview_js"], "static");
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn note_get_evaluate_runs_dataviewjs_on_request() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
@@ -5297,7 +5293,6 @@ fn note_get_evaluate_runs_dataviewjs_on_request() {
     }
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn render_dataview_js_setting_sets_the_default_policy() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
@@ -11111,7 +11106,6 @@ fn dataview_inline_json_output_evaluates_expressions() {
     assert_eq!(json["results"][0]["error"], Value::Null);
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn dataview_inline_json_output_lists_inline_js_in_one_scope() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
@@ -12034,7 +12028,6 @@ fn tasks_query_json_output_evaluates_tasks_dsl() {
 }
 
 #[test]
-#[cfg(feature = "js_runtime")]
 fn tasks_eval_scopes_block_sources_and_results_with_policy_hooks() {
     let temp = TempDir::new().unwrap();
     let root = temp.path().join("vault");
@@ -12291,7 +12284,6 @@ fn scoped_task_queries_filter_before_limits_groups_and_backlink_expressions() {
 }
 
 #[test]
-#[cfg(feature = "js_runtime")]
 fn tasks_dependency_and_next_reports_apply_policy_scope() {
     let temp = TempDir::new().unwrap();
     let root = temp.path().join("vault");
@@ -12391,7 +12383,6 @@ fn tasks_dependency_and_next_reports_apply_policy_scope() {
 }
 
 #[test]
-#[cfg(feature = "js_runtime")]
 fn bases_evaluation_applies_read_and_policy_scope() {
     let temp = TempDir::new().unwrap();
     let root = temp.path().join("vault");
@@ -12594,7 +12585,6 @@ fn bases_evaluation_applies_read_and_policy_scope() {
 }
 
 #[test]
-#[cfg(feature = "js_runtime")]
 fn tasknote_reports_apply_policy_scope_before_totals() {
     let temp = TempDir::new().unwrap();
     let root = temp.path().join("vault");
@@ -14640,7 +14630,6 @@ fn tasks_show_json_output_reports_tasknote_details() {
 }
 
 #[test]
-#[cfg(feature = "js_runtime")]
 fn tasks_show_scopes_identifiers_and_source_reads_without_write_grants() {
     let temp = TempDir::new().unwrap();
     let root = temp.path().join("vault");
@@ -21109,22 +21098,12 @@ fn doctor_json_output_reports_dataview_specific_issues() {
 
     assert_eq!(json["summary"]["parse_failures"], 1);
     assert_eq!(json["summary"]["type_mismatches"], 1);
-    assert_eq!(
-        json["summary"]["unsupported_syntax"],
-        Value::Number(usize::from(!cfg!(feature = "js_runtime")).into())
-    );
+    assert_eq!(json["summary"]["unsupported_syntax"], 0);
     assert!(json["parse_failures"][0]["message"]
         .as_str()
         .is_some_and(|message| message.contains("Dataview block 0")));
     assert_eq!(json["type_mismatches"][0]["document_path"], "Dashboard.md");
-    if cfg!(feature = "js_runtime") {
-        assert_eq!(json["unsupported_syntax"], serde_json::json!([]));
-    } else {
-        assert_eq!(
-            json["unsupported_syntax"][0]["document_path"],
-            "Dashboard.md"
-        );
-    }
+    assert_eq!(json["unsupported_syntax"], serde_json::json!([]));
 }
 
 #[test]
@@ -26014,7 +25993,6 @@ regex = true
 }
 
 #[test]
-#[cfg(feature = "js_runtime")]
 fn export_epub_dynamic_content_respects_read_scope() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
     let vault_root = temp_dir.path().join("vault");
@@ -33517,7 +33495,6 @@ fn mcp_server_exposes_default_read_search_status_tools_and_structured_results() 
     assert!(session.finish().is_empty());
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn mcp_server_exposes_custom_tools_and_tool_resources_of_trusted_vaults() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
@@ -33634,7 +33611,6 @@ fn mcp_server_exposes_custom_tools_and_tool_resources_of_trusted_vaults() {
     assert!(default_session.finish().is_empty());
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn mcp_server_projects_agent_skill_commands_as_custom_tools_and_resources() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
@@ -34225,7 +34201,6 @@ fn mcp_note_create_and_append_match_cli_reports() {
     assert!(session.finish().is_empty());
 }
 
-#[cfg(feature = "js_runtime")]
 #[test]
 fn mcp_note_create_stages_template_companion_until_final_note_publishes() {
     let temp = TempDir::new().expect("temp dir");
@@ -36746,9 +36721,7 @@ fn note_get_html_uses_shared_html_renderer() {
     assert!(html.contains("class=\"dataview-inline-field\""));
     assert!(html.contains("class=\"dql-table\""));
     // DataviewJS runs in the strict sandbox by default.
-    if cfg!(feature = "js_runtime") {
-        assert!(!html.contains("DataviewJS disabled"));
-    }
+    assert!(!html.contains("DataviewJS disabled"));
 }
 
 #[test]
@@ -36778,9 +36751,7 @@ fn render_html_uses_shared_html_renderer_for_vault_files() {
     assert!(html.contains("<h2 id=\"lists\">Lists</h2>"));
     assert!(html.contains("class=\"dql-table\""));
     // DataviewJS runs in the strict sandbox by default.
-    if cfg!(feature = "js_runtime") {
-        assert!(!html.contains("DataviewJS disabled"));
-    }
+    assert!(!html.contains("DataviewJS disabled"));
 }
 
 #[test]
@@ -37549,7 +37520,6 @@ read = { allow = ["folder:Projects/**"] }
 }
 
 #[test]
-#[cfg(feature = "js_runtime")]
 fn task_read_policy_precedes_limits_and_backlink_expressions_in_cli_and_mcp() {
     let temp = TempDir::new().unwrap();
     let root = temp.path().join("vault");

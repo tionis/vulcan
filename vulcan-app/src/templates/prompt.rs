@@ -77,7 +77,6 @@ pub(super) enum PromptError {
 }
 
 impl PromptError {
-    #[cfg(any(test, feature = "js_runtime"))]
     pub(super) fn message(&self) -> &str {
         match self {
             Self::InputRequired(message) | Self::Failed(message) => message,

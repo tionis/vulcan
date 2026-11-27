@@ -349,8 +349,10 @@ fn sync_crate_stays_synchronous_and_transport_independent() {
     );
 }
 
+/// The JavaScript engine stays behind a few modules, so changing engines
+/// stays a contained job.
 #[test]
-fn js_runtime_usage_stays_in_js_gated_modules() {
+fn js_engine_usage_stays_in_js_runtime_modules() {
     let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("cli crate should have workspace parent");
@@ -381,15 +383,6 @@ fn js_runtime_usage_stays_in_js_gated_modules() {
             if !allowed_files.iter().any(|allowed| allowed == path) {
                 violations.push(format!(
                     "{} uses rquickjs outside the approved JS runtime modules",
-                    path.strip_prefix(workspace_root)
-                        .expect("path should be inside workspace")
-                        .display()
-                ));
-                return;
-            }
-            if !production.contains("feature = \"js_runtime\"") {
-                violations.push(format!(
-                    "{} uses rquickjs without an explicit js_runtime cfg guard",
                     path.strip_prefix(workspace_root)
                         .expect("path should be inside workspace")
                         .display()

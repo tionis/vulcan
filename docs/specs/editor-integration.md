@@ -280,7 +280,7 @@ other vault with `static`. A preference or setting is honored, except that `on` 
 `DataviewJS` off. The CLI, MCP `note_get`, browse previews, and evaluated exports follow the same
 rule (`vulcan_core::vault_dataview_js_policy`); only an explicit CLI `--dataviewjs` flag is taken
 as given, since the person at the terminal chose it for that command.
-Builds without the `js_runtime` feature render the block as a notice. Template insertion renders
+Template insertion renders
 with template mutations disabled and follows the existing template trust rules.
 
 ## Capabilities

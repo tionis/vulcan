@@ -9,7 +9,6 @@ use super::{parse_templater_tag, TemplaterTag, TrimMode};
 
 /// File name the compiled program is evaluated under, so stack frames that
 /// belong to template code can be told apart from prelude and user scripts.
-#[cfg(feature = "js_runtime")]
 pub(super) const TEMPLATE_PROGRAM_FILENAME: &str = "vulcan-template.js";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,7 +85,6 @@ pub(super) fn line_at(source: &str, offset: usize) -> usize {
     source[..offset.min(source.len())].matches('\n').count() + 1
 }
 
-#[cfg(feature = "js_runtime")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ProgramPiece<'a> {
     Text(String),
@@ -94,7 +92,6 @@ pub(super) enum ProgramPiece<'a> {
     Expression { body: &'a str, line: usize },
 }
 
-#[cfg(feature = "js_runtime")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct CompiledProgram {
     pub(super) source: String,
@@ -103,7 +100,6 @@ pub(super) struct CompiledProgram {
     line_map: Vec<usize>,
 }
 
-#[cfg(feature = "js_runtime")]
 impl CompiledProgram {
     /// Template line for a compiled line. Scaffolding and text appends
     /// cannot throw, but `QuickJS` sometimes reports an error (such as an
@@ -118,7 +114,6 @@ impl CompiledProgram {
     }
 }
 
-#[cfg(feature = "js_runtime")]
 pub(super) fn compile_templater_program(pieces: &[ProgramPiece<'_>]) -> CompiledProgram {
     let mut program = ProgramBuilder::default();
     program.line("(async () => {", 0);
@@ -146,14 +141,12 @@ pub(super) fn compile_templater_program(pieces: &[ProgramPiece<'_>]) -> Compiled
     }
 }
 
-#[cfg(feature = "js_runtime")]
 #[derive(Default)]
 struct ProgramBuilder {
     source: String,
     line_map: Vec<usize>,
 }
 
-#[cfg(feature = "js_runtime")]
 impl ProgramBuilder {
     fn line(&mut self, text: &str, template_line: usize) {
         self.source.push_str(text);
@@ -173,7 +166,6 @@ impl ProgramBuilder {
     }
 }
 
-#[cfg(feature = "js_runtime")]
 /// Location of the innermost template frame in a `QuickJS` stack trace.
 pub(super) fn program_line_from_stack(stack: &str) -> Option<usize> {
     stack.lines().find_map(|frame| {
@@ -188,7 +180,6 @@ pub(super) fn program_line_from_stack(stack: &str) -> Option<usize> {
     })
 }
 
-#[cfg(feature = "js_runtime")]
 /// First stack frame outside the template program, such as a user script,
 /// as `in helper (Scripts/helper.js)`. Line numbers are dropped because
 /// `QuickJS` reports a function's start position for frames inside one.
@@ -251,7 +242,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn compiled_lines_map_back_to_template_lines() {
         let program = compile_templater_program(&[
@@ -274,7 +264,6 @@ mod tests {
         assert_eq!(program.template_line(lines.len()), None);
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn finds_template_and_external_frames() {
         let stack =

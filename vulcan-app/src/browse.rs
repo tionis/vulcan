@@ -1470,7 +1470,6 @@ enabled = true
         assert_eq!(eval.blocks.len(), 2);
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn inline_and_eval_reports_share_the_notes_js_scope() {
         let (_dir, paths) = test_paths();

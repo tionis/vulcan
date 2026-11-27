@@ -4411,13 +4411,7 @@ mod tests {
             .expect("query should succeed")
             .map(|row| row.expect("row should deserialize"))
             .collect();
-        if cfg!(feature = "js_runtime") {
-            assert!(unsupported_messages.is_empty());
-        } else {
-            assert!(unsupported_messages
-                .iter()
-                .any(|message| message.contains("require the `js_runtime` feature flag")));
-        }
+        assert!(unsupported_messages.is_empty());
     }
 
     fn assert_task_to_list_links(connection: &rusqlite::Connection) {

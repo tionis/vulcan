@@ -667,7 +667,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn evaluated_updates_need_enable_js_and_see_other_values() {
         let note = "---\ncount: 2\nstep: 3\n---\n```meta-bind-button\nlabel: Add\nid: add\naction:\n  type: updateMetadata\n  bindTarget: count\n  evaluate: true\n  value: \"x + getMetadata('step') + getMetadata('Other#bonus')\"\n```\n";
@@ -716,7 +715,6 @@ mod tests {
         assert!(paths.vault_root().join("Inbox/Idea 2.md").exists());
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn js_actions_need_trust_and_see_earlier_edits() {
         let _trust = crate::trust::IsolatedTrust::new();

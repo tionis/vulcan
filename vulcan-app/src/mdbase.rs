@@ -3498,7 +3498,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn managed_note_template_rejects_side_effect_without_publishing_either_file() {
         let (directory, paths) = fixture();

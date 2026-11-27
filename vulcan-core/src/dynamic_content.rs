@@ -2256,7 +2256,6 @@ mod tests {
             .any(|diagnostic| diagnostic.kind == "dataviewjs_disabled"));
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn evaluated_markdown_runs_dataviewjs_when_enabled() {
         let (_temp_dir, paths, source) = build_vault();
@@ -2279,7 +2278,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn static_dataviewjs_reads_the_clock_unless_the_render_is_deterministic() {
         let (_temp_dir, paths, _) = build_vault();
@@ -2308,7 +2306,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn rendering_never_lets_dataviewjs_write() {
         let (_temp_dir, paths, _) = build_vault();
@@ -2524,7 +2521,6 @@ mod tests {
         assert!(html.contains("After"), "{html}");
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn inline_dataviewjs_follows_the_vault_setting_and_render_policy() {
         let (_temp_dir, paths, _) = build_vault();
@@ -2553,7 +2549,6 @@ mod tests {
         assert!(render(DataviewJsRenderPolicy::Off).contains("JS: *(DataviewJS disabled)*"));
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn meta_bind_fields_render_values_and_math_views() {
         let (_temp_dir, paths, _) = build_vault();
@@ -2576,7 +2571,6 @@ mod tests {
         assert!(rendered.contains("[Heal]"), "{rendered}");
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn meta_bind_js_views_run_under_the_render_policy() {
         let (_temp_dir, paths, _) = build_vault();
@@ -2614,7 +2608,6 @@ mod tests {
         assert!(off.contains("DataviewJS is off"), "{off}");
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn numerals_blocks_render_only_where_the_vault_enables_them() {
         let (_temp_dir, paths, _) = build_vault();
@@ -2636,7 +2629,6 @@ mod tests {
         assert!(on.contains("Total 1,000 + 1 = 1,001"), "{on}");
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn blocks_that_await_run_as_async_functions() {
         let (_temp_dir, paths, _) = build_vault();
@@ -2660,7 +2652,6 @@ mod tests {
         assert!(markdown.contains("async boom"), "{markdown}");
     }
 
-    #[cfg(feature = "js_runtime")]
     #[test]
     fn a_notes_dataviewjs_shares_one_scope_in_document_order() {
         let (_temp_dir, paths, _) = build_vault();

@@ -7,8 +7,6 @@ use crate::assistant::{AssistantTool, AssistantToolSummary};
 use crate::config::JsRuntimeSandbox;
 use crate::dql::DqlQueryResult;
 use crate::ResolvedPermissionProfile;
-#[cfg(not(feature = "js_runtime"))]
-use crate::VaultPaths;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DataviewJsError {
@@ -19,9 +17,9 @@ pub enum DataviewJsError {
 impl std::fmt::Display for DataviewJsError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Disabled => formatter.write_str(
-                "DataviewJS blocks require the `js_runtime` feature flag or an enabled [dataview] config",
-            ),
+            Self::Disabled => {
+                formatter.write_str("DataviewJS is turned off by `dataview.enable_dataview_js`")
+            }
             Self::Message(message) => formatter.write_str(message),
         }
     }
@@ -166,127 +164,6 @@ pub enum DataviewJsOutput {
     },
 }
 
-#[cfg(not(feature = "js_runtime"))]
-pub fn evaluate_dataview_js(
-    paths: &VaultPaths,
-    source: &str,
-    current_file: Option<&str>,
-) -> Result<DataviewJsResult, DataviewJsError> {
-    evaluate_dataview_js_with_options(
-        paths,
-        source,
-        current_file,
-        DataviewJsEvalOptions::default(),
-    )
-}
-
-#[cfg(not(feature = "js_runtime"))]
-pub fn evaluate_dataview_js_with_options(
-    paths: &VaultPaths,
-    source: &str,
-    current_file: Option<&str>,
-    options: DataviewJsEvalOptions,
-) -> Result<DataviewJsResult, DataviewJsError> {
-    let _ = (paths, source, current_file, options);
-    Err(DataviewJsError::Disabled)
-}
-
-#[cfg(not(feature = "js_runtime"))]
-pub fn evaluate_dataview_js_query(
-    paths: &VaultPaths,
-    source: &str,
-    current_file: Option<&str>,
-) -> Result<DataviewJsResult, DataviewJsError> {
-    evaluate_dataview_js(paths, source, current_file)
-}
-
-#[cfg(not(feature = "js_runtime"))]
-#[derive(Debug, Clone, Default)]
-pub struct DataviewJsSession;
-
-#[cfg(not(feature = "js_runtime"))]
-impl DataviewJsSession {
-    pub fn new(
-        _paths: &VaultPaths,
-        _current_file: Option<&str>,
-        _options: DataviewJsEvalOptions,
-    ) -> Result<Self, DataviewJsError> {
-        Err(DataviewJsError::Disabled)
-    }
-
-    pub fn evaluate(&self, _source: &str) -> Result<DataviewJsResult, DataviewJsError> {
-        Err(DataviewJsError::Disabled)
-    }
-
-    pub fn evaluate_sloppy(&self, _source: &str) -> Result<DataviewJsResult, DataviewJsError> {
-        Err(DataviewJsError::Disabled)
-    }
-
-    pub fn evaluate_block(&self, _source: &str) -> Result<DataviewJsResult, DataviewJsError> {
-        Err(DataviewJsError::Disabled)
-    }
-
-    pub fn evaluate_async_function(&self, _body: &str) -> Result<Option<Value>, DataviewJsError> {
-        Err(DataviewJsError::Disabled)
-    }
-}
-
-#[cfg(all(test, not(feature = "js_runtime")))]
-mod disabled_tests {
-    use std::fs;
-    use std::path::Path;
-
-    use tempfile::tempdir;
-
-    use crate::{scan_vault, ScanMode};
-
-    use super::{evaluate_dataview_js_query, DataviewJsError};
-    use crate::VaultPaths;
-
-    #[test]
-    fn dataviewjs_requires_runtime_feature() {
-        let temp_dir = tempdir().expect("temp dir should be created");
-        let vault_root = temp_dir.path().join("vault");
-        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
-        copy_fixture_vault("dataview", &vault_root);
-        let paths = VaultPaths::new(&vault_root);
-        scan_vault(&paths, ScanMode::Full).expect("vault should scan");
-
-        let error = evaluate_dataview_js_query(&paths, "dv.current()", Some("Dashboard.md"))
-            .expect_err("DataviewJS should be disabled without js_runtime");
-        assert_eq!(error, DataviewJsError::Disabled);
-    }
-
-    fn copy_fixture_vault(name: &str, destination: &Path) {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../tests/fixtures/vaults")
-            .join(name);
-
-        copy_dir_recursive(&source, destination);
-        fs::create_dir_all(destination.join(".vulcan")).expect(".vulcan dir should be created");
-    }
-
-    fn copy_dir_recursive(source: &Path, destination: &Path) {
-        fs::create_dir_all(destination).expect("destination directory should be created");
-
-        for entry in fs::read_dir(source).expect("source directory should be readable") {
-            let entry = entry.expect("directory entry should be readable");
-            let file_type = entry.file_type().expect("file type should be readable");
-            let target = destination.join(entry.file_name());
-
-            if file_type.is_dir() {
-                copy_dir_recursive(&entry.path(), &target);
-            } else if file_type.is_file() {
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent).expect("parent directory should exist");
-                }
-                fs::copy(entry.path(), target).expect("file should be copied");
-            }
-        }
-    }
-}
-
-#[cfg(feature = "js_runtime")]
 mod runtime {
     use std::collections::{HashMap, HashSet, VecDeque};
     use std::fs;
@@ -10152,9 +10029,12 @@ globalThis.this = dv.current();
     #[cfg(test)]
     mod tests {
         use std::fs;
+        #[cfg(feature = "web")]
         use std::io::{Read, Write};
+        #[cfg(feature = "web")]
         use std::net::TcpListener;
         use std::path::Path;
+        #[cfg(feature = "web")]
         use std::thread;
         use std::time::{Duration, Instant};
 
@@ -12313,6 +12193,7 @@ cpu_limit_ms = 25
             }
         }
 
+        #[cfg(feature = "web")]
         #[allow(clippy::too_many_lines)]
         #[test]
         fn dataviewjs_web_helpers_require_net_sandbox_and_can_fetch() {
@@ -13492,7 +13373,6 @@ shell = "allow"
     }
 }
 
-#[cfg(feature = "js_runtime")]
 pub use runtime::{
     evaluate_dataview_js, evaluate_dataview_js_query, evaluate_dataview_js_with_options,
     DataviewJsSession,

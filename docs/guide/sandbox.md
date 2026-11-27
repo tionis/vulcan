@@ -190,9 +190,8 @@ These surfaces may inherit sandbox, permission, and trust settings from their co
 configuration. Do not assume that a script which works under an interactive `vulcan run` invocation
 has the same authority when projected as a tool.
 
-JavaScript support is compiled behind the default `js_runtime` feature. Builds created with
-`--no-default-features` do not provide JS-dependent execution, DataviewJS, Templater JavaScript, or
-the JS web APIs.
+JavaScript support is always compiled in. The JS web APIs also need the default `web` feature;
+builds created with `--no-default-features` report them as unavailable.
 
 ## Recommended escalation path
 

@@ -16,10 +16,10 @@
 //!   Markdown or [`render_note_html`] when vault-relative links should resolve.
 //! - Plugin-compatible semantics: use the `bases`, `dql`, `tasks`,
 //!   `tasknotes`, `kanban`, `periodic`, and `properties` modules.
-//! - Feature-gated backends: enable `js_runtime`, `vectors`, `web`, or `oauth`
-//!   only when the embedding JavaScript runtime, vector search, web fetch/search,
-//!   or OAuth helpers are required. `default-features = false` gives a minimal
-//!   parser/index/query build without those backends.
+//! - Feature-gated backends: enable `vectors`, `web`, or `oauth` only when
+//!   vector search, web fetch/search, or OAuth helpers are required.
+//!   `default-features = false` gives a parser/index/query build without those
+//!   backends; the embedded JavaScript runtime is always included.
 //!
 //! Minimal library consumer sketch:
 //!

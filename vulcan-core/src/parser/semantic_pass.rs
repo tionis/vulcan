@@ -695,16 +695,6 @@ impl<'a> SemanticProcessor<'a> {
                 }
             }
         }
-        #[cfg(not(feature = "js_runtime"))]
-        for block in &self.parsed.dataview_blocks {
-            if block.language == "dataviewjs" {
-                self.parsed.diagnostics.push(ParseDiagnostic {
-                    kind: ParseDiagnosticKind::UnsupportedSyntax,
-                    message: "DataviewJS blocks require the `js_runtime` feature flag".to_string(),
-                    byte_range: Some(block.byte_range.clone()),
-                });
-            }
-        }
         let semantic_blocks = self
             .semantic_blocks
             .iter()

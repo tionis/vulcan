@@ -1138,17 +1138,13 @@ fn render_returns_evaluated_regions_with_sandboxed_dataview_js() {
         .iter()
         .map(|region| region["source"].as_str().unwrap())
         .collect::<Vec<_>>();
-    if cfg!(feature = "js_runtime") {
-        assert_eq!(
-            sources,
-            vec!["inline", "dataviewjs", "tasks"],
-            "{regions:?}"
-        );
-        assert_eq!(regions[1]["markdown"], "ran");
-    } else {
-        // Without a JavaScript engine the block renders as a notice.
-        assert_eq!(sources, vec!["inline", "notice", "tasks"], "{regions:?}");
-    }
+    assert_eq!(
+        sources,
+        vec!["inline", "dataviewjs", "tasks"],
+        "{regions:?}"
+    );
+    assert_eq!(regions[1]["markdown"], "ran");
+
     assert_eq!(regions[0]["markdown"], "draft");
     assert_eq!(regions[0]["kind"], "inline");
     assert_eq!(
