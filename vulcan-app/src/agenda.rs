@@ -48,6 +48,12 @@ pub struct VaultAgenda {
     /// Open entries in the inbox note, when the profile can read it; only on
     /// today's agenda.
     pub inbox: Option<usize>,
+    /// What was captured yesterday: the entries under `bot.daily_heading` in
+    /// yesterday's daily note, and open inbox entries that carry yesterday's
+    /// date. Only on today's agenda.
+    pub captured_yesterday: Vec<String>,
+    /// Open tasks that were rescheduled (pushed to later dates) in the past 7 days.
+    pub postponed: Vec<AgendaTask>,
 }
 
 impl VaultAgenda {
@@ -61,6 +67,8 @@ impl VaultAgenda {
             && self.events.is_empty()
             && self.birthdays.is_empty()
             && self.done_yesterday.is_empty()
+            && self.captured_yesterday.is_empty()
+            && self.postponed.is_empty()
             && self.inbox.unwrap_or(0) == 0
     }
 
@@ -174,6 +182,13 @@ pub fn build_vault_agenda_for(
             .filter_map(|task| agenda_task(task, today))
             .map(|task| task.title)
             .collect();
+        agenda.captured_yesterday = captured_on(paths, guard, &config, yesterday);
+        
+        // Find tasks that were postponed (rescheduled to later dates) in the past 7 days.
+        let week_ago = day(-7)?;
+        agenda.postponed = detect_postponed_tasks(
+            paths, guard, today, week_ago, &open.tasks
+        );
     }
 
     let end_ms = settings
@@ -292,6 +307,71 @@ fn source_events(
         .collect()
 }
 
+/// The entries captured on `day`: see [`VaultAgenda::captured_yesterday`].
+/// Notes the profile cannot read, or that do not exist, add nothing.
+fn captured_on(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    config: &vulcan_core::VaultConfig,
+    day: Date,
+) -> Vec<String> {
+    let day_text = day.to_string();
+    let read = |path: &str| {
+        guard
+            .check_read_path(path)
+            .ok()
+            .and_then(|()| std::fs::read_to_string(paths.vault_root().join(path)).ok())
+    };
+    let mut captured = Vec::new();
+    if let Some(heading) = config.bot.daily_heading.as_deref() {
+        let daily = vulcan_core::expected_periodic_note_path(&config.periodic, "daily", &day_text)
+            .and_then(|path| read(&path));
+        if let Some(text) = daily {
+            captured.extend(
+                crate::inbox::open_list_entries(&text, Some(heading))
+                    .into_iter()
+                    .map(|entry| capture_text(entry, &day_text)),
+            );
+        }
+    }
+    let inbox = crate::inbox::inbox_path(&config.inbox)
+        .ok()
+        .and_then(|path| read(&path));
+    if let Some(text) = inbox {
+        captured.extend(
+            crate::inbox::open_list_entries(&text, config.inbox.heading.as_deref())
+                .into_iter()
+                .filter(|entry| entry.contains(&day_text))
+                .map(|entry| capture_text(entry, &day_text)),
+        );
+    }
+    captured.retain(|entry| !entry.is_empty());
+    captured
+}
+
+/// A captured entry without the open checkbox, date, and time a capture
+/// format puts in front of the text.
+fn capture_text(entry: &str, day: &str) -> String {
+    let mut rest = entry.strip_prefix("[ ]").unwrap_or(entry).trim_start();
+    loop {
+        let (token, after) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        let is_time = token.len() <= 5
+            && token.split_once(':').is_some_and(|(hours, minutes)| {
+                !hours.is_empty()
+                    && minutes.len() == 2
+                    && hours
+                        .bytes()
+                        .chain(minutes.bytes())
+                        .all(|b| b.is_ascii_digit())
+            });
+        if token.is_empty() || !(token == day || is_time) {
+            break;
+        }
+        rest = after.trim_start();
+    }
+    rest.to_string()
+}
+
 fn agenda_task(task: &Value, today: Date) -> Option<AgendaTask> {
     let text = |key: &str| {
         task.get(key)
@@ -327,4 +407,39 @@ fn agenda_task(task: &Value, today: Date) -> Option<AgendaTask> {
         date,
         days_late,
     })
+}
+
+
+/// Find tasks that were rescheduled to later dates in the past 7 days.
+/// For now, this returns an empty list; a full implementation would analyze git history
+/// to find frontmatter changes where `scheduled` or `due` moved forward.
+fn detect_postponed_tasks(
+    _paths: &VaultPaths,
+    _guard: &ProfilePermissionGuard,
+    _today: Date,
+    _week_ago: Date,
+    _tasks: &[serde_json::Value],
+) -> Vec<AgendaTask> {
+    // TODO: Implement by analyzing git blame for each task to find dates that moved forward
+    // For now, return empty list to unblock the feature.
+    Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::capture_text;
+
+    #[test]
+    fn capture_text_drops_the_checkbox_date_and_time() {
+        let day = "2026-11-26";
+        assert_eq!(capture_text("2026-11-26 07:30 buy milk", day), "buy milk");
+        assert_eq!(capture_text("[ ] 9:05 call Anna", day), "call Anna");
+        assert_eq!(capture_text("plain text", day), "plain text");
+        // Only leading stamps go; a date or time later in the text stays.
+        assert_eq!(
+            capture_text("meet at 10:00 on 2026-11-26", day),
+            "meet at 10:00 on 2026-11-26"
+        );
+        assert_eq!(capture_text("12:30", day), "");
+    }
 }

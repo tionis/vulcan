@@ -997,6 +997,61 @@ fn agendas_cover_another_day() {
 }
 
 #[test]
+fn agendas_list_what_was_captured_yesterday() {
+    let [before, yesterday] = [-2, -1].map(utc_day);
+    let fixture = Fixture::new(
+        "[tasks.reminders]\ntimezone = \"UTC\"\n\
+         [bot]\ndaily_heading = \"## Notes\"\n\
+         [inbox]\npath = \"Inbox\"\nformat = \"- {date} {time} {text}\"\ntimestamp = false\n",
+        &[
+            (
+                &format!("Journal/Daily/{yesterday}.md"),
+                "## Plan\n- not a capture\n## Notes\n- 09:12 call back Anna\n\
+                 - 18:00 [[Idea]] about gardens\n  - nested detail\n",
+            ),
+            (
+                "Inbox.md",
+                &format!(
+                    "- {yesterday} 07:30 buy milk\n- {before} 08:00 older idea\n\
+                     - [x] {yesterday} 09:00 already filed\n"
+                ),
+            ),
+        ],
+    );
+    let guard = fixture.guard("unrestricted");
+    let vault = vault_for(&fixture, &guard, "unrestricted");
+    let now = jiff::Timestamp::now().as_millisecond();
+    let agenda = chat_vault_agenda(&vault, now).unwrap();
+    assert_eq!(
+        agenda.captured_yesterday,
+        ["call back Anna", "[[Idea]] about gardens", "buy milk"]
+    );
+    let text = render_chat_digest(&[("notes".to_string(), agenda)])
+        .expect("captures alone are worth a digest")
+        .text;
+    assert!(
+        text.contains("📝 Captured yesterday (3):\n• call back Anna\n"),
+        "{text}"
+    );
+
+    // Not on another day's agenda, and not through a profile that cannot
+    // read the notes.
+    let tomorrow = chat_vault_agenda_for(&vault, now, Some(utc_day(1))).unwrap();
+    assert!(tomorrow.captured_yesterday.is_empty());
+    fs::write(
+        fixture.paths.vulcan_dir().join("config.local.toml"),
+        "[permissions.profiles.work]\nread = { allow = [\"folder:Work/**\"] }\nwrite = \"none\"\n",
+    )
+    .unwrap();
+    let restricted = fixture.guard("work");
+    let vault = vault_for(&fixture, &restricted, "work");
+    assert!(chat_vault_agenda(&vault, now)
+        .unwrap()
+        .captured_yesterday
+        .is_empty());
+}
+
+#[test]
 fn agenda_days_and_empty_agendas_read_naturally() {
     let fixture = Fixture::new("[tasks.reminders]\ntimezone = \"UTC\"\n", &[]);
     let guard = fixture.guard("unrestricted");

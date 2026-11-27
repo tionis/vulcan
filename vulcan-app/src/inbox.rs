@@ -17,14 +17,22 @@ pub fn inbox_path(config: &InboxConfig) -> Result<String, AppError> {
     .map_err(AppError::operation)
 }
 
-/// The open entries in the inbox note `text`: top-level list items, under
-/// `heading` when one is configured, that are not checked-off tasks.
+/// The number of open entries in the inbox note `text`; see
+/// [`open_list_entries`].
 #[must_use]
 pub fn count_inbox_entries(text: &str, heading: Option<&str>) -> usize {
+    open_list_entries(text, heading).len()
+}
+
+/// The open entries in `text`: top-level list items, under `heading` when
+/// one is given, that are not checked-off tasks. Each is the item's text
+/// after its list marker.
+#[must_use]
+pub fn open_list_entries<'a>(text: &'a str, heading: Option<&str>) -> Vec<&'a str> {
     let heading = heading.map(|heading| heading.trim().trim_start_matches('#').trim());
     let mut inside = heading.is_none();
     let mut level = 0;
-    let mut count = 0;
+    let mut entries = Vec::new();
     for line in text.lines() {
         let hashes = line.chars().take_while(|c| *c == '#').count();
         if hashes > 0 && line[hashes..].starts_with(' ') {
@@ -50,10 +58,10 @@ pub fn count_inbox_entries(text: &str, heading: Option<&str>) -> usize {
             .and_then(|rest| rest.chars().next())
             .is_some_and(|mark| matches!(mark, 'x' | 'X' | '-'));
         if inside && !done {
-            count += 1;
+            entries.push(item.trim());
         }
     }
-    count
+    entries
 }
 
 /// Fill `inbox.format` placeholders (`{text}`, `{date}`, `{time}`,
@@ -123,6 +131,12 @@ pub fn write_inbox_capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lists_open_entries_without_their_markers() {
+        let text = "- one\n* [ ] two\n- [x] done\n  - nested\n+ three\n";
+        assert_eq!(open_list_entries(text, None), ["one", "[ ] two", "three"]);
+    }
 
     #[test]
     fn counts_open_top_level_entries_under_the_heading() {

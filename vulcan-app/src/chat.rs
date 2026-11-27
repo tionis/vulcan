@@ -1444,12 +1444,31 @@ fn push_agenda_sections(
             truncate(&agenda.done_yesterday.join(", "), 200)
         ));
     }
+    push_captured(lines, &agenda.captured_yesterday);
     if let Some(inbox) = agenda.inbox.filter(|count| *count > 0) {
         lines.push(String::new());
         lines.push(format!(
             "📥 {inbox} {} in the inbox",
             if inbox == 1 { "entry" } else { "entries" }
         ));
+    }
+}
+
+/// The "captured yesterday" section, when there is anything.
+fn push_captured(lines: &mut Vec<String>, captured: &[String]) {
+    if captured.is_empty() {
+        return;
+    }
+    lines.push(String::new());
+    lines.push(format!("📝 Captured yesterday ({}):", captured.len()));
+    lines.extend(
+        captured
+            .iter()
+            .take(CHAT_LIST_LIMIT)
+            .map(|entry| format!("• {}", truncate(entry, 80))),
+    );
+    if captured.len() > CHAT_LIST_LIMIT {
+        lines.push(format!("... and {} more", captured.len() - CHAT_LIST_LIMIT));
     }
 }
 

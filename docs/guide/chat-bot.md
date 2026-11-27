@@ -221,6 +221,9 @@ vulcan daemon config set-bot-user 123456789 --wiki notes --profile bot-capture \
   - the reminders still to come today;
   - tasks due or scheduled later this week;
   - what was completed yesterday;
+  - what was captured yesterday: the entries under `bot.daily_heading` in yesterday's daily note
+    (when that is set), and inbox entries that carry yesterday's date (when `inbox.format` has
+    `{date}`), without their date and time;
   - how many open entries the inbox note holds.
 
   Overdue and due-today tasks get Done buttons. `/agenda` sends the same message on demand, for
