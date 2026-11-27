@@ -1856,23 +1856,96 @@ function __vulcanInstantMillis(value) {
   return wall == null ? null : new VulcanDateTime(new Date(wall)).toMillis();
 }
 
-function __vulcanReviveFileMetadata(file) {
+const __vulcanLazyFileFields = ["etags", "inlinks", "lists", "outlinks", "tags", "tasks"];
+
+// The pages a source selects, without their lazy file fields, and the page
+// set those load from.
+function __vulcanLazyPages(source) {
+  return JSON.parse(__vulcan_lazy_pages_json(source));
+}
+
+function __vulcanRevivePage(page) {
+  return __vulcanReviveSelectedPage(page, null);
+}
+
+// `lazy`, for a page from `dv.pages()`, names the page set its lazy file
+// fields load from.
+function __vulcanReviveSelectedPage(page, lazy) {
+  if (!page || typeof page !== "object" || Array.isArray(page)) {
+    return page;
+  }
+  const origin = page.file?.path ?? null;
+  const revived = {};
+  for (const key in page) {
+    const value = page[key];
+    revived[key] = key === "file" ? __vulcanReviveFileMetadata(value, lazy) : __vulcanReviveFieldValue(value, origin);
+  }
+  // Dataview's finalizeInlineFields: each field is also reachable by its
+  // canonical name unless a field already has that name; fields sharing a
+  // canonical name pool their values.
+  let canonical = null;
+  for (const key in revived) {
+    if (key === "file") {
+      continue;
+    }
+    const name = __vulcanCanonicalName(key);
+    if (name === "" || name in revived) {
+      continue;
+    }
+    canonical ??= new Map();
+    const values = canonical.get(name);
+    if (values === undefined) {
+      canonical.set(name, [revived[key]]);
+    } else {
+      values.push(revived[key]);
+    }
+  }
+  if (canonical !== null) {
+    for (const [name, values] of canonical) {
+      revived[name] = values.length === 1 ? values[0] : values;
+    }
+  }
+  return revived;
+}
+
+// Pages share their field names, so each is canonicalized once.
+const __vulcanCanonicalNames = new Map();
+
+function __vulcanCanonicalName(key) {
+  let name = __vulcanCanonicalNames.get(key);
+  if (name === undefined) {
+    name = __vulcanCanonicalizeVarName(key);
+    if (__vulcanCanonicalNames.size < 10000) __vulcanCanonicalNames.set(key, name);
+  }
+  return name;
+}
+
+// A page's `file` object as Dataview hands it out: links as Links, every
+// array as a DataArray, and times as DateTimes. With `lazy`, the fields in
+// __vulcanLazyFileFields load from that page set on first read, memoized,
+// enumerable, and assignable like plain data, in serialization key order;
+// fields that are already getters stay lazy.
+function __vulcanReviveFileMetadata(file, lazy = null) {
   if (!file || typeof file !== "object" || Array.isArray(file)) {
     return file;
   }
-  // Copy descriptors so lazy fields stay lazy.
-  const revived = Object.defineProperties({}, Object.getOwnPropertyDescriptors(file));
-  for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(revived))) {
-    if ("value" in descriptor) {
-      revived[key] = __vulcanReviveFileField(key, descriptor.value, file.path);
+  const path = file.path;
+  const revived = {};
+  const keys = lazy === null ? Object.keys(file) : [...Object.keys(file), ...__vulcanLazyFileFields].sort();
+  for (const key of keys) {
+    if (lazy !== null && __vulcanLazyFileFields.includes(key)) {
+      __vulcanDefineLazyFileField(revived, key, path, lazy);
+      continue;
     }
-  }
-  // Dataview hands out every `file` array (tasks, lists, links, tags) as a
-  // DataArray; lazy fields wrap theirs when they load.
-  for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(revived))) {
-    if (Array.isArray(descriptor.value)) {
-      revived[key] = new DataArray(descriptor.value);
+    const descriptor = Object.getOwnPropertyDescriptor(file, key);
+    if (descriptor !== undefined && !("value" in descriptor)) {
+      Object.defineProperty(revived, key, descriptor);
+      continue;
     }
+    // Dataview hands out every `file` array (tasks, lists, links, tags) as
+    // a DataArray; lazy fields wrap theirs when they load.
+    const value = __vulcanReviveFileField(key, file[key], path);
+    revived[key] = Array.isArray(value) ? new DataArray(value) : value;
   }
   // `mtime` and `ctime` are instants, read on the local clock as Dataview
   // does, and `mday`/`cday` their local days; `day` is a written date.
@@ -1898,78 +1971,31 @@ function __vulcanReviveFileMetadata(file) {
   return revived;
 }
 
-const __vulcanLazyFileFields = ["etags", "inlinks", "lists", "outlinks", "tags", "tasks"];
-
-// A file object whose hydrated fields load on first read: memoized,
-// enumerable, and assignable like plain data, in serialization key order.
-function __vulcanLazyFile(file, generation, set) {
-  const path = file.path;
-  const result = {};
-  const keys = [...Object.keys(file), ...__vulcanLazyFileFields].sort();
-  for (const key of keys) {
-    if (!__vulcanLazyFileFields.includes(key)) {
-      result[key] = file[key];
-      continue;
-    }
-    const settle = (target, value) => {
-      Object.defineProperty(target, key, {
-        value,
-        writable: true,
-        enumerable: true,
-        configurable: true,
-      });
-      return value;
-    };
-    Object.defineProperty(result, key, {
+function __vulcanDefineLazyFileField(target, key, path, { generation, set }) {
+  const settle = (object, value) => {
+    Object.defineProperty(object, key, {
+      value,
+      writable: true,
       enumerable: true,
       configurable: true,
-      get() {
-        const value = __vulcanReviveFileField(
-          key,
-          JSON.parse(__vulcan_page_file_field_json(generation, set, path, key)),
-          path
-        );
-        return settle(this, Array.isArray(value) ? new DataArray(value) : value);
-      },
-      set(value) {
-        settle(this, value);
-      },
     });
-  }
-  return result;
-}
-
-function __vulcanLazyPages(source) {
-  const { generation, set, pages } = JSON.parse(__vulcan_lazy_pages_json(source));
-  return pages.map((page) =>
-    page && page.file ? { ...page, file: __vulcanLazyFile(page.file, generation, set) } : page
-  );
-}
-
-function __vulcanRevivePage(page) {
-  if (!page || typeof page !== "object" || Array.isArray(page)) {
-    return page;
-  }
-  const origin = page.file?.path ?? null;
-  const revived = {};
-  for (const [key, value] of Object.entries(page)) {
-    revived[key] = key === "file" ? __vulcanReviveFileMetadata(value) : __vulcanReviveFieldValue(value, origin);
-  }
-  // Dataview's finalizeInlineFields: each field is also reachable by its
-  // canonical name unless a field already has that name; fields sharing a
-  // canonical name pool their values.
-  const canonical = new Map();
-  for (const [key, value] of Object.entries(revived)) {
-    const name = __vulcanCanonicalizeVarName(key);
-    if (key === "file" || name === "" || name in revived) {
-      continue;
-    }
-    canonical.set(name, [...(canonical.get(name) ?? []), value]);
-  }
-  for (const [name, values] of canonical) {
-    revived[name] = values.length === 1 ? values[0] : values;
-  }
-  return revived;
+    return value;
+  };
+  Object.defineProperty(target, key, {
+    enumerable: true,
+    configurable: true,
+    get() {
+      const value = __vulcanReviveFileField(
+        key,
+        JSON.parse(__vulcan_page_file_field_json(generation, set, path, key)),
+        path
+      );
+      return settle(this, Array.isArray(value) ? new DataArray(value) : value);
+    },
+    set(value) {
+      settle(this, value);
+    },
+  });
 }
 
 const __vulcanVarNamePart =
@@ -3547,38 +3573,41 @@ function __vulcanOutlink(text, origin) {
 const __vulcanListItemPlainKeys = new Set([
   "text", "visual", "symbol", "path", "status", "statusName", "statusType", "statusNext",
   "taskSource", "blockId", "tags", "line", "lineCount", "parent", "list", "position",
+  // Built in for every item, so never an item's own field.
+  "annotated", "task",
 ]);
 
 function __vulcanReviveListItem(item, origin) {
   if (!item || typeof item !== "object") {
     return item;
   }
-  const revived = {};
+  // Items come fresh from JSON.parse, so they are revived where they are
+  // rather than copied.
   for (const key in item) {
     const value = item[key];
     if (key === "link" || key === "section" || key === "header") {
-      revived[key] = typeof value === "string" ? __vulcanResolvedLink(value, origin) ?? value : value;
+      if (typeof value === "string") {
+        item[key] = __vulcanResolvedLink(value, origin) ?? value;
+      }
     } else if (key === "outlinks") {
-      revived[key] = __vulcanAsArray(value).map((link) => __vulcanOutlink(link, origin));
+      item[key] = __vulcanAsArray(value).map((link) => __vulcanOutlink(link, origin));
     } else if (key === "children" || key === "subtasks") {
-      revived[key] = __vulcanAsArray(value).map((child) => __vulcanReviveListItem(child, origin));
-    } else if (__vulcanListItemPlainKeys.has(key)) {
-      revived[key] = value;
-    } else {
-      revived[key] = __vulcanReviveFieldValue(value, origin);
+      item[key] = __vulcanAsArray(value).map((child) => __vulcanReviveListItem(child, origin));
+    } else if (!__vulcanListItemPlainKeys.has(key)) {
+      item[key] = __vulcanReviveFieldValue(value, origin);
     }
   }
   // Dataview's deprecated aliases, kept for older scripts.
-  if ("children" in revived && !("subtasks" in revived)) {
-    revived.subtasks = revived.children;
+  if ("children" in item && !("subtasks" in item)) {
+    item.subtasks = item.children;
   }
-  if ("task" in revived && !("real" in revived)) {
-    revived.real = revived.task;
+  if ("task" in item && !("real" in item)) {
+    item.real = item.task;
   }
-  if ("section" in revived && !("header" in revived)) {
-    revived.header = revived.section;
+  if ("section" in item && !("header" in item)) {
+    item.header = item.section;
   }
-  return revived;
+  return item;
 }
 
 // A `file` field as Dataview types it.
@@ -4444,7 +4473,8 @@ const __vulcanPrivateEval = globalThis.eval;
 
 const dv = {
   pages(source) {
-    return new DataArray(__vulcanLazyPages(source).map(__vulcanRevivePage));
+    const { generation, set, pages } = __vulcanLazyPages(source);
+    return new DataArray(pages.map((page) => __vulcanReviveSelectedPage(page, { generation, set })));
   },
   page(path) {
     const target = path instanceof Link ? path.path : path;
@@ -4454,7 +4484,7 @@ const dv = {
     return __vulcanRevivePage(JSON.parse(__vulcan_current_json()));
   },
   pagePaths(source) {
-    return new DataArray(__vulcanLazyPages(source).map((page) => page.file.path));
+    return new DataArray(__vulcanLazyPages(source).pages.map((page) => page.file.path));
   },
   // Dataview's query functions are asynchronous; `vault.query()` is the
   // synchronous equivalent.
