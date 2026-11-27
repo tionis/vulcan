@@ -1824,6 +1824,13 @@ function __vulcanReviveFileMetadata(file, lazy = null) {
     const value = __vulcanReviveFileField(key, file[key], path);
     revived[key] = Array.isArray(value) ? new DataArray(value) : value;
   }
+  // A page's tasks are its task list items themselves, as in Dataview.
+  const lists = Object.getOwnPropertyDescriptor(revived, "lists");
+  const tasks = Object.getOwnPropertyDescriptor(revived, "tasks");
+  if (lists?.value instanceof DataArray && tasks?.value instanceof DataArray) {
+    const byLine = __vulcanListItemsByLine(lists.value.values);
+    revived.tasks = new DataArray(tasks.value.values.map((task) => byLine.get(task?.line) ?? task));
+  }
   // `mtime` and `ctime` are instants, read on the local clock as Dataview
   // does, and `mday`/`cday` their local days; `day` is a written date.
   for (const [key, day] of [["mtime", "mday"], ["ctime", "cday"]]) {
@@ -1862,6 +1869,10 @@ function __vulcanDefineLazyFileField(target, key, path, { generation, set }) {
     enumerable: true,
     configurable: true,
     get() {
+      if (key === "tasks") {
+        // The same objects as in `lists`, as Dataview shares them.
+        return settle(this, new DataArray(Array.from(this.lists ?? []).filter((item) => item?.task)));
+      }
       const value = __vulcanReviveFileField(
         key,
         JSON.parse(__vulcan_page_file_field_json(generation, set, path, key)),
@@ -3487,6 +3498,39 @@ function __vulcanReviveListItem(item, origin) {
   return item;
 }
 
+// A note's list items by line; lines are unique within a note.
+function __vulcanListItemsByLine(items) {
+  const byLine = new Map();
+  for (const item of items) {
+    if (item && typeof item === "object") {
+      byLine.set(item.line, item);
+    }
+  }
+  return byLine;
+}
+
+// Gives each item's `children` the note's items themselves, as Dataview
+// shares them: a child named by its index in `items`, or written out as a
+// copy, becomes the item on its line.
+function __vulcanLinkListChildren(items) {
+  let byLine = null;
+  for (const item of items) {
+    const children = item?.children;
+    if (!Array.isArray(children)) {
+      continue;
+    }
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      if (typeof child === "number") {
+        children[i] = items[child];
+      } else if (child && typeof child === "object") {
+        byLine ??= __vulcanListItemsByLine(items);
+        children[i] = byLine.get(child.line) ?? child;
+      }
+    }
+  }
+}
+
 // A `file` field as Dataview types it.
 function __vulcanReviveFileField(key, value, path) {
   switch (key) {
@@ -3503,7 +3547,9 @@ function __vulcanReviveFileField(key, value, path) {
     case "tasks":
       __vulcanLinkMemo = new Map();
       try {
-        return __vulcanAsArray(value).map((item) => __vulcanReviveListItem(item, path));
+        const items = __vulcanAsArray(value).map((item) => __vulcanReviveListItem(item, path));
+        __vulcanLinkListChildren(items);
+        return items;
       } finally {
         __vulcanLinkMemo = null;
       }
@@ -9301,9 +9347,23 @@ globalThis.this = dv.current();
                 .ok_or_else(|| DataviewJsError::Message("unknown page set".to_string()))?;
             note_index.hydrate(state, IndexNeed::Paths(selection))?;
         }
+        let vault_root = Some(state.paths.vault_root());
         Ok(note_index.note(path).map_or(Value::Null, |note| {
-            dataview_file_field(note, key, Some(state.paths.vault_root()))
+            if key == "lists" {
+                // Each item once, children by index: the reviver links them
+                // to the same objects, as Dataview shares them.
+                Value::Array(crate::file_metadata::dataview_list_objects_by_index(
+                    note,
+                    note_source(note, vault_root).as_deref(),
+                ))
+            } else {
+                dataview_file_field(note, key, vault_root)
+            }
         }))
+    }
+
+    fn note_source(note: &NoteRecord, vault_root: Option<&Path>) -> Option<String> {
+        vault_root.and_then(|root| secure_read_to_string(root, Path::new(&note.document_path)).ok())
     }
 
     /// A `file` field as Dataview reports it: tags carry `#` and come in
@@ -9314,9 +9374,7 @@ globalThis.this = dv.current();
     fn dataview_file_field(note: &NoteRecord, key: &str, vault_root: Option<&Path>) -> Value {
         match key {
             "lists" | "tasks" => {
-                let source = vault_root.and_then(|root| {
-                    secure_read_to_string(root, Path::new(&note.document_path)).ok()
-                });
+                let source = note_source(note, vault_root);
                 let items = crate::file_metadata::dataview_list_objects(note, source.as_deref());
                 Value::Array(if key == "tasks" {
                     items
@@ -10217,7 +10275,7 @@ globalThis.this = dv.current();
             for (path, contents) in [
                 (
                     "A/One.md",
-                    "---\ntags: [t]\nstatus: open\ndue: 2026-01-02\n---\n#inline [[Two]]\n- [ ] task one\n- item\n",
+                    "---\ntags: [t]\nstatus: open\ndue: 2026-01-02\n---\n#inline [[Two]]\n- [ ] task one\n  - sub [[Two]]\n    - [x] deep\n- item\n",
                 ),
                 ("A/2026-01-01.md", "---\ntags: [t/sub]\n---\n[[One]]\n- [x] done\n"),
                 ("B/Two.md", "---\naliases: [Deux]\n---\n[[One]]\n"),
@@ -10259,6 +10317,25 @@ globalThis.this = dv.current();
                  const other = dv.pages('\"A\"').array()[0];
                  if (other.file.tags.join() === 'x') throw new Error('shared');
                  if (other.file.day.toFormat('yyyy-MM-dd') !== '2026-01-01') throw new Error('day');
+                 dv.paragraph('ok');",
+            );
+            // As in Dataview, an item's children and a page's tasks are the
+            // same objects as the page's list items.
+            check(
+                "const file = dv.page('A/One').file;
+                 const lists = file.lists;
+                 if (lists.length !== 4) throw new Error('count ' + lists.length);
+                 if (lists[0].children[0] !== lists[1]) throw new Error('child');
+                 if (lists[1].children[0] !== lists[2]) throw new Error('grandchild');
+                 if (lists[0].subtasks !== lists[0].children) throw new Error('subtasks');
+                 if (lists[1].outlinks[0].path !== 'B/Two.md') throw new Error('outlink');
+                 const tasks = file.tasks;
+                 if (tasks.length !== 2 || tasks[0] !== lists[0] || tasks[1] !== lists[2])
+                   throw new Error('tasks');
+                 const lazy = dv.pages('\"A\"').where((p) => p.file.name === 'One').array()[0].file;
+                 if (lazy.lists[0].children[0] !== lazy.lists[1]) throw new Error('lazy child');
+                 if (lazy.tasks[1] !== lazy.lists[2]) throw new Error('lazy tasks');
+                 if (lazy.lists[2].fullyCompleted !== true) throw new Error('fully');
                  dv.paragraph('ok');",
             );
         }

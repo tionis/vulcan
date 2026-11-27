@@ -299,6 +299,18 @@ fn task_object(
 /// `source`; without it, it is null.
 #[must_use]
 pub fn dataview_list_objects(note: &NoteRecord, source: Option<&str>) -> Vec<Value> {
+    dataview_list_values(note, source, false)
+}
+
+/// [`dataview_list_objects`] with each item written once: `children` holds
+/// the indexes of the child items in the returned list instead of copies of
+/// them, so a reader can link the same objects the way Dataview shares them.
+#[must_use]
+pub fn dataview_list_objects_by_index(note: &NoteRecord, source: Option<&str>) -> Vec<Value> {
+    dataview_list_values(note, source, true)
+}
+
+fn dataview_list_values(note: &NoteRecord, source: Option<&str>, by_index: bool) -> Vec<Value> {
     let mut items = note.list_items.iter().collect::<Vec<_>>();
     items.sort_by_key(|item| (item.line_number, item.byte_offset));
     let by_id = items
@@ -318,6 +330,13 @@ pub fn dataview_list_objects(note: &NoteRecord, source: Option<&str>) -> Vec<Val
     }
     let lines = source.map(SourceLines::new);
     let lists = list_start_lines(&items, &by_id, lines.as_ref());
+    let indexes = by_index.then(|| {
+        items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (item.id.as_str(), index))
+            .collect::<HashMap<_, _>>()
+    });
     let context = DataviewListContext {
         note,
         by_id: &by_id,
@@ -325,6 +344,7 @@ pub fn dataview_list_objects(note: &NoteRecord, source: Option<&str>) -> Vec<Val
         children: &children,
         lists: &lists,
         lines: lines.as_ref(),
+        indexes: indexes.as_ref(),
     };
     items.iter().map(|item| context.object(item)).collect()
 }
@@ -336,6 +356,9 @@ struct DataviewListContext<'a> {
     children: &'a HashMap<&'a str, Vec<&'a NoteListItemRecord>>,
     lists: &'a HashMap<&'a str, i64>,
     lines: Option<&'a SourceLines<'a>>,
+    /// Each item's index in the flat list, when children are written as
+    /// indexes.
+    indexes: Option<&'a HashMap<&'a str, usize>>,
 }
 
 impl DataviewListContext<'_> {
@@ -347,7 +370,17 @@ impl DataviewListContext<'_> {
         let children = self
             .children
             .get(item.id.as_str())
-            .map_or_default(|children| children.iter().map(|child| self.object(child)).collect());
+            .map_or_default(|children| {
+                children
+                    .iter()
+                    .map(|child| match self.indexes {
+                        Some(indexes) => indexes
+                            .get(child.id.as_str())
+                            .map_or(Value::Null, |index| Value::Number((*index).into())),
+                        None => self.object(child),
+                    })
+                    .collect()
+            });
         let task = self.tasks.get(item.id.as_str());
 
         let mut object = Map::new();
@@ -1026,6 +1059,40 @@ mod tests {
         // A blank line continues a list; other text starts a new one.
         assert_eq!(items[3]["list"], 1);
         assert_eq!(items[4]["list"], 7);
+    }
+
+    #[test]
+    fn dataview_list_objects_by_index_write_each_item_once() {
+        let note = dataview_list_note();
+        let nested = dataview_list_objects(&note, Some(DATAVIEW_LIST_SOURCE));
+        let flat = dataview_list_objects_by_index(&note, Some(DATAVIEW_LIST_SOURCE));
+        assert_eq!(flat.len(), nested.len());
+        for (flat, nested) in flat.iter().zip(&nested) {
+            let children = flat["children"].as_array().expect("children");
+            assert_eq!(
+                children.len(),
+                nested["children"].as_array().expect("children").len()
+            );
+            for (index, child) in children.iter().zip(nested["children"].as_array().unwrap()) {
+                let index = usize::try_from(index.as_u64().expect("an index")).unwrap();
+                assert_eq!(
+                    flat_without_children(&flat_items(&note)[index]),
+                    flat_without_children(child)
+                );
+            }
+            assert_eq!(flat_without_children(flat), flat_without_children(nested));
+        }
+        assert_eq!(flat[0]["children"], serde_json::json!([1]));
+    }
+
+    fn flat_items(note: &NoteRecord) -> Vec<Value> {
+        dataview_list_objects(note, Some(DATAVIEW_LIST_SOURCE))
+    }
+
+    fn flat_without_children(item: &Value) -> Value {
+        let mut item = item.clone();
+        item.as_object_mut().expect("an object").remove("children");
+        item
     }
 
     #[test]
