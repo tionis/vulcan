@@ -11,7 +11,7 @@ use crate::config::{load_vault_config, JsRuntimeSandbox, VaultConfig};
 use crate::dataview_js::{DataviewJsOutput, DataviewJsResult};
 use crate::dql::{
     evaluate_dql_with_guard, evaluate_dql_with_note_index_and_config, DqlDiagnostic,
-    DqlQueryResult, DqlQueryType,
+    DqlQueryResult, DqlQueryType, DqlTaskLayout,
 };
 use crate::parser::{LinkKind, ParsedDocument};
 use crate::paths::VaultPaths;
@@ -1589,16 +1589,7 @@ fn dql_markdown(result: &DqlQueryResult, options: DataviewMarkdownOptions) -> St
                 [] => format!("- {}\n", inline_value(row)),
             })
             .collect(),
-        DqlQueryType::Task => {
-            let file_column = result.columns.first().map_or("File", String::as_str);
-            grouped_tasks_markdown(
-                result
-                    .rows
-                    .iter()
-                    .map(|row| (inline_value(&row[file_column]), row)),
-                true,
-            )
-        }
+        DqlQueryType::Task => task_layout_markdown(&result.task_layout(), 0),
         DqlQueryType::Calendar => {
             let file_column = result.columns.get(1).map_or("File", String::as_str);
             let mut rendered = String::new();
@@ -1628,7 +1619,7 @@ fn dql_markdown(result: &DqlQueryResult, options: DataviewMarkdownOptions) -> St
                 DqlQueryType::Table => {
                     sections.push(format!("{} result(s)", result.result_count));
                 }
-                DqlQueryType::Task => sections.push(format!("{} task(s)", result.result_count)),
+                DqlQueryType::Task => sections.push(format!("{} task(s)", result.task_count())),
                 DqlQueryType::List | DqlQueryType::Calendar => {}
             }
         }
@@ -1653,6 +1644,35 @@ fn dql_diagnostics_markdown(diagnostics: &[DqlDiagnostic]) -> Option<String> {
 
 /// Render task rows as Markdown task lists, optionally grouped under a bold
 /// heading per file. Children nest under their parent task.
+/// A TASK result as Dataview's task view shows it: each group key as a
+/// fourth-level heading (deeper for nested groups) over its tasks, and the
+/// tasks as one nested list.
+fn task_layout_markdown(layout: &DqlTaskLayout<'_>, depth: usize) -> String {
+    let mut rendered = String::new();
+    match layout {
+        DqlTaskLayout::Tasks(tasks) => {
+            for task in tasks {
+                push_task_markdown(&mut rendered, task, 0);
+            }
+        }
+        DqlTaskLayout::Groups(groups) => {
+            for (key, inner) in groups {
+                if !rendered.is_empty() {
+                    rendered.push('\n');
+                }
+                let _ = writeln!(
+                    rendered,
+                    "{} {}\n",
+                    "#".repeat((4 + depth).min(6)),
+                    inline_value(key)
+                );
+                rendered.push_str(&task_layout_markdown(inner, depth + 1));
+            }
+        }
+    }
+    rendered
+}
+
 fn grouped_tasks_markdown<'a>(
     rows: impl Iterator<Item = (String, &'a Value)>,
     group_by_file: bool,

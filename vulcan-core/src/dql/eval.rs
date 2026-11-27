@@ -72,6 +72,93 @@ pub struct DqlQueryResult {
     pub group_column: Option<String>,
 }
 
+/// A TASK result laid out as Dataview's task view shows it: grouped by
+/// each GROUP BY key in turn, and otherwise one list of tasks in which a
+/// task shows only under its parent when that parent is listed too.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DqlTaskLayout<'a> {
+    Tasks(Vec<&'a Value>),
+    Groups(Vec<(&'a Value, DqlTaskLayout<'a>)>),
+}
+
+impl DqlQueryResult {
+    /// The rows of a TASK result as Dataview's task view lays them out.
+    #[must_use]
+    pub fn task_layout(&self) -> DqlTaskLayout<'_> {
+        task_layout(self.rows.iter().collect())
+    }
+
+    /// How many tasks a TASK result lists, counting the tasks inside
+    /// groups rather than the groups, as Dataview's `Groupings.count` does.
+    #[must_use]
+    pub fn task_count(&self) -> usize {
+        fn count(rows: &[Value]) -> usize {
+            let grouped = !rows.is_empty() && rows.iter().all(is_task_group);
+            if grouped {
+                rows.iter()
+                    .filter_map(|group| group["rows"].as_array())
+                    .map(|members| count(members))
+                    .sum()
+            } else {
+                rows.len()
+            }
+        }
+        count(&self.rows)
+    }
+}
+
+fn is_task_group(row: &Value) -> bool {
+    row.get("key").is_some() && row.get("rows").is_some_and(Value::is_array)
+}
+
+/// A task's place as Dataview identifies list items: its path and a line.
+fn task_list_id(task: &Value, line: Option<i64>) -> Option<(String, i64)> {
+    Some((task.get("path")?.as_str()?.to_string(), line?))
+}
+
+fn collect_task_list_ids(task: &Value, ids: &mut HashSet<(String, i64)>) {
+    if let Some(id) = task_list_id(task, task.get("line").and_then(Value::as_i64)) {
+        ids.insert(id);
+    }
+    for child in task
+        .get("children")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        collect_task_list_ids(child, ids);
+    }
+}
+
+fn task_layout(rows: Vec<&Value>) -> DqlTaskLayout<'_> {
+    if !rows.is_empty() && rows.iter().all(|row| is_task_group(row)) {
+        return DqlTaskLayout::Groups(
+            rows.into_iter()
+                .map(|group| {
+                    let members = group["rows"]
+                        .as_array()
+                        .map_or_else(Vec::new, |rows| rows.iter().collect());
+                    (&group["key"], task_layout(members))
+                })
+                .collect(),
+        );
+    }
+    // Dataview's nestItems: every listed task and its descendants, then the
+    // tasks whose parent is not among them.
+    let mut ids = HashSet::new();
+    for task in &rows {
+        collect_task_list_ids(task, &mut ids);
+    }
+    DqlTaskLayout::Tasks(
+        rows.into_iter()
+            .filter(|task| {
+                task_list_id(task, task.get("parent").and_then(Value::as_i64))
+                    .is_none_or(|parent| !ids.contains(&parent))
+            })
+            .collect(),
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DataviewBlockRecord {
     pub file: String,
@@ -749,7 +836,6 @@ pub(crate) fn evaluate_parsed_dql_with_note_index_and_config(
                     rows,
                     &where_clause.expr,
                     predicate,
-                    query,
                     lookup,
                     source_note,
                     env,
@@ -898,8 +984,6 @@ struct ExecutionRow {
     fields: Option<Map<String, Value>>,
     ordinal: i64,
     kind: RowKind,
-    task_id: Option<String>,
-    parent_task_id: Option<String>,
 }
 
 impl ExecutionRow {
@@ -909,25 +993,16 @@ impl ExecutionRow {
             fields: None,
             ordinal: 0,
             kind: RowKind::Page,
-            task_id: None,
-            parent_task_id: None,
         }
     }
 
-    fn task(
-        note: &Arc<NoteRecord>,
-        task_id: String,
-        parent_task_id: Option<String>,
-        fields: Map<String, Value>,
-    ) -> Self {
+    fn task(note: &Arc<NoteRecord>, fields: Map<String, Value>) -> Self {
         let ordinal = fields.get("line").and_then(Value::as_i64).unwrap_or(0);
         Self {
             note: Arc::clone(note),
             fields: Some(fields),
             ordinal,
             kind: RowKind::Task,
-            task_id: Some(task_id),
-            parent_task_id,
         }
     }
 
@@ -937,8 +1012,6 @@ impl ExecutionRow {
             fields: Some(fields),
             ordinal,
             kind: RowKind::Group,
-            task_id: None,
-            parent_task_id: None,
         }
     }
 
@@ -1058,14 +1131,8 @@ fn task_rows_for_note(note: &Arc<NoteRecord>) -> Vec<ExecutionRow> {
     match FileMetadataResolver::field(note, "tasks") {
         Value::Array(tasks) => tasks
             .into_iter()
-            .zip(note.tasks.iter())
-            .filter_map(|(task, record)| match task {
-                Value::Object(fields) => Some(ExecutionRow::task(
-                    note,
-                    record.id.clone(),
-                    record.parent_task_id.clone(),
-                    fields,
-                )),
+            .filter_map(|task| match task {
+                Value::Object(fields) => Some(ExecutionRow::task(note, fields)),
                 _ => None,
             })
             .collect(),
@@ -1081,14 +1148,12 @@ fn apply_where_expression(
     rows: Vec<ExecutionRow>,
     expr: &crate::expression::ast::Expr,
     predicate: Option<&Predicate>,
-    query: &DqlQuery,
     note_lookup: &dyn NoteLookup,
     source_note: Option<&NoteRecord>,
     env: DqlEnv<'_>,
     diagnostics: &mut DqlDiagnosticCollector,
 ) -> Result<Vec<ExecutionRow>, DqlEvalError> {
     let mut decorated = Vec::with_capacity(rows.len());
-    let mut directly_matched_task_ids = HashSet::new();
 
     for row in rows {
         // A decided row is exact: deciding evaluates nothing that could
@@ -1128,62 +1193,15 @@ fn apply_where_expression(
                 Value::Bool(false),
             )?,
         };
-        let matched = is_truthy(&value);
-        if matched && query.query_type == super::DqlQueryType::Task {
-            if let Some(task_id) = row.task_id.as_ref() {
-                directly_matched_task_ids.insert(task_id.clone());
-            }
-        }
-        decorated.push((matched, row));
+        // As in Dataview, each task matches on its own; a matching task's
+        // subtasks still show beneath it through its `children`.
+        decorated.push((is_truthy(&value), row));
     }
 
-    if query.query_type != super::DqlQueryType::Task || directly_matched_task_ids.is_empty() {
-        return Ok(decorated
-            .into_iter()
-            .filter_map(|(matched, row)| matched.then_some(row))
-            .collect());
-    }
-
-    let descendant_task_ids = descendant_task_ids(&decorated, &directly_matched_task_ids);
     Ok(decorated
         .into_iter()
-        .filter_map(|(matched, row)| {
-            if matched {
-                return Some(row);
-            }
-            row.task_id
-                .as_ref()
-                .is_some_and(|task_id| descendant_task_ids.contains(task_id))
-                .then_some(row)
-        })
+        .filter_map(|(matched, row)| matched.then_some(row))
         .collect())
-}
-
-fn descendant_task_ids(rows: &[(bool, ExecutionRow)], roots: &HashSet<String>) -> HashSet<String> {
-    let mut children_by_parent = HashMap::<&str, Vec<&str>>::new();
-    for (_, row) in rows {
-        if let (Some(task_id), Some(parent_task_id)) =
-            (row.task_id.as_deref(), row.parent_task_id.as_deref())
-        {
-            children_by_parent
-                .entry(parent_task_id)
-                .or_default()
-                .push(task_id);
-        }
-    }
-
-    let mut included = HashSet::new();
-    let mut stack = roots.iter().map(String::as_str).collect::<Vec<_>>();
-    while let Some(task_id) = stack.pop() {
-        if let Some(children) = children_by_parent.get(task_id) {
-            for child in children {
-                if included.insert((*child).to_string()) {
-                    stack.push(child);
-                }
-            }
-        }
-    }
-    included
 }
 
 /// The notes a Dataview source string (what follows `FROM`) selects within
@@ -2918,7 +2936,7 @@ SORT due ASC"#,
     }
 
     #[test]
-    fn task_queries_include_child_tasks_when_parent_matches() {
+    fn task_queries_keep_child_tasks_beneath_a_matching_parent() {
         let temp_dir = tempdir().expect("temp dir should be created");
         let vault_root = temp_dir.path().join("vault");
         std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
@@ -2935,16 +2953,77 @@ WHERE text = "Write docs [due:: 2026-04-01]""#,
         )
         .expect("DQL should evaluate");
 
+        // As in Dataview, only the matching task is a row; its subtask
+        // stays in its children and shows beneath it.
         assert_eq!(result.query_type, super::super::DqlQueryType::Task);
-        assert_eq!(result.result_count, 2);
+        assert_eq!(result.result_count, 1);
         assert_eq!(
             result.rows[0]["text"],
             Value::String("Write docs [due:: 2026-04-01]".to_string())
         );
         assert_eq!(
-            result.rows[1]["text"],
+            result.rows[0]["children"][0]["text"],
             Value::String("Ship release [owner:: [[People/Bob]]]".to_string())
         );
+        let markdown = crate::dynamic_content::dql_result_markdown(
+            &result,
+            crate::dynamic_content::DataviewMarkdownOptions {
+                show_result_count: false,
+                empty_placeholder: false,
+            },
+        );
+        assert!(markdown.contains("- [ ] Write docs"), "{markdown}");
+        assert!(
+            markdown.contains("\n  - [x] Ship release")
+                || markdown.contains("\n  - [ ] Ship release"),
+            "{markdown}"
+        );
+    }
+
+    #[test]
+    fn task_results_nest_subtasks_and_group_as_dataview_shows_them() {
+        let temp_dir = tempdir().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
+        fs::write(
+            vault_root.join("A.md"),
+            "- [ ] parent\n    - [x] child done\n    - [ ] child open\n- [ ] other\n",
+        )
+        .expect("first note");
+        fs::write(vault_root.join("B.md"), "- [ ] in b\n").expect("second note");
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+        let markdown = |query: &str| {
+            let result = evaluate_dql(&paths, query, None).expect("DQL should evaluate");
+            (
+                crate::dynamic_content::dql_result_markdown(
+                    &result,
+                    crate::dynamic_content::DataviewMarkdownOptions {
+                        show_result_count: false,
+                        empty_placeholder: false,
+                    },
+                ),
+                result.task_count(),
+            )
+        };
+
+        // A subtask whose parent is listed shows only beneath it, and there
+        // are no per-file headings.
+        let (flat, count) = markdown("TASK SORT file.name");
+        assert_eq!(
+            flat,
+            "- [ ] parent\n  - [x] child done\n  - [ ] child open\n- [ ] other\n- [ ] in b"
+        );
+        assert_eq!(count, 5);
+
+        // Each group key heads its tasks; the done child is not a row but
+        // still shows under its parent.
+        let (grouped, count) = markdown("TASK WHERE !completed GROUP BY file.name");
+        assert_eq!(
+            grouped,
+            "#### A\n\n- [ ] parent\n  - [x] child done\n  - [ ] child open\n- [ ] other\n\n#### B\n\n- [ ] in b"
+        );
+        assert_eq!(count, 4);
     }
 
     #[test]

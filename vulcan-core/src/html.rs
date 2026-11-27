@@ -952,37 +952,78 @@ fn render_dql_task_html(
     if result.rows.is_empty() {
         return String::new();
     }
-    let file_column = result.columns.first().map_or("File", String::as_str);
-    let mut current_file = None::<String>;
     let mut rendered = String::from("<div class=\"dql-task-groups\">");
-    for row in &result.rows {
-        let file = row[file_column].as_str().unwrap_or_default().to_string();
-        if current_file.as_deref() != Some(file.as_str()) {
-            if current_file.is_some() {
-                rendered.push_str("</ul></section>");
-            }
-            current_file = Some(file.clone());
-            write!(
-                rendered,
-                "<section class=\"dql-task-group\"><h4>{}</h4><ul>",
-                escape_html_text(&file)
-            )
-            .expect("writing to string cannot fail");
-        }
-        let status = row["status"].as_str().unwrap_or(" ");
-        let text =
-            render_json_value_html(paths, &row["text"], source_path, env, state, diagnostics);
-        write!(
-            rendered,
-            "<li><span class=\"task-status\">[{status}]</span> {text}</li>"
-        )
-        .expect("writing to string cannot fail");
-    }
-    if current_file.is_some() {
-        rendered.push_str("</ul></section>");
-    }
+    render_task_layout_html(
+        &result.task_layout(),
+        0,
+        &mut rendered,
+        &mut |value, state, diagnostics| {
+            render_json_value_html(paths, value, source_path, env, state, diagnostics)
+        },
+        state,
+        diagnostics,
+    );
     rendered.push_str("</div>");
     rendered
+}
+
+/// A TASK result as Dataview's task view shows it: each group key as an
+/// `<h4>` (deeper for nested groups) over its tasks, and the tasks as one
+/// list with subtasks nested.
+fn render_task_layout_html(
+    layout: &crate::dql::DqlTaskLayout<'_>,
+    depth: usize,
+    rendered: &mut String,
+    value_html: &mut dyn FnMut(&Value, &mut HtmlRenderState, &mut [HtmlRenderDiagnostic]) -> String,
+    state: &mut HtmlRenderState,
+    diagnostics: &mut [HtmlRenderDiagnostic],
+) {
+    match layout {
+        crate::dql::DqlTaskLayout::Tasks(tasks) => {
+            render_task_items_html(tasks, rendered, value_html, state, diagnostics);
+        }
+        crate::dql::DqlTaskLayout::Groups(groups) => {
+            let level = (4 + depth).min(6);
+            for (key, inner) in groups {
+                let key_html = value_html(key, state, diagnostics);
+                write!(
+                    rendered,
+                    "<section class=\"dql-task-group\"><h{level}>{key_html}</h{level}>"
+                )
+                .expect("writing to string cannot fail");
+                render_task_layout_html(inner, depth + 1, rendered, value_html, state, diagnostics);
+                rendered.push_str("</section>");
+            }
+        }
+    }
+}
+
+fn render_task_items_html(
+    tasks: &[&Value],
+    rendered: &mut String,
+    value_html: &mut dyn FnMut(&Value, &mut HtmlRenderState, &mut [HtmlRenderDiagnostic]) -> String,
+    state: &mut HtmlRenderState,
+    diagnostics: &mut [HtmlRenderDiagnostic],
+) {
+    rendered.push_str("<ul class=\"contains-task-list\">");
+    for task in tasks {
+        let status = task["status"].as_str().unwrap_or(" ");
+        let text = value_html(&task["text"], state, diagnostics);
+        write!(
+            rendered,
+            "<li><span class=\"task-status\">[{}]</span> {text}",
+            escape_html_text(status)
+        )
+        .expect("writing to string cannot fail");
+        let children = task["children"]
+            .as_array()
+            .map_or_else(Vec::new, |children| children.iter().collect::<Vec<_>>());
+        if !children.is_empty() {
+            render_task_items_html(&children, rendered, value_html, state, diagnostics);
+        }
+        rendered.push_str("</li>");
+    }
+    rendered.push_str("</ul>");
 }
 
 fn render_dql_calendar_html(
