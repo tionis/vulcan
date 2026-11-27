@@ -3352,7 +3352,16 @@ function __vulcanFileTitle(path) {
 // Dataview's header canonicalization: letters, digits, `_`, `-`, and emoji
 // stay; anything else becomes a space, and runs of spaces collapse.
 function __vulcanNormalizeHeaderForLink(header) {
-  return String(header)
+  const text = String(header);
+  // Most headers are plain ASCII words, already canonical or needing no
+  // Unicode classes.
+  if (/^[A-Za-z0-9_\-]+(?: [A-Za-z0-9_\-]+)*$/.test(text)) {
+    return text;
+  }
+  if (/^[A-Za-z0-9_\- ]*$/.test(text)) {
+    return text.split(/ +/).join(" ").trim();
+  }
+  return text
     .replace(/[^\p{L}\p{N}_\-\p{Extended_Pictographic}‍️]/gu, " ")
     .split(/\s+/)
     .join(" ")
@@ -3363,11 +3372,19 @@ const __vulcanWikilinkPattern = /^(!?)\[\[([^\[\]]*?)\]\]$/u;
 
 // The Link a whole-string `[[wikilink]]` names, unresolved; null otherwise.
 function __vulcanParseWikilink(text) {
-  const match = typeof text === "string" ? __vulcanWikilinkPattern.exec(text) : null;
-  if (!match) {
+  // As __vulcanWikilinkPattern matches, without a regular expression:
+  // these are parsed for every list item.
+  if (typeof text !== "string" || !text.endsWith("]]")) {
     return null;
   }
-  let inner = match[2];
+  const embed = text.startsWith("![[");
+  if (!embed && !text.startsWith("[[")) {
+    return null;
+  }
+  let inner = text.slice(embed ? 3 : 2, -2);
+  if (inner.includes("[") || inner.includes("]")) {
+    return null;
+  }
   let display;
   let pipe = -1;
   while ((pipe = inner.indexOf("|", pipe + 1)) >= 0) {
@@ -3378,8 +3395,8 @@ function __vulcanParseWikilink(text) {
     inner = inner.substring(0, pipe);
     break;
   }
-  const link = Link.infer(inner.replace(/\\\|/g, "|"), false, display);
-  link.embed = match[1] === "!";
+  const link = Link.infer(inner.includes("\\|") ? inner.replace(/\\\|/g, "|") : inner, false, display);
+  link.embed = embed;
   return link;
 }
 
@@ -3389,13 +3406,30 @@ function __vulcanResolveLinkPath(target, origin) {
   if (!target) {
     return origin ?? target;
   }
+  // A note's own path names it: list items' links and sections do, and need
+  // no trip to the resolver.
+  if (target === origin || (origin && `${target}.md` === origin)) {
+    return origin;
+  }
   return __vulcan_resolve_link_path(String(target), origin ?? null) ?? target;
 }
 
 // A whole-string `[[wikilink]]` written in `origin` as a resolved Link.
+// While one note's list items are revived, the links they share (each
+// item's note, the sections it sits under) are parsed once, and every item
+// after the first gets its own copy.
+let __vulcanLinkMemo = null;
+
 function __vulcanResolvedLink(text, origin) {
+  const memo = __vulcanLinkMemo;
+  const known = memo === null ? undefined : memo.get(text);
+  if (known !== undefined) {
+    return known === null ? null : new Link(known);
+  }
   const link = __vulcanParseWikilink(text);
-  return link === null ? null : link.withPath(__vulcanResolveLinkPath(link.path, origin));
+  const resolved = link === null ? null : link.withPath(__vulcanResolveLinkPath(link.path, origin));
+  memo?.set(text, resolved);
+  return resolved;
 }
 
 // Field values as Dataview types them: whole-string dates, durations, and
@@ -3440,7 +3474,8 @@ function __vulcanReviveListItem(item, origin) {
     return item;
   }
   const revived = {};
-  for (const [key, value] of Object.entries(item)) {
+  for (const key in item) {
+    const value = item[key];
     if (key === "link" || key === "section" || key === "header") {
       revived[key] = typeof value === "string" ? __vulcanResolvedLink(value, origin) ?? value : value;
     } else if (key === "outlinks") {
@@ -3480,7 +3515,12 @@ function __vulcanReviveFileField(key, value, path) {
       });
     case "lists":
     case "tasks":
-      return __vulcanAsArray(value).map((item) => __vulcanReviveListItem(item, path));
+      __vulcanLinkMemo = new Map();
+      try {
+        return __vulcanAsArray(value).map((item) => __vulcanReviveListItem(item, path));
+      } finally {
+        __vulcanLinkMemo = null;
+      }
     default:
       return value;
   }
@@ -12518,6 +12558,57 @@ cpu_limit_ms = 25
                 }
                 other => panic!("expected table output, got {other:?}"),
             }
+        }
+
+        #[test]
+        fn dataviewjs_list_item_links_and_sections_name_their_note() {
+            let temp_dir = tempdir().expect("temp dir should be created");
+            let vault_root = temp_dir.path().join("vault");
+            for dir in [".vulcan", "Daily"] {
+                std::fs::create_dir_all(vault_root.join(dir)).expect("dir should be created");
+            }
+            fs::write(
+                vault_root.join("Daily/Day.md"),
+                "## To-Do  List\n- first\n- also\n## Café ☕ / plan\n- second [ref:: ![[Other\\|x]]]\n",
+            )
+            .expect("note should be written");
+            fs::write(vault_root.join("Other.md"), "# Other\n").expect("note should be written");
+            let paths = VaultPaths::new(&vault_root);
+            scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+
+            let result = evaluate_dataview_js_query(
+                &paths,
+                r#"
+                const lists = dv.page("Daily/Day").file.lists;
+                dv.paragraph(JSON.stringify(lists.map((item) => [
+                  item.link.path, item.section.path, item.section.subpath, item.section.type
+                ]).array()));
+                const ref = lists[2].ref;
+                dv.paragraph(JSON.stringify([ref?.path, ref?.embed]));
+                // Items under one heading share equal links, each its own.
+                dv.paragraph(JSON.stringify([
+                  lists[0].link !== lists[1].link, lists[0].link.equals(lists[1].link),
+                  lists[0].section !== lists[1].section, lists[0].section.equals(lists[1].section),
+                ]));
+                "#,
+                Some("Daily/Day.md"),
+            )
+            .expect("DataviewJS should evaluate");
+
+            let texts: Vec<&str> = result
+                .outputs
+                .iter()
+                .map(|output| match output {
+                    DataviewJsOutput::Paragraph { text } => text.as_str(),
+                    other => panic!("expected paragraphs, got {other:?}"),
+                })
+                .collect();
+            assert_eq!(
+                texts[0],
+                r#"[["Daily/Day.md","Daily/Day.md","To-Do List","header"],["Daily/Day.md","Daily/Day.md","To-Do List","header"],["Daily/Day.md","Daily/Day.md","Café ☕ plan","header"]]"#
+            );
+            assert_eq!(texts[1], r#"["Other|x",true]"#);
+            assert_eq!(texts[2], "[true,true,true,true]");
         }
 
         #[test]
