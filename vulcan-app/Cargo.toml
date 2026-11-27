@@ -14,8 +14,6 @@ web = ["dep:reqwest", "dep:roxmltree", "vulcan-core/web"]
 [dependencies]
 blake3.workspace = true
 base64.workspace = true
-chrono = { workspace = true, features = ["clock"] }
-chrono-tz.workspace = true
 jiff.workspace = true
 csv.workspace = true
 ed25519-dalek.workspace = true

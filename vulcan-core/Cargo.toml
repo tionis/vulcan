@@ -17,7 +17,6 @@ ammonia.workspace = true
 base64 = { workspace = true, optional = true }
 blake3.workspace = true
 chrono.workspace = true
-chrono-tz.workspace = true
 jiff.workspace = true
 iana-time-zone.workspace = true
 cel.workspace = true
@@ -54,8 +53,6 @@ zip.workspace = true
 rquickjs.workspace = true
 
 [dev-dependencies]
-# Tests stamp `Utc::now()`; the library itself takes the clock from callers.
-chrono = { workspace = true, features = ["clock"] }
 ed25519-dalek.workspace = true
 proptest.workspace = true
 

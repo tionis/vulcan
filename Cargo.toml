@@ -15,10 +15,11 @@ assert_cmd = "2.1.1"
 axum = { version = "0.8.9", features = ["json", "ws"] }
 base64 = "0.22.1"
 blake3 = "1.8.2"
+# Only for cel's timestamps and durations at the mdbase CEL boundary;
+# Vulcan's own time handling is jiff.
 chrono = { version = "0.4.44", default-features = false, features = ["std"] }
-chrono-tz = "0.10.4"
 iana-time-zone = "0.1.65"
-# Time zone database compiled in, as chrono-tz did, so Android and Termux
+# Time zone database compiled in so Android and Termux
 # resolve zones without a system zoneinfo directory.
 jiff = { version = "0.2.38", features = ["tzdb-bundle-always"] }
 cel = { version = "=0.15.0", default-features = false, features = ["chrono", "json", "regex"] }

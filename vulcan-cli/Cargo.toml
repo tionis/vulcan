@@ -22,7 +22,6 @@ vectors = ["vulcan-app/vectors", "vulcan-core/vectors", "vulcan-daemon/vectors"]
 web = ["vulcan-app/web", "vulcan-core/web", "vulcan-daemon/web"]
 
 [dependencies]
-chrono = { workspace = true, features = ["clock"] }
 jiff.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
