@@ -1201,7 +1201,7 @@ Links in `TABLE` columns and `LIST` values point at the notes they resolve to fr
 - **TABLE columns / LIST expressions → projections:** DQL column expressions compile to the same projection model used by Bases formulas. Support `AS "alias"` for column headers and `WITHOUT ID` to suppress the file link column.
 - **TASK queries:** Operate on the `list_items`/`tasks` tables rather than the `documents` table. Task-level fields (`status`, `checked`, `completed`, `fullyCompleted`) are synthesized by the query evaluator. Results are grouped by source note.
 - **CALENDAR queries:** Require a date-valued field per note. The CLI rendering shows a date-grouped list; calendar grid rendering is a WebUI concern.
-- **GROUP BY:** Produces `{ key, rows }` result objects. The evaluator must support `rows.field` access (extracts a list of that field from all grouped rows) and aggregation functions over `rows`.
+- **GROUP BY:** Produces `{ key, rows }` result objects. The evaluator must support `rows.field` access (extracts a list of that field from all grouped rows) and aggregation functions over `rows`. Because a group's rows come from different notes, a relative link (`[[../People/Sven]]`) in a row or the key resolves when grouping, against the note it was written in. As in Dataview, links compare, sort, and group by target (path, then heading or block), not by display text, so `[[A|x]] = [[A]]`.
 - **FLATTEN:** Denormalizes arrays into individual rows. Each element becomes a separate result row inheriting all non-flattened fields from its parent. Multiple FLATTEN clauses compose sequentially.
 - **LIMIT:** Applied after all other data commands.
 

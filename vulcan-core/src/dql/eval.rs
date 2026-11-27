@@ -1353,6 +1353,7 @@ fn apply_group_by(
     let mut decorated = Vec::with_capacity(rows.len());
 
     for row in rows {
+        let source_path = row.note.document_path.clone();
         let key = match row.evaluate(&named_expr.expr, note_lookup, env) {
             Ok(value) => value,
             Err(error) => recover_unsupported_feature(
@@ -1373,7 +1374,12 @@ fn apply_group_by(
                 Value::Null,
             )?,
         };
-        decorated.push((key, row));
+        // A group's rows come from different notes, so a relative link
+        // resolves now, against the note it was written in.
+        decorated.push((
+            absolutize_relative_links(key, &source_path, note_lookup),
+            row,
+        ));
     }
 
     decorated.sort_by(|left, right| {
@@ -1384,7 +1390,8 @@ fn apply_group_by(
     let mut grouped_rows: Vec<ExecutionRow> = Vec::new();
     let mut group_index = 0_i64;
     for (key, row) in decorated {
-        let row_data = row.data_object();
+        let row_data =
+            absolutize_relative_links(row.data_object(), &row.note.document_path, note_lookup);
         if let Some(last_group) = grouped_rows.last_mut() {
             let same_key = last_group
                 .fields()
@@ -1656,6 +1663,36 @@ fn resolve_projected_links(value: Value, source_path: &str, lookup: &dyn NoteLoo
             object
                 .into_iter()
                 .map(|(key, item)| (key, resolve_projected_links(item, source_path, lookup)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// `value` with each link whose target is relative (`./`, `../`) pointing
+/// at the note it resolves to from `source_path`; other links stay as
+/// written.
+fn absolutize_relative_links(value: Value, source_path: &str, lookup: &dyn NoteLookup) -> Value {
+    match value {
+        Value::String(text) => {
+            let relative = crate::expression::functions::parse_wikilink(&text)
+                .is_some_and(|link| link.path.starts_with("./") || link.path.starts_with("../"));
+            if relative {
+                Value::String(resolve_link_text(&text, source_path, lookup).unwrap_or(text))
+            } else {
+                Value::String(text)
+            }
+        }
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|item| absolutize_relative_links(item, source_path, lookup))
+                .collect(),
+        ),
+        Value::Object(object) => Value::Object(
+            object
+                .into_iter()
+                .map(|(key, item)| (key, absolutize_relative_links(item, source_path, lookup)))
                 .collect(),
         ),
         other => other,
@@ -2629,6 +2666,53 @@ LIMIT 1"#,
 
         let list = evaluate_dql(&paths, r#"LIST who FROM "a""#, None).expect("DQL should evaluate");
         assert_eq!(list.rows[0]["value"], "[[People/Sven]]");
+    }
+
+    #[test]
+    fn grouped_rows_resolve_relative_links_from_their_own_notes() {
+        let temp_dir = tempdir().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
+        for dir in ["People", "a/b", "c"] {
+            std::fs::create_dir_all(vault_root.join(dir)).expect("directory");
+        }
+        std::fs::write(vault_root.join("People/Sven.md"), "role:: dev\n").expect("person");
+        // The same person, written relative to two different folders.
+        std::fs::write(
+            vault_root.join("a/b/One.md"),
+            "kind:: debt\nwho:: [[../../People/Sven]]\n",
+        )
+        .expect("first note");
+        std::fs::write(
+            vault_root.join("c/Two.md"),
+            "kind:: debt\nwho:: [[../People/Sven|Sven]]\n",
+        )
+        .expect("second note");
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+
+        let grouped = evaluate_dql(
+            &paths,
+            "TABLE rows.who AS who, rows.who.role AS role WHERE kind GROUP BY kind",
+            None,
+        )
+        .expect("DQL should evaluate");
+        assert_eq!(grouped.rows.len(), 1);
+        assert_eq!(
+            grouped.rows[0]["who"],
+            serde_json::json!(["[[People/Sven]]", "[[People/Sven|Sven]]"])
+        );
+        assert_eq!(grouped.rows[0]["role"], serde_json::json!(["dev", "dev"]));
+
+        // Both point at one note, so they make one group, as in Dataview.
+        let by_person = evaluate_dql(
+            &paths,
+            "TABLE length(rows) AS n WHERE who GROUP BY who",
+            None,
+        )
+        .expect("DQL should evaluate");
+        assert_eq!(by_person.rows.len(), 1);
+        assert_eq!(by_person.rows[0]["n"], 2);
     }
 
     #[test]

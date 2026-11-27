@@ -731,6 +731,9 @@ fn values_equal(left: &Value, right: &Value) -> bool {
     if let Some(ordering) = compare_duration_like_values(left, right) {
         return ordering == std::cmp::Ordering::Equal;
     }
+    if let Some(ordering) = compare_link_values(left, right) {
+        return ordering == std::cmp::Ordering::Equal;
+    }
     match (left, right) {
         (Value::Null, Value::Null) => true,
         (Value::Bool(a), Value::Bool(b)) => a == b,
@@ -754,6 +757,9 @@ pub(crate) fn compare_values(left: &Value, right: &Value) -> Option<std::cmp::Or
     if let Some(ordering) = compare_duration_like_values(left, right) {
         return Some(ordering);
     }
+    if let Some(ordering) = compare_link_values(left, right) {
+        return Some(ordering);
+    }
     match (left, right) {
         (Value::Number(a), Value::Number(b)) => a
             .as_f64()
@@ -763,6 +769,23 @@ pub(crate) fn compare_values(left: &Value, right: &Value) -> Option<std::cmp::Or
         (Value::Bool(a), Value::Bool(b)) => Some(a.cmp(b)),
         _ => None,
     }
+}
+
+/// Dataview's link order: by path, then kind (file, heading, block), then
+/// subpath; display text and embedding do not count, so `[[A|x]]` equals
+/// `[[A]]`.
+fn compare_link_values(left: &Value, right: &Value) -> Option<std::cmp::Ordering> {
+    let (Value::String(left), Value::String(right)) = (left, right) else {
+        return None;
+    };
+    let left = parse_wikilink(left)?;
+    let right = parse_wikilink(right)?;
+    Some(
+        left.path
+            .cmp(&right.path)
+            .then_with(|| left.link_type.cmp(right.link_type))
+            .then_with(|| left.subpath.cmp(&right.subpath)),
+    )
 }
 
 fn compare_date_like_values(left: &Value, right: &Value) -> Option<std::cmp::Ordering> {
@@ -1329,6 +1352,28 @@ mod tests {
             ),
             Value::String("2026-04-18 00:00".to_string())
         );
+    }
+
+    #[test]
+    fn links_compare_by_target_as_in_dataview() {
+        let link = |text: &str| Value::String(text.to_string());
+        let equal = Some(std::cmp::Ordering::Equal);
+        assert_eq!(compare_values(&link("[[A|shown]]"), &link("[[A]]")), equal);
+        assert_eq!(compare_values(&link("![[A]]"), &link("[[A]]")), equal);
+        assert_eq!(
+            compare_values(&link("[[A]]"), &link("[[A#Heading]]")),
+            Some(std::cmp::Ordering::Less),
+            "a file link sorts before heading links by kind"
+        );
+        assert_eq!(
+            compare_values(&link("[[A#One]]"), &link("[[A#Two|x]]")),
+            Some(std::cmp::Ordering::Less)
+        );
+        assert_eq!(
+            compare_values(&link("[[B|a]]"), &link("[[A|z]]")),
+            Some(std::cmp::Ordering::Greater)
+        );
+        assert_eq!(eval("[[A|shown]] = [[A]]"), Value::Bool(true));
     }
 
     #[test]
