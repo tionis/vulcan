@@ -4260,18 +4260,36 @@ function buildDvFunctions(dv) {
       );
     },
     display(value) {
-      return __vulcanVectorizeUnary(value, (item) =>
-        item == null ? null : __vulcanRenderScalar(item)
-      );
+      // As Dataview: nothing for null, a list joined with commas.
+      const display = (item) => {
+        if (item == null) {
+          return "";
+        }
+        const items = item instanceof DataArray ? item.values : item;
+        return Array.isArray(items) ? items.map(display).join(", ") : __vulcanRenderScalar(item);
+      };
+      return display(value);
     },
-    hash(seed, text = "", variant = 0) {
-      const input = `${seed}|${text}|${variant}`;
-      let hash = 2166136261;
-      for (const character of input) {
-        hash ^= character.charCodeAt(0);
-        hash = Math.imul(hash, 16777619);
+    hash(seed, text, variant) {
+      // Dataview's cyrb53, with a numeric second argument as the variant.
+      if (typeof text === "number" && variant === undefined) {
+        variant = text;
+        text = "";
       }
-      return `00000000${(hash >>> 0).toString(16)}`.slice(-8);
+      const input = `${seed ?? ""}${text ?? ""}`;
+      const salt = typeof variant === "number" ? variant : 0;
+      let h1 = 0xdeadbeef ^ salt;
+      let h2 = 0x41c6ce57 ^ salt;
+      for (let i = 0; i < input.length; i++) {
+        const ch = input.charCodeAt(i);
+        h1 = Math.imul(h1 ^ ch, 2654435761);
+        h2 = Math.imul(h2 ^ ch, 1597334677);
+      }
+      h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507);
+      h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+      h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507);
+      h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+      return 4294967296 * (2097151 & h2) + (h1 >>> 0);
     },
     currencyformat(value, currency = "USD") {
       return __vulcanVectorizeBinary(
@@ -12500,6 +12518,42 @@ cpu_limit_ms = 25
                 }
                 other => panic!("expected table output, got {other:?}"),
             }
+        }
+
+        #[test]
+        fn dataviewjs_hash_and_display_match_dataview() {
+            let temp_dir = tempdir().expect("temp dir should be created");
+            let vault_root = temp_dir.path().join("vault");
+            std::fs::create_dir_all(vault_root.join(".vulcan"))
+                .expect(".vulcan dir should be created");
+            fs::write(vault_root.join("Note.md"), "# Note\n").expect("note should be written");
+            let paths = VaultPaths::new(&vault_root);
+            scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+
+            // Values from Dataview's own functions.test.ts.
+            let result = evaluate_dataview_js_query(
+                &paths,
+                r#"
+                dv.paragraph(JSON.stringify([
+                  dv.func.hash("2024-03-17", ""),
+                  dv.func.hash("2024-03-17", 2),
+                  dv.func.hash("2024-03-17", "Home"),
+                  dv.func.hash("2024-03-17", "note a1", 21),
+                  dv.func.display(null),
+                  dv.func.display(["a", null, 2])
+                ]));
+                "#,
+                Some("Note.md"),
+            )
+            .expect("DataviewJS should evaluate");
+
+            let DataviewJsOutput::Paragraph { text } = &result.outputs[0] else {
+                panic!("expected a paragraph, got {:?}", result.outputs);
+            };
+            assert_eq!(
+                text,
+                r#"[3259376374957153,271608741894590,3041844187830523,1143088188331616,"","a, , 2"]"#
+            );
         }
 
         #[test]

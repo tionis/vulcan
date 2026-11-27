@@ -1,6 +1,5 @@
 use std::fmt::Write;
 
-use blake3::Hasher;
 use regex::Regex;
 use serde_json::Value;
 
@@ -341,6 +340,9 @@ fn func_choice(args: &[Expr], ctx: &EvalContext) -> Result<Value, String> {
 fn func_display(args: &[Expr], ctx: &EvalContext) -> Result<Value, String> {
     let expr = args.first();
     let value = eval_arg(args, 0, ctx)?;
+    if value.is_null() {
+        return Ok(Value::String(String::new()));
+    }
     Ok(Value::String(render_value(
         expr,
         &value,
@@ -348,19 +350,43 @@ fn func_display(args: &[Expr], ctx: &EvalContext) -> Result<Value, String> {
     )))
 }
 
+/// Dataview's `hash(seed, [text], [variant])`: cyrb53 over the seed and
+/// text, with a numeric variant as the hash seed.
 fn func_hash(args: &[Expr], ctx: &EvalContext) -> Result<Value, String> {
     let values = eval_all_args(args, ctx)?;
-    let mut hasher = Hasher::new();
-    for value in &values {
-        hasher.update(render_value(None, value, RenderMode::String).as_bytes());
-        hasher.update(&[0]);
+    let text_of = |value: Option<&Value>| match value {
+        None | Some(Value::Null) => String::new(),
+        Some(value) => render_value(None, value, RenderMode::String),
+    };
+    let (input, variant) = match values.as_slice() {
+        [seed, Value::Number(variant)] => (text_of(Some(seed)), variant.as_f64()),
+        [seed, text, Value::Number(variant), ..] => {
+            (text_of(Some(seed)) + &text_of(Some(text)), variant.as_f64())
+        }
+        _ => (text_of(values.first()) + &text_of(values.get(1)), None),
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    let seed = variant
+        .filter(|value| value.is_finite())
+        // JavaScript's ToUint32: wrap modulo 2^32.
+        .map_or(0, |value| (value.trunc() as i64).cast_unsigned() as u32);
+    Ok(Value::Number(cyrb53(&input, seed).into()))
+}
+
+/// bryc's cyrb53, as Dataview's `util/hash.ts` computes it over UTF-16
+/// code units.
+pub(crate) fn cyrb53(text: &str, seed: u32) -> u64 {
+    let mut h1: u32 = 0xdead_beef ^ seed;
+    let mut h2: u32 = 0x41c6_ce57 ^ seed;
+    for unit in text.encode_utf16() {
+        h1 = (h1 ^ u32::from(unit)).wrapping_mul(2_654_435_761);
+        h2 = (h2 ^ u32::from(unit)).wrapping_mul(1_597_334_677);
     }
-    let bytes = hasher.finalize();
-    let mut raw = [0_u8; 8];
-    raw.copy_from_slice(&bytes.as_bytes()[..8]);
-    let value = u64::from_le_bytes(raw) % 9_000_000_000_000_000;
-    let value = i64::try_from(value).expect("bounded hash value should fit in i64");
-    Ok(Value::Number(value.into()))
+    h1 = (h1 ^ (h1 >> 16)).wrapping_mul(2_246_822_507);
+    h1 ^= (h2 ^ (h2 >> 13)).wrapping_mul(3_266_489_909);
+    h2 = (h2 ^ (h2 >> 16)).wrapping_mul(2_246_822_507);
+    h2 ^= (h1 ^ (h1 >> 13)).wrapping_mul(3_266_489_909);
+    4_294_967_296 * u64::from(2_097_151 & h2) + u64::from(h1)
 }
 
 fn func_currencyformat(args: &[Expr], ctx: &EvalContext) -> Result<Value, String> {
@@ -1728,7 +1754,7 @@ pub fn parse_date_string(s: &str) -> Option<i64> {
         return None;
     }
 
-    let (hour, minute, second, offset_ms) = if let Some(t) = time_part {
+    let (hour, minute, second_ms, offset_ms) = if let Some(t) = time_part {
         let (time_text, offset_ms) = parse_time_zone_suffix(t)?;
         let mut tparts = time_text.split(':');
         let h: i64 = tparts
@@ -1739,18 +1765,27 @@ pub fn parse_date_string(s: &str) -> Option<i64> {
             .next()
             .and_then(|part| part.parse().ok())
             .unwrap_or(0);
-        let sec: i64 = tparts
-            .next()
-            .and_then(|part| part.split('.').next()?.parse().ok())
-            .unwrap_or(0);
-        (h, m, sec, offset_ms)
+        let seconds = tparts.next().unwrap_or("0");
+        let (whole, fraction) = seconds.split_once('.').unwrap_or((seconds, ""));
+        let sec: i64 = whole.parse().unwrap_or(0);
+        // Milliseconds, as Luxon reads a fraction: its first three digits.
+        let millis = if fraction.is_empty() {
+            0
+        } else if fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+            format!("{:0<3}", &fraction[..fraction.len().min(3)])
+                .parse()
+                .unwrap_or(0)
+        } else {
+            return None;
+        };
+        (h, m, sec * 1_000 + millis, offset_ms)
     } else {
         (0, 0, 0, 0)
     };
 
     // Simplified days-since-epoch calculation (not accounting for leap seconds)
     let days = days_from_civil(year, month, day);
-    Some(days * 86_400_000 + hour * 3_600_000 + minute * 60_000 + second * 1_000 - offset_ms)
+    Some(days * 86_400_000 + hour * 3_600_000 + minute * 60_000 + second_ms - offset_ms)
 }
 
 /// Parse a Dataview-style date string into milliseconds since epoch.

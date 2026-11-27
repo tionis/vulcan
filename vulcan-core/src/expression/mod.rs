@@ -7,6 +7,9 @@ pub mod parse;
 pub mod token;
 pub mod value;
 
+#[cfg(test)]
+mod dataview_reference;
+
 use ast::Expr;
 use parse::Parser;
 

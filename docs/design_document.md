@@ -1148,7 +1148,9 @@ Vulcan must implement the full Dataview function library. Functions automaticall
 
 **Date/duration:** `dateformat(date, string)`, `durationformat(duration, string)`, `striptime(date)`, `localtime(date)`. Format strings use Luxon's `toFormat` tokens in English (`yyyy`, `MMMM`, `dd`, `EEEE`, `h`, `a`, `HH`, `mm`, `ss`, `o`, `W`, `kkkk`, `T`, `DDD`, and so on), with text in single quotes taken literally; `YYYY` and `DD` keep their year and day meanings for older Vulcan formats.
 
-**Utility:** `default(field, value)` (null coalescing, vectorizes), `ldefault(list, value)` (non-vectorizing), `choice(bool, left, right)` (ternary), `display(any)`, `hash(seed, [text], [variant])`, `currencyformat(number, [currency])`, `meta(link)` (returns link metadata: `.path`, `.display`, `.embed`, `.type`, `.subpath`)
+**Utility:** `default(field, value)` (null coalescing, vectorizes), `ldefault(list, value)` (non-vectorizing), `choice(bool, left, right)` (ternary), `display(any)` (empty for null), `hash(seed, [text], [variant])` (Dataview's cyrb53, so values match Dataview's), `currencyformat(number, [currency])`, `meta(link)` (returns link metadata: `.path`, `.display`, `.embed`, `.type`, `.subpath`)
+
+Lambdas can be called in place, as in Dataview: `((a, b) => a + b)(1, 2)`. Dataview's own expression tests (`src/test/function/`) run against this evaluator as `vulcan-core/src/expression/dataview_reference/`, regenerated with `scripts/generate_dataview_reference_cases.py`; the one listed divergence is that a date difference is milliseconds, without the calendar units Luxon gives it.
 
 ### Dataview Query Language (DQL)
 

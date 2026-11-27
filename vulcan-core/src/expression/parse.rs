@@ -9,6 +9,98 @@ pub struct Parser<'a> {
     recursion_depth: usize,
 }
 
+/// A lambda applied to arguments, as its body with each parameter
+/// replaced by its argument (missing ones by null). Arguments are pure
+/// expressions, so this reads as Dataview's call does.
+fn apply_lambda(params: &[String], body: Expr, args: Vec<Expr>) -> Result<Expr, String> {
+    let mut args = args.into_iter();
+    let bindings: Vec<(String, Expr)> = params
+        .iter()
+        .map(|param| (param.clone(), args.next().unwrap_or(Expr::Null)))
+        .collect();
+    let mut free = Vec::new();
+    for (_, arg) in &bindings {
+        collect_identifiers(arg, &mut free);
+    }
+    substitute(body, &bindings, &free)
+}
+
+fn collect_identifiers(expr: &Expr, names: &mut Vec<String>) {
+    match expr {
+        Expr::Identifier(name) => names.push(name.clone()),
+        Expr::Array(items) | Expr::FunctionCall(_, items) => {
+            for item in items {
+                collect_identifiers(item, names);
+            }
+        }
+        Expr::Object(entries) => {
+            for (_, item) in entries {
+                collect_identifiers(item, names);
+            }
+        }
+        Expr::FieldAccess(base, _) | Expr::UnaryOp(_, base) | Expr::Lambda(_, base) => {
+            collect_identifiers(base, names);
+        }
+        Expr::IndexAccess(left, right) | Expr::BinaryOp(left, _, right) => {
+            collect_identifiers(left, names);
+            collect_identifiers(right, names);
+        }
+        Expr::MethodCall(base, _, args) => {
+            collect_identifiers(base, names);
+            for arg in args {
+                collect_identifiers(arg, names);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `expr` with each bound name replaced; `free` are the names the
+/// replacements use, which an inner lambda's parameters must not capture.
+fn substitute(expr: Expr, bindings: &[(String, Expr)], free: &[String]) -> Result<Expr, String> {
+    let all = |items: Vec<Expr>| -> Result<Vec<Expr>, String> {
+        items
+            .into_iter()
+            .map(|item| substitute(item, bindings, free))
+            .collect()
+    };
+    let one = |item: Box<Expr>| -> Result<Box<Expr>, String> {
+        Ok(Box::new(substitute(*item, bindings, free)?))
+    };
+    Ok(match expr {
+        Expr::Identifier(name) => bindings
+            .iter()
+            .find(|(param, _)| *param == name)
+            .map_or(Expr::Identifier(name), |(_, arg)| arg.clone()),
+        Expr::Array(items) => Expr::Array(all(items)?),
+        Expr::Object(entries) => Expr::Object(
+            entries
+                .into_iter()
+                .map(|(key, item)| Ok((key, substitute(item, bindings, free)?)))
+                .collect::<Result<_, String>>()?,
+        ),
+        Expr::FieldAccess(base, field) => Expr::FieldAccess(one(base)?, field),
+        Expr::IndexAccess(base, index) => Expr::IndexAccess(one(base)?, one(index)?),
+        Expr::BinaryOp(left, op, right) => Expr::BinaryOp(one(left)?, op, one(right)?),
+        Expr::UnaryOp(op, inner) => Expr::UnaryOp(op, one(inner)?),
+        Expr::FunctionCall(name, args) => Expr::FunctionCall(name, all(args)?),
+        Expr::MethodCall(base, name, args) => Expr::MethodCall(one(base)?, name, all(args)?),
+        Expr::Lambda(params, body) => {
+            if params.iter().any(|param| free.contains(param)) {
+                return Err("a lambda argument would be captured by an inner lambda".to_string());
+            }
+            // An inner parameter of the same name hides the outer one.
+            let inner: Vec<(String, Expr)> = bindings
+                .iter()
+                .filter(|(name, _)| !params.contains(name))
+                .cloned()
+                .collect();
+            Expr::Lambda(params, Box::new(substitute(*body, &inner, free)?))
+        }
+        other => other,
+    })
+}
+
 impl<'a> Parser<'a> {
     pub fn new(source: &'a str) -> Result<Self, String> {
         ensure_query_input(source)?;
@@ -192,6 +284,16 @@ impl<'a> Parser<'a> {
                     self.expect(&Token::RBracket)?;
                     expr = Expr::IndexAccess(Box::new(expr), Box::new(index));
                 }
+                // Dataview calls a lambda in place: `((a, b) => a + b)(1, 2)`.
+                Token::LParen if matches!(expr, Expr::Lambda(..)) => {
+                    self.advance()?; // consume `(`
+                    let args = self.parse_args()?;
+                    self.expect(&Token::RParen)?;
+                    let Expr::Lambda(params, body) = expr else {
+                        unreachable!("matched a lambda");
+                    };
+                    expr = apply_lambda(&params, *body, args)?;
+                }
                 _ => break,
             }
         }
@@ -341,6 +443,19 @@ mod tests {
 
     fn parse(input: &str) -> Expr {
         Parser::new(input).unwrap().parse().unwrap()
+    }
+
+    #[test]
+    fn lambdas_called_in_place_apply_their_arguments() {
+        assert_eq!(parse("((a, b) => a + b)(1, 2)"), parse("1 + 2"));
+        // A missing argument is null; an inner parameter hides the outer.
+        assert_eq!(parse("((a, b) => b)(1)"), Expr::Null);
+        assert_eq!(parse("((a) => (a) => a)(1)"), parse("(a) => a"));
+        // An argument an inner lambda would capture is refused, not misread.
+        assert!(Parser::new("((a) => (b) => a + b)(b)")
+            .unwrap()
+            .parse()
+            .is_err());
     }
 
     #[test]
