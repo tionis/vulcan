@@ -345,6 +345,23 @@ fn inline_field_markdown(source: &str, field: &RenderedInlineField<'_>) -> Strin
     }
 }
 
+/// Whether rendering `parsed` reads the whole note universe.
+fn needs_note_index(parsed: &ParsedDocument) -> bool {
+    !parsed.inline_expressions.is_empty()
+        || !parsed.tasks_blocks.is_empty()
+        || !parsed.numerals_blocks.is_empty()
+        || !parsed.inline_numerals.is_empty()
+        || !parsed.meta_bind_fields.is_empty()
+        || parsed.links.iter().any(|link| {
+            link.link_kind == LinkKind::Embed
+                && link.is_note_embed
+                && !link
+                    .target_path_candidate
+                    .as_deref()
+                    .is_some_and(is_base_path)
+        })
+}
+
 fn has_dynamic_content(parsed: &ParsedDocument) -> bool {
     !parsed.inline_fields.is_empty()
         || parsed
@@ -1015,14 +1032,11 @@ impl EvaluatedMarkdownRenderer {
                 diagnostics: Vec::new(),
             };
         }
-        let note_index = self.note_index.get_or_init(|| match options.guard {
-            Some(guard) => load_note_index_with_guard(&self.paths, guard).ok(),
-            None => load_note_index(&self.paths).ok(),
-        });
+        let note_index = self.note_index_for(&parsed, options.guard);
         let ctx = DynamicContentContext {
             paths: &self.paths,
             config: &self.config,
-            note_index: note_index.as_ref(),
+            note_index,
             guard: options.guard,
             permission_profile: options.permission_profile,
             dataview_js: options.dataview_js,
@@ -1108,14 +1122,11 @@ impl EvaluatedMarkdownRenderer {
                 })
                 .collect();
         }
-        let note_index = self.note_index.get_or_init(|| match options.guard {
-            Some(guard) => load_note_index_with_guard(&self.paths, guard).ok(),
-            None => load_note_index(&self.paths).ok(),
-        });
+        let note_index = self.note_index_for(&parsed, options.guard);
         let ctx = DynamicContentContext {
             paths: &self.paths,
             config: &self.config,
-            note_index: note_index.as_ref(),
+            note_index,
             guard: options.guard,
             permission_profile: options.permission_profile,
             dataview_js: options.dataview_js,
@@ -1155,6 +1166,26 @@ impl EvaluatedMarkdownRenderer {
             .collect()
     }
 
+    /// The note universe, loaded only for what reads it: inline expressions,
+    /// Tasks blocks, Meta Bind fields, Numerals, and note embeds. DQL blocks
+    /// plan their own reads without it, so a note with only queries never
+    /// loads every note; once loaded, every later render shares it.
+    fn note_index_for(
+        &self,
+        parsed: &ParsedDocument,
+        guard: Option<&dyn PermissionGuard>,
+    ) -> Option<&HashMap<String, NoteRecord>> {
+        if !needs_note_index(parsed) {
+            return self.note_index.get().and_then(Option::as_ref);
+        }
+        self.note_index
+            .get_or_init(|| match guard {
+                Some(guard) => load_note_index_with_guard(&self.paths, guard).ok(),
+                None => load_note_index(&self.paths).ok(),
+            })
+            .as_ref()
+    }
+
     fn render_nested(
         &self,
         source: &str,
@@ -1169,14 +1200,11 @@ impl EvaluatedMarkdownRenderer {
                 diagnostics: Vec::new(),
             };
         }
-        let note_index = self.note_index.get_or_init(|| match options.guard {
-            Some(guard) => load_note_index_with_guard(&self.paths, guard).ok(),
-            None => load_note_index(&self.paths).ok(),
-        });
+        let note_index = self.note_index_for(&parsed, options.guard);
         let ctx = DynamicContentContext {
             paths: &self.paths,
             config: &self.config,
-            note_index: note_index.as_ref(),
+            note_index,
             guard: options.guard,
             permission_profile: options.permission_profile,
             dataview_js: options.dataview_js,
@@ -1201,7 +1229,7 @@ impl EvaluatedMarkdownRenderer {
                         .map(|replacement| (region.start, region.end, replacement))
                 }),
         );
-        if let (Some(source_path), Some(note_index)) = (source_path, note_index.as_ref()) {
+        if let (Some(source_path), Some(note_index)) = (source_path, note_index) {
             for link in &parsed.links {
                 if link.link_kind != LinkKind::Embed
                     || !link.is_note_embed
@@ -1990,6 +2018,18 @@ fn base_row_item(row: &BasesRow) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_reads_every_note_loads_the_note_index() {
+        let needs =
+            |source: &str| needs_note_index(&parse_document(source, &VaultConfig::default()));
+        assert!(!needs("```dataview\nLIST\n```\n"));
+        assert!(!needs("![[View.base]]\n"));
+        assert!(!needs("key:: value\n"));
+        assert!(needs("`= this.key`\n"));
+        assert!(needs("```tasks\nnot done\n```\n"));
+        assert!(needs("![[Other note]]\n"));
+    }
     use serde_json::json;
 
     fn region(start: usize, end: usize, outcome: DynamicOutcome) -> DynamicRegion {
