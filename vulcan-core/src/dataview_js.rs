@@ -1642,6 +1642,19 @@ function __vulcanNormalizeComparable(value) {
   return value;
 }
 
+// A value for a rendered table cell or list item: dates and durations as
+// Dataview shows them (the vault's date or date-time format, or the
+// duration's text), at any depth of a list; everything else plain.
+function __vulcanRenderedValue(value) {
+  if (value instanceof VulcanDateTime || value instanceof VulcanDuration) {
+    return __vulcanValueToString(value);
+  }
+  if (value instanceof DataArray || Array.isArray(value)) {
+    return __vulcanAsArray(value).map(__vulcanRenderedValue);
+  }
+  return __vulcanPlain(value);
+}
+
 function __vulcanPlain(value) {
   if (typeof value === "function") {
     return "[function " + (value.name || "anonymous") + "]";
@@ -3300,7 +3313,10 @@ function __vulcanValueToString(value, recursive = false) {
         : __vulcanDataviewSettings.defaultDateTimeFormat
     );
   }
-  if (value instanceof VulcanDuration || value.__vulcanDuration === true) {
+  if (value instanceof VulcanDuration) {
+    return __vulcanMinimalDuration(value);
+  }
+  if (value.__vulcanDuration === true) {
     return String(value);
   }
   if (value instanceof DataArray || Array.isArray(value)) {
@@ -4128,11 +4144,11 @@ const dv = {
     return result.value;
   },
   table(headers, rows) {
-    const normalizedRows = __vulcanAsArray(rows).map((row) => __vulcanAsArray(row).map(__vulcanPlain));
+    const normalizedRows = __vulcanAsArray(rows).map((row) => __vulcanAsArray(row).map(__vulcanRenderedValue));
     __vulcan_emit(JSON.stringify({ kind: "table", headers: __vulcanAsArray(headers).map(String), rows: normalizedRows }));
   },
   list(items) {
-    __vulcan_emit(JSON.stringify({ kind: "list", items: __vulcanAsArray(items).map(__vulcanPlain) }));
+    __vulcan_emit(JSON.stringify({ kind: "list", items: __vulcanAsArray(items).map(__vulcanRenderedValue) }));
   },
   // As in Dataview, tasks are grouped by file unless `groupByFile` is
   // false, and a task whose parent is also listed shows only beneath it.
@@ -10095,6 +10111,44 @@ globalThis.this = dv.current();
             assert_eq!(value["dueDate"], 4);
             assert_eq!(value["emoji"], "gifts");
             assert_eq!(value["accented"], "un jeu de console");
+        }
+
+        #[test]
+        fn dataviewjs_table_and_list_cells_show_dates_as_dataview_does() {
+            let temp_dir = tempdir().expect("temp dir should be created");
+            let vault_root = temp_dir.path().join("vault");
+            copy_fixture_vault("dataview", &vault_root);
+            let paths = VaultPaths::new(&vault_root);
+            scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+
+            let result = evaluate_dataview_js_query(
+                &paths,
+                r#"
+                const day = dv.date("2026-10-05");
+                const moment = dv.date("2026-10-05T14:30");
+                dv.table(["Day", "When", "Both"], [[day, moment, [day, dv.duration("2 hours")]]]);
+                dv.list([day]);
+                "#,
+                Some("Dashboard.md"),
+            )
+            .expect("DataviewJS should evaluate");
+
+            assert_eq!(
+                result.outputs,
+                vec![
+                    DataviewJsOutput::Table {
+                        headers: vec!["Day".to_string(), "When".to_string(), "Both".to_string()],
+                        rows: vec![vec![
+                            Value::String("October 05, 2026".to_string()),
+                            Value::String("2:30 PM - October 05, 2026".to_string()),
+                            serde_json::json!(["October 05, 2026", "2 hours"]),
+                        ]],
+                    },
+                    DataviewJsOutput::List {
+                        items: vec![Value::String("October 05, 2026".to_string())],
+                    },
+                ]
+            );
         }
 
         #[test]
