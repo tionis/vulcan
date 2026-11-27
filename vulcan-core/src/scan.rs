@@ -2849,7 +2849,7 @@ fn insert_task_property_json_value(
     Ok(())
 }
 
-fn extract_task_text_properties(text: &str) -> Vec<(String, String)> {
+pub(crate) fn extract_task_text_properties(text: &str) -> Vec<(String, String)> {
     let mut properties = Vec::new();
 
     for (key, markers) in [

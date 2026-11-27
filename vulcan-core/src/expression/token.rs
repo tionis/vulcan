@@ -234,7 +234,9 @@ impl<'a> Tokenizer<'a> {
                 self.last_was_value = true;
                 token
             }
-            _ if is_ident_start(ch) => {
+            _ if is_ident_start(ch)
+                || (!ch.is_ascii() && identifier_end(self.source, self.pos).is_some()) =>
+            {
                 let token = self.read_identifier();
                 self.last_was_value = matches!(
                     token,
@@ -360,7 +362,7 @@ impl<'a> Tokenizer<'a> {
                 time_end += 1;
             }
             if saw_digit {
-                end = time_end;
+                end = bracketed_zone_end(bytes, time_end);
             }
         }
 
@@ -444,21 +446,7 @@ impl<'a> Tokenizer<'a> {
 
     fn read_identifier(&mut self) -> Token {
         let start = self.pos;
-        while self.pos < self.bytes.len() && is_ident_continue(self.bytes[self.pos]) {
-            // Allow hyphens only between alphanumeric chars (not trailing)
-            if self.bytes[self.pos] == b'-' {
-                if self.pos + 1 < self.bytes.len()
-                    && is_ident_continue(self.bytes[self.pos + 1])
-                    && self.bytes[self.pos + 1] != b'-'
-                {
-                    self.pos += 1;
-                } else {
-                    break;
-                }
-            } else {
-                self.pos += 1;
-            }
-        }
+        self.pos = identifier_end(self.source, start).unwrap_or(start + 1);
         let text = &self.source[start..self.pos];
         match text {
             "null" => Token::Null,
@@ -505,6 +493,70 @@ fn utf8(bytes: Vec<u8>) -> String {
 
 fn is_ident_start(ch: u8) -> bool {
     ch.is_ascii_alphabetic() || ch == b'_'
+}
+
+/// Past a named zone in brackets at `end`, as Dataview writes
+/// `T12:40:50[Europe/Paris]`; `end` itself when there is none.
+pub(crate) fn bracketed_zone_end(bytes: &[u8], end: usize) -> usize {
+    if bytes.get(end) != Some(&b'[') {
+        return end;
+    }
+    let length = bytes[end + 1..]
+        .iter()
+        .position(|ch| !(ch.is_ascii_alphanumeric() || b"+,-./_".contains(ch)));
+    match length {
+        Some(length) if length > 0 && bytes.get(end + 1 + length) == Some(&b']') => {
+            end + length + 2
+        }
+        _ => end,
+    }
+}
+
+/// Whether `ch` is a pictographic emoji, which Dataview's identifiers accept
+/// alongside letters.
+fn is_emoji(ch: char) -> bool {
+    use std::sync::OnceLock;
+    static EMOJI: OnceLock<regex::Regex> = OnceLock::new();
+    !ch.is_ascii()
+        && EMOJI
+            .get_or_init(|| regex::Regex::new(r"^\p{Extended_Pictographic}$").expect("valid regex"))
+            .is_match(ch.encode_utf8(&mut [0; 4]))
+}
+
+fn is_ident_start_char(ch: char) -> bool {
+    ch.is_alphabetic() || ch == '_' || is_emoji(ch)
+}
+
+fn is_ident_continue_char(ch: char) -> bool {
+    // Emoji can carry a variation selector or join with a zero-width joiner.
+    ch.is_alphanumeric() || matches!(ch, '_' | '-' | '\u{fe0f}' | '\u{200d}') || is_emoji(ch)
+}
+
+/// Where the identifier starting at byte `start` ends, as Dataview reads
+/// identifiers: a letter, underscore, or emoji, then letters, digits,
+/// underscores, emoji, and hyphens between them. `None` when no identifier
+/// starts there.
+pub(crate) fn identifier_end(source: &str, start: usize) -> Option<usize> {
+    let mut chars = source[start..].char_indices().peekable();
+    let (_, first) = chars.next()?;
+    if !is_ident_start_char(first) {
+        return None;
+    }
+    let mut end = start + first.len_utf8();
+    while let Some((offset, ch)) = chars.next() {
+        if !is_ident_continue_char(ch) {
+            break;
+        }
+        if ch == '-' {
+            // Hyphens only between identifier characters, never doubled.
+            match chars.peek() {
+                Some((_, next)) if *next != '-' && is_ident_continue_char(*next) => {}
+                _ => break,
+            }
+        }
+        end = start + offset + ch.len_utf8();
+    }
+    Some(end)
 }
 
 fn is_ident_continue(ch: u8) -> bool {

@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use crate::expression::{ast::Expr, parse_expression};
+use crate::expression::{
+    ast::{BinOp, Expr, UnOp},
+    parse_expression,
+};
 use crate::resource_limits::{ensure_query_input, MAX_PARSE_RECURSION_DEPTH};
 
 use super::ast::{
@@ -146,9 +149,6 @@ impl DqlParser {
                 self.advance();
             }
         }
-        if columns.is_empty() {
-            return Err("TABLE queries require at least one column expression".to_string());
-        }
         Ok(columns)
     }
 
@@ -174,7 +174,7 @@ impl DqlParser {
                 if tokens.is_empty() {
                     return Err("WHERE requires an expression".to_string());
                 }
-                Ok(DqlDataCommand::Where(parse_expression_tokens(&tokens)?))
+                Ok(DqlDataCommand::Where(parse_condition_tokens(&tokens)?))
             }
             DqlToken::Sort => {
                 let keys = self.parse_sort_keys()?;
@@ -340,11 +340,11 @@ impl DqlParser {
 
             let token = self.advance().expect("peek confirmed a token exists");
             match token {
-                DqlToken::LParen | DqlToken::LBracket => {
+                DqlToken::LParen | DqlToken::LBracket | DqlToken::LBrace => {
                     depth += 1;
                     tokens.push(token);
                 }
-                DqlToken::RParen | DqlToken::RBracket => {
+                DqlToken::RParen | DqlToken::RBracket | DqlToken::RBrace => {
                     depth = depth.saturating_sub(1);
                     tokens.push(token);
                 }
@@ -440,8 +440,10 @@ fn split_alias(tokens: &[DqlToken]) -> Result<(&[DqlToken], Option<String>), Str
 
     for (index, token) in tokens.iter().enumerate() {
         match token {
-            DqlToken::LParen | DqlToken::LBracket => depth += 1,
-            DqlToken::RParen | DqlToken::RBracket => depth = depth.saturating_sub(1),
+            DqlToken::LParen | DqlToken::LBracket | DqlToken::LBrace => depth += 1,
+            DqlToken::RParen | DqlToken::RBracket | DqlToken::RBrace => {
+                depth = depth.saturating_sub(1);
+            }
             DqlToken::As if depth == 0 => alias_index = Some(index),
             _ => {}
         }
@@ -469,8 +471,85 @@ fn alias_from_token(token: &DqlToken) -> Option<String> {
     }
 }
 
+/// One Dataview expression, read as a DQL clause reads it.
+pub fn parse_dql_expression(source: &str) -> Result<Expr, String> {
+    ensure_query_input(source)?;
+    let mut tokenizer = DqlTokenizer::new(source);
+    let mut tokens = Vec::new();
+    loop {
+        let token = tokenizer.next_token()?;
+        if token == DqlToken::Eof {
+            break;
+        }
+        tokens.push(token);
+    }
+    parse_expression_tokens(&tokens)
+}
+
+/// A DQL expression whose value is used.
 fn parse_expression_tokens(tokens: &[DqlToken]) -> Result<Expr, String> {
-    parse_expression(&render_expression_tokens(tokens))
+    Ok(dataview_logic(
+        parse_expression(&render_expression_tokens(tokens))?,
+        false,
+    ))
+}
+
+/// A WHERE condition, whose value is only tested for truth.
+fn parse_condition_tokens(tokens: &[DqlToken]) -> Result<Expr, String> {
+    Ok(dataview_logic(
+        parse_expression(&render_expression_tokens(tokens))?,
+        true,
+    ))
+}
+
+/// Dataview's `and` and `or` give booleans, where the shared evaluator's
+/// give an operand as JavaScript's do. Where a result is only tested for
+/// truth (a condition, and the operands of `and`, `or`, and `!`) the two
+/// agree, so the tree is left as it is for the planner; elsewhere the
+/// result is made a boolean with `!!`.
+fn dataview_logic(expr: Expr, truth_only: bool) -> Expr {
+    let value = |expr: Box<Expr>| Box::new(dataview_logic(*expr, false));
+    let values = |exprs: Vec<Expr>| {
+        exprs
+            .into_iter()
+            .map(|expr| dataview_logic(expr, false))
+            .collect()
+    };
+    match expr {
+        Expr::BinaryOp(left, op @ (BinOp::And | BinOp::Or), right) => {
+            let logic = Expr::BinaryOp(
+                Box::new(dataview_logic(*left, true)),
+                op,
+                Box::new(dataview_logic(*right, true)),
+            );
+            if truth_only {
+                logic
+            } else {
+                Expr::UnaryOp(
+                    UnOp::Not,
+                    Box::new(Expr::UnaryOp(UnOp::Not, Box::new(logic))),
+                )
+            }
+        }
+        Expr::UnaryOp(UnOp::Not, inner) => {
+            Expr::UnaryOp(UnOp::Not, Box::new(dataview_logic(*inner, true)))
+        }
+        Expr::UnaryOp(op, inner) => Expr::UnaryOp(op, value(inner)),
+        Expr::BinaryOp(left, op, right) => Expr::BinaryOp(value(left), op, value(right)),
+        Expr::Array(items) => Expr::Array(values(items)),
+        Expr::Object(entries) => Expr::Object(
+            entries
+                .into_iter()
+                .map(|(key, item)| (key, dataview_logic(item, false)))
+                .collect(),
+        ),
+        Expr::FieldAccess(base, field) => Expr::FieldAccess(value(base), field),
+        Expr::IndexAccess(base, index) => Expr::IndexAccess(value(base), value(index)),
+        Expr::Lambda(params, body) => Expr::Lambda(params, value(body)),
+        Expr::FunctionCall(name, args) => Expr::FunctionCall(name, values(args)),
+        Expr::MethodCall(base, name, args) => Expr::MethodCall(value(base), name, values(args)),
+        other => other,
+    }
 }
 
 fn render_expression_tokens(tokens: &[DqlToken]) -> String {
@@ -511,6 +590,9 @@ fn render_expression_token(token: &DqlToken) -> String {
         DqlToken::RParen => ")".to_string(),
         DqlToken::LBracket => "[".to_string(),
         DqlToken::RBracket => "]".to_string(),
+        DqlToken::LBrace => "{".to_string(),
+        DqlToken::RBrace => "}".to_string(),
+        DqlToken::Colon => ":".to_string(),
         DqlToken::Null => "null".to_string(),
         DqlToken::True => "true".to_string(),
         DqlToken::False => "false".to_string(),
@@ -759,13 +841,54 @@ LIMIT 3"##,
 
     #[test]
     fn reports_malformed_queries_as_errors() {
-        let missing_table_columns =
-            parse_dql("TABLE FROM #project").expect_err("missing TABLE columns should fail");
-        assert!(missing_table_columns.contains("TABLE queries require at least one column"));
+        // As in Dataview, a TABLE needs no columns: it lists only the file.
+        let bare_table = parse_dql("TABLE FROM #project").expect("a bare TABLE should parse");
+        assert!(bare_table.table_columns.is_empty());
 
         let malformed_from =
             parse_dql("LIST FROM (#project OR)").expect_err("malformed FROM clause should fail");
         assert!(malformed_from.contains("expected source expression"));
+    }
+
+    #[test]
+    fn reads_dataview_operators_objects_and_comments() {
+        let query = parse_dql(
+            "// leading comment\nTABLE {a: 1, b: [2, 3]} AS o, x | y AS either // trailing\nFROM #a & -#b\nWHERE x and y",
+        )
+        .expect("DQL should parse");
+        assert_eq!(query.table_columns.len(), 2);
+        assert_eq!(query.table_columns[0].alias.as_deref(), Some("o"));
+        // A value position gives a boolean; a condition keeps the plain tree.
+        assert_eq!(
+            query.table_columns[1].expr,
+            Expr::UnaryOp(
+                UnOp::Not,
+                Box::new(Expr::UnaryOp(
+                    UnOp::Not,
+                    Box::new(parse_expression("x || y").expect("expression should parse")),
+                )),
+            )
+        );
+        assert_eq!(
+            query.commands,
+            vec![
+                DqlDataCommand::From(DqlSourceExpr::And(
+                    Box::new(DqlSourceExpr::Tag("#a".to_string())),
+                    Box::new(DqlSourceExpr::Not(Box::new(DqlSourceExpr::Tag(
+                        "#b".to_string()
+                    )))),
+                )),
+                DqlDataCommand::Where(parse_expression("x && y").expect("expression should parse")),
+            ]
+        );
+        // `//` inside a string or a path is no comment.
+        let quoted = parse_dql(r#"LIST FROM "a//b""#).expect("DQL should parse");
+        assert_eq!(
+            quoted.commands,
+            vec![DqlDataCommand::From(DqlSourceExpr::Path(
+                "a//b".to_string()
+            ))]
+        );
     }
 
     #[test]

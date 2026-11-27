@@ -1128,7 +1128,7 @@ The DQL expression language is substantially richer than Bases filter expression
 
 **Column aliases:** `field AS "Display Name"` in TABLE/LIST projections.
 
-**WITHOUT ID:** `TABLE WITHOUT ID` / `LIST WITHOUT ID` suppresses the automatic first column (file link).
+**WITHOUT ID:** `TABLE WITHOUT ID` / `LIST WITHOUT ID` suppresses the automatic first column (file link). As in Dataview, a `TABLE` needs no columns (it lists only the file), `//` starts a comment that runs to the end of the line, `&` and `|` spell `and` and `or`, which give booleans, and expressions take object literals (`{a: 1}`), identifiers with letters and emoji from any script, tags with any characters but punctuation, and dates with a named zone (`2021-08-15T12:40:50[Europe/Paris]`).
 
 ### Built-in function library
 
@@ -1150,7 +1150,7 @@ Vulcan must implement the full Dataview function library. Functions automaticall
 
 **Utility:** `default(field, value)` (null coalescing, vectorizes), `ldefault(list, value)` (non-vectorizing), `choice(bool, left, right)` (ternary), `display(any)` (empty for null), `hash(seed, [text], [variant])` (Dataview's cyrb53, so values match Dataview's), `currencyformat(number, [currency])`, `meta(link)` (returns link metadata: `.path`, `.display`, `.embed`, `.type`, `.subpath`)
 
-Lambdas can be called in place, as in Dataview: `((a, b) => a + b)(1, 2)`. Dataview's own expression tests (`src/test/function/`) run against this evaluator as `vulcan-core/src/expression/dataview_reference/`, regenerated with `scripts/generate_dataview_reference_cases.py`; the one listed divergence is that a date difference is milliseconds, without the calendar units Luxon gives it.
+Lambdas can be called in place, as in Dataview: `((a, b) => a + b)(1, 2)`. Dataview's own expression tests (`src/test/function/`) run against this evaluator as `vulcan-core/src/expression/dataview_reference/`, regenerated with `scripts/generate_dataview_reference_cases.py`; the one listed divergence is that a date difference is milliseconds, without the calendar units Luxon gives it. Its parser tests (`src/test/parse/`) are ported by hand alongside, against the DQL parser, inline field extraction, and task indexing; their listed divergences are that DQL dates are instants shown in the configured zone, so a written offset or zone does not stay with the date, and that there is no `csv()` source.
 
 ### Dataview Query Language (DQL)
 

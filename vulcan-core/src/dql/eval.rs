@@ -2981,6 +2981,29 @@ WHERE text = "Write docs [due:: 2026-04-01]""#,
     }
 
     #[test]
+    fn bare_tables_list_files_and_logic_gives_booleans() {
+        let temp_dir = tempdir().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
+        fs::write(vault_root.join("A.md"), "name:: \"\"\nalias:: yes\n").expect("note");
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+
+        let bare = evaluate_dql(&paths, "TABLE FROM \"\"", None).expect("DQL should evaluate");
+        assert_eq!(bare.columns, vec!["File".to_string()]);
+        assert_eq!(bare.result_count, 1);
+
+        let logic = evaluate_dql(
+            &paths,
+            "TABLE WITHOUT ID name or alias AS o, name and alias AS a",
+            None,
+        )
+        .expect("DQL should evaluate");
+        assert_eq!(logic.rows[0]["o"], Value::Bool(true));
+        assert_eq!(logic.rows[0]["a"], Value::Bool(false));
+    }
+
+    #[test]
     fn task_results_nest_subtasks_and_group_as_dataview_shows_them() {
         let temp_dir = tempdir().expect("temp dir should be created");
         let vault_root = temp_dir.path().join("vault");

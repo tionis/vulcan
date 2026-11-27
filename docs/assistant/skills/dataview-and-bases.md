@@ -32,7 +32,7 @@ and translating view logic into Vulcan queries.
 ## Guardrails
 
 - Prefer canonical `query` for agent workflows unless the user specifically needs Dataview/Bases compatibility.
-- DQL `WHERE` clauses and `.base` filters compare like the expression evaluator: a missing property is `null`, so `status != "done"` also selects notes without a `status`, and a property that a frontmatter key and an inline field of the same name both set is a list. Write `status != null && status != "done"` when only notes that have the property should match.
+- DQL `WHERE` clauses and `.base` filters compare like the expression evaluator: a missing property is `null`, so `status != "done"` also selects notes without a `status`, and a property that a frontmatter key and an inline field of the same name both set is a list. Write `status != null and status != "done"` in DQL (`&&` in a `.base` filter) when only notes that have the property should match. DQL follows Dataview's grammar: `and`/`or` (or `&`/`|`) give booleans, and `//` starts a comment.
 - Base views may set `limit` (rows kept after sorting), as in Obsidian Bases.
 - `source: { type: calendar }` (config `from`, `to`, `zone`, `sources`) and `source: { type: contacts }` make a base list the vault's calendar events or contacts from their device-local replicas instead of notes. Such reports say `non_reproducible: true`; do not paste their rows into notes or exports as if they were vault content, and expect no rows under a profile whose `sources` scope does not name the source.
 - `query --language dql --explain` and `bases eval --explain` add the note plan (candidates, decided and excluded rows, rows left to the DQL or Bases evaluator, rows loaded with stored fields only, hydrated notes, stage timings) to the output.

@@ -1,5 +1,6 @@
 //! Dataview's own expression tests (`references/obsidian-dataview/src/test/
-//! function/*.test.ts`), run against Vulcan's evaluator.
+//! function/*.test.ts`), run against Vulcan's evaluator, with each
+//! expression read as a DQL clause reads it.
 //!
 //! Each case is a test's expression and the value Dataview expects, written
 //! as a Vulcan expression (`list(...)`, `date(...)`, `dur(...)`), so both
@@ -16,14 +17,15 @@
 // Generated; raw strings keep the TypeScript source readable.
 #[allow(clippy::needless_raw_string_hashes)]
 mod cases;
+mod parse;
 
 use std::collections::BTreeMap;
 
 use serde_json::Value;
 
 use super::eval::{evaluate, EvalContext};
-use super::parse_expression;
 use super::value::DataviewTimeZone;
+use crate::dql::parse_dql_expression;
 use crate::properties::NoteRecord;
 
 /// Cases Vulcan answers differently from Dataview, by expression, with why.
@@ -60,7 +62,7 @@ fn empty_note() -> NoteRecord {
 }
 
 fn evaluate_text(text: &str, ctx: &EvalContext<'_>) -> Result<Value, String> {
-    let expr = parse_expression(text).map_err(|error| format!("parse error: {error}"))?;
+    let expr = parse_dql_expression(text).map_err(|error| format!("parse error: {error}"))?;
     evaluate(&expr, ctx).map_err(|error| format!("error: {error}"))
 }
 

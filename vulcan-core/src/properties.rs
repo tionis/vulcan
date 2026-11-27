@@ -439,7 +439,10 @@ fn inline_text_to_yaml_value(value_text: &str, config: &VaultConfig) -> yaml_ser
     }
 
     match yaml_serde::from_str::<yaml_serde::Value>(trimmed) {
-        Ok(yaml_serde::Value::Bool(value_bool)) if parse_boolean(trimmed).is_some() => {
+        // Dataview's booleans: true, false, True, and False.
+        Ok(yaml_serde::Value::Bool(value_bool))
+            if matches!(trimmed, "true" | "false" | "True" | "False") =>
+        {
             yaml_serde::Value::Bool(value_bool)
         }
         Ok(yaml_serde::Value::Number(number)) if matches_number_literal(trimmed) => {
@@ -502,18 +505,24 @@ fn parse_inline_atom_list(text: &str) -> Option<Vec<yaml_serde::Value>> {
     if !text.contains(',') {
         return None;
     }
-    let mut values = Vec::new();
-    let mut rest = text;
-    loop {
+    // As Dataview's inlineField: an atom, a comma, then atoms separated by
+    // commas that are each followed by an atom, so `[[a]],` is a list of one
+    // but `a, b,` is no list.
+    let (first, length) = inline_atom(text)?;
+    let mut values = vec![first];
+    let mut rest = text[length..].trim_start().strip_prefix(',')?.trim_start();
+    while !rest.is_empty() {
         let (value, length) = inline_atom(rest)?;
         values.push(value);
-        rest = &rest[length..];
-        if rest.is_empty() {
-            break;
+        rest = rest[length..].trim_start();
+        if !rest.is_empty() {
+            rest = rest.strip_prefix(',')?.trim_start();
+            if rest.is_empty() {
+                return None;
+            }
         }
-        rest = rest.trim_start().strip_prefix(',')?.trim_start();
     }
-    (values.len() >= 2).then_some(values)
+    Some(values)
 }
 
 /// Dataview's inline atom at the start of `text`, and its length: the

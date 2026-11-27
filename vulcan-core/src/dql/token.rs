@@ -53,6 +53,9 @@ pub enum DqlToken {
     RParen,
     LBracket,
     RBracket,
+    LBrace,
+    RBrace,
+    Colon,
     Eof,
 }
 
@@ -115,6 +118,27 @@ impl<'a> DqlTokenizer<'a> {
             b'.' => {
                 self.pos += 1;
                 DqlToken::Dot
+            }
+            b'{' => {
+                self.pos += 1;
+                DqlToken::LBrace
+            }
+            b'}' => {
+                self.pos += 1;
+                DqlToken::RBrace
+            }
+            b':' => {
+                self.pos += 1;
+                DqlToken::Colon
+            }
+            // Dataview spells `and` and `or` as `&` and `|` too.
+            b'&' => {
+                self.pos += 1;
+                DqlToken::And
+            }
+            b'|' => {
+                self.pos += 1;
+                DqlToken::Or
             }
             b',' => {
                 self.pos += 1;
@@ -182,7 +206,13 @@ impl<'a> DqlTokenizer<'a> {
                 .read_date_literal()
                 .or_else(|| self.read_duration_literal())
                 .unwrap_or_else(|| self.read_number()),
-            _ if is_ident_start(ch) => self.read_identifier(),
+            _ if is_ident_start(ch)
+                || (!ch.is_ascii()
+                    && crate::expression::token::identifier_end(self.source, self.pos)
+                        .is_some()) =>
+            {
+                self.read_identifier()
+            }
             _ => {
                 return Err(format!(
                     "unexpected character '{}' at position {}",
@@ -198,9 +228,21 @@ impl<'a> DqlTokenizer<'a> {
         Ok(token)
     }
 
+    /// Skips whitespace and `//` comments, which as in Dataview run to the
+    /// end of the line and start a line or follow whitespace.
     fn skip_whitespace(&mut self) {
-        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
-            self.pos += 1;
+        loop {
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+                self.pos += 1;
+            }
+            let after_space = self.pos == 0 || self.bytes[self.pos - 1].is_ascii_whitespace();
+            if after_space && self.bytes[self.pos..].starts_with(b"//") {
+                while self.pos < self.bytes.len() && self.bytes[self.pos] != b'\n' {
+                    self.pos += 1;
+                }
+            } else {
+                return;
+            }
         }
     }
 
@@ -243,16 +285,21 @@ impl<'a> DqlTokenizer<'a> {
         Err("unterminated string literal".to_string())
     }
 
+    /// A tag as Dataview reads one: `#`, then anything but whitespace,
+    /// ASCII punctuation other than `-`, `_`, and `/`, and the general and
+    /// supplemental punctuation blocks.
     fn read_tag(&mut self) -> Result<DqlToken, String> {
         let start = self.pos;
         self.pos += 1;
-        while self.pos < self.bytes.len()
-            && matches!(
-                self.bytes[self.pos],
-                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'-' | b'/'
-            )
-        {
-            self.pos += 1;
+        for ch in self.source[self.pos..].chars() {
+            let excluded = ch.is_whitespace()
+                || ('\u{2000}'..='\u{206f}').contains(&ch)
+                || ('\u{2e00}'..='\u{2e7f}').contains(&ch)
+                || "'!\"#$%&()*+,.:;<=>?@^`{|}~[]\\".contains(ch);
+            if excluded {
+                break;
+            }
+            self.pos += ch.len_utf8();
         }
 
         if self.pos == start + 1 {
@@ -324,7 +371,7 @@ impl<'a> DqlTokenizer<'a> {
                 time_end += 1;
             }
             if saw_digit {
-                end = time_end;
+                end = crate::expression::token::bracketed_zone_end(bytes, time_end);
             }
         }
 
@@ -407,20 +454,8 @@ impl<'a> DqlTokenizer<'a> {
 
     fn read_identifier(&mut self) -> DqlToken {
         let start = self.pos;
-        while self.pos < self.bytes.len() && is_ident_continue(self.bytes[self.pos]) {
-            if self.bytes[self.pos] == b'-' {
-                if self.pos + 1 < self.bytes.len()
-                    && is_ident_continue(self.bytes[self.pos + 1])
-                    && self.bytes[self.pos + 1] != b'-'
-                {
-                    self.pos += 1;
-                } else {
-                    break;
-                }
-            } else {
-                self.pos += 1;
-            }
-        }
+        self.pos =
+            crate::expression::token::identifier_end(self.source, start).unwrap_or(start + 1);
 
         let text = &self.source[start..self.pos];
         match text.to_ascii_uppercase().as_str() {

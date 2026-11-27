@@ -1754,6 +1754,18 @@ pub fn parse_date_string(s: &str) -> Option<i64> {
         return None;
     }
 
+    // A named zone in brackets, as Dataview writes `T12:40:50[Europe/Paris]`:
+    // the wall clock is read in that zone.
+    let (time_part, named_zone) = match time_part.and_then(|t| t.strip_suffix(']')?.split_once('['))
+    {
+        Some((time, zone)) => (
+            Some(time),
+            Some(crate::expression::value::DataviewTimeZone::parse_zone(
+                zone,
+            )?),
+        ),
+        None => (time_part, None),
+    };
     let (hour, minute, second_ms, offset_ms) = if let Some(t) = time_part {
         let (time_text, offset_ms) = parse_time_zone_suffix(t)?;
         let mut tparts = time_text.split(':');
@@ -1785,7 +1797,11 @@ pub fn parse_date_string(s: &str) -> Option<i64> {
 
     // Simplified days-since-epoch calculation (not accounting for leap seconds)
     let days = days_from_civil(year, month, day);
-    Some(days * 86_400_000 + hour * 3_600_000 + minute * 60_000 + second_ms - offset_ms)
+    let wall = days * 86_400_000 + hour * 3_600_000 + minute * 60_000 + second_ms;
+    Some(match named_zone {
+        Some(zone) => wall - zone.offset_ms_for_wall(wall),
+        None => wall - offset_ms,
+    })
 }
 
 /// Parse a Dataview-style date string into milliseconds since epoch.
