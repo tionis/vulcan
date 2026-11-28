@@ -438,14 +438,19 @@ impl OutlineApi for HttpOutlineClient {
         collection_id: &str,
         parent_document_id: Option<&str>,
     ) -> Result<OutlineRemoteDocument, AppError> {
-        self.post(
+        let data: Value = self.post(
             "documents.move",
             &json!({
                 "id": id,
                 "collectionId": collection_id,
                 "parentDocumentId": parent_document_id,
             }),
-        )
+        )?;
+        match moved_document(data, id) {
+            Some(document) => Ok(document),
+            // The move succeeded; read the document's new state instead.
+            None => self.document_info(id),
+        }
     }
 
     fn archive_document(&self, id: &str) -> Result<OutlineRemoteDocument, AppError> {
@@ -675,6 +680,22 @@ struct ApiEnvelope<T> {
     data: T,
     #[serde(default)]
     ok: Option<bool>,
+}
+
+/// The moved document in a `documents.move` reply. Outline answers with
+/// `{documents: [...], collections: [...]}` (every document whose place
+/// changed); a bare document is accepted too. `None` when the reply does
+/// not carry the document in a readable form.
+fn moved_document(data: Value, id: &str) -> Option<OutlineRemoteDocument> {
+    if let Some(documents) = data.get("documents").and_then(Value::as_array) {
+        return documents
+            .iter()
+            .filter(|document| document.get("id").and_then(Value::as_str) == Some(id))
+            .find_map(|document| serde_json::from_value(document.clone()).ok());
+    }
+    serde_json::from_value::<OutlineRemoteDocument>(data)
+        .ok()
+        .filter(|document| document.id == id)
 }
 
 #[derive(Debug, Deserialize)]
@@ -976,6 +997,37 @@ mod tests {
             .expect_err("missing Markdown body must fail")
             .to_string()
             .contains("malformed JSON"));
+    }
+
+    #[test]
+    fn move_reads_the_moved_document_from_outlines_reply() {
+        // Outline's real reply shape: every document whose place changed,
+        // plus the collections, with policies beside the data.
+        let reply = r#"{"data":{"documents":[{"id":"other","title":"Other","text":"","collectionId":"c","parentDocumentId":null},{"id":"one","title":"One","text":"ok","collectionId":"c","parentDocumentId":"parent","revision":3}],"collections":[{"id":"c","name":"C"}]},"policies":[]}"#;
+        let (url, requests) = mock_server(vec![(200, reply)]);
+        let client =
+            HttpOutlineClient::new(&url, "secret".to_string(), Duration::from_secs(2), 0, 100)
+                .expect("client");
+        let moved = client
+            .move_document("one", "c", Some("parent"))
+            .expect("move");
+        assert_eq!(moved.id, "one");
+        assert_eq!(moved.parent_document_id.as_deref(), Some("parent"));
+        assert_eq!(requests.lock().expect("requests").len(), 1);
+    }
+
+    #[test]
+    fn move_reads_the_document_back_when_the_reply_omits_it() {
+        let reply = r#"{"data":{"documents":[],"collections":[]},"policies":[]}"#;
+        let info = r#"{"data":{"id":"one","title":"One","text":"ok","collectionId":"c","parentDocumentId":null,"revision":4}}"#;
+        let (url, requests) = mock_server(vec![(200, reply), (200, info)]);
+        let client =
+            HttpOutlineClient::new(&url, "secret".to_string(), Duration::from_secs(2), 0, 100)
+                .expect("client");
+        let moved = client.move_document("one", "c", None).expect("move");
+        assert_eq!(moved.revision, Some(4));
+        let requests = requests.lock().expect("requests");
+        assert!(requests[1].contains("documents.info"), "{}", requests[1]);
     }
 
     #[test]

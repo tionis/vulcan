@@ -365,6 +365,19 @@ where
                     collection_id,
                     desired_parent.as_deref(),
                 )
+                .or_else(|error| {
+                    // The move may have been applied although its reply could
+                    // not be read; then record it instead of leaving our own
+                    // move to be reported as remote drift next time.
+                    api.document_info(&mapping.remote_document_id)
+                        .ok()
+                        .filter(|remote| {
+                            remote.collection_id == collection_id
+                                && remote.archived_at.is_none()
+                                && remote.parent_document_id == desired_parent
+                        })
+                        .ok_or(error)
+                })
                 .map_err(|error| {
                     outline_mutation_error(
                         profile,
@@ -599,13 +612,22 @@ where
                     })
             })
             .transpose()?;
+        // An adopted result becomes the new remote baseline; without it the
+        // next run would compare against the state before the adoption.
+        let observed_remote = match updated_remote {
+            Some(remote) => Some(remote),
+            None if action_kind == OutlinePublishActionKind::AdoptRemoteResult => {
+                Some(api.document_info(&remote_id)?)
+            }
+            None => None,
+        };
         let mapping = state
             .documents
             .get_mut(&source_identity)
             .expect("document mapping should exist");
         mapping.last_published_content_hash = desired_hash;
         mapping.last_published_title.clone_from(&document.title);
-        if let Some(remote) = updated_remote {
+        if let Some(remote) = observed_remote {
             mapping.last_observed_remote = Some(remote_snapshot(&remote));
         }
         mapping.pending_create = false;
@@ -1014,6 +1036,8 @@ mod tests {
         mutations: RefCell<Vec<String>>,
         info_calls: RefCell<Vec<String>>,
         fail_next_create: RefCell<bool>,
+        /// Apply the next move but fail its reply, as an unreadable answer.
+        fail_next_move_reply: RefCell<bool>,
         next_create_collection_override: RefCell<Option<String>>,
         next_create_id_override: RefCell<Option<String>>,
         normalize_markdown: bool,
@@ -1129,6 +1153,9 @@ mod tests {
                 .get_mut(id)
                 .ok_or_else(|| AppError::operation("missing mock document"))?;
             document.parent_document_id = parent_document_id.map(str::to_string);
+            if self.fail_next_move_reply.replace(false) {
+                return Err(AppError::operation("Outline returned malformed JSON"));
+            }
             Ok(document.clone())
         }
 
@@ -1799,6 +1826,166 @@ mod tests {
         assert_eq!(
             api.documents.borrow()["remote-guide"].text,
             "a player's edit"
+        );
+    }
+
+    #[test]
+    fn an_adopted_remote_result_becomes_the_new_baseline() {
+        let temp = tempdir().expect("temp dir");
+        let paths = VaultPaths::new(temp.path());
+        let api = MockApi::default();
+        let nested = plan(vec![
+            document("Parent.md", "Parent", "parent", None),
+            document("Child.md", "Child", "child", Some("Parent.md")),
+        ]);
+        publish_outline(&paths, &api, "wiki", "collection", &nested, false, false)
+            .expect("first publication");
+        let child_id = api
+            .documents
+            .borrow()
+            .values()
+            .find(|remote| remote.title == "Child")
+            .map(|remote| remote.id.clone())
+            .expect("child");
+        // An interrupted run moved the child without recording it.
+        api.documents
+            .borrow_mut()
+            .get_mut(&child_id)
+            .expect("child")
+            .parent_document_id = None;
+        let flat = plan(vec![
+            document("Parent.md", "Parent", "parent", None),
+            document("Child.md", "Child", "child", None),
+        ]);
+        let adopted = publish_outline(&paths, &api, "wiki", "collection", &flat, false, false)
+            .expect("adopt");
+        assert!(adopted
+            .plan
+            .actions
+            .iter()
+            .any(|action| { action.kind == OutlinePublishActionKind::AdoptRemoteResult }));
+        let kind_of_child = |report: &OutlinePublishReport| {
+            report
+                .plan
+                .actions
+                .iter()
+                .find(|action| action.source_path.as_deref() == Some("Child.md"))
+                .map(|action| action.kind)
+        };
+        let after = publish_outline(&paths, &api, "wiki", "collection", &flat, true, false)
+            .expect("dry run");
+        assert_eq!(
+            kind_of_child(&after),
+            Some(OutlinePublishActionKind::Unchanged)
+        );
+        let back = publish_outline(&paths, &api, "wiki", "collection", &nested, true, false)
+            .expect("dry run");
+        assert_eq!(kind_of_child(&back), Some(OutlinePublishActionKind::Move));
+    }
+
+    #[test]
+    fn a_remote_move_that_matches_the_local_one_is_not_a_conflict() {
+        let temp = tempdir().expect("temp dir");
+        let paths = VaultPaths::new(temp.path());
+        let api = MockApi::default();
+        publish_outline(
+            &paths,
+            &api,
+            "wiki",
+            "collection",
+            &plan(vec![
+                document("Parent.md", "Parent", "parent", None),
+                document("Child.md", "Child", "child", Some("Parent.md")),
+            ]),
+            false,
+            false,
+        )
+        .expect("first publication");
+        // An earlier run moved the child to the top but never recorded it.
+        let child_id = api
+            .documents
+            .borrow()
+            .values()
+            .find(|remote| remote.title == "Child")
+            .map(|remote| remote.id.clone())
+            .expect("child");
+        api.documents
+            .borrow_mut()
+            .get_mut(&child_id)
+            .expect("child")
+            .parent_document_id = None;
+
+        let flat_and_edited = plan(vec![
+            document("Parent.md", "Parent", "parent", None),
+            document("Child.md", "Child", "child edited", None),
+        ]);
+        let report = publish_outline(
+            &paths,
+            &api,
+            "wiki",
+            "collection",
+            &flat_and_edited,
+            true,
+            false,
+        )
+        .expect("dry run");
+        let child = report
+            .plan
+            .actions
+            .iter()
+            .find(|action| action.source_path.as_deref() == Some("Child.md"))
+            .expect("child action");
+        assert_eq!(child.kind, OutlinePublishActionKind::Update, "{child:?}");
+
+        // A remote move somewhere else is still protected.
+        api.documents
+            .borrow_mut()
+            .get_mut(&child_id)
+            .expect("child")
+            .parent_document_id = Some("elsewhere".to_string());
+        let report = publish_outline(
+            &paths,
+            &api,
+            "wiki",
+            "collection",
+            &flat_and_edited,
+            true,
+            false,
+        )
+        .expect("dry run");
+        assert!(report.plan.actions.iter().any(|action| {
+            action.source_path.as_deref() == Some("Child.md")
+                && action.kind == OutlinePublishActionKind::Conflict
+        }));
+    }
+
+    #[test]
+    fn a_move_whose_reply_is_unreadable_is_recorded_when_it_was_applied() {
+        let temp = tempdir().expect("temp dir");
+        let paths = VaultPaths::new(temp.path());
+        let api = MockApi::default();
+        let nested = plan(vec![
+            document("Parent.md", "Parent", "parent", None),
+            document("Child.md", "Child", "child", Some("Parent.md")),
+        ]);
+        publish_outline(&paths, &api, "wiki", "collection", &nested, false, false)
+            .expect("first publication");
+        let flat = plan(vec![
+            document("Parent.md", "Parent", "parent", None),
+            document("Child.md", "Child", "child", None),
+        ]);
+        *api.fail_next_move_reply.borrow_mut() = true;
+        publish_outline(&paths, &api, "wiki", "collection", &flat, false, false)
+            .expect("the applied move is read back and recorded");
+        let next = publish_outline(&paths, &api, "wiki", "collection", &flat, true, false)
+            .expect("dry run");
+        assert!(
+            next.plan
+                .actions
+                .iter()
+                .all(|action| action.kind == OutlinePublishActionKind::Unchanged),
+            "{:?}",
+            next.plan.actions
         );
     }
 

@@ -441,13 +441,18 @@ remote_title: None,
         let remote = listed_by_id[mapping.remote_document_id.as_str()];
         let remote_hash = content_hash(&remote.text);
         let remote_baseline = remote_baseline(mapping);
-        let remote_drift = remote_hash != remote_baseline.content_hash
-            || remote.title != remote_baseline.title
-            || remote.parent_document_id.as_deref() != remote_baseline.parent_document_id;
-        let desired_matches_remote = remote_hash == desired_hash
-            && remote.title == document.title
-            && remote.parent_document_id == desired_parent_remote_id;
-        if remote_drift && !desired_matches_remote {
+        // Field by field, a remote change conflicts only when it differs
+        // from what is being published: a change that already matches the
+        // local intent (such as our own move whose reply was lost) is not
+        // drift to protect.
+        let content_conflicts =
+            remote_hash != remote_baseline.content_hash && remote_hash != desired_hash;
+        let title_conflicts =
+            remote.title != remote_baseline.title && remote.title != document.title;
+        let parent_conflicts = remote.parent_document_id.as_deref()
+            != remote_baseline.parent_document_id
+            && remote.parent_document_id != desired_parent_remote_id;
+        if content_conflicts || title_conflicts || parent_conflicts {
             if conflict_policy.overwrites(&document.source_path) {
                 overwritten_conflicts += 1;
                 let content_differs = remote_hash != desired_hash || remote.title != document.title;
@@ -523,10 +528,24 @@ remote_title: None,
             }
             continue;
         }
-        let local_content_changed = desired_hash != mapping.last_published_content_hash
-            || document.title != mapping.last_published_title;
-        let local_parent_changed = desired_parent_remote_id != mapping.remote_parent_id;
-        let (kind, reason) = if remote_drift && desired_matches_remote {
+        let remote_drift = remote_hash != remote_baseline.content_hash
+            || remote.title != remote_baseline.title
+            || remote.parent_document_id.as_deref() != remote_baseline.parent_document_id;
+        // Once the remote moved toward the desired result, only what still
+        // differs from it is left to do.
+        let (local_content_changed, local_parent_changed) = if remote_drift {
+            (
+                remote_hash != desired_hash || remote.title != document.title,
+                remote.parent_document_id != desired_parent_remote_id,
+            )
+        } else {
+            (
+                desired_hash != mapping.last_published_content_hash
+                    || document.title != mapping.last_published_title,
+                desired_parent_remote_id != mapping.remote_parent_id,
+            )
+        };
+        let (kind, reason) = if remote_drift && !local_content_changed && !local_parent_changed {
             (
                 OutlinePublishActionKind::AdoptRemoteResult,
                 "remote already contains the desired result from an interrupted publication",
