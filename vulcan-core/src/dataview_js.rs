@@ -1751,6 +1751,9 @@ function __vulcanReviveSelectedPage(page, lazy) {
   if (!page || typeof page !== "object" || Array.isArray(page)) {
     return page;
   }
+  if (lazy !== null) {
+    return __vulcanReviveLazyPage(page, lazy);
+  }
   const origin = page.file?.path ?? null;
   const revived = {};
   for (const key in page) {
@@ -1780,6 +1783,83 @@ function __vulcanReviveSelectedPage(page, lazy) {
   if (canonical !== null) {
     for (const [name, values] of canonical) {
       revived[name] = values.length === 1 ? values[0] : values;
+    }
+  }
+  return revived;
+}
+
+// A lazy page's fields, like its lazy file fields, revive on first read:
+// scripts often read one field of many pages. Each field and each canonical
+// alias (see __vulcanReviveSelectedPage) is an enumerable accessor that
+// settles into plain data. They revive through one memo, so an alias holds
+// the very value of the field it names, as on an eager page.
+const __vulcanLazyFieldState = Symbol("vulcan lazy fields");
+const __vulcanLazyFieldDescriptors = new Map();
+
+function __vulcanLazyFieldDescriptor(key) {
+  let descriptor = __vulcanLazyFieldDescriptors.get(key);
+  if (descriptor === undefined) {
+    descriptor = {
+      enumerable: true,
+      configurable: true,
+      get() {
+        return __vulcanSettleFileField(this, key, __vulcanLazyFieldValue(this[__vulcanLazyFieldState], key));
+      },
+      set(value) {
+        __vulcanSettleFileField(this, key, value);
+      },
+    };
+    if (__vulcanLazyFieldDescriptors.size < 10000) __vulcanLazyFieldDescriptors.set(key, descriptor);
+  }
+  return descriptor;
+}
+
+function __vulcanLazyFieldValue(state, key) {
+  const sources = state.aliases?.get(key);
+  if (sources !== undefined) {
+    const values = sources.map((source) => __vulcanLazyFieldValue(state, source));
+    return values.length === 1 ? values[0] : values;
+  }
+  if (!state.revived.has(key)) {
+    state.revived.set(key, __vulcanReviveFieldValue(state.raw[key], state.origin));
+    // Revived once, so the raw value need not stay alive.
+    state.raw[key] = undefined;
+  }
+  return state.revived.get(key);
+}
+
+function __vulcanReviveLazyPage(page, lazy) {
+  const revived = {};
+  const state = { raw: page, origin: page.file?.path ?? null, revived: new Map(), aliases: null };
+  Object.defineProperty(revived, __vulcanLazyFieldState, { value: state });
+  for (const key in page) {
+    if (key === "file") {
+      revived.file = __vulcanReviveFileMetadata(page.file, lazy);
+      page.file = undefined;
+    } else {
+      Object.defineProperty(revived, key, __vulcanLazyFieldDescriptor(key));
+    }
+  }
+  // The canonical names, pooled as __vulcanReviveSelectedPage pools them.
+  for (const key in page) {
+    if (key === "file") {
+      continue;
+    }
+    const name = __vulcanCanonicalName(key);
+    if (name === "" || name in revived) {
+      continue;
+    }
+    state.aliases ??= new Map();
+    const sources = state.aliases.get(name);
+    if (sources === undefined) {
+      state.aliases.set(name, [key]);
+    } else {
+      sources.push(key);
+    }
+  }
+  if (state.aliases !== null) {
+    for (const name of state.aliases.keys()) {
+      Object.defineProperty(revived, name, __vulcanLazyFieldDescriptor(name));
     }
   }
   return revived;
@@ -10536,6 +10616,7 @@ globalThis.this = dv.current();
         }
 
         #[test]
+        #[allow(clippy::too_many_lines)]
         fn lazy_page_fields_serialize_like_eager_pages() {
             let temp_dir = tempdir().expect("temp dir should be created");
             let vault_root = temp_dir.path().join("vault");
@@ -10551,7 +10632,7 @@ globalThis.this = dv.current();
                 // block ID, so lazy and eager revival agree on them too.
                 (
                     "C/Fields.md",
-                    "## Log\n- logged [when:: 2026-01-03] [header:: [[Two]]] [real:: yes] [ref:: [[Two]]] [subtasks:: 3] ^blk\n  - child [n:: 2] [span:: 3 days]\n- [ ] dated [due:: 2026-02-01]\n",
+                    "Due Date:: 2026-03-04\nSome Key:: a\nsome KEY:: [[Two]]\n## Log\n- logged [when:: 2026-01-03] [header:: [[Two]]] [real:: yes] [ref:: [[Two]]] [subtasks:: 3] ^blk\n  - child [n:: 2] [span:: 3 days]\n- [ ] dated [due:: 2026-02-01]\n",
                 ),
             ] {
                 let target = vault_root.join(path);
@@ -10591,6 +10672,22 @@ globalThis.this = dv.current();
                  const other = dv.pages('\"A\"').array()[0];
                  if (other.file.tags.join() === 'x') throw new Error('shared');
                  if (other.file.day.toFormat('yyyy-MM-dd') !== '2026-01-01') throw new Error('day');
+                 dv.paragraph('ok');",
+            );
+            // Lazy fields revive once: a canonical alias holds the field's
+            // own value, and pooled aliases collect each field's value.
+            check(
+                "const page = dv.page('C/Fields.md');
+                 const eager = __vulcanRevivePage(JSON.parse(__vulcan_page_json('C/Fields.md')));
+                 if (JSON.stringify(Object.keys(page)) !== JSON.stringify(Object.keys(eager)))
+                   throw new Error(JSON.stringify([Object.keys(page), Object.keys(eager)]));
+                 if (page['due-date'] !== page['Due Date'] || !page['due-date'].toISODate)
+                   throw new Error('alias identity');
+                 const pooled = page['some-key'];
+                 if (!Array.isArray(pooled) || pooled.length !== 2 || pooled[1] !== page['some KEY'])
+                   throw new Error('pooled ' + JSON.stringify(pooled));
+                 page['Due Date'] = 1;
+                 if (page['Due Date'] !== 1 || !page['due-date'].toISODate) throw new Error('assign');
                  dv.paragraph('ok');",
             );
             // `dv.page()` is lazy too and serializes like the eager page.
