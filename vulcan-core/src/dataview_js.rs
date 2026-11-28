@@ -10119,10 +10119,18 @@ globalThis.this = dv.current();
     }
 
     fn map_runtime_message(message: &str, timeout_description: &str) -> DataviewJsError {
-        if message.to_ascii_lowercase().contains("interrupted") {
+        let lower = message.to_ascii_lowercase();
+        if lower.contains("interrupted") {
             DataviewJsError::Message(format!(
                 "DataviewJS execution timed out after {timeout_description}"
             ))
+        } else if lower.contains("out of memory") || message.trim().ends_with("Null\"null\"") {
+            // QuickJS throws null when it cannot allocate the error object.
+            DataviewJsError::Message(
+                "DataviewJS threw null, which usually means it ran out of memory; \
+                 raise `js_runtime.memory_limit_mb` if the script is expected to need more"
+                    .to_string(),
+            )
         } else {
             DataviewJsError::Message(message.trim().to_string())
         }
@@ -11896,6 +11904,37 @@ cpu_limit_ms = 25
                     if message.contains("timed out after 25 ms")
             ));
             assert!(started.elapsed() < Duration::from_secs(1));
+        }
+
+        #[test]
+        fn dataviewjs_reports_running_out_of_memory() {
+            let temp_dir = tempdir().expect("temp dir should be created");
+            let vault_root = temp_dir.path().join("vault");
+            copy_fixture_vault("dataview", &vault_root);
+            fs::create_dir_all(vault_root.join(".vulcan")).expect("config dir should exist");
+            fs::write(
+                vault_root.join(".vulcan/config.toml"),
+                "[js_runtime]\nmemory_limit_mb = 16\n",
+            )
+            .expect("config should be written");
+            let paths = VaultPaths::new(&vault_root);
+            scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+
+            let error = evaluate_dataview_js_with_options(
+                &paths,
+                "const chunks = []; while (true) chunks.push(new Array(100000).fill('x'));",
+                Some("Dashboard.md"),
+                DataviewJsEvalOptions::default(),
+            )
+            .expect_err("the script should exhaust the memory limit");
+
+            assert!(
+                matches!(
+                    &error,
+                    DataviewJsError::Message(message) if message.contains("memory_limit_mb")
+                ),
+                "{error:?}"
+            );
         }
 
         #[test]
