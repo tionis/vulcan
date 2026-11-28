@@ -178,6 +178,10 @@ local_roots = ["Worlds/Shadowrun", "Systems/Shadowrun"]
 
 `Worlds/Shadowrun/Seattle.md` becomes the top-level document `Seattle`, and `Worlds/Shadowrun/Orte/Redmond.md` the child `Redmond` of `Orte`'s folder note. A selected note under no root is a blocking diagnostic, as are two notes from different roots that map to the same document. Links between notes are unaffected. The ZIP export of the profile uses the same roots.
 
+A document's title is the note's filename, or its `title` property when it has one, so a structural folder note such as `Campaigns.md` can publish as "Kampagnen". The archive path in a ZIP export still follows the filename.
+
+A link to a note outside the publication that an integration route pulls from the same collection (for example a session log players write in Outline) links to that document instead of following `excluded_target_policy`. Links to notes the bound permission profile cannot read are still redacted, and embeds of such notes are still dropped.
+
 For a new wiki, omit `collection_id` and opt in to provisioning:
 
 ```toml
@@ -359,7 +363,20 @@ remote_roots = ["<outline-document-id>"]
 pull_properties = { tags = ["audience/players"], canon = "table", kind = "log" }
 ```
 
+A route's notes are placed from its remote roots, not from the top of the collection: with `local_root = "Worlds/Shadowrun/Chasin' the Wind"` and the Sitzungsprotokolle document as its remote root, the root becomes `Chasin' the Wind/Sitzungsprotokolle.md` (beside its folder, as an outside folder note) and its children `Chasin' the Wind/Sitzungsprotokolle/<title>.md`, without the remote ancestors above the root.
+
 A push profile can share the collection by leaving that subtree out of its selection, for example with an additive selection plan's `exclusions.query`. It never changes documents outside its own mapping.
+
+When the subtree was pulled before by another profile (an initial import), let the route continue from that pull instead of treating the notes as unmanaged collisions:
+
+```sh
+vulcan integration adopt-pull session-logs --from import_shadowrun --adopt-map moved.txt --dry-run
+vulcan integration adopt-pull session-logs --from import_shadowrun --adopt-map moved.txt
+```
+
+It takes over the import's bindings for notes under the route's `local_root` (with `--adopt-map` giving the current paths of notes moved since), keeping the last pulled revision as the base, so edits made locally since then show as local changes: a local-only change is kept even by a remote-authority route, and a change on both sides is a conflict, which a remote-authority route resolves in Outline's favour. Do not run the import profile again afterwards.
+
+Integration commands refuse to run while the configuration they depend on has problems (a parse failure, or a diagnostic about `integrations`, `publish`, `permissions`, or `folder_notes`) and name the diagnostics; problems in unrelated sections do not block them.
 
 The initial pull maps the collection hierarchy to `Parent.md` plus `Parent/Child.md`, rejects unsafe paths and orphaned parents, converts supported Outline callout fences to Obsidian callouts, and rewrites links to other pulled `/doc/<remote-id>` documents as wikilinks. Case-, Unicode-normalization-, and truncation-equivalent sibling names receive deterministic remote-ID-derived suffixes; generated components also avoid Windows reserved names and byte/path overflows. Inline, angle-bracket, balanced-parenthesis, and reference-style Markdown destinations are parsed through the Markdown event stream; code spans and fences are not mistaken for links. Referenced `/api/attachments.redirect` assets are authenticated against the configured Outline origin, downloaded with a 25 MiB per-file limit, written under deterministic `<destination>/_attachments/` paths, and rewritten to relative Markdown links. Dry-run and live reports include structured diagnostics when raw HTML or unsupported directives are preserved verbatim, or when an attachment destination cannot be safely rewritten. Durable state lives under `.vulcan/integrations/outline-pull/`: focused commands use `<profile>.sqlite`, while named routes use `<route>.sqlite` so disjoint routes can safely reuse one API profile. The store records connector identity, one row per mapping with hashes and revision metadata, and the operation journal with one row per pending action, while verified content-addressed files under `sources/` retain exact remote and diff3-base bodies. Loading state reads only the mapping rows; a base body is read, and checked against its recorded hash, only when a conflicted document is merged with diff3 markers. Each checkpoint rewrites only the rows and snapshots of documents it changed, in one locked, fully synchronous transaction outside `cache.db`, and local paths are unique by constraint. State from earlier versions (`<profile>.json`) is imported on the next locked pull and kept as `<profile>.json.migrated`; changing a binding to another server fails closed instead of silently reusing identities.
 

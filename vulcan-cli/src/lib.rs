@@ -1634,7 +1634,7 @@ fn outline_export_request<'a>(
 
 /// How an Outline profile's publication is gated; see
 /// [`prepare_outline_profile_publication`].
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct OutlineProfileGate<'a> {
     /// The integration route's own `permissions`, which must agree with the
     /// profile's.
@@ -1642,6 +1642,9 @@ struct OutlineProfileGate<'a> {
     remote_base_url: Option<&'a str>,
     skip_violations: bool,
     dry_run: bool,
+    /// Notes other routes pulled into the vault from the same collection,
+    /// by path, with their `/doc/<id>` link targets.
+    external_documents: BTreeMap<String, String>,
 }
 
 struct OutlineProfilePublication {
@@ -1654,6 +1657,48 @@ struct OutlineProfilePublication {
 /// bound (or selected) permission profile the run goes through
 /// [`gate_publication_selection`], links to notes the audience cannot read
 /// are redacted, and excluded targets default to the `redact` policy.
+/// Notes that pull or mirror routes for other Outline profiles of the same
+/// collection have materialized, by vault path, with their `/doc/<id>` link
+/// targets, so a publication links to them instead of redacting the links.
+/// A route whose state cannot be read is skipped: its notes are then
+/// treated as excluded, which only removes links.
+#[cfg(feature = "web")]
+fn route_pulled_outline_documents(
+    paths: &VaultPaths,
+    config: &vulcan_core::VaultConfig,
+    profile: &str,
+    collection_id: &str,
+) -> BTreeMap<String, String> {
+    let mut documents = BTreeMap::new();
+    for (name, route) in &config.integrations.routes {
+        if route.profile == profile
+            || route.direction == vulcan_core::config::IntegrationRouteDirectionConfig::Push
+        {
+            continue;
+        }
+        let same_collection = config
+            .publish
+            .outline
+            .profiles
+            .get(&route.profile)
+            .and_then(|outline| outline.collection_id.as_deref())
+            == Some(collection_id);
+        if !same_collection {
+            continue;
+        }
+        if let Ok(pulled) =
+            vulcan_app::pull::outline::load_outline_pulled_paths(paths, name, collection_id)
+        {
+            documents.extend(
+                pulled
+                    .into_iter()
+                    .map(|(path, remote_id)| (path, format!("/doc/{remote_id}"))),
+            );
+        }
+    }
+    documents
+}
+
 fn prepare_outline_profile_publication(
     cli: &Cli,
     paths: &VaultPaths,
@@ -1688,6 +1733,7 @@ fn prepare_outline_profile_publication(
         remove_toc: profile_config.remove_toc.unwrap_or(false),
     };
     let mut publication_options = outline_publication_options(paths, profile_config)?;
+    publication_options.external_documents = gate_options.external_documents;
     let (prepared, gate) = if let Some(audience) = audience.as_ref() {
         let gated = gate_publication_selection(
             paths,
@@ -1846,6 +1892,12 @@ fn run_publish_command(
             remote_base_url: Some(&base_url),
             skip_violations: *skip_violations,
             dry_run: *dry_run,
+            external_documents: profile_config.collection_id.as_deref().map_or_else(
+                BTreeMap::new,
+                |collection_id| {
+                    route_pulled_outline_documents(paths, &loaded.config, profile, collection_id)
+                },
+            ),
         },
     )?;
     if let Some(progress) = progress.as_ref() {
@@ -2355,6 +2407,37 @@ fn run_pull_command(
     ))
 }
 
+/// Integration routes refuse to run on configuration that failed to parse,
+/// or whose diagnostics concern the sections routes read (`integrations`,
+/// `publish`, `permissions`, `folder_notes`), since a dropped section could
+/// silently change what a route touches. Diagnostics about other sections,
+/// such as untrusted embedding settings, do not block them. The refusal
+/// names the diagnostics.
+fn integration_config_refusal(diagnostics: &[vulcan_core::ConfigDiagnostic]) -> Option<String> {
+    const SECTIONS: [&str; 4] = ["integrations", "publish", "permissions", "folder_notes"];
+    let blocking = diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic.kind == vulcan_core::ConfigDiagnosticKind::ParseFailure
+                || SECTIONS
+                    .iter()
+                    .any(|section| diagnostic.message.contains(section))
+        })
+        .collect::<Vec<_>>();
+    if blocking.is_empty() {
+        return None;
+    }
+    let mut message =
+        "cannot manage integration routes while configuration has diagnostics:".to_string();
+    for diagnostic in blocking {
+        message.push_str("\n  ");
+        message.push_str(&diagnostic.path.display().to_string());
+        message.push_str(": ");
+        message.push_str(&diagnostic.message);
+    }
+    Some(message)
+}
+
 #[allow(clippy::too_many_lines)]
 fn run_integration_command(
     cli: &Cli,
@@ -2362,10 +2445,8 @@ fn run_integration_command(
     command: &IntegrationCommand,
 ) -> Result<(), CliError> {
     let loaded = load_vault_config(paths);
-    if !loaded.diagnostics.is_empty() {
-        return Err(CliError::operation(
-            "cannot manage integration routes while configuration has diagnostics",
-        ));
+    if let Some(message) = integration_config_refusal(&loaded.diagnostics) {
+        return Err(CliError::operation(message));
     }
     match command {
         IntegrationCommand::Binding { command } => {
@@ -2682,6 +2763,63 @@ fn run_integration_command(
                             );
                         }
                     }
+                    Ok(())
+                }
+            }
+        }
+        IntegrationCommand::AdoptPull {
+            name,
+            from,
+            adopt_map,
+            dry_run,
+        } => {
+            let (_route, collection_id, destination) =
+                configured_outline_route(&loaded.config, name)?;
+            let destination = destination.ok_or_else(|| {
+                CliError::operation("adopting pull state requires route `local_root`")
+            })?;
+            let map = match adopt_map {
+                Some(map_path) => {
+                    let source = fs::read_to_string(map_path).map_err(|error| {
+                        CliError::operation(format!(
+                            "failed to read adoption map {}: {error}",
+                            map_path.display()
+                        ))
+                    })?;
+                    vulcan_app::pull::outline::parse_outline_adoption_map(&source)
+                        .map_err(CliError::operation)?
+                }
+                None => BTreeMap::new(),
+            };
+            let report = vulcan_app::pull::outline::adopt_outline_pull_state(
+                paths,
+                from,
+                name,
+                collection_id,
+                destination,
+                None,
+                &map,
+                *dry_run,
+            )
+            .map_err(CliError::operation)?;
+            match cli.output {
+                OutputFormat::Json => print_json(&report),
+                OutputFormat::Human | OutputFormat::Markdown => {
+                    let action = if report.dry_run {
+                        "would_adopt"
+                    } else {
+                        "adopted"
+                    };
+                    for (remote_id, local_path) in &report.adopted {
+                        println!("{action}\t{remote_id}\t{local_path}");
+                    }
+                    println!(
+                        "{} binding(s) from `{}`; {} outside local_root left out; {} attachment(s) outside local_root dropped",
+                        report.adopted.len(),
+                        report.from_profile,
+                        report.outside_destination,
+                        report.dropped_attachments
+                    );
                     Ok(())
                 }
             }
@@ -3416,6 +3554,7 @@ fn run_pull_command(
             .transpose()
             .map_err(CliError::operation)?
             .flatten(),
+        paths_from_scope_roots: route.is_some(),
         max_remote_documents: *max_documents,
         max_remote_content_bytes: *max_content_bytes,
         max_attachments: *max_attachments,
@@ -3939,6 +4078,7 @@ fn outline_publication_options(
             .transpose()
             .map_err(CliError::operation)?,
         local_roots: profile.local_roots.clone().unwrap_or_default(),
+        external_documents: BTreeMap::new(),
     })
 }
 
@@ -6918,6 +7058,7 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
                                     .transpose()
                                     .map_err(CliError::operation)?,
                                 local_roots: Vec::new(),
+                                external_documents: BTreeMap::new(),
                             },
                             path,
                             *dry_run,

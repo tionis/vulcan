@@ -894,7 +894,20 @@ fn prepare_loaded_outline_export_data(
         .transpose()?
         .unwrap_or_default();
 
-    prepare_rewritten_export_data(paths, notes, read_filter, |entry| {
+    // Outline Markdown has no frontmatter, so the properties recomputed from
+    // the converted text lose `title`, which names the Outline document.
+    let titles = notes
+        .iter()
+        .filter_map(|entry| {
+            entry
+                .note
+                .properties
+                .get("title")
+                .filter(|title| title.is_string())
+                .map(|title| (entry.note.document_path.clone(), title.clone()))
+        })
+        .collect::<HashMap<_, _>>();
+    let mut prepared = prepare_rewritten_export_data(paths, notes, read_filter, |entry| {
         let transformed = effective_transforms
             .get(&entry.note.document_path)
             .map_or_else(
@@ -902,7 +915,18 @@ fn prepare_loaded_outline_export_data(
                 |transforms| apply_content_transforms(&entry.content, transforms),
             );
         obsidian_to_outline_markdown(&transformed, options)
-    })
+    })?;
+    for entry in &mut prepared.notes {
+        if let (Some(title), Some(properties)) = (
+            titles.get(&entry.note.document_path),
+            entry.note.properties.as_object_mut(),
+        ) {
+            properties
+                .entry("title".to_string())
+                .or_insert_with(|| title.clone());
+        }
+    }
+    Ok(prepared)
 }
 
 pub(crate) fn filter_export_links(

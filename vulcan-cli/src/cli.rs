@@ -3198,6 +3198,27 @@ pub enum IntegrationCommand {
         #[arg(help = "Configured route name")]
         name: String,
     },
+    #[command(
+        about = "Continue from another Outline pull profile's bindings for notes under the route's local_root"
+    )]
+    AdoptPull {
+        #[arg(help = "Configured route name")]
+        name: String,
+        #[arg(
+            long,
+            value_name = "PULL_PROFILE",
+            help = "Outline profile whose pull state to adopt"
+        )]
+        from: String,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Current paths of notes moved since that pull: a JSON object or lines of `<remote-document-id> <path>`"
+        )]
+        adopt_map: Option<PathBuf>,
+        #[arg(long, help = "Preview without recording identity state")]
+        dry_run: bool,
+    },
     #[command(about = "Adopt an existing local note as an existing Outline document")]
     Bind {
         #[arg(help = "Configured route name")]

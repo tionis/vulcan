@@ -84,6 +84,13 @@ pub struct OutlinePublicationOptions {
     /// Vault folders mapped to the collection root (see
     /// `OutlinePublishProfileConfig::local_roots`). Empty keeps vault paths.
     pub local_roots: Vec<String>,
+    /// Notes outside the publication that already exist as documents of the
+    /// same collection (pulled by an integration route), by vault path, with
+    /// the URL path a link to them uses (`/doc/<id>`). A link to one is kept
+    /// as a link to that document instead of following the excluded-target
+    /// policy. Notes the audience cannot read never get this far: their
+    /// links are redacted before planning.
+    pub external_documents: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -332,6 +339,7 @@ pub fn plan_outline_publication_with_options(
         .map(|document| (document.source_path.as_str(), document.content.as_str()))
         .collect::<HashMap<_, _>>();
     let policies = LinkValidationPolicies {
+        external_documents: &options.external_documents,
         block_reference: options.block_reference_policy,
         excluded_target: options.excluded_target_policy,
         transform: link_transform_runtime.as_ref(),
@@ -360,6 +368,7 @@ pub fn plan_outline_publication_with_options(
         options.excluded_target_policy,
         &options.redaction,
         &custom_replacements,
+        &options.external_documents,
     );
 
     diagnostics.sort_by(|left, right| {
@@ -418,6 +427,7 @@ fn initialize_link_transform_runtime(
         .transpose()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rewrite_planned_documents(
     document_paths: Vec<DocumentPathPlan>,
     links: &[ExportLinkRecord],
@@ -426,6 +436,7 @@ fn rewrite_planned_documents(
     excluded_target_policy: OutlineExcludedTargetPolicyConfig,
     redaction: &super::LinkRedaction,
     custom_replacements: &HashMap<(String, i64), String>,
+    external_documents: &BTreeMap<String, String>,
 ) -> Vec<OutlinePlannedDocument> {
     let document_target_paths = document_paths
         .iter()
@@ -456,6 +467,7 @@ fn rewrite_planned_documents(
                 excluded_target_policy,
                 redaction,
                 custom_replacements,
+                external_documents,
             );
             OutlinePlannedDocument {
                 source_path: document.source_path,
@@ -767,7 +779,7 @@ fn plan_document_paths(
         }
         let folder = parent_path(&normalized);
         let folder_note = folder_notes_config.folder_for_note_path(&normalized);
-        let (logical_path, title, parent_folder) = if let Some(folder_note) = folder_note {
+        let (logical_path, path_title, parent_folder) = if let Some(folder_note) = folder_note {
             let title = file_name(&folder_note).to_string();
             let parent = parent_path(&folder_note);
             (
@@ -789,6 +801,16 @@ fn plan_document_paths(
             (logical_path, stem.to_string(), folder.clone())
         };
 
+        // A `title` property names the document in Outline, so a note can
+        // keep a structural filename (`Campaigns.md`) under another title.
+        let title = note
+            .note
+            .properties
+            .get("title")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .map_or(path_title, str::to_string);
         let parent_source_path = (!parent_folder.is_empty())
             .then(|| folder_notes.get(&parent_folder).cloned())
             .flatten();
@@ -814,6 +836,7 @@ fn plan_document_paths(
 
 #[derive(Clone, Copy)]
 struct LinkValidationPolicies<'a> {
+    external_documents: &'a BTreeMap<String, String>,
     block_reference: OutlineBlockReferencePolicyConfig,
     excluded_target: OutlineExcludedTargetPolicyConfig,
     transform: Option<&'a PureJsTransform>,
@@ -849,7 +872,9 @@ fn validate_links_and_collect_attachments(
             link.resolved_target_extension.as_deref(),
         ) {
             (Some(target), Some(extension)) if extension.eq_ignore_ascii_case("md") => {
-                if !selected_paths.contains(target) {
+                let links_to_pulled_document = policies.external_documents.contains_key(target)
+                    && !link.link_kind.eq_ignore_ascii_case("embed");
+                if !selected_paths.contains(target) && !links_to_pulled_document {
                     push_excluded_target_diagnostic(
                         link,
                         target,
@@ -1156,6 +1181,7 @@ fn rewrite_document_links(
     excluded_target_policy: OutlineExcludedTargetPolicyConfig,
     redaction: &super::LinkRedaction,
     custom_replacements: &HashMap<(String, i64), String>,
+    external_documents: &BTreeMap<String, String>,
 ) -> String {
     let mut replacements = links
         .iter()
@@ -1186,6 +1212,20 @@ fn rewrite_document_links(
             let end = start.checked_add(link.raw_text.len())?;
             if end > document.content.len() || !document.content.is_char_boundary(start) {
                 return None;
+            }
+            if let (None, Some(url)) = (archive_target, external_documents.get(target)) {
+                if !link.link_kind.eq_ignore_ascii_case("embed") {
+                    let label = link
+                        .display_text
+                        .as_deref()
+                        .or(link.target_path_candidate.as_deref())
+                        .unwrap_or(target);
+                    return Some((
+                        start,
+                        end,
+                        format!("[{}]({url})", escape_markdown_label(label)),
+                    ));
+                }
             }
             if archive_target.is_none()
                 && link
@@ -1575,6 +1615,7 @@ mod tests {
                 redaction: crate::export::LinkRedaction::default(),
                 link_transform: None,
                 local_roots: Vec::new(),
+                external_documents: BTreeMap::new(),
             },
         )
         .expect("plan Outline publication")
@@ -1944,6 +1985,80 @@ mod tests {
     }
 
     #[test]
+    fn links_to_documents_another_route_pulled_point_at_them() {
+        let (_temp, paths) = outline_vault(&[
+            (
+                "Campaign.md",
+                b"See [[Logs/Session 1|the first session]], [[Logs/Session 2]] and ![[Logs/Session 1]].\n",
+            ),
+            ("Logs/Session 1.md", b"# Session 1\n"),
+            ("Logs/Session 2.md", b"# Session 2\n"),
+        ]);
+        let report = execute_export_query(
+            &paths,
+            Some(r#"from notes where file.path = "Campaign.md""#),
+            None,
+            None,
+        )
+        .expect("query");
+        let prepared = prepare_outline_export_data(
+            &paths,
+            &report,
+            None,
+            None,
+            OutlineMarkdownOptions::default(),
+        )
+        .expect("prepare");
+        let plan = plan_outline_publication_with_options(
+            &paths,
+            "Wiki",
+            &prepared.notes,
+            &prepared.links,
+            OutlinePublicationOptions {
+                excluded_target_policy: OutlineExcludedTargetPolicyConfig::Redact,
+                external_documents: BTreeMap::from([(
+                    "Logs/Session 1.md".to_string(),
+                    "/doc/remote-s1".to_string(),
+                )]),
+                ..OutlinePublicationOptions::default()
+            },
+        )
+        .expect("plan");
+        assert!(plan.is_valid(), "{:?}", plan.diagnostics);
+        // The pulled document is linked; a note no route pulled is redacted,
+        // and an embed is still dropped.
+        assert_eq!(
+            plan.documents[0].content,
+            "See [the first session](/doc/remote-s1),  and .\n"
+        );
+    }
+
+    #[test]
+    fn a_title_property_names_the_outline_document() {
+        let (_temp, paths) = outline_vault(&[
+            ("Campaigns.md", b"---\ntitle: Kampagnen\n---\n# Overview\n"),
+            ("Campaigns/ACAB.md", b"# ACAB\n"),
+        ]);
+        configure_folder_notes(&paths, "outside", "{{folder_name}}");
+        let plan = plan_all(&paths);
+        assert!(plan.is_valid(), "{:?}", plan.diagnostics);
+        let campaigns = plan
+            .documents
+            .iter()
+            .find(|document| document.source_path == "Campaigns.md")
+            .expect("folder note");
+        assert_eq!(campaigns.title, "Kampagnen");
+        assert_eq!(campaigns.archive_path, "Wiki/Campaigns.md");
+        let child = plan
+            .documents
+            .iter()
+            .find(|document| document.source_path == "Campaigns/ACAB.md")
+            .expect("child");
+        assert_eq!(child.title, "ACAB");
+        assert_eq!(child.parent_source_path.as_deref(), Some("Campaigns.md"));
+    }
+
+    #[test]
     fn local_roots_report_documents_that_collide_after_mapping() {
         let (_temp, paths) = outline_vault(&[
             ("Worlds/Shadowrun/Matrix.md", b"# Matrix\n"),
@@ -2164,6 +2279,7 @@ mod tests {
                 redaction: crate::export::LinkRedaction::default(),
                 link_transform: None,
                 local_roots: Vec::new(),
+                external_documents: BTreeMap::new(),
             },
         )
         .expect("plan projects with excluded links downgraded");
@@ -2187,6 +2303,7 @@ mod tests {
                 redaction: crate::export::LinkRedaction::default(),
                 link_transform: None,
                 local_roots: Vec::new(),
+                external_documents: BTreeMap::new(),
             },
         )
         .expect("plan projects with excluded links annotated");
@@ -2261,6 +2378,7 @@ function transform_link(link) {
                 redaction: crate::export::LinkRedaction::default(),
                 link_transform: Some(test_link_transform(script)),
                 local_roots: Vec::new(),
+                external_documents: BTreeMap::new(),
             },
         )
         .expect("custom plan");
@@ -2329,6 +2447,7 @@ function transform_link(link) {
                     "function transform_link() { return { wrong: true }; }",
                 )),
                 local_roots: Vec::new(),
+                external_documents: BTreeMap::new(),
             },
         )
         .expect("failed callbacks produce plan diagnostics");

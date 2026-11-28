@@ -61,6 +61,11 @@ pub struct OutlinePullOptions {
     /// A frontmatter block (with its `---` lines) for notes pulled for the
     /// first time. Existing notes always keep their own frontmatter.
     pub new_note_frontmatter: Option<String>,
+    /// Generate new notes' paths from the scope's root documents instead of
+    /// the collection's top: a root document `R` becomes `<destination>/R.md`
+    /// and its children `<destination>/R/...`, without `R`'s remote
+    /// ancestors. Integration routes use this.
+    pub paths_from_scope_roots: bool,
     pub max_remote_documents: usize,
     pub max_remote_content_bytes: usize,
     pub max_attachments: usize,
@@ -80,6 +85,7 @@ impl Default for OutlinePullOptions {
             connector_identity: None,
             path_overrides: BTreeMap::new(),
             new_note_frontmatter: None,
+            paths_from_scope_roots: false,
             max_remote_documents: 10_000,
             max_remote_content_bytes: DEFAULT_REMOTE_CONTENT_MAX_BYTES,
             max_attachments: DEFAULT_ATTACHMENT_COUNT_MAX,
@@ -528,6 +534,146 @@ pub fn adopt_outline_document_binding(
         remote_document_id: remote_document_id.to_string(),
         local_path: local_path.to_string(),
         action: action.to_string(),
+        dry_run,
+        applied: !dry_run,
+    })
+}
+
+/// What adopting another pull state into a route would bind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OutlinePullStateAdoptionReport {
+    pub from_profile: String,
+    pub profile: String,
+    pub collection_id: String,
+    /// Remote document ID to the local path it is bound to.
+    pub adopted: BTreeMap<String, String>,
+    /// Bindings of the source left out because their (mapped) path lies
+    /// outside the route's local root.
+    pub outside_destination: usize,
+    /// Attachments left out because they lie outside the local root; they
+    /// are downloaded again if the documents still reference them.
+    pub dropped_attachments: usize,
+    pub dry_run: bool,
+    pub applied: bool,
+}
+
+/// Take over the bindings another pull profile recorded for documents
+/// under `destination`, so a route continues from that pull instead of
+/// treating its notes as unmanaged collisions. Each binding keeps the
+/// source's last pulled revision as its base, so local edits made since
+/// show as local changes. `map` gives current paths of notes moved since
+/// that pull (remote document ID to path); every ID in it must be bound by
+/// the source.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub fn adopt_outline_pull_state(
+    paths: &VaultPaths,
+    from_profile: &str,
+    profile: &str,
+    collection_id: &str,
+    destination: &str,
+    connector_identity: Option<&str>,
+    map: &BTreeMap<String, String>,
+    dry_run: bool,
+) -> Result<OutlinePullStateAdoptionReport, AppError> {
+    let destination = validate_destination(destination)?;
+    let source = read_state(paths, from_profile)?.ok_or_else(|| {
+        AppError::operation(format!(
+            "Outline pull profile `{from_profile}` has no pull state"
+        ))
+    })?;
+    let source_destination = source.destination.clone();
+    source.validate(from_profile, collection_id, &source_destination, None)?;
+    if source.incomplete_operation.is_some() {
+        return Err(AppError::operation(format!(
+            "pull profile `{from_profile}` has an incomplete operation; rerun it first"
+        )));
+    }
+    if let Some(unknown) = map.keys().find(|id| !source.documents.contains_key(*id)) {
+        return Err(AppError::operation(format!(
+            "adoption map names remote document `{unknown}`, which `{from_profile}` does not bind"
+        )));
+    }
+    let mut adopted = BTreeMap::new();
+    let mut mappings = Vec::new();
+    let mut outside_destination = 0;
+    let mut dropped_attachments = 0;
+    for (remote_id, mapping) in &source.documents {
+        let local_path = map
+            .get(remote_id)
+            .cloned()
+            .unwrap_or_else(|| mapping.local_path.clone());
+        if validate_managed_path(&destination, &local_path).is_err() {
+            outside_destination += 1;
+            continue;
+        }
+        let base = mapping_base_content(paths, from_profile, mapping)?.into_owned();
+        let mut adopted_mapping = mapping.clone();
+        adopted_mapping.local_path.clone_from(&local_path);
+        adopted_mapping.base_content = base;
+        let before = adopted_mapping.attachments.len();
+        adopted_mapping.attachments.retain(|_, attachment| {
+            validate_managed_asset_path(&destination, &attachment.local_path).is_ok()
+        });
+        dropped_attachments += before - adopted_mapping.attachments.len();
+        adopted.insert(remote_id.clone(), local_path);
+        mappings.push((remote_id.clone(), adopted_mapping));
+    }
+    if !dry_run && !mappings.is_empty() {
+        let _write_lock =
+            vulcan_core::write_lock::acquire_write_lock(paths).map_err(AppError::operation)?;
+        let mut lock = StateLock::acquire(paths, profile)?;
+        let mut state = load_state(
+            paths,
+            profile,
+            collection_id,
+            &destination,
+            connector_identity,
+        )?;
+        if state.incomplete_operation.is_some() {
+            return Err(AppError::operation(
+                "cannot change Outline bindings while a pull operation is incomplete",
+            ));
+        }
+        for (remote_id, mapping) in &mappings {
+            if let Some(existing) = state.documents.get(remote_id) {
+                if existing.local_path != mapping.local_path {
+                    return Err(AppError::operation(format!(
+                        "Outline document `{remote_id}` is already bound to `{}`",
+                        existing.local_path
+                    )));
+                }
+            }
+            if let Some((other, _)) = state.documents.iter().find(|(id, existing)| {
+                id.as_str() != remote_id
+                    && portable_path_key(&existing.local_path)
+                        == portable_path_key(&mapping.local_path)
+            }) {
+                return Err(AppError::operation(format!(
+                    "local path `{}` is already bound to Outline document `{other}`",
+                    mapping.local_path
+                )));
+            }
+        }
+        for (remote_id, mapping) in mappings {
+            if !state.documents.contains_key(&remote_id) {
+                state.documents.insert(remote_id, mapping);
+            }
+        }
+        if state.connector_identity.is_none() {
+            state.connector_identity = source
+                .connector_identity
+                .clone()
+                .or_else(|| connector_identity.map(str::to_string));
+        }
+        lock.save(&mut state)?;
+    }
+    Ok(OutlinePullStateAdoptionReport {
+        from_profile: from_profile.to_string(),
+        profile: profile.to_string(),
+        collection_id: collection_id.to_string(),
+        adopted,
+        outside_destination,
+        dropped_attachments,
         dry_run,
         applied: !dry_run,
     })
@@ -1471,7 +1617,17 @@ fn plan_pull(
         }
         validate_managed_path(&state.destination, local_path)?;
     }
-    let generated_paths = generate_paths(&active, &selected_ids, &state.destination)?;
+    let empty_roots = BTreeSet::new();
+    let generated_paths = generate_paths(
+        &active,
+        &selected_ids,
+        &state.destination,
+        if options.paths_from_scope_roots {
+            &options.scope.root_document_ids
+        } else {
+            &empty_roots
+        },
+    )?;
     let local_paths = active
         .iter()
         .filter_map(|document| {
@@ -1876,6 +2032,7 @@ fn generate_paths(
     remote: &[OutlineRemoteDocument],
     selected_ids: &BTreeSet<String>,
     destination: &str,
+    scope_roots: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, String>, AppError> {
     let by_id = remote
         .iter()
@@ -1890,7 +2047,11 @@ fn generate_paths(
         let mut titles = vec![component_names[&document.id].clone()];
         let mut parent = document.parent_document_id.as_deref();
         let mut seen = BTreeSet::from([document.id.as_str()]);
+        let mut current = document.id.as_str();
         while let Some(parent_id) = parent {
+            if scope_roots.contains(current) {
+                break;
+            }
             if !seen.insert(parent_id) {
                 return Err(AppError::operation(
                     "Outline hierarchy contains a parent cycle",
@@ -1903,6 +2064,7 @@ fn generate_paths(
                 )));
             };
             titles.push(component_names[&parent_document.id].clone());
+            current = parent_document.id.as_str();
             parent = parent_document.parent_document_id.as_deref();
         }
         titles.reverse();
@@ -3114,6 +3276,26 @@ pub fn remap_outline_pulled_bindings(
         }
     }
     Ok(bindings)
+}
+
+/// The vault paths a pull profile or route has materialized, with their
+/// remote document IDs, when its state belongs to `collection_id`. Empty
+/// when it has no state.
+pub fn load_outline_pulled_paths(
+    paths: &VaultPaths,
+    profile: &str,
+    collection_id: &str,
+) -> Result<BTreeMap<String, String>, AppError> {
+    let Some(state) = read_state(paths, profile)? else {
+        return Ok(BTreeMap::new());
+    };
+    let destination = state.destination.clone();
+    state.validate(profile, collection_id, &destination, None)?;
+    Ok(state
+        .documents
+        .into_iter()
+        .map(|(remote_document_id, mapping)| (mapping.local_path, remote_document_id))
+        .collect())
 }
 
 pub fn load_outline_pulled_bindings(
@@ -4970,6 +5152,135 @@ mod tests {
             completed.last_completed_operation_id.as_deref(),
             Some(operation_id.as_str())
         );
+    }
+
+    #[test]
+    fn a_route_adopts_an_earlier_pull_and_keeps_local_edits() {
+        let temp = tempdir().expect("temp dir");
+        let paths = VaultPaths::new(temp.path());
+        initialize_vulcan_dir(&paths).expect("initialize vault");
+        let remote = api(vec![document("s1", "Session 1", "pulled text\n", None)]);
+        pull_outline(
+            &paths,
+            &remote,
+            "import",
+            "collection",
+            "_inbox",
+            false,
+            &OutlinePullConflictPolicy::abort(),
+        )
+        .expect("import pull");
+        // Moved into the campaign and its links fixed locally.
+        fs::create_dir_all(temp.path().join("Logs")).expect("logs");
+        fs::write(temp.path().join("Logs/Session 1.md"), "fixed text\n").expect("edit");
+        fs::remove_file(temp.path().join("_inbox/Session 1.md")).expect("move");
+
+        let map = BTreeMap::from([("s1".to_string(), "Logs/Session 1.md".to_string())]);
+        let preview = adopt_outline_pull_state(
+            &paths,
+            "import",
+            "logs",
+            "collection",
+            "Logs",
+            None,
+            &map,
+            true,
+        )
+        .expect("dry run");
+        assert_eq!(
+            preview.adopted.get("s1").map(String::as_str),
+            Some("Logs/Session 1.md")
+        );
+        assert!(load_outline_pulled_paths(&paths, "logs", "collection")
+            .expect("no state yet")
+            .is_empty());
+        adopt_outline_pull_state(
+            &paths,
+            "import",
+            "logs",
+            "collection",
+            "Logs",
+            None,
+            &map,
+            false,
+        )
+        .expect("adopt");
+
+        // Even a remote-authority route keeps a local-only change.
+        let report = pull_outline_with_options_and_write_authorizer(
+            &paths,
+            &remote,
+            "logs",
+            "collection",
+            "Logs",
+            false,
+            &OutlinePullConflictPolicy::overwrite_all(),
+            &OutlinePullOptions::default(),
+            &|_| Ok(()),
+        )
+        .expect("route pull");
+        assert_eq!(report.conflicts, 0, "{:?}", report.actions);
+        assert_eq!(
+            fs::read_to_string(temp.path().join("Logs/Session 1.md")).unwrap(),
+            "fixed text\n"
+        );
+
+        // A later remote edit against the local one is a reviewed conflict.
+        let edited = api(vec![document("s1", "Session 1", "player text\n", None)]);
+        let conflicted = pull_outline(
+            &paths,
+            &edited,
+            "logs",
+            "collection",
+            "Logs",
+            true,
+            &OutlinePullConflictPolicy::abort(),
+        )
+        .expect("dry run");
+        assert_eq!(conflicted.conflicts, 1);
+    }
+
+    #[test]
+    fn route_paths_start_at_the_scope_root_beside_its_folder() {
+        let temp = tempdir().expect("temp dir");
+        let paths = VaultPaths::new(temp.path());
+        initialize_vulcan_dir(&paths).expect("initialize vault");
+        let api = api(vec![
+            document("campaigns", "Kampagnen", "index\n", None),
+            document(
+                "campaign",
+                "Chasin the Wind",
+                "campaign\n",
+                Some("campaigns"),
+            ),
+            document("logs", "Sitzungsprotokolle", "logs\n", Some("campaign")),
+            document("s1", "Session 1", "one\n", Some("logs")),
+        ]);
+        let options = OutlinePullOptions {
+            scope: OutlinePullScope {
+                root_document_ids: BTreeSet::from(["logs".to_string()]),
+                excluded_document_ids: BTreeSet::new(),
+                max_depth: None,
+            },
+            paths_from_scope_roots: true,
+            ..OutlinePullOptions::default()
+        };
+        pull_outline_with_options_and_write_authorizer(
+            &paths,
+            &api,
+            "logs-route",
+            "collection",
+            "Worlds/Shadowrun/Chasin the Wind",
+            false,
+            &OutlinePullConflictPolicy::abort(),
+            &options,
+            &|_| Ok(()),
+        )
+        .expect("route pull");
+        let root = temp.path().join("Worlds/Shadowrun/Chasin the Wind");
+        assert!(root.join("Sitzungsprotokolle.md").is_file());
+        assert!(root.join("Sitzungsprotokolle/Session 1.md").is_file());
+        assert!(!root.join("Kampagnen").exists());
     }
 
     #[test]

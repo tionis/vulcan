@@ -7735,3 +7735,28 @@ fn alias_prescan_follows_root_and_directory_flags() {
         Some(5)
     );
 }
+
+#[test]
+fn integration_routes_ignore_diagnostics_about_unrelated_sections() {
+    let path = std::path::Path::new(".vulcan/config.toml");
+    let unrelated = vulcan_core::ConfigDiagnostic::message(
+        path,
+        "ignored untrusted shared network configuration: embedding; move these settings to config.local.toml or trust the vault",
+    );
+    assert_eq!(
+        integration_config_refusal(std::slice::from_ref(&unrelated)),
+        None
+    );
+    let route = vulcan_core::ConfigDiagnostic::message(
+        path,
+        "invalid integrations.routes.logs: unknown field",
+    );
+    let refusal = integration_config_refusal(&[unrelated, route]).expect("refused");
+    assert!(
+        refusal.contains("invalid integrations.routes.logs"),
+        "{refusal}"
+    );
+    assert!(!refusal.contains("embedding"), "{refusal}");
+    let parse = vulcan_core::ConfigDiagnostic::parse_failure(path, "expected `=`");
+    assert!(integration_config_refusal(&[parse]).is_some());
+}
