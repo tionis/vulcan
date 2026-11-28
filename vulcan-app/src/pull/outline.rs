@@ -58,6 +58,9 @@ pub struct OutlinePullOptions {
     pub connector_identity: Option<String>,
     /// Explicit remote-document-id to local Markdown path mappings.
     pub path_overrides: BTreeMap<String, String>,
+    /// A frontmatter block (with its `---` lines) for notes pulled for the
+    /// first time. Existing notes always keep their own frontmatter.
+    pub new_note_frontmatter: Option<String>,
     pub max_remote_documents: usize,
     pub max_remote_content_bytes: usize,
     pub max_attachments: usize,
@@ -76,6 +79,7 @@ impl Default for OutlinePullOptions {
             confirmed_stale_attachment_delete_count: None,
             connector_identity: None,
             path_overrides: BTreeMap::new(),
+            new_note_frontmatter: None,
             max_remote_documents: 10_000,
             max_remote_content_bytes: DEFAULT_REMOTE_CONTENT_MAX_BYTES,
             max_attachments: DEFAULT_ATTACHMENT_COUNT_MAX,
@@ -1543,6 +1547,11 @@ fn plan_pull(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(AppError::operation(error)),
         };
+        let desired = with_local_frontmatter(
+            desired,
+            local_content.as_deref(),
+            options.new_note_frontmatter.as_deref(),
+        );
         let desired_hash = content_hash(&desired);
         let local_hash = local_content.as_deref().map(content_hash);
         let note_local_changed = match (mapping, local_hash.as_deref()) {
@@ -2970,6 +2979,57 @@ fn load_state(
 }
 
 /// Loads durable pull bindings for an explicit, fail-closed publisher adoption.
+/// Render route `pull_properties` as a frontmatter block, or `None` when
+/// there are none.
+pub fn render_pull_properties(
+    properties: &BTreeMap<String, serde_json::Value>,
+) -> Result<Option<String>, AppError> {
+    if properties.is_empty() {
+        return Ok(None);
+    }
+    let yaml = yaml_serde::to_string(properties).map_err(AppError::operation)?;
+    Ok(Some(format!(
+        "---\n{}---\n",
+        yaml.trim_start_matches("---\n")
+    )))
+}
+
+/// The frontmatter block at the start of `content`, with its delimiter
+/// lines and the closing line's newline.
+fn frontmatter_block(content: &str) -> Option<&str> {
+    let rest = content
+        .strip_prefix("---\n")
+        .or_else(|| content.strip_prefix("---\r\n"))?;
+    let mut offset = content.len() - rest.len();
+    for line in rest.split_inclusive('\n') {
+        offset += line.len();
+        if matches!(line.trim_end_matches(['\r', '\n']), "---" | "...") {
+            return Some(&content[..offset]);
+        }
+    }
+    None
+}
+
+/// Outline documents carry no frontmatter, so a pulled note keeps the
+/// frontmatter it has locally (tags, audience, other properties), and a
+/// note pulled for the first time gets the configured defaults.
+fn with_local_frontmatter(desired: String, local: Option<&str>, defaults: Option<&str>) -> String {
+    if frontmatter_block(&desired).is_some() {
+        return desired;
+    }
+    let block = match local {
+        Some(local) => frontmatter_block(local),
+        None => defaults,
+    };
+    match block {
+        Some(block) => {
+            let separator = if block.ends_with('\n') { "" } else { "\n" };
+            format!("{block}{separator}{desired}")
+        }
+        None => desired,
+    }
+}
+
 /// Parse an adoption map: remote Outline document IDs to the vault paths
 /// their pulled notes have now, for notes moved after the pull. Accepts a
 /// JSON object (`{"<remote-id>": "<path>"}`) or lines of
@@ -4628,6 +4688,62 @@ mod tests {
             &OutlinePullConflictPolicy::abort(),
         )
         .expect("merged local result remains stable");
+        assert_eq!(rerun.unchanged, 1);
+    }
+
+    #[test]
+    fn pulled_notes_keep_their_local_frontmatter_and_new_ones_get_defaults() {
+        let temp = tempdir().expect("temp dir");
+        let paths = VaultPaths::new(temp.path());
+        initialize_vulcan_dir(&paths).expect("initialize vault");
+        let defaults = render_pull_properties(&BTreeMap::from([
+            ("tags".to_string(), serde_json::json!(["audience/players"])),
+            ("kind".to_string(), serde_json::json!("log")),
+        ]))
+        .expect("render")
+        .expect("block");
+        let options = OutlinePullOptions {
+            new_note_frontmatter: Some(defaults),
+            ..OutlinePullOptions::default()
+        };
+        let pull = |remote: &dyn OutlineApi, policy: &OutlinePullConflictPolicy| {
+            pull_outline_with_options_and_write_authorizer(
+                &paths,
+                remote,
+                "wiki",
+                "collection",
+                "Logs",
+                false,
+                policy,
+                &options,
+                &|_| Ok(()),
+            )
+            .expect("pull")
+        };
+        pull(
+            &api(vec![document("s1", "Session 1", "first draft\n", None)]),
+            &OutlinePullConflictPolicy::abort(),
+        );
+        let note = temp.path().join("Logs/Session 1.md");
+        assert_eq!(
+            fs::read_to_string(&note).unwrap(),
+            "---\nkind: log\ntags:\n- audience/players\n---\nfirst draft\n"
+        );
+
+        // The GM retags the note locally; a player then edits the page.
+        fs::write(
+            &note,
+            "---\ntags: [audience/players]\ncanon: table\n---\nfirst draft\n",
+        )
+        .expect("local frontmatter");
+        let edited = api(vec![document("s1", "Session 1", "second draft\n", None)]);
+        let report = pull(&edited, &OutlinePullConflictPolicy::overwrite_all());
+        assert!(report.applied);
+        assert_eq!(
+            fs::read_to_string(&note).unwrap(),
+            "---\ntags: [audience/players]\ncanon: table\n---\nsecond draft\n"
+        );
+        let rerun = pull(&edited, &OutlinePullConflictPolicy::abort());
         assert_eq!(rerun.unchanged, 1);
     }
 

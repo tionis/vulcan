@@ -2881,6 +2881,11 @@ pub struct IntegrationRouteConfig {
     /// Outline profile's binding when both are set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<String>,
+    /// Frontmatter properties written into notes this route pulls for the
+    /// first time, such as an audience tag. Existing notes keep their own
+    /// frontmatter on every pull.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pull_properties: BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for IntegrationRouteConfig {
@@ -2909,6 +2914,7 @@ impl Default for IntegrationRouteConfig {
             schedule: None,
             owner_device: None,
             permissions: None,
+            pull_properties: BTreeMap::new(),
         }
     }
 }

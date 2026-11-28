@@ -3411,6 +3411,11 @@ fn run_pull_command(
                 })
                 .collect()
         }),
+        new_note_frontmatter: route
+            .map(|route| vulcan_app::pull::outline::render_pull_properties(&route.pull_properties))
+            .transpose()
+            .map_err(CliError::operation)?
+            .flatten(),
         max_remote_documents: *max_documents,
         max_remote_content_bytes: *max_content_bytes,
         max_attachments: *max_attachments,
