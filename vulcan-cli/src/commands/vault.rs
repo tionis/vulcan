@@ -2,6 +2,7 @@ use crate::cli::ManagedDirectoryProfileArg;
 use crate::output::print_json;
 use crate::{Cli, CliError, ClonePlatformArg, OutputFormat, VaultCommand};
 use serde::Serialize;
+use std::io::IsTerminal as _;
 use std::path::Path;
 use vulcan_app::sync::GitPlatformProfile;
 use vulcan_app::sync_device_files::{ignore_device_files_at_setup, IgnoreDeviceFilesReport};
@@ -15,7 +16,7 @@ use vulcan_daemon::registry::{
     AddWikiRequest, ManagedDirectoryProfile, UpdateWikiRequest, WikiId, WikiRegistration,
     WikiRegistrationStatus, WikiRegistry,
 };
-use vulcan_daemon::vault_health::{vault_health, VaultHealth};
+use vulcan_daemon::vault_health::{vault_health, VaultHealth, VaultHealthState};
 
 #[derive(Debug, Serialize)]
 struct VaultMutationReport<'a> {
@@ -85,10 +86,20 @@ impl RemovalImpact {
             }
             return;
         }
-        println!(
-            "Its identity stays on this device: `vulcan vault add {id}` restores {} API token(s) and its remote's keys and grants. `vulcan vault remove {id} --forget` or `vulcan daemon apply --prune` discards it.",
-            self.api_tokens
-        );
+        // Only mention what re-adding would actually bring back.
+        let mut kept = Vec::new();
+        if self.api_tokens > 0 {
+            kept.push(format!("{} API token(s)", self.api_tokens));
+        }
+        if self.served_remote.is_some() {
+            kept.push("its MCP remote's keys and grants".to_string());
+        }
+        if !kept.is_empty() {
+            println!(
+                "Its identity stays on this device: `vulcan vault add {id} <path>` brings back {}; `vulcan vault remove {id} --forget` or `vulcan daemon apply --prune` discards it.",
+                kept.join(" and ")
+            );
+        }
         if let Some(bind) = &self.served_remote {
             println!("Re-adding does not serve the remote again; also run `vulcan vault set {id} --serve-remote {bind}`.");
         }
@@ -254,6 +265,21 @@ fn health_label(health: &VaultHealth) -> String {
 
 pub(crate) fn handle_vault_command(cli: &Cli, command: &VaultCommand) -> Result<(), CliError> {
     let registry = WikiRegistry::user_default().map_err(CliError::operation)?;
+    let existing_id = match command {
+        VaultCommand::Show { id }
+        | VaultCommand::Set { id, .. }
+        | VaultCommand::Remove { id, .. }
+        | VaultCommand::RecoverGit { id, .. }
+        | VaultCommand::Enroll { id: Some(id), .. }
+        | VaultCommand::Token(
+            crate::cli::VaultTokenCommand::Create { id, .. }
+            | crate::cli::VaultTokenCommand::List { id: Some(id) },
+        ) => Some(id),
+        _ => None,
+    };
+    if let Some(id) = existing_id {
+        ensure_registered(&registry, id)?;
+    }
     match command {
         VaultCommand::Clone { .. } => handle_clone(cli, &registry, command),
         VaultCommand::Enroll { .. } => {
@@ -280,7 +306,7 @@ pub(crate) fn handle_vault_command(cli: &Cli, command: &VaultCommand) -> Result<
             let wikis = registry
                 .list(group.as_deref())
                 .map_err(CliError::operation)?;
-            print_list(cli.output, &registry, group.as_deref(), &wikis)
+            print_list(cli, &registry, group.as_deref(), &wikis)
         }
         VaultCommand::Discover { dirs } => {
             let report = vulcan_daemon::vault_scan::discover_vaults(&registry, dirs)
@@ -290,7 +316,7 @@ pub(crate) fn handle_vault_command(cli: &Cli, command: &VaultCommand) -> Result<
         VaultCommand::ScanDir(command) => handle_scan_dir_command(cli, &registry, command),
         VaultCommand::Show { id } => {
             let wiki = registry.show(&parse_id(id)?).map_err(CliError::operation)?;
-            print_show(cli.output, &wiki)
+            print_show(cli, &wiki)
         }
         VaultCommand::Set { .. } => handle_set(cli, &registry, command),
         VaultCommand::Token(command) => handle_token_command(cli, &registry, command),
@@ -466,28 +492,65 @@ fn list_tokens(
         return print_json(&tokens);
     }
     if tokens.is_empty() {
-        println!("No API tokens.");
+        match id {
+            Some(id) => println!(
+                "No API tokens for `{id}`. Create one with `vulcan vault token create {id}`."
+            ),
+            None => println!("No API tokens. Create one with `vulcan vault token create <id>`."),
+        }
+        return Ok(());
     }
-    for listing in &tokens {
+    let palette = crate::AnsiPalette::new(
+        cli.output == OutputFormat::Human
+            && crate::resolve_use_color(cli.color, std::io::stdout().is_terminal()),
+    );
+    let rows = tokens
+        .iter()
+        .map(|listing| {
+            let vault = if listing.orphaned {
+                format!("{} (removed)", listing.token.wiki_id)
+            } else {
+                listing.token.wiki_id.clone()
+            };
+            vec![
+                Cell::plain(listing.token.id.to_string()),
+                Cell {
+                    styled: if listing.orphaned {
+                        palette.yellow(&vault)
+                    } else {
+                        vault.clone()
+                    },
+                    text: vault,
+                },
+                Cell::plain(match listing.token.scope {
+                    vulcan_daemon::api_tokens::ApiTokenScope::Vault => "api",
+                    vulcan_daemon::api_tokens::ApiTokenScope::Feed => "feed",
+                }),
+                Cell::plain(crate::commands::daemon::format_age(
+                    listing.token.created_unix_ms,
+                )),
+                Cell::plain(
+                    listing
+                        .token
+                        .label
+                        .clone()
+                        .unwrap_or_else(|| "-".to_string()),
+                ),
+            ]
+        })
+        .collect::<Vec<_>>();
+    let mut out = String::new();
+    render_table(
+        &mut out,
+        &["ID", "VAULT", "SCOPE", "CREATED", "LABEL"],
+        &rows,
+        cli.no_header,
+        palette,
+    );
+    print!("{out}");
+    if !cli.no_header && tokens.iter().any(|listing| listing.orphaned) {
         println!(
-            "{} {}{}{}{}",
-            listing.token.id,
-            listing.token.wiki_id,
-            if listing.token.scope == vulcan_daemon::api_tokens::ApiTokenScope::Feed {
-                " [feed]"
-            } else {
-                ""
-            },
-            listing
-                .token
-                .label
-                .as_deref()
-                .map_or_default(|label| format!(" ({label})")),
-            if listing.orphaned {
-                " [registration removed]"
-            } else {
-                ""
-            }
+            "\nTokens of removed vaults work again if the vault is re-added; `vulcan vault token revoke <id>` removes one."
         );
     }
     Ok(())
@@ -506,13 +569,13 @@ fn print_recovery(output: OutputFormat, report: &RecoverWikiGitReport) -> Result
     }
     if report.dry_run {
         println!(
-            "Would recreate the detached Git directory for wiki `{}` after preserving {}",
+            "Would recreate the detached Git directory for vault `{}` after preserving {}",
             report.wiki.id,
             report.wiki.work_tree().display()
         );
     } else if let Some(recovery) = &report.recovery {
         println!(
-            "Recovered wiki `{}`; preserved the materialized vault at {}",
+            "Recovered vault `{}`; preserved the materialized vault at {}",
             report.wiki.id, recovery.recovery_ref
         );
     }
@@ -625,7 +688,7 @@ fn relocate(
     let moved = relocation(false)?;
     if cli.output != OutputFormat::Json {
         println!(
-            "Moved wiki `{id}` from {} to {}{}.",
+            "Moved vault `{id}` from {} to {}{}.",
             before.path.display(),
             after.path.display(),
             if moved.moved_vault_local {
@@ -786,7 +849,7 @@ fn handle_clone(
             path.file_name()
                 .and_then(|name| name.to_str())
                 .ok_or_else(|| {
-                    CliError::operation("cannot derive a wiki ID from the destination; pass --id")
+                    CliError::operation("cannot derive a vault ID from the destination; pass --id")
                 })
                 .and_then(parse_id)
         },
@@ -971,7 +1034,7 @@ fn print_clone(
         .as_ref()
         .map_or(&report.proposed_registration.path, |wiki| &wiki.path);
     println!(
-        "{verb} wiki `{}` at {}",
+        "{verb} vault `{}` at {}",
         report.proposed_registration.id,
         path.display()
     );
@@ -1005,13 +1068,13 @@ fn print_clone(
 }
 
 fn print_list(
-    output: OutputFormat,
+    cli: &Cli,
     registry: &WikiRegistry,
     group: Option<&str>,
     wikis: &[WikiRegistrationStatus],
 ) -> Result<(), CliError> {
     let (daemon_running, health) = registration_health(wikis);
-    if output == OutputFormat::Json {
+    if cli.output == OutputFormat::Json {
         return print_json(&VaultListReport {
             registry_path: registry.path(),
             group,
@@ -1023,23 +1086,277 @@ fn print_list(
                 .collect(),
         });
     }
-    if wikis.is_empty() {
-        println!("No registered wikis.");
-    } else {
-        for (wiki, health) in wikis.iter().zip(&health) {
-            let profile = match wiki.registration.profile {
-                ManagedDirectoryProfile::Knowledge => "",
-                ManagedDirectoryProfile::FilesOnly => "\tfiles-only",
-            };
-            println!(
-                "{}\t{}{profile}\t{}",
-                wiki.registration.id,
-                wiki.registration.path.display(),
-                health_label(health)
-            );
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let palette = crate::AnsiPalette::new(
+        cli.output == OutputFormat::Human
+            && crate::resolve_use_color(cli.color, std::io::stdout().is_terminal()),
+    );
+    print!(
+        "{}",
+        render_vault_list(
+            wikis,
+            &health,
+            &VaultListStyle {
+                markdown: cli.output == OutputFormat::Markdown,
+                no_header: cli.no_header,
+                palette,
+                home: home.as_deref(),
+                group,
+                daemon_running,
+            },
+        )
+    );
+    Ok(())
+}
+
+/// How `vault list` renders for people.
+struct VaultListStyle<'a> {
+    markdown: bool,
+    no_header: bool,
+    palette: crate::AnsiPalette,
+    home: Option<&'a Path>,
+    group: Option<&'a str>,
+    daemon_running: bool,
+}
+
+/// One cell: its plain text, which sets the column width, and how it shows.
+struct Cell {
+    text: String,
+    styled: String,
+}
+
+impl Cell {
+    fn plain(text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self {
+            styled: text.clone(),
+            text,
         }
     }
-    Ok(())
+}
+
+fn render_vault_list(
+    wikis: &[WikiRegistrationStatus],
+    health: &[VaultHealth],
+    style: &VaultListStyle<'_>,
+) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    if wikis.is_empty() {
+        if let Some(group) = style.group {
+            let _ = writeln!(out, "No vaults in group `{group}`.");
+        } else {
+            out.push_str("No vaults registered on this device.\n");
+            out.push_str(
+                "Register one with `vulcan vault add <id> <path>`, clone one with `vulcan vault clone <url> <path>`, or find some with `vulcan vault discover`.\n",
+            );
+        }
+        return out;
+    }
+    let headers = [
+        "ID",
+        "KIND",
+        "SYNC",
+        "STATUS",
+        "LAST SYNC",
+        "GROUPS",
+        "PATH",
+    ];
+    let rows = wikis
+        .iter()
+        .zip(health)
+        .map(|(wiki, health)| {
+            let status = health_label(health);
+            vec![
+                Cell::plain(wiki.registration.id.as_str()),
+                Cell::plain(kind_label(wiki)),
+                Cell::plain(sync_label(wiki)),
+                Cell {
+                    styled: color_health(style.palette, health.state, &status),
+                    text: status,
+                },
+                Cell::plain(
+                    health
+                        .last_sync_attempt_unix_ms
+                        .map_or_else(|| "-".to_string(), crate::commands::daemon::format_age),
+                ),
+                Cell::plain(if wiki.registration.groups.is_empty() {
+                    "-".to_string()
+                } else {
+                    wiki.registration.groups.join(",")
+                }),
+                // Piped (`--no-header`) output keeps absolute paths.
+                Cell::plain(if style.no_header {
+                    wiki.registration.path.display().to_string()
+                } else {
+                    display_path(&wiki.registration.path, style.home)
+                }),
+            ]
+        })
+        .collect::<Vec<_>>();
+    if style.markdown {
+        let _ = writeln!(out, "| {} |", headers.join(" | "));
+        let _ = writeln!(out, "|{}", " --- |".repeat(headers.len()));
+        for row in &rows {
+            let cells = row
+                .iter()
+                .map(|cell| cell.text.replace('|', "\\|"))
+                .collect::<Vec<_>>();
+            let _ = writeln!(out, "| {} |", cells.join(" | "));
+        }
+    } else {
+        render_table(&mut out, &headers, &rows, style.no_header, style.palette);
+    }
+    if style.no_header {
+        return out;
+    }
+    let attention = wikis
+        .iter()
+        .zip(health)
+        .filter_map(|(wiki, health)| next_step(wiki, health).map(|step| (wiki, step)))
+        .collect::<Vec<_>>();
+    out.push('\n');
+    let _ = writeln!(
+        out,
+        "{} vault{}{}; daemon {}.",
+        wikis.len(),
+        if wikis.len() == 1 { "" } else { "s" },
+        style
+            .group
+            .map_or_else(String::new, |group| format!(" in group `{group}`")),
+        if style.daemon_running {
+            "running"
+        } else {
+            "not running, so sync status is from the last recorded run"
+        }
+    );
+    for (wiki, step) in attention {
+        let _ = writeln!(out, "  {}: {step}", wiki.registration.id);
+    }
+    out
+}
+
+/// Left-aligned columns two spaces apart, widths by display width; the last
+/// column is not padded.
+fn render_table(
+    out: &mut String,
+    headers: &[&str],
+    rows: &[Vec<Cell>],
+    no_header: bool,
+    palette: crate::AnsiPalette,
+) {
+    use unicode_width::UnicodeWidthStr;
+    let mut widths = headers
+        .iter()
+        .map(|header| if no_header { 0 } else { header.width() })
+        .collect::<Vec<_>>();
+    for row in rows {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.text.width());
+        }
+    }
+    let last = headers.len() - 1;
+    let line = |cells: Vec<(String, usize)>| {
+        let mut line = String::new();
+        for (index, (styled, text_width)) in cells.into_iter().enumerate() {
+            line.push_str(&styled);
+            if index < last {
+                line.push_str(&" ".repeat(widths[index] - text_width + 2));
+            }
+        }
+        line.trim_end().to_string() + "\n"
+    };
+    if !no_header {
+        out.push_str(&line(
+            headers
+                .iter()
+                .map(|header| (palette.bold(header), header.width()))
+                .collect(),
+        ));
+    }
+    for row in rows {
+        out.push_str(&line(
+            row.iter()
+                .map(|cell| (cell.styled.clone(), cell.text.width()))
+                .collect(),
+        ));
+    }
+}
+
+fn kind_label(wiki: &WikiRegistrationStatus) -> &'static str {
+    match wiki.registration.profile {
+        ManagedDirectoryProfile::Knowledge => "notes",
+        ManagedDirectoryProfile::FilesOnly => "files",
+    }
+}
+
+fn sync_label(wiki: &WikiRegistrationStatus) -> String {
+    let backend = match wiki.registration.sync_backend.as_deref() {
+        Some("none") => return "off".to_string(),
+        Some(backend) => backend,
+        None => "-",
+    };
+    if wiki.registration.sync_paused {
+        format!("{backend}, paused")
+    } else {
+        backend.to_string()
+    }
+}
+
+fn color_health(palette: crate::AnsiPalette, state: VaultHealthState, label: &str) -> String {
+    match state {
+        VaultHealthState::Healthy => palette.green(label),
+        VaultHealthState::Syncing => palette.cyan(label),
+        VaultHealthState::Paused | VaultHealthState::Offline | VaultHealthState::Unindexed => {
+            palette.yellow(label)
+        }
+        VaultHealthState::Missing
+        | VaultHealthState::Conflicted
+        | VaultHealthState::RecoveryRequired
+        | VaultHealthState::Failing => palette.red(label),
+    }
+}
+
+/// `path` with the home directory shortened to `~`.
+fn display_path(path: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+/// What to run next for a vault that needs attention.
+fn next_step(wiki: &WikiRegistrationStatus, health: &VaultHealth) -> Option<String> {
+    let id = wiki.registration.id.as_str();
+    let path = shell_quote(&wiki.registration.path.display().to_string());
+    Some(match health.state {
+        VaultHealthState::Healthy | VaultHealthState::Syncing => return None,
+        VaultHealthState::Missing => format!(
+            "its directory is gone; restore it, or `vulcan vault remove {id}` if it moved for good"
+        ),
+        VaultHealthState::Unindexed => format!("not indexed yet; run `vulcan --vault {path} scan`"),
+        VaultHealthState::Conflicted => format!(
+            "{} conflict(s) to resolve; see `vulcan --vault {path} sync conflicts`",
+            health.unresolved_conflicts
+        ),
+        VaultHealthState::RecoveryRequired => {
+            format!("an interrupted sync needs recovery; see `vulcan sync doctor {id}`")
+        }
+        VaultHealthState::Paused => {
+            format!("automatic sync is paused; `vulcan sync resume {id}` restarts it")
+        }
+        VaultHealthState::Failing => format!(
+            "{}; see `vulcan sync status {id}`",
+            health
+                .detail
+                .as_deref()
+                .unwrap_or("the last sync or scan failed")
+        ),
+        VaultHealthState::Offline => {
+            format!("the remote was unreachable; see `vulcan sync status {id}`")
+        }
+    })
 }
 
 #[derive(Debug, Serialize)]
@@ -1203,31 +1520,220 @@ fn shell_quote(value: &str) -> String {
     }
 }
 
-fn print_show(output: OutputFormat, wiki: &WikiRegistrationStatus) -> Result<(), CliError> {
-    let (_, health) = registration_health(std::slice::from_ref(wiki));
+fn print_show(cli: &Cli, wiki: &WikiRegistrationStatus) -> Result<(), CliError> {
+    let (daemon_running, health) = registration_health(std::slice::from_ref(wiki));
     let health = health.into_iter().next().expect("one registration");
-    if output == OutputFormat::Json {
+    if cli.output == OutputFormat::Json {
         return print_json(&VaultWithHealth { wiki, health });
     }
-    println!("Wiki: {}", wiki.registration.id);
-    match &health.detail {
-        Some(detail) => println!("Health: {} ({detail})", health_label(&health)),
-        None => println!("Health: {}", health_label(&health)),
-    }
-    println!("Path: {}", wiki.registration.path.display());
-    if let Some(work_tree) = &wiki.registration.work_tree {
-        println!("Work tree: {}", work_tree.display());
-    }
-    println!("Available: {}", wiki.available);
-    println!("Indexed: {}", wiki.indexed);
-    println!("Git repository: {}", wiki.git_repository);
-    if wiki.registration.profile == ManagedDirectoryProfile::FilesOnly {
-        println!("Profile: files-only");
-    }
-    if !wiki.registration.groups.is_empty() {
-        println!("Groups: {}", wiki.registration.groups.join(", "));
-    }
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let palette = crate::AnsiPalette::new(
+        cli.output == OutputFormat::Human
+            && crate::resolve_use_color(cli.color, std::io::stdout().is_terminal()),
+    );
+    print!(
+        "{}",
+        render_vault_show(
+            wiki,
+            &health,
+            api_token_count(wiki),
+            daemon_running,
+            palette,
+            home.as_deref()
+        )
+    );
     Ok(())
+}
+
+fn api_token_count(wiki: &WikiRegistrationStatus) -> usize {
+    vulcan_daemon::process::DaemonProcessContext::user_default()
+        .ok()
+        .and_then(|context| {
+            vulcan_daemon::api_tokens::ApiTokenStore::at(&context.state_root)
+                .list()
+                .ok()
+        })
+        .map_or(0, |tokens| {
+            tokens
+                .iter()
+                .filter(|token| token.registration_id == wiki.registration.registration_id)
+                .count()
+        })
+}
+
+fn render_vault_show(
+    wiki: &WikiRegistrationStatus,
+    health: &VaultHealth,
+    api_tokens: usize,
+    daemon_running: bool,
+    palette: crate::AnsiPalette,
+    home: Option<&Path>,
+) -> String {
+    use std::fmt::Write as _;
+    let registration = &wiki.registration;
+    let status = health_label(health);
+    let mut out = format!(
+        "{}  {}\n",
+        palette.bold(registration.id.as_str()),
+        color_health(palette, health.state, &status)
+    );
+    let mut fields: Vec<(&str, String)> = Vec::new();
+    if let Some(detail) = &health.detail {
+        fields.push(("Detail", detail.clone()));
+    }
+    fields.push(("Path", display_path(&registration.path, home)));
+    if !wiki.available {
+        fields.push(("", "the directory does not exist".to_string()));
+    }
+    if let Some(work_tree) = &registration.work_tree {
+        fields.push(("Work tree", display_path(work_tree, home)));
+    }
+    if let Some(git_dir) = &registration.git_dir {
+        fields.push(("Git dir", display_path(git_dir, home)));
+    }
+    let kind = match registration.profile {
+        ManagedDirectoryProfile::Knowledge => match health.cache {
+            Some(cache) => format!(
+                "notes, indexed (cache {})",
+                serde_json::to_value(cache)
+                    .ok()
+                    .and_then(|value| value.as_str().map(|state| state.replace('_', " ")))
+                    .unwrap_or_default()
+            ),
+            None if wiki.indexed => "notes, indexed".to_string(),
+            None => "notes, not indexed".to_string(),
+        },
+        ManagedDirectoryProfile::FilesOnly => "files only (no Markdown index)".to_string(),
+    };
+    fields.push(("Kind", kind));
+    fields.push((
+        "Groups",
+        if registration.groups.is_empty() {
+            "-".to_string()
+        } else {
+            registration.groups.join(", ")
+        },
+    ));
+    let mut sync = sync_label(wiki);
+    if let Some(state) = health.sync_state {
+        if let Some(state) = serde_json::to_value(state)
+            .ok()
+            .and_then(|value| value.as_str().map(|state| state.replace('_', " ")))
+        {
+            let _ = write!(sync, ", {state}");
+        }
+    }
+    if let Some(at) = health.last_sync_attempt_unix_ms {
+        let _ = write!(
+            sync,
+            ", last attempt {}",
+            crate::commands::daemon::format_age(at)
+        );
+    }
+    if !daemon_running && registration.sync_backend.as_deref() != Some("none") {
+        sync.push_str(" (daemon not running)");
+    }
+    fields.push(("Sync", sync));
+    if let Some(source) = &registration.source {
+        fields.push(("Remote", source.clone()));
+    }
+    if health.unresolved_conflicts > 0 {
+        fields.push(("Conflicts", health.unresolved_conflicts.to_string()));
+    }
+    if let Some(remote) = &registration.mcp_remote {
+        fields.push(("MCP remote", remote.bind.clone()));
+    }
+    if let Some(profile) = &registration.permissions_profile {
+        fields.push(("Permissions", profile.clone()));
+    }
+    if let Some(platform) = &registration.platform_profile {
+        fields.push(("Platform", platform.replace('_', "-")));
+    }
+    if api_tokens > 0 {
+        fields.push(("API tokens", api_tokens.to_string()));
+    }
+    fields.push(("Registration", registration.registration_id.to_string()));
+    let width = fields
+        .iter()
+        .map(|(label, _)| label.len())
+        .max()
+        .unwrap_or(0);
+    for (label, value) in fields {
+        let _ = writeln!(
+            out,
+            "  {}  {value}",
+            palette.dim(&format!("{label:<width$}"))
+        );
+    }
+    if let Some(step) = next_step(wiki, health) {
+        let _ = writeln!(out, "\nNext: {step}");
+    }
+    out
+}
+
+/// Fails with the closest registered IDs when `id` is not registered.
+fn ensure_registered(registry: &WikiRegistry, id: &str) -> Result<(), CliError> {
+    let registered = registry.list(None).map_err(CliError::operation)?;
+    let ids = registered
+        .iter()
+        .map(|wiki| wiki.registration.id.as_str())
+        .collect::<Vec<_>>();
+    if ids.contains(&id) {
+        return Ok(());
+    }
+    Err(CliError::operation(unknown_vault_message(id, &ids)))
+}
+
+fn unknown_vault_message(id: &str, registered: &[&str]) -> String {
+    use std::fmt::Write as _;
+    let mut message = format!("no vault `{id}` is registered on this device");
+    let mut close = registered
+        .iter()
+        .filter(|candidate| {
+            candidate.starts_with(id)
+                || id.starts_with(**candidate)
+                || edit_distance(id, candidate) <= 2
+        })
+        .copied()
+        .collect::<Vec<_>>();
+    close.sort_by_key(|candidate| edit_distance(id, candidate));
+    match close.as_slice() {
+        [] if registered.is_empty() => {
+            message.push_str("; none are (register one with `vulcan vault add <id> <path>`)");
+        }
+        [] => message.push_str("; `vulcan vault list` shows the registered ones"),
+        [one] => {
+            let _ = write!(message, "; did you mean `{one}`?");
+        }
+        several => {
+            let _ = write!(
+                message,
+                "; did you mean one of {}?",
+                several
+                    .iter()
+                    .take(3)
+                    .map(|candidate| format!("`{candidate}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+    }
+    message
+}
+
+/// Levenshtein distance over characters.
+fn edit_distance(left: &str, right: &str) -> usize {
+    let right = right.chars().collect::<Vec<_>>();
+    let mut previous = (0..=right.len()).collect::<Vec<_>>();
+    for (i, left_char) in left.chars().enumerate() {
+        let mut current = vec![i + 1];
+        for (j, right_char) in right.iter().enumerate() {
+            let substitution = previous[j] + usize::from(left_char != *right_char);
+            current.push(substitution.min(previous[j + 1] + 1).min(current[j] + 1));
+        }
+        previous = current;
+    }
+    previous[right.len()]
 }
 
 fn parse_id(id: &str) -> Result<WikiId, CliError> {
@@ -1269,8 +1775,21 @@ fn print_mutation(
             setup,
         }),
         OutputFormat::Human | OutputFormat::Markdown => {
-            let qualifier = if dry_run { "Would update" } else { "Updated" };
-            println!("{qualifier} wiki `{}`: {}", wiki.id, wiki.path.display());
+            let path = wiki.path.display();
+            match (action, dry_run) {
+                ("add", false) => println!("Registered vault `{}` at {path}.", wiki.id),
+                ("add", true) => println!("Would register vault `{}` at {path}.", wiki.id),
+                ("remove", false) => println!(
+                    "Unregistered vault `{}`; its files at {path} are untouched.",
+                    wiki.id
+                ),
+                ("remove", true) => println!(
+                    "Would unregister vault `{}`; its files at {path} would stay untouched.",
+                    wiki.id
+                ),
+                (_, false) => println!("Updated vault `{}` ({path}).", wiki.id),
+                (_, true) => println!("Would update vault `{}` ({path}).", wiki.id),
+            }
             print_work_tree(wiki);
             setup.print(&wiki.id.to_string());
             Ok(())
@@ -1368,4 +1887,62 @@ fn remote_opt_in(
     Ok(Some(Some(vulcan_daemon::vault_remotes::VaultRemoteOptIn {
         bind: bind.to_string(),
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_ids_suggest_close_registered_ones() {
+        let ids = ["saga", "grimoire", "mimir", "music"];
+        assert_eq!(
+            unknown_vault_message("sag", &ids),
+            "no vault `sag` is registered on this device; did you mean `saga`?"
+        );
+        assert!(unknown_vault_message("grimor", &ids).ends_with("did you mean `grimoire`?"));
+        assert!(unknown_vault_message("misic", &ids).contains("`music`"));
+        assert!(unknown_vault_message("xyzzy", &ids)
+            .ends_with("`vulcan vault list` shows the registered ones"));
+        assert!(unknown_vault_message("saga", &[]).contains("vulcan vault add"));
+    }
+
+    #[test]
+    fn edit_distance_counts_single_character_edits() {
+        assert_eq!(edit_distance("saga", "saga"), 0);
+        assert_eq!(edit_distance("sag", "saga"), 1);
+        assert_eq!(edit_distance("kitten", "sitting"), 3);
+        assert_eq!(edit_distance("", "abc"), 3);
+    }
+
+    #[test]
+    fn paths_under_home_are_shortened() {
+        let home = Path::new("/home/eric");
+        assert_eq!(
+            display_path(Path::new("/home/eric/wikis/saga"), Some(home)),
+            "~/wikis/saga"
+        );
+        assert_eq!(display_path(Path::new("/home/eric"), Some(home)), "~");
+        assert_eq!(
+            display_path(Path::new("/home/erica/x"), Some(home)),
+            "/home/erica/x"
+        );
+        assert_eq!(display_path(Path::new("/srv/wiki"), None), "/srv/wiki");
+    }
+
+    #[test]
+    fn tables_align_by_display_width_without_trailing_spaces() {
+        let mut out = String::new();
+        render_table(
+            &mut out,
+            &["ID", "PATH"],
+            &[
+                vec![Cell::plain("ä-wiki"), Cell::plain("~/a")],
+                vec![Cell::plain("b"), Cell::plain("~/b")],
+            ],
+            false,
+            crate::AnsiPalette::new(false),
+        );
+        assert_eq!(out, "ID      PATH\nä-wiki  ~/a\nb       ~/b\n");
+    }
 }

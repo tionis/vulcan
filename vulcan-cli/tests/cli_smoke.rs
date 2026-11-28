@@ -7583,7 +7583,7 @@ fn a_vault_moves_renames_and_comes_back_with_its_identity() {
         .arg(&new)
         .assert()
         .success()
-        .stdout(predicate::str::contains("Moved wiki `notes`"));
+        .stdout(predicate::str::contains("Moved vault `notes`"));
     let moved = show("notes");
     assert_eq!(
         moved["path"],
@@ -7695,12 +7695,57 @@ fn vault_list_and_show_report_each_registrations_health_without_a_daemon() {
 
     let human = vulcan(&["vault", "list"]).assert().success();
     let human = String::from_utf8_lossy(&human.get_output().stdout).to_string();
+    let lines = human.lines().collect::<Vec<_>>();
     assert!(
-        human
-            .lines()
-            .any(|line| line.starts_with("unindexed\t") && line.ends_with("\tunindexed")),
+        lines[0].split_whitespace().collect::<Vec<_>>()
+            == ["ID", "KIND", "SYNC", "STATUS", "LAST", "SYNC", "GROUPS", "PATH"],
         "{human}"
     );
+    let row = |id: &str| {
+        lines
+            .iter()
+            .find(|line| line.split_whitespace().next() == Some(id))
+            .unwrap_or_else(|| panic!("{id} row: {human}"))
+            .split_whitespace()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        row("unindexed")[..4],
+        ["unindexed", "notes", "off", "unindexed"]
+    );
+    assert_eq!(
+        row("paused")[..5],
+        ["paused", "notes", "git,", "paused", "paused"],
+        "{human}"
+    );
+    // Columns line up: every row starts its STATUS cell at the same offset.
+    let status_column = lines[0].find("STATUS").expect("status header");
+    assert!(lines[1..]
+        .iter()
+        .take_while(|line| !line.is_empty())
+        .all(|line| line[status_column..].starts_with(|c: char| c.is_ascii_lowercase())));
+    assert!(human.contains("4 vaults; daemon not running"), "{human}");
+    assert!(
+        human.contains("  unindexed: not indexed yet; run `vulcan --vault "),
+        "{human}"
+    );
+    assert!(human.contains("  gone: its directory is gone"), "{human}");
+    assert!(
+        human.contains("  paused: automatic sync is paused; `vulcan sync resume paused`"),
+        "{human}"
+    );
+    let piped = vulcan(&["--no-header", "vault", "list"]).assert().success();
+    let piped = String::from_utf8_lossy(&piped.get_output().stdout).to_string();
+    assert_eq!(piped.lines().count(), 4, "{piped}");
+    assert!(!piped.contains("~/"), "{piped}");
+    let shown = vulcan(&["vault", "show", "paused"]).assert().success();
+    let shown = String::from_utf8_lossy(&shown.get_output().stdout).to_string();
+    assert!(shown.starts_with("paused  paused\n"), "{shown}");
+    assert!(shown.contains("Next: automatic sync is paused"), "{shown}");
+    vulcan(&["vault", "show", "pausd"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("did you mean `paused`?"));
     let show = parse_stdout_json(
         &vulcan(&["--output", "json", "vault", "show", "paused"])
             .assert()
@@ -40560,10 +40605,15 @@ fn vault_tokens_are_created_once_listed_without_secrets_and_revoked() {
         .assert()
         .success();
     let human = String::from_utf8_lossy(&human.get_output().stdout).to_string();
-    assert!(
-        human.contains(&format!("{feed_id} notes [feed] (calendar)")),
-        "{human}"
-    );
+    let feed_row = human
+        .lines()
+        .find(|line| line.starts_with(&feed_id))
+        .unwrap_or_else(|| panic!("feed token row: {human}"))
+        .split_whitespace()
+        .collect::<Vec<_>>();
+    assert_eq!(feed_row[1..3], ["notes", "feed"], "{human}");
+    assert_eq!(feed_row.last(), Some(&"calendar"), "{human}");
+    assert!(human.starts_with("ID "), "{human}");
     json(&["revoke", &feed_id]);
     let listed = json(&["list"]);
     let listing_text = listed.to_string();

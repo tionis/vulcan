@@ -5961,7 +5961,7 @@ pub enum ManagedDirectoryProfileArg {
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum VaultCommand {
     #[command(
-        about = "Clone a Git remote and register it as a wiki",
+        about = "Clone a Git remote and register it as a vault",
         after_help = VAULT_CLONE_AFTER_HELP
     )]
     Clone {
@@ -5971,7 +5971,7 @@ pub enum VaultCommand {
         path: PathBuf,
         #[arg(
             long,
-            help = "Device-local wiki ID (lowercase, digits, `-`/`_`, max 64 chars); defaults to the destination name"
+            help = "Device-local vault ID (lowercase, digits, `-`/`_`, max 64 chars); defaults to the destination name"
         )]
         id: Option<String>,
         #[arg(
@@ -5981,7 +5981,7 @@ pub enum VaultCommand {
             help = "Managed-directory capability profile"
         )]
         profile: ManagedDirectoryProfileArg,
-        #[arg(long, action = ArgAction::Append, help = "Add the wiki to a local group")]
+        #[arg(long, action = ArgAction::Append, help = "Add the vault to a local group")]
         group: Vec<String>,
         #[arg(long, help = "Create Git metadata in this separate directory")]
         git_dir: Option<PathBuf>,
@@ -6014,7 +6014,7 @@ pub enum VaultCommand {
     },
     #[command(about = "Safely recreate a registered missing detached Git directory")]
     RecoverGit {
-        #[arg(help = "Registered wiki ID")]
+        #[arg(help = "Registered vault ID")]
         id: String,
         #[arg(help = "Git remote URL or local repository path used to repopulate remote refs")]
         remote: String,
@@ -6029,13 +6029,13 @@ pub enum VaultCommand {
         after_help = VAULT_ADD_AFTER_HELP
     )]
     Add {
-        #[arg(help = "Device-local wiki ID (lowercase, digits, `-`/`_`, max 64 chars)")]
+        #[arg(help = "Device-local vault ID (lowercase, digits, `-`/`_`, max 64 chars)")]
         id: String,
         #[arg(help = "Existing vault directory to register")]
         path: PathBuf,
         #[arg(long, value_enum, default_value_t = ManagedDirectoryProfileArg::Knowledge, help = "Managed-directory capability profile")]
         profile: ManagedDirectoryProfileArg,
-        #[arg(long, action = ArgAction::Append, help = "Add the wiki to a local group")]
+        #[arg(long, action = ArgAction::Append, help = "Add the vault to a local group")]
         group: Vec<String>,
         #[arg(long, help = "Optional detached Git directory for this device")]
         git_dir: Option<PathBuf>,
@@ -6078,11 +6078,11 @@ pub enum VaultCommand {
         dry_run: bool,
     },
     #[command(
-        about = "List registered local wikis",
-        after_help = "Health:\n  Each wiki reports `health.state`, what most needs attention, most urgent first:\n  missing (directory gone), unindexed (no cache; run `vulcan scan`), conflicted\n  (preserved sync conflicts; `vulcan sync conflicts`), recovery_required (an\n  interrupted sync), paused, failing (last sync or the daemon's last scan\n  failed), offline (remote unreachable), syncing, or healthy. It also carries the\n  conflict count, the last sync attempt, and the daemon's cache state.\n  Without a running daemon, health comes from the sync ledger and records on\n  this device; `daemon_running` says which."
+        about = "List the vaults registered on this device, with their sync and health status",
+        after_help = "Health:\n  Each vault reports `health.state`, what most needs attention, most urgent first:\n  missing (directory gone), unindexed (no cache; run `vulcan scan`), conflicted\n  (preserved sync conflicts; `vulcan sync conflicts`), recovery_required (an\n  interrupted sync), paused, failing (last sync or the daemon's last scan\n  failed), offline (remote unreachable), syncing, or healthy. It also carries the\n  conflict count, the last sync attempt, and the daemon's cache state.\n  Without a running daemon, health comes from the sync ledger and records on\n  this device; `daemon_running` says which."
     )]
     List {
-        #[arg(long, help = "Only list wikis in this local group")]
+        #[arg(long, help = "Only list vaults in this local group")]
         group: Option<String>,
     },
     #[command(
@@ -6100,11 +6100,11 @@ pub enum VaultCommand {
     )]
     ScanDir(VaultScanDirCommand),
     #[command(
-        about = "Show one registered local wiki",
+        about = "Show everything this device knows about one registered vault",
         after_help = "Health is reported as by `vulcan vault list`."
     )]
     Show {
-        #[arg(help = "Registered wiki ID")]
+        #[arg(help = "Registered vault ID")]
         id: String,
     },
     #[command(
@@ -6112,7 +6112,7 @@ pub enum VaultCommand {
         long_about = "Take a vault from reachable-some-way to bound to this installation's device key, or report exactly what is missing. Steps: check the transport policy, ensure the device identity, probe whether the remote accepts the device key, authorize it through the forge when this machine holds the authority (an OAuth login or API token), then bind the transport (including core.sshCommand for plain git) and publish this device's registration. It never binds a key the remote has not accepted, never asks a question, and is safe to re-run. When authority is missing it stops as `pending` with the exact next steps and still exits successfully."
     )]
     Enroll {
-        #[arg(help = "Registered wiki ID")]
+        #[arg(help = "Registered vault ID")]
         id: Option<String>,
         #[arg(
             long,
@@ -6148,15 +6148,15 @@ pub enum VaultCommand {
         )]
         dry_run: bool,
     },
-    #[command(about = "Update device-local wiki metadata")]
+    #[command(about = "Update a registered vault's device-local settings")]
     Set {
-        #[arg(help = "Registered wiki ID")]
+        #[arg(help = "Registered vault ID")]
         id: String,
         #[arg(long, value_enum, help = "Managed-directory capability profile")]
         profile: Option<ManagedDirectoryProfileArg>,
-        #[arg(long, action = ArgAction::Append, help = "Add the wiki to a local group")]
+        #[arg(long, action = ArgAction::Append, help = "Add the vault to a local group")]
         group: Vec<String>,
-        #[arg(long, action = ArgAction::Append, help = "Remove the wiki from a local group")]
+        #[arg(long, action = ArgAction::Append, help = "Remove the vault from a local group")]
         remove_group: Vec<String>,
         #[arg(
             long,
@@ -6187,13 +6187,13 @@ pub enum VaultCommand {
             long,
             value_name = "BACKEND",
             conflicts_with = "no_sync",
-            help = "Sync the wiki with this file-tree backend (git)"
+            help = "Sync the vault with this file-tree backend (git)"
         )]
         sync_backend: Option<String>,
         #[arg(
             long,
             conflicts_with = "sync_backend",
-            help = "Stop syncing the wiki with Vulcan, for a directory another tool such as Syncthing replicates"
+            help = "Stop syncing the vault with Vulcan, for a directory another tool such as Syncthing replicates"
         )]
         no_sync: bool,
         #[arg(
@@ -6205,22 +6205,22 @@ pub enum VaultCommand {
         #[arg(
             long = "id",
             value_name = "NEW_ID",
-            help = "Rename the wiki, keeping its tokens, remote keys, and grants"
+            help = "Rename the vault, keeping its tokens, remote keys, and grants"
         )]
         new_id: Option<String>,
         #[arg(long, help = "Validate and report without writing registry state")]
         dry_run: bool,
     },
     #[command(
-        about = "Unregister a wiki without deleting any files",
-        long_about = "Unregister a wiki without deleting any files. Its generated identities stay on this device, so `vulcan vault add` with the same ID restores its API tokens and its MCP remote's signing keys and grants; `vulcan daemon plan` lists them as drift until `vulcan daemon apply --prune` or `--forget` discards them."
+        about = "Unregister a vault without deleting any files",
+        long_about = "Unregister a vault without deleting any files. Its generated identities stay on this device, so `vulcan vault add` with the same ID restores its API tokens and its MCP remote's signing keys and grants; `vulcan daemon plan` lists them as drift until `vulcan daemon apply --prune` or `--forget` discards them."
     )]
     Remove {
-        #[arg(help = "Registered wiki ID")]
+        #[arg(help = "Registered vault ID")]
         id: String,
         #[arg(
             long,
-            help = "Also discard the wiki's generated identities, which orphans its API tokens and its MCP remote's keys and grants"
+            help = "Also discard the vault's generated identities, which orphans its API tokens and its MCP remote's keys and grants"
         )]
         forget: bool,
         #[arg(long, help = "Validate and report without writing registry state")]
@@ -6347,9 +6347,9 @@ pub enum VaultScanDirCommand {
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum VaultTokenCommand {
-    #[command(about = "Create an API token for one registered wiki and print it once")]
+    #[command(about = "Create an API token for one registered vault and print it once")]
     Create {
-        #[arg(help = "Registered wiki ID")]
+        #[arg(help = "Registered vault ID")]
         id: String,
         #[arg(
             long,
@@ -6366,7 +6366,7 @@ pub enum VaultTokenCommand {
     },
     #[command(about = "List API tokens without their secrets")]
     List {
-        #[arg(help = "Only tokens of this registered wiki")]
+        #[arg(help = "Only tokens of this registered vault")]
         id: Option<String>,
     },
     #[command(about = "Revoke one API token by its ID")]
@@ -8892,7 +8892,7 @@ pub enum Command {
         command: DaemonCommand,
     },
     #[command(
-        about = "Manage device-local wiki registrations",
+        about = "Manage the vaults registered on this device",
         after_help = VAULT_COMMAND_AFTER_HELP
     )]
     Vault {

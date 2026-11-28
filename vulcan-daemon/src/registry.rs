@@ -684,7 +684,7 @@ impl Display for RegistryError {
                 "vault path {} is not registered on this device",
                 path.display()
             ),
-            Self::UnknownWiki(id) => write!(formatter, "unknown registered wiki `{id}`"),
+            Self::UnknownWiki(id) => write!(formatter, "no vault `{id}` is registered on this device"),
             Self::InvalidConfig { path, detail } => {
                 write!(formatter, "invalid registry {}: {detail}", path.display())
             }

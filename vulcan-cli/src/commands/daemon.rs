@@ -1395,7 +1395,7 @@ fn sync_status_source_name(source: DaemonSyncStatusSource) -> &'static str {
     }
 }
 
-fn format_age(timestamp_ms: u64) -> String {
+pub(crate) fn format_age(timestamp_ms: u64) -> String {
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
