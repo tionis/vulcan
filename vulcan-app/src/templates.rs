@@ -1366,18 +1366,19 @@ pub fn apply_template_insert(
 /// the hooks use `permission_profile`.
 /// Tests that race a template insert against a concurrent edit register a
 /// vault here to learn when an insert into it has read and rendered its
-/// note and is about to write, instead of guessing with a timer.
+/// note and is about to write, instead of guessing with a timer. One entry
+/// per vault, so tests running in parallel do not replace each other's.
 #[cfg(test)]
 pub(crate) static INSERT_RENDERED: std::sync::Mutex<
-    Option<(std::path::PathBuf, std::sync::mpsc::Sender<()>)>,
-> = std::sync::Mutex::new(None);
+    Vec<(std::path::PathBuf, std::sync::mpsc::Sender<()>)>,
+> = std::sync::Mutex::new(Vec::new());
 
 #[cfg(test)]
 fn announce_insert_rendered(paths: &VaultPaths) {
     let registered = INSERT_RENDERED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((root, sender)) = registered.as_ref() {
+    for (root, sender) in registered.iter() {
         if root == paths.vault_root() {
             let _ = sender.send(());
         }
