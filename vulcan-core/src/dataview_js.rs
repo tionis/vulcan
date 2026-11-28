@@ -10374,6 +10374,52 @@ globalThis.this = dv.current();
             }
         }
 
+        /// `file.lists` comes from the index alone: once a note is indexed,
+        /// reading its items' `list` and `position` opens no file, so a
+        /// render over many pages costs no file reads. Here the note changes
+        /// on disk after the scan, and the items still report the indexed
+        /// positions.
+        #[test]
+        fn file_lists_read_no_note_files() {
+            let temp_dir = tempdir().expect("temp dir should be created");
+            let vault_root = temp_dir.path().join("vault");
+            std::fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+            std::fs::write(
+                vault_root.join("Log.md"),
+                "- first\n    - child\n\n- second\n",
+            )
+            .unwrap();
+            let paths = VaultPaths::new(&vault_root);
+            scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+            let positions = || {
+                let script = "const positions = (lists) => lists.map((item) =>
+                       [item.list, item.position.start.line, item.position.start.offset,
+                        item.position.end.offset].join(',')).array().join(' ');
+                     const lazy = dv.pages().where((page) => page.file.name === 'Log').array()[0];
+                     dv.paragraph(positions(lazy.file.lists) + ' | ' +
+                       positions(dv.page('Log').file.lists));";
+                let result =
+                    evaluate_dataview_js(&paths, script, Some("Log.md")).expect("evaluates");
+                match result.outputs.as_slice() {
+                    [DataviewJsOutput::Paragraph { text }] => text.clone(),
+                    other => panic!("unexpected outputs: {other:?}"),
+                }
+            };
+            let indexed = positions();
+            assert!(indexed.starts_with("0,0,0,7 "), "{indexed}");
+
+            std::fs::write(
+                vault_root.join("Log.md"),
+                "Added later\n\n\n- first\n    - child\n\n- second\n",
+            )
+            .unwrap();
+            assert_eq!(positions(), indexed);
+
+            // A scan picks up the change, so the rewrite does move them.
+            scan_vault(&paths, ScanMode::Incremental).expect("vault should rescan");
+            assert_ne!(positions(), indexed);
+        }
+
         #[test]
         fn lazy_page_fields_serialize_like_eager_pages() {
             let temp_dir = tempdir().expect("temp dir should be created");

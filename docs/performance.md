@@ -12,6 +12,29 @@ Vulcan's performance model is built around cheap incremental rescans and rebuild
 
 ## Benchmarking
 
+### DataviewJS rendering
+
+`scripts/benchmark_dataviewjs.sh` generates a journal vault with
+`scripts/generate_dataviewjs_vault.py` (daily notes with frontmatter, time-log list items with inline
+fields and nested children, tasks, and project notes) and times four dashboards with hyperfine:
+a time report over `file.lists`, open tasks over `file.tasks`, a project table that calls `dv.page()`
+per incoming link, and a mood summary with inline `$=` expressions. The vault holds no private data,
+so the benchmark runs anywhere, sprites included.
+
+```bash
+BIN=target/release/vulcan BASE_BIN=/path/to/baseline/vulcan scripts/benchmark_dataviewjs.sh
+```
+
+With `BASE_BIN`, each binary renders its own copy of the vault (cache schemas may differ) and the
+script warns when a dashboard renders differently in the two. Timings on a loaded machine vary
+widely; compare user CPU time or rerun when the machine is quiet.
+
+Deterministic tests guard the properties the timings depend on, since timings cannot run in CI:
+`file.lists` reads no note files once indexed (`file_lists_read_no_note_files`), a page's list items
+are written once and shared between `lists`, `children`, and `tasks`
+(`dataview_list_objects_by_index_write_each_item_once`, `lazy_page_fields_serialize_like_eager_pages`),
+and note frontmatter loads from stored JSON (`note_frontmatter_comes_from_the_stored_json`).
+
 ### mdbase App and script workloads
 
 The accepted targets and measurement protocol are in the [MDB performance and native integration contract](specs/mdb/PERFORMANCE_AND_NATIVE_INTEGRATION.md#3-performance-acceptance-contract). Bounded warm local metadata queries target p95 below 50 ms and p99 below 100 ms; a direct CLI query with an existing index and normal unchanged-vault freshness checking targets p95 below 100 ms. These targets are not claims about the current binary. Cold/rebuild/reconciliation work, durable writes, and expensive query classes are measured separately. Follow the contract's fixture, permission, exact-result, concurrency, percentile, and work-counter requirements before claiming App-backend readiness.
