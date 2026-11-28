@@ -3933,6 +3933,7 @@ fn outline_publication_options(
             .map(|path| load_outline_link_transform(paths, path))
             .transpose()
             .map_err(CliError::operation)?,
+        local_roots: profile.local_roots.clone().unwrap_or_default(),
     })
 }
 
@@ -6911,6 +6912,7 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
                                     .map(|path| load_outline_link_transform(&paths, path))
                                     .transpose()
                                     .map_err(CliError::operation)?,
+                                local_roots: Vec::new(),
                             },
                             path,
                             *dry_run,

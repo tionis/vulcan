@@ -22,6 +22,7 @@ pub const SUPPORTED_OUTLINE_VERSION: &str = "1.9.x";
 #[serde(rename_all = "snake_case")]
 pub enum OutlineDiagnosticKind {
     UnsafePath,
+    OutsideRoot,
     Collision,
     DuplicateFolderNote,
     MissingFolderNote,
@@ -80,6 +81,9 @@ pub struct OutlinePublicationOptions {
     /// How the `redact` excluded-target policy replaces a link.
     pub redaction: super::LinkRedaction,
     pub link_transform: Option<OutlineLinkTransform>,
+    /// Vault folders mapped to the collection root (see
+    /// `OutlinePublishProfileConfig::local_roots`). Empty keeps vault paths.
+    pub local_roots: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -300,9 +304,12 @@ pub fn plan_outline_publication_with_options(
     let mut diagnostics = collection_path_diagnostics(collection_title, &collection_directory);
 
     let folder_notes_config = load_vault_config(paths).config.folder_notes;
-    let mut folder_notes = identify_folder_notes(notes, &folder_notes_config, &mut diagnostics);
+    let logical = logical_note_paths(notes, &options.local_roots, &mut diagnostics);
+    let mut folder_notes =
+        identify_folder_notes(notes, &logical, &folder_notes_config, &mut diagnostics);
     let generated_folder_notes = complete_folder_note_hierarchy(
         notes,
+        &logical,
         &mut folder_notes,
         &folder_notes_config,
         &mut diagnostics,
@@ -310,6 +317,7 @@ pub fn plan_outline_publication_with_options(
     let document_paths = plan_document_paths(
         &collection_directory,
         notes,
+        &logical,
         &folder_notes,
         &generated_folder_notes,
         &folder_notes_config,
@@ -562,14 +570,73 @@ fn write_outline_zip_file(
     Ok(())
 }
 
+/// Each note's path inside the collection: its vault path, or with
+/// `local_roots` the path below the longest root containing it. A note under
+/// no root is reported and left out of the hierarchy.
+fn logical_note_paths(
+    notes: &[ExportedNoteDocument],
+    local_roots: &[String],
+    diagnostics: &mut Vec<OutlineDiagnostic>,
+) -> BTreeMap<String, String> {
+    let mut roots = local_roots
+        .iter()
+        .map(|root| normalize_path(root.trim()).trim_matches('/').to_string())
+        .collect::<Vec<_>>();
+    roots.sort_by_key(|root| std::cmp::Reverse(root.len()));
+    let mut logical = BTreeMap::new();
+    for note in notes {
+        let path = &note.note.document_path;
+        if local_roots.is_empty() {
+            logical.insert(path.clone(), path.clone());
+            continue;
+        }
+        let normalized = normalize_path(path);
+        let stripped = roots.iter().find_map(|root| {
+            if root.is_empty() {
+                Some(normalized.clone())
+            } else {
+                normalized
+                    .strip_prefix(root.as_str())
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    .map(str::to_string)
+            }
+        });
+        match stripped {
+            Some(stripped) => {
+                logical.insert(path.clone(), stripped);
+            }
+            None => diagnostics.push(OutlineDiagnostic {
+                kind: OutlineDiagnosticKind::OutsideRoot,
+                source_path: Some(path.clone()),
+                target: None,
+                line: None,
+                column: None,
+                byte_offset: None,
+                policy: None,
+                excluded_target_policy: None,
+                action: None,
+                message: format!(
+                    "selected note lies under none of the profile's local_roots ({})",
+                    local_roots.join(", ")
+                ),
+            }),
+        }
+    }
+    logical
+}
+
 fn identify_folder_notes(
     notes: &[ExportedNoteDocument],
+    logical: &BTreeMap<String, String>,
     config: &FolderNotesConfig,
     diagnostics: &mut Vec<OutlineDiagnostic>,
 ) -> BTreeMap<String, String> {
     let mut candidates = BTreeMap::<String, Vec<String>>::new();
     for note in notes {
-        if let Some(folder) = config.folder_for_note_path(&note.note.document_path) {
+        let Some(path) = logical.get(&note.note.document_path) else {
+            continue;
+        };
+        if let Some(folder) = config.folder_for_note_path(path) {
             candidates
                 .entry(folder)
                 .or_default()
@@ -603,13 +670,17 @@ fn identify_folder_notes(
 
 fn complete_folder_note_hierarchy(
     notes: &[ExportedNoteDocument],
+    logical: &BTreeMap<String, String>,
     folder_notes: &mut BTreeMap<String, String>,
     config: &FolderNotesConfig,
     diagnostics: &mut Vec<OutlineDiagnostic>,
 ) -> BTreeMap<String, String> {
     let mut required_folders = BTreeSet::new();
     for note in notes {
-        let normalized = normalize_path(&note.note.document_path);
+        let Some(path) = logical.get(&note.note.document_path) else {
+            continue;
+        };
+        let normalized = normalize_path(path);
         let logical_parent = config
             .folder_for_note_path(&normalized)
             .map_or_else(|| parent_path(&normalized), |folder| parent_path(&folder));
@@ -651,6 +722,7 @@ fn complete_folder_note_hierarchy(
 fn plan_document_paths(
     collection_directory: &str,
     notes: &[ExportedNoteDocument],
+    logical: &BTreeMap<String, String>,
     folder_notes: &BTreeMap<String, String>,
     generated_folder_notes: &BTreeMap<String, String>,
     folder_notes_config: &FolderNotesConfig,
@@ -674,7 +746,10 @@ fn plan_document_paths(
     let mut sorted = notes.iter().collect::<Vec<_>>();
     sorted.sort_by(|left, right| left.note.document_path.cmp(&right.note.document_path));
     for note in sorted {
-        let normalized = normalize_path(&note.note.document_path);
+        let Some(path) = logical.get(&note.note.document_path) else {
+            continue;
+        };
+        let normalized = normalize_path(path);
         if !is_safe_relative_archive_path(&normalized) {
             diagnostics.push(OutlineDiagnostic {
                 kind: OutlineDiagnosticKind::UnsafePath,
@@ -1499,6 +1574,7 @@ mod tests {
                 excluded_target_policy: OutlineExcludedTargetPolicyConfig::Error,
                 redaction: crate::export::LinkRedaction::default(),
                 link_transform: None,
+                local_roots: Vec::new(),
             },
         )
         .expect("plan Outline publication")
@@ -1789,6 +1865,98 @@ mod tests {
         assert_eq!(configured.documents[1].archive_path, "Wiki/Guides/Start.md");
     }
 
+    fn plan_with_roots(paths: &VaultPaths, roots: &[&str]) -> OutlinePublicationPlan {
+        let report =
+            execute_export_query(paths, Some("from notes"), None, None).expect("query all notes");
+        let prepared = prepare_outline_export_data(
+            paths,
+            &report,
+            None,
+            None,
+            OutlineMarkdownOptions::default(),
+        )
+        .expect("prepare publication");
+        plan_outline_publication_with_options(
+            paths,
+            "Wiki",
+            &prepared.notes,
+            &prepared.links,
+            OutlinePublicationOptions {
+                local_roots: roots.iter().map(|root| (*root).to_string()).collect(),
+                ..OutlinePublicationOptions::default()
+            },
+        )
+        .expect("plan publication")
+    }
+
+    #[test]
+    fn local_roots_map_their_folders_to_the_collection_root() {
+        let (_temp, paths) = outline_vault(&[
+            ("Worlds/Shadowrun/Seattle.md", b"# Seattle\n\n[[Matrix]]\n"),
+            ("Worlds/Shadowrun/Orte/Redmond.md", b"# Redmond\n"),
+            ("Systems/Shadowrun/Matrix.md", b"# Matrix\n"),
+        ]);
+
+        let plan = plan_with_roots(&paths, &["Worlds/Shadowrun", "Systems/Shadowrun/"]);
+        assert!(plan.is_valid(), "{:?}", plan.diagnostics);
+        let archive = |source: &str| {
+            let document = plan
+                .documents
+                .iter()
+                .find(|document| document.source_path == source)
+                .unwrap_or_else(|| panic!("{source} planned"));
+            (
+                document.archive_path.clone(),
+                document.parent_source_path.clone(),
+            )
+        };
+        assert_eq!(
+            archive("Worlds/Shadowrun/Seattle.md"),
+            ("Wiki/Seattle.md".to_string(), None)
+        );
+        assert_eq!(
+            archive("Systems/Shadowrun/Matrix.md"),
+            ("Wiki/Matrix.md".to_string(), None)
+        );
+        // Only the folder below the root gets a placeholder; the roots'
+        // own folders (Worlds, Worlds/Shadowrun, ...) get none.
+        assert_eq!(
+            archive("Worlds/Shadowrun/Orte/Redmond.md"),
+            (
+                "Wiki/Orte/Redmond.md".to_string(),
+                Some("Orte/Orte.md".to_string())
+            )
+        );
+        assert_eq!(plan.documents.len(), 4, "{:?}", plan.documents);
+        let seattle = plan
+            .documents
+            .iter()
+            .find(|document| document.source_path == "Worlds/Shadowrun/Seattle.md")
+            .expect("seattle");
+        assert!(seattle.content.contains("Matrix.md"), "{}", seattle.content);
+
+        let outside = plan_with_roots(&paths, &["Worlds/Shadowrun"]);
+        assert!(!outside.is_valid());
+        assert!(outside.diagnostics.iter().any(|diagnostic| {
+            diagnostic.kind == OutlineDiagnosticKind::OutsideRoot
+                && diagnostic.source_path.as_deref() == Some("Systems/Shadowrun/Matrix.md")
+        }));
+    }
+
+    #[test]
+    fn local_roots_report_documents_that_collide_after_mapping() {
+        let (_temp, paths) = outline_vault(&[
+            ("Worlds/Shadowrun/Matrix.md", b"# Matrix\n"),
+            ("Systems/Shadowrun/Matrix.md", b"# Matrix rules\n"),
+        ]);
+        let plan = plan_with_roots(&paths, &["Worlds/Shadowrun", "Systems/Shadowrun"]);
+        assert!(!plan.is_valid());
+        assert!(plan
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.kind == OutlineDiagnosticKind::Collision));
+    }
+
     #[test]
     fn generates_one_placeholder_and_warning_per_missing_folder() {
         let (_temp, paths) = outline_vault(&[
@@ -1995,6 +2163,7 @@ mod tests {
                 excluded_target_policy: OutlineExcludedTargetPolicyConfig::PlainText,
                 redaction: crate::export::LinkRedaction::default(),
                 link_transform: None,
+                local_roots: Vec::new(),
             },
         )
         .expect("plan projects with excluded links downgraded");
@@ -2017,6 +2186,7 @@ mod tests {
                 excluded_target_policy: OutlineExcludedTargetPolicyConfig::AnnotatedText,
                 redaction: crate::export::LinkRedaction::default(),
                 link_transform: None,
+                local_roots: Vec::new(),
             },
         )
         .expect("plan projects with excluded links annotated");
@@ -2090,6 +2260,7 @@ function transform_link(link) {
                 excluded_target_policy: OutlineExcludedTargetPolicyConfig::Custom,
                 redaction: crate::export::LinkRedaction::default(),
                 link_transform: Some(test_link_transform(script)),
+                local_roots: Vec::new(),
             },
         )
         .expect("custom plan");
@@ -2157,6 +2328,7 @@ function transform_link(link) {
                 link_transform: Some(test_link_transform(
                     "function transform_link() { return { wrong: true }; }",
                 )),
+                local_roots: Vec::new(),
             },
         )
         .expect("failed callbacks produce plan diagnostics");

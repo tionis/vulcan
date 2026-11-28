@@ -2956,6 +2956,12 @@ pub struct OutlinePublishProfileConfig {
     /// never widen it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<String>,
+    /// Vault folders whose contents map to the top of the collection:
+    /// `Worlds/Chronicles/Town.md` under the root `Worlds/Chronicles`
+    /// becomes the top-level document `Town`, without wrapper documents for
+    /// the root's own folders. Every selected note must lie under one root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_roots: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -5140,6 +5146,9 @@ fn merge_outline_publish_profile_config(
     }
     if let Some(permissions) = profile.permissions {
         target.permissions = Some(permissions);
+    }
+    if let Some(local_roots) = profile.local_roots {
+        target.local_roots = Some(local_roots);
     }
 
     if let Some(link_transform) = profile.link_transform {

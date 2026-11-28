@@ -168,6 +168,16 @@ excluded_target_policy = "error" # error | plain-text | annotated-text | custom 
 # link_transform = ".vulcan/transforms/outline-links.js" # required by either custom policy
 ```
 
+By default a note's vault path becomes its place in the collection, so a profile selecting `Worlds/Chronicles/` publishes the wrapper documents `Worlds` and `Chronicles` above the notes. `local_roots` maps folders to the top of the collection instead:
+
+```toml
+[publish.outline.profiles.shadowrun]
+query = 'from notes where file.path matches "^(Worlds|Systems)/Shadowrun/"'
+local_roots = ["Worlds/Shadowrun", "Systems/Shadowrun"]
+```
+
+`Worlds/Shadowrun/Seattle.md` becomes the top-level document `Seattle`, and `Worlds/Shadowrun/Orte/Redmond.md` the child `Redmond` of `Orte`'s folder note. A selected note under no root is a blocking diagnostic, as are two notes from different roots that map to the same document. Links between notes are unaffected. The ZIP export of the profile uses the same roots.
+
 For a new wiki, omit `collection_id` and opt in to provisioning:
 
 ```toml
