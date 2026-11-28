@@ -2921,6 +2921,36 @@ fn property_example_value(notes: &[NoteRecord], key: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// The vault-relative paths of every indexed Markdown note `filter` admits,
+/// with `tag:` rules checked against the indexed tags. Pass the result to
+/// [`PermissionFilter::with_readable_notes`] so path checks agree with
+/// listings.
+pub fn load_readable_note_paths(
+    paths: &VaultPaths,
+    filter: &PermissionFilter,
+) -> Result<std::collections::BTreeSet<String>, PropertyError> {
+    let database = open_existing_cache(paths)?;
+    let connection = database.connection();
+    let permission_sql = filter.document_scope_sql("_readable_notes");
+    let mut sql = permission_sql.cte;
+    sql.push_str("SELECT documents.path FROM documents WHERE documents.extension = 'md'");
+    sql.push_str(&permission_sql.clause);
+    let params = permission_sql
+        .params
+        .into_iter()
+        .map(SqlValue::Text)
+        .collect::<Vec<_>>();
+    let mut stmt = connection.prepare(&sql)?;
+    let rows = stmt.query_map(params_from_iter(params.iter()), |row| {
+        row.get::<_, String>(0)
+    })?;
+    let mut readable = std::collections::BTreeSet::new();
+    for row in rows {
+        readable.insert(row?);
+    }
+    Ok(readable)
+}
+
 fn open_existing_cache(paths: &VaultPaths) -> Result<CacheDatabase, PropertyError> {
     if !paths.cache_db().exists() {
         return Err(PropertyError::CacheMissing);

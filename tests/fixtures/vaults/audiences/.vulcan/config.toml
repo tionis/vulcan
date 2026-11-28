@@ -1,0 +1,27 @@
+# Mixed-audience fixture for audience-safe publication (9.41). Tests append
+# Outline profiles with a mock server's base_url.
+
+[permissions.profiles.player]
+read = { allow = ["tag:audience/players"], deny = ["tag:rating/explicit", "tag:audience/gm"] }
+write = "none"
+refactor = "none"
+git = "deny"
+index = "deny"
+config = "none"
+network = "deny"
+execute = "deny"
+shell = "deny"
+
+[permissions.profiles.player.publication]
+require_tags = ["audience/players"]
+forbid_tags = ["rating/explicit", "audience/gm"]
+forbid_callouts = ["gm", "sl", "secret"]
+forbid_comments = true
+# embeds_within_selection is off so Town.md exercises redaction; a unit test covers it.
+
+[export.profiles.players-zip]
+format = "zip"
+query = 'from notes where file.path starts_with "World/"'
+path = "exports/players.zip"
+evaluate = true
+permissions = "player"

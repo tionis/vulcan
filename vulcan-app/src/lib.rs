@@ -112,6 +112,7 @@ pub mod periodic;
 pub mod pim;
 pub mod plugins;
 pub mod properties;
+pub mod publication;
 pub mod publish;
 pub mod pull;
 pub mod quickadd;

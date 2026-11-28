@@ -1389,6 +1389,8 @@ pub enum OutlineExcludedTargetPolicyArg {
     AnnotatedText,
     /// Render each excluded link with the configured JavaScript transform
     Custom,
+    /// Publish neither the target's title nor its path; embeds are dropped
+    Redact,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -2791,6 +2793,11 @@ pub enum PublishCommand {
             help = "Create and persist the configured collection title when collection_id is missing"
         )]
         create_collection: bool,
+        #[arg(
+            long,
+            help = "Leave notes that fail the publication gate out of this run and report them, instead of refusing it; their existing remote documents are kept"
+        )]
+        skip_violations: bool,
     },
 }
 
@@ -4035,6 +4042,8 @@ pub enum PluginEventArg {
     OnScanComplete,
     #[value(name = "on_refactor")]
     OnRefactor,
+    #[value(name = "on_pre_publish")]
+    OnPrePublish,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

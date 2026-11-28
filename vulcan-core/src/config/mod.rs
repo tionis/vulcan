@@ -1070,6 +1070,9 @@ pub enum PluginEvent {
     OnPostCommit,
     OnScanComplete,
     OnRefactor,
+    /// Before a publication bound to a permission profile writes or sends
+    /// anything; blocking.
+    OnPrePublish,
 }
 
 impl PluginEvent {
@@ -1083,12 +1086,16 @@ impl PluginEvent {
             Self::OnPostCommit => "on_post_commit",
             Self::OnScanComplete => "on_scan_complete",
             Self::OnRefactor => "on_refactor",
+            Self::OnPrePublish => "on_pre_publish",
         }
     }
 
     #[must_use]
     pub fn is_blocking(self) -> bool {
-        matches!(self, Self::OnNoteWrite | Self::OnPreCommit)
+        matches!(
+            self,
+            Self::OnNoteWrite | Self::OnPreCommit | Self::OnPrePublish
+        )
     }
 }
 
@@ -2465,10 +2472,52 @@ pub struct PermissionProfile {
     /// Calendar and contact sources this profile may read or write.
     #[serde(default, skip_serializing_if = "is_default_sources")]
     pub sources: SourcePermissionConfig,
+    /// Audience rules a publication bound to this profile must satisfy (the
+    /// publication gate) and that `doctor` checks vault-wide. They never
+    /// change what the profile can read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publication: Option<PublicationRulesConfig>,
 }
 
 fn is_default_sources(sources: &SourcePermissionConfig) -> bool {
     sources == &SourcePermissionConfig::default()
+}
+
+/// Declarative audience rules for publications bound to a permission
+/// profile; see [`PermissionProfile::publication`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct PublicationRulesConfig {
+    /// Every published note must carry at least one of these tags (or a
+    /// nested tag below one). Empty means no requirement.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub require_tags: Vec<String>,
+    /// No published note may carry any of these tags (or a nested tag below
+    /// one).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forbid_tags: Vec<String>,
+    /// Callout types (such as `gm` or `secret`) that may not appear in a
+    /// published note, compared case-insensitively.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forbid_callouts: Vec<String>,
+    /// Refuse notes containing Obsidian `%%comments%%`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forbid_comments: bool,
+    /// Refuse notes that embed a note outside the publication.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub embeds_within_selection: bool,
+    /// Refuse notes that link a note the publication leaves out, so the
+    /// sentence around a redacted link is rewritten rather than published
+    /// with a gap.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub links_within_selection: bool,
+}
+
+impl PublicationRulesConfig {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
 }
 
 impl Default for PermissionProfile {
@@ -2489,6 +2538,7 @@ impl Default for PermissionProfile {
             stack_limit_kb: PermissionLimit::Keyword(PermissionLimitKeyword::Unlimited),
             policy_hook: None,
             sources: SourcePermissionConfig::default(),
+            publication: None,
         }
     }
 }
@@ -2512,6 +2562,7 @@ impl PermissionProfile {
             stack_limit_kb: PermissionLimit::Keyword(PermissionLimitKeyword::Unlimited),
             policy_hook: None,
             sources: SourcePermissionConfig::all(),
+            publication: None,
         }
     }
 
@@ -2655,6 +2706,16 @@ pub struct ExportProfileConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub content_transform_rules: Option<Vec<ContentTransformRuleConfig>>,
+    /// Permission profile the export runs as; see
+    /// [`OutlinePublishProfileConfig::permissions`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<String>,
+    /// Text that replaces a redacted link; empty by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excluded_target_placeholder: Option<String>,
+    /// Keep an explicit link alias in place of a redacted link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excluded_target_keep_alias: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -2816,6 +2877,10 @@ pub struct IntegrationRouteConfig {
     /// device-local, so two devices applying one shared route would publish duplicates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_device: Option<String>,
+    /// Permission profile the route's push runs as; it must agree with its
+    /// Outline profile's binding when both are set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<String>,
 }
 
 impl Default for IntegrationRouteConfig {
@@ -2843,6 +2908,7 @@ impl Default for IntegrationRouteConfig {
             enabled: true,
             schedule: None,
             owner_device: None,
+            permissions: None,
         }
     }
 }
@@ -2871,6 +2937,12 @@ pub struct OutlinePublishProfileConfig {
     pub remove_toc: Option<bool>,
     pub block_reference_policy: Option<OutlineBlockReferencePolicyConfig>,
     pub excluded_target_policy: Option<OutlineExcludedTargetPolicyConfig>,
+    /// Text that replaces a redacted link; empty by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excluded_target_placeholder: Option<String>,
+    /// Keep an explicit link alias in place of a redacted link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excluded_target_keep_alias: Option<bool>,
     pub link_transform: Option<PathBuf>,
     #[serde(
         default,
@@ -2878,6 +2950,12 @@ pub struct OutlinePublishProfileConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub content_transform_rules: Option<Vec<ContentTransformRuleConfig>>,
+    /// Permission profile the publication runs as: it bounds selection,
+    /// links, embeds, backlinks, evaluated content, and attachments, and its
+    /// `publication` rules gate the run. `--permissions` may narrow it,
+    /// never widen it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -2898,6 +2976,10 @@ pub enum OutlineExcludedTargetPolicyConfig {
     PlainText,
     AnnotatedText,
     Custom,
+    /// Publish neither the target's title nor its path: the link becomes the
+    /// configured placeholder (empty by default), or its explicit alias when
+    /// `excluded_target_keep_alias` is set; an embed is dropped.
+    Redact,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -4950,6 +5032,15 @@ fn merge_export_profile_config(target: &mut ExportProfileConfig, profile: Export
     if let Some(content_transform_rules) = profile.content_transform_rules {
         target.content_transform_rules = Some(content_transform_rules);
     }
+    if let Some(permissions) = profile.permissions {
+        target.permissions = Some(permissions);
+    }
+    if let Some(placeholder) = profile.excluded_target_placeholder {
+        target.excluded_target_placeholder = Some(placeholder);
+    }
+    if let Some(keep_alias) = profile.excluded_target_keep_alias {
+        target.excluded_target_keep_alias = Some(keep_alias);
+    }
 }
 
 fn merge_integration_profile_config(
@@ -5041,6 +5132,16 @@ fn merge_outline_publish_profile_config(
     if let Some(excluded_target_policy) = profile.excluded_target_policy {
         target.excluded_target_policy = Some(excluded_target_policy);
     }
+    if let Some(placeholder) = profile.excluded_target_placeholder {
+        target.excluded_target_placeholder = Some(placeholder);
+    }
+    if let Some(keep_alias) = profile.excluded_target_keep_alias {
+        target.excluded_target_keep_alias = Some(keep_alias);
+    }
+    if let Some(permissions) = profile.permissions {
+        target.permissions = Some(permissions);
+    }
+
     if let Some(link_transform) = profile.link_transform {
         target.link_transform = Some(link_transform);
     }
@@ -6185,6 +6286,9 @@ fn apply_partial_permission_profile(
     }
     if let Some(sources) = overrides.sources {
         profile.sources = sources;
+    }
+    if let Some(publication) = overrides.publication {
+        profile.publication = Some(publication);
     }
 }
 

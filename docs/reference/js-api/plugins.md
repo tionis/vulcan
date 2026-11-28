@@ -52,6 +52,7 @@ Plugins expose global functions. Vulcan looks up handlers by name:
 - `on_post_commit(event, ctx)`
 - `on_scan_complete(event, ctx)`
 - `on_refactor(event, ctx)`
+- `on_pre_publish(event, ctx)`
 - `main(event, ctx)` for `vulcan plugin run <name>`
 
 ## Blocking vs post hooks
@@ -60,6 +61,7 @@ Blocking hooks:
 
 - `on_note_write`
 - `on_pre_commit`
+- `on_pre_publish`
 
 These run before the action completes. Throw an error to abort the operation. They do not hold
 the vault write lock, so a hook may itself write through `vault.*`. If a hook changes a note the
@@ -95,6 +97,10 @@ Current payload shapes:
 - `on_post_commit`: `{ kind, action, files, sha, message }`
 - `on_scan_complete`: `{ kind, mode, summary, paths? }`
 - `on_refactor`: `{ kind, action, paths }`
+- `on_pre_publish`: `{ kind, target, profile, permissions, dry_run, notes }`, before a publication
+  bound to (or run as) a permission profile plans anything; `target` is `outline` or `export`,
+  `permissions` the profile it runs as, and `notes` the selected paths. It runs in dry runs too, and
+  a thrown error refuses the publication as a gate violation of every selected note
 - `main`: `{ kind: "manual", plugin }`
 
 ## Trust and permissions

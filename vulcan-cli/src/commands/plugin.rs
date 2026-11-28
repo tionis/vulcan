@@ -443,6 +443,7 @@ fn plugin_event(event: PluginEventArg) -> PluginEvent {
         PluginEventArg::OnPostCommit => PluginEvent::OnPostCommit,
         PluginEventArg::OnScanComplete => PluginEvent::OnScanComplete,
         PluginEventArg::OnRefactor => PluginEvent::OnRefactor,
+        PluginEventArg::OnPrePublish => PluginEvent::OnPrePublish,
     }
 }
 

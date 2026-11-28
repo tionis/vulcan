@@ -42,11 +42,13 @@ use vulcan_core::{
 use zip::write::SimpleFileOptions;
 
 pub mod outline;
+mod redaction;
 mod sqlite;
 mod text;
 #[path = "export/zip.rs"]
 mod zip_export;
 
+pub use redaction::LinkRedaction;
 pub use sqlite::{write_sqlite_export, SqliteExportSummary};
 pub use text::{
     render_csv_export_payload, render_json_export_payload, render_markdown_export_payload,
@@ -686,6 +688,107 @@ pub fn prepare_evaluated_export_data(
     evaluation: Option<ExportEvaluation<'_>>,
 ) -> Result<PreparedExportData, AppError> {
     let notes = load_exported_notes(paths, report)?;
+    prepare_loaded_export_data(
+        paths,
+        report,
+        notes,
+        read_filter,
+        transform_rules,
+        evaluation,
+        false,
+    )
+}
+
+/// The audience a publication bound to a permission profile runs as, with
+/// how it redacts links to notes that audience cannot read.
+#[derive(Clone, Copy)]
+pub struct ExportAudience<'a> {
+    pub audience: &'a crate::publication::PublicationAudience,
+    pub redaction: &'a LinkRedaction,
+}
+
+impl std::fmt::Debug for ExportAudience<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ExportAudience")
+            .field("profile", &self.audience.profile())
+            .field("redaction", self.redaction)
+            .finish()
+    }
+}
+
+/// Load the selected notes as `audience` may publish them: every link to a
+/// note the audience cannot read is redacted (embeds dropped) before any
+/// transform or evaluation sees the content.
+pub fn load_audience_exported_notes(
+    paths: &VaultPaths,
+    report: &QueryReport,
+    audience: ExportAudience<'_>,
+) -> Result<Vec<ExportedNoteDocument>, AppError> {
+    let notes = load_exported_notes(paths, report)?;
+    let links = load_export_links(paths, &notes)?;
+    let grouped = crate::publication::links_by_source(&links);
+    notes
+        .into_iter()
+        .map(|mut entry| {
+            if !audience.audience.can_read(&entry.note.document_path) {
+                return Err(AppError::operation(format!(
+                    "`{}` is not readable by permission profile `{}` and cannot be published",
+                    entry.note.document_path,
+                    audience.audience.profile()
+                )));
+            }
+            let note_links = grouped
+                .get(&entry.note.document_path)
+                .map_or(&[][..], Vec::as_slice);
+            entry.content = crate::publication::redact_unreadable_links(
+                &entry.content,
+                note_links,
+                audience.audience,
+                audience.redaction,
+            )?;
+            Ok(entry)
+        })
+        .collect()
+}
+
+/// [`prepare_evaluated_export_data`] for a publication bound to a
+/// permission profile: selection, links, backlinks, and evaluation use the
+/// audience, and links to notes it cannot read are redacted.
+pub fn prepare_audience_export_data(
+    paths: &VaultPaths,
+    report: &QueryReport,
+    audience: ExportAudience<'_>,
+    transform_rules: Option<&[ContentTransformRuleConfig]>,
+    evaluate: bool,
+    dataview_js: vulcan_core::DataviewJsRenderPolicy,
+) -> Result<PreparedExportData, AppError> {
+    let notes = load_audience_exported_notes(paths, report, audience)?;
+    let guard = audience.audience.guard();
+    let evaluation = evaluate.then_some(ExportEvaluation {
+        guard: Some(guard as &dyn vulcan_core::PermissionGuard),
+        dataview_js,
+    });
+    prepare_loaded_export_data(
+        paths,
+        report,
+        notes,
+        Some(audience.audience.filter()),
+        transform_rules,
+        evaluation,
+        true,
+    )
+}
+
+fn prepare_loaded_export_data(
+    paths: &VaultPaths,
+    report: &QueryReport,
+    notes: Vec<ExportedNoteDocument>,
+    read_filter: Option<&PermissionFilter>,
+    transform_rules: Option<&[ContentTransformRuleConfig]>,
+    evaluation: Option<ExportEvaluation<'_>>,
+    rewritten: bool,
+) -> Result<PreparedExportData, AppError> {
     if let Some(evaluation) = evaluation {
         let effective_transforms = transform_rules
             .filter(|rules| content_transform_rules_have_effective_transforms(rules))
@@ -721,12 +824,18 @@ pub fn prepare_evaluated_export_data(
     let Some(transform_rules) =
         transform_rules.filter(|rules| content_transform_rules_have_effective_transforms(rules))
     else {
+        if rewritten {
+            // Redacted content no longer matches the indexed link offsets.
+            return prepare_rewritten_export_data(paths, notes, read_filter, |entry| {
+                entry.content.clone()
+            });
+        }
         let links = filter_export_links(load_export_links(paths, &notes)?, read_filter);
         return Ok(PreparedExportData { notes, links });
     };
     let effective_transforms =
         build_effective_content_transforms(paths, report, read_filter, transform_rules)?;
-    if effective_transforms.is_empty() {
+    if effective_transforms.is_empty() && !rewritten {
         let links = filter_export_links(load_export_links(paths, &notes)?, read_filter);
         return Ok(PreparedExportData { notes, links });
     }
@@ -748,6 +857,37 @@ pub fn prepare_outline_export_data(
     options: OutlineMarkdownOptions,
 ) -> Result<PreparedExportData, AppError> {
     let notes = load_exported_notes(paths, report)?;
+    prepare_loaded_outline_export_data(paths, report, notes, read_filter, transform_rules, options)
+}
+
+/// [`prepare_outline_export_data`] for a publication bound to a permission
+/// profile; see [`prepare_audience_export_data`].
+pub fn prepare_audience_outline_export_data(
+    paths: &VaultPaths,
+    report: &QueryReport,
+    audience: ExportAudience<'_>,
+    transform_rules: Option<&[ContentTransformRuleConfig]>,
+    options: OutlineMarkdownOptions,
+) -> Result<PreparedExportData, AppError> {
+    let notes = load_audience_exported_notes(paths, report, audience)?;
+    prepare_loaded_outline_export_data(
+        paths,
+        report,
+        notes,
+        Some(audience.audience.filter()),
+        transform_rules,
+        options,
+    )
+}
+
+fn prepare_loaded_outline_export_data(
+    paths: &VaultPaths,
+    report: &QueryReport,
+    notes: Vec<ExportedNoteDocument>,
+    read_filter: Option<&PermissionFilter>,
+    transform_rules: Option<&[ContentTransformRuleConfig]>,
+    options: OutlineMarkdownOptions,
+) -> Result<PreparedExportData, AppError> {
     let effective_transforms = transform_rules
         .filter(|rules| content_transform_rules_have_effective_transforms(rules))
         .map(|rules| build_effective_content_transforms(paths, report, read_filter, rules))
@@ -773,10 +913,31 @@ pub(crate) fn filter_export_links(
         links.retain(|link| {
             link.resolved_target_path
                 .as_deref()
-                .is_none_or(|path| read_filter.is_allowed(path))
+                .is_none_or(|path| export_link_target_allowed(read_filter, link, path))
         });
     }
     links
+}
+
+/// Whether an exported note's link to `path` survives `read_filter`. In a
+/// publication bound to a permission profile (its filter has resolved
+/// readable notes), an attachment follows the notes that reference it: tag
+/// rules cannot apply to a file without tags, so a referenced attachment is
+/// published unless a `folder:` or `note:` deny matches it, and nothing
+/// unreferenced is ever exported.
+fn export_link_target_allowed(
+    read_filter: &PermissionFilter,
+    link: &ExportLinkRecord,
+    path: &str,
+) -> bool {
+    let is_note = link
+        .resolved_target_extension
+        .as_deref()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("md"));
+    if read_filter.has_readable_notes() && !is_note {
+        return !read_filter.path_permission().path_deny_matches(path);
+    }
+    read_filter.is_allowed(path)
 }
 
 fn prepare_transformed_export_data(
@@ -3462,6 +3623,9 @@ fn build_export_profile_config(request: &ExportProfileCreateRequest) -> ExportPr
         evaluate: None,
         dataview_js: None,
         content_transform_rules: None,
+        permissions: None,
+        excluded_target_placeholder: None,
+        excluded_target_keep_alias: None,
     }
 }
 

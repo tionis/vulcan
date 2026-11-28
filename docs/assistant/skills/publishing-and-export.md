@@ -1,7 +1,7 @@
 ---
 name: publishing-and-export
-description: Build static sites, export or package vault content, and operate Outline collection setup, publication, pull, exact document bindings, or named subtree routes. Use when the user asks about site builds, export profiles, EPUB/ZIP/SQLite/JSON/CSV output, Outline ZIP, collection or wiki discovery/creation, API publishing or pull, wiki synchronization, local/remote document identity, graph-based publication scope, reconciliation conflicts, render diagnostics, publish filters, content transforms, or route/link policy.
-version: 6
+description: Build static sites, export or package vault content, and operate Outline collection setup, publication, pull, exact document bindings, or named subtree routes. Use when the user asks about site builds, export profiles, EPUB/ZIP/SQLite/JSON/CSV output, Outline ZIP, collection or wiki discovery/creation, API publishing or pull, wiki synchronization, local/remote document identity, graph-based publication scope, publishing a subset of a mixed-audience vault (players vs GM, explicit content), publication gates and redacted links, reconciliation conflicts, render diagnostics, publish filters, content transforms, or route/link policy.
+version: 7
 tools:
   - site
   - export
@@ -26,6 +26,8 @@ static output target or a configured Outline publication, import, or named route
 
 ## Recommended Flow
 
+- When a vault mixes audiences (private, GM-only, player-readable, explicit), publish through a profile bound with `permissions = "<audience profile>"` instead of relying on the query alone. The bound profile governs selection, links, embeds, evaluated queries, backlinks, and attachments; notes it hides are listed as `hidden_by_permissions` and never published. Links to notes it cannot read are redacted (no title, no path; empty placeholder by default, alias dropped unless `excluded_target_keep_alias = true`), embeds of them are dropped, and `excluded_target_policy` defaults to `redact`. Always start with `--dry-run` and confirm the report's `permissions.profile` before a live run.
+- The publication gate (the bound profile's `publication` rules plus the `on_pre_publish` hook) reads the notes on disk and refuses the whole run on any violation, listing each note and reason; a dry run reports the same list. Fix the notes, then publish again. Use `publish outline <profile> --skip-violations` only when the user wants the rest published now; skipped notes keep their existing remote documents and are reported under `gate.skipped`. A redacted link can leave an awkward sentence: review `redacted` diagnostics in the dry run (or set `links_within_selection = true`) and rewrite the sentence rather than publishing the gap. Run `vulcan doctor` to see audience issues before publishing.
 - Use `vulcan render` for one Markdown file or stdin. Files inside the vault render with Dataview, Tasks, and `.base` embeds evaluated under the selected `--permissions` profile; `--raw` renders the source as-is. `dataviewjs` blocks run in the strict sandbox, or fully in a vault trusted with `vulcan trust`; `--dataviewjs off|static|on` overrides that for one command. Evaluated exports follow the same policy, so their output includes `dataviewjs` results unless a profile or `--dataviewjs off` turns them off.
 - Markdown, JSON, ZIP, and SQLite exports carry note source unless `--evaluate` (or a profile's `evaluate = true`) is set; then queries and embeds are written as their results, scoped to the selected profile. Use it when the recipient will not run Dataview; keep source when the export is a backup or will be re-imported.
 - Use `vulcan export ...` for one-off artifacts such as Markdown, JSON, CSV, graph, EPUB, ZIP, SQLite, search index, or frontend bundle outputs.
@@ -75,6 +77,7 @@ static output target or a configured Outline publication, import, or named route
 - Custom link transforms require an explicitly configured `custom` policy and a trusted vault-local script. Keep the transform deterministic and free of I/O.
 - Generated folder placeholders exist only in the output or remote collection. Add a configured folder note when authored landing-page content is required.
 - Do not silently publish private or hidden sections; check include/exclude filters and content transforms.
+- Never pass a wider `--permissions` (it cannot widen a bound profile anyway), remove a publication's `permissions` binding, or loosen its gate rules to get a refused publication through. Keep one audience per note: move GM material into its own note instead of hiding it in a player note.
 - Broken links should be handled by configured link policy, not by ad hoc deletion.
 - For site work, prefer profile edits over command lines that cannot be repeated.
 

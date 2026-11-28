@@ -508,13 +508,14 @@ use vulcan_app::export::{
     apply_export_profile_rule_update, apply_export_profile_set, build_content_transform_rules,
     build_export_profile_list, build_export_profile_rule_list, build_export_profile_show_report,
     execute_export_selection, execute_graph_export_selection, export_profile_format_label,
-    export_profile_query_args, prepare_evaluated_export_data, prepare_export_data,
-    prepare_outline_export_data, render_csv_export_payload, render_json_export_payload,
-    render_markdown_export_payload, require_export_profile_format, require_export_profile_path,
-    validate_export_profile_config, write_epub_export as app_write_epub_export,
-    write_sqlite_export, write_zip_export, BoolConfigUpdate, ConfigValueUpdate, CsvExportSummary,
+    export_profile_query_args, prepare_audience_export_data, prepare_audience_outline_export_data,
+    prepare_evaluated_export_data, prepare_export_data, prepare_outline_export_data,
+    render_csv_export_payload, render_json_export_payload, render_markdown_export_payload,
+    require_export_profile_format, require_export_profile_path, validate_export_profile_config,
+    write_epub_export as app_write_epub_export, write_sqlite_export, write_zip_export,
+    BoolConfigUpdate, ConfigValueUpdate, CsvExportSummary,
     EpubExportOptions as AppEpubExportOptions, EpubRenderCallbacks as AppEpubRenderCallbacks,
-    ExportEvaluation, ExportProfileCreateRequest, ExportProfileDeleteReport,
+    ExportAudience, ExportEvaluation, ExportProfileCreateRequest, ExportProfileDeleteReport,
     ExportProfileListEntry, ExportProfileRuleListEntry, ExportProfileRuleMoveRequest,
     ExportProfileRuleRequest, ExportProfileRuleWriteAction, ExportProfileRuleWriteReport,
     ExportProfileSetRequest, ExportProfileShowReport, ExportProfileWriteAction,
@@ -530,6 +531,9 @@ use vulcan_app::integrations::{
 #[cfg(test)]
 use vulcan_app::mcp_catalog::McpToolAnnotations;
 use vulcan_app::outline_markdown::OutlineMarkdownOptions;
+use vulcan_app::publication::{
+    gate_publication_selection, GateOptions, PublicationAudience, PublicationSource,
+};
 #[cfg(feature = "web")]
 use vulcan_app::publish::outline::{
     bind_outline_profile_collection, provision_outline_profile_collection,
@@ -1615,6 +1619,7 @@ fn outline_export_request<'a>(
         read_filter,
         transforms: profile.content_transform_rules.as_deref(),
         evaluation: None,
+        audience: None,
     };
     let source_count = usize::from(request.query.is_some())
         + usize::from(request.query_json.is_some())
@@ -1627,6 +1632,130 @@ fn outline_export_request<'a>(
     Ok(request)
 }
 
+/// How an Outline profile's publication is gated; see
+/// [`prepare_outline_profile_publication`].
+#[derive(Clone, Copy, Default)]
+struct OutlineProfileGate<'a> {
+    /// The integration route's own `permissions`, which must agree with the
+    /// profile's.
+    route_permissions: Option<&'a str>,
+    remote_base_url: Option<&'a str>,
+    skip_violations: bool,
+    dry_run: bool,
+}
+
+struct OutlineProfilePublication {
+    publication: vulcan_app::export::outline::OutlinePublicationPlan,
+    audience: Option<PublicationAudience>,
+    gate: Option<vulcan_app::publication::PublicationGateReport>,
+}
+
+/// Select, gate, prepare, and plan an Outline profile's publication. With a
+/// bound (or selected) permission profile the run goes through
+/// [`gate_publication_selection`], links to notes the audience cannot read
+/// are redacted, and excluded targets default to the `redact` policy.
+fn prepare_outline_profile_publication(
+    cli: &Cli,
+    paths: &VaultPaths,
+    profile: &str,
+    profile_config: &vulcan_core::config::OutlinePublishProfileConfig,
+    read_filter: Option<&PermissionFilter>,
+    gate_options: OutlineProfileGate<'_>,
+) -> Result<OutlineProfilePublication, CliError> {
+    let bound_permissions = match (
+        gate_options.route_permissions,
+        profile_config.permissions.as_deref(),
+    ) {
+        (Some(route), Some(bound)) if route.trim() != bound.trim() => {
+            return Err(CliError::operation(format!(
+                "integration route permissions `{route}` disagree with Outline profile `{profile}` permissions `{bound}`"
+            )));
+        }
+        (route, bound) => route.or(bound),
+    };
+    let audience =
+        PublicationAudience::resolve(paths, bound_permissions, cli.permissions.as_deref())
+            .map_err(CliError::operation)?;
+    let read_filter = audience
+        .as_ref()
+        .map_or(read_filter, |audience| Some(audience.filter()));
+    let request = outline_export_request(profile, profile_config, read_filter)?;
+    let collection_title = profile_config
+        .collection_title
+        .as_deref()
+        .unwrap_or(profile);
+    let markdown_options = OutlineMarkdownOptions {
+        remove_toc: profile_config.remove_toc.unwrap_or(false),
+    };
+    let mut publication_options = outline_publication_options(paths, profile_config)?;
+    let (prepared, gate) = if let Some(audience) = audience.as_ref() {
+        let gated = gate_publication_selection(
+            paths,
+            audience,
+            PublicationSource {
+                query: request.query,
+                query_json: request.query_json,
+                selection: request.selection,
+            },
+            GateOptions {
+                target: "outline",
+                profile,
+                remote_base_url: gate_options.remote_base_url,
+                skip_violations: gate_options.skip_violations,
+                dry_run: gate_options.dry_run,
+            },
+        )
+        .map_err(CliError::operation)?;
+        if profile_config.excluded_target_policy.is_none() {
+            publication_options.excluded_target_policy = OutlineExcludedTargetPolicyConfig::Redact;
+        }
+        let redaction = publication_options.redaction.clone();
+        let prepared = prepare_audience_outline_export_data(
+            paths,
+            &gated.report,
+            ExportAudience {
+                audience,
+                redaction: &redaction,
+            },
+            request.transforms,
+            markdown_options,
+        )
+        .map_err(CliError::operation)?;
+        (prepared, Some(gated.gate))
+    } else {
+        let query_report = execute_export_selection(
+            paths,
+            request.query,
+            request.query_json,
+            request.selection,
+            request.read_filter,
+        )
+        .map_err(CliError::operation)?;
+        let prepared = prepare_outline_export_data(
+            paths,
+            &query_report,
+            request.read_filter,
+            request.transforms,
+            markdown_options,
+        )
+        .map_err(CliError::operation)?;
+        (prepared, None)
+    };
+    let publication = plan_outline_publication_with_options(
+        paths,
+        collection_title,
+        &prepared.notes,
+        &prepared.links,
+        publication_options,
+    )
+    .map_err(CliError::operation)?;
+    Ok(OutlineProfilePublication {
+        publication,
+        audience,
+        gate,
+    })
+}
+
 #[cfg(feature = "web")]
 #[allow(clippy::too_many_lines)]
 fn run_publish_command(
@@ -1636,6 +1765,7 @@ fn run_publish_command(
     read_filter: Option<&PermissionFilter>,
     use_stderr_color: bool,
     adoption_profile: Option<&str>,
+    route_permissions: Option<&str>,
 ) -> Result<(), CliError> {
     let PublishCommand::Outline {
         profile,
@@ -1645,6 +1775,7 @@ fn run_publish_command(
         adopt_pulled,
         interactive,
         create_collection,
+        skip_violations,
     } = command;
     if *interactive
         && (cli.output != OutputFormat::Human
@@ -1683,7 +1814,6 @@ fn run_publish_command(
             "Outline token environment variable `{token_env}` is not set"
         ))
     })?;
-    let request = outline_export_request(profile, profile_config, read_filter)?;
     let collection_title = profile_config
         .collection_title
         .as_deref()
@@ -1699,35 +1829,29 @@ fn run_publish_command(
     if let Some(progress) = progress.as_ref() {
         progress.selecting();
     }
-    let query_report = execute_export_selection(
+    let OutlineProfilePublication {
+        publication,
+        audience,
+        gate,
+    } = prepare_outline_profile_publication(
+        cli,
         paths,
-        request.query,
-        request.query_json,
-        request.selection,
-        request.read_filter,
-    )
-    .map_err(CliError::operation)?;
+        profile,
+        profile_config,
+        read_filter,
+        OutlineProfileGate {
+            route_permissions,
+            remote_base_url: Some(&base_url),
+            skip_violations: *skip_violations,
+            dry_run: *dry_run,
+        },
+    )?;
     if let Some(progress) = progress.as_ref() {
         progress.preparing();
     }
-    let prepared = prepare_outline_export_data(
-        paths,
-        &query_report,
-        request.read_filter,
-        request.transforms,
-        OutlineMarkdownOptions {
-            remove_toc: profile_config.remove_toc.unwrap_or(false),
-        },
-    )
-    .map_err(CliError::operation)?;
-    let publication = plan_outline_publication_with_options(
-        paths,
-        collection_title,
-        &prepared.notes,
-        &prepared.links,
-        outline_publication_options(paths, profile_config)?,
-    )
-    .map_err(CliError::operation)?;
+    let retained_paths = gate
+        .as_ref()
+        .map_or_else(Vec::new, |gate| gate.skipped.clone());
     let client = HttpOutlineClient::new(
         &base_url,
         token,
@@ -1779,7 +1903,8 @@ fn run_publish_command(
             )))
         }
     };
-    let conflict_policy = outline_conflict_policy(*overwrite_conflicts, overwrite_conflict);
+    let conflict_policy = outline_conflict_policy(*overwrite_conflicts, overwrite_conflict)
+        .retaining_paths(retained_paths.iter().cloned());
     let publish_options = OutlinePublishOptions {
         adopt_pull_bindings: if *adopt_pulled {
             load_outline_pulled_bindings(paths, adoption_profile.unwrap_or(profile), &collection_id)
@@ -1813,7 +1938,8 @@ fn run_publish_command(
             prompt_outline_conflicts(&report.plan.actions, &mut input, &mut output)?
         };
         if let Some(paths_to_overwrite) = approved {
-            let reviewed_policy = OutlineConflictPolicy::overwrite_paths(paths_to_overwrite);
+            let reviewed_policy = OutlineConflictPolicy::overwrite_paths(paths_to_overwrite)
+                .retaining_paths(retained_paths.iter().cloned());
             report = publish_outline_with_options_and_progress(
                 paths,
                 &client,
@@ -1833,6 +1959,8 @@ fn run_publish_command(
         }
     }
     report.collection_provision = provision;
+    report.permissions = audience.as_ref().map(PublicationAudience::summary);
+    report.gate = gate;
     print_outline_publish_report(cli.output, &report, cli.verbosity())
 }
 
@@ -2791,6 +2919,7 @@ fn run_configured_integration_route(
         adopt_pulled: true,
         interactive: interactive && route.authority == Authority::Review,
         create_collection: false,
+        skip_violations: false,
     };
     let run_pull = || {
         if cli.output == OutputFormat::Human && !cli.verbosity().is_quiet() {
@@ -2810,6 +2939,7 @@ fn run_configured_integration_route(
             read_filter.as_ref(),
             false,
             Some(name),
+            route.permissions.as_deref(),
         )
     };
     let result = match (route.direction, route.authority) {
@@ -2855,6 +2985,31 @@ fn run_configured_integration_route(
     Err(CliError::operation(
         "Outline integration routes require the `web` feature",
     ))
+}
+
+/// Name the permission profile a publication ran as and what its gate left
+/// out, ahead of the plan, so a dry run shows them before a live run.
+fn print_publication_audience(
+    permissions: &vulcan_app::publication::PublicationAudienceSummary,
+    gate: Option<&vulcan_app::publication::PublicationGateReport>,
+) {
+    match permissions.bound_profile.as_deref() {
+        Some(bound) if bound != permissions.profile => println!(
+            "permissions={} (narrowed from bound profile {bound})",
+            permissions.profile
+        ),
+        Some(_) => println!("permissions={} (bound)", permissions.profile),
+        None => println!("permissions={}", permissions.profile),
+    }
+    let Some(gate) = gate else {
+        return;
+    };
+    for path in &gate.hidden_by_permissions {
+        println!("hidden_by_permissions\t{path}");
+    }
+    for violation in &gate.violations {
+        println!("skipped\t{}\t{}", violation.path, violation.message);
+    }
 }
 
 #[cfg(feature = "web")]
@@ -2945,6 +3100,9 @@ fn print_outline_publish_report(
     match output {
         OutputFormat::Json => print_json(&report)?,
         OutputFormat::Human | OutputFormat::Markdown => {
+            if let Some(permissions) = &report.permissions {
+                print_publication_audience(permissions, report.gate.as_ref());
+            }
             print_outline_diagnostics(&report.diagnostics);
             println!("{}", outline_publish_action_summary(report));
             for action in &report.plan.actions {
@@ -3742,6 +3900,10 @@ fn outline_publication_options(
     Ok(OutlinePublicationOptions {
         block_reference_policy: profile.block_reference_policy.unwrap_or_default(),
         excluded_target_policy: profile.excluded_target_policy.unwrap_or_default(),
+        redaction: vulcan_app::export::LinkRedaction::new(
+            profile.excluded_target_placeholder.as_deref(),
+            profile.excluded_target_keep_alias,
+        ),
         link_transform: profile
             .link_transform
             .as_deref()
@@ -3786,6 +3948,16 @@ fn run_outline_zip_export(
         publication_options,
     )
     .map_err(CliError::operation)?;
+    finish_outline_zip_export(output, paths, plan, path, dry_run)
+}
+
+fn finish_outline_zip_export(
+    output: OutputFormat,
+    paths: &VaultPaths,
+    plan: vulcan_app::export::outline::OutlinePublicationPlan,
+    path: &Path,
+    dry_run: bool,
+) -> Result<(), CliError> {
     let report = write_outline_zip(paths, path, plan, dry_run).map_err(CliError::operation)?;
     let valid = report.plan.is_valid();
     match output {
@@ -3823,6 +3995,7 @@ fn run_publish_command(
     _read_filter: Option<&PermissionFilter>,
     _use_stderr_color: bool,
     _adoption_profile: Option<&str>,
+    _route_permissions: Option<&str>,
 ) -> Result<(), CliError> {
     Err(CliError::operation(
         "Outline publishing requires the `web` feature",
@@ -4483,6 +4656,7 @@ fn doctor_summary_has_issues(summary: &vulcan_core::DoctorSummary) -> bool {
         || summary.html_links > 0
         || summary.sync_conflict_copies > 0
         || summary.plugin_settings > 0
+        || summary.audience > 0
 }
 
 fn cli_search_mode(mode: SearchMode) -> vulcan_core::search::SearchMode {
@@ -5354,7 +5528,12 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
                     }
                 }
             } else {
-                let report = doctor_vault(&paths).map_err(CliError::operation)?;
+                let report = doctor_vault(&paths)
+                    .map_err(CliError::operation)?
+                    .with_audience_issues(
+                        vulcan_app::publication::audience_diagnostics(&paths)
+                            .map_err(CliError::operation)?,
+                    );
                 print_doctor_report(cli.output, &paths, &report)?;
                 if fail_on_issues && doctor_summary_has_issues(&report.summary) {
                     return Err(CliError::issues("doctor found issues"));
@@ -6013,6 +6192,7 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
                 read_filter.as_ref(),
                 use_stderr_color,
                 None,
+                None,
             )
         }
         Command::Pull { ref command } => {
@@ -6612,21 +6792,27 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
                                     "Outline profile `{profile_name}` was not found"
                                 ))
                             })?;
-                        let request = outline_export_request(
+                        let prepared = prepare_outline_profile_publication(
+                            cli,
+                            &paths,
                             profile_name,
                             profile_config,
                             read_filter.as_ref(),
+                            OutlineProfileGate {
+                                remote_base_url: profile_config.base_url.as_deref(),
+                                dry_run: *dry_run,
+                                ..OutlineProfileGate::default()
+                            },
                         )?;
-                        run_outline_zip_export(
+                        if let (Some(audience), OutputFormat::Human | OutputFormat::Markdown) =
+                            (prepared.audience.as_ref(), cli.output)
+                        {
+                            print_publication_audience(&audience.summary(), prepared.gate.as_ref());
+                        }
+                        finish_outline_zip_export(
                             cli.output,
                             &paths,
-                            request,
-                            profile_config
-                                .collection_title
-                                .as_deref()
-                                .unwrap_or(profile_name),
-                            profile_config.remove_toc.unwrap_or(false),
-                            outline_publication_options(&paths, profile_config)?,
+                            prepared.publication,
                             path,
                             *dry_run,
                         )
@@ -6652,6 +6838,7 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
                             read_filter: read_filter.as_ref(),
                             transforms: transform_rules.as_deref(),
                             evaluation: None,
+                            audience: None,
                         };
                         run_outline_zip_export(
                             cli.output,
@@ -6691,7 +6878,11 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
                                     OutlineExcludedTargetPolicyArg::Custom => {
                                         OutlineExcludedTargetPolicyConfig::Custom
                                     }
+                                    OutlineExcludedTargetPolicyArg::Redact => {
+                                        OutlineExcludedTargetPolicyConfig::Redact
+                                    }
                                 },
+                                redaction: vulcan_app::export::LinkRedaction::default(),
                                 link_transform: link_transform
                                     .as_deref()
                                     .map(|path| load_outline_link_transform(&paths, path))
@@ -8918,6 +9109,9 @@ fn print_doctor_report(
                 report.summary.sync_conflict_copies
             );
             println!("- plugin settings: {}", report.summary.plugin_settings);
+            if report.summary.audience > 0 {
+                println!("- audience issues: {}", report.summary.audience);
+            }
 
             if report.summary == zero_summary() {
                 println!("No issues found.");
@@ -8940,6 +9134,16 @@ fn print_doctor_report(
                 &report.sync_conflict_copies,
             );
             print_diagnostic_section("Plugin settings", &report.plugin_settings);
+            if !report.audience.is_empty() {
+                println!();
+                println!("Audience issues (publication rules would refuse these):");
+                for issue in &report.audience {
+                    println!(
+                        "- [{}] {}: {}",
+                        issue.profile, issue.document_path, issue.message
+                    );
+                }
+            }
             Ok(())
         }
         OutputFormat::Json => print_json(report),
@@ -9252,6 +9456,10 @@ struct ExportProfileRunSummary {
     name: String,
     format: String,
     summary: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    permissions: Option<vulcan_app::publication::PublicationAudienceSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gate: Option<vulcan_app::publication::PublicationGateReport>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -9294,6 +9502,56 @@ struct ExportContentRequest<'a> {
     transforms: Option<&'a [ContentTransformRuleConfig]>,
     /// Evaluate dynamic content after transforms.
     evaluation: Option<ExportEvaluation<'a>>,
+    /// A permission profile the export runs as, with its gated selection.
+    audience: Option<ProfileExportAudience<'a>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ProfileExportAudience<'a> {
+    export: ExportAudience<'a>,
+    /// The selection the publication gate passed.
+    report: &'a QueryReport,
+}
+
+/// Select and prepare an export's notes: as its bound audience (gated
+/// selection, redacted links) when it has one, as before otherwise.
+fn select_and_prepare_export(
+    paths: &VaultPaths,
+    request: &ExportContentRequest<'_>,
+) -> Result<(QueryReport, PreparedExportData), CliError> {
+    if let Some(audience) = request.audience {
+        let prepared = prepare_audience_export_data(
+            paths,
+            audience.report,
+            audience.export,
+            request.transforms,
+            request.evaluation.is_some(),
+            request
+                .evaluation
+                .map_or(vulcan_core::DataviewJsRenderPolicy::Off, |evaluation| {
+                    evaluation.dataview_js
+                }),
+        )
+        .map_err(CliError::operation)?;
+        return Ok((audience.report.clone(), prepared));
+    }
+    let report = execute_export_selection(
+        paths,
+        request.query,
+        request.query_json,
+        request.selection,
+        request.read_filter,
+    )
+    .map_err(CliError::operation)?;
+    let prepared = prepare_evaluated_export_data(
+        paths,
+        &report,
+        request.read_filter,
+        request.transforms,
+        request.evaluation,
+    )
+    .map_err(CliError::operation)?;
+    Ok((report, prepared))
 }
 
 fn parse_selection_json(value: Option<&str>) -> Result<Option<SelectionPlan>, CliError> {
@@ -9629,22 +9887,7 @@ fn run_markdown_export_profile(
     title: Option<&str>,
     request: ExportContentRequest<'_>,
 ) -> Result<Value, CliError> {
-    let report = execute_export_selection(
-        paths,
-        request.query,
-        request.query_json,
-        request.selection,
-        request.read_filter,
-    )
-    .map_err(CliError::operation)?;
-    let prepared = prepare_evaluated_export_data(
-        paths,
-        &report,
-        request.read_filter,
-        request.transforms,
-        request.evaluation,
-    )
-    .map_err(CliError::operation)?;
+    let (_report, prepared) = select_and_prepare_export(paths, &request)?;
     let payload = render_markdown_export_payload(&prepared.notes, title);
     let summary = MarkdownExportSummary {
         path: output_path.display().to_string(),
@@ -9660,22 +9903,7 @@ fn run_json_export_profile(
     pretty: bool,
     request: ExportContentRequest<'_>,
 ) -> Result<Value, CliError> {
-    let report = execute_export_selection(
-        paths,
-        request.query,
-        request.query_json,
-        request.selection,
-        request.read_filter,
-    )
-    .map_err(CliError::operation)?;
-    let prepared = prepare_evaluated_export_data(
-        paths,
-        &report,
-        request.read_filter,
-        request.transforms,
-        request.evaluation,
-    )
-    .map_err(CliError::operation)?;
+    let (report, prepared) = select_and_prepare_export(paths, &request)?;
     let payload = render_json_export_payload(&report, &prepared.notes, pretty)
         .map_err(CliError::operation)?;
     let summary = JsonExportSummary {
@@ -9788,22 +10016,7 @@ fn run_zip_export_profile(
     output_path: &Path,
     request: ExportContentRequest<'_>,
 ) -> Result<Value, CliError> {
-    let report = execute_export_selection(
-        paths,
-        request.query,
-        request.query_json,
-        request.selection,
-        request.read_filter,
-    )
-    .map_err(CliError::operation)?;
-    let prepared = prepare_evaluated_export_data(
-        paths,
-        &report,
-        request.read_filter,
-        request.transforms,
-        request.evaluation,
-    )
-    .map_err(CliError::operation)?;
+    let (report, prepared) = select_and_prepare_export(paths, &request)?;
     let summary = write_zip_export(
         paths,
         output_path,
@@ -9961,6 +10174,7 @@ fn run_export_profile_serve(
     )
 }
 
+#[allow(clippy::too_many_lines)]
 fn run_export_profile(
     cli: &Cli,
     paths: &VaultPaths,
@@ -9974,22 +10188,94 @@ fn run_export_profile(
         require_export_profile_path(paths, name, &profile).map_err(CliError::operation)?;
     let (query, query_json, selection) =
         export_profile_query_args(name, format, &profile).map_err(CliError::operation)?;
-    let evaluation_guard = profile
-        .evaluate
-        .unwrap_or(false)
-        .then(|| selected_permission_guard(cli, paths))
+    let supports_audience = matches!(
+        format,
+        ExportProfileFormat::Markdown | ExportProfileFormat::Json | ExportProfileFormat::Zip
+    );
+    if profile.permissions.is_some() && !supports_audience {
+        return Err(CliError::operation(format!(
+            "export profile `{name}` binds permission profile `{}`, but `{}` exports cannot redact links yet; use markdown, json, or zip",
+            profile.permissions.as_deref().unwrap_or_default(),
+            export_profile_format_label(format)
+        )));
+    }
+    let audience = if supports_audience {
+        PublicationAudience::resolve(
+            paths,
+            profile.permissions.as_deref(),
+            cli.permissions.as_deref(),
+        )
+        .map_err(CliError::operation)?
+    } else {
+        None
+    };
+    let gated = audience
+        .as_ref()
+        .map(|audience| {
+            gate_publication_selection(
+                paths,
+                audience,
+                PublicationSource {
+                    query,
+                    query_json,
+                    selection,
+                },
+                GateOptions {
+                    target: "export",
+                    profile: name,
+                    remote_base_url: None,
+                    skip_violations: false,
+                    dry_run: false,
+                },
+            )
+            .map_err(CliError::operation)
+        })
         .transpose()?;
+    let redaction = vulcan_app::export::LinkRedaction::new(
+        profile.excluded_target_placeholder.as_deref(),
+        profile.excluded_target_keep_alias,
+    );
+    let read_filter = audience
+        .as_ref()
+        .map_or(read_filter, |audience| Some(audience.filter()));
+    let evaluation_guard = if audience.is_some() {
+        None
+    } else {
+        profile
+            .evaluate
+            .unwrap_or(false)
+            .then(|| selected_permission_guard(cli, paths))
+            .transpose()?
+    };
+    let dataview_js = vulcan_core::vault_dataview_js_policy(paths, profile.dataview_js);
     let request = ExportContentRequest {
         query,
         query_json,
         selection,
         read_filter,
         transforms: profile.content_transform_rules.as_deref(),
-        evaluation: evaluation_guard.as_ref().map(|guard| ExportEvaluation {
-            guard: Some(guard),
-            // A profile's policy is vault content, so its `on` needs trust.
-            dataview_js: vulcan_core::vault_dataview_js_policy(paths, profile.dataview_js),
-        }),
+        evaluation: match (&audience, evaluation_guard.as_ref()) {
+            (Some(audience), _) if profile.evaluate.unwrap_or(false) => Some(ExportEvaluation {
+                guard: Some(audience.guard()),
+                dataview_js,
+            }),
+            (None, Some(guard)) => Some(ExportEvaluation {
+                guard: Some(guard),
+                // A profile's policy is vault content, so its `on` needs trust.
+                dataview_js,
+            }),
+            _ => None,
+        },
+        audience: audience
+            .as_ref()
+            .zip(gated.as_ref())
+            .map(|(audience, gated)| ProfileExportAudience {
+                export: ExportAudience {
+                    audience,
+                    redaction: &redaction,
+                },
+                report: &gated.report,
+            }),
     };
 
     let summary = match format {
@@ -10044,7 +10330,11 @@ fn run_export_profile(
             name: name.to_string(),
             format: export_profile_format_label(format).to_string(),
             summary,
+            permissions: audience.as_ref().map(PublicationAudience::summary),
+            gate: gated.map(|gated| gated.gate),
         })?;
+    } else if let Some(audience) = audience.as_ref() {
+        print_publication_audience(&audience.summary(), gated.as_ref().map(|gated| &gated.gate));
     }
 
     Ok(())
@@ -11031,6 +11321,7 @@ fn zero_summary() -> vulcan_core::DoctorSummary {
         html_links: 0,
         sync_conflict_copies: 0,
         plugin_settings: 0,
+        audience: 0,
     }
 }
 

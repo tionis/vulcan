@@ -1,7 +1,7 @@
 ---
 name: configuration-and-permissions
 description: Configure Vulcan safely, manage device-local wiki registrations and groups, inspect settings, manage permission profiles, schedule vault jobs, and understand trust boundaries. Use when the user asks about registered vaults, daemon.toml, setting up a device (`daemon plan`/`apply`), config, permissions, profiles, access control, sandboxing, trust, scheduled or recurring jobs, the Telegram chat bot, setup, or why a command/tool is denied.
-version: 44
+version: 45
 tools:
   - config_get
   - config_get
@@ -111,6 +111,7 @@ permission profiles, or diagnoses permission and trust failures.
   receive the bounded event on stdin, and never invoke a shell. Do not place credentials in adapter
   arguments.
 - Never copy a revealed companion token into vault content, `.obsidian/plugins/*/data.json`, logs, shell history, or source control.
+- A permission profile can also describe a publication audience. Its optional `[permissions.profiles.<name>.publication]` table (`require_tags`, `forbid_tags`, `forbid_callouts`, `forbid_comments`, `embeds_within_selection`, `links_within_selection`) is the publication gate for Outline profiles, export profiles, and routes bound with `permissions = "<name>"`, and `vulcan doctor` reports the same rules under `audience`. The table never changes what the profile can read, so the same profile can serve a player assistant over MCP. Tag rules match nested tags (`audience/players/...`). Profiles with a `policy_hook` cannot be bound to a publication. To publish less, narrow the profile or its rules; never widen a bound profile, remove a `rating/explicit` deny, or switch to `unrestricted` to get a gated publication through.
 - Keep assistant-facing profiles narrow. Add only the read/write/network/execute capabilities required by the workflow.
 - `destructive = "allow"` is what lets a profile replace whole notes, delete notes, overwrite files, or abandon changesets; `write` alone covers create, append and patch. Leave it denied for agents that should only add to the vault; "requires destructive access" errors mean exactly this.
 - `sources = { read = ["team"] }` names the calendar and contact sources (webcal, CalDAV, CardDAV routes) a profile may see; only `unrestricted` sees every source and every other profile sees none. To give an MCP remote or the chat digest a calendar, add the source to that profile's `sources.read` deliberately; never widen a remote's profile to `unrestricted` for it.

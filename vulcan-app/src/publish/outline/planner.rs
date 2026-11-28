@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct OutlineConflictPolicy {
     overwrite_all: bool,
     overwrite_paths: BTreeSet<String>,
+    retained_paths: BTreeSet<String>,
 }
 
 impl OutlineConflictPolicy {
@@ -22,7 +23,7 @@ impl OutlineConflictPolicy {
     pub fn overwrite_all() -> Self {
         Self {
             overwrite_all: true,
-            overwrite_paths: BTreeSet::new(),
+            ..Self::default()
         }
     }
 
@@ -31,7 +32,21 @@ impl OutlineConflictPolicy {
         Self {
             overwrite_all: false,
             overwrite_paths: paths.into_iter().collect(),
+            retained_paths: BTreeSet::new(),
         }
+    }
+
+    /// Leave the remote documents of these source notes alone although they
+    /// are not in the publication, such as notes a publication gate skipped:
+    /// they are neither updated nor archived.
+    #[must_use]
+    pub fn retaining_paths(mut self, paths: impl IntoIterator<Item = String>) -> Self {
+        self.retained_paths.extend(paths);
+        self
+    }
+
+    fn retains(&self, source_path: &str) -> bool {
+        self.retained_paths.contains(source_path)
     }
 
     fn overwrites(&self, source_path: &str) -> bool {
@@ -520,6 +535,9 @@ pub fn plan_outline_reconciliation_with_policy(
 
     for (source_identity, mapping) in &state.documents {
         if matched_identities.contains(source_identity) {
+            continue;
+        }
+        if !mapping.pending_archive && conflict_policy.retains(&mapping.source_path) {
             continue;
         }
         if mapping.pending_archive {
@@ -1017,6 +1035,38 @@ mod tests {
         assert_eq!(plan.actions[1].source_path.as_deref(), Some("Moved.md"));
         assert_eq!(plan.actions[2].kind, OutlinePublishActionKind::Archive);
         assert!(api.info_calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn retained_paths_are_neither_archived_nor_updated() {
+        let kept = remote("kept", "Skipped", "skipped", None);
+        let gone = remote("gone", "Removed", "removed", None);
+        let api = MockApi {
+            documents: [kept.clone(), gone.clone()]
+                .into_iter()
+                .map(|document| (document.id.clone(), document))
+                .collect(),
+            info_calls: RefCell::new(Vec::new()),
+        };
+        let mut state = OutlinePublishState::empty("wiki", "collection");
+        state
+            .documents
+            .insert("source-kept".to_string(), state_entry("Skipped.md", &kept));
+        state
+            .documents
+            .insert("source-gone".to_string(), state_entry("Removed.md", &gone));
+        let plan = plan_outline_reconciliation_with_policy(
+            &api,
+            "wiki",
+            "collection",
+            &publication(&[]),
+            &state,
+            &OutlineConflictPolicy::abort().retaining_paths(["Skipped.md".to_string()]),
+        )
+        .expect("reconciliation plan");
+        assert_eq!(plan.actions.len(), 1);
+        assert_eq!(plan.actions[0].kind, OutlinePublishActionKind::Archive);
+        assert_eq!(plan.actions[0].source_path.as_deref(), Some("Removed.md"));
     }
 
     #[test]

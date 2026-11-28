@@ -59,6 +59,7 @@ pub enum OutlineDiagnosticAction {
     RenderedAnnotatedText,
     RenderedCustomTransform,
     RerunWithPlainText,
+    Redacted,
 }
 
 impl OutlineDiagnostic {
@@ -68,6 +69,7 @@ impl OutlineDiagnostic {
             || self.action == Some(OutlineDiagnosticAction::RenderedPlainText)
             || self.action == Some(OutlineDiagnosticAction::RenderedAnnotatedText)
             || self.action == Some(OutlineDiagnosticAction::RenderedCustomTransform)
+            || self.action == Some(OutlineDiagnosticAction::Redacted)
     }
 }
 
@@ -75,6 +77,8 @@ impl OutlineDiagnostic {
 pub struct OutlinePublicationOptions {
     pub block_reference_policy: OutlineBlockReferencePolicyConfig,
     pub excluded_target_policy: OutlineExcludedTargetPolicyConfig,
+    /// How the `redact` excluded-target policy replaces a link.
+    pub redaction: super::LinkRedaction,
     pub link_transform: Option<OutlineLinkTransform>,
 }
 
@@ -346,6 +350,7 @@ pub fn plan_outline_publication_with_options(
         &attachments,
         options.block_reference_policy,
         options.excluded_target_policy,
+        &options.redaction,
         &custom_replacements,
     );
 
@@ -411,6 +416,7 @@ fn rewrite_planned_documents(
     attachments: &[OutlinePlannedAttachment],
     block_reference_policy: OutlineBlockReferencePolicyConfig,
     excluded_target_policy: OutlineExcludedTargetPolicyConfig,
+    redaction: &super::LinkRedaction,
     custom_replacements: &HashMap<(String, i64), String>,
 ) -> Vec<OutlinePlannedDocument> {
     let document_target_paths = document_paths
@@ -440,6 +446,7 @@ fn rewrite_planned_documents(
                 &attachment_target_paths,
                 block_reference_policy,
                 excluded_target_policy,
+                redaction,
                 custom_replacements,
             );
             OutlinePlannedDocument {
@@ -907,6 +914,16 @@ fn push_excluded_target_diagnostic(
             Some(OutlineDiagnosticAction::RenderedAnnotatedText),
             "rendered link to an excluded note as annotated text for Outline".to_string(),
         ),
+        OutlineExcludedTargetPolicyConfig::Redact => (
+            OutlineDiagnosticKind::ExcludedTarget,
+            Some(OutlineDiagnosticAction::Redacted),
+            if link.link_kind.eq_ignore_ascii_case("embed") {
+                "dropped embed of an excluded note".to_string()
+            } else {
+                "redacted link to an excluded note; rewrite the sentence if it now reads oddly"
+                    .to_string()
+            },
+        ),
         OutlineExcludedTargetPolicyConfig::Custom => match apply_custom_link_transform(
             link_transform.expect("custom transform validated before link planning"),
             "excluded_target",
@@ -1054,6 +1071,7 @@ fn group_links_by_source(links: &[ExportLinkRecord]) -> HashMap<String, Vec<&Exp
     grouped
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rewrite_document_links(
     document: &DocumentPathPlan,
     links: &[&ExportLinkRecord],
@@ -1061,6 +1079,7 @@ fn rewrite_document_links(
     attachment_targets: &HashMap<String, String>,
     block_reference_policy: OutlineBlockReferencePolicyConfig,
     excluded_target_policy: OutlineExcludedTargetPolicyConfig,
+    redaction: &super::LinkRedaction,
     custom_replacements: &HashMap<(String, i64), String>,
 ) -> String {
     let mut replacements = links
@@ -1106,6 +1125,9 @@ fn rewrite_document_links(
                     OutlineExcludedTargetPolicyConfig::Custom => custom_replacements
                         .get(&(link.source_document_path.clone(), link.byte_offset))?
                         .clone(),
+                    OutlineExcludedTargetPolicyConfig::Redact => {
+                        redaction.replacement(link, escape_markdown_plain_text)
+                    }
                     OutlineExcludedTargetPolicyConfig::Error => return None,
                 };
                 return Some((start, end, replacement));
@@ -1475,6 +1497,7 @@ mod tests {
             OutlinePublicationOptions {
                 block_reference_policy,
                 excluded_target_policy: OutlineExcludedTargetPolicyConfig::Error,
+                redaction: crate::export::LinkRedaction::default(),
                 link_transform: None,
             },
         )
@@ -1970,6 +1993,7 @@ mod tests {
             OutlinePublicationOptions {
                 block_reference_policy: OutlineBlockReferencePolicyConfig::Error,
                 excluded_target_policy: OutlineExcludedTargetPolicyConfig::PlainText,
+                redaction: crate::export::LinkRedaction::default(),
                 link_transform: None,
             },
         )
@@ -1991,6 +2015,7 @@ mod tests {
             OutlinePublicationOptions {
                 block_reference_policy: OutlineBlockReferencePolicyConfig::Error,
                 excluded_target_policy: OutlineExcludedTargetPolicyConfig::AnnotatedText,
+                redaction: crate::export::LinkRedaction::default(),
                 link_transform: None,
             },
         )
@@ -2063,6 +2088,7 @@ function transform_link(link) {
             OutlinePublicationOptions {
                 block_reference_policy: OutlineBlockReferencePolicyConfig::Custom,
                 excluded_target_policy: OutlineExcludedTargetPolicyConfig::Custom,
+                redaction: crate::export::LinkRedaction::default(),
                 link_transform: Some(test_link_transform(script)),
             },
         )
@@ -2127,6 +2153,7 @@ function transform_link(link) {
             OutlinePublicationOptions {
                 block_reference_policy: OutlineBlockReferencePolicyConfig::Custom,
                 excluded_target_policy: OutlineExcludedTargetPolicyConfig::Error,
+                redaction: crate::export::LinkRedaction::default(),
                 link_transform: Some(test_link_transform(
                     "function transform_link() { return { wrong: true }; }",
                 )),

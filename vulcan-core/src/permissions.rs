@@ -322,6 +322,9 @@ pub struct PermissionFilter {
     /// the root control files and every control folder are readable for
     /// that purpose even outside the profile's read rules.
     implicit_control_reads: bool,
+    /// The notes this filter admits, resolved once against the index with
+    /// their tags; see [`Self::with_readable_notes`].
+    readable_notes: Option<Arc<std::collections::BTreeSet<String>>>,
 }
 
 pub trait PermissionGuard {
@@ -999,7 +1002,27 @@ impl PermissionFilter {
         Self {
             path_permission,
             implicit_control_reads: false,
+            readable_notes: None,
         }
+    }
+
+    /// Pins the Markdown notes this filter admits to `notes`, such as the
+    /// result of [`crate::properties::load_readable_note_paths`]. A plain
+    /// path check cannot see tags, so without this a `tag:` allow rejects
+    /// every note and a `tag:` deny admits all of them; with it, every
+    /// Markdown path is judged by membership, so tag rules hold for links,
+    /// embeds, and backlinks as they do for listings. Other files are
+    /// judged by their path as before.
+    #[must_use]
+    pub fn with_readable_notes(mut self, notes: std::collections::BTreeSet<String>) -> Self {
+        self.readable_notes = Some(Arc::new(notes));
+        self
+    }
+
+    /// Whether Markdown paths are judged by a resolved note set.
+    #[must_use]
+    pub fn has_readable_notes(&self) -> bool {
+        self.readable_notes.is_some()
     }
 
     /// Admits the mdbase control files whatever the read rules say; see
@@ -1018,6 +1041,15 @@ impl PermissionFilter {
 
     #[must_use]
     pub fn is_allowed(&self, path: &str) -> bool {
+        if let Some(notes) = &self.readable_notes {
+            let normalized = normalize_permission_path(path);
+            if Path::new(&normalized)
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+            {
+                return notes.contains(&normalized);
+            }
+        }
         self.path_permission.is_allowed(path)
             || (matches!(path, "mdbase.yaml" | crate::mdbase::MDBASE_LOCK_FILE_NAME)
                 && self.admits_control_path(path))
@@ -1577,6 +1609,7 @@ fn policy_hook_profile() -> PermissionProfile {
         stack_limit_kb: PermissionLimit::Value(128),
         policy_hook: None,
         sources: crate::config::SourcePermissionConfig::default(),
+        publication: None,
     }
 }
 
@@ -2120,6 +2153,7 @@ mod tests {
             stack_limit_kb: PermissionLimit::Value(512),
             policy_hook: None,
             sources: crate::config::SourcePermissionConfig::default(),
+            publication: None,
         };
 
         let grant = PermissionGrant::from_profile(&profile);

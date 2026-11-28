@@ -317,6 +317,7 @@ mod tests {
             stack_limit_kb: PermissionLimit::default(),
             policy_hook: None,
             sources: crate::config::SourcePermissionConfig::default(),
+            publication: None,
         };
         ProfilePermissionGuard::new(
             &VaultPaths::new(root),

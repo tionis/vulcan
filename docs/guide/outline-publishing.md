@@ -164,7 +164,7 @@ max_retries = 3
 page_size = 100
 remove_toc = false
 block_reference_policy = "error" # error | plain-text | annotated-text | custom
-excluded_target_policy = "error" # error | plain-text | annotated-text | custom
+excluded_target_policy = "error" # error | plain-text | annotated-text | custom | redact
 # link_transform = ".vulcan/transforms/outline-links.js" # required by either custom policy
 ```
 
@@ -256,6 +256,63 @@ Human output reports selection, compatibility preparation, and phase totals on s
 - A simultaneous note move and content edit after a complete cache rebuild cannot always be identified without a source marker. Vulcan intentionally does not mutate frontmatter; if cache ID, old path, and prior hash all differ, it treats the file as a new source.
 - Replacing a changed attachment uploads a new Outline attachment and rewrites managed document links. Old, now-unreferenced attachment objects are left for Outline's own cleanup because the public API has no archive operation for attachments.
 - Compatibility targets Outline 1.9.x and the current official API. Validate against a staging collection before upgrading across a major Outline release.
+
+## Audience-safe publication
+
+One vault can mix audiences: private notes, GM secrets, notes players may read, and adult content. Publishing a subset safely should not depend on one query being right. Bind the publication to a [permission profile](sandbox.md) that describes its audience, and the publication runs as that audience:
+
+```toml
+# The audience: what players may read. Tags select it, so the rules hold
+# wherever a note lives.
+[permissions.profiles.player]
+read = { allow = ["tag:audience/players"], deny = ["tag:rating/explicit", "tag:audience/gm"] }
+write = "none"
+
+# The publication gate: what a note must satisfy to be published as this
+# audience. `doctor` checks the same rules vault-wide.
+[permissions.profiles.player.publication]
+require_tags = ["audience/players"]                # any of them (or a nested tag below one)
+forbid_tags = ["rating/explicit", "audience/gm"]
+forbid_callouts = ["gm", "sl", "secret"]           # callout types, case-insensitive
+forbid_comments = true                             # Obsidian %%comments%%
+embeds_within_selection = true                     # no embeds of notes outside the publication
+links_within_selection = false                     # set to refuse notes whose links would be redacted
+
+[publish.outline.profiles.players]
+base_url = "https://outline.example.com"
+collection_id = "00000000-0000-0000-0000-000000000000"
+query = 'from notes where file.path starts_with "Worlds/Chronicles/"'
+token_env = "OUTLINE_API_TOKEN"
+permissions = "player"
+# excluded_target_policy defaults to "redact" when `permissions` is set.
+# excluded_target_placeholder = ""   # text that replaces a redacted link
+# excluded_target_keep_alias = false # keep `[[Target|alias]]` aliases
+```
+
+`permissions` is accepted on Outline profiles, export profiles (Markdown, JSON, and ZIP formats), and integration routes. A route's `permissions` must agree with its Outline profile's.
+
+### What the bound profile governs
+
+- **Selection.** The query's notes are intersected with what the profile can read. Notes the query selects but the profile hides are left out and listed as `hidden_by_permissions`; they are never published.
+- **Links.** A link to a note the profile cannot read is redacted: neither the target's title nor its path is published. The link becomes `excluded_target_placeholder` (empty by default, so the sentence reads on without a visible gap), or its explicit alias when `excluded_target_keep_alias = true`. The alias is dropped by default because an alias can name a secret too. A link to a note the profile can read but the query left out follows `excluded_target_policy`, which defaults to `redact` when a profile is bound. Links never become URLs of remote documents outside the publication.
+- **Embeds.** An embed of a note outside the publication is dropped, never transcluded or turned into text.
+- **Evaluated content.** Dataview, Tasks, and Bases results (in exports with `evaluate = true`) are computed as the profile, so rows it cannot read are absent and never counted.
+- **Backlinks and metadata.** Backlinks, outgoing links, tags, and properties in export metadata are derived from the redacted notes and the profile's readable set.
+- **Attachments.** An attachment follows the notes that reference it: only attachments referenced by published notes are published, unless a `folder:` or `note:` deny in the profile matches them. Tag rules cannot apply to files without tags, so a tag-scoped profile does not hide referenced images, and nothing unreferenced is ever exported.
+
+`--permissions` may narrow a bound profile but never widen it. A wider selection, such as `unrestricted` or a scheduled job's ceiling, runs as the bound profile; a profile whose read rules neither lie within the bound profile's nor contain them is refused. Profiles with a `policy_hook` cannot be bound, since a hook's decisions cannot be proved for every published surface. Reports name the profile used: `permissions` in JSON, `permissions=<name> (bound)` in human output, including in `--dry-run`.
+
+### The publication gate
+
+Before anything is planned, written, or sent, the gate refreshes the index and reads every selected note as it is on disk, so edits from Obsidian, file sync, or pulled commits are checked even though they never passed `on_note_write` or `on_pre_commit`. It checks the profile's `publication` rules and runs the blocking `on_pre_publish` plugin hook, whose event carries `target`, `profile`, `permissions`, `dry_run`, and the selected `notes`.
+
+With any violation the run is refused, nothing is mutated, and every offending note is listed with its reason; `--dry-run` reports the same violations. `vulcan publish outline <profile> --skip-violations` instead leaves the violating notes out of this run and reports them under `gate.skipped`; their existing remote documents are kept, not archived. A note that was published before and has since become unreadable by the profile (its tag changed, or it gained `rating/explicit`) leaves the selection, so its remote document is archived (recoverably), as for any note removed from a publication.
+
+For Outline targets the gate also refuses raw links to documents under the profile's `base_url` (`https://outline.example.com/doc/...`): link the note instead, so the link is resolved and redacted as the audience requires.
+
+`vulcan doctor` reports the same rules under `audience` for every profile that declares them: for a profile with `require_tags`, the notes carrying one of those tags (readable or not, so an explicit note that also carries an audience tag shows up); otherwise the notes it can read; plus the notes any publication bound to the profile selects. Untagged or GM notes are not judged by the players' rules. `doctor --fail-on-issues` fails while any audience issue remains.
+
+Keep one audience per note. Vulcan does not strip GM sections out of player notes; write the GM half as its own note and let `forbid_callouts` and `forbid_comments` catch leftovers.
 
 ### Outline pull into the vault
 

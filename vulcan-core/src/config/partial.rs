@@ -298,6 +298,7 @@ pub(super) struct PartialPermissionProfile {
     pub(super) stack_limit_kb: Option<PermissionLimit>,
     pub(super) policy_hook: Option<PathBuf>,
     pub(super) sources: Option<SourcePermissionConfig>,
+    pub(super) publication: Option<super::PublicationRulesConfig>,
 }
 
 #[derive(Debug, Deserialize, Default)]

@@ -85,6 +85,20 @@ pub struct DoctorReport {
     /// `.obsidian/plugins/*/data.json`, which is usually synced, and one
     /// collection's tasks written by more than one tool.
     pub plugin_settings: Vec<DoctorDiagnosticIssue>,
+    /// Notes a permission profile's `publication` rules would refuse, so
+    /// audience problems show before a publish attempt. Filled by the
+    /// application layer, which owns the publication gate.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub audience: Vec<DoctorAudienceIssue>,
+}
+
+/// One note a profile's publication rules would refuse.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DoctorAudienceIssue {
+    pub profile: String,
+    pub document_path: String,
+    pub rule: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -102,6 +116,13 @@ pub struct DoctorSummary {
     pub html_links: usize,
     pub sync_conflict_copies: usize,
     pub plugin_settings: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub audience: usize,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -405,6 +426,14 @@ pub fn is_sync_conflict_copy(path: &str) -> bool {
 }
 
 impl DoctorReport {
+    /// Attach audience issues found by the publication rules.
+    #[must_use]
+    pub fn with_audience_issues(mut self, issues: Vec<DoctorAudienceIssue>) -> Self {
+        self.summary.audience = issues.len();
+        self.audience = issues;
+        self
+    }
+
     fn with_sync_conflict_copies<'a>(
         mut self,
         on_disk: impl IntoIterator<Item = &'a String>,
@@ -454,6 +483,7 @@ impl DoctorReport {
                 html_links: html_links.len(),
                 sync_conflict_copies: 0,
                 plugin_settings: 0,
+                audience: 0,
             },
             unresolved_links,
             ambiguous_links,
@@ -468,6 +498,7 @@ impl DoctorReport {
             html_links,
             sync_conflict_copies: Vec::new(),
             plugin_settings: Vec::new(),
+            audience: Vec::new(),
         }
     }
 }
@@ -1016,6 +1047,7 @@ mod tests {
                 html_links: 0,
                 sync_conflict_copies: 0,
                 plugin_settings: 0,
+                audience: 0,
             }
         );
     }
@@ -1047,6 +1079,7 @@ mod tests {
                     html_links: 0,
                     sync_conflict_copies: 0,
                     plugin_settings: 0,
+                    audience: 0,
                 },
                 "fixture {fixture} should be doctor-clean"
             );

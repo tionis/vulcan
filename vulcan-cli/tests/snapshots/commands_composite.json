@@ -6794,7 +6794,8 @@
                   "error",
                   "plain-text",
                   "annotated-text",
-                  "custom"
+                  "custom",
+                  "redact"
                 ],
                 "required": false,
                 "short": null,
@@ -7054,6 +7055,20 @@
                 "short": null,
                 "value_names": [
                   "CREATE_COLLECTION"
+                ]
+              },
+              {
+                "help": "Leave notes that fail the publication gate out of this run and report them, instead of refusing it; their existing remote documents are kept",
+                "id": "skip_violations",
+                "long": "skip-violations",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "SKIP_VIOLATIONS"
                 ]
               }
             ],
@@ -21471,7 +21486,8 @@
                   "on_pre_commit",
                   "on_post_commit",
                   "on_scan_complete",
-                  "on_refactor"
+                  "on_refactor",
+                  "on_pre_publish"
                 ],
                 "required": false,
                 "short": null,
@@ -21490,7 +21506,8 @@
                   "on_pre_commit",
                   "on_post_commit",
                   "on_scan_complete",
-                  "on_refactor"
+                  "on_refactor",
+                  "on_pre_publish"
                 ],
                 "required": false,
                 "short": null,

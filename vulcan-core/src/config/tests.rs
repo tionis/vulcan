@@ -532,6 +532,7 @@ fn permission_profile_strategy() -> impl Strategy<Value = PermissionProfile> {
                 stack_limit_kb,
                 policy_hook,
                 sources: SourcePermissionConfig::default(),
+                publication: None,
             },
         )
 }
@@ -581,6 +582,7 @@ fn partial_permission_profile_strategy() -> impl Strategy<Value = PartialPermiss
                 stack_limit_kb,
                 policy_hook,
                 sources: None,
+                publication: None,
             },
         )
 }

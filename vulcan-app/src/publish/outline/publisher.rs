@@ -30,6 +30,13 @@ pub struct OutlinePublishReport {
     pub plan: OutlinePublishPlan,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collection_provision: Option<super::OutlineCollectionProvisionReport>,
+    /// The permission profile the publication ran as, when one is bound or
+    /// selected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<crate::publication::PublicationAudienceSummary>,
+    /// The publication gate's verdict, when a profile is bound or selected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate: Option<crate::publication::PublicationGateReport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -892,6 +899,8 @@ fn report(
             .collect(),
         plan,
         collection_provision: None,
+        permissions: None,
+        gate: None,
     }
 }
 

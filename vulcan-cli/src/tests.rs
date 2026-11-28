@@ -1518,6 +1518,7 @@ fn parses_outline_publish_dry_run_command() {
         cli.command,
         Command::Publish {
             command: PublishCommand::Outline {
+                skip_violations: false,
                 profile: "wiki".to_string(),
                 dry_run: true,
                 overwrite_conflicts: false,
@@ -1619,6 +1620,7 @@ fn parses_publish_time_outline_collection_creation() {
         cli.command,
         Command::Publish {
             command: PublishCommand::Outline {
+                skip_violations: false,
                 create_collection: true,
                 ..
             }
@@ -1713,6 +1715,7 @@ fn parses_outline_publish_overwrite_conflicts_command() {
         cli.command,
         Command::Publish {
             command: PublishCommand::Outline {
+                skip_violations: false,
                 profile: "wiki".to_string(),
                 dry_run: false,
                 overwrite_conflicts: true,
@@ -1740,6 +1743,7 @@ fn parses_outline_publish_pull_adoption() {
         cli.command,
         Command::Publish {
             command: PublishCommand::Outline {
+                skip_violations: false,
                 dry_run: true,
                 adopt_pulled: true,
                 ..
@@ -1765,6 +1769,7 @@ fn parses_outline_publish_selective_conflict_overrides() {
         cli.command,
         Command::Publish {
             command: PublishCommand::Outline {
+                skip_violations: false,
                 profile: "wiki".to_string(),
                 dry_run: false,
                 overwrite_conflicts: false,
@@ -1840,6 +1845,7 @@ fn parses_interactive_outline_conflict_handling() {
         cli.command,
         Command::Publish {
             command: PublishCommand::Outline {
+                skip_violations: false,
                 interactive: true,
                 ..
             }
