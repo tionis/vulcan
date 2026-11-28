@@ -29,6 +29,26 @@ With `BASE_BIN`, each binary renders its own copy of the vault (cache schemas ma
 script warns when a dashboard renders differently in the two. Timings on a loaded machine vary
 widely; compare user CPU time or rerun when the machine is quiet.
 
+Test more than a couple of years of notes: people keep daily notes for a lifetime, about 18,250
+notes in 50 years. `DAYS` takes several sizes, and the script reports each render's peak memory
+and warns when a dashboard fails to render (out of memory or timed out) under the default limits:
+
+```bash
+DAYS="730 3650 18250" RUNS=2 BIN=target/release/vulcan scripts/benchmark_dataviewjs.sh
+```
+
+Costs grow linearly with the vault. On a 16-core machine with default settings (2026-11-28):
+
+| Dashboard | 2 years | 10 years | 50 years |
+|---|---|---|---|
+| Time report (`file.lists`) | 0.73 s, 117 MB | 3.6 s, 428 MB | out of memory |
+| Open tasks (`file.tasks`) | 0.59 s, 112 MB | 3.0 s, 404 MB | out of memory |
+| Projects (`dv.page()` per link) | 1.38 s, 47 MB | 6.7 s, 84 MB | timed out (30 s) |
+| Moods | 1.11 s, 190 MB | out of memory | out of memory |
+
+In the runtime's heap a lazy page takes about 8 KB and a revived list item about 2.4 KB, so a script
+that reads every list item of a 50-year journal (441,000 items) needs over 1 GB.
+
 Deterministic tests guard the properties the timings depend on, since timings cannot run in CI:
 `file.lists` reads no note files once indexed (`file_lists_read_no_note_files`), a page's list items
 are written once and shared between `lists`, `children`, and `tasks`
