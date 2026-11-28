@@ -1855,6 +1855,57 @@ function __vulcanReviveFileMetadata(file, lazy = null) {
   return revived;
 }
 
+// A lazy page's list items, read once for both `lists` and `tasks`: items
+// arrive with children as indexes and are revived on first use, so reading
+// only `tasks` revives only the tasks and what they contain, and both fields
+// share the same objects, as Dataview's do.
+const __vulcanListItemState = Symbol("vulcan list items");
+
+function __vulcanPageListItems(target, path, generation, set) {
+  let state = target[__vulcanListItemState];
+  if (state !== undefined) {
+    return state;
+  }
+  const raw = __vulcanAsArray(
+    JSON.parse(__vulcan_page_file_field_json(generation, set, path, "lists"))
+  );
+  const revived = new Uint8Array(raw.length);
+  const memo = new Map();
+  const at = (index) => {
+    const item = raw[index];
+    if (revived[index] === 1) {
+      return item;
+    }
+    revived[index] = 1;
+    __vulcanReviveListItem(item, path);
+    const children = item?.children;
+    if (Array.isArray(children)) {
+      for (let i = 0; i < children.length; i++) {
+        if (typeof children[i] === "number") {
+          children[i] = at(children[i]);
+        }
+      }
+    }
+    return item;
+  };
+  const reviving = (pick) => {
+    const previous = __vulcanLinkMemo;
+    __vulcanLinkMemo = memo;
+    try {
+      return pick();
+    } finally {
+      __vulcanLinkMemo = previous;
+    }
+  };
+  state = {
+    all: () => reviving(() => raw.map((_, index) => at(index))),
+    tasks: () =>
+      reviving(() => raw.flatMap((item, index) => (item?.task === true ? [at(index)] : []))),
+  };
+  Object.defineProperty(target, __vulcanListItemState, { value: state });
+  return state;
+}
+
 function __vulcanDefineLazyFileField(target, key, path, { generation, set }) {
   const settle = (object, value) => {
     Object.defineProperty(object, key, {
@@ -1869,9 +1920,9 @@ function __vulcanDefineLazyFileField(target, key, path, { generation, set }) {
     enumerable: true,
     configurable: true,
     get() {
-      if (key === "tasks") {
-        // The same objects as in `lists`, as Dataview shares them.
-        return settle(this, new DataArray(Array.from(this.lists ?? []).filter((item) => item?.task)));
+      if (key === "lists" || key === "tasks") {
+        const items = __vulcanPageListItems(target, path, generation, set);
+        return settle(this, new DataArray(key === "lists" ? items.all() : items.tasks()));
       }
       const value = __vulcanReviveFileField(
         key,
@@ -10341,6 +10392,12 @@ globalThis.this = dv.current();
                  if (lazy.lists[0].children[0] !== lazy.lists[1]) throw new Error('lazy child');
                  if (lazy.tasks[1] !== lazy.lists[2]) throw new Error('lazy tasks');
                  if (lazy.lists[2].fullyCompleted !== true) throw new Error('fully');
+                 const tasksFirst = dv.pages('\"A\"').where((p) => p.file.name === 'One').array()[0].file;
+                 const firstTasks = tasksFirst.tasks;
+                 if (firstTasks.length !== 2 || firstTasks[0].children[0].text !== 'sub [[Two]]')
+                   throw new Error('tasks first');
+                 if (tasksFirst.lists[0] !== firstTasks[0] || tasksFirst.lists[1] !== firstTasks[0].children[0])
+                   throw new Error('tasks first identity');
                  dv.paragraph('ok');",
             );
         }
