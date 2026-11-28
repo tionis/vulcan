@@ -8347,11 +8347,9 @@ globalThis.this = dv.current();
                     &current_local_timestamp_string(),
                     &today_local_string(),
                 );
-                let rendered_entry = if state.inbox_config.timestamp {
-                    format!("{} {}", current_local_timestamp_string(), entry)
-                } else {
-                    entry
-                };
+                let rendered_entry = state
+                    .inbox_config
+                    .stamp_entry(entry, &current_local_timestamp_string());
                 let updated = state.inbox_config.heading.as_deref().map_or_else(
                     || append_at_end(&existing, &rendered_entry),
                     |heading| append_under_heading(&existing, heading, &rendered_entry),

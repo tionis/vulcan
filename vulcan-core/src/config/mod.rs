@@ -600,6 +600,41 @@ pub struct InboxConfig {
     pub heading: Option<String>,
 }
 
+impl InboxConfig {
+    /// `entry` with `datetime` in front when `timestamp` is on. The stamp goes
+    /// after a leading list marker and checkbox (`- `, `* `, `+ `, `1. `,
+    /// `- [ ] `), so a list entry stays a list item.
+    #[must_use]
+    pub fn stamp_entry(&self, entry: String, datetime: &str) -> String {
+        if !self.timestamp {
+            return entry;
+        }
+        let indent = entry.len() - entry.trim_start().len();
+        let rest = &entry[indent..];
+        let marker = ["- ", "* ", "+ "]
+            .iter()
+            .find(|marker| rest.starts_with(**marker))
+            .map(|marker| marker.len())
+            .or_else(|| {
+                let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+                (digits > 0 && rest[digits..].starts_with(". ")).then_some(digits + 2)
+            })
+            .unwrap_or(0);
+        let checkbox = if marker > 0 {
+            let after = &rest[marker..];
+            let mut chars = after.chars();
+            match (chars.next(), chars.next(), chars.next(), chars.next()) {
+                (Some('['), Some(mark), Some(']'), Some(' ')) => 3 + mark.len_utf8(),
+                _ => 0,
+            }
+        } else {
+            0
+        };
+        let split = indent + marker + checkbox;
+        format!("{}{datetime} {}", &entry[..split], &entry[split..])
+    }
+}
+
 impl Default for InboxConfig {
     fn default() -> Self {
         Self {

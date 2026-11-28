@@ -88,11 +88,7 @@ pub fn plan_inbox_capture(
     let path = inbox_path(&config)?;
     let variables = template_variables_for_path(&path, TemplateTimestamp::current());
     let rendered = render_inbox_entry(&config.format, text, &variables);
-    let entry = if config.timestamp {
-        format!("{} {}", variables.datetime, rendered)
-    } else {
-        rendered
-    };
+    let entry = config.stamp_entry(rendered, &variables.datetime);
     let updated = match config.heading.as_deref() {
         Some(heading) => crate::notes::append_entry_under_heading(current, heading, &entry),
         None => crate::notes::append_entry_at_end(current, &entry),
@@ -168,6 +164,23 @@ mod tests {
             "{text}"
         );
         assert!(text.find("- first") < text.find("- second"));
+    }
+
+    #[test]
+    fn default_timestamps_keep_captures_list_items() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path());
+        vulcan_core::paths::initialize_vulcan_dir(&paths).unwrap();
+        // The defaults: `format = "- {text}"`, `timestamp = true`.
+        write_inbox_capture(&paths, "buy milk", None, vulcan_core::Verbosity::Quiet).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("Inbox.md")).unwrap();
+        let line = text.lines().find(|line| line.contains("buy milk")).unwrap();
+        assert!(
+            line.starts_with("- 20"),
+            "the stamp follows the marker: {line:?}"
+        );
+        assert!(line.ends_with(" buy milk"), "{line:?}");
+        assert_eq!(count_inbox_entries(&text, None), 1);
     }
 
     #[test]

@@ -5894,3 +5894,24 @@ fn metabind_import_maps_settings_and_skips_ui_ones() {
     assert_eq!(metabind.input_field_templates[0].name, "mood");
     assert_eq!(metabind.button_templates[0]["label"], "Done");
 }
+
+#[test]
+fn inbox_timestamps_go_after_the_list_marker() {
+    let stamped = |timestamp: bool, entry: &str| {
+        InboxConfig {
+            timestamp,
+            ..InboxConfig::default()
+        }
+        .stamp_entry(entry.to_string(), "2026-11-28 10:00")
+    };
+    assert_eq!(stamped(true, "- idea"), "- 2026-11-28 10:00 idea");
+    assert_eq!(
+        stamped(true, "- [ ] call Anna"),
+        "- [ ] 2026-11-28 10:00 call Anna"
+    );
+    assert_eq!(stamped(true, "  * nested"), "  * 2026-11-28 10:00 nested");
+    assert_eq!(stamped(true, "12. twelfth"), "12. 2026-11-28 10:00 twelfth");
+    assert_eq!(stamped(true, "plain line"), "2026-11-28 10:00 plain line");
+    assert_eq!(stamped(true, "-dash"), "2026-11-28 10:00 -dash");
+    assert_eq!(stamped(false, "- idea"), "- idea");
+}
