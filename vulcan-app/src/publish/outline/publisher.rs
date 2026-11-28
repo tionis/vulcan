@@ -1616,6 +1616,125 @@ mod tests {
     }
 
     #[test]
+    fn an_adoption_map_follows_notes_moved_after_the_pull() {
+        let temp = tempdir().expect("temp dir");
+        let paths = VaultPaths::new(temp.path());
+        let remote = OutlineRemoteDocument {
+            id: "remote-home".to_string(),
+            title: "Home".to_string(),
+            text: "pulled baseline".to_string(),
+            collection_id: "collection".to_string(),
+            parent_document_id: None,
+            archived_at: None,
+            deleted_at: None,
+            revision: None,
+            updated_at: None,
+        };
+        let api = MockApi::default();
+        api.documents
+            .borrow_mut()
+            .insert(remote.id.clone(), remote.clone());
+        // Pulled into the inbox, then moved into the world folder.
+        let pulled = vec![OutlinePulledBinding {
+            local_path: "_inbox/outline/Home.md".to_string(),
+            remote_document_id: remote.id.clone(),
+            last_remote_source_hash: content_hash(&remote.text),
+            last_remote_title: remote.title.clone(),
+            last_remote_parent_id: None,
+            attachments: Vec::new(),
+        }];
+        let publication = plan(vec![document("Worlds/Home.md", "Home", "moved", None)]);
+
+        // Without the map the moved note is not adopted and would be created.
+        let unmapped = publish_outline_with_options_and_progress(
+            &paths,
+            &api,
+            "wiki",
+            "collection",
+            &publication,
+            true,
+            &OutlineConflictPolicy::abort(),
+            &OutlinePublishOptions {
+                adopt_pull_bindings: pulled.clone(),
+            },
+            |_| {},
+        )
+        .expect("unmapped dry run");
+        assert_eq!(unmapped.adopted_pull_bindings, 0);
+
+        let map = crate::pull::outline::parse_outline_adoption_map("remote-home Worlds/Home.md")
+            .expect("map");
+        let options = OutlinePublishOptions {
+            adopt_pull_bindings: crate::pull::outline::remap_outline_pulled_bindings(pulled, &map)
+                .expect("remap"),
+        };
+        let applied = publish_outline_with_options_and_progress(
+            &paths,
+            &api,
+            "wiki",
+            "collection",
+            &publication,
+            false,
+            &OutlineConflictPolicy::abort(),
+            &options,
+            |_| {},
+        )
+        .expect("adopt moved note");
+        assert_eq!(applied.adopted_pull_bindings, 1);
+        assert_eq!(api.mutations.borrow().as_slice(), ["update:Home"]);
+        assert_eq!(api.documents.borrow().len(), 1);
+        assert_eq!(api.documents.borrow()["remote-home"].text, "moved");
+    }
+
+    #[test]
+    fn push_never_touches_unmanaged_documents_in_the_same_collection() {
+        let temp = tempdir().expect("temp dir");
+        let paths = VaultPaths::new(temp.path());
+        let api = MockApi::default();
+        // A document another route pulls (remote-authoritative) lives in the
+        // same collection as the pushed notes.
+        let foreign = OutlineRemoteDocument {
+            id: "remote-gm".to_string(),
+            title: "Home".to_string(),
+            text: "remote authored".to_string(),
+            collection_id: "collection".to_string(),
+            parent_document_id: None,
+            archived_at: None,
+            deleted_at: None,
+            revision: None,
+            updated_at: None,
+        };
+        api.documents
+            .borrow_mut()
+            .insert(foreign.id.clone(), foreign.clone());
+        let first = plan(vec![
+            document("Home.md", "Home", "local", None),
+            document("Other.md", "Other", "other", None),
+        ]);
+        publish_outline(&paths, &api, "wiki", "collection", &first, false, false)
+            .expect("first publication");
+        // Drop a note: its own document is archived, the foreign one is not.
+        let second = plan(vec![document("Home.md", "Home", "local edit", None)]);
+        publish_outline(&paths, &api, "wiki", "collection", &second, false, false)
+            .expect("second publication");
+
+        let documents = api.documents.borrow();
+        assert_eq!(documents["remote-gm"], foreign);
+        assert!(api
+            .mutations
+            .borrow()
+            .iter()
+            .all(|mutation| !mutation.contains("remote-gm")));
+        assert_eq!(
+            documents
+                .values()
+                .filter(|document| document.id != "remote-gm" && document.archived_at.is_none())
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn explicit_pull_adoption_rejects_remote_drift() {
         let temp = tempdir().expect("temp dir");
         let paths = VaultPaths::new(temp.path());

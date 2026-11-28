@@ -2784,6 +2784,20 @@ pub enum PublishCommand {
         adopt_pulled: bool,
         #[arg(
             long,
+            value_name = "PULL_PROFILE",
+            requires = "adopt_pulled",
+            help = "Adopt the bindings another Outline profile pulled into the vault (for the same collection) instead of this profile's"
+        )]
+        adopt_pulled_from: Option<String>,
+        #[arg(
+            long,
+            value_name = "FILE",
+            requires = "adopt_pulled",
+            help = "Rebind pulled documents to the notes' current paths after moves: a JSON object or lines of `<remote-document-id> <path>`"
+        )]
+        adopt_map: Option<PathBuf>,
+        #[arg(
+            long,
             conflicts_with_all = ["dry_run", "overwrite_conflicts", "overwrite_conflict"],
             help = "Review remote conflicts in the terminal before applying approved overwrites"
         )]

@@ -7030,6 +7030,28 @@
                 ]
               },
               {
+                "help": "Adopt the bindings another Outline profile pulled into the vault (for the same collection) instead of this profile's",
+                "id": "adopt_pulled_from",
+                "long": "adopt-pulled-from",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "PULL_PROFILE"
+                ]
+              },
+              {
+                "help": "Rebind pulled documents to the notes' current paths after moves: a JSON object or lines of `<remote-document-id> <path>`",
+                "id": "adopt_map",
+                "long": "adopt-map",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "FILE"
+                ]
+              },
+              {
                 "help": "Review remote conflicts in the terminal before applying approved overwrites",
                 "id": "interactive",
                 "long": "interactive",

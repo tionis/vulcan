@@ -1519,6 +1519,8 @@ fn parses_outline_publish_dry_run_command() {
         Command::Publish {
             command: PublishCommand::Outline {
                 skip_violations: false,
+                adopt_pulled_from: None,
+                adopt_map: None,
                 profile: "wiki".to_string(),
                 dry_run: true,
                 overwrite_conflicts: false,
@@ -1716,6 +1718,8 @@ fn parses_outline_publish_overwrite_conflicts_command() {
         Command::Publish {
             command: PublishCommand::Outline {
                 skip_violations: false,
+                adopt_pulled_from: None,
+                adopt_map: None,
                 profile: "wiki".to_string(),
                 dry_run: false,
                 overwrite_conflicts: true,
@@ -1770,6 +1774,8 @@ fn parses_outline_publish_selective_conflict_overrides() {
         Command::Publish {
             command: PublishCommand::Outline {
                 skip_violations: false,
+                adopt_pulled_from: None,
+                adopt_map: None,
                 profile: "wiki".to_string(),
                 dry_run: false,
                 overwrite_conflicts: false,

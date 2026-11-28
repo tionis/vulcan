@@ -1773,6 +1773,8 @@ fn run_publish_command(
         overwrite_conflicts,
         overwrite_conflict,
         adopt_pulled,
+        adopt_pulled_from,
+        adopt_map,
         interactive,
         create_collection,
         skip_violations,
@@ -1907,8 +1909,27 @@ fn run_publish_command(
         .retaining_paths(retained_paths.iter().cloned());
     let publish_options = OutlinePublishOptions {
         adopt_pull_bindings: if *adopt_pulled {
-            load_outline_pulled_bindings(paths, adoption_profile.unwrap_or(profile), &collection_id)
-                .map_err(CliError::operation)?
+            let pull_profile = adopt_pulled_from
+                .as_deref()
+                .or(adoption_profile)
+                .unwrap_or(profile);
+            let bindings = load_outline_pulled_bindings(paths, pull_profile, &collection_id)
+                .map_err(CliError::operation)?;
+            match adopt_map {
+                Some(map_path) => {
+                    let source = fs::read_to_string(map_path).map_err(|error| {
+                        CliError::operation(format!(
+                            "failed to read adoption map {}: {error}",
+                            map_path.display()
+                        ))
+                    })?;
+                    let map = vulcan_app::pull::outline::parse_outline_adoption_map(&source)
+                        .map_err(CliError::operation)?;
+                    vulcan_app::pull::outline::remap_outline_pulled_bindings(bindings, &map)
+                        .map_err(CliError::operation)?
+                }
+                None => bindings,
+            }
         } else {
             Vec::new()
         },
@@ -2917,6 +2938,8 @@ fn run_configured_integration_route(
         overwrite_conflicts: route.authority == Authority::Local,
         overwrite_conflict: Vec::new(),
         adopt_pulled: true,
+        adopt_pulled_from: None,
+        adopt_map: None,
         interactive: interactive && route.authority == Authority::Review,
         create_collection: false,
         skip_violations: false,

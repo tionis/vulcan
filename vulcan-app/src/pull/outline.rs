@@ -2970,6 +2970,92 @@ fn load_state(
 }
 
 /// Loads durable pull bindings for an explicit, fail-closed publisher adoption.
+/// Parse an adoption map: remote Outline document IDs to the vault paths
+/// their pulled notes have now, for notes moved after the pull. Accepts a
+/// JSON object (`{"<remote-id>": "<path>"}`) or lines of
+/// `<remote-id><TAB or spaces><path>`; blank lines and `#` comments are
+/// ignored.
+pub fn parse_outline_adoption_map(source: &str) -> Result<BTreeMap<String, String>, AppError> {
+    let trimmed = source.trim_start();
+    let raw = if trimmed.starts_with('{') {
+        serde_json::from_str::<BTreeMap<String, String>>(trimmed).map_err(|error| {
+            AppError::operation(format!(
+                "adoption map is not a JSON object of strings: {error}"
+            ))
+        })?
+    } else {
+        let mut map = BTreeMap::new();
+        for (index, line) in source.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((remote_id, path)) = line.split_once(['\t', ' ']) else {
+                return Err(AppError::operation(format!(
+                    "adoption map line {}: expected `<remote-id> <path>`",
+                    index + 1
+                )));
+            };
+            if map
+                .insert(remote_id.trim().to_string(), path.trim().to_string())
+                .is_some()
+            {
+                return Err(AppError::operation(format!(
+                    "adoption map line {}: remote document `{}` is listed twice",
+                    index + 1,
+                    remote_id.trim()
+                )));
+            }
+        }
+        map
+    };
+    let mut map = BTreeMap::new();
+    let mut seen_paths = BTreeMap::new();
+    for (remote_id, path) in raw {
+        let normalized = path.trim().trim_start_matches("./").replace('\\', "/");
+        if normalized.is_empty()
+            || normalized.starts_with('/')
+            || normalized.split('/').any(|part| part == "..")
+        {
+            return Err(AppError::operation(format!(
+                "adoption map: `{path}` for remote document `{remote_id}` is not a vault-relative path"
+            )));
+        }
+        if let Some(other) = seen_paths.insert(normalized.clone(), remote_id.clone()) {
+            return Err(AppError::operation(format!(
+                "adoption map: `{normalized}` is mapped from both `{other}` and `{remote_id}`"
+            )));
+        }
+        map.insert(remote_id, normalized);
+    }
+    Ok(map)
+}
+
+/// Point pulled bindings at the paths `map` gives for their remote
+/// documents. Every mapped remote document must be one of the bindings, so
+/// a typo or a document from another collection fails instead of being
+/// ignored.
+pub fn remap_outline_pulled_bindings(
+    mut bindings: Vec<OutlinePulledBinding>,
+    map: &BTreeMap<String, String>,
+) -> Result<Vec<OutlinePulledBinding>, AppError> {
+    let known = bindings
+        .iter()
+        .map(|binding| binding.remote_document_id.clone())
+        .collect::<BTreeSet<_>>();
+    if let Some(unknown) = map.keys().find(|remote_id| !known.contains(*remote_id)) {
+        return Err(AppError::operation(format!(
+            "adoption map names remote document `{unknown}`, which the pull state does not bind"
+        )));
+    }
+    for binding in &mut bindings {
+        if let Some(path) = map.get(&binding.remote_document_id) {
+            binding.local_path.clone_from(path);
+        }
+    }
+    Ok(bindings)
+}
+
 pub fn load_outline_pulled_bindings(
     paths: &VaultPaths,
     profile: &str,
@@ -3241,6 +3327,49 @@ mod tests {
     use std::cell::Cell;
     use tempfile::tempdir;
     use vulcan_core::initialize_vulcan_dir;
+
+    #[test]
+    fn adoption_maps_parse_json_and_lines_and_rebind_moved_notes() {
+        let json = parse_outline_adoption_map(r#"{"a1": "./Worlds/Town.md"}"#).expect("json map");
+        assert_eq!(json.get("a1").map(String::as_str), Some("Worlds/Town.md"));
+        let lines = parse_outline_adoption_map(
+            "# remote id, current path\na1\tWorlds/Town.md\n\nb2 Worlds/Old Mill.md\n",
+        )
+        .expect("line map");
+        assert_eq!(
+            lines.get("b2").map(String::as_str),
+            Some("Worlds/Old Mill.md")
+        );
+        assert!(parse_outline_adoption_map("a1 ../outside.md").is_err());
+        assert!(parse_outline_adoption_map("a1 A.md\nb2 A.md").is_err());
+        assert!(parse_outline_adoption_map("a1 A.md\na1 B.md").is_err());
+
+        let binding = |remote: &str, path: &str| OutlinePulledBinding {
+            local_path: path.to_string(),
+            remote_document_id: remote.to_string(),
+            last_remote_source_hash: "hash".to_string(),
+            last_remote_title: "Title".to_string(),
+            last_remote_parent_id: None,
+            attachments: Vec::new(),
+        };
+        let bindings = vec![
+            binding("a1", "_inbox/outline/Town.md"),
+            binding("c3", "_inbox/outline/Keep.md"),
+        ];
+        let remapped = remap_outline_pulled_bindings(bindings.clone(), &lines_without_b2(&lines))
+            .expect("remap");
+        assert_eq!(remapped[0].local_path, "Worlds/Town.md");
+        assert_eq!(remapped[1].local_path, "_inbox/outline/Keep.md");
+        let error = remap_outline_pulled_bindings(bindings, &lines).expect_err("unknown id");
+        assert!(error.to_string().contains("`b2`"), "{error}");
+    }
+
+    fn lines_without_b2(map: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+        map.iter()
+            .filter(|(remote, _)| remote.as_str() != "b2")
+            .map(|(remote, path)| (remote.clone(), path.clone()))
+            .collect()
+    }
 
     #[test]
     fn managed_paths_accept_markdown_in_any_letter_case() {
