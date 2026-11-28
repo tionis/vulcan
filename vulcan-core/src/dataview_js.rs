@@ -3157,6 +3157,12 @@ function __vulcanParseFrontmatter(value) {
     return null;
   }
   if (typeof value === "string") {
+    // Dates and durations start with a digit or a minus sign and links with
+    // `[` or `!`, so most strings (names, categories, prose) stop here.
+    const first = value.charCodeAt(0);
+    if (!((first >= 48 && first <= 57) || first === 45 || first === 91 || first === 33)) {
+      return value;
+    }
     return (
       __vulcanParseDataviewDate(value) ??
       __vulcanParseDuration(value) ??
@@ -11247,6 +11253,14 @@ globalThis.this = dv.current();
                     dv.parse("2026-13-01"),
                   ],
                   literal: dv.literal({ when: "2026-02-03", link: "[[People/Bob]]" }).when.month,
+                  literalTypes: ["2026-02-03", "3 days", "-2 hours", "[[People/Bob]]", "![[People/Bob]]",
+                                 " 2026-02-03", "work", "", "x 3 days", "08:45"].map((text) => {
+                    const typed = dv.literal(text);
+                    if (typeof typed === "string") return "string";
+                    if (typed instanceof DateTime) return "date";
+                    if (Duration.isDuration(typed)) return "duration";
+                    return typed.embed ? "embed" : "link";
+                  }),
                   evaluated: dv.evaluate("this.month").value.toFormat("MMMM yyyy"),
                   dateFromLink: dv.date(dv.fileLink("Journal", false, "2026-05-06")).day,
                   durationformat: dv.func.durationformat(dv.duration("2 hours"), "m 'minutes'"),
@@ -11286,6 +11300,13 @@ globalThis.this = dv.current();
                 ])
             );
             assert_eq!(value["literal"], 2);
+            assert_eq!(
+                value["literalTypes"],
+                serde_json::json!([
+                    "date", "duration", "duration", "link", "embed", "string", "string", "string",
+                    "string", "string",
+                ])
+            );
             assert_eq!(value["evaluated"], "April 2026");
             assert_eq!(value["dateFromLink"], 6);
             assert_eq!(value["durationformat"], "120 minutes");
