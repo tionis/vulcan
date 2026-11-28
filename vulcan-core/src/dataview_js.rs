@@ -1733,7 +1733,7 @@ function __vulcanInstantMillis(value) {
   return wall == null ? null : new VulcanDateTime(new Date(wall)).toMillis();
 }
 
-const __vulcanLazyFileFields = ["etags", "inlinks", "lists", "outlinks", "tags", "tasks"];
+const __vulcanLazyFileFields = ["etags", "inlinks", "lists", "outlinks", "properties", "tags", "tasks"];
 
 // The pages a source selects, without their lazy file fields, and the page
 // set those load from.
@@ -9385,7 +9385,19 @@ globalThis.this = dv.current();
 
     /// File-object fields read from hydrated rows (tags, links, tasks,
     /// lists); lazy page objects omit them until first read.
-    const LAZY_FILE_FIELDS: [&str; 6] = ["etags", "inlinks", "lists", "outlinks", "tags", "tasks"];
+    ///
+    /// `properties` is stored, not hydrated, but repeats the page's own
+    /// fields, so lazy pages leave it out until read rather than carry
+    /// every field twice.
+    const LAZY_FILE_FIELDS: [&str; 7] = [
+        "etags",
+        "inlinks",
+        "lists",
+        "outlinks",
+        "properties",
+        "tags",
+        "tasks",
+    ];
 
     /// Page objects for `paths` without [`LAZY_FILE_FIELDS`], from stored
     /// fields only.
@@ -9427,7 +9439,7 @@ globalThis.this = dv.current();
                 .find(|index| index.generation == generation)
                 .ok_or_else(|| DataviewJsError::Message("unknown page generation".to_string()))?
         };
-        if !note_index.hydrated.contains(path) && !note_index.complete {
+        if key != "properties" && !note_index.hydrated.contains(path) && !note_index.complete {
             let selection = note_index
                 .page_sets
                 .get(set)
