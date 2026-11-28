@@ -717,6 +717,11 @@ impl<'a> DslParser<'a> {
                     self.consume();
                     offset = self.parse_usize("offset")?;
                 }
+                "or" => {
+                    return Err(QueryError::InvalidDsl(
+                        "the query DSL has no 'or': predicates combine with 'and' only. Match alternatives with one regular expression (`file.path matches \"^(A|B)/\"`), or union several queries with an additive selection plan".to_string(),
+                    ));
+                }
                 other => {
                     return Err(QueryError::InvalidDsl(format!(
                         "unexpected token {other:?}; expected 'where', 'select', 'order', 'limit', or 'offset'"
@@ -1023,6 +1028,15 @@ mod tests {
     /// text with both quote kinds, backslashes, or operator words, typed
     /// null, booleans, and numbers, regex operators, a property key with a
     /// space, and a permission filter hiding a matching private note.
+    #[test]
+    fn or_points_at_the_alternatives() {
+        let error = QueryAst::from_dsl(
+            r#"from notes where file.path starts_with "A/" or file.path starts_with "B/""#,
+        )
+        .expect_err("no or");
+        assert!(error.to_string().contains("matches"), "{error}");
+    }
+
     #[test]
     fn typed_predicates_execute_exactly_as_given() {
         use crate::permissions::{PathPermission, PermissionFilter, ResourceSpecifier};
