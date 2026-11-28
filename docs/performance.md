@@ -37,17 +37,20 @@ and warns when a dashboard fails to render (out of memory or timed out) under th
 DAYS="730 3650 18250" RUNS=2 BIN=target/release/vulcan scripts/benchmark_dataviewjs.sh
 ```
 
-Costs grow linearly with the vault. On a 16-core machine with default settings (2026-11-28):
+Costs grow linearly with the vault. On a 16-core machine with default settings (2026-11-28; peak
+memory is the whole process's):
 
 | Dashboard | 2 years | 10 years | 50 years |
 |---|---|---|---|
-| Time report (`file.lists`) | 0.73 s, 117 MB | 3.6 s, 428 MB | out of memory |
-| Open tasks (`file.tasks`) | 0.59 s, 112 MB | 3.0 s, 404 MB | out of memory |
-| Projects (`dv.page()` per link) | 1.38 s, 47 MB | 6.7 s, 84 MB | timed out (30 s) |
-| Moods | 1.11 s, 190 MB | out of memory | out of memory |
+| Time report (`file.lists`) | 0.65 s, 115 MB | 3.3 s, 415 MB | 16.6 s, 1.9 GB |
+| Open tasks (`file.tasks`) | 0.52 s, 108 MB | 2.6 s, 382 MB | 13.4 s, 1.8 GB |
+| Projects (`dv.page()` per link) | 0.64 s, 46 MB | 3.1 s, 77 MB | 16.0 s, 229 MB |
+| Moods | 0.76 s, 118 MB | 3.9 s, 434 MB | 20.7 s, 2.0 GB |
 
+Under the earlier defaults (256 MB, 30 s) every dashboard failed at 50 years, and Moods already at 10.
 In the runtime's heap a lazy page takes about 8 KB and a revived list item about 2.4 KB, so a script
-that reads every list item of a 50-year journal (441,000 items) needs over 1 GB.
+that reads every list item of a 50-year journal (441,000 items) needs over 1 GB, which is why
+`js_runtime.memory_limit_mb` defaults to 2048 and `js_runtime.default_timeout_seconds` to 120.
 
 Deterministic tests guard the properties the timings depend on, since timings cannot run in CI:
 `file.lists` reads no note files once indexed (`file_lists_read_no_note_files`), a page's list items
