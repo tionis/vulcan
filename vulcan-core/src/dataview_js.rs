@@ -1866,9 +1866,9 @@ function __vulcanPageListItems(target, path, generation, set) {
   if (state !== undefined) {
     return state;
   }
-  const raw = __vulcanAsArray(
-    JSON.parse(__vulcan_page_file_field_json(generation, set, path, "lists"))
-  );
+  const loaded = JSON.parse(__vulcan_page_file_field_json(generation, set, path, "lists")) ?? {};
+  const raw = __vulcanAsArray(loaded.items);
+  const fields = __vulcanAsArray(loaded.keys).filter((key) => !__vulcanListItemStructuralKeys.has(key));
   const revived = new Uint8Array(raw.length);
   const memo = new Map();
   const at = (index) => {
@@ -1877,7 +1877,9 @@ function __vulcanPageListItems(target, path, generation, set) {
       return item;
     }
     revived[index] = 1;
-    __vulcanReviveListItem(item, path);
+    if (item && typeof item === "object") {
+      __vulcanReviveIndexedListItem(item, path, fields);
+    }
     const children = item?.children;
     if (Array.isArray(children)) {
       for (let i = 0; i < children.length; i++) {
@@ -3557,6 +3559,54 @@ function __vulcanReviveListItem(item, origin) {
     item.real = item.task;
   }
   if ("section" in item && !("header" in item)) {
+    item.header = item.section;
+  }
+  return item;
+}
+
+// Keys __vulcanReviveIndexedListItem handles by name, or keeps as they are.
+const __vulcanListItemStructuralKeys = new Set([
+  ...__vulcanListItemPlainKeys, "link", "section", "header", "outlinks", "children", "subtasks",
+]);
+
+// A lazy page's list item, revived in place to the same result as
+// __vulcanReviveListItem. `fields` names the other keys the page's items
+// carry (their inline fields and task dates), so the keys every item has
+// are read by name rather than enumerated; children stay indexes for the
+// caller to link.
+function __vulcanReviveIndexedListItem(item, origin, fields) {
+  const section = item.section;
+  let sectionLink = section;
+  if (typeof section === "string") {
+    sectionLink = __vulcanResolvedLink(section, origin) ?? section;
+    item.section = sectionLink;
+  }
+  const link = item.link;
+  if (typeof link === "string") {
+    item.link = link === section ? sectionLink : __vulcanResolvedLink(link, origin) ?? link;
+  }
+  if ("outlinks" in item) {
+    item.outlinks = __vulcanAsArray(item.outlinks).map((text) => __vulcanOutlink(text, origin));
+  }
+  for (const key of fields) {
+    if (key in item) {
+      item[key] = __vulcanReviveFieldValue(item[key], origin);
+    }
+  }
+  // Dataview's deprecated aliases, unless an inline field took the name,
+  // which __vulcanReviveListItem revives as it would the key it aliases.
+  if ("subtasks" in item) {
+    item.subtasks = __vulcanAsArray(item.subtasks);
+  } else if ("children" in item) {
+    item.subtasks = item.children;
+  }
+  if ("task" in item && !("real" in item)) {
+    item.real = item.task;
+  }
+  const header = item.header;
+  if (typeof header === "string") {
+    item.header = header === section ? sectionLink : __vulcanResolvedLink(header, origin) ?? header;
+  } else if (header === undefined && "section" in item) {
     item.header = item.section;
   }
   return item;
@@ -9464,11 +9514,25 @@ globalThis.this = dv.current();
         Ok(note_index.note(path).map_or(Value::Null, |note| {
             if key == "lists" {
                 // Each item once, children by index: the reviver links them
-                // to the same objects, as Dataview shares them.
-                Value::Array(crate::file_metadata::dataview_list_objects_by_index(
+                // to the same objects, as Dataview shares them. `keys` names
+                // every key the items use, so the reviver reads them by name.
+                let items = crate::file_metadata::dataview_list_objects_by_index(
                     note,
                     note_source(note, vault_root).as_deref(),
-                ))
+                );
+                let keys = items
+                    .iter()
+                    .filter_map(Value::as_object)
+                    .flat_map(Map::keys)
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .map(|key| Value::String(key.clone()))
+                    .collect();
+                // Built by hand: `json!` would copy the items.
+                let mut loaded = Map::new();
+                loaded.insert("keys".to_string(), Value::Array(keys));
+                loaded.insert("items".to_string(), Value::Array(items));
+                Value::Object(loaded)
             } else {
                 dataview_file_field(note, key, vault_root)
             }
@@ -10470,6 +10534,12 @@ globalThis.this = dv.current();
                 ),
                 ("A/2026-01-01.md", "---\ntags: [t/sub]\n---\n[[One]]\n- [x] done\n"),
                 ("B/Two.md", "---\naliases: [Deux]\n---\n[[One]]\n"),
+                // Inline fields that take alias names, dates, links, and a
+                // block ID, so lazy and eager revival agree on them too.
+                (
+                    "C/Fields.md",
+                    "## Log\n- logged [when:: 2026-01-03] [header:: [[Two]]] [real:: yes] [ref:: [[Two]]] [subtasks:: 3] ^blk\n  - child [n:: 2] [span:: 3 days]\n- [ ] dated [due:: 2026-02-01]\n",
+                ),
             ] {
                 let target = vault_root.join(path);
                 std::fs::create_dir_all(target.parent().unwrap()).unwrap();
