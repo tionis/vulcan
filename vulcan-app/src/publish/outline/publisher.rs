@@ -263,9 +263,13 @@ where
                 .source_identity
                 .clone()
                 .unwrap_or_else(|| Ulid::new().to_string());
-            let requested_remote_id = action.remote_document_id.clone().unwrap_or_else(|| {
-                deterministic_remote_uuid(profile, collection_id, &source_identity)
-            });
+            let requested_remote_id = action
+                .requested_remote_document_id
+                .clone()
+                .or_else(|| action.remote_document_id.clone())
+                .unwrap_or_else(|| {
+                    deterministic_remote_uuid(profile, collection_id, &source_identity)
+                });
             let mapping = state
                 .documents
                 .entry_or_insert_with(source_identity.clone(), || OutlineDocumentMapping {
@@ -1826,6 +1830,40 @@ mod tests {
         assert_eq!(
             api.documents.borrow()["remote-guide"].text,
             "a player's edit"
+        );
+    }
+
+    #[test]
+    fn creates_report_requested_ids_not_known_ones() {
+        let temp = tempdir().expect("temp dir");
+        let paths = VaultPaths::new(temp.path());
+        let api = MockApi::default();
+        let nested = plan(vec![
+            document("Parent.md", "Parent", "parent", None),
+            document("Child.md", "Child", "child", Some("Parent.md")),
+        ]);
+        let preview = publish_outline(&paths, &api, "wiki", "collection", &nested, true, false)
+            .expect("dry run");
+        for action in &preview.plan.actions {
+            assert_eq!(action.kind, OutlinePublishActionKind::Create);
+            assert_eq!(action.remote_document_id, None, "{action:?}");
+            assert!(action.requested_remote_document_id.is_some(), "{action:?}");
+            assert_eq!(action.desired_parent_remote_id, None, "{action:?}");
+        }
+        publish_outline(&paths, &api, "wiki", "collection", &nested, false, false)
+            .expect("publication");
+        let documents = api.documents.borrow();
+        let parent = documents
+            .values()
+            .find(|remote| remote.title == "Parent")
+            .expect("parent");
+        let child = documents
+            .values()
+            .find(|remote| remote.title == "Child")
+            .expect("child");
+        assert_eq!(
+            child.parent_document_id.as_deref(),
+            Some(parent.id.as_str())
         );
     }
 

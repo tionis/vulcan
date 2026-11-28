@@ -135,6 +135,11 @@ pub struct OutlinePublishAction {
     /// applying the action renames it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_title: Option<String>,
+    /// For a create, the ID Vulcan asks Outline to use, which keeps a
+    /// retried create idempotent. Outline may assign another; the created
+    /// document's real ID is recorded after the readback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_remote_document_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -347,6 +352,7 @@ pub fn plan_outline_reconciliation_with_policy(
         let Some(source_identity) = mapped_identity else {
             actions.push(OutlinePublishAction {
                 title: None,
+                requested_remote_document_id: None,
                 remote_title: None,
                 kind: OutlinePublishActionKind::Create,
                 source_identity: None,
@@ -367,6 +373,7 @@ pub fn plan_outline_reconciliation_with_policy(
             if let Some(recovered_remote_id) = recovered_remote_ids.get(&document.source_path) {
                 actions.push(OutlinePublishAction {
 title: None,
+requested_remote_document_id: None,
 remote_title: None,
                     kind: OutlinePublishActionKind::Create,
                     source_identity: Some(source_identity.to_string()),
@@ -384,6 +391,7 @@ remote_title: None,
                 overwritten_conflicts += usize::from(!mapping.pending_create);
                 actions.push(OutlinePublishAction {
                     title: None,
+                    requested_remote_document_id: None,
                     remote_title: None,
                     kind: OutlinePublishActionKind::Create,
                     source_identity: Some(source_identity.to_string()),
@@ -465,6 +473,7 @@ remote_title: None,
                 };
                 actions.push(OutlinePublishAction {
                     title: None,
+                    requested_remote_document_id: None,
                     remote_title: None,
                     kind,
                     source_identity: Some(source_identity.to_string()),
@@ -570,6 +579,7 @@ remote_title: None,
         };
         actions.push(OutlinePublishAction {
             title: None,
+            requested_remote_document_id: None,
             remote_title: None,
             kind,
             source_identity: Some(source_identity.to_string()),
@@ -601,6 +611,7 @@ remote_title: None,
             .find(|document| planned_document_references_attachment(document, attachment));
         actions.push(OutlinePublishAction {
             title: None,
+            requested_remote_document_id: None,
             remote_title: None,
             kind: OutlinePublishActionKind::UploadAttachment,
             source_identity: None,
@@ -631,6 +642,7 @@ remote_title: None,
         if mapping.pending_archive {
             actions.push(OutlinePublishAction {
                 title: None,
+                requested_remote_document_id: None,
                 remote_title: None,
                 kind: OutlinePublishActionKind::Archive,
                 source_identity: Some(source_identity.clone()),
@@ -648,6 +660,7 @@ remote_title: None,
                 overwritten_conflicts += 1;
                 actions.push(OutlinePublishAction {
                     title: None,
+                    requested_remote_document_id: None,
                     remote_title: None,
                     kind: OutlinePublishActionKind::AdoptRemoteResult,
                     source_identity: Some(source_identity.clone()),
@@ -691,6 +704,7 @@ remote_title: None,
         if remote.archived_at.is_some() {
             actions.push(OutlinePublishAction {
                 title: None,
+                requested_remote_document_id: None,
                 remote_title: None,
                 kind: OutlinePublishActionKind::AdoptRemoteResult,
                 source_identity: Some(source_identity.clone()),
@@ -709,6 +723,7 @@ remote_title: None,
                 overwritten_conflicts += 1;
                 actions.push(OutlinePublishAction {
                     title: None,
+                    requested_remote_document_id: None,
                     remote_title: None,
                     kind: OutlinePublishActionKind::Archive,
                     source_identity: Some(source_identity.clone()),
@@ -763,6 +778,7 @@ remote_title: None,
         } else {
             actions.push(OutlinePublishAction {
                 title: None,
+                requested_remote_document_id: None,
                 remote_title: None,
                 kind: OutlinePublishActionKind::Archive,
                 source_identity: Some(source_identity.clone()),
@@ -781,6 +797,25 @@ remote_title: None,
         .iter()
         .map(|document| (document.source_path.as_str(), document.title.as_str()))
         .collect::<BTreeMap<_, _>>();
+    // A create's ID is only requested until Outline answers, and so is the
+    // parent ID of a document placed under one; report neither as known.
+    let created_paths = actions
+        .iter()
+        .filter(|action| action.kind == OutlinePublishActionKind::Create)
+        .filter_map(|action| action.source_path.clone())
+        .collect::<BTreeSet<_>>();
+    for action in &mut actions {
+        if action.kind == OutlinePublishActionKind::Create {
+            action.requested_remote_document_id = action.remote_document_id.take();
+        }
+        if action
+            .parent_source_path
+            .as_ref()
+            .is_some_and(|parent| created_paths.contains(parent))
+        {
+            action.desired_parent_remote_id = None;
+        }
+    }
     for action in &mut actions {
         let Some(title) = action
             .source_path
@@ -872,6 +907,7 @@ fn conflict_action(
 ) -> OutlinePublishAction {
     OutlinePublishAction {
         title: None,
+        requested_remote_document_id: None,
         remote_title: None,
         kind: OutlinePublishActionKind::Conflict,
         source_identity: Some(source_identity.to_string()),

@@ -1978,6 +1978,7 @@ fn parses_outline_pull_remote_work_limit() {
 fn interactive_outline_conflicts_require_every_item_to_be_approved() {
     let action = |path: &str| OutlinePublishAction {
         title: None,
+        requested_remote_document_id: None,
         remote_title: None,
         kind: vulcan_app::publish::outline::OutlinePublishActionKind::Conflict,
         source_identity: Some(path.to_string()),

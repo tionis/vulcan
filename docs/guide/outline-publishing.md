@@ -378,7 +378,7 @@ It takes over the import's bindings for documents in the route's scope (its `rem
 
 A note has one owner: a publish refuses, naming the notes, when its profile selects a note that a pull or mirror route of the same collection binds. Leave such notes out of the push selection or out of the route.
 
-Each publish action in the JSON output carries the document's planned `title`, and `remote_title` when the document's current title in Outline differs, so applying the action renames it. Human output lists those renames as `rename` lines even without `--verbose`.
+A `create` action has no `remote_document_id` yet: `requested_remote_document_id` is the ID Vulcan asks Outline to use (which keeps a retried create idempotent), and Outline may assign another. Documents placed under a new document likewise have no `desired_parent_remote_id` until it exists. Each publish action in the JSON output carries the document's planned `title`, and `remote_title` when the document's current title in Outline differs, so applying the action renames it. Human output lists those renames as `rename` lines even without `--verbose`.
 
 Integration commands refuse to run while the configuration they depend on has problems (a parse failure, or a diagnostic about `integrations`, `publish`, `permissions`, or `folder_notes`) and name the diagnostics; problems in unrelated sections do not block them.
 
