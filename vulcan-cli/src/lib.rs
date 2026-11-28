@@ -1657,18 +1657,43 @@ struct OutlineProfilePublication {
 /// bound (or selected) permission profile the run goes through
 /// [`gate_publication_selection`], links to notes the audience cannot read
 /// are redacted, and excluded targets default to the `redact` policy.
+/// A note both pushed by this profile and pulled by a route of the same
+/// collection would have two owners overwriting each other; name them.
+#[cfg(feature = "web")]
+fn doubly_owned_outline_refusal(
+    profile: &str,
+    publication: &vulcan_app::export::outline::OutlinePublicationPlan,
+    route_pulled: &BTreeMap<String, (String, String)>,
+) -> Option<String> {
+    let doubly_owned = publication
+        .documents
+        .iter()
+        .filter_map(|document| {
+            route_pulled.get(&document.source_path).map(|(route, _)| {
+                format!("\n  {} (pulled by route `{route}`)", document.source_path)
+            })
+        })
+        .collect::<String>();
+    (!doubly_owned.is_empty()).then(|| {
+        format!(
+            "Outline profile `{profile}` selects notes that an integration route of the same collection pulls; leave them out of one of the two:{doubly_owned}"
+        )
+    })
+}
+
 /// Notes that pull or mirror routes for other Outline profiles of the same
-/// collection have materialized, by vault path, with their `/doc/<id>` link
-/// targets, so a publication links to them instead of redacting the links.
-/// A route whose state cannot be read is skipped: its notes are then
-/// treated as excluded, which only removes links.
+/// collection have materialized, by vault path, with the route's name and
+/// the remote document ID, so a publication links to them instead of
+/// redacting the links, and refuses to push them itself. A route whose
+/// state cannot be read is skipped: its notes are then treated as excluded,
+/// which only removes links.
 #[cfg(feature = "web")]
 fn route_pulled_outline_documents(
     paths: &VaultPaths,
     config: &vulcan_core::VaultConfig,
     profile: &str,
     collection_id: &str,
-) -> BTreeMap<String, String> {
+) -> BTreeMap<String, (String, String)> {
     let mut documents = BTreeMap::new();
     for (name, route) in &config.integrations.routes {
         if route.profile == profile
@@ -1692,7 +1717,7 @@ fn route_pulled_outline_documents(
             documents.extend(
                 pulled
                     .into_iter()
-                    .map(|(path, remote_id)| (path, format!("/doc/{remote_id}"))),
+                    .map(|(path, remote_id)| (path, (name.clone(), remote_id))),
             );
         }
     }
@@ -1877,6 +1902,13 @@ fn run_publish_command(
     if let Some(progress) = progress.as_ref() {
         progress.selecting();
     }
+    let route_pulled =
+        profile_config
+            .collection_id
+            .as_deref()
+            .map_or_else(BTreeMap::new, |collection_id| {
+                route_pulled_outline_documents(paths, &loaded.config, profile, collection_id)
+            });
     let OutlineProfilePublication {
         publication,
         audience,
@@ -1892,14 +1924,15 @@ fn run_publish_command(
             remote_base_url: Some(&base_url),
             skip_violations: *skip_violations,
             dry_run: *dry_run,
-            external_documents: profile_config.collection_id.as_deref().map_or_else(
-                BTreeMap::new,
-                |collection_id| {
-                    route_pulled_outline_documents(paths, &loaded.config, profile, collection_id)
-                },
-            ),
+            external_documents: route_pulled
+                .iter()
+                .map(|(path, (_, remote_id))| (path.clone(), format!("/doc/{remote_id}")))
+                .collect(),
         },
     )?;
+    if let Some(message) = doubly_owned_outline_refusal(profile, &publication, &route_pulled) {
+        return Err(CliError::operation(message));
+    }
     if let Some(progress) = progress.as_ref() {
         progress.preparing();
     }
@@ -2773,11 +2806,21 @@ fn run_integration_command(
             adopt_map,
             dry_run,
         } => {
-            let (_route, collection_id, destination) =
+            let (route, collection_id, destination) =
                 configured_outline_route(&loaded.config, name)?;
             let destination = destination.ok_or_else(|| {
                 CliError::operation("adopting pull state requires route `local_root`")
             })?;
+            let scope = vulcan_app::pull::outline::OutlinePullAdoptionScope {
+                root_document_ids: route.remote_roots.iter().cloned().collect(),
+                document_bindings: route
+                    .document_bindings
+                    .iter()
+                    .map(|(remote_id, path)| {
+                        (remote_id.clone(), path.to_string_lossy().replace('\\', "/"))
+                    })
+                    .collect(),
+            };
             let map = match adopt_map {
                 Some(map_path) => {
                     let source = fs::read_to_string(map_path).map_err(|error| {
@@ -2798,6 +2841,7 @@ fn run_integration_command(
                 collection_id,
                 destination,
                 None,
+                &scope,
                 &map,
                 *dry_run,
             )
@@ -2814,9 +2858,10 @@ fn run_integration_command(
                         println!("{action}\t{remote_id}\t{local_path}");
                     }
                     println!(
-                        "{} binding(s) from `{}`; {} outside local_root left out; {} attachment(s) outside local_root dropped",
+                        "{} binding(s) from `{}`; {} outside the route's remote roots and {} outside local_root left out; {} attachment(s) outside local_root dropped",
                         report.adopted.len(),
                         report.from_profile,
+                        report.outside_scope,
                         report.outside_destination,
                         report.dropped_attachments
                     );
@@ -3266,6 +3311,16 @@ fn print_outline_publish_report(
             }
             print_outline_diagnostics(&report.diagnostics);
             println!("{}", outline_publish_action_summary(report));
+            // Renames are listed even without --verbose, so they can be
+            // reviewed before a live run.
+            for action in &report.plan.actions {
+                if let (Some(title), Some(remote_title)) = (&action.title, &action.remote_title) {
+                    println!(
+                        "rename\t{}\t{remote_title:?} -> {title:?}",
+                        action.source_path.as_deref().unwrap_or("-")
+                    );
+                }
+            }
             for action in &report.plan.actions {
                 if !should_print_outline_publish_action(action.kind, verbosity) {
                     continue;

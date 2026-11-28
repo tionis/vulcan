@@ -1977,6 +1977,8 @@ fn parses_outline_pull_remote_work_limit() {
 #[test]
 fn interactive_outline_conflicts_require_every_item_to_be_approved() {
     let action = |path: &str| OutlinePublishAction {
+        title: None,
+        remote_title: None,
         kind: vulcan_app::publish::outline::OutlinePublishActionKind::Conflict,
         source_identity: Some(path.to_string()),
         source_path: Some(path.to_string()),
@@ -7759,4 +7761,44 @@ fn integration_routes_ignore_diagnostics_about_unrelated_sections() {
     assert!(!refusal.contains("embedding"), "{refusal}");
     let parse = vulcan_core::ConfigDiagnostic::parse_failure(path, "expected `=`");
     assert!(integration_config_refusal(&[parse]).is_some());
+}
+
+#[cfg(feature = "web")]
+#[test]
+fn a_profile_refuses_to_push_notes_a_route_pulls() {
+    use vulcan_app::export::outline::{OutlinePlannedDocument, OutlinePublicationPlan};
+    let document = |path: &str| OutlinePlannedDocument {
+        source_path: path.to_string(),
+        source_document_id: path.to_string(),
+        title: path.to_string(),
+        archive_path: path.to_string(),
+        parent_source_path: None,
+        content_hash: String::new(),
+        content: String::new(),
+    };
+    let publication = OutlinePublicationPlan {
+        collection_title: "Saga".to_string(),
+        collection_directory: "Saga".to_string(),
+        outline_version: "1".to_string(),
+        documents: vec![document("Briefing.md"), document("Logs/Session 1.md")],
+        attachments: Vec::new(),
+        diagnostics: Vec::new(),
+        link_transform: None,
+    };
+    let mut route_pulled = BTreeMap::new();
+    assert_eq!(
+        doubly_owned_outline_refusal("players", &publication, &route_pulled),
+        None
+    );
+    route_pulled.insert(
+        "Logs/Session 1.md".to_string(),
+        ("logs".to_string(), "s1".to_string()),
+    );
+    let message =
+        doubly_owned_outline_refusal("players", &publication, &route_pulled).expect("refused");
+    assert!(
+        message.contains("Logs/Session 1.md (pulled by route `logs`)"),
+        "{message}"
+    );
+    assert!(!message.contains("Briefing.md"), "{message}");
 }

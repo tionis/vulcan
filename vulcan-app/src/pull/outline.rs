@@ -547,6 +547,9 @@ pub struct OutlinePullStateAdoptionReport {
     pub collection_id: String,
     /// Remote document ID to the local path it is bound to.
     pub adopted: BTreeMap<String, String>,
+    /// Bindings of the source left out because their document lies outside
+    /// the route's remote roots and is not one of its document bindings.
+    pub outside_scope: usize,
     /// Bindings of the source left out because their (mapped) path lies
     /// outside the route's local root.
     pub outside_destination: usize,
@@ -557,9 +560,18 @@ pub struct OutlinePullStateAdoptionReport {
     pub applied: bool,
 }
 
-/// Take over the bindings another pull profile recorded for documents
-/// under `destination`, so a route continues from that pull instead of
-/// treating its notes as unmanaged collisions. Each binding keeps the
+/// The part of a route an earlier pull's bindings are adopted into: its
+/// remote root documents (all of the collection when empty) and its exact
+/// document bindings (remote ID to local path).
+#[derive(Debug, Clone, Default)]
+pub struct OutlinePullAdoptionScope {
+    pub root_document_ids: BTreeSet<String>,
+    pub document_bindings: BTreeMap<String, String>,
+}
+
+/// Take over the bindings another pull profile recorded for documents in
+/// the route's remote scope under `destination`, so a route continues from
+/// that pull instead of treating its notes as unmanaged collisions. Each binding keeps the
 /// source's last pulled revision as its base, so local edits made since
 /// show as local changes. `map` gives current paths of notes moved since
 /// that pull (remote document ID to path); every ID in it must be bound by
@@ -572,6 +584,7 @@ pub fn adopt_outline_pull_state(
     collection_id: &str,
     destination: &str,
     connector_identity: Option<&str>,
+    scope: &OutlinePullAdoptionScope,
     map: &BTreeMap<String, String>,
     dry_run: bool,
 ) -> Result<OutlinePullStateAdoptionReport, AppError> {
@@ -593,13 +606,42 @@ pub fn adopt_outline_pull_state(
             "adoption map names remote document `{unknown}`, which `{from_profile}` does not bind"
         )));
     }
+    // A document is in the route's scope when it or one of its ancestors
+    // (as the source last saw them) is a remote root, or the route binds it.
+    let in_scope = |remote_id: &str| {
+        if scope.document_bindings.contains_key(remote_id) || scope.root_document_ids.is_empty() {
+            return true;
+        }
+        let mut current = Some(remote_id.to_string());
+        let mut seen = BTreeSet::new();
+        while let Some(id) = current {
+            if scope.root_document_ids.contains(&id) {
+                return true;
+            }
+            if !seen.insert(id.clone()) {
+                return false;
+            }
+            current = source
+                .documents
+                .get(&id)
+                .and_then(|mapping| mapping.last_remote_parent_id.clone());
+        }
+        false
+    };
     let mut adopted = BTreeMap::new();
     let mut mappings = Vec::new();
+    let mut outside_scope = 0;
     let mut outside_destination = 0;
     let mut dropped_attachments = 0;
     for (remote_id, mapping) in &source.documents {
-        let local_path = map
+        if !in_scope(remote_id) {
+            outside_scope += 1;
+            continue;
+        }
+        let local_path = scope
+            .document_bindings
             .get(remote_id)
+            .or_else(|| map.get(remote_id))
             .cloned()
             .unwrap_or_else(|| mapping.local_path.clone());
         if validate_managed_path(&destination, &local_path).is_err() {
@@ -672,6 +714,7 @@ pub fn adopt_outline_pull_state(
         profile: profile.to_string(),
         collection_id: collection_id.to_string(),
         adopted,
+        outside_scope,
         outside_destination,
         dropped_attachments,
         dry_run,
@@ -5183,6 +5226,7 @@ mod tests {
             "collection",
             "Logs",
             None,
+            &OutlinePullAdoptionScope::default(),
             &map,
             true,
         )
@@ -5201,6 +5245,7 @@ mod tests {
             "collection",
             "Logs",
             None,
+            &OutlinePullAdoptionScope::default(),
             &map,
             false,
         )
@@ -5238,6 +5283,59 @@ mod tests {
         )
         .expect("dry run");
         assert_eq!(conflicted.conflicts, 1);
+    }
+
+    #[test]
+    fn adopt_pull_takes_only_the_routes_remote_subtree_and_bindings() {
+        let temp = tempdir().expect("temp dir");
+        let paths = VaultPaths::new(temp.path());
+        initialize_vulcan_dir(&paths).expect("initialize vault");
+        let remote = api(vec![
+            document("campaign", "Campaign", "campaign\n", None),
+            document("logs", "Logs", "logs\n", Some("campaign")),
+            document("s1", "Session 1", "one\n", Some("logs")),
+            document("brief", "Briefing", "brief\n", Some("campaign")),
+            document("people", "People", "people\n", Some("campaign")),
+        ]);
+        pull_outline(
+            &paths,
+            &remote,
+            "import",
+            "collection",
+            "Campaign",
+            false,
+            &OutlinePullConflictPolicy::abort(),
+        )
+        .expect("import pull");
+        // The route's local root holds the logs and the pushed briefing.
+        let scope = OutlinePullAdoptionScope {
+            root_document_ids: BTreeSet::from(["logs".to_string()]),
+            document_bindings: BTreeMap::from([(
+                "people".to_string(),
+                "Campaign/Campaign/People.md".to_string(),
+            )]),
+        };
+        let report = adopt_outline_pull_state(
+            &paths,
+            "import",
+            "logs-route",
+            "collection",
+            "Campaign",
+            None,
+            &scope,
+            &BTreeMap::new(),
+            true,
+        )
+        .expect("dry run");
+        assert_eq!(
+            report
+                .adopted
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["logs", "people", "s1"]
+        );
+        assert_eq!(report.outside_scope, 2);
     }
 
     #[test]

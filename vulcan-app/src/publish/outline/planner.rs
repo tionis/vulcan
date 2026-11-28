@@ -128,6 +128,13 @@ pub struct OutlinePublishAction {
     pub reason: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conflict: Option<OutlineConflictDetail>,
+    /// The title the document gets (its `title` property or filename).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The remote document's current title, when it differs from `title`:
+    /// applying the action renames it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_title: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -339,6 +346,8 @@ pub fn plan_outline_reconciliation_with_policy(
             .cloned();
         let Some(source_identity) = mapped_identity else {
             actions.push(OutlinePublishAction {
+                title: None,
+                remote_title: None,
                 kind: OutlinePublishActionKind::Create,
                 source_identity: None,
                 source_path: Some(document.source_path.clone()),
@@ -357,6 +366,8 @@ pub fn plan_outline_reconciliation_with_policy(
         if !listed_by_id.contains_key(mapping.remote_document_id.as_str()) {
             if let Some(recovered_remote_id) = recovered_remote_ids.get(&document.source_path) {
                 actions.push(OutlinePublishAction {
+title: None,
+remote_title: None,
                     kind: OutlinePublishActionKind::Create,
                     source_identity: Some(source_identity.to_string()),
                     source_path: Some(document.source_path.clone()),
@@ -372,6 +383,8 @@ pub fn plan_outline_reconciliation_with_policy(
             if mapping.pending_create || conflict_policy.overwrites(&document.source_path) {
                 overwritten_conflicts += usize::from(!mapping.pending_create);
                 actions.push(OutlinePublishAction {
+                    title: None,
+                    remote_title: None,
                     kind: OutlinePublishActionKind::Create,
                     source_identity: Some(source_identity.to_string()),
                     source_path: Some(document.source_path.clone()),
@@ -446,6 +459,8 @@ pub fn plan_outline_reconciliation_with_policy(
                     (false, false) => OutlinePublishActionKind::AdoptRemoteResult,
                 };
                 actions.push(OutlinePublishAction {
+                    title: None,
+                    remote_title: None,
                     kind,
                     source_identity: Some(source_identity.to_string()),
                     source_path: Some(document.source_path.clone()),
@@ -535,6 +550,8 @@ pub fn plan_outline_reconciliation_with_policy(
             )
         };
         actions.push(OutlinePublishAction {
+            title: None,
+            remote_title: None,
             kind,
             source_identity: Some(source_identity.to_string()),
             source_path: Some(document.source_path.clone()),
@@ -564,6 +581,8 @@ pub fn plan_outline_reconciliation_with_policy(
             .iter()
             .find(|document| planned_document_references_attachment(document, attachment));
         actions.push(OutlinePublishAction {
+            title: None,
+            remote_title: None,
             kind: OutlinePublishActionKind::UploadAttachment,
             source_identity: None,
             source_path: Some(attachment.source_path.clone()),
@@ -592,6 +611,8 @@ pub fn plan_outline_reconciliation_with_policy(
         }
         if mapping.pending_archive {
             actions.push(OutlinePublishAction {
+                title: None,
+                remote_title: None,
                 kind: OutlinePublishActionKind::Archive,
                 source_identity: Some(source_identity.clone()),
                 source_path: Some(mapping.source_path.clone()),
@@ -607,6 +628,8 @@ pub fn plan_outline_reconciliation_with_policy(
             if conflict_policy.overwrites(&mapping.source_path) {
                 overwritten_conflicts += 1;
                 actions.push(OutlinePublishAction {
+                    title: None,
+                    remote_title: None,
                     kind: OutlinePublishActionKind::AdoptRemoteResult,
                     source_identity: Some(source_identity.clone()),
                     source_path: Some(mapping.source_path.clone()),
@@ -648,6 +671,8 @@ pub fn plan_outline_reconciliation_with_policy(
         let remote_baseline = remote_baseline(mapping);
         if remote.archived_at.is_some() {
             actions.push(OutlinePublishAction {
+                title: None,
+                remote_title: None,
                 kind: OutlinePublishActionKind::AdoptRemoteResult,
                 source_identity: Some(source_identity.clone()),
                 source_path: Some(mapping.source_path.clone()),
@@ -664,6 +689,8 @@ pub fn plan_outline_reconciliation_with_policy(
             if conflict_policy.overwrites(&mapping.source_path) {
                 overwritten_conflicts += 1;
                 actions.push(OutlinePublishAction {
+                    title: None,
+                    remote_title: None,
                     kind: OutlinePublishActionKind::Archive,
                     source_identity: Some(source_identity.clone()),
                     source_path: Some(mapping.source_path.clone()),
@@ -716,6 +743,8 @@ pub fn plan_outline_reconciliation_with_policy(
             }
         } else {
             actions.push(OutlinePublishAction {
+                title: None,
+                remote_title: None,
                 kind: OutlinePublishActionKind::Archive,
                 source_identity: Some(source_identity.clone()),
                 source_path: Some(mapping.source_path.clone()),
@@ -726,6 +755,28 @@ pub fn plan_outline_reconciliation_with_policy(
                 conflict: None,
             });
         }
+    }
+
+    let titles = publication
+        .documents
+        .iter()
+        .map(|document| (document.source_path.as_str(), document.title.as_str()))
+        .collect::<BTreeMap<_, _>>();
+    for action in &mut actions {
+        let Some(title) = action
+            .source_path
+            .as_deref()
+            .and_then(|path| titles.get(path))
+        else {
+            continue;
+        };
+        action.title = Some((*title).to_string());
+        action.remote_title = action
+            .remote_document_id
+            .as_deref()
+            .and_then(|id| listed_by_id.get(id))
+            .map(|remote| remote.title.clone())
+            .filter(|remote_title| remote_title != title);
     }
 
     Ok(OutlinePublishPlan {
@@ -801,6 +852,8 @@ fn conflict_action(
     conflict: OutlineConflictDetail,
 ) -> OutlinePublishAction {
     OutlinePublishAction {
+        title: None,
+        remote_title: None,
         kind: OutlinePublishActionKind::Conflict,
         source_identity: Some(source_identity.to_string()),
         source_path: Some(source_path.to_string()),

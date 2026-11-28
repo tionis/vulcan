@@ -1803,6 +1803,54 @@ mod tests {
     }
 
     #[test]
+    fn actions_report_the_planned_title_and_a_differing_remote_title() {
+        let temp = tempdir().expect("temp dir");
+        let paths = VaultPaths::new(temp.path());
+        let api = MockApi::default();
+        publish_outline(
+            &paths,
+            &api,
+            "wiki",
+            "collection",
+            &plan(vec![
+                document("Campaigns.md", "Campaigns", "index", None),
+                document("Other.md", "Other", "other", None),
+            ]),
+            false,
+            false,
+        )
+        .expect("first publication");
+        let report = publish_outline(
+            &paths,
+            &api,
+            "wiki",
+            "collection",
+            &plan(vec![
+                document("Campaigns.md", "Kampagnen", "index", None),
+                document("Other.md", "Other", "other edited", None),
+            ]),
+            true,
+            false,
+        )
+        .expect("dry run");
+        let action = |path: &str| {
+            report
+                .plan
+                .actions
+                .iter()
+                .find(|action| action.source_path.as_deref() == Some(path))
+                .unwrap_or_else(|| panic!("{path} action"))
+        };
+        assert_eq!(action("Campaigns.md").title.as_deref(), Some("Kampagnen"));
+        assert_eq!(
+            action("Campaigns.md").remote_title.as_deref(),
+            Some("Campaigns")
+        );
+        assert_eq!(action("Other.md").title.as_deref(), Some("Other"));
+        assert_eq!(action("Other.md").remote_title, None);
+    }
+
+    #[test]
     fn a_refused_publication_lists_its_blocking_diagnostics() {
         let temp = tempdir().expect("temp dir");
         let paths = VaultPaths::new(temp.path());

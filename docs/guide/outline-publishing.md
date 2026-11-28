@@ -374,7 +374,11 @@ vulcan integration adopt-pull session-logs --from import_shadowrun --adopt-map m
 vulcan integration adopt-pull session-logs --from import_shadowrun --adopt-map moved.txt
 ```
 
-It takes over the import's bindings for notes under the route's `local_root` (with `--adopt-map` giving the current paths of notes moved since), keeping the last pulled revision as the base, so edits made locally since then show as local changes: a local-only change is kept even by a remote-authority route, and a change on both sides is a conflict, which a remote-authority route resolves in Outline's favour. Do not run the import profile again afterwards.
+It takes over the import's bindings for documents in the route's scope (its `remote_roots` subtrees and its `document_bindings`) whose notes lie under the route's `local_root` (with `--adopt-map` giving the current paths of notes moved since), keeping the last pulled revision as the base, so edits made locally since then show as local changes: a local-only change is kept even by a remote-authority route, and a change on both sides is a conflict, which a remote-authority route resolves in Outline's favour. Do not run the import profile again afterwards.
+
+A note has one owner: a publish refuses, naming the notes, when its profile selects a note that a pull or mirror route of the same collection binds. Leave such notes out of the push selection or out of the route.
+
+Each publish action in the JSON output carries the document's planned `title`, and `remote_title` when the document's current title in Outline differs, so applying the action renames it. Human output lists those renames as `rename` lines even without `--verbose`.
 
 Integration commands refuse to run while the configuration they depend on has problems (a parse failure, or a diagnostic about `integrations`, `publish`, `permissions`, or `folder_notes`) and name the diagnostics; problems in unrelated sections do not block them.
 
