@@ -10186,11 +10186,16 @@ globalThis.this = dv.current();
 
     fn to_json_string<T>(ctx: &Ctx<'_>, value: T) -> rquickjs::Result<String>
     where
-        T: Serialize,
+        T: Serialize + 'static,
     {
-        serde_json::to_value(value)
-            .and_then(|value| serde_json::to_string(&ScriptJson(&value)))
-            .map_err(|error| Exception::throw_message(ctx, &error.to_string()))
+        // Pages and list items arrive as a `Value` already; converting them
+        // again would deep-copy every page a script reads.
+        let result = match (&value as &dyn std::any::Any).downcast_ref::<Value>() {
+            Some(value) => serde_json::to_string(&ScriptJson(value)),
+            None => serde_json::to_value(value)
+                .and_then(|value| serde_json::to_string(&ScriptJson(&value))),
+        };
+        result.map_err(|error| Exception::throw_message(ctx, &error.to_string()))
     }
 
     fn parse_json_string<T>(ctx: &Ctx<'_>, json: &str) -> rquickjs::Result<T>
