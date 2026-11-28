@@ -224,11 +224,14 @@ async fn handle(shared: Arc<Shared>, request: Request<hyper::body::Incoming>) ->
     let (body_sender, body_receiver) = mpsc::channel(STREAM_BUFFER);
     let worker = Arc::clone(&shared);
     tokio::task::spawn_blocking(move || {
-        let _permit = permit;
         let mut connection = McpHttpConnection {
             head: Some(head_sender),
             body: Some(body_sender),
         };
+        // Declared after `connection`, so it is dropped first, also when the
+        // handler panics: the slot is free before an unanswered request's
+        // 500 goes out, and a client that retries at once is admitted.
+        let _permit = permit;
         (worker.handler)(&request, &mut connection);
     });
     match head_receiver.await {
@@ -547,6 +550,19 @@ mod tests {
         assert!(TcpStream::connect(address).is_err() || exchange_fails(address));
     }
 
+    /// [`exchange`], retried while the server answers 503 (busy), for at
+    /// most five seconds.
+    fn exchange_admitted(address: SocketAddr) -> String {
+        let started = Instant::now();
+        loop {
+            let response = exchange(address, TEST_REQUEST);
+            if !response.starts_with("HTTP/1.1 503") || started.elapsed() > Duration::from_secs(5) {
+                return response;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn exchange_fails(address: SocketAddr) -> bool {
         let Ok(mut client) = TcpStream::connect(address) else {
             return true;
@@ -670,7 +686,9 @@ mod tests {
         assert!(rejected.to_ascii_lowercase().contains("retry-after: 1\r\n"));
         release_sender.send(()).unwrap();
         assert!(first.join().unwrap().ends_with("\r\n\r\nR"));
-        assert!(exchange(address, TEST_REQUEST).ends_with("\r\n\r\nR"));
+        // The first handler answered before it returned, so its slot may be
+        // free a moment after its response arrives.
+        assert!(exchange_admitted(address).ends_with("\r\n\r\nR"));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         stop.cancel();
         runner.join().unwrap().unwrap();
