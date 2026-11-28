@@ -897,7 +897,7 @@ Sandbox defaults, runtime memory limits, and script locations.
 - `js_runtime.default_timeout_seconds` — type: `integer`; target: `shared|local|device`; default: `30`
   Default sandbox, memory, stack, timeout, and script folder settings for `vulcan run`.
   Example: `vulcan config set js_runtime.default_timeout_seconds <value>`
-- `js_runtime.memory_limit_mb` — type: `integer`; target: `shared|local|device`; default: `64`
+- `js_runtime.memory_limit_mb` — type: `integer`; target: `shared|local|device`; default: `256`
   Default sandbox, memory, stack, timeout, and script folder settings for `vulcan run`.
   Example: `vulcan config set js_runtime.memory_limit_mb <value>`
 - `js_runtime.scripts_folder` — type: `string`; target: `shared|local|device`; default: `.vulcan/scripts`

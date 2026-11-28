@@ -1068,6 +1068,23 @@ fn builtin_defaults_include_command_aliases() {
 }
 
 #[test]
+fn js_runtime_memory_limit_defaults_to_256_mb_and_can_be_lowered() {
+    assert_eq!(VaultConfig::default().js_runtime.memory_limit_mb, 256);
+
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    fs::create_dir_all(temp_dir.path().join(".vulcan")).expect("config dir should be created");
+    fs::write(
+        temp_dir.path().join(".vulcan/config.toml"),
+        "[js_runtime]\nmemory_limit_mb = 48\n",
+    )
+    .expect("config should be written");
+
+    let loaded = load_vault_config(&VaultPaths::new(temp_dir.path()));
+
+    assert_eq!(loaded.config.js_runtime.memory_limit_mb, 48);
+}
+
+#[test]
 fn builtin_defaults_include_assistant_paths() {
     let defaults = VaultConfig::default();
 

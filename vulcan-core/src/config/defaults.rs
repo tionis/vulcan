@@ -235,8 +235,10 @@ pub(super) fn default_dataview_js_max_stack_size_bytes() -> usize {
     256 * 1024
 }
 
+/// Room for scripts that read every page's list items, as journal
+/// dashboards do: a revived list item takes about 2 KB of heap in the JavaScript runtime.
 pub(super) fn default_js_runtime_memory_limit_mb() -> usize {
-    64
+    256
 }
 
 /// `QuickJS` stack, in KiB. It counts native frames too (the regex engine
