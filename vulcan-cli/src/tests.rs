@@ -7802,3 +7802,19 @@ fn a_profile_refuses_to_push_notes_a_route_pulls() {
     );
     assert!(!message.contains("Briefing.md"), "{message}");
 }
+
+#[cfg(feature = "web")]
+#[test]
+fn conflicted_outline_runs_print_one_json_document() {
+    assert!(outline_conflict_outcome(OutputFormat::Json, 0, "pull", "conflict(s)").is_ok());
+    let json = outline_conflict_outcome(OutputFormat::Json, 2, "publication", "conflict(s)")
+        .expect_err("conflicts fail");
+    assert_eq!(json.exit_code(), 1);
+    assert!(json.to_string().is_empty(), "main prints nothing more");
+    let human = outline_conflict_outcome(OutputFormat::Human, 2, "publication", "conflict(s)")
+        .expect_err("conflicts fail");
+    assert_eq!(
+        human.to_string(),
+        "Outline publication stopped with 2 conflict(s)"
+    );
+}

@@ -3297,6 +3297,27 @@ fn outline_conflict_policy(
     }
 }
 
+/// Fails a publish or pull that stopped on conflicts. JSON output already
+/// carries the report with its `conflicts` count; a second JSON document
+/// after it would make stdout unparseable, so only the exit code reports it.
+#[cfg(feature = "web")]
+fn outline_conflict_outcome(
+    output: OutputFormat,
+    conflicts: usize,
+    operation: &str,
+    noun: &str,
+) -> Result<(), CliError> {
+    if conflicts == 0 {
+        Ok(())
+    } else if output == OutputFormat::Json {
+        Err(CliError::reported_failure())
+    } else {
+        Err(CliError::operation(format!(
+            "Outline {operation} stopped with {conflicts} {noun}"
+        )))
+    }
+}
+
 #[cfg(feature = "web")]
 fn print_outline_publish_report(
     output: OutputFormat,
@@ -3348,14 +3369,12 @@ fn print_outline_publish_report(
             }
         }
     }
-    if report.conflicts == 0 {
-        Ok(())
-    } else {
-        Err(CliError::operation(format!(
-            "Outline publication stopped with {} remote conflict(s)",
-            report.conflicts
-        )))
-    }
+    outline_conflict_outcome(
+        output,
+        report.conflicts,
+        "publication",
+        "remote conflict(s)",
+    )
 }
 
 #[cfg(feature = "web")]
@@ -4057,14 +4076,7 @@ fn print_outline_pull_report(
             }
         }
     }
-    if report.conflicts == 0 {
-        Ok(())
-    } else {
-        Err(CliError::operation(format!(
-            "Outline pull stopped with {} local/remote conflict(s)",
-            report.conflicts
-        )))
-    }
+    outline_conflict_outcome(output, report.conflicts, "pull", "local/remote conflict(s)")
 }
 
 #[cfg(feature = "web")]
