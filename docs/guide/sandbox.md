@@ -156,9 +156,9 @@ limits. The defaults live in `.vulcan/config.toml`:
 
 ```toml
 [js_runtime]
-memory_limit_mb = 256
+memory_limit_mb = 2048
 stack_limit_kb = 1024
-default_timeout_seconds = 30
+default_timeout_seconds = 120
 default_sandbox = "strict"
 scripts_folder = ".vulcan/scripts"
 ```

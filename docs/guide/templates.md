@@ -39,7 +39,7 @@ with `tR` holding the output so far. Because the template is one program:
 Templates that only read `tp.file.*`, `tp.frontmatter.*`, `tp.date.*`, and similar values render
 with the native interpreter, without starting the JavaScript runtime.
 
-A template script that runs longer than `[js_runtime] default_timeout_seconds` (30 by default)
+A template script that runs longer than `[js_runtime] default_timeout_seconds` (120 by default)
 is stopped. Time spent waiting for you to answer a prompt does not count.
 
 ## Prompts and `--var`

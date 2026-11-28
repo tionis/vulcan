@@ -223,8 +223,10 @@ pub(super) fn default_dataview_group_column_name() -> String {
     "Group".to_string()
 }
 
+/// Mirrors `js_runtime.default_timeout_seconds`, which setting this
+/// legacy key overrides.
 pub(super) fn default_dataview_js_timeout_seconds() -> usize {
-    30
+    120
 }
 
 pub(super) fn default_dataview_js_memory_limit_bytes() -> usize {
@@ -236,9 +238,10 @@ pub(super) fn default_dataview_js_max_stack_size_bytes() -> usize {
 }
 
 /// Room for scripts that read every page's list items, as journal
-/// dashboards do: a revived list item takes about 2 KB of heap in the JavaScript runtime.
+/// dashboards do: a revived list item takes about 2.4 KB of heap in the
+/// JavaScript runtime, so 50 years of daily notes need over 1 GB.
 pub(super) fn default_js_runtime_memory_limit_mb() -> usize {
-    256
+    2048
 }
 
 /// `QuickJS` stack, in KiB. It counts native frames too (the regex engine
@@ -248,8 +251,10 @@ pub(super) fn default_js_runtime_stack_limit_kb() -> usize {
     1024
 }
 
+/// Scripts over a lifetime of daily notes (about 18,000) take tens of
+/// seconds in the embedded runtime.
 pub(super) fn default_js_runtime_default_timeout_seconds() -> usize {
-    30
+    120
 }
 
 pub(super) fn default_js_runtime_scripts_folder() -> PathBuf {

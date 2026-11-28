@@ -859,7 +859,7 @@ Dataview compatibility flags, rendering behavior, and JS limits.
 - `dataview.js_memory_limit_bytes` — type: `integer`; target: `shared|local|device`; default: `16777216`
   Dataview rendering compatibility, inline query prefixes, and JS execution limits.
   Example: `vulcan config set dataview.js_memory_limit_bytes <value>`
-- `dataview.js_timeout_seconds` — type: `integer`; target: `shared|local|device`; default: `30`
+- `dataview.js_timeout_seconds` — type: `integer`; target: `shared|local|device`; default: `120`
   Dataview rendering compatibility, inline query prefixes, and JS execution limits.
   Example: `vulcan config set dataview.js_timeout_seconds <value>`
 - `dataview.max_recursive_render_depth` — type: `integer`; target: `shared|local|device`; default: `4`
@@ -894,10 +894,10 @@ Sandbox defaults, runtime memory limits, and script locations.
 - `js_runtime.default_sandbox` — type: `enum`; target: `shared|local|device`; default: `strict`; values: `strict`, `fs`, `net`, `none`
   Default sandbox, memory, stack, timeout, and script folder settings for `vulcan run`.
   Example: `vulcan config set js_runtime.default_sandbox <value>`
-- `js_runtime.default_timeout_seconds` — type: `integer`; target: `shared|local|device`; default: `30`
+- `js_runtime.default_timeout_seconds` — type: `integer`; target: `shared|local|device`; default: `120`
   Default sandbox, memory, stack, timeout, and script folder settings for `vulcan run`.
   Example: `vulcan config set js_runtime.default_timeout_seconds <value>`
-- `js_runtime.memory_limit_mb` — type: `integer`; target: `shared|local|device`; default: `256`
+- `js_runtime.memory_limit_mb` — type: `integer`; target: `shared|local|device`; default: `2048`
   Default sandbox, memory, stack, timeout, and script folder settings for `vulcan run`.
   Example: `vulcan config set js_runtime.memory_limit_mb <value>`
 - `js_runtime.scripts_folder` — type: `string`; target: `shared|local|device`; default: `.vulcan/scripts`

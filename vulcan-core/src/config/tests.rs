@@ -1068,20 +1068,27 @@ fn builtin_defaults_include_command_aliases() {
 }
 
 #[test]
-fn js_runtime_memory_limit_defaults_to_256_mb_and_can_be_lowered() {
-    assert_eq!(VaultConfig::default().js_runtime.memory_limit_mb, 256);
+fn js_runtime_limits_default_to_2_gb_and_120_seconds_and_can_be_lowered() {
+    assert_eq!(VaultConfig::default().js_runtime.memory_limit_mb, 2048);
+    assert_eq!(VaultConfig::default().dataview.js_timeout_seconds, 120);
+    assert_eq!(
+        VaultConfig::default().js_runtime.default_timeout_seconds,
+        120
+    );
 
     let temp_dir = TempDir::new().expect("temp dir should be created");
     fs::create_dir_all(temp_dir.path().join(".vulcan")).expect("config dir should be created");
     fs::write(
         temp_dir.path().join(".vulcan/config.toml"),
-        "[js_runtime]\nmemory_limit_mb = 48\n",
+        "[js_runtime]\nmemory_limit_mb = 48\n[dataview]\njs_timeout_seconds = 10\n",
     )
     .expect("config should be written");
 
     let loaded = load_vault_config(&VaultPaths::new(temp_dir.path()));
 
     assert_eq!(loaded.config.js_runtime.memory_limit_mb, 48);
+    assert_eq!(loaded.config.dataview.js_timeout_seconds, 10);
+    assert_eq!(loaded.config.js_runtime.default_timeout_seconds, 10);
 }
 
 #[test]

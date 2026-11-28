@@ -209,14 +209,14 @@ name = "{{folder_name}}"   # note stem; examples: index, README, readme, {{folde
 # max_recursive_render_depth = 4
 # primary_column_name = "File"
 # group_column_name = "Group"
-# js_timeout_seconds = 30
+# js_timeout_seconds = 120
 # js_memory_limit_bytes = 16777216
 # js_max_stack_size_bytes = 262144
 
 # [js_runtime]
-# memory_limit_mb = 64
+# memory_limit_mb = 2048
 # stack_limit_kb = 1024
-# default_timeout_seconds = 30
+# default_timeout_seconds = 120
 # default_sandbox = "strict"  # strict | fs | net | none
 # scripts_folder = ".vulcan/scripts"
 
