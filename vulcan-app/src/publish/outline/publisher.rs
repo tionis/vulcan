@@ -1687,6 +1687,47 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_publication_lists_its_blocking_diagnostics() {
+        let temp = tempdir().expect("temp dir");
+        let paths = VaultPaths::new(temp.path());
+        let api = MockApi::default();
+        let mut publication = plan(vec![document("Home.md", "Home", "home", None)]);
+        publication.diagnostics.push(OutlineDiagnostic {
+            kind: crate::export::outline::OutlineDiagnosticKind::Collision,
+            source_path: Some("Places/Places.md".to_string()),
+            target: Some("Wiki/Places.md".to_string()),
+            line: None,
+            column: None,
+            byte_offset: None,
+            policy: None,
+            excluded_target_policy: None,
+            action: None,
+            message: "two notes publish to the same document".to_string(),
+        });
+        let error = publish_outline(
+            &paths,
+            &api,
+            "wiki",
+            "collection",
+            &publication,
+            true,
+            false,
+        )
+        .expect_err("refused");
+        let message = error.to_string();
+        assert!(
+            message.contains("1 blocking export diagnostic"),
+            "{message}"
+        );
+        assert!(
+            message.contains("collision Places/Places.md -> Wiki/Places.md: two notes"),
+            "{message}"
+        );
+        assert!(message.contains("config.local.toml"), "{message}");
+        assert!(api.mutations.borrow().is_empty());
+    }
+
+    #[test]
     fn push_never_touches_unmanaged_documents_in_the_same_collection() {
         let temp = tempdir().expect("temp dir");
         let paths = VaultPaths::new(temp.path());

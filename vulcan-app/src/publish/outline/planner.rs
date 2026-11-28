@@ -173,6 +173,56 @@ pub fn plan_outline_reconciliation(
     )
 }
 
+/// The refusal for a publication with blocking diagnostics, listing them
+/// (up to a bound) so the cause shows without a separate ZIP dry run.
+fn blocking_diagnostics_message(publication: &OutlinePublicationPlan) -> String {
+    const SHOWN: usize = 25;
+    let blocking = publication
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| !diagnostic.is_warning())
+        .collect::<Vec<_>>();
+    let mut message = format!(
+        "cannot publish an Outline hierarchy with {} blocking export diagnostic(s):",
+        blocking.len()
+    );
+    for diagnostic in blocking.iter().take(SHOWN) {
+        let kind = serde_json::to_value(&diagnostic.kind)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_string))
+            .unwrap_or_default();
+        message.push_str("\n  ");
+        message.push_str(&kind);
+        if let Some(source) = &diagnostic.source_path {
+            message.push(' ');
+            message.push_str(source);
+        }
+        if let Some(target) = &diagnostic.target {
+            message.push_str(" -> ");
+            message.push_str(target);
+        }
+        message.push_str(": ");
+        message.push_str(&diagnostic.message);
+    }
+    if blocking.len() > SHOWN {
+        message.push_str("\n  ... and ");
+        message.push_str(&(blocking.len() - SHOWN).to_string());
+        message.push_str(" more");
+    }
+    if blocking.iter().any(|diagnostic| {
+        matches!(
+            diagnostic.kind,
+            crate::export::outline::OutlineDiagnosticKind::Collision
+                | crate::export::outline::OutlineDiagnosticKind::DuplicateFolderNote
+        )
+    }) {
+        message.push_str(
+            "\nFolder-note conventions come only from the shared `.vulcan/config.toml`; a `[folder_notes]` table in `config.local.toml` or the device configuration is ignored. `vulcan export outline-zip --dry-run` shows the full plan.",
+        );
+    }
+    message
+}
+
 #[allow(clippy::too_many_lines)]
 pub fn plan_outline_reconciliation_with_policy(
     api: &dyn OutlineApi,
@@ -184,9 +234,9 @@ pub fn plan_outline_reconciliation_with_policy(
 ) -> Result<OutlinePublishPlan, AppError> {
     state.validate(profile, collection_id)?;
     if !publication.is_valid() {
-        return Err(AppError::operation(
-            "cannot publish an Outline hierarchy with export diagnostics",
-        ));
+        return Err(AppError::operation(blocking_diagnostics_message(
+            publication,
+        )));
     }
     let listed = api.list_collection_documents(collection_id)?;
     let listed_by_id = listed
