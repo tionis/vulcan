@@ -1878,27 +1878,18 @@ function __vulcanCanonicalName(key) {
 }
 
 // A page's `file` object as Dataview hands it out: links as Links, every
-// array as a DataArray, and times as DateTimes. With `lazy`, the fields in
-// __vulcanLazyFileFields load from that page set on first read, memoized,
-// enumerable, and assignable like plain data, in serialization key order;
-// fields that are already getters stay lazy.
+// array as a DataArray, and times as DateTimes; fields that are already
+// getters stay lazy. With `lazy`, see __vulcanReviveLazyFileMetadata.
 function __vulcanReviveFileMetadata(file, lazy = null) {
   if (!file || typeof file !== "object" || Array.isArray(file)) {
     return file;
   }
+  if (lazy !== null) {
+    return __vulcanReviveLazyFileMetadata(file, lazy);
+  }
   const path = file.path;
   const revived = {};
-  if (lazy !== null) {
-    Object.defineProperty(revived, __vulcanLazyFileState, {
-      value: { path, generation: lazy.generation, set: lazy.set, items: undefined },
-    });
-  }
-  const keys = lazy === null ? Object.keys(file) : [...Object.keys(file), ...__vulcanLazyFileFields].sort();
-  for (const key of keys) {
-    if (lazy !== null && __vulcanLazyFileFields.includes(key)) {
-      Object.defineProperty(revived, key, __vulcanLazyFileDescriptors[key]);
-      continue;
-    }
+  for (const key of Object.keys(file)) {
     const descriptor = Object.getOwnPropertyDescriptor(file, key);
     if (descriptor !== undefined && !("value" in descriptor)) {
       Object.defineProperty(revived, key, descriptor);
@@ -1928,13 +1919,55 @@ function __vulcanReviveFileMetadata(file, lazy = null) {
   }
   for (const key of ["day", "mday", "cday", "mtime", "ctime"]) {
     if (typeof revived[key] === "string") {
-      const parsed = __vulcanParseDataviewDate(revived[key].trim());
-      const millis = parsed === null ? __vulcan_date_millis(revived[key]) : null;
-      if (parsed !== null) {
-        revived[key] = parsed;
-      } else if (millis != null) {
-        revived[key] = new VulcanDateTime(new Date(millis));
-      }
+      revived[key] = __vulcanFileDateFromString(revived[key]);
+    }
+  }
+  return revived;
+}
+
+// A written `file` date as a DateTime, or the text when it is none.
+function __vulcanFileDateFromString(text) {
+  const parsed = __vulcanParseDataviewDate(text.trim());
+  if (parsed !== null) {
+    return parsed;
+  }
+  const millis = __vulcan_date_millis(text);
+  return millis != null ? new VulcanDateTime(new Date(millis)) : text;
+}
+
+// The `file` dates of a lazy page, as __vulcanReviveFileMetadata turns them
+// into DateTimes, from the raw `file` object.
+const __vulcanLazyFileDates = new Set(["day", "mday", "cday", "mtime", "ctime"]);
+
+function __vulcanReviveFileDate(raw, key) {
+  const instant = key === "mday" ? "mtime" : key === "cday" ? "ctime" : key;
+  const millis = raw[instant];
+  if (typeof millis === "number") {
+    const time = VulcanDateTime.fromMillis(millis);
+    return instant === key ? time : time.startOf("day");
+  }
+  const value = raw[key];
+  return typeof value === "string" ? __vulcanFileDateFromString(value) : value;
+}
+
+// A lazy page's `file` object. The page arrives with a null placeholder for
+// each field in __vulcanLazyFileFields, in key order; those fields load from
+// the page set on first read, and the dates revive on first read, each into
+// plain enumerable, assignable data. Accessors are shared between pages, so
+// a page costs one state object rather than closures per field.
+function __vulcanReviveLazyFileMetadata(file, lazy) {
+  const path = file.path;
+  const revived = {};
+  Object.defineProperty(revived, __vulcanLazyFileState, {
+    value: { path, generation: lazy.generation, set: lazy.set, items: undefined, raw: file },
+  });
+  for (const key in file) {
+    const descriptor = __vulcanLazyFileDescriptors[key];
+    if (descriptor !== undefined) {
+      Object.defineProperty(revived, key, descriptor);
+    } else {
+      const value = __vulcanReviveFileField(key, file[key], path);
+      revived[key] = Array.isArray(value) ? new DataArray(value) : value;
     }
   }
   return revived;
@@ -2006,6 +2039,9 @@ function __vulcanSettleFileField(object, key, value) {
 
 function __vulcanLoadLazyFileField(object, key) {
   const lazy = object[__vulcanLazyFileState];
+  if (__vulcanLazyFileDates.has(key)) {
+    return __vulcanSettleFileField(object, key, __vulcanReviveFileDate(lazy.raw, key));
+  }
   if (key === "lists" || key === "tasks") {
     const items = __vulcanPageListItems(lazy);
     return __vulcanSettleFileField(object, key, new DataArray(key === "lists" ? items.all() : items.tasks()));
@@ -2018,8 +2054,9 @@ function __vulcanLoadLazyFileField(object, key) {
   return __vulcanSettleFileField(object, key, Array.isArray(value) ? new DataArray(value) : value);
 }
 
-const __vulcanLazyFileDescriptors = Object.fromEntries(
-  __vulcanLazyFileFields.map((key) => [
+// Without a prototype, so a key such as `constructor` finds nothing.
+const __vulcanLazyFileDescriptors = Object.assign(Object.create(null), Object.fromEntries(
+  [...__vulcanLazyFileFields, ...__vulcanLazyFileDates].map((key) => [
     key,
     {
       enumerable: true,
@@ -2032,7 +2069,7 @@ const __vulcanLazyFileDescriptors = Object.fromEntries(
       },
     },
   ])
-);
+));
 
 const __vulcanVarNamePart =
   /(\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?(?:\u200D\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?)*)|([0-9\p{L}_-]+)|(\s+)|[\s\S]/gu;
@@ -9557,16 +9594,38 @@ globalThis.this = dv.current();
 
     /// Page objects for `paths` without [`LAZY_FILE_FIELDS`], from stored
     /// fields only.
+    ///
+    /// Each lazy field is a `null` placeholder in its place among the file
+    /// object's sorted keys, so the reviver defines the fields in order
+    /// without sorting, and none of them is computed here.
     fn lazy_pages_for_paths(note_index: &JsNoteIndex, paths: &[String]) -> Vec<Value> {
-        let mut pages = pages_for_paths(note_index, paths, None);
-        for page in &mut pages {
-            if let Some(Value::Object(file)) = page.get_mut("file") {
-                for key in LAZY_FILE_FIELDS {
-                    file.remove(key);
-                }
+        let mut pages = paths
+            .iter()
+            .filter_map(|path| note_index.note(path))
+            .map(lazy_page_object)
+            .collect::<Vec<_>>();
+        pages.sort_by(|left, right| {
+            compare_json_ordering(
+                left.get("file")
+                    .and_then(|file| file.get("path"))
+                    .unwrap_or(&Value::Null),
+                right
+                    .get("file")
+                    .and_then(|file| file.get("path"))
+                    .unwrap_or(&Value::Null),
+            )
+        });
+        pages
+    }
+
+    fn lazy_page_object(note: &NoteRecord) -> Value {
+        let mut file = FileMetadataResolver::object(note);
+        if let Value::Object(fields) = &mut file {
+            for key in LAZY_FILE_FIELDS {
+                fields.insert(key.to_string(), Value::Null);
             }
         }
-        pages
+        page_object_with_file(note, file)
     }
 
     /// One lazy file field of a page from a lazy page set, hydrating the
@@ -9790,12 +9849,16 @@ globalThis.this = dv.current();
     }
 
     fn page_object(note: &NoteRecord, vault_root: Option<&Path>) -> Value {
+        page_object_with_file(note, dataview_file_object(note, vault_root))
+    }
+
+    fn page_object_with_file(note: &NoteRecord, file: Value) -> Value {
         let mut fields = note
             .properties
             .as_object()
             .cloned()
             .unwrap_or_else(Map::new);
-        fields.insert("file".to_string(), dataview_file_object(note, vault_root));
+        fields.insert("file".to_string(), file);
         if !note.property_order.is_empty() {
             fields.insert(
                 PAGE_KEY_ORDER.to_string(),
