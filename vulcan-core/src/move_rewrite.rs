@@ -782,12 +782,29 @@ fn plan_rewrites(
             } else {
                 &move_link.target_path
             };
+            let link_resolution_mode =
+                if raw_link
+                    .target_path_candidate
+                    .as_deref()
+                    .is_some_and(|authored| {
+                        keeps_vault_path(
+                            resolution_mode,
+                            authored,
+                            &original_path,
+                            &move_link.target_path,
+                        )
+                    })
+                {
+                    LinkResolutionMode::Absolute
+                } else {
+                    resolution_mode
+                };
             let replacement = rewrite_link(
                 raw_link,
                 &output_path,
                 target_path,
                 document_paths_after_move,
-                resolution_mode,
+                link_resolution_mode,
                 config.link_style,
             );
             if replacement != raw_link.raw_text {
@@ -967,18 +984,23 @@ pub fn rewrite_link_destination(
     let has_explicit_display = link.display_text.is_some();
 
     if is_embed || has_explicit_display {
+        // An alias is kept byte for byte: the parsed display text drops
+        // formatting such as `**bold**`, and a table's `\|` delimiter must
+        // stay escaped.
+        let wikilink_alias = || {
+            raw_wikilink_alias(&link.raw_text)
+                .map(|(delimiter, alias)| format!("{delimiter}{alias}"))
+                .or_else(|| {
+                    link.display_text
+                        .as_deref()
+                        .map(|display_text| format!("|{display_text}"))
+                })
+                .unwrap_or_default()
+        };
         return if link.raw_text.starts_with("![[") {
-            if let Some(display_text) = link.display_text.as_deref() {
-                format!("![[{target}|{display_text}]]")
-            } else {
-                format!("![[{target}]]")
-            }
+            format!("![[{target}{}]]", wikilink_alias())
         } else if link.raw_text.starts_with("[[") {
-            if let Some(display_text) = link.display_text.as_deref() {
-                format!("[[{target}|{display_text}]]")
-            } else {
-                format!("[[{target}]]")
-            }
+            format!("[[{target}{}]]", wikilink_alias())
         } else if link.raw_text.starts_with("![") {
             let label = link
                 .display_text
@@ -1058,6 +1080,53 @@ fn safe_markdown_destination(target: &str) -> String {
     } else {
         escaped
     }
+}
+
+/// The alias of a wikilink as written, with its delimiter (`|`, or `\|`
+/// inside a table).
+fn raw_wikilink_alias(raw_text: &str) -> Option<(&'static str, &str)> {
+    let inner = raw_text
+        .strip_prefix('!')
+        .unwrap_or(raw_text)
+        .strip_prefix("[[")?
+        .strip_suffix("]]")?;
+    let at = inner.find('|')?;
+    let delimiter = if inner[..at].ends_with('\\') {
+        "\\|"
+    } else {
+        "|"
+    };
+    Some((delimiter, &inner[at + 1..]))
+}
+
+/// In a vault set to relative links, a link written as a full vault path
+/// (and not merely relative from a note at the vault root) stays a vault
+/// path when its target moves, instead of becoming `../../..`. Shortest and
+/// absolute vaults already rewrite to the style they configure.
+fn keeps_vault_path(
+    configured: LinkResolutionMode,
+    authored_target: &str,
+    link_source_path: &str,
+    resolved_path: &str,
+) -> bool {
+    if configured != LinkResolutionMode::Relative {
+        return false;
+    }
+    let authored = authored_target.trim();
+    if authored.starts_with("./") || authored.starts_with("../") || !authored.contains('/') {
+        return false;
+    }
+    let without_extension = |path: &str| {
+        path.strip_suffix(".md")
+            .or_else(|| path.strip_suffix(".MD"))
+            .unwrap_or(path)
+            .trim_start_matches('/')
+            .to_string()
+    };
+    let authored = without_extension(authored);
+    authored == without_extension(resolved_path)
+        && authored
+            != without_extension(&relative_path_from_source(link_source_path, resolved_path))
 }
 
 fn extract_markdown_label(raw_text: &str) -> String {
@@ -1438,6 +1507,81 @@ mod tests {
     }
 
     #[test]
+    fn rewrite_link_keeps_a_formatted_or_escaped_alias_byte_for_byte() {
+        let link = |raw: &str| RawLink {
+            raw_text: raw.to_string(),
+            link_kind: crate::LinkKind::Wikilink,
+            display_text: Some("Label".to_string()),
+            target_path_candidate: Some("Old/Yggdrasil".to_string()),
+            target_heading: None,
+            target_block: None,
+            origin_context: crate::OriginContext::Body,
+            byte_offset: 0,
+            is_note_embed: false,
+        };
+        let documents = ["Worlds/Yggdrasil.md".to_string()];
+        let rewrite = |raw: &str| {
+            rewrite_link(
+                &link(raw),
+                "Index.md",
+                "Worlds/Yggdrasil.md",
+                &documents,
+                LinkResolutionMode::Absolute,
+                LinkStylePreference::Wikilink,
+            )
+        };
+        assert_eq!(
+            rewrite("[[Old/Yggdrasil|**Label**]]"),
+            "[[Worlds/Yggdrasil|**Label**]]"
+        );
+        assert_eq!(
+            rewrite("[[Old/Yggdrasil\\|Label]]"),
+            "[[Worlds/Yggdrasil\\|Label]]"
+        );
+        assert_eq!(
+            rewrite("![[Old/Yggdrasil|*x*]]"),
+            "![[Worlds/Yggdrasil|*x*]]"
+        );
+    }
+
+    #[test]
+    fn a_relative_vault_keeps_links_written_as_vault_paths() {
+        let relative = LinkResolutionMode::Relative;
+        let path = "Worlds/Chronicles/Yggdrasil.md";
+        assert!(keeps_vault_path(
+            relative,
+            "Worlds/Chronicles/Yggdrasil",
+            "Worlds/Chronicles/Orte/Midgard.md",
+            path
+        ));
+        // From a note at the vault root the path is relative too.
+        assert!(!keeps_vault_path(
+            relative,
+            "Worlds/Chronicles/Yggdrasil",
+            "Index.md",
+            path
+        ));
+        assert!(!keeps_vault_path(
+            relative,
+            "../Yggdrasil",
+            "Worlds/Chronicles/Orte/Midgard.md",
+            path
+        ));
+        assert!(!keeps_vault_path(
+            relative,
+            "Yggdrasil",
+            "Worlds/Chronicles/Orte/Midgard.md",
+            path
+        ));
+        assert!(!keeps_vault_path(
+            LinkResolutionMode::Shortest,
+            "Worlds/Chronicles/Yggdrasil",
+            "Worlds/Chronicles/Orte/Midgard.md",
+            path
+        ));
+    }
+
+    #[test]
     fn rewrite_link_keeps_the_existing_style_over_the_configured_one() {
         let wikilink = RawLink {
             raw_text: "[[Projects/Alpha]]".to_string(),
@@ -1621,6 +1765,45 @@ mod tests {
         assert!(home.contains("![[Archive/Alpha]]"));
         assert!(!home.contains("[Alpha](") && !home.contains("[Alpha > Status]("));
         assert!(bob.contains("[[../Archive/Alpha|Project Alpha]]"));
+    }
+
+    #[test]
+    fn moving_a_folder_note_keeps_vault_paths_and_formatted_aliases() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir");
+        fs::create_dir_all(vault_root.join("Worlds/Chronicles/Yggdrasil")).expect("folder");
+        fs::create_dir_all(vault_root.join("Worlds/Chronicles/Orte")).expect("folder");
+        fs::write(
+            vault_root.join(".vulcan/config.toml"),
+            "[links]\nresolution = \"relative\"\n",
+        )
+        .expect("config");
+        fs::write(
+            vault_root.join("Worlds/Chronicles/Yggdrasil/Yggdrasil.md"),
+            "# Yggdrasil\n",
+        )
+        .expect("folder note");
+        fs::write(
+            vault_root.join("Worlds/Chronicles/Orte/Midgard.md"),
+            "See [[Worlds/Chronicles/Yggdrasil/Yggdrasil|**the tree**]].\n",
+        )
+        .expect("linking note");
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan");
+
+        move_note(
+            &paths,
+            "Worlds/Chronicles/Yggdrasil/Yggdrasil.md",
+            "Worlds/Chronicles/Yggdrasil.md",
+            false,
+        )
+        .expect("move");
+
+        assert_eq!(
+            fs::read_to_string(vault_root.join("Worlds/Chronicles/Orte/Midgard.md")).unwrap(),
+            "See [[Worlds/Chronicles/Yggdrasil|**the tree**]].\n"
+        );
     }
 
     #[test]
