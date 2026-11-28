@@ -1735,6 +1735,74 @@ mod tests {
     }
 
     #[test]
+    fn a_remote_edit_after_adoption_is_a_conflict_never_overwritten() {
+        let temp = tempdir().expect("temp dir");
+        let paths = VaultPaths::new(temp.path());
+        let remote = OutlineRemoteDocument {
+            id: "remote-guide".to_string(),
+            title: "Guide".to_string(),
+            text: "pulled".to_string(),
+            collection_id: "collection".to_string(),
+            parent_document_id: None,
+            archived_at: None,
+            deleted_at: None,
+            revision: None,
+            updated_at: None,
+        };
+        let api = MockApi::default();
+        api.documents
+            .borrow_mut()
+            .insert(remote.id.clone(), remote.clone());
+        let options = OutlinePublishOptions {
+            adopt_pull_bindings: vec![OutlinePulledBinding {
+                local_path: "Guide.md".to_string(),
+                remote_document_id: remote.id.clone(),
+                last_remote_source_hash: content_hash(&remote.text),
+                last_remote_title: remote.title.clone(),
+                last_remote_parent_id: None,
+                attachments: Vec::new(),
+            }],
+        };
+        publish_outline_with_options_and_progress(
+            &paths,
+            &api,
+            "wiki",
+            "collection",
+            &plan(vec![document("Guide.md", "Guide", "eric's version", None)]),
+            false,
+            &OutlineConflictPolicy::abort(),
+            &options,
+            |_| {},
+        )
+        .expect("adopt and publish");
+
+        // A player edits the page in Outline; Eric edits the note too.
+        api.documents
+            .borrow_mut()
+            .get_mut("remote-guide")
+            .expect("remote")
+            .text = "a player's edit".to_string();
+        api.mutations.borrow_mut().clear();
+        let next = plan(vec![document(
+            "Guide.md",
+            "Guide",
+            "eric's next version",
+            None,
+        )]);
+        for dry_run in [true, false] {
+            let report = publish_outline(&paths, &api, "wiki", "collection", &next, dry_run, false)
+                .expect("conflict report");
+            assert_eq!(report.conflicts, 1);
+            assert!(!report.applied);
+        }
+        assert!(api.mutations.borrow().is_empty());
+        assert_eq!(
+            api.documents.borrow()["remote-guide"].text,
+            "a player's edit"
+        );
+    }
+
+    #[test]
     fn a_refused_publication_lists_its_blocking_diagnostics() {
         let temp = tempdir().expect("temp dir");
         let paths = VaultPaths::new(temp.path());
