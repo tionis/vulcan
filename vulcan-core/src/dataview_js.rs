@@ -1808,10 +1808,15 @@ function __vulcanReviveFileMetadata(file, lazy = null) {
   }
   const path = file.path;
   const revived = {};
+  if (lazy !== null) {
+    Object.defineProperty(revived, __vulcanLazyFileState, {
+      value: { path, generation: lazy.generation, set: lazy.set, items: undefined },
+    });
+  }
   const keys = lazy === null ? Object.keys(file) : [...Object.keys(file), ...__vulcanLazyFileFields].sort();
   for (const key of keys) {
     if (lazy !== null && __vulcanLazyFileFields.includes(key)) {
-      __vulcanDefineLazyFileField(revived, key, path, lazy);
+      Object.defineProperty(revived, key, __vulcanLazyFileDescriptors[key]);
       continue;
     }
     const descriptor = Object.getOwnPropertyDescriptor(file, key);
@@ -1859,13 +1864,11 @@ function __vulcanReviveFileMetadata(file, lazy = null) {
 // arrive with children as indexes and are revived on first use, so reading
 // only `tasks` revives only the tasks and what they contain, and both fields
 // share the same objects, as Dataview's do.
-const __vulcanListItemState = Symbol("vulcan list items");
-
-function __vulcanPageListItems(target, path, generation, set) {
-  let state = target[__vulcanListItemState];
-  if (state !== undefined) {
-    return state;
+function __vulcanPageListItems(lazy) {
+  if (lazy.items !== undefined) {
+    return lazy.items;
   }
+  const { path, generation, set } = lazy;
   const loaded = JSON.parse(__vulcan_page_file_field_json(generation, set, path, "lists")) ?? {};
   const raw = __vulcanAsArray(loaded.items);
   const fields = __vulcanAsArray(loaded.keys).filter((key) => !__vulcanListItemStructuralKeys.has(key));
@@ -1899,45 +1902,57 @@ function __vulcanPageListItems(target, path, generation, set) {
       __vulcanLinkMemo = previous;
     }
   };
-  state = {
+  lazy.items = {
     all: () => reviving(() => raw.map((_, index) => at(index))),
     tasks: () =>
       reviving(() => raw.flatMap((item, index) => (item?.task === true ? [at(index)] : []))),
   };
-  Object.defineProperty(target, __vulcanListItemState, { value: state });
-  return state;
+  return lazy.items;
 }
 
-function __vulcanDefineLazyFileField(target, key, path, { generation, set }) {
-  const settle = (object, value) => {
-    Object.defineProperty(object, key, {
-      value,
-      writable: true,
-      enumerable: true,
-      configurable: true,
-    });
-    return value;
-  };
-  Object.defineProperty(target, key, {
+// A lazy `file` object's page and page set, under a symbol its lazy fields'
+// shared accessors read, so a page costs no closures per field.
+const __vulcanLazyFileState = Symbol("vulcan lazy file");
+
+function __vulcanSettleFileField(object, key, value) {
+  Object.defineProperty(object, key, {
+    value,
+    writable: true,
     enumerable: true,
     configurable: true,
-    get() {
-      if (key === "lists" || key === "tasks") {
-        const items = __vulcanPageListItems(target, path, generation, set);
-        return settle(this, new DataArray(key === "lists" ? items.all() : items.tasks()));
-      }
-      const value = __vulcanReviveFileField(
-        key,
-        JSON.parse(__vulcan_page_file_field_json(generation, set, path, key)),
-        path
-      );
-      return settle(this, Array.isArray(value) ? new DataArray(value) : value);
-    },
-    set(value) {
-      settle(this, value);
-    },
   });
+  return value;
 }
+
+function __vulcanLoadLazyFileField(object, key) {
+  const lazy = object[__vulcanLazyFileState];
+  if (key === "lists" || key === "tasks") {
+    const items = __vulcanPageListItems(lazy);
+    return __vulcanSettleFileField(object, key, new DataArray(key === "lists" ? items.all() : items.tasks()));
+  }
+  const value = __vulcanReviveFileField(
+    key,
+    JSON.parse(__vulcan_page_file_field_json(lazy.generation, lazy.set, lazy.path, key)),
+    lazy.path
+  );
+  return __vulcanSettleFileField(object, key, Array.isArray(value) ? new DataArray(value) : value);
+}
+
+const __vulcanLazyFileDescriptors = Object.fromEntries(
+  __vulcanLazyFileFields.map((key) => [
+    key,
+    {
+      enumerable: true,
+      configurable: true,
+      get() {
+        return __vulcanLoadLazyFileField(this, key);
+      },
+      set(value) {
+        __vulcanSettleFileField(this, key, value);
+      },
+    },
+  ])
+);
 
 const __vulcanVarNamePart =
   /(\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?(?:\u200D\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?)*)|([0-9\p{L}_-]+)|(\s+)|[\s\S]/gu;
