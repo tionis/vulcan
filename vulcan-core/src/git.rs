@@ -638,6 +638,9 @@ pub struct GitLineChange {
 /// the vault-relative `paths`, line by line, oldest commit first. Merges and
 /// renames are not followed; a vault that is not in a Git repository has
 /// no history and gets an error.
+/// The smallest Unix time Git's date parser accepts as `@<seconds>`.
+const GIT_MIN_AT_TIMESTAMP: i64 = 100_000_000;
+
 pub fn git_line_changes_since(
     vault_root: &Path,
     paths: &[String],
@@ -666,9 +669,14 @@ pub fn git_line_changes_since(
                 "-p",
                 "-U0",
                 "--format=%x1e%ct",
-            ])
-            .arg(format!("--since=@{since_secs}"))
-            .arg("--");
+            ]);
+        // Git reads `@<seconds>` as a Unix timestamp only from nine digits
+        // on; a smaller value falls back to a date near now and would drop
+        // older commits. Below that, list everything and filter here.
+        if since_secs >= GIT_MIN_AT_TIMESTAMP {
+            command.arg(format!("--since=@{since_secs}"));
+        }
+        command.arg("--");
         for path in &paths {
             command.arg(format!("./{path}"));
         }
@@ -679,9 +687,15 @@ pub fn git_line_changes_since(
         .filter(|record| !record.trim().is_empty())
     {
         let mut lines = record.lines();
-        let Some(commit_time) = lines.next().and_then(|line| line.trim().parse().ok()) else {
+        let Some(commit_time) = lines
+            .next()
+            .and_then(|line| line.trim().parse::<i64>().ok())
+        else {
             continue;
         };
+        if commit_time < since_secs {
+            continue;
+        }
         let mut current: Option<GitLineChange> = None;
         for line in lines {
             if line.starts_with("diff --git ") {
@@ -1358,6 +1372,37 @@ mod tests {
                 .is_empty()
         );
         assert!(git_line_changes_since(root, &["../outside".to_string()], 0).is_err());
+    }
+
+    #[test]
+    fn line_changes_since_zero_include_old_commits() {
+        // Regression: `--since=@0` made Git list only commits from about
+        // now, so older commits went missing depending on timing.
+        let temp_dir = TempDir::new().expect("temp dir");
+        let root = temp_dir.path();
+        init_git_repo(root);
+        fs::write(root.join("Tasks.md"), "old\n").expect("write");
+        run_git_ok(root, &["add", "."]);
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["commit", "-q", "-m", "old"])
+            .env("GIT_AUTHOR_DATE", "2020-01-01T00:00:00Z")
+            .env("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z")
+            .status()
+            .expect("git commit");
+        assert!(status.success());
+        fs::write(root.join("Tasks.md"), "new\n").expect("write");
+        commit_all(root, "new");
+
+        let changes = git_line_changes_since(root, &["Tasks.md".to_string()], 0).expect("log");
+        assert_eq!(changes.len(), 2, "{changes:?}");
+        assert_eq!(changes[0].commit_time, 1_577_836_800);
+        // A small cut-off after the old commit still filters it out.
+        let after_old =
+            git_line_changes_since(root, &["Tasks.md".to_string()], 1_577_836_801).expect("log");
+        assert_eq!(after_old.len(), 1, "{after_old:?}");
+        assert_eq!(after_old[0].added, ["new"]);
     }
 
     fn init_git_repo(vault_root: &Path) {
