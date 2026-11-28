@@ -4452,7 +4452,10 @@ const dv = {
   },
   page(path) {
     const target = path instanceof Link ? path.path : path;
-    return __vulcanRevivePage(JSON.parse(__vulcan_page_json(target)));
+    // Lazy like dv.pages(): scripts often call dv.page() per link and read
+    // one field, so the file's lists, tasks, links, and tags load on use.
+    const { generation, set, page } = JSON.parse(__vulcan_lazy_page_json(target));
+    return __vulcanReviveSelectedPage(page, { generation, set });
   },
   current() {
     return __vulcanRevivePage(JSON.parse(__vulcan_current_json()));
@@ -6705,6 +6708,37 @@ globalThis.this = dv.current();
             )
             .map_err(|error| DataviewJsError::Message(error.to_string()))?;
 
+        let single_lazy_state = Arc::clone(&state);
+        globals
+            .set(
+                "__vulcan_lazy_page_json",
+                Func::from(move |ctx: Ctx<'_>, path: String| {
+                    let mut note_index = single_lazy_state.note_index.lock().map_err(|_| {
+                        Exception::throw_message(&ctx, "DataviewJS note index lock poisoned")
+                    })?;
+                    let resolved = match indexed_page_path(&note_index, &path) {
+                        Some(resolved) => resolved,
+                        None => resolve_page_path(&single_lazy_state.paths, &path)
+                            .map_err(|error| Exception::throw_message(&ctx, &error.to_string()))?,
+                    };
+                    let Some(page) =
+                        lazy_pages_for_paths(&note_index, std::slice::from_ref(&resolved)).pop()
+                    else {
+                        return to_json_string(&ctx, serde_json::json!({ "page": null }));
+                    };
+                    note_index.page_sets.push(vec![resolved]);
+                    to_json_string(
+                        &ctx,
+                        serde_json::json!({
+                            "generation": note_index.generation,
+                            "set": note_index.page_sets.len() - 1,
+                            "page": page,
+                        }),
+                    )
+                }),
+            )
+            .map_err(|error| DataviewJsError::Message(error.to_string()))?;
+
         let page_field_state = Arc::clone(&state);
         globals
             .set(
@@ -6731,8 +6765,11 @@ globalThis.this = dv.current();
                     with_note_index(
                         &single_page_state,
                         &ctx,
-                        |_| {
-                            let resolved = resolve_page_path(&single_page_state.paths, &path)?;
+                        |note_index| {
+                            let resolved = match indexed_page_path(note_index, &path) {
+                                Some(resolved) => resolved,
+                                None => resolve_page_path(&single_page_state.paths, &path)?,
+                            };
                             Ok((IndexNeed::Paths(vec![resolved.clone()]), resolved))
                         },
                         |note_index, resolved| {
@@ -9528,6 +9565,20 @@ globalThis.this = dv.current();
         tags
     }
 
+    /// `file` as a page's exact path, with or without `.md`: the match note
+    /// resolution tries first, found in the page universe without a cache
+    /// query, so scripts that call `dv.page()` per link stay fast.
+    fn indexed_page_path(note_index: &JsNoteIndex, file: &str) -> Option<String> {
+        if note_index.note(file).is_some() {
+            return Some(file.to_string());
+        }
+        let with_extension = format!("{file}.md");
+        note_index
+            .note(&with_extension)
+            .is_some()
+            .then_some(with_extension)
+    }
+
     fn resolve_page_path(paths: &VaultPaths, file: &str) -> Result<String, DataviewJsError> {
         resolve_note_reference(paths, file)
             .map(|resolved| resolved.path)
@@ -10373,6 +10424,28 @@ globalThis.this = dv.current();
                  const other = dv.pages('\"A\"').array()[0];
                  if (other.file.tags.join() === 'x') throw new Error('shared');
                  if (other.file.day.toFormat('yyyy-MM-dd') !== '2026-01-01') throw new Error('day');
+                 dv.paragraph('ok');",
+            );
+            // `dv.page()` is lazy too and serializes like the eager page.
+            check(
+                "for (const path of ['A/One.md', 'A/2026-01-01.md', 'B/Two.md']) {
+                   const eager = __vulcanRevivePage(JSON.parse(__vulcan_page_json(path)));
+                   const lazy = dv.page(path);
+                   if (JSON.stringify(lazy) !== JSON.stringify(eager))
+                     throw new Error(JSON.stringify([lazy, eager]));
+                   if (Object.keys(lazy.file).join() !== Object.keys(eager.file).join())
+                     throw new Error('order ' + path);
+                 }
+                 if (dv.page('Missing') != null) throw new Error('missing');
+                 dv.paragraph('ok');",
+            );
+            // `dv.page()` finds a page by exact path from the page universe,
+            // and by name or alias through note resolution, alike.
+            check(
+                "const paths = ['B/Two.md', 'B/Two', 'Two', 'Deux', '[[Two]]']
+                   .map((name) => dv.page(name)?.file.path ?? 'none');
+                 if (paths.join() !== 'B/Two.md,B/Two.md,B/Two.md,B/Two.md,none')
+                   throw new Error(paths.join());
                  dv.paragraph('ok');",
             );
             // As in Dataview, an item's children and a page's tasks are the
