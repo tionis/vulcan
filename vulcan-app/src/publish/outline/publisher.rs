@@ -727,6 +727,7 @@ where
     ))
 }
 
+#[allow(clippy::too_many_lines)]
 fn apply_pull_adoptions(
     api: &dyn OutlineApi,
     collection_id: &str,
@@ -747,6 +748,11 @@ fn apply_pull_adoptions(
         .into_iter()
         .map(|document| (document.id.clone(), document))
         .collect::<BTreeMap<_, _>>();
+    let planned_attachment_paths = publication
+        .attachments
+        .iter()
+        .map(|attachment| attachment.source_path.as_str())
+        .collect::<BTreeSet<_>>();
     let mut adopted = 0;
     for candidate in candidates {
         let Some(document) = selected.get(candidate.local_path.as_str()) else {
@@ -792,16 +798,38 @@ fn apply_pull_adoptions(
         let attachments = candidate
             .attachments
             .iter()
-            .map(|attachment| {
-                (
-                    attachment.local_path.clone(),
-                    OutlineAttachmentMapping {
-                        remote_attachment_id: attachment.remote_url.clone(),
-                        remote_url: attachment.remote_url.clone(),
-                        content_hash: attachment.content_hash.clone(),
-                        owner_remote_document_id: candidate.remote_document_id.clone(),
-                    },
-                )
+            .flat_map(|attachment| {
+                // A pulled attachment moved since the pull is found by its
+                // content among the attachments this document references.
+                let paths = if planned_attachment_paths.contains(attachment.local_path.as_str()) {
+                    vec![attachment.local_path.clone()]
+                } else {
+                    let moved = publication
+                        .attachments
+                        .iter()
+                        .filter(|planned| {
+                            planned.content_hash == attachment.content_hash
+                                && planned_document_references_attachment(document, planned)
+                        })
+                        .map(|planned| planned.source_path.clone())
+                        .collect::<Vec<_>>();
+                    if moved.is_empty() {
+                        vec![attachment.local_path.clone()]
+                    } else {
+                        moved
+                    }
+                };
+                paths.into_iter().map(|path| {
+                    (
+                        path,
+                        OutlineAttachmentMapping {
+                            remote_attachment_id: attachment.remote_url.clone(),
+                            remote_url: attachment.remote_url.clone(),
+                            content_hash: attachment.content_hash.clone(),
+                            owner_remote_document_id: candidate.remote_document_id.clone(),
+                        },
+                    )
+                })
             })
             .collect();
         state.documents.insert(
@@ -1641,9 +1669,25 @@ mod tests {
             last_remote_source_hash: content_hash(&remote.text),
             last_remote_title: remote.title.clone(),
             last_remote_parent_id: None,
-            attachments: Vec::new(),
+            // Its image was moved out of the pull's attachment folder too.
+            attachments: vec![crate::pull::outline::OutlinePulledAttachmentBinding {
+                local_path: "_inbox/outline/_attachments/logo.png".to_string(),
+                remote_url: "/api/attachments.redirect?id=logo".to_string(),
+                content_hash: blake3::hash(b"png").to_hex().to_string(),
+            }],
         }];
-        let publication = plan(vec![document("Worlds/Home.md", "Home", "moved", None)]);
+        let mut publication = plan(vec![document(
+            "Worlds/Home.md",
+            "Home",
+            "moved ![logo](uploads/hash/logo.png)",
+            None,
+        )]);
+        publication.attachments.push(OutlinePlannedAttachment {
+            source_path: "assets/logo.png".to_string(),
+            archive_path: "Wiki/uploads/hash/logo.png".to_string(),
+            content_hash: blake3::hash(b"png").to_hex().to_string(),
+            size: 3,
+        });
 
         // Without the map the moved note is not adopted and would be created.
         let unmapped = publish_outline_with_options_and_progress(
@@ -1681,9 +1725,13 @@ mod tests {
         )
         .expect("adopt moved note");
         assert_eq!(applied.adopted_pull_bindings, 1);
+        // Updated in place, and the moved image reuses the pulled upload.
         assert_eq!(api.mutations.borrow().as_slice(), ["update:Home"]);
         assert_eq!(api.documents.borrow().len(), 1);
-        assert_eq!(api.documents.borrow()["remote-home"].text, "moved");
+        assert_eq!(
+            api.documents.borrow()["remote-home"].text,
+            "moved ![logo](/api/attachments.redirect?id=logo)"
+        );
     }
 
     #[test]
