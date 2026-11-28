@@ -3521,12 +3521,19 @@ function __vulcanReviveListItem(item, origin) {
     return item;
   }
   // Items come fresh from JSON.parse, so they are revived where they are
-  // rather than copied.
+  // rather than copied. As in Dataview, an item without a block ID links to
+  // its section with the section's own Link object.
+  let sectionText = null;
+  let sectionLink = null;
   for (const key in item) {
     const value = item[key];
     if (key === "link" || key === "section" || key === "header") {
       if (typeof value === "string") {
-        item[key] = __vulcanResolvedLink(value, origin) ?? value;
+        if (value !== sectionText) {
+          sectionText = value;
+          sectionLink = __vulcanResolvedLink(value, origin) ?? value;
+        }
+        item[key] = sectionLink;
       }
     } else if (key === "outlinks") {
       item[key] = __vulcanAsArray(value).map((link) => __vulcanOutlink(link, origin));
@@ -10529,6 +10536,9 @@ globalThis.this = dv.current();
                    throw new Error('tasks first');
                  if (tasksFirst.lists[0] !== firstTasks[0] || tasksFirst.lists[1] !== firstTasks[0].children[0])
                    throw new Error('tasks first identity');
+                 // Without a block ID an item links to its section, with one Link object.
+                 for (const item of tasksFirst.lists)
+                   if (item.link !== item.section) throw new Error('section link ' + item.text);
                  dv.paragraph('ok');",
             );
         }
