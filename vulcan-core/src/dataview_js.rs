@@ -7828,15 +7828,16 @@ globalThis._error = undefined;
                     let (_, selected) =
                         select_pages(&lazy_pages_state, &note_index, source.as_deref())
                             .map_err(|error| Exception::throw_message(&ctx, &error.to_string()))?;
-                    let pages = lazy_pages_for_paths(&note_index, &selected);
+                    let json = serde_json::to_string(&LazyPagesJson {
+                        generation: note_index.generation,
+                        set: note_index.page_sets.len(),
+                        notes: lazy_page_notes(&note_index, &selected),
+                    })
+                    .map_err(|error| Exception::throw_message(&ctx, &error.to_string()))?;
+                    crate::work_counters::record_json(json.len());
                     note_index.page_sets.push(selected);
                     record_page_set(&lazy_pages_state, &mut note_index);
-                    // Built by hand: `json!` would deep-copy every page.
-                    let mut response = Map::new();
-                    response.insert("generation".to_string(), note_index.generation.into());
-                    response.insert("set".to_string(), (note_index.page_sets.len() - 1).into());
-                    response.insert("pages".to_string(), Value::Array(pages));
-                    to_json_string(&ctx, Value::Object(response))
+                    Ok::<_, rquickjs::Error>(json)
                 }),
             )
             .map_err(|error| DataviewJsError::Message(error.to_string()))?;
@@ -10567,14 +10568,21 @@ globalThis._error = undefined;
     /// object's sorted keys, so the reviver defines the fields in order
     /// without sorting, and none of them is computed here.
     fn lazy_pages_for_paths(note_index: &JsNoteIndex, paths: &[String]) -> Vec<Value> {
-        // Sorted by path before the pages are built, rather than comparing
-        // the built pages' `file.path` values.
+        lazy_page_notes(note_index, paths)
+            .into_iter()
+            .map(lazy_page_object)
+            .collect()
+    }
+
+    /// The notes of `paths` in page order: sorted by path before the pages
+    /// are built, rather than comparing the built pages' `file.path` values.
+    fn lazy_page_notes<'a>(note_index: &'a JsNoteIndex, paths: &[String]) -> Vec<&'a NoteRecord> {
         let mut notes = paths
             .iter()
             .filter_map(|path| note_index.note(path))
             .collect::<Vec<_>>();
         notes.sort_by(|left, right| compare_page_paths(&left.document_path, &right.document_path));
-        notes.into_iter().map(lazy_page_object).collect()
+        notes
     }
 
     /// Pages' order by path, as `compare_json_ordering` orders the paths as
@@ -10849,6 +10857,151 @@ globalThis._error = undefined;
             );
         }
         Value::Object(fields)
+    }
+
+    /// `__vulcan_lazy_pages_json`'s response, written straight from the
+    /// notes: building each page as a `Value` first would clone every
+    /// page's properties and frontmatter only to drop them once written.
+    /// It writes what serializing [`lazy_page_object`]s through
+    /// [`ScriptJson`] writes, byte for byte.
+    struct LazyPagesJson<'a> {
+        generation: usize,
+        set: usize,
+        notes: Vec<&'a NoteRecord>,
+    }
+
+    impl Serialize for LazyPagesJson<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeMap;
+            let mut map = serializer.serialize_map(Some(3))?;
+            map.serialize_entry("generation", &self.generation)?;
+            map.serialize_entry(
+                "pages",
+                &SerializeIter(self.notes.iter().copied().map(LazyPageJson)),
+            )?;
+            map.serialize_entry("set", &self.set)?;
+            map.end()
+        }
+    }
+
+    /// A sequence written from an iterator, once.
+    struct SerializeIter<I>(I);
+
+    impl<I> Serialize for SerializeIter<I>
+    where
+        I: Iterator + Clone,
+        I::Item: Serialize,
+    {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_seq(self.0.clone())
+        }
+    }
+
+    /// One [`lazy_page_object`] as [`ScriptJson`] writes it: with the
+    /// note's property order, `file` first and then the properties in that
+    /// order; without, every key sorted, `file` among them. A property
+    /// named `file` gives way to the file object either way.
+    struct LazyPageJson<'a>(&'a NoteRecord);
+
+    impl Serialize for LazyPageJson<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeMap;
+            let note = self.0;
+            let empty = Map::new();
+            let properties = note.properties.as_object().unwrap_or(&empty);
+            let file = LazyFileJson(note);
+            let mut map = serializer.serialize_map(None)?;
+            if note.property_order.is_empty() {
+                let mut file_written = false;
+                for (key, value) in properties {
+                    if !file_written && key.as_str() >= "file" {
+                        map.serialize_entry("file", &file)?;
+                        file_written = true;
+                    }
+                    if key != "file" {
+                        map.serialize_entry(key, &ScriptJson(value))?;
+                    }
+                }
+                if !file_written {
+                    map.serialize_entry("file", &file)?;
+                }
+            } else {
+                map.serialize_entry("file", &file)?;
+                let mut seen = std::collections::HashSet::new();
+                let listed = note.property_order.iter().map(String::as_str);
+                let rest = properties.keys().map(String::as_str);
+                for key in listed.chain(rest) {
+                    if key != PAGE_KEY_ORDER && key != "file" && seen.insert(key) {
+                        if let Some(value) = properties.get(key) {
+                            map.serialize_entry(key, &ScriptJson(value))?;
+                        }
+                    }
+                }
+            }
+            map.end()
+        }
+    }
+
+    /// A lazy page's `file` object as
+    /// `FileMetadataResolver::object_with_placeholders(note, &LAZY_FILE_FIELDS)`
+    /// serializes: its keys sorted, the lazy fields `null`, and the stored
+    /// fields borrowed from the note rather than cloned.
+    struct LazyFileJson<'a>(&'a NoteRecord);
+
+    /// The file object's keys in the order a JSON object map sorts them.
+    const FILE_KEYS_SORTED: [&str; 22] = [
+        "aliases",
+        "basename",
+        "cday",
+        "ctime",
+        "day",
+        "etags",
+        "ext",
+        "folder",
+        "frontmatter",
+        "inlinks",
+        "link",
+        "lists",
+        "mday",
+        "mtime",
+        "name",
+        "outlinks",
+        "path",
+        "properties",
+        "size",
+        "starred",
+        "tags",
+        "tasks",
+    ];
+
+    impl Serialize for LazyFileJson<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeMap;
+            let note = self.0;
+            let mut map = serializer.serialize_map(Some(FILE_KEYS_SORTED.len()))?;
+            for key in FILE_KEYS_SORTED {
+                if LAZY_FILE_FIELDS.contains(&key) {
+                    map.serialize_entry(key, &Value::Null)?;
+                    continue;
+                }
+                match key {
+                    "path" => map.serialize_entry(key, &note.document_path)?,
+                    "name" | "basename" => map.serialize_entry(key, &note.file_name)?,
+                    "ext" => map.serialize_entry(key, &note.file_ext)?,
+                    "size" => map.serialize_entry(key, &note.file_size)?,
+                    "mtime" => map.serialize_entry(key, &note.file_mtime)?,
+                    "ctime" => map.serialize_entry(key, &note.file_ctime)?,
+                    "aliases" => map.serialize_entry(key, &note.aliases)?,
+                    "starred" => map.serialize_entry(key, &note.starred)?,
+                    "frontmatter" => map.serialize_entry(key, &ScriptJson(&note.frontmatter))?,
+                    _ => map.serialize_entry(
+                        key,
+                        &ScriptJson(&FileMetadataResolver::field(note, key)),
+                    )?,
+                }
+            }
+            map.end()
+        }
     }
 
     /// Marks a page object with its keys in Dataview's order; JSON handed
@@ -11783,6 +11936,70 @@ globalThis._error = undefined;
             // A scan picks up the change, so the rewrite does move them.
             scan_vault(&paths, ScanMode::Incremental).expect("vault should rescan");
             assert_ne!(positions(), indexed);
+        }
+
+        /// `dv.pages()` JSON written straight from the notes is the JSON of
+        /// the lazy page objects, byte for byte: with and without a property
+        /// order, keys sorting either side of `file`, a property named
+        /// `file`, nested values, and the stored file fields.
+        #[test]
+        fn lazy_pages_json_is_the_lazy_page_objects_json() {
+            let temp_dir = tempdir().expect("temp dir should be created");
+            let vault_root = temp_dir.path().join("vault");
+            std::fs::create_dir_all(vault_root.join("A")).unwrap();
+            std::fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+            for (path, contents) in [
+                (
+                    "A/One.md",
+                    "---\nzeta: 1\nalpha: [a, b]\nfile: shadowed\nFile: kept\nfiles: x\nfil: y\nnested: {b: 2, a: {c: 1.5}}\naliases: [Uno]\ntags: [t]\n---\n#inline [[Two]]\nfield:: [[Two]]\n- [ ] task\n",
+                ),
+                ("A/2026-01-01.md", "---\nü: ✓\n---\n[[One]]\n"),
+                ("A/Bare.md", "no frontmatter\n"),
+                ("A/Order.md", "---\nb: 1\na: 2\n---\nc:: 3\n"),
+            ] {
+                std::fs::write(vault_root.join(path), contents).unwrap();
+            }
+            let paths = VaultPaths::new(&vault_root);
+            scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+            let index = crate::properties::load_note_index(&paths).unwrap();
+            let mut notes = index.values().cloned().collect::<Vec<_>>();
+            notes.sort_by(|left, right| left.document_path.cmp(&right.document_path));
+            // The same notes again without a property order, and odd
+            // property shapes, so both key orders are covered.
+            let mut variants = notes
+                .iter()
+                .map(|note| {
+                    let mut note = note.clone();
+                    note.property_order.clear();
+                    note
+                })
+                .collect::<Vec<_>>();
+            let mut odd = notes[0].clone();
+            odd.properties = Value::Null;
+            odd.frontmatter = serde_json::json!("not an object");
+            variants.push(odd);
+            let mut only_after = notes[0].clone();
+            only_after.property_order.clear();
+            only_after.properties = serde_json::json!({ "zz": [1, { "y": null }] });
+            variants.push(only_after);
+            notes.extend(variants);
+            assert!(notes.iter().any(|note| !note.property_order.is_empty()));
+            let written = serde_json::to_string(&LazyPagesJson {
+                generation: 3,
+                set: 7,
+                notes: notes.iter().collect(),
+            })
+            .unwrap();
+            let mut response = Map::new();
+            response.insert("generation".to_string(), 3.into());
+            response.insert("set".to_string(), 7.into());
+            response.insert(
+                "pages".to_string(),
+                Value::Array(notes.iter().map(lazy_page_object).collect()),
+            );
+            let built = serde_json::to_string(&ScriptJson(&Value::Object(response))).unwrap();
+            assert_eq!(written, built);
+            assert!(written.contains("\"File\":\"kept\""), "{written}");
         }
 
         #[test]
