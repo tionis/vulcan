@@ -784,19 +784,36 @@ fn render_dataview_js_result_html(
                 state,
                 diagnostics,
             ),
-            DataviewJsOutput::Paragraph { text } => format!("<p>{}</p>", escape_html_text(text)),
-            DataviewJsOutput::Span { text } => {
-                format!("<span>{}</span>", escape_html_text(text))
+            // As Dataview, the text of these is Markdown.
+            DataviewJsOutput::Paragraph { text } => {
+                let inner = compact_markdown_html(paths, text, source_path, env, state);
+                if inner.contains("</p>") {
+                    // Several paragraphs cannot nest in one.
+                    inner
+                } else {
+                    format!("<p>{inner}</p>")
+                }
             }
+            DataviewJsOutput::Span { text } => format!(
+                "<span>{}</span>",
+                compact_markdown_html(paths, text, source_path, env, state)
+            ),
             DataviewJsOutput::Header { level, text } => {
                 let level = (*level).clamp(1, 6);
-                format!("<h{level}>{}</h{level}>", escape_html_text(text))
+                format!(
+                    "<h{level}>{}</h{level}>",
+                    compact_markdown_html(paths, text, source_path, env, state)
+                )
             }
             DataviewJsOutput::Element {
                 element,
                 text,
                 attrs,
-            } => render_generic_element_html(element, text, attrs),
+            } => render_generic_element_html(
+                element,
+                &compact_markdown_html(paths, text, source_path, env, state),
+                attrs,
+            ),
             // Sanitized as raw HTML in notes is.
             DataviewJsOutput::Html { html, .. } => sanitize_html_fragment(html),
         })
@@ -1287,9 +1304,13 @@ fn render_task_values_html(
     rendered
 }
 
+/// `dv.el`'s element around its already rendered content. The element
+/// and its attributes pass the raw-HTML sanitizer, so a script cannot add
+/// a `<script>`, an event handler, or a `javascript:` link; an element the
+/// sanitizer drops leaves just its content.
 fn render_generic_element_html(
     element: &str,
-    text: &str,
+    content_html: &str,
     attrs: &serde_json::Map<String, Value>,
 ) -> String {
     let tag = element
@@ -1297,7 +1318,7 @@ fn render_generic_element_html(
         .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
         .collect::<String>();
     if tag.is_empty() {
-        return escape_html_text(text);
+        return content_html.to_string();
     }
     let rendered_attrs = attrs
         .iter()
@@ -1310,7 +1331,24 @@ fn render_generic_element_html(
             ))
         })
         .collect::<String>();
-    format!("<{tag}{rendered_attrs}>{}</{tag}>", escape_html_text(text))
+    let shell = sanitize_html_fragment(&format!("<{tag}{rendered_attrs}></{tag}>"));
+    let closing = format!("</{}>", tag.to_ascii_lowercase());
+    match shell.strip_suffix(&closing) {
+        Some(opening) => format!("{opening}{content_html}{closing}"),
+        None => format!("{shell}{content_html}"),
+    }
+}
+
+/// Markdown rendered as Dataview's `renderCompactMarkdown` does: a lone
+/// paragraph loses its `<p>`.
+fn compact_markdown_html(
+    paths: &VaultPaths,
+    text: &str,
+    source_path: Option<&str>,
+    env: &HtmlRenderEnvironment<'_>,
+    state: &mut HtmlRenderState,
+) -> String {
+    strip_paragraph_wrapper(&render_html_internal(paths, text, source_path, false, env, state).html)
 }
 
 fn render_markdown_html_with_targets(
@@ -1548,11 +1586,13 @@ fn inject_heading_ids(html: &str, headings: &[HtmlRenderHeading]) -> String {
     rendered
 }
 
+/// The content of `html` when it is a single paragraph, else `html`.
 fn strip_paragraph_wrapper(html: &str) -> String {
     let trimmed = html.trim();
     trimmed
         .strip_prefix("<p>")
         .and_then(|value| value.strip_suffix("</p>"))
+        .filter(|inner| !inner.contains("</p>"))
         .unwrap_or(trimmed)
         .trim()
         .to_string()
@@ -2253,6 +2293,56 @@ mod tests {
             "<span class=\"dataview dataview-result-list-span\">1, -</span>".to_string(),
         ] {
             assert!(html.contains(&expected), "missing {expected} in {html}");
+        }
+    }
+
+    /// As Dataview, `dv.paragraph`, `dv.span`, `dv.header`, and `dv.el`
+    /// render their text as Markdown, and `dv.el` cannot smuggle markup the
+    /// raw-HTML sanitizer would remove.
+    #[test]
+    fn script_text_renders_as_markdown_and_elements_are_sanitized() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should exist");
+        let source = concat!(
+            "```dataviewjs\n",
+            "dv.paragraph('**bold** and [[Other]]');\n",
+            "dv.paragraph('one\\n\\ntwo');\n",
+            "dv.span('*em*');\n",
+            "dv.header(2, '`code`');\n",
+            "dv.el('b', '*x*', { cls: 'tag' });\n",
+            "dv.el('a', 'click', { attr: { href: 'javascript:alert(1)', onclick: 'alert(2)' } });\n",
+            "dv.el('script', 'alert(3)');\n",
+            "```\n",
+        );
+        fs::write(vault_root.join("Home.md"), source).expect("home should write");
+        fs::write(vault_root.join("Other.md"), "# Other\n").expect("other should write");
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+
+        let html = render_vault_html(
+            &paths,
+            source,
+            &HtmlRenderOptions {
+                source_path: Some("Home.md"),
+                dataview_js_policy: HtmlDataviewJsPolicy::Static,
+                ..HtmlRenderOptions::default()
+            },
+        )
+        .html;
+
+        for expected in [
+            "<p><strong>bold</strong> and <a",
+            "<p>one</p>\n<p>two</p>",
+            "<span><em>em</em></span>",
+            "<h2><code>code</code></h2>",
+            "<em>x</em></b>",
+            "click</a>",
+        ] {
+            assert!(html.contains(expected), "missing {expected} in {html}");
+        }
+        for forbidden in ["javascript:", "onclick", "<script", "<p><p>"] {
+            assert!(!html.contains(forbidden), "found {forbidden} in {html}");
         }
     }
 

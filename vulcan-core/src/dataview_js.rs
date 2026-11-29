@@ -4864,6 +4864,9 @@ const dv = {
     return __vulcanRenderedElement("p", index, String(text), options);
   },
   header(level, text, options) {
+    if (!["1", "2", "3", "4", "5", "6"].includes(String(level))) {
+      throw new Error(`Unrecognized level '${level}' (expected 1, 2, 3, 4, 5, or 6)`);
+    }
     const index = __vulcan_emit(JSON.stringify({ kind: "header", level: Number(level), text: String(text) }));
     return __vulcanRenderedElement(`h${Number(level)}`, index, String(text), options);
   },
@@ -13332,6 +13335,31 @@ cpu_limit_ms = 25
                 vec![DataviewJsOutput::Paragraph {
                     text: "no-fetch, eval, function".to_string(),
                 }]
+            );
+        }
+
+        #[test]
+        fn header_levels_outside_one_to_six_throw_as_in_dataview() {
+            let temp_dir = tempdir().expect("temp dir should be created");
+            let vault_root = temp_dir.path().join("vault");
+            fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+            fs::write(vault_root.join("Note.md"), "# Note\n").unwrap();
+            let paths = VaultPaths::new(&vault_root);
+            scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+            let result = evaluate_dataview_js(
+                &paths,
+                "[0, 7, '2'].map((level) => { try { dv.header(level, 'x'); return 'ok'; } \
+                 catch (error) { return error.message; } })",
+                Some("Note.md"),
+            )
+            .expect("evaluates");
+            assert_eq!(
+                result.value,
+                Some(serde_json::json!([
+                    "Unrecognized level '0' (expected 1, 2, 3, 4, 5, or 6)",
+                    "Unrecognized level '7' (expected 1, 2, 3, 4, 5, or 6)",
+                    "ok",
+                ]))
             );
         }
 
