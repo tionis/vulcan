@@ -16,12 +16,23 @@ use std::fs;
 use ulid::Ulid;
 use vulcan_core::VaultPaths;
 
+/// An unmanaged remote document taken over for a note.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OutlineAdoptedDocument {
+    pub source_path: String,
+    pub remote_document_id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OutlinePublishReport {
     pub dry_run: bool,
     pub applied: bool,
     pub conflicts: usize,
     pub adopted_pull_bindings: usize,
+    /// Unmanaged remote documents taken over by `--adopt-unmanaged`, as
+    /// `(source path, remote document ID)`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adopted_unmanaged_documents: Vec<OutlineAdoptedDocument>,
     pub diagnostics: Vec<OutlineDiagnostic>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link_transform: Option<OutlineLinkTransform>,
@@ -48,6 +59,9 @@ pub struct OutlinePublishProjection {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OutlinePublishOptions {
     pub adopt_pull_bindings: Vec<OutlinePulledBinding>,
+    /// Take over unmanaged remote documents that match unmapped notes by
+    /// title and parent, instead of reporting them as duplicate conflicts.
+    pub adopt_unmanaged: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -155,6 +169,13 @@ where
             &mut state,
             &options.adopt_pull_bindings,
         )?;
+        let adopted_unmanaged = apply_unmanaged_adoptions(
+            api,
+            collection_id,
+            publication,
+            &mut state,
+            options.adopt_unmanaged,
+        )?;
         let plan = plan_outline_reconciliation_with_policy(
             api,
             profile,
@@ -176,6 +197,7 @@ where
             true,
             false,
             adopted_pull_bindings,
+            adopted_unmanaged,
         ));
     }
 
@@ -187,6 +209,13 @@ where
         publication,
         &mut state,
         &options.adopt_pull_bindings,
+    )?;
+    let adopted_unmanaged = apply_unmanaged_adoptions(
+        api,
+        collection_id,
+        publication,
+        &mut state,
+        options.adopt_unmanaged,
     )?;
     let mut plan = plan_outline_reconciliation_with_policy(
         api,
@@ -211,6 +240,7 @@ where
             false,
             false,
             adopted_pull_bindings,
+            adopted_unmanaged,
         ));
     }
 
@@ -750,7 +780,30 @@ where
         false,
         true,
         adopted_pull_bindings,
+        adopted_unmanaged,
     ))
+}
+
+fn apply_unmanaged_adoptions(
+    api: &dyn OutlineApi,
+    collection_id: &str,
+    publication: &OutlinePublicationPlan,
+    state: &mut super::OutlinePublishState,
+    enabled: bool,
+) -> Result<Vec<OutlineAdoptedDocument>, AppError> {
+    if !enabled {
+        return Ok(Vec::new());
+    }
+    let listed = api.list_collection_documents(collection_id)?;
+    Ok(
+        super::planner::adopt_unmanaged_documents(publication, state, &listed)
+            .into_iter()
+            .map(|(source_path, remote_document_id)| OutlineAdoptedDocument {
+                source_path,
+                remote_document_id,
+            })
+            .collect(),
+    )
 }
 
 #[allow(clippy::too_many_lines)]
@@ -930,6 +983,7 @@ fn report(
     dry_run: bool,
     applied: bool,
     adopted_pull_bindings: usize,
+    adopted_unmanaged: Vec<OutlineAdoptedDocument>,
 ) -> OutlinePublishReport {
     let conflicts = plan
         .actions
@@ -941,6 +995,7 @@ fn report(
         applied,
         conflicts,
         adopted_pull_bindings,
+        adopted_unmanaged_documents: adopted_unmanaged,
         diagnostics: publication.diagnostics.clone(),
         link_transform: publication.link_transform.clone(),
         projections: publication
@@ -1445,6 +1500,7 @@ mod tests {
             },
         );
         let options = OutlinePublishOptions {
+            adopt_unmanaged: false,
             adopt_pull_bindings: vec![OutlinePulledBinding {
                 local_path: "Home.md".to_string(),
                 remote_document_id: "foreign".to_string(),
@@ -1624,6 +1680,7 @@ mod tests {
             None,
         )]);
         let options = OutlinePublishOptions {
+            adopt_unmanaged: false,
             adopt_pull_bindings: vec![OutlinePulledBinding {
                 local_path: "Imported/Home.md".to_string(),
                 remote_document_id: remote.id.clone(),
@@ -1730,6 +1787,7 @@ mod tests {
             true,
             &OutlineConflictPolicy::abort(),
             &OutlinePublishOptions {
+                adopt_unmanaged: false,
                 adopt_pull_bindings: pulled.clone(),
             },
             |_| {},
@@ -1740,6 +1798,7 @@ mod tests {
         let map = crate::pull::outline::parse_outline_adoption_map("remote-home Worlds/Home.md")
             .expect("map");
         let options = OutlinePublishOptions {
+            adopt_unmanaged: false,
             adopt_pull_bindings: crate::pull::outline::remap_outline_pulled_bindings(pulled, &map)
                 .expect("remap"),
         };
@@ -1785,6 +1844,7 @@ mod tests {
             .borrow_mut()
             .insert(remote.id.clone(), remote.clone());
         let options = OutlinePublishOptions {
+            adopt_unmanaged: false,
             adopt_pull_bindings: vec![OutlinePulledBinding {
                 local_path: "Guide.md".to_string(),
                 remote_document_id: remote.id.clone(),
@@ -2259,6 +2319,150 @@ mod tests {
         assert_eq!(kinds["Campaigns/New.md"], OutlinePublishActionKind::Create);
     }
 
+    fn remote(id: &str, title: &str, text: &str, parent: Option<&str>) -> OutlineRemoteDocument {
+        OutlineRemoteDocument {
+            id: id.to_string(),
+            title: title.to_string(),
+            text: text.to_string(),
+            collection_id: "collection".to_string(),
+            parent_document_id: parent.map(str::to_string),
+            archived_at: None,
+            deleted_at: None,
+            revision: None,
+            updated_at: None,
+        }
+    }
+
+    #[test]
+    fn adopt_unmanaged_takes_over_matching_documents_and_updates_only_what_differs() {
+        // The state a device without mappings sees: everything it would
+        // publish is already there, unmanaged.
+        let temp = tempdir().expect("temp dir");
+        let paths = VaultPaths::new(temp.path());
+        let api = MockApi::default();
+        for document in [
+            remote("remote-campaigns", "Campaigns", "same", None),
+            remote("remote-main", "Main", "old text", Some("remote-campaigns")),
+        ] {
+            api.documents
+                .borrow_mut()
+                .insert(document.id.clone(), document);
+        }
+        let publication = plan(vec![
+            document("Campaigns.md", "Campaigns", "same", None),
+            document(
+                "Campaigns/Main.md",
+                "Main",
+                "new text",
+                Some("Campaigns.md"),
+            ),
+            document("Campaigns/New.md", "New", "brand new", Some("Campaigns.md")),
+        ]);
+        let options = OutlinePublishOptions {
+            adopt_unmanaged: true,
+            ..OutlinePublishOptions::default()
+        };
+        let run = |dry_run| {
+            publish_outline_with_options_and_progress(
+                &paths,
+                &api,
+                "wiki",
+                "collection",
+                &publication,
+                dry_run,
+                &OutlineConflictPolicy::abort(),
+                &options,
+                |_| {},
+            )
+            .expect("publication")
+        };
+
+        let dry = run(true);
+        assert_eq!(dry.conflicts, 0);
+        assert_eq!(
+            dry.adopted_unmanaged_documents
+                .iter()
+                .map(|adopted| (
+                    adopted.source_path.as_str(),
+                    adopted.remote_document_id.as_str()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("Campaigns.md", "remote-campaigns"),
+                ("Campaigns/Main.md", "remote-main")
+            ]
+        );
+        let kinds = dry
+            .plan
+            .actions
+            .iter()
+            .map(|action| (action.source_path.clone().unwrap_or_default(), action.kind))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(kinds["Campaigns.md"], OutlinePublishActionKind::Unchanged);
+        assert_eq!(kinds["Campaigns/Main.md"], OutlinePublishActionKind::Update);
+        assert_eq!(kinds["Campaigns/New.md"], OutlinePublishActionKind::Create);
+        assert!(
+            api.mutations.borrow().is_empty(),
+            "a dry run changes nothing"
+        );
+
+        let live = run(false);
+        assert!(live.applied);
+        let documents = api.documents.borrow();
+        assert_eq!(documents.len(), 3, "only the new note was created");
+        assert_eq!(documents["remote-main"].text, "new text");
+        drop(documents);
+        // The adoption is durable: a plain run afterwards has nothing to do.
+        let again = publish_outline(
+            &paths,
+            &api,
+            "wiki",
+            "collection",
+            &publication,
+            true,
+            false,
+        )
+        .expect("rerun");
+        assert!(again
+            .plan
+            .actions
+            .iter()
+            .all(|action| action.kind == OutlinePublishActionKind::Unchanged));
+    }
+
+    #[test]
+    fn adopt_unmanaged_leaves_ambiguous_matches_as_conflicts() {
+        let temp = tempdir().expect("temp dir");
+        let paths = VaultPaths::new(temp.path());
+        let api = MockApi::default();
+        for document in [
+            remote("first", "Home", "a", None),
+            remote("second", "Home", "b", None),
+        ] {
+            api.documents
+                .borrow_mut()
+                .insert(document.id.clone(), document);
+        }
+        let publication = plan(vec![document("Home.md", "Home", "local", None)]);
+        let report = publish_outline_with_options_and_progress(
+            &paths,
+            &api,
+            "wiki",
+            "collection",
+            &publication,
+            true,
+            &OutlineConflictPolicy::abort(),
+            &OutlinePublishOptions {
+                adopt_unmanaged: true,
+                ..OutlinePublishOptions::default()
+            },
+            |_| {},
+        )
+        .expect("dry run");
+        assert!(report.adopted_unmanaged_documents.is_empty());
+        assert_eq!(report.conflicts, 1);
+    }
+
     #[test]
     fn an_unmanaged_document_with_the_title_under_another_parent_is_no_conflict() {
         let temp = tempdir().expect("temp dir");
@@ -2364,6 +2568,7 @@ mod tests {
             },
         );
         let options = OutlinePublishOptions {
+            adopt_unmanaged: false,
             adopt_pull_bindings: vec![OutlinePulledBinding {
                 local_path: "Imported/Home.md".to_string(),
                 remote_document_id: "remote-home".to_string(),

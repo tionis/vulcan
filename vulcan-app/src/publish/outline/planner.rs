@@ -854,6 +854,112 @@ remote_title: None,
     })
 }
 
+/// Takes over unmanaged remote documents for selected notes that have no
+/// mapping: the one active, unmanaged document with the note's title under the
+/// place the note would be created, its children matched under it in turn. The
+/// remote document's current state becomes the baseline, so the next plan
+/// updates it where the vault differs. A note with two or more candidates is
+/// left alone and stays a duplicate conflict. Returns `(path, remote ID)` for
+/// each adoption.
+pub(crate) fn adopt_unmanaged_documents(
+    publication: &OutlinePublicationPlan,
+    state: &mut OutlinePublishState,
+    listed: &[super::OutlineRemoteDocument],
+) -> Vec<(String, String)> {
+    let managed_ids = state
+        .documents
+        .values()
+        .map(|mapping| mapping.remote_document_id.clone())
+        .collect::<BTreeSet<_>>();
+    let mut candidates =
+        BTreeMap::<(&str, Option<&str>), Vec<&super::OutlineRemoteDocument>>::new();
+    for document in listed {
+        if managed_ids.contains(&document.id)
+            || document.archived_at.is_some()
+            || document.deleted_at.is_some()
+        {
+            continue;
+        }
+        candidates
+            .entry((
+                document.title.as_str(),
+                document.parent_document_id.as_deref(),
+            ))
+            .or_default()
+            .push(document);
+    }
+    let mapped = match_local_documents(publication, state)
+        .into_iter()
+        .map(|(path, identity)| (path, state.documents[identity].remote_document_id.clone()))
+        .collect::<BTreeMap<_, _>>();
+    let mut adopted = BTreeMap::<String, &super::OutlineRemoteDocument>::new();
+    let mut taken = BTreeSet::<&str>::new();
+    loop {
+        let before = adopted.len();
+        for document in &publication.documents {
+            let path = document.source_path.as_str();
+            if mapped.contains_key(path) || adopted.contains_key(path) {
+                continue;
+            }
+            let parent = match document.parent_source_path.as_deref() {
+                None => None,
+                Some(parent) => match adopted.get(parent) {
+                    Some(remote) => Some(remote.id.as_str()),
+                    None => match mapped.get(parent) {
+                        Some(remote_id) => Some(remote_id.as_str()),
+                        // The parent is new too; its children wait for it.
+                        None => continue,
+                    },
+                },
+            };
+            let Some([only]) = candidates
+                .get(&(document.title.as_str(), parent))
+                .map(Vec::as_slice)
+            else {
+                continue;
+            };
+            if taken.insert(only.id.as_str()) {
+                adopted.insert(path.to_string(), only);
+            }
+        }
+        if adopted.len() == before {
+            break;
+        }
+    }
+    let documents = publication
+        .documents
+        .iter()
+        .map(|document| (document.source_path.as_str(), document))
+        .collect::<BTreeMap<_, _>>();
+    adopted
+        .into_iter()
+        .map(|(path, remote)| {
+            let document = documents[path.as_str()];
+            let remote_hash = content_hash(&remote.text);
+            state.documents.insert(
+                format!("outline-adopt:{}", remote.id),
+                OutlineDocumentMapping {
+                    source_path: path.clone(),
+                    source_document_id: document.source_document_id.clone(),
+                    remote_document_id: remote.id.clone(),
+                    last_published_content_hash: remote_hash.clone(),
+                    last_published_title: remote.title.clone(),
+                    remote_parent_id: remote.parent_document_id.clone(),
+                    last_observed_remote: Some(super::OutlineRemoteSnapshot {
+                        content_hash: remote_hash,
+                        title: remote.title.clone(),
+                        parent_document_id: remote.parent_document_id.clone(),
+                    }),
+                    pending_create: false,
+                    pending_archive: false,
+                    attachments: BTreeMap::new(),
+                },
+            );
+            (path, remote.id.clone())
+        })
+        .collect()
+}
+
 fn match_local_documents<'a>(
     publication: &OutlinePublicationPlan,
     state: &'a OutlinePublishState,

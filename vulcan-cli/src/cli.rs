@@ -2798,6 +2798,11 @@ pub enum PublishCommand {
         adopt_map: Option<PathBuf>,
         #[arg(
             long,
+            help = "Take over unmanaged Outline documents that match unmapped notes by title and parent (one candidate each) instead of reporting duplicate conflicts; for a device or clone without this profile's mapping state"
+        )]
+        adopt_unmanaged: bool,
+        #[arg(
+            long,
             conflicts_with_all = ["dry_run", "overwrite_conflicts", "overwrite_conflict"],
             help = "Review remote conflicts in the terminal before applying approved overwrites"
         )]

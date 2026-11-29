@@ -1866,6 +1866,7 @@ fn run_publish_command(
         adopt_pulled,
         adopt_pulled_from,
         adopt_map,
+        adopt_unmanaged,
         interactive,
         create_collection,
         skip_violations,
@@ -2036,6 +2037,7 @@ fn run_publish_command(
         } else {
             Vec::new()
         },
+        adopt_unmanaged: *adopt_unmanaged,
     };
     let mut report = publish_outline_with_options_and_progress(
         paths,
@@ -3136,6 +3138,7 @@ fn run_configured_integration_route(
         adopt_pulled: true,
         adopt_pulled_from: None,
         adopt_map: None,
+        adopt_unmanaged: false,
         interactive: interactive && route.authority == Authority::Review,
         create_collection: false,
         skip_violations: false,
@@ -3398,6 +3401,12 @@ fn print_outline_publish_report(
             }
             if report.adopted_pull_bindings > 0 {
                 println!("adopted_pull_bindings={}", report.adopted_pull_bindings);
+            }
+            for adopted in &report.adopted_unmanaged_documents {
+                println!(
+                    "adopt\t{}\t{}",
+                    adopted.source_path, adopted.remote_document_id
+                );
             }
         }
     }

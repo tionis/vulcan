@@ -7052,6 +7052,20 @@
                 ]
               },
               {
+                "help": "Take over unmanaged Outline documents that match unmapped notes by title and parent (one candidate each) instead of reporting duplicate conflicts; for a device or clone without this profile's mapping state",
+                "id": "adopt_unmanaged",
+                "long": "adopt-unmanaged",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "ADOPT_UNMANAGED"
+                ]
+              },
+              {
                 "help": "Review remote conflicts in the terminal before applying approved overwrites",
                 "id": "interactive",
                 "long": "interactive",
