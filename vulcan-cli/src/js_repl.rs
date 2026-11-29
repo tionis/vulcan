@@ -556,7 +556,8 @@ fn print_outputs_human(outputs: &[DataviewJsOutput]) {
             DataviewJsOutput::Header { level, text } => {
                 println!("{} {}", "#".repeat((*level).max(1)), text);
             }
-            DataviewJsOutput::Element { element, text, .. } => {
+            DataviewJsOutput::Element { element, text, .. }
+            | DataviewJsOutput::ValueElement { element, text, .. } => {
                 println!("<{element}> {text}");
             }
             DataviewJsOutput::Query { result } => {

@@ -822,6 +822,16 @@ fn render_dataview_js_result_html(
                 &compact_markdown_html(paths, text, source_path, env, state),
                 attrs,
             ),
+            DataviewJsOutput::ValueElement {
+                element,
+                value,
+                attrs,
+                ..
+            } => render_generic_element_html(
+                element,
+                &render_cell_value_html(paths, value, source_path, env, state, diagnostics),
+                attrs,
+            ),
             // Sanitized as raw HTML in notes is.
             DataviewJsOutput::Html { html, .. } => sanitize_html_fragment(html),
         })
@@ -2352,6 +2362,65 @@ mod tests {
         for forbidden in ["javascript:", "onclick", "<script", "<p><p>"] {
             assert!(!html.contains(forbidden), "found {forbidden} in {html}");
         }
+    }
+
+    /// As Dataview's `renderValue` with lists expanded, `dv.paragraph` and
+    /// its kin render a value that is not text as a table cell shows it:
+    /// null as `-`, a link as a link, a list or object as a nested list;
+    /// numbers stay text and `undefined` renders nothing.
+    #[test]
+    fn script_values_render_as_dataview_values() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should exist");
+        let source = concat!(
+            "```dataviewjs\n",
+            "dv.paragraph(null);\n",
+            "dv.paragraph(['a', dv.fileLink('Other')]);\n",
+            "dv.span({ k: 1 });\n",
+            "dv.header(3, dv.fileLink('Other'));\n",
+            "dv.el('div', [1, 2], { cls: 'v' });\n",
+            "dv.paragraph(undefined);\n",
+            "dv.paragraph(42);\n",
+            "const later = dv.paragraph([9]);\n",
+            "later.textContent = 'replaced';\n",
+            "```\n",
+        );
+        fs::write(vault_root.join("Home.md"), source).expect("home should write");
+        fs::write(vault_root.join("Other.md"), "# Other\n").expect("other should write");
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+
+        let html = render_vault_html(
+            &paths,
+            source,
+            &HtmlRenderOptions {
+                source_path: Some("Home.md"),
+                dataview_js_policy: HtmlDataviewJsPolicy::Static,
+                ..HtmlRenderOptions::default()
+            },
+        )
+        .html;
+
+        let list = "<ul class=\"dataview dataview-ul dataview-result-list-ul\">";
+        for expected in [
+            "<p>-</p>".to_string(),
+            format!("<p>{list}<li class=\"dataview-result-list-li\">a</li><li class=\"dataview-result-list-li\"><a"),
+            "<span><ul class=\"dataview dataview-ul dataview-result-object-ul\">".to_string(),
+            "<h3><a".to_string(),
+            format!("<div class=\"v\">{list}<li class=\"dataview-result-list-li\">1</li>"),
+            "<p></p>".to_string(),
+            "<p>42</p>".to_string(),
+            "replaced</p>".to_string(),
+        ] {
+            assert!(html.contains(&expected), "missing {expected} in {html}");
+        }
+        assert!(!html.contains("undefined"), "{html}");
+        assert!(!html.contains("[object"), "{html}");
+        assert!(
+            !html.contains(">9<"),
+            "text did not replace the value: {html}"
+        );
     }
 
     #[test]

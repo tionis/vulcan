@@ -1832,6 +1832,13 @@ fn dataview_js_markdown(result: &DataviewJsResult, options: DataviewMarkdownOpti
             text,
             attrs,
         } => element_markdown(element, text, attrs),
+        // As list items and table cells write values.
+        DataviewJsOutput::ValueElement {
+            element,
+            value,
+            attrs,
+            ..
+        } => element_markdown(element, &inline_value(value), attrs),
     });
 
     let mut blocks = Vec::new();
@@ -2648,6 +2655,29 @@ mod tests {
         let on = render_evaluated_markdown(&paths, source, &options).markdown;
         assert!(on.contains("x = 2 → 2\nx * 3 → 6  # six"), "{on}");
         assert!(on.contains("Total 1,000 + 1 = 1,001"), "{on}");
+    }
+
+    /// Values that are not text, from `dv.paragraph` and its kin, write as
+    /// list items and table cells do; `undefined` writes nothing.
+    #[test]
+    fn script_values_write_as_markdown_values() {
+        let (_temp_dir, paths, _) = build_vault();
+        let source = concat!(
+            "```dataviewjs\n",
+            "dv.paragraph(null);\n",
+            "dv.paragraph(['a', 'b']);\n",
+            "dv.header(2, dv.fileLink('People/Sven'));\n",
+            "dv.paragraph(undefined);\n",
+            "dv.paragraph(7);\n",
+            "```\n",
+        );
+        let options = EvaluatedMarkdownOptions {
+            source_path: Some("Home.md"),
+            dataview_js: DataviewJsRenderPolicy::Static,
+            ..EvaluatedMarkdownOptions::default()
+        };
+        let markdown = render_evaluated_markdown(&paths, source, &options).markdown;
+        assert_eq!(markdown, "-\n\na, b\n\n## [[People/Sven|Sven]]\n\n7\n");
     }
 
     #[test]

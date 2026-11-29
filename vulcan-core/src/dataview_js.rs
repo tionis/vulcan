@@ -162,6 +162,16 @@ pub enum DataviewJsOutput {
     Span {
         text: String,
     },
+    /// An element whose content is a value rather than text, as Dataview's
+    /// `dv.el()` (and so `paragraph`, `header`, and `span`) renders a
+    /// null, date, duration, link, list, or object: as a table cell shows
+    /// it, lists and objects expanded. `text` is the value as plain text.
+    ValueElement {
+        element: String,
+        value: Value,
+        text: String,
+        attrs: Map<String, Value>,
+    },
     /// A node a script attached to `dv.container`, as HTML and as text.
     Html {
         html: String,
@@ -1355,9 +1365,15 @@ class VulcanContainer extends VulcanElement {
 // an output (`plain`, the output without attributes, when it has none),
 // and later changes to its text or children show; with another
 // `container`, it is that element's child instead.
-function __vulcanRenderedElement(tag, plain, text, options) {
+// Dataview's el(), behind paragraph(), header(), and span(), renders its
+// content as a value (renderValue, lists expanded): a string, number, or
+// boolean as Markdown text, undefined as nothing, and anything else (null,
+// a date, a duration, a link, a list, an object) as a table cell shows it.
+function __vulcanRenderedElement(tag, plain, content, options) {
   const { container, text: _text, parent: _parent, ...settings } =
     options && typeof options === "object" ? options : {};
+  const isText = content === undefined || ["string", "number", "boolean"].includes(typeof content);
+  const text = content === undefined ? "" : isText ? String(content) : __vulcanValueToString(content);
   const element = __vulcanCreateEl(String(tag), settings);
   element.textContent = text;
   const root = globalThis.dv?.container;
@@ -1366,8 +1382,9 @@ function __vulcanRenderedElement(tag, plain, text, options) {
     return element;
   }
   const attrs = Object.fromEntries(element.attributes.map(({ name, value }) => [name, value]));
-  const output =
-    plain && Object.keys(attrs).length === 0
+  const output = !isText
+    ? { kind: "value_element", element: String(tag), value: __vulcanRenderedValue(content), text, attrs }
+    : plain && Object.keys(attrs).length === 0
       ? { ...plain, text }
       : { kind: "element", element: String(tag), text, attrs };
   const index = __vulcan_emit(JSON.stringify(output));
@@ -5581,20 +5598,20 @@ const dv = {
   },
   // Each returns the element it rendered into, as Dataview's do.
   paragraph(text, options) {
-    return __vulcanRenderedElement("p", { kind: "paragraph" }, String(text), options);
+    return __vulcanRenderedElement("p", { kind: "paragraph" }, text, options);
   },
   header(level, text, options) {
     if (!["1", "2", "3", "4", "5", "6"].includes(String(level))) {
       throw new Error(`Unrecognized level '${level}' (expected 1, 2, 3, 4, 5, or 6)`);
     }
     const output = { kind: "header", level: Number(level) };
-    return __vulcanRenderedElement(`h${Number(level)}`, output, String(text), options);
+    return __vulcanRenderedElement(`h${Number(level)}`, output, text, options);
   },
   el(element, text, options) {
-    return __vulcanRenderedElement(String(element), null, String(text), options);
+    return __vulcanRenderedElement(String(element), null, text, options);
   },
   span(text, options) {
-    return __vulcanRenderedElement("span", { kind: "span" }, String(text), options);
+    return __vulcanRenderedElement("span", { kind: "span" }, text, options);
   },
   container: new VulcanContainer(),
   // As Dataview's io API: paths or links, resolved beside the note first.
@@ -7695,11 +7712,22 @@ globalThis._error = undefined;
                     None,
                     Some(new_text),
                 ) => *text = new_text,
+                // New text replaces the value.
+                (output @ DataviewJsOutput::ValueElement { .. }, None, Some(new_text)) => {
+                    if let DataviewJsOutput::ValueElement { element, attrs, .. } = output {
+                        *output = DataviewJsOutput::Element {
+                            element: std::mem::take(element),
+                            text: new_text,
+                            attrs: std::mem::take(attrs),
+                        };
+                    }
+                }
                 (
                     output @ (DataviewJsOutput::Paragraph { .. }
                     | DataviewJsOutput::Header { .. }
                     | DataviewJsOutput::Span { .. }
-                    | DataviewJsOutput::Element { .. }),
+                    | DataviewJsOutput::Element { .. }
+                    | DataviewJsOutput::ValueElement { .. }),
                     Some(html),
                     text,
                 ) => {
