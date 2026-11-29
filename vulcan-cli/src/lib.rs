@@ -3381,7 +3381,10 @@ fn print_outline_publish_report(
                     action.source_path.as_deref().unwrap_or("-"),
                     action.reason
                 );
-                if let Some(conflict) = &action.conflict {
+                if let Some(conflict) = action.conflict.as_ref().filter(|conflict| {
+                    conflict.kind
+                        != vulcan_app::publish::outline::OutlineConflictKind::UnmanagedRemoteDuplicate
+                }) {
                     println!(
                         "  conflict={:?}; local={}; remote={}",
                         conflict.kind,

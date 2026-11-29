@@ -6991,7 +6991,7 @@
                 ]
               },
               {
-                "help": "Replace conflicting managed remote content with the canonical local result",
+                "help": "Replace conflicting managed remote content with the canonical local result, and create documents even where an unmanaged document with the same title and parent exists",
                 "id": "overwrite_conflicts",
                 "long": "overwrite-conflicts",
                 "possible_values": [
@@ -7005,7 +7005,7 @@
                 ]
               },
               {
-                "help": "Replace one conflicting managed document; repeat for additional source paths",
+                "help": "Replace one conflicting managed document, or create it despite an unmanaged duplicate; repeat for additional source paths",
                 "id": "overwrite_conflict",
                 "long": "overwrite-conflict",
                 "possible_values": [],

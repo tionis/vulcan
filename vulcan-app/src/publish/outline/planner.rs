@@ -61,6 +61,10 @@ pub enum OutlineConflictKind {
     RemoteDocumentDrift,
     RemovedRemoteDocumentMissing,
     RemovedRemoteDocumentDrift,
+    /// A new document would be created next to an unmanaged remote document
+    /// with the same title under the same parent: most likely the same
+    /// document, published from a device without this profile's state.
+    UnmanagedRemoteDuplicate,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -797,6 +801,13 @@ remote_title: None,
         .iter()
         .map(|document| (document.source_path.as_str(), document.title.as_str()))
         .collect::<BTreeMap<_, _>>();
+    overwritten_conflicts += guard_unmanaged_duplicates(
+        &mut actions,
+        &titles,
+        &listed,
+        &managed_ids,
+        conflict_policy,
+    );
     // A create's ID is only requested until Outline answers, and so is the
     // parent ID of a document placed under one; report neither as known.
     let created_paths = actions
@@ -939,6 +950,115 @@ fn remote_baseline(mapping: &OutlineDocumentMapping) -> RemoteBaseline<'_> {
             parent_document_id: snapshot.parent_document_id.as_deref(),
         },
     )
+}
+
+/// Turns each create of a new document into a conflict when an unmanaged,
+/// active remote document has the same title under the same parent, unless the
+/// conflict policy overwrites that path. Returns how many it let through.
+fn guard_unmanaged_duplicates(
+    actions: &mut [OutlinePublishAction],
+    titles: &BTreeMap<&str, &str>,
+    listed: &[super::OutlineRemoteDocument],
+    managed_ids: &BTreeSet<&str>,
+    conflict_policy: &OutlineConflictPolicy,
+) -> usize {
+    let mut unmanaged = BTreeMap::<(&str, Option<&str>), Vec<&super::OutlineRemoteDocument>>::new();
+    for document in listed {
+        if managed_ids.contains(document.id.as_str())
+            || document.archived_at.is_some()
+            || document.deleted_at.is_some()
+        {
+            continue;
+        }
+        unmanaged
+            .entry((
+                document.title.as_str(),
+                document.parent_document_id.as_deref(),
+            ))
+            .or_default()
+            .push(document);
+    }
+    // Where a planned create matched an existing document, its children are
+    // looked for under that document; parents come before their children,
+    // so repeat until no more match.
+    let mut matched = BTreeMap::<String, &super::OutlineRemoteDocument>::new();
+    loop {
+        let before = matched.len();
+        for action in actions.iter() {
+            if action.kind != OutlinePublishActionKind::Create || action.source_identity.is_some() {
+                continue;
+            }
+            let Some(path) = action.source_path.as_deref() else {
+                continue;
+            };
+            if matched.contains_key(path) {
+                continue;
+            }
+            let Some(title) = titles.get(path) else {
+                continue;
+            };
+            let parent = match action.parent_source_path.as_deref() {
+                Some(parent) if matched.contains_key(parent) => Some(matched[parent].id.as_str()),
+                _ => action.desired_parent_remote_id.as_deref(),
+            };
+            if let Some(existing) = unmanaged
+                .get(&(*title, parent))
+                .and_then(|documents| documents.first())
+            {
+                matched.insert(path.to_string(), existing);
+            }
+        }
+        if matched.len() == before {
+            break;
+        }
+    }
+    let mut overwritten = 0;
+    for action in actions.iter_mut() {
+        if action.kind != OutlinePublishActionKind::Create || action.source_identity.is_some() {
+            continue;
+        }
+        let Some(path) = action.source_path.clone() else {
+            continue;
+        };
+        let Some(existing) = matched.get(&path).copied() else {
+            continue;
+        };
+        let title = titles.get(path.as_str()).copied().unwrap_or_default();
+        if conflict_policy.overwrites(&path) {
+            overwritten += 1;
+            continue;
+        }
+        action.kind = OutlinePublishActionKind::Conflict;
+        action.reason = format!(
+            "Outline already has an unmanaged document `{}` titled {title:?} at this place; \
+             creating would duplicate it. Adopt it instead, or pass --overwrite-conflict to \
+             create a second one",
+            existing.id
+        );
+        action.conflict = Some(OutlineConflictDetail {
+            kind: OutlineConflictKind::UnmanagedRemoteDuplicate,
+            local: changed_conflict_side([
+                (true, OutlineConflictField::Content),
+                (true, OutlineConflictField::Title),
+                (true, OutlineConflictField::Parent),
+            ]),
+            remote: changed_conflict_side([
+                (true, OutlineConflictField::Content),
+                (true, OutlineConflictField::Title),
+                (true, OutlineConflictField::Parent),
+            ]),
+            base_content_hash: String::new(),
+            local_content_hash: None,
+            remote_content_hash: Some(content_hash(&existing.text)),
+            base_title: String::new(),
+            local_title: Some(title.to_string()),
+            remote_title: Some(existing.title.clone()),
+            base_parent_remote_id: None,
+            local_parent_remote_id: action.desired_parent_remote_id.clone(),
+            remote_parent_remote_id: existing.parent_document_id.clone(),
+        });
+    }
+    overwritten
 }
 
 fn conflict_side(state: OutlineConflictSideState) -> OutlineConflictSide {

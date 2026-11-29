@@ -2117,6 +2117,186 @@ mod tests {
     }
 
     #[test]
+    fn a_create_next_to_an_unmanaged_document_with_its_title_is_a_conflict() {
+        // A device without this profile's state would otherwise duplicate
+        // every document it published before.
+        let temp = tempdir().expect("temp dir");
+        let paths = VaultPaths::new(temp.path());
+        let api = MockApi::default();
+        let existing = OutlineRemoteDocument {
+            id: "published-elsewhere".to_string(),
+            title: "Home".to_string(),
+            text: "published from another device".to_string(),
+            collection_id: "collection".to_string(),
+            parent_document_id: None,
+            archived_at: None,
+            deleted_at: None,
+            revision: None,
+            updated_at: None,
+        };
+        api.documents
+            .borrow_mut()
+            .insert(existing.id.clone(), existing.clone());
+        let publication = plan(vec![
+            document("Home.md", "Home", "local", None),
+            document("Other.md", "Other", "other", None),
+        ]);
+
+        let dry = publish_outline(
+            &paths,
+            &api,
+            "wiki",
+            "collection",
+            &publication,
+            true,
+            false,
+        )
+        .expect("dry run");
+        assert_eq!(dry.conflicts, 1);
+        let conflict = dry
+            .plan
+            .actions
+            .iter()
+            .find(|action| action.kind == OutlinePublishActionKind::Conflict)
+            .expect("conflict action");
+        assert_eq!(conflict.source_path.as_deref(), Some("Home.md"));
+        assert!(
+            conflict.reason.contains("published-elsewhere"),
+            "{}",
+            conflict.reason
+        );
+        assert_eq!(
+            conflict.conflict.as_ref().map(|detail| detail.kind),
+            Some(super::super::OutlineConflictKind::UnmanagedRemoteDuplicate)
+        );
+
+        let live = publish_outline(
+            &paths,
+            &api,
+            "wiki",
+            "collection",
+            &publication,
+            false,
+            false,
+        )
+        .expect("live run reports the conflict");
+        assert!(!live.applied);
+        assert_eq!(api.documents.borrow().len(), 1, "nothing was created");
+
+        // Overwriting the conflict creates the second document deliberately.
+        let forced = publish_outline(
+            &paths,
+            &api,
+            "wiki",
+            "collection",
+            &publication,
+            false,
+            true,
+        )
+        .expect("forced run");
+        assert!(forced.applied);
+        assert_eq!(forced.plan.overwritten_conflicts, 1);
+        assert_eq!(
+            api.documents
+                .borrow()
+                .values()
+                .filter(|document| document.title == "Home")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn children_of_a_duplicate_are_matched_under_the_existing_document() {
+        let temp = tempdir().expect("temp dir");
+        let paths = VaultPaths::new(temp.path());
+        let api = MockApi::default();
+        for (id, title, parent) in [
+            ("remote-campaigns", "Campaigns", None),
+            ("remote-main", "Main", Some("remote-campaigns")),
+        ] {
+            api.documents.borrow_mut().insert(
+                id.to_string(),
+                OutlineRemoteDocument {
+                    id: id.to_string(),
+                    title: title.to_string(),
+                    text: "x".to_string(),
+                    collection_id: "collection".to_string(),
+                    parent_document_id: parent.map(str::to_string),
+                    archived_at: None,
+                    deleted_at: None,
+                    revision: None,
+                    updated_at: None,
+                },
+            );
+        }
+        let publication = plan(vec![
+            document("Campaigns.md", "Campaigns", "c", None),
+            document("Campaigns/Main.md", "Main", "m", Some("Campaigns.md")),
+            document("Campaigns/New.md", "New", "n", Some("Campaigns.md")),
+        ]);
+        let report = publish_outline(
+            &paths,
+            &api,
+            "wiki",
+            "collection",
+            &publication,
+            true,
+            false,
+        )
+        .expect("dry run");
+        let kinds = report
+            .plan
+            .actions
+            .iter()
+            .map(|action| (action.source_path.clone().unwrap_or_default(), action.kind))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(kinds["Campaigns.md"], OutlinePublishActionKind::Conflict);
+        assert_eq!(
+            kinds["Campaigns/Main.md"],
+            OutlinePublishActionKind::Conflict
+        );
+        assert_eq!(kinds["Campaigns/New.md"], OutlinePublishActionKind::Create);
+    }
+
+    #[test]
+    fn an_unmanaged_document_with_the_title_under_another_parent_is_no_conflict() {
+        let temp = tempdir().expect("temp dir");
+        let paths = VaultPaths::new(temp.path());
+        let api = MockApi::default();
+        let elsewhere = OutlineRemoteDocument {
+            id: "elsewhere".to_string(),
+            title: "Home".to_string(),
+            text: "x".to_string(),
+            collection_id: "collection".to_string(),
+            parent_document_id: Some("some-parent".to_string()),
+            archived_at: None,
+            deleted_at: None,
+            revision: None,
+            updated_at: None,
+        };
+        api.documents
+            .borrow_mut()
+            .insert(elsewhere.id.clone(), elsewhere);
+        let publication = plan(vec![document("Home.md", "Home", "local", None)]);
+        let report = publish_outline(
+            &paths,
+            &api,
+            "wiki",
+            "collection",
+            &publication,
+            true,
+            false,
+        )
+        .expect("dry run");
+        assert_eq!(report.conflicts, 0);
+        assert_eq!(
+            report.plan.actions[0].kind,
+            OutlinePublishActionKind::Create
+        );
+    }
+
+    #[test]
     fn push_never_touches_unmanaged_documents_in_the_same_collection() {
         let temp = tempdir().expect("temp dir");
         let paths = VaultPaths::new(temp.path());
@@ -2125,7 +2305,7 @@ mod tests {
         // same collection as the pushed notes.
         let foreign = OutlineRemoteDocument {
             id: "remote-gm".to_string(),
-            title: "Home".to_string(),
+            title: "GM Home".to_string(),
             text: "remote authored".to_string(),
             collection_id: "collection".to_string(),
             parent_document_id: None,
