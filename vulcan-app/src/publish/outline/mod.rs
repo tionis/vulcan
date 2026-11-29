@@ -5,7 +5,7 @@ mod client;
 mod collections;
 mod planner;
 mod publisher;
-mod shared_bindings;
+pub(crate) mod shared_bindings;
 mod state;
 
 #[cfg(feature = "web")]

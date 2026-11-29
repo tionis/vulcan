@@ -3577,6 +3577,7 @@ fn run_pull_command(
             .map_err(CliError::operation)?
             .flatten(),
         paths_from_scope_roots: route.is_some(),
+        shared_bindings: route.is_some_and(|route| route.shared_bindings),
         max_remote_documents: *max_documents,
         max_remote_content_bytes: *max_content_bytes,
         max_attachments: *max_attachments,

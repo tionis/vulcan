@@ -3,6 +3,7 @@ use crate::outline_markdown::{
     outline_document_links_to_obsidian, outline_to_obsidian_markdown,
     rewrite_markdown_link_destinations,
 };
+use crate::publish::outline::shared_bindings::OutlineSharedBindingsReport;
 use crate::publish::outline::{OutlineApi, OutlineRemoteDocument};
 use crate::AppError;
 use fs2::FileExt;
@@ -28,6 +29,9 @@ pub const DEFAULT_ATTACHMENT_MAX_BYTES: usize = 25 * 1024 * 1024;
 pub const DEFAULT_REMOTE_CONTENT_MAX_BYTES: usize = 256 * 1024 * 1024;
 pub const DEFAULT_ATTACHMENT_COUNT_MAX: usize = 10_000;
 pub const DEFAULT_TOTAL_ATTACHMENT_MAX_BYTES: usize = 1024 * 1024 * 1024;
+
+mod shared_bindings;
+pub use shared_bindings::outline_pull_shared_bindings_relative_path;
 
 static OUTLINE_ATTACHMENT_DESTINATION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:https?://[^/]+)?/api/attachments\.redirect(?:[/?#].*)?$")
@@ -66,6 +70,10 @@ pub struct OutlinePullOptions {
     /// and its children `<destination>/R/...`, without `R`'s remote
     /// ancestors. Integration routes use this.
     pub paths_from_scope_roots: bool,
+    /// Keep a committable copy of the mappings in
+    /// `.vulcan/bindings/outline-pull/<route>.json`; integration routes with
+    /// `shared_bindings = true` set it.
+    pub shared_bindings: bool,
     pub max_remote_documents: usize,
     pub max_remote_content_bytes: usize,
     pub max_attachments: usize,
@@ -86,6 +94,7 @@ impl Default for OutlinePullOptions {
             path_overrides: BTreeMap::new(),
             new_note_frontmatter: None,
             paths_from_scope_roots: false,
+            shared_bindings: false,
             max_remote_documents: 10_000,
             max_remote_content_bytes: DEFAULT_REMOTE_CONTENT_MAX_BYTES,
             max_attachments: DEFAULT_ATTACHMENT_COUNT_MAX,
@@ -299,6 +308,9 @@ pub struct OutlinePullReport {
     pub diagnostics: Vec<OutlinePullDiagnostic>,
     pub remote_capabilities: OutlinePullRemoteCapabilities,
     pub actions: Vec<OutlinePullAction>,
+    /// What the run did with the route's shared bindings, when enabled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_bindings: Option<OutlineSharedBindingsReport>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -1129,13 +1141,17 @@ pub fn pull_outline_with_options_progress_and_write_authorizer(
         None,
     );
     if dry_run {
-        let state = load_state(
+        let mut state = load_state(
             paths,
             profile,
             collection_id,
             &destination,
             options.connector_identity.as_deref(),
         )?;
+        let shared_bindings = options
+            .shared_bindings
+            .then(|| shared_bindings::load_shared_pull_bindings(paths, &mut state))
+            .transpose()?;
         let remote = api.list_collection_documents(collection_id)?;
         validate_remote_work_limit(&remote, options)?;
         let remote_capabilities = validate_remote_conformance(&remote, collection_id, false)?;
@@ -1154,7 +1170,7 @@ pub fn pull_outline_with_options_progress_and_write_authorizer(
             .incomplete_operation
             .as_ref()
             .map(|operation| operation.operation_id.clone());
-        let report = report(
+        let mut report = report(
             profile,
             collection_id,
             &destination,
@@ -1165,6 +1181,7 @@ pub fn pull_outline_with_options_progress_and_write_authorizer(
             remote_capabilities,
             actions,
         );
+        report.shared_bindings = shared_bindings;
         emit_pull_progress(
             on_progress,
             OutlinePullPhase::Completed,
@@ -1186,6 +1203,10 @@ pub fn pull_outline_with_options_progress_and_write_authorizer(
         &destination,
         options.connector_identity.as_deref(),
     )?;
+    let mut shared_bindings = options
+        .shared_bindings
+        .then(|| shared_bindings::load_shared_pull_bindings(paths, &mut state))
+        .transpose()?;
     let remote = api.list_collection_documents(collection_id)?;
     validate_remote_work_limit(&remote, options)?;
     let mut remote_capabilities = validate_remote_conformance(&remote, collection_id, false)?;
@@ -1208,7 +1229,7 @@ pub fn pull_outline_with_options_progress_and_write_authorizer(
             .incomplete_operation
             .as_ref()
             .map(|operation| operation.operation_id.clone());
-        return Ok(report(
+        let mut stopped = report(
             profile,
             collection_id,
             &destination,
@@ -1218,7 +1239,9 @@ pub fn pull_outline_with_options_progress_and_write_authorizer(
             state.incomplete_operation.is_some(),
             remote_capabilities,
             actions,
-        ));
+        );
+        stopped.shared_bindings = shared_bindings;
+        return Ok(stopped);
     }
     let verified_remote = api.list_collection_documents(collection_id)?;
     validate_remote_work_limit(&verified_remote, options)?;
@@ -1589,6 +1612,9 @@ pub fn pull_outline_with_options_progress_and_write_authorizer(
     state.last_completed_operation_id = Some(operation_id.clone());
     state.incomplete_operation = None;
     lock.save(&mut state)?;
+    if let Some(shared) = shared_bindings.as_mut() {
+        shared_bindings::write_shared_pull_bindings(paths, &state, shared)?;
+    }
     emit_pull_progress(
         on_progress,
         OutlinePullPhase::Scanning,
@@ -1597,7 +1623,7 @@ pub fn pull_outline_with_options_progress_and_write_authorizer(
         None,
         Some(&operation_id),
     );
-    let report = report(
+    let mut report = report(
         profile,
         collection_id,
         &destination,
@@ -1608,6 +1634,7 @@ pub fn pull_outline_with_options_progress_and_write_authorizer(
         remote_capabilities,
         actions,
     );
+    report.shared_bindings = shared_bindings;
     emit_pull_progress(
         on_progress,
         OutlinePullPhase::Completed,
@@ -2880,6 +2907,7 @@ fn report(
         diagnostics,
         remote_capabilities,
         actions,
+        shared_bindings: None,
     }
 }
 
@@ -3116,7 +3144,9 @@ fn mapping_base_content<'a>(
     let directory = current_snapshot_directory(paths, profile)?;
     let snapshot = snapshot_path(&directory, &mapping.last_remote_content_hash)?;
     let content = fs::read_to_string(snapshot).map_err(|_| {
-        AppError::operation("Outline pull state is missing a required base snapshot")
+        AppError::operation(
+            "Outline pull state is missing a required base snapshot (state seeded from shared bindings has none until this device pulls the document); keep the local note or overwrite it instead",
+        )
     })?;
     if content_hash(&content) != mapping.last_remote_content_hash {
         return Err(AppError::operation(
@@ -3330,7 +3360,9 @@ pub fn load_outline_pulled_paths(
     collection_id: &str,
 ) -> Result<BTreeMap<String, String>, AppError> {
     let Some(state) = read_state(paths, profile)? else {
-        return Ok(BTreeMap::new());
+        // Another device runs the route; its committed bindings still say
+        // which notes it pulled.
+        return shared_bindings::shared_pulled_paths(paths, profile, collection_id);
     };
     let destination = state.destination.clone();
     state.validate(profile, collection_id, &destination, None)?;
@@ -4027,6 +4059,130 @@ mod tests {
         .expect("idempotent pull");
         assert!(second.applied);
         assert_eq!(second.unchanged, 2);
+    }
+
+    fn copy_tree(from: &Path, to: &Path) {
+        fs::create_dir_all(to).expect("create directory");
+        for entry in fs::read_dir(from).expect("read directory") {
+            let entry = entry.expect("directory entry");
+            let target = to.join(entry.file_name());
+            if entry.file_type().expect("file type").is_dir() {
+                copy_tree(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), target).expect("copy file");
+            }
+        }
+    }
+
+    #[test]
+    fn shared_pull_bindings_let_another_device_continue_the_route() {
+        let options = OutlinePullOptions {
+            shared_bindings: true,
+            ..OutlinePullOptions::default()
+        };
+        let run =
+            |paths: &VaultPaths, api: &MockApi, dry_run, policy: &OutlinePullConflictPolicy| {
+                pull_outline_with_options_progress_and_write_authorizer(
+                    paths,
+                    api,
+                    "logs",
+                    "collection",
+                    "Logs",
+                    dry_run,
+                    policy,
+                    &options,
+                    &|_| Ok(()),
+                    &mut |_| {},
+                    &|| false,
+                )
+                .expect("pull")
+            };
+        let documents = vec![
+            document("parent", "Sessions", "[First](/doc/child)", None),
+            document("child", "First", "Notes\n", Some("parent")),
+        ];
+        let owner = tempdir().expect("owner vault");
+        let owner_paths = VaultPaths::new(owner.path());
+        initialize_vulcan_dir(&owner_paths).expect("initialize owner vault");
+        let first = run(
+            &owner_paths,
+            &api(documents.clone()),
+            false,
+            &OutlinePullConflictPolicy::abort(),
+        );
+        assert_eq!(first.created, 2);
+        let shared = first.shared_bindings.expect("shared bindings report");
+        assert!(shared.written);
+        assert_eq!(shared.path, ".vulcan/bindings/outline-pull/logs.json");
+        let text = fs::read_to_string(owner.path().join(&shared.path)).expect("bindings file");
+        assert!(text.contains("\"remote_document_id\": \"child\""), "{text}");
+        assert!(!text.contains("Notes"), "no document bodies: {text}");
+        // Pulling again changes nothing, so the file is not rewritten.
+        let again = run(
+            &owner_paths,
+            &api(documents.clone()),
+            false,
+            &OutlinePullConflictPolicy::abort(),
+        );
+        assert!(!again.shared_bindings.expect("report").written);
+
+        // A clone gets the notes and the bindings through Git, not the state.
+        let clone = tempdir().expect("clone vault");
+        let clone_paths = VaultPaths::new(clone.path());
+        initialize_vulcan_dir(&clone_paths).expect("initialize clone vault");
+        copy_tree(&owner.path().join("Logs"), &clone.path().join("Logs"));
+        copy_tree(
+            &owner.path().join(".vulcan/bindings"),
+            &clone.path().join(".vulcan/bindings"),
+        );
+        let pulled = load_outline_pulled_paths(&clone_paths, "logs", "collection")
+            .expect("pulled paths from bindings");
+        assert_eq!(
+            pulled.get("Logs/Sessions/First.md").map(String::as_str),
+            Some("child")
+        );
+
+        let dry = run(
+            &clone_paths,
+            &api(documents.clone()),
+            true,
+            &OutlinePullConflictPolicy::abort(),
+        );
+        assert!(dry.shared_bindings.expect("report").loaded);
+        assert_eq!((dry.created, dry.conflicts, dry.unchanged), (0, 0, 2));
+
+        // Edits on both sides are still a conflict there, and without a
+        // local base it says how to resolve instead of merging.
+        fs::write(clone.path().join("Logs/Sessions/First.md"), "Local edit\n").expect("local edit");
+        let changed = vec![
+            documents[0].clone(),
+            document("child", "First", "Remote edit\n", Some("parent")),
+        ];
+        let conflicted = run(
+            &clone_paths,
+            &api(changed.clone()),
+            true,
+            &OutlinePullConflictPolicy::abort(),
+        );
+        assert_eq!(conflicted.conflicts, 1);
+        let error = pull_outline_with_options_progress_and_write_authorizer(
+            &clone_paths,
+            &api(changed),
+            "logs",
+            "collection",
+            "Logs",
+            true,
+            &OutlinePullConflictPolicy::markers_all(),
+            &options,
+            &|_| Ok(()),
+            &mut |_| {},
+            &|| false,
+        )
+        .expect_err("no base to merge with");
+        assert!(
+            error.to_string().contains("seeded from shared bindings"),
+            "{error}"
+        );
     }
 
     #[test]

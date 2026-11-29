@@ -352,7 +352,9 @@ The last step commits to `main` whichever commit was published: CI is the only w
 
 To start CI publishing for a profile that a device already published, enable `shared_bindings` on that device, run one live publish there (with nothing to change it only writes the file), commit the file, and then set `owner_device` to the runner. Starting from no state at all, run `--adopt-unmanaged` once from the runner instead.
 
-Limits: only publish mappings are shared. A pull route's state stays on the device that runs the route. Without it, links to the documents the route pulled resolve only for documents listed in the route's `document_bindings` (which live in the shared config); CI redacts the rest. Bind the pulled documents your published notes link to, or publish those profiles from the route's owner. Attachment uploads are shared like documents.
+Pull routes share their state the same way. Set `shared_bindings = true` on the route (`[integrations.routes.<name>]`), and a live pull keeps a committable copy of its mappings in `.vulcan/bindings/outline-pull/<route>.json`: note and attachment paths, Outline document IDs and attachment URLs, titles, revisions, and content hashes, but no document bodies. Every run of the route loads it before planning, so another device or a CI runner continues where the route's last runner stopped instead of treating the pulled notes as collisions, and a publish on a device without the route's state still links to every note the route pulled. Without the file, those links resolve only for documents listed in the route's `document_bindings`; CI redacts the rest. Conflicts are detected the same everywhere, but writing conflict markers needs the diff3 base, which stays device-local: a device that took the route over from the file keeps the local note or overwrites it until it has pulled the document itself. Give the route an `owner_device` as well, so one device or runner pulls at a time.
+
+Attachment uploads are shared like documents.
 
 ## Audience-safe publication
 

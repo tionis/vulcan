@@ -65,7 +65,7 @@ fn absolute_path(paths: &VaultPaths, profile: &str) -> PathBuf {
         .join(outline_shared_bindings_relative_path(profile))
 }
 
-fn slash_path(path: &Path) -> String {
+pub(crate) fn slash_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
@@ -120,7 +120,7 @@ fn render(state: &OutlinePublishState) -> Result<String, AppError> {
 }
 
 /// Whether Git ignores `relative` in the vault's work tree; `None` outside Git.
-fn ignored_by_git(paths: &VaultPaths, relative: &Path) -> Option<bool> {
+pub(crate) fn ignored_by_git(paths: &VaultPaths, relative: &Path) -> Option<bool> {
     let output = Command::new("git")
         .arg("-C")
         .arg(paths.vault_root())
@@ -199,6 +199,22 @@ pub(crate) fn load_shared_bindings(
     Ok(report)
 }
 
+/// Atomically replaces `path` with `text` unless it already holds exactly
+/// that; whether it wrote.
+pub(crate) fn write_if_changed(path: &Path, text: &str) -> Result<bool, AppError> {
+    if fs::read_to_string(path).ok().as_deref() == Some(text) {
+        return Ok(false);
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| AppError::operation("shared bindings path has no parent"))?;
+    fs::create_dir_all(parent).map_err(AppError::operation)?;
+    let temporary = path.with_extension("json.tmp");
+    fs::write(&temporary, text.as_bytes()).map_err(AppError::operation)?;
+    fs::rename(&temporary, path).map_err(AppError::operation)?;
+    Ok(true)
+}
+
 /// Rewrites the shared bindings after a successful live run, when they
 /// changed, and notes whether Git would ignore them.
 pub(crate) fn write_shared_bindings(
@@ -206,19 +222,7 @@ pub(crate) fn write_shared_bindings(
     state: &OutlinePublishState,
     report: &mut OutlineSharedBindingsReport,
 ) -> Result<(), AppError> {
-    let path = absolute_path(paths, &state.profile);
-    let text = render(state)?;
-    let current = fs::read_to_string(&path).ok();
-    if current.as_deref() != Some(text.as_str()) {
-        let parent = path
-            .parent()
-            .ok_or_else(|| AppError::operation("shared bindings path has no parent"))?;
-        fs::create_dir_all(parent).map_err(AppError::operation)?;
-        let temporary = path.with_extension("json.tmp");
-        fs::write(&temporary, text.as_bytes()).map_err(AppError::operation)?;
-        fs::rename(&temporary, &path).map_err(AppError::operation)?;
-        report.written = true;
-    }
+    report.written = write_if_changed(&absolute_path(paths, &state.profile), &render(state)?)?;
     report.ignored_by_git = ignored_by_git(
         paths,
         &outline_shared_bindings_relative_path(&state.profile),

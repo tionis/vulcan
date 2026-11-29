@@ -2886,6 +2886,12 @@ pub struct IntegrationRouteConfig {
     /// frontmatter on every pull.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pull_properties: BTreeMap<String, serde_json::Value>,
+    /// Keep a committable copy of the route's pull mappings in
+    /// `.vulcan/bindings/outline-pull/<route>.json`, so another device or a
+    /// CI clone can take the route over and publications there link to the
+    /// notes it pulled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared_bindings: bool,
 }
 
 impl Default for IntegrationRouteConfig {
@@ -2915,6 +2921,7 @@ impl Default for IntegrationRouteConfig {
             owner_device: None,
             permissions: None,
             pull_properties: BTreeMap::new(),
+            shared_bindings: false,
         }
     }
 }

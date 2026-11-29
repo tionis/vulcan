@@ -1481,6 +1481,7 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
     for (key, default) in [
         ("integrations.routes.<name>.apply_remote_moves", false),
         ("integrations.routes.<name>.enabled", true),
+        ("integrations.routes.<name>.shared_bindings", false),
     ] {
         push(
             key,

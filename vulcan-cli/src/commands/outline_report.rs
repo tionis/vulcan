@@ -430,23 +430,7 @@ mod reports {
             );
         }
         if let Some(shared) = &report.shared_bindings {
-            if let Some(reason) = &shared.not_loaded_reason {
-                let _ = writeln!(out, "Shared bindings {} not loaded: {reason}.", shared.path);
-            }
-            if shared.written {
-                let _ = writeln!(
-                    out,
-                    "Wrote shared bindings to {}; commit it so other devices and CI publish the same documents.",
-                    shared.path
-                );
-            }
-            if shared.ignored_by_git == Some(true) {
-                let _ = writeln!(
-                    out,
-                    "warning: Git ignores {}; add `!bindings/` and `!bindings/**` to .vulcan/.gitignore.",
-                    shared.path
-                );
-            }
+            render_shared_bindings(out, shared, "publish the same documents");
         }
         let unmanaged = report.plan.unmanaged_remote_documents;
         if unmanaged > 0 {
@@ -636,6 +620,32 @@ mod reports {
     }
 
     /// What a pull kept or skipped, and its operation when it matters.
+    /// What a run did with its shared bindings file, and what `purpose` the
+    /// commit serves.
+    fn render_shared_bindings(
+        out: &mut String,
+        shared: &vulcan_app::publish::outline::OutlineSharedBindingsReport,
+        purpose: &str,
+    ) {
+        if let Some(reason) = &shared.not_loaded_reason {
+            let _ = writeln!(out, "Shared bindings {} not loaded: {reason}.", shared.path);
+        }
+        if shared.written {
+            let _ = writeln!(
+                out,
+                "Wrote shared bindings to {}; commit it so other devices and CI {purpose}.",
+                shared.path
+            );
+        }
+        if shared.ignored_by_git == Some(true) {
+            let _ = writeln!(
+                out,
+                "warning: Git ignores {}; add `!bindings/` and `!bindings/**` to .vulcan/.gitignore.",
+                shared.path
+            );
+        }
+    }
+
     fn render_pull_notes(out: &mut String, report: &OutlinePullReport, verbosity: Verbosity) {
         let kept = report
             .remote_missing
@@ -670,6 +680,9 @@ mod reports {
                     "were"
                 }
             );
+        }
+        if let Some(shared) = &report.shared_bindings {
+            render_shared_bindings(out, shared, "continue from the same pulled notes");
         }
         if let Some(operation) = report.operation_id.as_deref() {
             if report.resumed_operation || report.conflicts > 0 || verbosity.is_verbose() {
@@ -945,7 +958,35 @@ mod reports {
                     snapshot_relisted: true,
                 },
                 actions,
+                shared_bindings: None,
             }
+        }
+
+        #[test]
+        fn a_pull_says_when_it_wrote_shared_bindings() {
+            let mut report = pull_report(Vec::new());
+            report.dry_run = false;
+            report.applied = true;
+            report.shared_bindings =
+                Some(vulcan_app::publish::outline::OutlineSharedBindingsReport {
+                    path: ".vulcan/bindings/outline-pull/logs.json".to_string(),
+                    loaded: true,
+                    written: true,
+                    not_loaded_reason: None,
+                    ignored_by_git: Some(true),
+                });
+            let rendered =
+                render_pull_report(&report, OutputFormat::Human, Verbosity::Normal, plain());
+            assert!(
+                rendered.contains(
+                    "Wrote shared bindings to .vulcan/bindings/outline-pull/logs.json; commit it so other devices and CI continue from the same pulled notes.\n"
+                ),
+                "{rendered}"
+            );
+            assert!(
+                rendered.contains("warning: Git ignores .vulcan/bindings/outline-pull/logs.json;"),
+                "{rendered}"
+            );
         }
 
         #[test]
