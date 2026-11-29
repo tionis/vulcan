@@ -1258,7 +1258,7 @@ DataviewJS runs in the embedded JavaScript runtime, which every build includes. 
 
 **Sandboxed evaluation:**
 - Use the shared embedded QuickJS runtime ([rquickjs](https://github.com/DelSkayn/rquickjs)); §17c records why it was chosen over Boa and V8.
-- Sandbox constraints follow the §17c tiers. DataviewJS blocks run at the configured default tier (`strict` unless changed): indexed vault reads such as `dv.pages()` and `dv.page()` work, raw file reads (`dv.io.load()`, `dv.io.csv()`, `dv.view()`) and vault writes need `fs`, network access needs `net`, and resource limits (timeout, memory, stack) apply at every tier except `none`. No `eval` of external scripts.
+- Sandbox constraints follow the §17c tiers. DataviewJS blocks run at the configured default tier (`strict` unless changed): indexed vault reads such as `dv.pages()` and `dv.page()` work, raw file reads (`dv.io.load()`, `dv.io.csv()`) and vault writes need `fs`; vault code loads at every tier within the read permissions (`dv.view()` views, CustomJS classes; `.js` files only), network access needs `net`, and resource limits (timeout, memory, stack) apply at every tier except `none`. No `eval` of external scripts.
 - Provide a `dv` API object that proxies to Vulcan's query engine:
 
   **Query methods:**
@@ -1292,7 +1292,7 @@ DataviewJS runs in the embedded JavaScript runtime, which every build includes. 
   - `dv.io.normalize(path, [originFile])` — resolve a vault-relative path
 
   **View loading:**
-  - `dv.view(path, [input])` — load and execute an external JS file from the vault, as an async function when it uses `await`, returning a promise. `path` is relative to vault root. Optional `input` object is available to the loaded script. Associated CSS file (`<path>.css`) is loaded if present. Vault-boundary enforcement applies (cannot load from outside vault).
+  - `dv.view(name, [input])` — as Dataview: run `name.js`, else `name/view.js`, found as a link from the current note, as a function of `dv` and `input` (wrapped in an async function when it uses `await`, whose return value Dataview drops), returning a promise. A returned value renders; a missing view or a failure shows Dataview's error box in place, while a syntax error fails the block. `view.css` is not applied yet. Vault-boundary and read-permission enforcement apply.
 
   **Utility methods:**
   - `dv.date(input)`, `dv.duration(input)` — type constructors matching DQL

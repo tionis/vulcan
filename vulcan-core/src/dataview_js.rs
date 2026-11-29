@@ -4795,6 +4795,29 @@ function buildDvFunctions(dv) {
 }
 
 const __vulcanPrivateEval = globalThis.eval;
+const __vulcanPrivateFunction = globalThis.Function;
+
+// Dataview's renderErrorPre.
+function __vulcanErrorBox(message) {
+  const text = String(message);
+  __vulcan_emit(
+    JSON.stringify({ kind: "html", html: `<pre class="dataview dataview-error">${__vulcanEscapeHtml(text)}</pre>`, text })
+  );
+}
+
+// What a dv.view() returned, rendered as Dataview's renderValue does with
+// lists expanded.
+function __vulcanRenderViewResult(result) {
+  if (result instanceof VulcanNode) {
+    dv.container.appendChild(result);
+  } else if (result instanceof DataArray || Array.isArray(result)) {
+    dv.list(result);
+  } else if (result && typeof result === "object" && Object.getPrototypeOf(result) === Object.prototype) {
+    dv.list(Object.entries(result).map(([key, value]) => `${key}: ${__vulcanValueToString(value)}`));
+  } else {
+    dv.span(__vulcanValueToString(result));
+  }
+}
 
 const dv = {
   pages(source) {
@@ -4911,16 +4934,34 @@ const dv = {
     },
   },
   // Dataview runs a view as an async function when it uses `await`.
-  async view(path, input) {
-    const source = __vulcan_load_view(path);
-    const previousInput = globalThis.input;
+  // As Dataview: `name.js`, else `name/view.js`, found as a link from this
+  // note, runs as a function of `dv` and `input`; what it returns renders,
+  // and a missing view or a failure shows an error box in its place.
+  async view(viewName, input) {
+    const simplePath = `${viewName}.js`;
+    const complexPath = `${viewName}/view.js`;
+    const origin = dv.currentFilePath || null;
+    // A link naming a folder resolves only to a file in that folder, never
+    // to a namesake elsewhere (`missing/view.js` is not `views/card/view.js`).
+    const resolve = (target) => {
+      const path = __vulcan_resolve_link_path(target, origin);
+      const wanted = target.replace(/^\/+/, "").toLowerCase();
+      return path && (!wanted.includes("/") || `/${path.toLowerCase()}`.endsWith(`/${wanted}`)) ? path : null;
+    };
+    const path = resolve(simplePath) ?? resolve(complexPath);
+    if (!path) {
+      __vulcanErrorBox(`Dataview: custom view not found for '${simplePath}' or '${complexPath}'.`);
+      return;
+    }
+    let contents = __vulcan_load_view(path);
+    if (contents.includes("await")) contents = "(async () => { " + contents + " })()";
+    contents += `\n//# sourceURL=${path}`;
+    const func = new __vulcanPrivateFunction("dv", "input", contents);
     try {
-      globalThis.input = input ?? null;
-      return await __vulcanPrivateEval(
-        source.includes("await") ? `(async () => {${source}\n})()` : source
-      );
-    } finally {
-      globalThis.input = previousInput;
+      const result = await Promise.resolve(func(dv, input));
+      if (result) __vulcanRenderViewResult(result);
+    } catch (error) {
+      __vulcanErrorBox(`Dataview: Failed to execute view '${path}'.\n\n${error}`);
     }
   },
   array(raw) {
@@ -6380,6 +6421,7 @@ __vulcanRegisterHelp(
   dv.markdownList(values)  — render values as Markdown list text
   await dv.io.csv(path)    — load a CSV file as DataArray
   await dv.io.load(path)   — load a file as raw text
+  await dv.view(name, input) — run name.js or name/view.js with dv and input
   dv.func.*                — DataviewJS utility functions (date, duration, etc.)
   dv.luxon.*               — Luxon DateTime and Duration classes
 
@@ -7824,13 +7866,8 @@ globalThis._error = undefined;
             .set(
                 "__vulcan_load_view",
                 Func::from(move |ctx: Ctx<'_>, path: String| {
-                    read_text_file(
-                        &view_state,
-                        &path,
-                        view_state.current_file.as_deref(),
-                        "dv.view()",
-                    )
-                    .map_err(|error| Exception::throw_message(&ctx, &error.to_string()))
+                    read_view_file(&view_state, &path)
+                        .map_err(|error| Exception::throw_message(&ctx, &error.to_string()))
                 }),
             )
             .map_err(|error| DataviewJsError::Message(error.to_string()))?;
@@ -10309,6 +10346,28 @@ globalThis._error = undefined;
             .map_err(|error| DataviewJsError::Message(error.to_string()))
     }
 
+    /// A `dv.view()` script. Views are code, as `CustomJS` classes are, so
+    /// they load at every sandbox tier, within the read permissions; only
+    /// `.js` files load, so this reads no other vault content.
+    fn read_view_file(state: &JsEvalState, path: &str) -> Result<String, DataviewJsError> {
+        let normalized = normalize_vault_path(state.paths.vault_root(), path, None, false)?;
+        if Path::new(&normalized)
+            .extension()
+            .is_none_or(|extension| extension != "js")
+        {
+            return Err(DataviewJsError::Message(format!(
+                "dv.view() loads .js files only, not {normalized}"
+            )));
+        }
+        if let Some(permissions) = state.permissions.as_ref() {
+            permissions
+                .check_read_path(&normalized)
+                .map_err(|error| DataviewJsError::Message(error.to_string()))?;
+        }
+        secure_read_to_string(state.paths.vault_root(), Path::new(&normalized))
+            .map_err(|error| DataviewJsError::Message(error.to_string()))
+    }
+
     fn read_csv_file(
         state: &JsEvalState,
         path: &str,
@@ -11094,7 +11153,7 @@ globalThis._error = undefined;
                 (async () => {
                   const rows = await dv.io.csv("data/owners.csv");
                   dv.paragraph(rows.where((row) => row.role === "editor").name.array().join(", "));
-                  await dv.view("views/status-table.js", { title: "Statuses" });
+                  await dv.view("views/status-table", { title: "Statuses" });
                 })();
                 "#,
                 Some("Dashboard.md"),
@@ -11950,7 +12009,7 @@ globalThis._error = undefined;
             let handled = evaluate_dataview_js_with_options(
                 &paths,
                 "dv.tryQuery('NOT A QUERY').catch(() => dv.paragraph('caught'));\n\
-                 dv.view('views/awaiting.js', { prefix: 'lines: ' });",
+                 dv.view('views/awaiting', { prefix: 'lines: ' });",
                 Some("Dashboard.md"),
                 options(),
             )
@@ -13415,6 +13474,72 @@ cpu_limit_ms = 25
                     DataviewJsOutput::Html {
                         html: "<div><span>inside</span><h3>H</h3></div>".to_string(),
                         text: "insideH".to_string(),
+                    },
+                ]
+            );
+        }
+
+        /// `dv.view` as Dataview's: `name.js`, else `name/view.js`, found
+        /// as a link; the script is a function of `dv` and `input` whose
+        /// return value renders; failures show an error box in place.
+        /// Views are code and load in the strict sandbox, as `CustomJS` does.
+        #[test]
+        fn views_resolve_run_and_report_as_in_dataview() {
+            let temp_dir = tempdir().expect("temp dir should be created");
+            let vault_root = temp_dir.path().join("vault");
+            for dir in [".vulcan", "views/card", "deep/scripts"] {
+                fs::create_dir_all(vault_root.join(dir)).unwrap();
+            }
+            fs::write(vault_root.join("Note.md"), "# Note\n").unwrap();
+            fs::write(
+                vault_root.join("views/card/view.js"),
+                "dv.paragraph('card ' + input.n); return ['a', 'b'];",
+            )
+            .unwrap();
+            fs::write(
+                vault_root.join("deep/scripts/hello.js"),
+                // Dataview runs an awaiting view without returning its value.
+                "await Promise.resolve(); dv.span(`hello ${input}`); return 'lost';",
+            )
+            .unwrap();
+            fs::write(
+                vault_root.join("views/broken.js"),
+                "throw new Error('nope');",
+            )
+            .unwrap();
+            let paths = VaultPaths::new(&vault_root);
+            scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+            let session =
+                DataviewJsSession::new(&paths, Some("Note.md"), DataviewJsEvalOptions::default())
+                    .expect("session should initialize");
+            let outputs = session
+                .evaluate_block(
+                    "await dv.view('views/card', { n: 1 });
+                     await dv.view('views/broken');
+                     await dv.view('missing');
+                     await dv.view('hello', 'you');",
+                )
+                .expect("block evaluates")
+                .outputs;
+            let error_box = |text: &str| DataviewJsOutput::Html {
+                html: format!("<pre class=\"dataview dataview-error\">{text}</pre>"),
+                text: text.to_string(),
+            };
+            assert_eq!(
+                outputs,
+                vec![
+                    DataviewJsOutput::Paragraph {
+                        text: "card 1".to_string()
+                    },
+                    DataviewJsOutput::List {
+                        items: vec![Value::from("a"), Value::from("b")]
+                    },
+                    error_box("Dataview: Failed to execute view 'views/broken.js'.\n\nError: nope"),
+                    error_box(
+                        "Dataview: custom view not found for 'missing.js' or 'missing/view.js'."
+                    ),
+                    DataviewJsOutput::Span {
+                        text: "hello you".to_string()
                     },
                 ]
             );

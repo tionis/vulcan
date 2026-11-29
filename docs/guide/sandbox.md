@@ -19,7 +19,9 @@ active permission profile or bypasses trust.
 
 The levels are cumulative for vault and network capabilities:
 
-- `strict` supports pure computation and read helpers backed by indexed vault data.
+- `strict` supports pure computation and read helpers backed by indexed vault data. Vault
+  JavaScript that scripts load as code, CustomJS classes and `dv.view()` views (`.js` files only),
+  loads at every level, within the permission profile's readable paths.
 - `fs` adds write APIs such as `vault.create()`, `vault.patch()`, and `vault.transaction()`.
 - `net` adds `web.search()` and `web.fetch()`.
 - `none` exposes the full runtime surface, including `host`, and removes the QuickJS memory,
