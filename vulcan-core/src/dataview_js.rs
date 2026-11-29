@@ -2387,10 +2387,10 @@ function __vulcanContains(haystack, needle, { insensitive = false, exact = false
         : __vulcanContains(item, needle, { insensitive, exact })
     );
   }
-  if (haystack && typeof haystack === "object") {
-    return Object.values(haystack).some((item) =>
-      __vulcanContains(item, needle, { insensitive, exact })
-    );
+  // As Dataview: a plain object contains its keys; other objects (links,
+  // dates) compare for equality.
+  if (haystack && typeof haystack === "object" && Object.getPrototypeOf(haystack) === Object.prototype) {
+    return typeof needle === "string" ? needle in haystack : dv.equal(haystack, needle);
   }
   if (typeof haystack === "string") {
     const left = insensitive ? haystack.toLowerCase() : haystack;
@@ -4494,8 +4494,13 @@ function buildDvFunctions(dv) {
           if (typeof text !== "string" || needle == null) {
             return text == null ? null : null;
           }
-          const parts = text.split(String(needle));
-          return maxParts == null ? parts : parts.slice(0, Number(maxParts));
+          // As Dataview: the delimiter is a regular expression, and
+          // unmatched capture groups become empty strings.
+          const parts = text.split(
+            new RegExp(String(needle)),
+            maxParts == null ? undefined : Number(maxParts)
+          );
+          return parts.map((part) => part || "");
         },
         { secondVector: false, thirdVector: false }
       );
@@ -4519,8 +4524,12 @@ function buildDvFunctions(dv) {
         pattern,
         value,
         (regexSource, text) => {
+          // As Dataview: false when either side is null.
+          if (regexSource == null || text == null) {
+            return false;
+          }
           if (typeof text !== "string") {
-            return text == null ? null : null;
+            return null;
           }
           const regex = __vulcanRegex(regexSource);
           return regex == null ? null : regex.test(text);
@@ -4533,12 +4542,20 @@ function buildDvFunctions(dv) {
         pattern,
         value,
         (regexSource, text) => {
-          if (typeof text !== "string") {
-            return text == null ? null : null;
+          // As Dataview: whether the whole text matches (a pattern with
+          // neither `^` nor `$` is anchored at both ends), false for null.
+          if (regexSource == null || text == null) {
+            return false;
           }
-          const regex = __vulcanRegex(regexSource);
-          const match = regex == null ? null : text.match(regex);
-          return match == null ? null : Array.from(match);
+          if (typeof text !== "string" || typeof regexSource !== "string") {
+            return null;
+          }
+          const anchored =
+            !regexSource.startsWith("^") && !regexSource.endsWith("$")
+              ? `^${regexSource}$`
+              : regexSource;
+          const regex = __vulcanRegex(anchored);
+          return regex == null ? null : regex.test(text);
         },
         { leftVector: false }
       );
@@ -4552,8 +4569,14 @@ function buildDvFunctions(dv) {
           if (typeof text !== "string" || output == null) {
             return text == null ? null : null;
           }
-          const regex = __vulcanRegex(regexSource);
-          return regex == null ? null : text.replace(regex, String(output));
+          // As Dataview: every match, and an invalid pattern is an error.
+          let regex;
+          try {
+            regex = new RegExp(regexSource, "g");
+          } catch {
+            throw new Error(`Invalid regexp '${regexSource}' in regexreplace`);
+          }
+          return text.replace(regex, String(output));
         },
         { secondVector: false, thirdVector: false }
       );
@@ -13336,6 +13359,56 @@ cpu_limit_ms = 25
                 }
                 other => panic!("expected table output, got {other:?}"),
             }
+        }
+
+        /// `dv.func` string and container functions as Dataview's
+        /// `functions.ts` defines them.
+        #[test]
+        fn dv_func_regex_split_and_contains_follow_dataview() {
+            let temp_dir = tempdir().expect("temp dir should be created");
+            let vault_root = temp_dir.path().join("vault");
+            fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+            fs::write(vault_root.join("Note.md"), "# Note\n").unwrap();
+            let paths = VaultPaths::new(&vault_root);
+            scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+            let result = evaluate_dataview_js(
+                &paths,
+                r#"({
+                  matchPart: dv.func.regexmatch("a", "cat"),
+                  matchWhole: dv.func.regexmatch("c.t", "cat"),
+                  matchAnchored: dv.func.regexmatch("^c", "cat"),
+                  matchNull: dv.func.regexmatch("a", null),
+                  testNull: dv.func.regextest(null, "a"),
+                  replaceAll: dv.func.regexreplace("a-b-c", "-", "+"),
+                  replaceInvalid: (() => { try { dv.func.regexreplace("a", "(", "x"); return "no error"; } catch (error) { return error.message; } })(),
+                  splitRegex: dv.func.split("a1b22c", "[0-9]+"),
+                  splitLimit: dv.func.split("a,b,c", ",", 2),
+                  splitGroup: dv.func.split("a-b", "(x)?-"),
+                  objectKey: dv.func.contains({ due: 1 }, "due"),
+                  objectValue: dv.func.contains({ due: "x" }, "x"),
+                  linkText: dv.func.contains(dv.fileLink("Note"), "Note"),
+                })"#,
+                Some("Note.md"),
+            )
+            .expect("evaluates");
+            assert_eq!(
+                result.value,
+                Some(serde_json::json!({
+                    "matchPart": false,
+                    "matchWhole": true,
+                    "matchAnchored": true,
+                    "matchNull": false,
+                    "testNull": false,
+                    "replaceAll": "a+b+c",
+                    "replaceInvalid": "Invalid regexp '(' in regexreplace",
+                    "splitRegex": ["a", "b", "c"],
+                    "splitLimit": ["a", "b"],
+                    "splitGroup": ["a", "", "b"],
+                    "objectKey": true,
+                    "objectValue": false,
+                    "linkText": false,
+                }))
+            );
         }
 
         #[test]
