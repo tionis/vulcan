@@ -276,3 +276,269 @@ mod tests {
         assert_eq!(separator, "| --- | --- | --- |");
     }
 }
+
+/// One table cell: its plain text, which sets the column width, and how it
+/// shows (the same text, possibly with ANSI styling).
+pub(crate) struct Cell {
+    pub(crate) text: String,
+    pub(crate) styled: String,
+}
+
+impl Cell {
+    pub(crate) fn plain(text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self {
+            styled: text.clone(),
+            text,
+        }
+    }
+
+    pub(crate) fn styled(text: impl Into<String>, style: impl FnOnce(&str) -> String) -> Self {
+        let text = text.into();
+        Self {
+            styled: style(&text),
+            text,
+        }
+    }
+}
+
+/// Left-aligned columns two spaces apart, widths by display width; the last
+/// column is not padded.
+pub(crate) fn render_table(
+    out: &mut String,
+    headers: &[&str],
+    rows: &[Vec<Cell>],
+    no_header: bool,
+    palette: crate::AnsiPalette,
+) {
+    use unicode_width::UnicodeWidthStr;
+    let mut widths = headers
+        .iter()
+        .map(|header| if no_header { 0 } else { header.width() })
+        .collect::<Vec<_>>();
+    for row in rows {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.text.width());
+        }
+    }
+    let last = headers.len() - 1;
+    let line = |cells: Vec<(String, usize)>| {
+        let mut line = String::new();
+        for (index, (styled, text_width)) in cells.into_iter().enumerate() {
+            line.push_str(&styled);
+            if index < last {
+                line.push_str(&" ".repeat(widths[index] - text_width + 2));
+            }
+        }
+        line.trim_end().to_string() + "\n"
+    };
+    if !no_header {
+        out.push_str(&line(
+            headers
+                .iter()
+                .map(|header| (palette.bold(header), header.width()))
+                .collect(),
+        ));
+    }
+    for row in rows {
+        out.push_str(&line(
+            row.iter()
+                .map(|cell| (cell.styled.clone(), cell.text.width()))
+                .collect(),
+        ));
+    }
+}
+
+/// A Markdown table of the cells' plain text.
+pub(crate) fn render_markdown_table(out: &mut String, headers: &[&str], rows: &[Vec<Cell>]) {
+    let headers = headers.iter().map(ToString::to_string).collect::<Vec<_>>();
+    for line in markdown_table_header_lines(&headers, headers.len()) {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    for row in rows {
+        out.push_str(&markdown_table_row(
+            row.iter().map(|cell| cell.text.as_str()),
+            headers.len(),
+        ));
+        out.push('\n');
+    }
+}
+
+/// A table for human output, or a Markdown table for `--output markdown`.
+pub(crate) fn render_table_for(
+    output: crate::OutputFormat,
+    out: &mut String,
+    headers: &[&str],
+    rows: &[Vec<Cell>],
+    palette: crate::AnsiPalette,
+) {
+    if output == crate::OutputFormat::Markdown {
+        render_markdown_table(out, headers, rows);
+    } else {
+        render_table(out, headers, rows, false, palette);
+    }
+}
+
+/// Candidates close to `name` (a prefix either way, containing a name of three
+/// or more characters, or at most two edits away), closest first.
+pub(crate) fn close_matches<'a>(
+    name: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+) -> Vec<&'a str> {
+    let mut close = candidates
+        .into_iter()
+        .filter(|candidate| {
+            candidate.starts_with(name)
+                || name.starts_with(*candidate)
+                || (name.chars().count() >= 3 && candidate.contains(name))
+                || edit_distance(name, candidate) <= 2
+        })
+        .collect::<Vec<_>>();
+    close.sort_by_key(|candidate| (edit_distance(name, candidate), *candidate));
+    close.dedup();
+    close
+}
+
+/// "did you mean `x`?" for up to three close matches, or `None`.
+pub(crate) fn did_you_mean(close: &[&str]) -> Option<String> {
+    match close {
+        [] => None,
+        [one] => Some(format!("did you mean `{one}`?")),
+        several => Some(format!(
+            "did you mean one of {}?",
+            several
+                .iter()
+                .take(3)
+                .map(|candidate| format!("`{candidate}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+/// "<what> `<name>` does not exist", followed by close matches, or by the
+/// configured names when there are only a few, or by `hint`.
+pub(crate) fn unknown_name_message<'a>(
+    what: &str,
+    name: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+    hint: &str,
+) -> String {
+    let candidates = candidates.into_iter().collect::<Vec<_>>();
+    let mut message = format!("{what} `{name}` does not exist");
+    if let Some(suggestion) = did_you_mean(&close_matches(name, candidates.iter().copied())) {
+        message.push_str("; ");
+        message.push_str(&suggestion);
+    } else if candidates.is_empty() {
+        message.push_str("; none are configured");
+    } else if candidates.len() <= 8 {
+        message.push_str("; configured: ");
+        message.push_str(
+            &candidates
+                .iter()
+                .map(|candidate| format!("`{candidate}`"))
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+    } else if !hint.is_empty() {
+        message.push_str("; ");
+        message.push_str(hint);
+    }
+    message
+}
+
+/// Levenshtein distance over characters.
+pub(crate) fn edit_distance(left: &str, right: &str) -> usize {
+    let right = right.chars().collect::<Vec<_>>();
+    let mut previous = (0..=right.len()).collect::<Vec<_>>();
+    for (i, left_char) in left.chars().enumerate() {
+        let mut current = vec![i + 1];
+        for (j, right_char) in right.iter().enumerate() {
+            let substitution = previous[j] + usize::from(left_char != *right_char);
+            current.push(substitution.min(previous[j + 1] + 1).min(current[j] + 1));
+        }
+        previous = current;
+    }
+    previous[right.len()]
+}
+
+#[cfg(test)]
+mod table_tests {
+    use super::*;
+
+    #[test]
+    fn edit_distance_counts_single_character_edits() {
+        assert_eq!(edit_distance("saga", "saga"), 0);
+        assert_eq!(edit_distance("sag", "saga"), 1);
+        assert_eq!(edit_distance("kitten", "sitting"), 3);
+        assert_eq!(edit_distance("", "abc"), 3);
+    }
+
+    #[test]
+    fn tables_align_by_display_width_without_trailing_spaces() {
+        let mut out = String::new();
+        render_table(
+            &mut out,
+            &["ID", "PATH"],
+            &[
+                vec![Cell::plain("ä-wiki"), Cell::plain("~/a")],
+                vec![Cell::plain("b"), Cell::plain("~/b")],
+            ],
+            false,
+            crate::AnsiPalette::new(false),
+        );
+        assert_eq!(out, "ID      PATH\nä-wiki  ~/a\nb       ~/b\n");
+    }
+
+    #[test]
+    fn markdown_tables_escape_pipes() {
+        let mut out = String::new();
+        render_markdown_table(
+            &mut out,
+            &["ROUTE", "ROOT"],
+            &[vec![Cell::plain("logs"), Cell::plain("a|b")]],
+        );
+        assert_eq!(out, "| ROUTE | ROOT |\n| --- | --- |\n| logs | a\\|b |\n");
+    }
+
+    #[test]
+    fn unknown_names_suggest_close_ones_or_list_the_few_there_are() {
+        let profiles = [
+            "players_starwars",
+            "players_shadowrun",
+            "players_chronicles",
+        ];
+        assert_eq!(
+            unknown_name_message("Outline profile", "players_star_wars", profiles, ""),
+            "Outline profile `players_star_wars` does not exist; did you mean `players_starwars`?"
+        );
+        assert_eq!(
+            unknown_name_message("integration route", "logs", ["shadowrun_logs"], ""),
+            "integration route `logs` does not exist; did you mean `shadowrun_logs`?"
+        );
+        assert_eq!(
+            unknown_name_message("integration route", "wiki", ["shadowrun_logs"], ""),
+            "integration route `wiki` does not exist; configured: `shadowrun_logs`"
+        );
+        assert_eq!(
+            unknown_name_message("integration route", "logs", [], ""),
+            "integration route `logs` does not exist; none are configured"
+        );
+        let many = [
+            "a1",
+            "b22",
+            "c333",
+            "d4444",
+            "e5555",
+            "f66666",
+            "g777777",
+            "h8888888",
+            "i99999999",
+        ];
+        assert_eq!(
+            unknown_name_message("Outline profile", "zzzzzzzzzzz", many, "see `x`"),
+            "Outline profile `zzzzzzzzzzz` does not exist; see `x`"
+        );
+    }
+}

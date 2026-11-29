@@ -1,5 +1,6 @@
 use crate::cli::ManagedDirectoryProfileArg;
 use crate::output::print_json;
+use crate::output::{close_matches, did_you_mean, render_markdown_table, render_table, Cell};
 use crate::{Cli, CliError, ClonePlatformArg, OutputFormat, VaultCommand};
 use serde::Serialize;
 use std::io::IsTerminal as _;
@@ -1119,22 +1120,6 @@ struct VaultListStyle<'a> {
     daemon_running: bool,
 }
 
-/// One cell: its plain text, which sets the column width, and how it shows.
-struct Cell {
-    text: String,
-    styled: String,
-}
-
-impl Cell {
-    fn plain(text: impl Into<String>) -> Self {
-        let text = text.into();
-        Self {
-            styled: text.clone(),
-            text,
-        }
-    }
-}
-
 fn render_vault_list(
     wikis: &[WikiRegistrationStatus],
     health: &[VaultHealth],
@@ -1195,15 +1180,7 @@ fn render_vault_list(
         })
         .collect::<Vec<_>>();
     if style.markdown {
-        let _ = writeln!(out, "| {} |", headers.join(" | "));
-        let _ = writeln!(out, "|{}", " --- |".repeat(headers.len()));
-        for row in &rows {
-            let cells = row
-                .iter()
-                .map(|cell| cell.text.replace('|', "\\|"))
-                .collect::<Vec<_>>();
-            let _ = writeln!(out, "| {} |", cells.join(" | "));
-        }
+        render_markdown_table(&mut out, &headers, &rows);
     } else {
         render_table(&mut out, &headers, &rows, style.no_header, style.palette);
     }
@@ -1234,53 +1211,6 @@ fn render_vault_list(
         let _ = writeln!(out, "  {}: {step}", wiki.registration.id);
     }
     out
-}
-
-/// Left-aligned columns two spaces apart, widths by display width; the last
-/// column is not padded.
-fn render_table(
-    out: &mut String,
-    headers: &[&str],
-    rows: &[Vec<Cell>],
-    no_header: bool,
-    palette: crate::AnsiPalette,
-) {
-    use unicode_width::UnicodeWidthStr;
-    let mut widths = headers
-        .iter()
-        .map(|header| if no_header { 0 } else { header.width() })
-        .collect::<Vec<_>>();
-    for row in rows {
-        for (width, cell) in widths.iter_mut().zip(row) {
-            *width = (*width).max(cell.text.width());
-        }
-    }
-    let last = headers.len() - 1;
-    let line = |cells: Vec<(String, usize)>| {
-        let mut line = String::new();
-        for (index, (styled, text_width)) in cells.into_iter().enumerate() {
-            line.push_str(&styled);
-            if index < last {
-                line.push_str(&" ".repeat(widths[index] - text_width + 2));
-            }
-        }
-        line.trim_end().to_string() + "\n"
-    };
-    if !no_header {
-        out.push_str(&line(
-            headers
-                .iter()
-                .map(|header| (palette.bold(header), header.width()))
-                .collect(),
-        ));
-    }
-    for row in rows {
-        out.push_str(&line(
-            row.iter()
-                .map(|cell| (cell.styled.clone(), cell.text.width()))
-                .collect(),
-        ));
-    }
 }
 
 fn kind_label(wiki: &WikiRegistrationStatus) -> &'static str {
@@ -1687,53 +1617,15 @@ fn ensure_registered(registry: &WikiRegistry, id: &str) -> Result<(), CliError> 
 fn unknown_vault_message(id: &str, registered: &[&str]) -> String {
     use std::fmt::Write as _;
     let mut message = format!("no vault `{id}` is registered on this device");
-    let mut close = registered
-        .iter()
-        .filter(|candidate| {
-            candidate.starts_with(id)
-                || id.starts_with(**candidate)
-                || edit_distance(id, candidate) <= 2
-        })
-        .copied()
-        .collect::<Vec<_>>();
-    close.sort_by_key(|candidate| edit_distance(id, candidate));
-    match close.as_slice() {
-        [] if registered.is_empty() => {
-            message.push_str("; none are (register one with `vulcan vault add <id> <path>`)");
-        }
-        [] => message.push_str("; `vulcan vault list` shows the registered ones"),
-        [one] => {
-            let _ = write!(message, "; did you mean `{one}`?");
-        }
-        several => {
-            let _ = write!(
-                message,
-                "; did you mean one of {}?",
-                several
-                    .iter()
-                    .take(3)
-                    .map(|candidate| format!("`{candidate}`"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
-        }
+    let close = close_matches(id, registered.iter().copied());
+    if let Some(suggestion) = did_you_mean(&close) {
+        let _ = write!(message, "; {suggestion}");
+    } else if registered.is_empty() {
+        message.push_str("; none are (register one with `vulcan vault add <id> <path>`)");
+    } else {
+        message.push_str("; `vulcan vault list` shows the registered ones");
     }
     message
-}
-
-/// Levenshtein distance over characters.
-fn edit_distance(left: &str, right: &str) -> usize {
-    let right = right.chars().collect::<Vec<_>>();
-    let mut previous = (0..=right.len()).collect::<Vec<_>>();
-    for (i, left_char) in left.chars().enumerate() {
-        let mut current = vec![i + 1];
-        for (j, right_char) in right.iter().enumerate() {
-            let substitution = previous[j] + usize::from(left_char != *right_char);
-            current.push(substitution.min(previous[j + 1] + 1).min(current[j] + 1));
-        }
-        previous = current;
-    }
-    previous[right.len()]
 }
 
 fn parse_id(id: &str) -> Result<WikiId, CliError> {
@@ -1908,14 +1800,6 @@ mod tests {
     }
 
     #[test]
-    fn edit_distance_counts_single_character_edits() {
-        assert_eq!(edit_distance("saga", "saga"), 0);
-        assert_eq!(edit_distance("sag", "saga"), 1);
-        assert_eq!(edit_distance("kitten", "sitting"), 3);
-        assert_eq!(edit_distance("", "abc"), 3);
-    }
-
-    #[test]
     fn paths_under_home_are_shortened() {
         let home = Path::new("/home/eric");
         assert_eq!(
@@ -1928,21 +1812,5 @@ mod tests {
             "/home/erica/x"
         );
         assert_eq!(display_path(Path::new("/srv/wiki"), None), "/srv/wiki");
-    }
-
-    #[test]
-    fn tables_align_by_display_width_without_trailing_spaces() {
-        let mut out = String::new();
-        render_table(
-            &mut out,
-            &["ID", "PATH"],
-            &[
-                vec![Cell::plain("ä-wiki"), Cell::plain("~/a")],
-                vec![Cell::plain("b"), Cell::plain("~/b")],
-            ],
-            false,
-            crate::AnsiPalette::new(false),
-        );
-        assert_eq!(out, "ID      PATH\nä-wiki  ~/a\nb       ~/b\n");
     }
 }

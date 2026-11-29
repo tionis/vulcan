@@ -19,6 +19,7 @@ pub(crate) mod enroll;
 pub(crate) mod graph;
 pub(crate) mod inbox;
 pub(crate) mod index;
+pub(crate) mod integration;
 pub(crate) mod kanban;
 pub(crate) mod lifecycle;
 pub(crate) mod mcp_remote;

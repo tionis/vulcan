@@ -818,7 +818,7 @@ impl AnsiPalette {
         self.wrap("33", text)
     }
 
-    fn red(self, text: &str) -> String {
+    pub(crate) fn red(self, text: &str) -> String {
         self.wrap("31", text)
     }
 
@@ -1461,7 +1461,27 @@ fn path_to_string(path: &Path) -> Result<String, CliError> {
         .ok_or_else(|| CliError::operation("export paths must be valid UTF-8"))
 }
 
-fn slash_display_path(path: &Path) -> String {
+/// An unknown `[publish.outline.profiles.<name>]`, with close names.
+fn unknown_outline_profile(config: &vulcan_core::VaultConfig, name: &str) -> CliError {
+    CliError::operation(output::unknown_name_message(
+        "Outline profile",
+        name,
+        config.publish.outline.profiles.keys().map(String::as_str),
+        "profiles live under `[publish.outline.profiles.<name>]`",
+    ))
+}
+
+/// An unknown `[integrations.routes.<name>]`, with close names.
+fn unknown_integration_route(config: &vulcan_core::VaultConfig, name: &str) -> CliError {
+    CliError::operation(output::unknown_name_message(
+        "integration route",
+        name,
+        config.integrations.routes.keys().map(String::as_str),
+        "`vulcan integration list` shows them",
+    ))
+}
+
+pub(crate) fn slash_display_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
@@ -1866,9 +1886,7 @@ fn run_publish_command(
         .outline
         .profiles
         .get(profile)
-        .ok_or_else(|| {
-            CliError::operation(format!("Outline publish profile `{profile}` was not found"))
-        })?;
+        .ok_or_else(|| unknown_outline_profile(&loaded.config, profile))?;
     let required = |value: &Option<String>, name: &str| {
         value
             .as_deref()
@@ -2094,11 +2112,7 @@ fn run_outline_command(
         .outline
         .profiles
         .get(profile_name)
-        .ok_or_else(|| {
-            CliError::operation(format!(
-                "Outline publish profile `{profile_name}` was not found"
-            ))
-        })?;
+        .ok_or_else(|| unknown_outline_profile(&loaded.config, profile_name))?;
     let required = |value: &Option<String>, name: &str| {
         value
             .as_deref()
@@ -2481,6 +2495,10 @@ fn run_integration_command(
     if let Some(message) = integration_config_refusal(&loaded.diagnostics) {
         return Err(CliError::operation(message));
     }
+    let palette = AnsiPalette::new(
+        cli.output == OutputFormat::Human
+            && resolve_use_color(cli.color, io::stdout().is_terminal()),
+    );
     match command {
         IntegrationCommand::Binding { command } => {
             commands::bindings::handle_binding_command(cli, paths, &loaded.config, command)
@@ -2490,53 +2508,47 @@ fn run_integration_command(
             match cli.output {
                 OutputFormat::Json => print_json(&routes),
                 OutputFormat::Human | OutputFormat::Markdown => {
-                    if routes.is_empty() {
-                        println!("No integration routes configured.");
-                    } else {
-                        for route in routes {
-                            let root = route
-                                .config
-                                .local_root
-                                .as_deref()
-                                .map_or("-".to_string(), |path| path.display().to_string());
-                            println!(
-                                "{}\t{:?}\t{:?}\t{}\t{}",
-                                route.name,
-                                route.config.direction,
-                                route.config.authority,
-                                route.config.profile,
-                                root
-                            );
-                        }
-                    }
+                    let runtimes = routes
+                        .iter()
+                        .map(|route| load_route_runtime_state(paths, &route.name))
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(CliError::operation)?;
+                    let rows = routes
+                        .iter()
+                        .zip(&runtimes)
+                        .map(|(route, runtime)| commands::integration::RouteRow {
+                            route,
+                            runtime: runtime.as_ref(),
+                            applies_here: route_applies_on_this_device(&route.config),
+                        })
+                        .collect::<Vec<_>>();
+                    print!(
+                        "{}",
+                        commands::integration::render_route_list(&rows, cli.output, palette)
+                    );
                     Ok(())
                 }
             }
         }
         IntegrationCommand::Show { name } => {
-            let route = integration_route(&loaded.config, name).ok_or_else(|| {
-                CliError::operation(format!("integration route `{name}` does not exist"))
-            })?;
+            let route = integration_route(&loaded.config, name)
+                .ok_or_else(|| unknown_integration_route(&loaded.config, name))?;
             match cli.output {
                 OutputFormat::Json => print_json(&route),
                 OutputFormat::Human | OutputFormat::Markdown => {
-                    println!("Route: {}", route.name);
-                    println!("Connector: {:?}", route.config.connector);
-                    println!("Profile: {}", route.config.profile);
-                    println!("Direction: {:?}", route.config.direction);
-                    println!("Authority: {:?}", route.config.authority);
-                    println!(
-                        "Local root: {}",
-                        route
-                            .config
-                            .local_root
-                            .as_deref()
-                            .map_or("-".to_string(), |path| path.display().to_string())
+                    let runtime =
+                        load_route_runtime_state(paths, name).map_err(CliError::operation)?;
+                    print!(
+                        "{}",
+                        commands::integration::render_route_show(
+                            &commands::integration::RouteRow {
+                                route: &route,
+                                runtime: runtime.as_ref(),
+                                applies_here: route_applies_on_this_device(&route.config),
+                            },
+                            palette,
+                        )
                     );
-                    println!("Enabled: {}", route.config.enabled);
-                    if let Some(schedule) = route.config.schedule {
-                        println!("Schedule: {schedule}");
-                    }
                     Ok(())
                 }
             }
@@ -2544,9 +2556,7 @@ fn run_integration_command(
         IntegrationCommand::Validate { name } => {
             if let Some(name) = name {
                 if integration_route(&loaded.config, name).is_none() {
-                    return Err(CliError::operation(format!(
-                        "integration route `{name}` does not exist"
-                    )));
+                    return Err(unknown_integration_route(&loaded.config, name));
                 }
             }
             let mut report = validate_integration_routes(&loaded.config);
@@ -2563,19 +2573,14 @@ fn run_integration_command(
             match cli.output {
                 OutputFormat::Json => print_json(&report)?,
                 OutputFormat::Human | OutputFormat::Markdown => {
-                    if report.diagnostics.is_empty() {
-                        println!("All {} integration route(s) are valid.", report.route_count);
-                    } else {
-                        for diagnostic in &report.diagnostics {
-                            println!(
-                                "{:?}\t{}\t{}\t{}",
-                                diagnostic.severity,
-                                diagnostic.route,
-                                diagnostic.field,
-                                diagnostic.message
-                            );
-                        }
-                    }
+                    print!(
+                        "{}",
+                        commands::integration::render_route_validation(
+                            &report.diagnostics,
+                            report.route_count,
+                            palette,
+                        )
+                    );
                 }
             }
             if report.valid {
@@ -2756,22 +2761,24 @@ fn run_integration_command(
             match cli.output {
                 OutputFormat::Json => print_json(&report),
                 OutputFormat::Human | OutputFormat::Markdown => {
-                    println!("Route: {name}");
-                    println!("Enabled: {}", route.enabled);
-                    println!("Bindings: {}", bindings.len());
-                    if let Some(runtime) = runtime {
-                        if let Some(run) = runtime.last_run {
-                            println!("Last run: {} ({})", run.operation_id, run.outcome);
-                        }
-                    } else {
-                        println!("Last run: never");
-                    }
-                    if let Some(conflicts) = conflicts {
-                        println!("Conflict files: {}", conflicts.found_conflict_files);
-                        if let Some(operation) = conflicts.incomplete_operation_id {
-                            println!("Incomplete pull: {operation}");
-                        }
-                    }
+                    print!(
+                        "{}",
+                        commands::integration::render_route_status(
+                            &commands::integration::RouteStatus {
+                                name,
+                                config: route,
+                                runtime: runtime.as_ref(),
+                                binding_count: bindings.len(),
+                                conflict_files: conflicts
+                                    .as_ref()
+                                    .map(|conflicts| conflicts.found_conflict_files),
+                                incomplete_operation: conflicts.as_ref().and_then(|conflicts| {
+                                    conflicts.incomplete_operation_id.as_deref()
+                                }),
+                            },
+                            palette,
+                        )
+                    );
                     Ok(())
                 }
             }
@@ -2784,18 +2791,25 @@ fn run_integration_command(
             match cli.output {
                 OutputFormat::Json => print_json(&bindings),
                 OutputFormat::Human | OutputFormat::Markdown => {
-                    if bindings.is_empty() {
-                        println!("No durable document bindings for route `{name}`.");
-                    } else {
-                        for binding in bindings {
-                            println!(
-                                "{}\t{}\t{}",
-                                binding.remote_document_id,
-                                binding.local_path,
-                                destination.unwrap_or("-")
-                            );
-                        }
-                    }
+                    let pairs = bindings
+                        .iter()
+                        .map(|binding| {
+                            (
+                                binding.remote_document_id.clone(),
+                                binding.local_path.clone(),
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    print!(
+                        "{}",
+                        commands::integration::render_route_bindings(
+                            name,
+                            destination,
+                            &pairs,
+                            cli.output,
+                            palette,
+                        )
+                    );
                     Ok(())
                 }
             }
@@ -2928,10 +2942,11 @@ fn configured_outline_route<'a>(
     ),
     CliError,
 > {
-    let route =
-        config.integrations.routes.get(name).ok_or_else(|| {
-            CliError::operation(format!("integration route `{name}` does not exist"))
-        })?;
+    let route = config
+        .integrations
+        .routes
+        .get(name)
+        .ok_or_else(|| unknown_integration_route(config, name))?;
     if route.connector.is_reference_source() {
         return Err(CliError::operation(format!(
             "integration route `{name}` is a read-only `{}` reference source; this operation applies only to Outline routes",
@@ -2943,9 +2958,7 @@ fn configured_outline_route<'a>(
         .outline
         .profiles
         .get(&route.profile)
-        .ok_or_else(|| {
-            CliError::operation(format!("Outline profile `{}` was not found", route.profile))
-        })?;
+        .ok_or_else(|| unknown_outline_profile(config, &route.profile))?;
     let collection_id = profile
         .collection_id
         .as_deref()
@@ -3129,13 +3142,29 @@ fn run_configured_integration_route(
     };
     let run_pull = || {
         if cli.output == OutputFormat::Human && !cli.verbosity().is_quiet() {
-            eprintln!("route={name} phase=pull");
+            eprintln!(
+                "{}",
+                AnsiPalette::new(resolve_use_color(cli.color, io::stderr().is_terminal())).cyan(
+                    &format!(
+                        "Route `{name}`: pulling from Outline{}",
+                        if dry_run { " (dry run)" } else { "" }
+                    )
+                )
+            );
         }
         run_pull_command(cli, paths, &pull, false, Some(route), Some(name))
     };
     let run_push = || {
         if cli.output == OutputFormat::Human && !cli.verbosity().is_quiet() {
-            eprintln!("route={name} phase=push");
+            eprintln!(
+                "{}",
+                AnsiPalette::new(resolve_use_color(cli.color, io::stderr().is_terminal())).cyan(
+                    &format!(
+                        "Route `{name}`: publishing to Outline{}",
+                        if dry_run { " (dry run)" } else { "" }
+                    )
+                )
+            );
         }
         let read_filter = selected_read_permission_filter(cli, paths)?;
         run_publish_command(
@@ -3501,7 +3530,7 @@ fn run_pull_command(
         .outline
         .profiles
         .get(profile)
-        .ok_or_else(|| CliError::operation(format!("Outline profile `{profile}` was not found")))?;
+        .ok_or_else(|| unknown_outline_profile(&loaded.config, profile))?;
     let required = |value: &Option<String>, name: &str| {
         value
             .as_deref()
@@ -7023,11 +7052,7 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
                             .outline
                             .profiles
                             .get(profile_name)
-                            .ok_or_else(|| {
-                                CliError::operation(format!(
-                                    "Outline profile `{profile_name}` was not found"
-                                ))
-                            })?;
+                            .ok_or_else(|| unknown_outline_profile(&loaded.config, profile_name))?;
                         let prepared = prepare_outline_profile_publication(
                             cli,
                             &paths,

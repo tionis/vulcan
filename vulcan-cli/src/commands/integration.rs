@@ -1,0 +1,608 @@
+//! Human output for `vulcan integration`. JSON output is the reports
+//! themselves and is rendered elsewhere.
+
+use crate::output::{render_table_for, Cell};
+use crate::{AnsiPalette, OutputFormat};
+use std::fmt::Write as _;
+use vulcan_app::integrations::{
+    IntegrationRouteView, RouteDiagnostic, RouteDiagnosticSeverity, RouteRunRecord,
+    RouteRuntimeState,
+};
+use vulcan_core::config::{
+    IntegrationConnectorConfig, IntegrationRouteAuthorityConfig, IntegrationRouteConfig,
+    IntegrationRouteDirectionConfig,
+};
+
+pub(crate) fn direction_label(direction: IntegrationRouteDirectionConfig) -> &'static str {
+    match direction {
+        IntegrationRouteDirectionConfig::Pull => "pull",
+        IntegrationRouteDirectionConfig::Push => "push",
+        IntegrationRouteDirectionConfig::Mirror => "mirror",
+    }
+}
+
+fn direction_meaning(direction: IntegrationRouteDirectionConfig) -> &'static str {
+    match direction {
+        IntegrationRouteDirectionConfig::Pull => "Outline to the vault",
+        IntegrationRouteDirectionConfig::Push => "the vault to Outline",
+        IntegrationRouteDirectionConfig::Mirror => "both ways",
+    }
+}
+
+pub(crate) fn authority_label(authority: IntegrationRouteAuthorityConfig) -> &'static str {
+    match authority {
+        IntegrationRouteAuthorityConfig::Local => "local",
+        IntegrationRouteAuthorityConfig::Remote => "remote",
+        IntegrationRouteAuthorityConfig::Review => "review",
+    }
+}
+
+fn authority_meaning(authority: IntegrationRouteAuthorityConfig) -> &'static str {
+    match authority {
+        IntegrationRouteAuthorityConfig::Local => "the vault wins conflicts",
+        IntegrationRouteAuthorityConfig::Remote => "Outline wins conflicts",
+        IntegrationRouteAuthorityConfig::Review => "conflicts stop for review",
+    }
+}
+
+fn connector_label(connector: IntegrationConnectorConfig) -> &'static str {
+    connector.as_str()
+}
+
+fn local_root(route: &IntegrationRouteConfig) -> String {
+    route
+        .local_root
+        .as_deref()
+        .map_or_else(|| "-".to_string(), crate::slash_display_path)
+}
+
+/// "completed 2h ago", "failed 3d ago (dry run)".
+fn run_label(run: &RouteRunRecord) -> String {
+    let at = run
+        .completed_unix_seconds
+        .unwrap_or(run.started_unix_seconds);
+    let mut label = format!(
+        "{} {}",
+        run.outcome,
+        crate::commands::daemon::format_age(at.saturating_mul(1_000))
+    );
+    if run.dry_run {
+        label.push_str(" (dry run)");
+    }
+    label
+}
+
+fn color_run(palette: AnsiPalette, run: &RouteRunRecord, label: &str) -> String {
+    match run.outcome.as_str() {
+        "completed" => palette.green(label),
+        "failed" => palette.red(label),
+        _ => palette.yellow(label),
+    }
+}
+
+/// One route with what this device knows about its runs.
+pub(crate) struct RouteRow<'a> {
+    pub(crate) route: &'a IntegrationRouteView,
+    pub(crate) runtime: Option<&'a RouteRuntimeState>,
+    pub(crate) applies_here: bool,
+}
+
+pub(crate) fn render_route_list(
+    rows: &[RouteRow<'_>],
+    output: OutputFormat,
+    palette: AnsiPalette,
+) -> String {
+    let mut out = String::new();
+    if rows.is_empty() {
+        out.push_str(
+            "No integration routes configured. Routes live under `[integrations.routes.<name>]`.\n",
+        );
+        return out;
+    }
+    let headers = [
+        "ROUTE",
+        "DIRECTION",
+        "AUTHORITY",
+        "PROFILE",
+        "LAST RUN",
+        "LOCAL ROOT",
+    ];
+    let cells = rows
+        .iter()
+        .map(|row| {
+            let config = &row.route.config;
+            let last_run = if !config.enabled {
+                Cell::styled("disabled", |text| palette.dim(text))
+            } else if !row.applies_here {
+                let owner = config.owner_device.as_deref().unwrap_or("another device");
+                Cell::styled(format!("runs on {owner}"), |text| palette.dim(text))
+            } else {
+                match row.runtime.and_then(|runtime| runtime.last_run.as_ref()) {
+                    Some(run) => Cell::styled(run_label(run), |text| color_run(palette, run, text)),
+                    None => Cell::plain("never"),
+                }
+            };
+            vec![
+                Cell::plain(row.route.name.as_str()),
+                Cell::plain(direction_label(config.direction)),
+                Cell::plain(authority_label(config.authority)),
+                Cell::plain(config.profile.as_str()),
+                last_run,
+                Cell::plain(local_root(config)),
+            ]
+        })
+        .collect::<Vec<_>>();
+    render_table_for(output, &mut out, &headers, &cells, palette);
+    let _ = writeln!(
+        out,
+        "\n{} route{}. Preview a run with `vulcan integration plan <route>`.",
+        rows.len(),
+        if rows.len() == 1 { "" } else { "s" }
+    );
+    out
+}
+
+fn render_fields(out: &mut String, fields: &[(&str, String)], palette: AnsiPalette) {
+    let width = fields
+        .iter()
+        .map(|(label, _)| label.len())
+        .max()
+        .unwrap_or(0);
+    for (label, value) in fields {
+        let _ = writeln!(
+            out,
+            "  {}  {value}",
+            palette.dim(&format!("{label:<width$}"))
+        );
+    }
+}
+
+pub(crate) fn render_route_show(row: &RouteRow<'_>, palette: AnsiPalette) -> String {
+    let config = &row.route.config;
+    let mut out = String::new();
+    let _ = writeln!(out, "{}", palette.bold(&row.route.name));
+    let mut fields = vec![
+        ("connector", connector_label(config.connector).to_string()),
+        ("profile", config.profile.clone()),
+        (
+            "direction",
+            format!(
+                "{} ({})",
+                direction_label(config.direction),
+                direction_meaning(config.direction)
+            ),
+        ),
+        (
+            "authority",
+            format!(
+                "{} ({})",
+                authority_label(config.authority),
+                authority_meaning(config.authority)
+            ),
+        ),
+        ("local root", local_root(config)),
+    ];
+    if !config.remote_roots.is_empty() {
+        fields.push(("remote roots", config.remote_roots.join(", ")));
+    }
+    if !config.document_bindings.is_empty() {
+        fields.push((
+            "bound documents",
+            config.document_bindings.len().to_string(),
+        ));
+    }
+    if !config.excluded_documents.is_empty() {
+        fields.push((
+            "excluded documents",
+            config.excluded_documents.len().to_string(),
+        ));
+    }
+    if let Some(permissions) = &config.permissions {
+        fields.push(("permissions", permissions.clone()));
+    }
+    fields.push((
+        "schedule",
+        config.schedule.clone().unwrap_or_else(|| "-".to_string()),
+    ));
+    fields.push((
+        "device",
+        config.owner_device.clone().map_or_else(
+            || "any".to_string(),
+            |owner| {
+                if row.applies_here {
+                    format!("{owner} (this device)")
+                } else {
+                    owner
+                }
+            },
+        ),
+    ));
+    fields.push((
+        "enabled",
+        if config.enabled { "yes" } else { "no" }.to_string(),
+    ));
+    if let Some(run) = row.runtime.and_then(|runtime| runtime.last_run.as_ref()) {
+        fields.push(("last run", color_run(palette, run, &run_label(run))));
+    }
+    render_fields(&mut out, &fields, palette);
+    out
+}
+
+/// What `integration status` knows about one route.
+pub(crate) struct RouteStatus<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) config: &'a IntegrationRouteConfig,
+    pub(crate) runtime: Option<&'a RouteRuntimeState>,
+    pub(crate) binding_count: usize,
+    pub(crate) conflict_files: Option<usize>,
+    pub(crate) incomplete_operation: Option<&'a str>,
+}
+
+pub(crate) fn render_route_status(status: &RouteStatus<'_>, palette: AnsiPalette) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "{}  {}, {} authority{}",
+        palette.bold(status.name),
+        direction_label(status.config.direction),
+        authority_label(status.config.authority),
+        if status.config.enabled {
+            ""
+        } else {
+            ", disabled"
+        }
+    );
+    let mut fields = vec![(
+        "bindings",
+        format!(
+            "{} note{}",
+            status.binding_count,
+            if status.binding_count == 1 { "" } else { "s" }
+        ),
+    )];
+    let last_run = status.runtime.and_then(|runtime| runtime.last_run.as_ref());
+    fields.push((
+        "last run",
+        last_run.map_or_else(
+            || "never".to_string(),
+            |run| {
+                format!(
+                    "{} {}",
+                    color_run(palette, run, &run_label(run)),
+                    palette.dim(&format!("({})", run.operation_id))
+                )
+            },
+        ),
+    ));
+    if let Some(message) = last_run.and_then(|run| run.message.as_deref()) {
+        fields.push(("error", message.to_string()));
+    }
+    if let Some(seconds) = status
+        .runtime
+        .and_then(|runtime| runtime.last_successful_unix_seconds)
+        .filter(|_| last_run.is_some_and(|run| run.outcome != "completed"))
+    {
+        fields.push((
+            "last success",
+            crate::commands::daemon::format_age(seconds.saturating_mul(1_000)),
+        ));
+    }
+    if let Some(conflicts) = status.conflict_files {
+        fields.push((
+            "conflicts",
+            if conflicts == 0 {
+                "none".to_string()
+            } else {
+                palette.yellow(&format!(
+                    "{conflicts} file{} with conflict markers",
+                    if conflicts == 1 { "" } else { "s" }
+                ))
+            },
+        ));
+    }
+    if let Some(operation) = status.incomplete_operation {
+        fields.push((
+            "incomplete pull",
+            palette.yellow(&format!("{operation}; the next run resumes it")),
+        ));
+    }
+    render_fields(&mut out, &fields, palette);
+    out
+}
+
+pub(crate) fn render_route_validation(
+    diagnostics: &[RouteDiagnostic],
+    route_count: usize,
+    palette: AnsiPalette,
+) -> String {
+    let mut out = String::new();
+    let routes = format!(
+        "{route_count} route{}",
+        if route_count == 1 { "" } else { "s" }
+    );
+    if diagnostics.is_empty() {
+        let _ = writeln!(out, "{routes} checked; {}", palette.green("all valid."));
+        return out;
+    }
+    let mut errors = 0;
+    for diagnostic in diagnostics {
+        let severity = match diagnostic.severity {
+            RouteDiagnosticSeverity::Error => {
+                errors += 1;
+                palette.red("error")
+            }
+            RouteDiagnosticSeverity::Warning => palette.yellow("warning"),
+        };
+        let _ = writeln!(
+            out,
+            "{severity}: {} `{}`: {}",
+            diagnostic.route, diagnostic.field, diagnostic.message
+        );
+    }
+    let warnings = diagnostics.len() - errors;
+    let _ = writeln!(
+        out,
+        "\n{routes} checked: {errors} error{}, {warnings} warning{}.",
+        if errors == 1 { "" } else { "s" },
+        if warnings == 1 { "" } else { "s" },
+    );
+    out
+}
+
+/// Bindings as (Outline document ID, vault path).
+pub(crate) fn render_route_bindings(
+    name: &str,
+    local_root: Option<&str>,
+    bindings: &[(String, String)],
+    output: OutputFormat,
+    palette: AnsiPalette,
+) -> String {
+    let mut out = String::new();
+    if bindings.is_empty() {
+        let _ = writeln!(
+            out,
+            "Route `{name}` has no bindings yet; its first run creates them."
+        );
+        return out;
+    }
+    let prefix = local_root.map(|root| format!("{}/", root.trim_end_matches('/')));
+    let _ = writeln!(
+        out,
+        "Route `{name}` binds {} note{}{}:\n",
+        bindings.len(),
+        if bindings.len() == 1 { "" } else { "s" },
+        local_root.map_or_else(String::new, |root| format!(" under `{root}`"))
+    );
+    let rows = bindings
+        .iter()
+        .map(|(remote, path)| {
+            let shown = prefix
+                .as_deref()
+                .and_then(|prefix| path.strip_prefix(prefix))
+                .unwrap_or(path);
+            vec![
+                Cell::plain(shown),
+                Cell::styled(remote.as_str(), |text| palette.dim(text)),
+            ]
+        })
+        .collect::<Vec<_>>();
+    render_table_for(
+        output,
+        &mut out,
+        &["NOTE", "OUTLINE DOCUMENT"],
+        &rows,
+        palette,
+    );
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn route(name: &str) -> IntegrationRouteView {
+        let config: IntegrationRouteConfig = toml::from_str(
+            "profile = \"players_logs\"\ndirection = \"pull\"\nauthority = \"remote\"\nlocal_root = \"Worlds/Logs\"\n",
+        )
+        .expect("route config");
+        IntegrationRouteView {
+            name: name.to_string(),
+            config,
+        }
+    }
+
+    fn runtime(outcome: &str, dry_run: bool) -> RouteRuntimeState {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_secs();
+        let run = RouteRunRecord {
+            operation_id: "01OP".to_string(),
+            started_unix_seconds: now - 7_300,
+            completed_unix_seconds: Some(now - 7_200),
+            dry_run,
+            outcome: outcome.to_string(),
+            message: (outcome == "failed").then(|| "Outline refused the token".to_string()),
+        };
+        RouteRuntimeState {
+            version: 1,
+            route: "logs".to_string(),
+            last_run: Some(run),
+            last_successful_unix_seconds: Some(now - 90_000),
+            history: Vec::new(),
+        }
+    }
+
+    fn plain() -> AnsiPalette {
+        AnsiPalette::new(false)
+    }
+
+    #[test]
+    fn route_lists_are_tables_with_last_runs_and_a_hint() {
+        let logs = route("logs");
+        let mut disabled = route("old");
+        disabled.config.enabled = false;
+        let state = runtime("completed", false);
+        let out = render_route_list(
+            &[
+                RouteRow {
+                    route: &logs,
+                    runtime: Some(&state),
+                    applies_here: true,
+                },
+                RouteRow {
+                    route: &disabled,
+                    runtime: None,
+                    applies_here: true,
+                },
+            ],
+            OutputFormat::Human,
+            plain(),
+        );
+        assert_eq!(
+            out,
+            "ROUTE  DIRECTION  AUTHORITY  PROFILE       LAST RUN          LOCAL ROOT\n\
+             logs   pull       remote     players_logs  completed 2h ago  Worlds/Logs\n\
+             old    pull       remote     players_logs  disabled          Worlds/Logs\n\
+             \n2 routes. Preview a run with `vulcan integration plan <route>`.\n"
+        );
+        let markdown = render_route_list(
+            &[RouteRow {
+                route: &logs,
+                runtime: None,
+                applies_here: false,
+            }],
+            OutputFormat::Markdown,
+            plain(),
+        );
+        assert!(markdown.starts_with("| ROUTE | DIRECTION |"), "{markdown}");
+        assert!(
+            markdown.contains("| runs on another device |"),
+            "{markdown}"
+        );
+        assert!(
+            render_route_list(&[], OutputFormat::Human, plain()).contains("No integration routes")
+        );
+    }
+
+    #[test]
+    fn route_show_explains_direction_and_authority() {
+        let mut logs = route("logs");
+        logs.config.permissions = Some("player".to_string());
+        logs.config
+            .document_bindings
+            .insert("doc".to_string(), PathBuf::from("Worlds/Logs/Index.md"));
+        let out = render_route_show(
+            &RouteRow {
+                route: &logs,
+                runtime: None,
+                applies_here: true,
+            },
+            plain(),
+        );
+        assert!(out.starts_with("logs\n"), "{out}");
+        assert!(
+            out.contains("direction        pull (Outline to the vault)"),
+            "{out}"
+        );
+        assert!(
+            out.contains("authority        remote (Outline wins conflicts)"),
+            "{out}"
+        );
+        assert!(out.contains("bound documents  1"), "{out}");
+        assert!(out.contains("permissions      player"), "{out}");
+        assert!(out.contains("device           any"), "{out}");
+        assert!(!out.contains("last run"), "{out}");
+    }
+
+    #[test]
+    fn route_status_names_the_last_run_its_error_and_the_last_success() {
+        let logs = route("logs");
+        let state = runtime("failed", false);
+        let out = render_route_status(
+            &RouteStatus {
+                name: "logs",
+                config: &logs.config,
+                runtime: Some(&state),
+                binding_count: 1,
+                conflict_files: Some(2),
+                incomplete_operation: None,
+            },
+            plain(),
+        );
+        assert_eq!(
+            out,
+            "logs  pull, remote authority\n  \
+             bindings      1 note\n  \
+             last run      failed 2h ago (01OP)\n  \
+             error         Outline refused the token\n  \
+             last success  1d ago\n  \
+             conflicts     2 files with conflict markers\n"
+        );
+        let never = render_route_status(
+            &RouteStatus {
+                name: "logs",
+                config: &logs.config,
+                runtime: None,
+                binding_count: 0,
+                conflict_files: Some(0),
+                incomplete_operation: Some("01INC"),
+            },
+            plain(),
+        );
+        assert!(never.contains("last run         never"), "{never}");
+        assert!(never.contains("conflicts        none"), "{never}");
+        assert!(
+            never.contains("incomplete pull  01INC; the next run resumes it"),
+            "{never}"
+        );
+    }
+
+    #[test]
+    fn validation_counts_errors_and_warnings() {
+        assert_eq!(
+            render_route_validation(&[], 1, plain()),
+            "1 route checked; all valid.\n"
+        );
+        let out = render_route_validation(
+            &[RouteDiagnostic {
+                severity: RouteDiagnosticSeverity::Error,
+                route: "logs".to_string(),
+                field: "profile".to_string(),
+                message: "profile does not exist".to_string(),
+            }],
+            2,
+            plain(),
+        );
+        assert_eq!(
+            out,
+            "error: logs `profile`: profile does not exist\n\n2 routes checked: 1 error, 0 warnings.\n"
+        );
+    }
+
+    #[test]
+    fn bindings_show_notes_relative_to_the_local_root() {
+        let out = render_route_bindings(
+            "logs",
+            Some("Worlds/Logs"),
+            &[
+                ("doc-1".to_string(), "Worlds/Logs/Index.md".to_string()),
+                ("doc-2".to_string(), "Elsewhere/Note.md".to_string()),
+            ],
+            OutputFormat::Human,
+            plain(),
+        );
+        assert_eq!(
+            out,
+            "Route `logs` binds 2 notes under `Worlds/Logs`:\n\n\
+             NOTE               OUTLINE DOCUMENT\n\
+             Index.md           doc-1\n\
+             Elsewhere/Note.md  doc-2\n"
+        );
+        assert!(
+            render_route_bindings("logs", None, &[], OutputFormat::Human, plain())
+                .contains("no bindings yet")
+        );
+    }
+}

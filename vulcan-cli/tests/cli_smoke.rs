@@ -30315,6 +30315,54 @@ schedule = "every 15m"
     let status = parse_stdout_json(&status);
     assert_eq!(status["binding_count"], 0);
     assert!(status["runtime"].is_null());
+
+    let human = |args: &[&str]| {
+        let output = Command::cargo_bin("vulcan")
+            .unwrap()
+            .args(["--vault", root])
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let (ok, list, _) = human(&["integration", "list"]);
+    assert!(ok);
+    assert_eq!(
+        list,
+        "ROUTE     DIRECTION  AUTHORITY  PROFILE  LAST RUN  LOCAL ROOT\n\
+         campaign  mirror     review     players  never     Players/Campaign\n\
+         \n1 route. Preview a run with `vulcan integration plan <route>`.\n"
+    );
+    let (ok, show, _) = human(&["integration", "show", "campaign"]);
+    assert!(ok);
+    assert!(show.contains("direction     mirror (both ways)"), "{show}");
+    assert!(show.contains("schedule      every 15m"), "{show}");
+    let (ok, status, _) = human(&["integration", "status", "campaign"]);
+    assert!(ok);
+    assert!(
+        status.starts_with("campaign  mirror, review authority\n"),
+        "{status}"
+    );
+    assert!(status.contains("last run   never"), "{status}");
+    let (ok, bindings, _) = human(&["integration", "bindings", "campaign"]);
+    assert!(ok);
+    assert!(bindings.contains("no bindings yet"), "{bindings}");
+    let (ok, _, error) = human(&["integration", "show", "campain"]);
+    assert!(!ok);
+    assert!(
+        error.contains("integration route `campain` does not exist; did you mean `campaign`?"),
+        "{error}"
+    );
+    let (ok, _, error) = human(&["publish", "outline", "player", "--dry-run"]);
+    assert!(!ok);
+    assert!(
+        error.contains("Outline profile `player` does not exist; did you mean `players`?"),
+        "{error}"
+    );
 }
 
 #[test]
