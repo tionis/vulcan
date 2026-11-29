@@ -94,9 +94,14 @@ limits = { max_runtime_seconds = 600, retries = 0 }
 ```
 
 - **`target`** names a typed operation. The first built-ins are finite workflows that already
-  exist: `scan` (incremental, or `{ full = true }` in `input`) and `batch-commit` (the
-  `vulcan git batch-commit` pass). `outline-publish` and `site-build` follow once their inputs
-  are classified as execution configuration. App jobs (`{ app = ..., job = ... }`) come with
+  exist: `scan` (incremental, or `{ full = true }` in `input`), `batch-commit` (the
+  `vulcan git batch-commit` pass), and `integration-route` (`{ route = "<name>" }` in `input`: one
+  unattended `vulcan integration run <name>` through `vulcan_app::integrations::run`, where
+  conflicts stop the route instead of being reviewed). An `integration-route` job lists exactly one
+  node, which must be the route's `owner_device` when the route sets one; it holds the vault's
+  mutation permit for the whole run and does not run under trusted-commit, whose snapshot does not
+  cover route configuration. `site-build` follows once its inputs are classified as execution
+  configuration. App jobs (`{ app = ..., job = ... }`) come with
   Phase 19.10 and use the same fields.
 - **`nodes`** selects devices by their key-derived device ID (`vdev1_...`; letters, digits, `-`,
   and `_`). A device runs a job only when its own
@@ -107,7 +112,7 @@ limits = { max_runtime_seconds = 600, retries = 0 }
   synced `.vulcan/config.toml`, including redefinitions of built-in names, never apply to it.
 - **`limits`**: `max_runtime_seconds` (1 to 86,400, default 3,600) is enforced by cooperative
   cancellation. `retries` (0 to 5, default 0) applies only to targets that declare themselves
-  idempotent; `scan` and `batch-commit` do.
+  idempotent; `scan`, `batch-commit`, and `integration-route` do.
 - **Definition revision** is the BLAKE3 digest of the job's canonical JSON. A changed definition is
   a new revision, so its occurrences never collide with the old one's.
 

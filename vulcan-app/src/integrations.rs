@@ -141,6 +141,22 @@ pub fn ensure_route_owner(name: &str, route: &IntegrationRouteConfig) -> Result<
     )
 }
 
+/// Refuses a scheduled job that would run a route on a device other than
+/// the route's `owner_device`, before it runs, so the schedule and the
+/// route cannot disagree about who the runner is.
+pub fn ensure_scheduled_route_runner(
+    name: &str,
+    route: &IntegrationRouteConfig,
+    node: &str,
+) -> Result<(), AppError> {
+    match route.owner_device.as_deref() {
+        Some(owner) if owner != node => Err(AppError::operation(format!(
+            "the job runs integration route `{name}` on `{node}`, but the route's `owner_device` is `{owner}`; make the owner the job's node or change `owner_device` deliberately"
+        ))),
+        _ => Ok(()),
+    }
+}
+
 /// Refuses a live publish of an Outline profile anywhere but its `owner_device`.
 pub fn ensure_publish_profile_owner(
     name: &str,
@@ -363,6 +379,7 @@ pub fn validate_routes(config: &VaultConfig) -> RouteValidationReport {
         validate_route(config, name, route, &mut diagnostics);
     }
     validate_route_ownership(&config.integrations.routes, &mut diagnostics);
+    validate_route_owner_devices(config, &mut diagnostics);
     let valid = diagnostics
         .iter()
         .all(|diagnostic| diagnostic.severity != RouteDiagnosticSeverity::Error);
@@ -915,6 +932,45 @@ fn validate_remote_ids(
     }
 }
 
+/// Warns about enabled routes without `owner_device` where more than one
+/// device evidently runs this vault: another route or publish profile names
+/// an owner, or the route has a `schedule`, which every device's timer
+/// would run live. Without an owner, each device keeps its own mapping
+/// state, and a second one would publish duplicates or pull twice.
+fn validate_route_owner_devices(config: &VaultConfig, diagnostics: &mut Vec<RouteDiagnostic>) {
+    let names_owners = config
+        .integrations
+        .routes
+        .values()
+        .any(|route| route.owner_device.is_some())
+        || config
+            .publish
+            .outline
+            .profiles
+            .values()
+            .any(|profile| profile.owner_device.is_some());
+    for (name, route) in &config.integrations.routes {
+        if !route.enabled || route.owner_device.is_some() {
+            continue;
+        }
+        let reason = if route.schedule.is_some() {
+            "the route has a `schedule`, which every device's timer runs live"
+        } else if names_owners {
+            "other routes or profiles name an owner device, so this vault runs on several devices"
+        } else {
+            continue;
+        };
+        diagnostics.push(RouteDiagnostic {
+            severity: RouteDiagnosticSeverity::Warning,
+            route: name.clone(),
+            field: "owner_device".to_string(),
+            message: format!(
+                "is not set, and {reason}; every device can run this route live with its own mapping state, which duplicates publications. Set `owner_device` to the device that should run it (`vulcan device show`)"
+            ),
+        });
+    }
+}
+
 fn validate_route_ownership(
     routes: &BTreeMap<String, IntegrationRouteConfig>,
     diagnostics: &mut Vec<RouteDiagnostic>,
@@ -1087,6 +1143,82 @@ mod tests {
             authority: IntegrationRouteAuthorityConfig::Review,
             ..IntegrationRouteConfig::default()
         }
+    }
+
+    #[test]
+    fn routes_without_an_owner_warn_where_several_devices_run_the_vault() {
+        let mut config = VaultConfig::default();
+        config
+            .publish
+            .outline
+            .profiles
+            .insert("players".into(), profile());
+        config
+            .integrations
+            .routes
+            .insert("campaign".into(), route("Players/Campaign"));
+        let owner_warnings = |config: &VaultConfig| {
+            validate_routes(config)
+                .diagnostics
+                .into_iter()
+                .filter(|diagnostic| diagnostic.field == "owner_device")
+                .map(|diagnostic| (diagnostic.route, diagnostic.severity))
+                .collect::<Vec<_>>()
+        };
+        // One device and no schedule: nothing to warn about.
+        assert!(owner_warnings(&config).is_empty());
+
+        // A schedule runs on every device's timer.
+        config
+            .integrations
+            .routes
+            .get_mut("campaign")
+            .unwrap()
+            .schedule = Some("every 15m".into());
+        assert_eq!(
+            owner_warnings(&config),
+            vec![("campaign".to_string(), RouteDiagnosticSeverity::Warning)]
+        );
+        assert!(validate_routes(&config).valid, "a warning is not an error");
+
+        // Another owner elsewhere marks the vault as multi-device.
+        config
+            .integrations
+            .routes
+            .get_mut("campaign")
+            .unwrap()
+            .schedule = None;
+        config
+            .publish
+            .outline
+            .profiles
+            .get_mut("players")
+            .unwrap()
+            .owner_device = Some("vdev1_laptop".into());
+        assert_eq!(owner_warnings(&config).len(), 1);
+
+        config
+            .integrations
+            .routes
+            .get_mut("campaign")
+            .unwrap()
+            .owner_device = Some("vdev1_laptop".into());
+        assert!(owner_warnings(&config).is_empty());
+    }
+
+    #[test]
+    fn a_scheduled_route_runs_only_on_its_owner() {
+        let mut owned = route("Players");
+        assert!(ensure_scheduled_route_runner("campaign", &owned, "vdev1_any").is_ok());
+        owned.owner_device = Some("vdev1_server".into());
+        assert!(ensure_scheduled_route_runner("campaign", &owned, "vdev1_server").is_ok());
+        let message = ensure_scheduled_route_runner("campaign", &owned, "vdev1_laptop")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains("`owner_device` is `vdev1_server`"),
+            "{message}"
+        );
     }
 
     #[test]

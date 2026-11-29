@@ -31,6 +31,9 @@ pub enum ScheduleTarget {
     Scan { full: bool },
     /// The vault's configured batched commit (`vulcan git batch-commit`).
     BatchCommit,
+    /// A named `[integrations.routes.<name>]` run (`vulcan integration run
+    /// <name>`) on the route's one runner.
+    IntegrationRoute { route: String },
 }
 
 impl ScheduleTarget {
@@ -39,6 +42,7 @@ impl ScheduleTarget {
         match self {
             Self::Scan { .. } => "scan",
             Self::BatchCommit => "batch-commit",
+            Self::IntegrationRoute { .. } => "integration-route",
         }
     }
 
@@ -47,7 +51,9 @@ impl ScheduleTarget {
     #[must_use]
     pub fn idempotent(&self) -> bool {
         match self {
-            Self::Scan { .. } | Self::BatchCommit => true,
+            // A route run reconciles toward the same state, and an
+            // interrupted one resumes from its own journal.
+            Self::Scan { .. } | Self::BatchCommit | Self::IntegrationRoute { .. } => true,
         }
     }
 }
@@ -365,6 +371,12 @@ fn parse_job(value: toml::Value) -> Result<ScheduleJob, String> {
         }
         nodes.push(node);
     }
+    if matches!(target, ScheduleTarget::IntegrationRoute { .. }) && nodes.len() != 1 {
+        return Err(
+            "`integration-route` jobs name exactly one node: a route has one runner, so two devices never publish or pull it at once"
+                .to_string(),
+        );
+    }
     let trigger = parse_trigger(raw.trigger)?;
     if raw.authority.trim().is_empty() {
         return Err("`authority` must name a permission profile".to_string());
@@ -430,9 +442,29 @@ fn parse_target(builtin: &str, mut input: toml::Table) -> Result<ScheduleTarget,
             ScheduleTarget::Scan { full }
         }
         "batch-commit" => ScheduleTarget::BatchCommit,
+        "integration-route" => {
+            let route = match input.remove("route") {
+                Some(toml::Value::String(route)) => route,
+                Some(_) => return Err("`input.route` must be a route name".to_string()),
+                None => {
+                    return Err(
+                        "`integration-route` needs `input.route`, the name of an `[integrations.routes.<name>]`"
+                            .to_string(),
+                    )
+                }
+            };
+            if route.is_empty()
+                || !route
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            {
+                return Err(format!("`{route}` is not a route name"));
+            }
+            ScheduleTarget::IntegrationRoute { route }
+        }
         other => {
             return Err(format!(
-                "unknown target `{other}`; v1 runs `scan` and `batch-commit`"
+                "unknown target `{other}`; v1 runs `scan`, `batch-commit`, and `integration-route`"
             ))
         }
     };
@@ -774,5 +806,40 @@ limits = { max_runtime_seconds = 120, retries = 2 }
             load_schedules(&VaultPaths::new(temporary.path())),
             ScheduleSet::default()
         );
+    }
+
+    #[test]
+    fn integration_route_jobs_name_their_route_and_one_node() {
+        let job = |input: &str, nodes: &str| {
+            parse_schedules(&format!(
+                "[schedules]\nversion = 1\n[[schedules.jobs]]\nid = \"sync-logs\"\ntarget = {{ builtin = \"integration-route\" }}\n{input}\nnodes = {nodes}\ntrigger = {{ every = \"15m\" }}\nauthority = \"unrestricted\"\nlimits = {{ retries = 2 }}\n"
+            ))
+        };
+        let set = job(
+            r#"input = { route = "shadowrun_logs" }"#,
+            r#"["vdev1_server"]"#,
+        );
+        assert!(set.diagnostics.is_empty(), "{:?}", set.diagnostics);
+        assert_eq!(
+            set.jobs[0].target,
+            ScheduleTarget::IntegrationRoute {
+                route: "shadowrun_logs".to_string()
+            }
+        );
+        assert_eq!(set.jobs[0].target.name(), "integration-route");
+
+        let missing = job("", r#"["vdev1_server"]"#);
+        assert!(missing.jobs.is_empty());
+        assert!(missing.diagnostics[0].message.contains("input.route"));
+
+        let invalid = job(r#"input = { route = "../logs" }"#, r#"["vdev1_server"]"#);
+        assert!(invalid.diagnostics[0].message.contains("not a route name"));
+
+        let two = job(
+            r#"input = { route = "logs" }"#,
+            r#"["vdev1_server", "vdev1_laptop"]"#,
+        );
+        assert!(two.jobs.is_empty());
+        assert!(two.diagnostics[0].message.contains("exactly one node"));
     }
 }

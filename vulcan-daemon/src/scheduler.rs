@@ -189,6 +189,13 @@ pub fn run_job(job: &ScheduleJob, context: &RunContext<'_>) -> Result<String, St
                 summary.added, summary.updated, summary.deleted
             ))
         }
+        ScheduleTarget::IntegrationRoute { route } => run_route_job(
+            job,
+            route,
+            context,
+            &authorization.profile,
+            snapshot.is_some(),
+        ),
         ScheduleTarget::BatchCommit => {
             let report = crate::auto_commit_worker::run_batch_with(
                 context.registry,
@@ -216,6 +223,91 @@ pub fn run_job(job: &ScheduleJob, context: &RunContext<'_>) -> Result<String, St
             ))
         }
     }
+}
+
+/// Runs an `integration-route` job: the same route run as `vulcan
+/// integration run <route>`, unattended, so conflicts stop it instead of
+/// being resolved. The route's `owner_device` must be the job's one node.
+#[cfg(feature = "web")]
+fn run_route_job(
+    job: &ScheduleJob,
+    route: &str,
+    context: &RunContext<'_>,
+    authority: &str,
+    trusted: bool,
+) -> Result<String, String> {
+    use std::fmt::Write as _;
+    use vulcan_app::integrations::run::{run_outline_route, RouteRunRequest, UnattendedRun};
+
+    if trusted {
+        return Err(
+            "`integration-route` jobs do not run under trusted-commit execution yet: a route reads working-tree configuration the signed snapshot does not cover"
+                .to_string(),
+        );
+    }
+    let loaded = vulcan_core::load_vault_config(context.paths);
+    if let Some(message) = vulcan_app::integrations::config_refusal(&loaded.diagnostics) {
+        return Err(message);
+    }
+    let route_config = loaded
+        .config
+        .integrations
+        .routes
+        .get(route)
+        .ok_or_else(|| format!("integration route `{route}` is not configured"))?;
+    for node in &job.nodes {
+        vulcan_app::integrations::ensure_scheduled_route_runner(route, route_config, node)
+            .map_err(|error| error.to_string())?;
+    }
+    let _permit = context.gate.enter().map_err(|error| error.to_string())?;
+    if context.cancellation.is_cancelled() {
+        return Err("cancelled while waiting for the vault".to_string());
+    }
+    let report = run_outline_route(
+        context.paths,
+        &loaded.config,
+        route,
+        RouteRunRequest {
+            permissions: Some(authority),
+            verbosity: Verbosity::Quiet,
+            ..RouteRunRequest::default()
+        },
+        &mut UnattendedRun,
+        &|| context.cancellation.is_cancelled(),
+    )
+    .map_err(|error| error.to_string())?;
+    let mut summary = format!("route `{route}`");
+    if let Some(pull) = &report.pull {
+        let _ = write!(
+            summary,
+            ": pull {} action(s){}",
+            pull.actions.len(),
+            if pull.applied { "" } else { " planned" }
+        );
+    }
+    if let Some(publish) = &report.publish {
+        let _ = write!(
+            summary,
+            "{} publish {} action(s)",
+            if report.pull.is_some() { ";" } else { ":" },
+            publish.plan.actions.len()
+        );
+    }
+    match report.stopped {
+        Some(reason) => Err(format!("{summary}; stopped: {reason}")),
+        None => Ok(summary),
+    }
+}
+
+#[cfg(not(feature = "web"))]
+fn run_route_job(
+    _job: &ScheduleJob,
+    _route: &str,
+    _context: &RunContext<'_>,
+    _authority: &str,
+    _trusted: bool,
+) -> Result<String, String> {
+    Err("`integration-route` jobs need a Vulcan built with the `web` feature".to_string())
 }
 
 /// The ledger key of a registered vault.
@@ -1528,6 +1620,54 @@ mod tests {
         settle(&mut scheduler, &fixture, at(185));
         let runs = history(&fixture, "rescan");
         assert_eq!(runs[0].state, OccurrenceState::Succeeded, "{runs:?}");
+    }
+
+    #[cfg(feature = "web")]
+    #[test]
+    fn a_route_job_runs_only_on_the_routes_owner() {
+        let route_job = |owner: &str| {
+            format!(
+                "[[schedules.jobs]]\nid = \"logs\"\ntarget = {{ builtin = \"integration-route\" }}\ninput = {{ route = \"logs\" }}\nnodes = [\"device-a\"]\ntrigger = {{ every = \"1m\" }}\nauthority = \"unrestricted\"\n\n[publish.outline.profiles.logs]\nbase_url = \"https://outline.invalid\"\ncollection_id = \"c1\"\ntoken_env = \"VULCAN_TEST_UNSET_ROUTE_JOB_TOKEN\"\nquery = \"from notes\"\n\n[integrations.routes.logs]\nprofile = \"logs\"\ndirection = \"pull\"\nauthority = \"remote\"\nlocal_root = \"Logs\"\n{owner}\n"
+            )
+        };
+        let run = |fixture: &Fixture| {
+            let paths = VaultPaths::new(&fixture.vault);
+            let schedules = load_schedules(&paths);
+            assert!(
+                schedules.diagnostics.is_empty(),
+                "{:?}",
+                schedules.diagnostics
+            );
+            let job = schedules.job("logs").unwrap().clone();
+            let cancellation = SyncCancellationToken::default();
+            run_job(
+                &job,
+                &RunContext {
+                    registry: &fixture.registry,
+                    paths: &paths,
+                    ceiling: None,
+                    gate: &Ungated,
+                    cancellation: &cancellation,
+                    trust: None,
+                },
+            )
+        };
+
+        let elsewhere = fixture(&route_job("owner_device = \"device-b\""), None);
+        let refused = run(&elsewhere).unwrap_err();
+        assert!(
+            refused.contains("`owner_device` is `device-b`"),
+            "{refused}"
+        );
+
+        // Without a conflicting owner the job reaches the route run itself,
+        // which here stops at the missing token before any network access.
+        let owned = fixture(&route_job(""), None);
+        let message = run(&owned).unwrap_err();
+        assert!(
+            message.contains("VULCAN_TEST_UNSET_ROUTE_JOB_TOKEN"),
+            "{message}"
+        );
     }
 
     #[test]

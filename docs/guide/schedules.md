@@ -31,8 +31,9 @@ limits = { max_runtime_seconds = 1800, retries = 1 }
 ```
 
 - **`id`**: 1 to 64 of `a-z`, `0-9`, `_`, and `-`. Keep it stable; it names the job's history.
-- **`target`**: `scan` (incremental, or full with `input = { full = true }`) or `batch-commit`
-  (the vault's [batched commit](../cli.md#batched-auto-commits)).
+- **`target`**: `scan` (incremental, or full with `input = { full = true }`), `batch-commit`
+  (the vault's [batched commit](../cli.md#batched-auto-commits)), or `integration-route` with
+  `input = { route = "<name>" }` (one `vulcan integration run <name>`; see below).
 - **`nodes`**: the device IDs that run the job. `vulcan device show` prints this device's ID. A job
   listing several devices runs on each of them independently.
 - **`trigger`**: `every` takes a whole number with `m`, `h`, or `d` (1 minute to 31 days), counted
@@ -42,6 +43,32 @@ limits = { max_runtime_seconds = 1800, retries = 1 }
 - **`authority`**: the permission profile the job runs under.
 - **`enabled`** (default `true`) and **`limits`**: `max_runtime_seconds` (default 3600) and
   `retries` (0 to 5, default 0).
+
+### Running an integration route
+
+An `integration-route` job runs a named [integration route](information-hub.md) the way
+`vulcan integration run <name>` does, but unattended: a route with `authority = "review"` that
+meets a conflict stops and records a failed run instead of asking, and `vulcan integration status`
+shows it. The job names exactly one node, the device that runs the route. If the route sets
+`owner_device`, that node must be the owner, or the job refuses to run. The Outline token comes
+from the daemon's environment, so give the daemon's service the variable the profile's
+`token_env` names (for systemd, `systemctl --user edit vulcan-daemon.service` and an
+`Environment=` line or an `EnvironmentFile=`).
+
+```toml
+[[schedules.jobs]]
+id = "pull-session-logs"
+target = { builtin = "integration-route" }
+input = { route = "shadowrun_logs" }
+nodes = ["vdev1_..."]           # the route's owner_device
+trigger = { every = "30m" }
+authority = "unrestricted"
+limits = { max_runtime_seconds = 900, retries = 1 }
+```
+
+A route run reconciles toward the same state and an interrupted one resumes from its journal, so
+retries are allowed. Use either a job or the route's own `schedule` with `vulcan integration run
+--scheduled` from a timer, not both.
 
 Jobs in `.vulcan/config.local.toml` are ignored with a warning: whether a job runs is the vault's
 decision, and a single device cannot add one for itself.
@@ -103,6 +130,8 @@ the vault still cannot change what the server runs.
 - **Rollback protection:** each device remembers the last signed commit it accepted and moves it
   forward as new signatures arrive. History that no longer contains it, after a force-push or a
   reset, blocks the vault's jobs until you run `vulcan schedule trust accept`.
+- `integration-route` jobs do not run under trusted-commit yet: a route reads link transforms,
+  profiles, and other working-tree configuration that the signature does not cover.
 - Under trusted-commit, `scan` runs the scan alone (no scan-triggered auto-commit or plugins), and
   `batch-commit` uses the signed `[git]` table and runs no commit plugins, because neither may run
   configuration or code nobody signed.
