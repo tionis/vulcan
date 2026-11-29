@@ -4876,6 +4876,13 @@ function buildDvFunctions(dv) {
 const __vulcanPrivateEval = globalThis.eval;
 const __vulcanPrivateFunction = globalThis.Function;
 
+// A dv.io path argument: a string, or a link's path.
+function __vulcanIoPath(path, operation) {
+  if (path instanceof Link) return path.path;
+  if (typeof path === "string") return path;
+  throw new Error(`dv.io.${operation} only handles string or link paths; was provided type '${typeof path}'.`);
+}
+
 // Dataview's renderErrorPre.
 function __vulcanErrorBox(message) {
   const text = String(message);
@@ -5001,15 +5008,33 @@ const dv = {
     return __vulcanRenderedElement("span", { kind: "span" }, String(text), options);
   },
   container: new VulcanContainer(),
+  // As Dataview's io API: paths or links, resolved beside the note first.
   io: {
-    async load(path, _originFile) {
-      return __vulcan_load(path);
+    async load(path, originFile) {
+      return __vulcan_load(__vulcanIoPath(path, "load"), originFile || null) ?? undefined;
     },
     async csv(path, originFile) {
-      return new DataArray(JSON.parse(__vulcan_csv_json(path, originFile)));
+      const rows = JSON.parse(__vulcan_csv_json(__vulcanIoPath(path, "csv"), originFile || null));
+      if (rows === null) {
+        const origin = originFile || dv.currentFilePath || "/";
+        throw new Error(`Could not find CSV for path '${path}' (relative to origin '${origin}')`);
+      }
+      // As Dataview: text typed as frontmatter is, under each column's own
+      // name and its canonical one.
+      return new DataArray(
+        rows.map((row) => {
+          const typed = {};
+          for (const [key, value] of Object.entries(row)) {
+            const parsed = typeof value === "string" ? __vulcanParseFrontmatter(value) : value;
+            typed[key] = parsed;
+            typed[__vulcanCanonicalizeVarName(key)] = parsed;
+          }
+          return typed;
+        })
+      );
     },
     normalize(path, originFile) {
-      return __vulcan_normalize(path, originFile);
+      return __vulcan_normalize(__vulcanIoPath(path, "normalize"), originFile || null);
     },
   },
   // Dataview runs a view as an async function when it uses `await`.
@@ -7888,15 +7913,19 @@ globalThis._error = undefined;
         globals
             .set(
                 "__vulcan_load",
-                Func::from(move |ctx: Ctx<'_>, path: String| {
-                    read_text_file(
-                        &load_state,
-                        &path,
-                        load_state.current_file.as_deref(),
-                        "dv.io.load()",
-                    )
-                    .map_err(|error| Exception::throw_message(&ctx, &error.to_string()))
-                }),
+                Func::from(
+                    move |ctx: Ctx<'_>, path: String, origin_file: Option<String>| {
+                        read_text_file(
+                            &load_state,
+                            &path,
+                            origin_file
+                                .as_deref()
+                                .or(load_state.current_file.as_deref()),
+                            "dv.io.load()",
+                        )
+                        .map_err(|error| Exception::throw_message(&ctx, &error.to_string()))
+                    },
+                ),
             )
             .map_err(|error| DataviewJsError::Message(error.to_string()))?;
 
@@ -7926,13 +7955,12 @@ globalThis._error = undefined;
                 "__vulcan_normalize",
                 Func::from(
                     move |ctx: Ctx<'_>, path: String, origin_file: Option<String>| {
-                        normalize_vault_path(
-                            normalize_state.paths.vault_root(),
+                        dataview_io_path(
+                            &normalize_state,
                             &path,
                             origin_file
                                 .as_deref()
                                 .or(normalize_state.current_file.as_deref()),
-                            false,
                         )
                         .map_err(|error| Exception::throw_message(&ctx, &error.to_string()))
                     },
@@ -10413,15 +10441,49 @@ globalThis._error = undefined;
         }
     }
 
+    /// Dataview's `resolveRelative`: `path` beside `origin_file` when that
+    /// file exists, else from the vault root; a leading `/` always means
+    /// the vault root. The result stays inside the vault.
+    fn dataview_io_path(
+        state: &JsEvalState,
+        path: &str,
+        origin_file: Option<&str>,
+    ) -> Result<String, DataviewJsError> {
+        let vault_root = state.paths.vault_root();
+        let chosen = match origin_file {
+            None => path.to_string(),
+            Some(_) if path.starts_with('/') => path[1..].to_string(),
+            Some(origin) => {
+                let parent = Path::new(origin).parent().unwrap_or_else(|| Path::new(""));
+                let beside = parent.join(path).to_string_lossy().replace('\\', "/");
+                match normalize_vault_path(vault_root, &beside, None, false) {
+                    Ok(normalized)
+                        if !parent.as_os_str().is_empty()
+                            && vault_root.join(&normalized).is_file() =>
+                    {
+                        normalized
+                    }
+                    _ => path.to_string(),
+                }
+            }
+        };
+        normalize_vault_path(vault_root, &chosen, None, false)
+    }
+
+    /// `dv.io.load()`: the file's text, or `None` when there is none.
     fn read_text_file(
         state: &JsEvalState,
         path: &str,
         origin_file: Option<&str>,
         operation: &str,
-    ) -> Result<String, DataviewJsError> {
-        let normalized = normalize_vault_path(state.paths.vault_root(), path, origin_file, true)?;
+    ) -> Result<Option<String>, DataviewJsError> {
+        let normalized = dataview_io_path(state, path, origin_file)?;
         ensure_read_access(state, &normalized, operation)?;
+        if !state.paths.vault_root().join(&normalized).is_file() {
+            return Ok(None);
+        }
         secure_read_to_string(state.paths.vault_root(), Path::new(&normalized))
+            .map(Some)
             .map_err(|error| DataviewJsError::Message(error.to_string()))
     }
 
@@ -10447,17 +10509,25 @@ globalThis._error = undefined;
             .map_err(|error| DataviewJsError::Message(error.to_string()))
     }
 
+    /// `dv.io.csv()`'s rows, or `None` when there is no such file. As
+    /// Papa Parse with Dataview's options: a header row, `#` comment lines
+    /// and empty lines skipped, numbers and booleans typed, empty cells
+    /// null; the script types the remaining text as frontmatter.
     fn read_csv_file(
         state: &JsEvalState,
         path: &str,
         origin_file: Option<&str>,
-    ) -> Result<Vec<Map<String, Value>>, DataviewJsError> {
-        let normalized = normalize_vault_path(state.paths.vault_root(), path, origin_file, false)?;
+    ) -> Result<Option<Vec<Map<String, Value>>>, DataviewJsError> {
+        let normalized = dataview_io_path(state, path, origin_file)?;
         ensure_read_access(state, &normalized, "dv.io.csv()")?;
+        if !state.paths.vault_root().join(&normalized).is_file() {
+            return Ok(None);
+        }
         let contents = secure_read_to_string(state.paths.vault_root(), Path::new(&normalized))
             .map_err(|error| DataviewJsError::Message(error.to_string()))?;
         let mut reader = ReaderBuilder::new()
             .flexible(true)
+            .comment(Some(b'#'))
             .from_reader(contents.as_bytes());
         let headers = reader
             .headers()
@@ -10468,17 +10538,43 @@ globalThis._error = undefined;
         let mut rows = Vec::new();
         for record in reader.records() {
             let record = record.map_err(|error| DataviewJsError::Message(error.to_string()))?;
+            if record.iter().all(str::is_empty) {
+                continue;
+            }
             let mut row = Map::new();
             for (index, value) in record.iter().enumerate() {
                 let key = headers
                     .get(index)
                     .cloned()
                     .unwrap_or_else(|| format!("column_{index}"));
-                row.insert(key, Value::String(value.to_string()));
+                row.insert(key, papa_dynamic_value(value));
             }
             rows.push(row);
         }
-        Ok(rows)
+        Ok(Some(rows))
+    }
+
+    /// A CSV cell as Papa Parse's `dynamicTyping` reads it: `true`/`false`
+    /// (or upper case), decimal numbers within 2^53, null for an empty
+    /// cell, else text.
+    fn papa_dynamic_value(cell: &str) -> Value {
+        static FLOAT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"^\s*-?(\d+\.?|\.\d+|\d+\.\d+)([eE][-+]?\d+)?\s*$")
+                .expect("valid regex")
+        });
+        const MAX_SAFE: f64 = 9_007_199_254_740_992.0;
+        match cell {
+            "" => Value::Null,
+            "true" | "TRUE" => Value::Bool(true),
+            "false" | "FALSE" => Value::Bool(false),
+            _ if FLOAT.is_match(cell) => cell
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|number| number.abs() <= MAX_SAFE)
+                .map_or_else(|| Value::String(cell.to_string()), Value::from),
+            _ => Value::String(cell.to_string()),
+        }
     }
 
     fn normalize_vault_path(
@@ -13621,6 +13717,86 @@ cpu_limit_ms = 25
                         text: "hello you".to_string()
                     },
                 ]
+            );
+        }
+
+        /// `dv.io` as Dataview's: paths beside the note first, then from
+        /// the vault root; links as paths; a missing file is `undefined`
+        /// for `load` and an error for `csv`; CSV cells typed as Papa Parse
+        /// and frontmatter type them, under canonical keys too.
+        #[test]
+        fn io_resolves_types_and_reports_as_in_dataview() {
+            let temp_dir = tempdir().expect("temp dir should be created");
+            let vault_root = temp_dir.path().join("vault");
+            for dir in [".vulcan", "Daily", "data"] {
+                fs::create_dir_all(vault_root.join(dir)).unwrap();
+            }
+            fs::write(vault_root.join("Daily/Day.md"), "# Day\n").unwrap();
+            fs::write(vault_root.join("Other.md"), "# Other\n").unwrap();
+            fs::write(
+                vault_root.join("data/owners.csv"),
+                "Full Name,count,active,due,ref,note\n\
+                 # a comment\n\
+                 Bob,3,true,2026-01-05,[[Other]],\n\
+                 \n\
+                 Ann,2.5,FALSE,,x,1 hour\n",
+            )
+            .unwrap();
+            fs::write(vault_root.join("Daily/local.csv"), "a\nlocal\n").unwrap();
+            fs::write(vault_root.join("data/text.txt"), "hello").unwrap();
+            let paths = VaultPaths::new(&vault_root);
+            scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+            let session = DataviewJsSession::new(
+                &paths,
+                Some("Daily/Day.md"),
+                DataviewJsEvalOptions {
+                    sandbox: Some(JsRuntimeSandbox::Fs),
+                    ..DataviewJsEvalOptions::default()
+                },
+            )
+            .expect("session should initialize");
+            let value = session
+                .evaluate_async_function(
+                    r#"
+                      const rows = await dv.io.csv("data/owners.csv");
+                      const [bob, ann] = rows.array();
+                      let missing;
+                      try { await dv.io.csv("nope.csv"); } catch (error) { missing = error.message; }
+                      return {
+                        count: rows.length,
+                        names: rows["full-name"].array(),
+                        original: bob["Full Name"],
+                        types: [bob.count, bob.active, bob.note, ann.count, ann.active, ann.due],
+                        due: dv.func.typeof(bob.due),
+                        ref: dv.func.typeof(bob.ref),
+                        duration: dv.func.typeof(ann.note),
+                        local: (await dv.io.csv("local.csv")).a.array(),
+                        rooted: (await dv.io.csv("/data/owners.csv")).length,
+                        link: await dv.io.load(dv.fileLink("data/text.txt")),
+                        absent: (await dv.io.load("data/none.txt")) === undefined,
+                        normalized: [dv.io.normalize("local.csv"), dv.io.normalize("data/text.txt")],
+                        missing,
+                      };
+                    "#,
+                )
+                .expect("evaluates");
+            assert_eq!(
+                value,
+                Some(serde_json::json!({
+                    "count": 2,
+                    "names": ["Bob", "Ann"],
+                    "original": "Bob",
+                    "types": [3, true, null, 2.5, false, null],
+                    "due": "date",
+                    "ref": "link",
+                    "duration": "duration",
+                    "local": ["local"],
+                    "rooted": 2,
+                    "link": "hello",
+                    "absent": true,
+                    "normalized": ["Daily/local.csv", "data/text.txt"],
+                    "missing": "Could not find CSV for path 'nope.csv' (relative to origin 'Daily/Day.md')",
+                }))
             );
         }
 
