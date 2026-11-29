@@ -1893,6 +1893,10 @@ fn run_publish_command(
         .profiles
         .get(profile)
         .ok_or_else(|| unknown_outline_profile(&loaded.config, profile))?;
+    if !*dry_run {
+        vulcan_app::integrations::ensure_publish_profile_owner(profile, profile_config)
+            .map_err(CliError::operation)?;
+    }
     let required = |value: &Option<String>, name: &str| {
         value
             .as_deref()
@@ -2043,6 +2047,7 @@ fn run_publish_command(
             Vec::new()
         },
         adopt_unmanaged: *adopt_unmanaged,
+        shared_bindings: profile_config.shared_bindings.unwrap_or(false),
     };
     let mut report = publish_outline_with_options_and_progress(
         paths,

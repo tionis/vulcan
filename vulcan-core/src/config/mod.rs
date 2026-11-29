@@ -2968,6 +2968,16 @@ pub struct OutlinePublishProfileConfig {
     /// the root's own folders. Every selected note must lie under one root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_roots: Option<Vec<String>>,
+    /// Keep a committable copy of this profile's mapping state in
+    /// `.vulcan/bindings/outline/<profile>.json`, so another device or a
+    /// fresh clone (CI) publishes the same documents instead of duplicates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_bindings: Option<bool>,
+    /// The only device that may publish this profile live: a device ID from
+    /// `vulcan device show`, or a runner name matched against `VULCAN_RUNNER`
+    /// (such as `ci`). Dry runs work everywhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_device: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -5155,6 +5165,12 @@ fn merge_outline_publish_profile_config(
     }
     if let Some(local_roots) = profile.local_roots {
         target.local_roots = Some(local_roots);
+    }
+    if let Some(shared_bindings) = profile.shared_bindings {
+        target.shared_bindings = Some(shared_bindings);
+    }
+    if let Some(owner_device) = profile.owner_device {
+        target.owner_device = Some(owner_device);
     }
 
     if let Some(link_transform) = profile.link_transform {

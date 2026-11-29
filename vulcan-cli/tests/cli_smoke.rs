@@ -18085,7 +18085,7 @@ fn init_json_output_creates_default_config() {
     assert_eq!(
         fs::read_to_string(vault_root.join(".vulcan/.gitignore"))
             .expect("gitignore should be readable"),
-        "*\n!.gitignore\n!config.toml\nconfig.local.toml\n!reports/\nreports/*\n!reports/*.toml\n!templates/\n!templates/**\n"
+        "*\n!.gitignore\n!config.toml\nconfig.local.toml\n!reports/\nreports/*\n!reports/*.toml\n!templates/\n!templates/**\n!bindings/\n!bindings/**\n"
     );
     assert!(json.get("support_files").is_none());
 }
@@ -19031,6 +19031,8 @@ fn skill_list_and_get_surface_bundled_skills() {
     assert!(publishing.contains("--confirm-stale-attachment-delete-count"));
     assert!(publishing.contains("stale_attachments"));
     assert!(publishing.contains("--max-documents"));
+    assert!(publishing.contains("shared_bindings = true"));
+    assert!(publishing.contains("`VULCAN_RUNNER` must equal `owner_device`"));
     assert!(publishing.contains("connector server"));
     assert!(publishing.contains("remote_capabilities"));
     assert!(publishing.contains("server-semver"));
@@ -24354,6 +24356,71 @@ function transform_link(link) {
         fs::read(vault_root.join("Projects/Readme.md")).unwrap(),
         source
     );
+}
+
+#[test]
+fn publish_outline_live_runs_only_as_the_profile_owner_or_runner() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    fs::create_dir_all(&vault_root).expect("vault");
+    fs::write(vault_root.join("Home.md"), "# Home\n").expect("note");
+    run_scan(&vault_root);
+    // A closed port: a run that gets past the owner gate fails on the network.
+    let address = TcpListener::bind("127.0.0.1:0")
+        .expect("free port")
+        .local_addr()
+        .expect("address");
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        format!(
+            r#"
+[publish.outline.profiles.wiki]
+base_url = "http://{address}"
+collection_id = "collection"
+query = "from notes"
+token_env = "VULCAN_TEST_OUTLINE_TOKEN"
+max_retries = 0
+shared_bindings = true
+owner_device = "ci"
+"#
+        ),
+    )
+    .expect("Outline config");
+    let run = |runner: Option<&str>| {
+        let mut command = Command::cargo_bin("vulcan").expect("binary should build");
+        command
+            .env("VULCAN_TEST_OUTLINE_TOKEN", "token")
+            .env_remove("VULCAN_RUNNER")
+            .args([
+                "--vault",
+                vault_root.to_str().expect("vault path should be utf-8"),
+                "publish",
+                "outline",
+                "wiki",
+            ]);
+        if let Some(runner) = runner {
+            command.env("VULCAN_RUNNER", runner);
+        }
+        let output = command.assert().failure().get_output().clone();
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    };
+
+    let device = run(None);
+    assert!(
+        device.contains("Outline profile `wiki` is owned by ci"),
+        "{device}"
+    );
+    let other_runner = run(Some("laptop"));
+    assert!(
+        other_runner.contains("this run is runner laptop (`VULCAN_RUNNER`)"),
+        "{other_runner}"
+    );
+    let owner = run(Some("ci"));
+    assert!(!owner.contains("is owned by"), "{owner}");
 }
 
 #[test]
@@ -30412,7 +30479,7 @@ owner_device = "not-a-real-device-id"
     let stderr = String::from_utf8_lossy(&named.get_output().stderr).into_owned();
     let stdout = String::from_utf8_lossy(&named.get_output().stdout).into_owned();
     assert!(
-        format!("{stdout}{stderr}").contains("owned by device not-a-real-device-id"),
+        format!("{stdout}{stderr}").contains("is owned by not-a-real-device-id"),
         "{stdout}{stderr}"
     );
 }

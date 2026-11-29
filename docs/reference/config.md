@@ -1493,6 +1493,10 @@ One-way remote publication profiles and reconciliation settings.
   One-way Outline target, query, credential environment binding, and request limits.
   Preferred command: `vulcan config set`
   Example: `vulcan config set publish.outline.profiles.wiki.base_url '"https://outline.example.com"'`
+- `publish.outline.profiles.<name>.owner_device` — type: `string`; target: `shared`
+  One-way Outline target, query, credential environment binding, and request limits.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set publish.outline.profiles.wiki.base_url '"https://outline.example.com"'`
 - `publish.outline.profiles.<name>.page_size` — type: `integer`; target: `shared|local|device`
   One-way Outline target, query, credential environment binding, and request limits.
   Preferred command: `vulcan config set`
@@ -1506,6 +1510,10 @@ One-way remote publication profiles and reconciliation settings.
   Preferred command: `vulcan config set`
   Example: `vulcan config set publish.outline.profiles.wiki.base_url '"https://outline.example.com"'`
 - `publish.outline.profiles.<name>.remove_toc` — type: `boolean`; target: `shared|local|device`; default: `false`
+  One-way Outline target, query, credential environment binding, and request limits.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set publish.outline.profiles.wiki.base_url '"https://outline.example.com"'`
+- `publish.outline.profiles.<name>.shared_bindings` — type: `boolean`; target: `shared`; default: `false`
   One-way Outline target, query, credential environment binding, and request limits.
   Preferred command: `vulcan config set`
   Example: `vulcan config set publish.outline.profiles.wiki.base_url '"https://outline.example.com"'`

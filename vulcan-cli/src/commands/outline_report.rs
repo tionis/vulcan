@@ -422,6 +422,25 @@ mod reports {
                 )
             );
         }
+        if let Some(shared) = &report.shared_bindings {
+            if let Some(reason) = &shared.not_loaded_reason {
+                let _ = writeln!(out, "Shared bindings {} not loaded: {reason}.", shared.path);
+            }
+            if shared.written {
+                let _ = writeln!(
+                    out,
+                    "Wrote shared bindings to {}; commit it so other devices and CI publish the same documents.",
+                    shared.path
+                );
+            }
+            if shared.ignored_by_git == Some(true) {
+                let _ = writeln!(
+                    out,
+                    "warning: Git ignores {}; add `!bindings/` and `!bindings/**` to .vulcan/.gitignore.",
+                    shared.path
+                );
+            }
+        }
         let unmanaged = report.plan.unmanaged_remote_documents;
         if unmanaged > 0 {
             let verb = if unmanaged == 1 { "is" } else { "are" };
@@ -736,6 +755,7 @@ mod reports {
                 collection_provision: None,
                 permissions: None,
                 gate: None,
+                shared_bindings: None,
             }
         }
 

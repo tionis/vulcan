@@ -5,6 +5,7 @@ mod client;
 mod collections;
 mod planner;
 mod publisher;
+mod shared_bindings;
 mod state;
 
 #[cfg(feature = "web")]
@@ -24,6 +25,7 @@ pub use publisher::{
     OutlinePublishOptions, OutlinePublishPhase, OutlinePublishProgress, OutlinePublishProjection,
     OutlinePublishReport,
 };
+pub use shared_bindings::{outline_shared_bindings_relative_path, OutlineSharedBindingsReport};
 pub use state::{
     load_outline_state, lock_outline_state, outline_state_collection_id, OutlineAttachmentMapping,
     OutlineDocumentMapping, OutlinePublishState, OutlineRemoteSnapshot, OutlineStateLock,

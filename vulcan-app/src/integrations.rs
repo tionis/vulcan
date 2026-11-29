@@ -99,19 +99,57 @@ impl Drop for RouteRunLock {
     }
 }
 
+/// The environment variable that names a runner, such as `ci`, for owner
+/// checks. When set, it replaces this device's ID in them, so a CI job without
+/// a persistent device identity can be the one publisher of a route or profile.
+pub const RUNNER_ENV: &str = "VULCAN_RUNNER";
+
+/// Who this process is for `owner_device` checks: `VULCAN_RUNNER` when set,
+/// else this device's ID. The bool is whether it is a runner name.
+fn local_owner_identity() -> Option<(String, bool)> {
+    if let Some(runner) = std::env::var(RUNNER_ENV)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+    {
+        return Some((runner, true));
+    }
+    crate::device_identity::DeviceIdentityStore::user_default()
+        .ok()
+        .and_then(|store| store.inspect().device_id)
+        .map(|id| (id, false))
+}
+
 /// Refuses to apply a route on any device other than its configured owner.
 ///
 /// Route mappings, pending creates, and run locks are device-local state, so the shared route
-/// configuration names the one device allowed to mutate the remote. Planning and dry runs are
-/// always allowed. A route without `owner_device` keeps the single-device behavior.
+/// configuration names the one device (or `VULCAN_RUNNER` runner) allowed to mutate the remote.
+/// Planning and dry runs are always allowed. A route without `owner_device` keeps the
+/// single-device behavior.
 pub fn ensure_route_owner(name: &str, route: &IntegrationRouteConfig) -> Result<(), AppError> {
     let Some(owner) = route.owner_device.as_deref() else {
         return Ok(());
     };
-    let local = crate::device_identity::DeviceIdentityStore::user_default()
-        .ok()
-        .and_then(|store| store.inspect().device_id);
-    check_route_owner(name, owner, local.as_deref())
+    check_owner(
+        &format!("integration route `{name}`"),
+        owner,
+        local_owner_identity(),
+    )
+}
+
+/// Refuses a live publish of an Outline profile anywhere but its `owner_device`.
+pub fn ensure_publish_profile_owner(
+    name: &str,
+    profile: &vulcan_core::config::OutlinePublishProfileConfig,
+) -> Result<(), AppError> {
+    let Some(owner) = profile.owner_device.as_deref() else {
+        return Ok(());
+    };
+    check_owner(
+        &format!("Outline profile `{name}`"),
+        owner,
+        local_owner_identity(),
+    )
 }
 
 /// Whether this device may apply `route`. Batch runs (`--all`, `--scheduled`) use this to skip
@@ -121,16 +159,21 @@ pub fn route_applies_on_this_device(route: &IntegrationRouteConfig) -> bool {
     ensure_route_owner("", route).is_ok()
 }
 
-fn check_route_owner(name: &str, owner: &str, local: Option<&str>) -> Result<(), AppError> {
+fn check_owner(what: &str, owner: &str, local: Option<(String, bool)>) -> Result<(), AppError> {
     match local {
-        Some(local) if local.eq_ignore_ascii_case(owner) => Ok(()),
-        Some(local) => Err(AppError::operation(format!(
-            "integration route `{name}` is owned by device {owner}; this device is {local}. \
-             Run it on the owning device or change `owner_device` deliberately"
+        Some((local, _)) if local.eq_ignore_ascii_case(owner) => Ok(()),
+        Some((local, true)) => Err(AppError::operation(format!(
+            "{what} is owned by {owner}; this run is runner {local} (`{RUNNER_ENV}`). \
+             Run it where it belongs or change `owner_device` deliberately"
+        ))),
+        Some((local, false)) => Err(AppError::operation(format!(
+            "{what} is owned by {owner}; this device is {local}. \
+             Run it on the owning device (or set `{RUNNER_ENV}` in a CI job) or change \
+             `owner_device` deliberately"
         ))),
         None => Err(AppError::operation(format!(
-            "integration route `{name}` is owned by device {owner}, but this installation has \
-             no device identity; check `vulcan device show`"
+            "{what} is owned by {owner}, but this installation has no device identity and \
+             `{RUNNER_ENV}` is not set; check `vulcan device show`"
         ))),
     }
 }
@@ -1146,10 +1189,29 @@ mod tests {
 
     #[test]
     fn route_owner_gate_allows_only_the_owning_device() {
-        assert!(check_route_owner("players", "abc", Some("ABC")).is_ok());
-        let other = check_route_owner("players", "abc", Some("def")).unwrap_err();
-        assert!(other.to_string().contains("owned by device abc"));
-        assert!(check_route_owner("players", "abc", None).is_err());
+        let device = |id: &str| Some((id.to_string(), false));
+        assert!(check_owner("route `players`", "abc", device("ABC")).is_ok());
+        let other = check_owner("route `players`", "abc", device("def")).unwrap_err();
+        assert!(other
+            .to_string()
+            .contains("owned by abc; this device is def"));
+        assert!(check_owner("route `players`", "abc", None).is_err());
+        let runner = |name: &str| Some((name.to_string(), true));
+        assert!(check_owner("Outline profile `players`", "ci", runner("ci")).is_ok());
+        let wrong_runner = check_owner("Outline profile `players`", "ci", runner("laptop"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            wrong_runner.contains("runner laptop (`VULCAN_RUNNER`)"),
+            "{wrong_runner}"
+        );
+        let device_without_runner = check_owner("Outline profile `players`", "ci", device("def"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            device_without_runner.contains("set `VULCAN_RUNNER`"),
+            "{device_without_runner}"
+        );
         assert!(ensure_route_owner("players", &IntegrationRouteConfig::default()).is_ok());
         assert!(route_applies_on_this_device(
             &IntegrationRouteConfig::default()

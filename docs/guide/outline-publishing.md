@@ -277,6 +277,83 @@ Human output reports selection, compatibility preparation, and phase totals on s
 - Replacing a changed attachment uploads a new Outline attachment and rewrites managed document links. Old, now-unreferenced attachment objects are left for Outline's own cleanup because the public API has no archive operation for attachments.
 - Compatibility targets Outline 1.9.x and the current official API. Validate against a staging collection before upgrading across a major Outline release.
 
+## Publishing from several devices or CI
+
+Publication mappings live in `.vulcan/publish/outline/`, which Git does not track, so by default only the device that published a profile knows which Outline document each note is. Another device, or a fresh clone in a CI job, would otherwise plan to create everything again. The duplicate guard stops that, and `--adopt-unmanaged` repairs it, but neither restores the baselines that make remote edits detectable. Two profile settings make publication portable:
+
+```toml
+[publish.outline.profiles.players]
+base_url = "https://outline.example.com"
+collection_id = "…"
+token_env = "OUTLINE_API_TOKEN"
+query = 'from notes where file.path starts_with "Players/"'
+permissions = "player"
+shared_bindings = true
+owner_device = "ci"
+```
+
+`shared_bindings = true` keeps a committable copy of the profile's mappings in `.vulcan/bindings/outline/<profile>.json`. It holds no secrets: note paths, Outline document and attachment IDs and URLs, titles, and content hashes, sorted by note path so diffs stay readable. Every run loads it before planning, replacing the device's mappings, so a device publishes exactly the documents the last publisher recorded, with the same baselines: an edit made in Outline is still reported as drift rather than overwritten. A live run rewrites the file afterwards when its mappings changed, and the report says so (`shared_bindings.written`; human output: `Wrote shared bindings to …; commit it`). Commit it with the change that caused it. Creates and archives an interrupted run left unfinished stay device-local: while a device has any, it resumes from its own state and does not load the file (`shared_bindings.not_loaded_reason`). An older copy of the file, after a revert for example, only makes remote changes look like drift or unmanaged duplicates, which stop the run; it never overwrites them.
+
+New vaults' `.vulcan/.gitignore` tracks `.vulcan/bindings/`. In an older vault add `!bindings/` and `!bindings/**` to it; until then a run that writes the file warns that Git ignores it.
+
+`owner_device` names the one publisher, as it does for integration routes: a device ID from `vulcan device show`, or a runner name. A process with `VULCAN_RUNNER` set is that runner instead of its device, which suits CI jobs, where no persistent device identity exists. Everywhere else a live publish refuses, naming the owner; dry runs work on every device. Keep both settings, the profile, and its permission profile in the shared `.vulcan/config.toml`, so every clone sees the same publication; the profile names only the token's environment variable, never the token.
+
+### Publishing from CI
+
+With the settings above, a CI job publishes on whatever event you choose (a tag, a push to a branch, a manual dispatch) and commits the bindings file back. The job needs the Outline token as a secret, `VULCAN_RUNNER` set to the profile's `owner_device`, and write access to the repository. A fresh clone indexes itself on the first command. A GitHub Actions workflow that publishes on tags named `publish-*` or a push to the `published` branch:
+
+```yaml
+# .github/workflows/outline.yml
+name: Publish to Outline
+on:
+  push:
+    tags: ["publish-*"]
+    branches: [published]
+  workflow_dispatch:
+concurrency:
+  group: outline-publish        # one publisher at a time
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      VULCAN_RUNNER: ci
+      OUTLINE_API_TOKEN: ${{ secrets.OUTLINE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install Vulcan
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/tionis/vulcan/v0.4.0/scripts/install.sh |
+            sh -s -- --version 0.4.0
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Publish
+        run: vulcan publish outline players
+      - name: Commit the shared bindings
+        run: |
+          bindings=.vulcan/bindings/outline/players.json
+          git diff --quiet -- "$bindings" && git ls-files --error-unmatch "$bindings" >/dev/null 2>&1 && exit 0
+          cp "$bindings" "$RUNNER_TEMP/bindings.json"
+          git fetch origin main
+          git checkout -f -B main origin/main
+          mkdir -p "$(dirname "$bindings")"
+          cp "$RUNNER_TEMP/bindings.json" "$bindings"
+          git config user.name "Outline publisher"
+          git config user.email "outline-publisher@users.noreply.github.com"
+          git add "$bindings"
+          git commit -m "Record Outline bindings [skip ci]"
+          git push origin main
+```
+
+The last step commits to `main` whichever commit was published: CI is the only writer of the file, so its copy is always the current one. If a conflict stops the run, the job fails and nothing in Outline changed; review it with `vulcan publish outline players --dry-run` on any device, resolve it there with `--overwrite-conflict` by temporarily running as the runner (`VULCAN_RUNNER=ci`), or in Outline, then rerun the job. For Forgejo Actions, put the same workflow in `.forgejo/workflows/outline.yml`, use `runs-on:` with a label your runners offer (such as `docker`), `uses: https://code.forgejo.org/actions/checkout@v4`, and make sure the job's token may push (or check out with a deploy key).
+
+To start CI publishing for a profile that a device already published, enable `shared_bindings` on that device, run one live publish there (with nothing to change it only writes the file), commit the file, and then set `owner_device` to the runner. Starting from no state at all, run `--adopt-unmanaged` once from the runner instead.
+
+Limits: only publish mappings are shared. A pull route's state, and with it the links to documents that route binds, stays on the device that runs the route, so CI redacts those links; publish profiles that link to pulled documents from the route's owner. Attachment uploads are shared like documents.
+
 ## Audience-safe publication
 
 One vault can mix audiences: private notes, GM secrets, notes players may read, and adult content. Publishing a subset safely should not depend on one query being right. Bind the publication to a [permission profile](sandbox.md) that describes its audience, and the publication runs as that audience:

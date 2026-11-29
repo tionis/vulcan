@@ -1292,6 +1292,22 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
         &[],
     );
     push(
+        "publish.outline.profiles.<name>.shared_bindings",
+        ConfigValueKind::Boolean,
+        ConfigTargetSupport::SharedOnly,
+        Some("vulcan config set"),
+        Some(TomlValue::Boolean(false)),
+        &[],
+    );
+    push(
+        "publish.outline.profiles.<name>.owner_device",
+        ConfigValueKind::String,
+        ConfigTargetSupport::SharedOnly,
+        Some("vulcan config set"),
+        None,
+        &[],
+    );
+    push(
         "publish.outline.profiles.<name>.auto_create_collection",
         ConfigValueKind::Boolean,
         ConfigTargetSupport::SharedAndLocal,

@@ -15,7 +15,7 @@ pub const TRUSTED_VAULTS_FILE_NAME: &str = "trusted_vaults.json";
 pub const MAX_TRUSTED_VAULTS_FILE_BYTES: u64 = 4 * 1024 * 1024;
 pub const DEFAULT_ATTACHMENT_FOLDER: &str = ".";
 const DEFAULT_VULCAN_GITIGNORE: &str =
-    "*\n!.gitignore\n!config.toml\nconfig.local.toml\n!reports/\nreports/*\n!reports/*.toml\n!templates/\n!templates/**\n";
+    "*\n!.gitignore\n!config.toml\nconfig.local.toml\n!reports/\nreports/*\n!reports/*.toml\n!templates/\n!templates/**\n!bindings/\n!bindings/**\n";
 
 fn missing_vulcan_dir_error(paths: &VaultPaths) -> std::io::Error {
     std::io::Error::new(

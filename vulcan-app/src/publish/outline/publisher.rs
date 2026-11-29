@@ -48,6 +48,9 @@ pub struct OutlinePublishReport {
     /// The publication gate's verdict, when a profile is bound or selected.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gate: Option<crate::publication::PublicationGateReport>,
+    /// What the run did with the profile's shared bindings, when enabled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_bindings: Option<super::OutlineSharedBindingsReport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -62,6 +65,9 @@ pub struct OutlinePublishOptions {
     /// Take over unmanaged remote documents that match unmapped notes by
     /// title and parent, instead of reporting them as duplicate conflicts.
     pub adopt_unmanaged: bool,
+    /// Load the profile's committable bindings file before planning and
+    /// rewrite it after a successful live run (`shared_bindings = true`).
+    pub shared_bindings: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -162,6 +168,10 @@ where
     );
     if dry_run {
         let mut state = load_outline_state(paths, profile, collection_id)?;
+        let shared_bindings = options
+            .shared_bindings
+            .then(|| super::shared_bindings::load_shared_bindings(paths, &mut state))
+            .transpose()?;
         let adopted_pull_bindings = apply_pull_adoptions(
             api,
             collection_id,
@@ -191,18 +201,24 @@ where
             plan.actions.len(),
             None,
         );
-        return Ok(report(
+        let mut dry_report = report(
             plan,
             publication,
             true,
             false,
             adopted_pull_bindings,
             adopted_unmanaged,
-        ));
+        );
+        dry_report.shared_bindings = shared_bindings;
+        return Ok(dry_report);
     }
 
     let mut lock = lock_outline_state(paths, profile)?;
     let mut state = load_outline_state(paths, profile, collection_id)?;
+    let mut shared_bindings = options
+        .shared_bindings
+        .then(|| super::shared_bindings::load_shared_bindings(paths, &mut state))
+        .transpose()?;
     let adopted_pull_bindings = apply_pull_adoptions(
         api,
         collection_id,
@@ -234,14 +250,16 @@ where
             plan.actions.len(),
             None,
         );
-        return Ok(report(
+        let mut stopped = report(
             plan,
             publication,
             false,
             false,
             adopted_pull_bindings,
             adopted_unmanaged,
-        ));
+        );
+        stopped.shared_bindings = shared_bindings;
+        return Ok(stopped);
     }
 
     let document_actions = plan
@@ -774,14 +792,22 @@ where
         plan.actions.len(),
         None,
     );
-    Ok(report(
+    if let Some(shared) = shared_bindings.as_mut() {
+        // Mappings loaded from the file are kept locally even when the run
+        // had nothing to do.
+        lock.save(&mut state)?;
+        super::shared_bindings::write_shared_bindings(paths, &state, shared)?;
+    }
+    let mut applied = report(
         plan,
         publication,
         false,
         true,
         adopted_pull_bindings,
         adopted_unmanaged,
-    ))
+    );
+    applied.shared_bindings = shared_bindings;
+    Ok(applied)
 }
 
 fn apply_unmanaged_adoptions(
@@ -1010,6 +1036,7 @@ fn report(
         collection_provision: None,
         permissions: None,
         gate: None,
+        shared_bindings: None,
     }
 }
 
@@ -1500,6 +1527,7 @@ mod tests {
             },
         );
         let options = OutlinePublishOptions {
+            shared_bindings: false,
             adopt_unmanaged: false,
             adopt_pull_bindings: vec![OutlinePulledBinding {
                 local_path: "Home.md".to_string(),
@@ -1680,6 +1708,7 @@ mod tests {
             None,
         )]);
         let options = OutlinePublishOptions {
+            shared_bindings: false,
             adopt_unmanaged: false,
             adopt_pull_bindings: vec![OutlinePulledBinding {
                 local_path: "Imported/Home.md".to_string(),
@@ -1787,6 +1816,7 @@ mod tests {
             true,
             &OutlineConflictPolicy::abort(),
             &OutlinePublishOptions {
+                shared_bindings: false,
                 adopt_unmanaged: false,
                 adopt_pull_bindings: pulled.clone(),
             },
@@ -1798,6 +1828,7 @@ mod tests {
         let map = crate::pull::outline::parse_outline_adoption_map("remote-home Worlds/Home.md")
             .expect("map");
         let options = OutlinePublishOptions {
+            shared_bindings: false,
             adopt_unmanaged: false,
             adopt_pull_bindings: crate::pull::outline::remap_outline_pulled_bindings(pulled, &map)
                 .expect("remap"),
@@ -1844,6 +1875,7 @@ mod tests {
             .borrow_mut()
             .insert(remote.id.clone(), remote.clone());
         let options = OutlinePublishOptions {
+            shared_bindings: false,
             adopt_unmanaged: false,
             adopt_pull_bindings: vec![OutlinePulledBinding {
                 local_path: "Guide.md".to_string(),
@@ -2359,6 +2391,7 @@ mod tests {
             document("Campaigns/New.md", "New", "brand new", Some("Campaigns.md")),
         ]);
         let options = OutlinePublishOptions {
+            shared_bindings: false,
             adopt_unmanaged: true,
             ..OutlinePublishOptions::default()
         };
@@ -2431,6 +2464,87 @@ mod tests {
     }
 
     #[test]
+    fn shared_bindings_let_a_second_device_publish_the_same_documents() {
+        let api = MockApi::default();
+        let publication = plan(vec![
+            document("Home.md", "Home", "home", None),
+            document("Home/Child.md", "Child", "child", Some("Home.md")),
+        ]);
+        let options = OutlinePublishOptions {
+            shared_bindings: true,
+            ..OutlinePublishOptions::default()
+        };
+        let run = |paths: &VaultPaths, publication: &OutlinePublicationPlan, dry_run| {
+            publish_outline_with_options_and_progress(
+                paths,
+                &api,
+                "wiki",
+                "collection",
+                publication,
+                dry_run,
+                &OutlineConflictPolicy::abort(),
+                &options,
+                |_| {},
+            )
+            .expect("publication")
+        };
+
+        let first_device = tempdir().expect("temp dir");
+        let first = VaultPaths::new(first_device.path());
+        let published = run(&first, &publication, false);
+        let shared = published.shared_bindings.expect("shared bindings report");
+        assert!(shared.written);
+        assert_eq!(shared.path, ".vulcan/bindings/outline/wiki.json");
+        // A run with nothing to do leaves the file as it is.
+        assert!(
+            !run(&first, &publication, false)
+                .shared_bindings
+                .expect("report")
+                .written
+        );
+
+        // The second device has the vault (with the committed file) but none
+        // of the first device's state.
+        let second_device = tempdir().expect("temp dir");
+        let second = VaultPaths::new(second_device.path());
+        let relative = super::super::outline_shared_bindings_relative_path("wiki");
+        fs::create_dir_all(second.vault_root().join(relative.parent().expect("parent")))
+            .expect("bindings dir");
+        fs::copy(
+            first.vault_root().join(&relative),
+            second.vault_root().join(&relative),
+        )
+        .expect("copy bindings");
+        let planned = run(&second, &publication, true);
+        assert!(planned.shared_bindings.expect("report").loaded);
+        assert!(planned
+            .plan
+            .actions
+            .iter()
+            .all(|action| action.kind == OutlinePublishActionKind::Unchanged));
+
+        // The baselines travel too: an edit made in Outline is still drift.
+        let home_id = planned
+            .plan
+            .actions
+            .iter()
+            .find(|action| action.source_path.as_deref() == Some("Home.md"))
+            .and_then(|action| action.remote_document_id.clone())
+            .expect("home id");
+        api.documents
+            .borrow_mut()
+            .get_mut(&home_id)
+            .expect("home document")
+            .text = "edited in Outline".to_string();
+        let edited = plan(vec![
+            document("Home.md", "Home", "home, edited locally", None),
+            document("Home/Child.md", "Child", "child", Some("Home.md")),
+        ]);
+        assert_eq!(run(&second, &edited, true).conflicts, 1);
+        assert_eq!(api.documents.borrow().len(), 2, "nothing was duplicated");
+    }
+
+    #[test]
     fn adopt_unmanaged_leaves_ambiguous_matches_as_conflicts() {
         let temp = tempdir().expect("temp dir");
         let paths = VaultPaths::new(temp.path());
@@ -2453,6 +2567,7 @@ mod tests {
             true,
             &OutlineConflictPolicy::abort(),
             &OutlinePublishOptions {
+                shared_bindings: false,
                 adopt_unmanaged: true,
                 ..OutlinePublishOptions::default()
             },
@@ -2568,6 +2683,7 @@ mod tests {
             },
         );
         let options = OutlinePublishOptions {
+            shared_bindings: false,
             adopt_unmanaged: false,
             adopt_pull_bindings: vec![OutlinePulledBinding {
                 local_path: "Imported/Home.md".to_string(),
