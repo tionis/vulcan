@@ -308,12 +308,19 @@ mod reports {
     ) -> Vec<Vec<Cell>> {
         let mut rows = Vec::new();
         for adopted in &report.adopted_unmanaged_documents {
+            let detail = if adopted.attachments.is_empty() {
+                adopted.remote_document_id.clone()
+            } else {
+                format!(
+                    "{}, reusing {}",
+                    adopted.remote_document_id,
+                    plural(adopted.attachments.len(), "attachment", "attachments")
+                )
+            };
             rows.push(vec![
                 Cell::styled("adopt", |text| palette.cyan(text)),
                 Cell::plain(adopted.source_path.as_str()),
-                Cell::styled(adopted.remote_document_id.as_str(), |text| {
-                    palette.dim(text)
-                }),
+                Cell::styled(detail, |text| palette.dim(text)),
             ]);
         }
         for action in &report.plan.actions {
@@ -802,6 +809,33 @@ mod reports {
             assert!(
                 verbose.contains("unchanged  Same.md  reason for Same.md"),
                 "{verbose}"
+            );
+        }
+
+        #[test]
+        fn adopt_rows_say_how_many_attachments_they_reuse() {
+            let mut report = publish_report(Vec::new(), true);
+            report.adopted_unmanaged_documents = vec![
+                vulcan_app::publish::outline::OutlineAdoptedDocument {
+                    source_path: "Home.md".to_string(),
+                    remote_document_id: "remote-home".to_string(),
+                    attachments: vec!["a.png".to_string(), "b.png".to_string()],
+                },
+                vulcan_app::publish::outline::OutlineAdoptedDocument {
+                    source_path: "Plain.md".to_string(),
+                    remote_document_id: "remote-plain".to_string(),
+                    attachments: Vec::new(),
+                },
+            ];
+            let rendered =
+                render_publish_report(&report, OutputFormat::Human, Verbosity::Normal, plain());
+            assert!(
+                rendered.contains("adopt   Home.md   remote-home, reusing 2 attachments\n"),
+                "{rendered}"
+            );
+            assert!(
+                rendered.contains("adopt   Plain.md  remote-plain\n"),
+                "{rendered}"
             );
         }
 

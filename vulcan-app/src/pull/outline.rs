@@ -2287,7 +2287,7 @@ fn plan_document_attachments(
     Ok((desired, attachments))
 }
 
-fn outline_attachment_links(source: &str) -> BTreeMap<String, String> {
+pub(crate) fn outline_attachment_links(source: &str) -> BTreeMap<String, String> {
     let mut labels = BTreeMap::new();
     let mut current = None::<(String, String)>;
     for event in Parser::new_ext(source, MarkdownOptions::all()) {

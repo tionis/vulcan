@@ -6,7 +6,7 @@ use super::{
 };
 use crate::export::outline::{
     planned_document_references_attachment, OutlineDiagnostic, OutlineLinkTransform,
-    OutlinePublicationPlan, OutlineRemoteRenderIndex,
+    OutlinePlannedAttachment, OutlinePublicationPlan, OutlineRemoteRenderIndex,
 };
 use crate::pull::outline::OutlinePulledBinding;
 use crate::AppError;
@@ -21,6 +21,10 @@ use vulcan_core::VaultPaths;
 pub struct OutlineAdoptedDocument {
     pub source_path: String,
     pub remote_document_id: String,
+    /// Vault attachments matched by content to an attachment the remote
+    /// document already references, so they are not uploaded again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -821,15 +825,123 @@ fn apply_unmanaged_adoptions(
         return Ok(Vec::new());
     }
     let listed = api.list_collection_documents(collection_id)?;
-    Ok(
-        super::planner::adopt_unmanaged_documents(publication, state, &listed)
-            .into_iter()
-            .map(|(source_path, remote_document_id)| OutlineAdoptedDocument {
+    let remote_by_id = listed
+        .iter()
+        .map(|document| (document.id.as_str(), document))
+        .collect::<BTreeMap<_, _>>();
+    super::planner::adopt_unmanaged_documents(publication, state, &listed)
+        .into_iter()
+        .map(|(source_path, remote_document_id)| {
+            let attachments = match remote_by_id.get(remote_document_id.as_str()) {
+                Some(remote) => {
+                    adopt_referenced_attachments(api, publication, state, &source_path, remote)?
+                }
+                None => Vec::new(),
+            };
+            Ok(OutlineAdoptedDocument {
                 source_path,
                 remote_document_id,
+                attachments,
             })
-            .collect(),
-    )
+        })
+        .collect()
+}
+
+/// Map the vault attachments an adopted note references to the attachments
+/// its remote document already references, by downloading each of those and
+/// comparing content hashes. Which Outline attachment holds which vault file
+/// is recorded nowhere else, and uploading again would duplicate every one.
+/// An attachment that cannot be downloaded or matches nothing is uploaded as
+/// before.
+fn adopt_referenced_attachments(
+    api: &dyn OutlineApi,
+    publication: &OutlinePublicationPlan,
+    state: &mut super::OutlinePublishState,
+    source_path: &str,
+    remote: &super::OutlineRemoteDocument,
+) -> Result<Vec<String>, AppError> {
+    let Some(document) = publication
+        .documents
+        .iter()
+        .find(|document| document.source_path == source_path)
+    else {
+        return Ok(Vec::new());
+    };
+    let already_mapped = |attachment: &OutlinePlannedAttachment| {
+        state.documents.values().any(|mapping| {
+            mapping
+                .attachments
+                .get(&attachment.source_path)
+                .is_some_and(|mapped| mapped.content_hash == attachment.content_hash)
+        })
+    };
+    let mut wanted = BTreeMap::<&str, Vec<&OutlinePlannedAttachment>>::new();
+    for attachment in &publication.attachments {
+        if planned_document_references_attachment(document, attachment)
+            && !already_mapped(attachment)
+        {
+            wanted
+                .entry(attachment.content_hash.as_str())
+                .or_default()
+                .push(attachment);
+        }
+    }
+    let Some(max_bytes) = wanted
+        .values()
+        .flatten()
+        .map(|attachment| usize::try_from(attachment.size).unwrap_or(usize::MAX))
+        .max()
+    else {
+        return Ok(Vec::new());
+    };
+    let mut adopted = Vec::new();
+    for remote_url in crate::pull::outline::outline_attachment_links(&remote.text).into_keys() {
+        if wanted.is_empty() {
+            break;
+        }
+        // Larger than any wanted file, gone, or unreadable: it matches none.
+        let Ok(downloaded) = api.download_attachment(&remote_url, max_bytes) else {
+            continue;
+        };
+        let hash = blake3::hash(&downloaded.bytes).to_hex().to_string();
+        let Some(matched) = wanted.remove(hash.as_str()) else {
+            continue;
+        };
+        let remote_attachment_id = remote_attachment_id(&remote_url);
+        let identity = format!("outline-adopt:{}", remote.id);
+        let mapping = state
+            .documents
+            .get_mut(&identity)
+            .ok_or_else(|| AppError::operation("adopted document mapping disappeared"))?;
+        for attachment in matched {
+            mapping.attachments.insert(
+                attachment.source_path.clone(),
+                OutlineAttachmentMapping {
+                    remote_attachment_id: remote_attachment_id.clone(),
+                    remote_url: remote_url.clone(),
+                    content_hash: attachment.content_hash.clone(),
+                    owner_remote_document_id: remote.id.clone(),
+                },
+            );
+            adopted.push(attachment.source_path.clone());
+        }
+    }
+    adopted.sort();
+    Ok(adopted)
+}
+
+/// The `id` query parameter of an `attachments.redirect` URL, or the whole
+/// URL when it has none.
+fn remote_attachment_id(remote_url: &str) -> String {
+    remote_url
+        .split_once('?')
+        .and_then(|(_, query)| {
+            query
+                .split('&')
+                .find_map(|pair| pair.strip_prefix("id="))
+                .map(|id| id.split('#').next().unwrap_or(id).to_string())
+        })
+        .unwrap_or_else(|| remote_url.to_string())
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1127,6 +1239,9 @@ mod tests {
         next_create_collection_override: RefCell<Option<String>>,
         next_create_id_override: RefCell<Option<String>>,
         normalize_markdown: bool,
+        /// Attachment bodies by URL, for downloads.
+        attachment_bodies: RefCell<BTreeMap<String, Vec<u8>>>,
+        downloads: RefCell<Vec<String>>,
     }
 
     impl MockApi {
@@ -1268,6 +1383,27 @@ mod tests {
                 url: format!(
                     "https://outline.test/api/attachments.redirect?id={document_id}-{name}"
                 ),
+            })
+        }
+
+        fn download_attachment(
+            &self,
+            url: &str,
+            max_bytes: usize,
+        ) -> Result<super::super::OutlineDownloadedAttachment, AppError> {
+            self.downloads.borrow_mut().push(url.to_string());
+            let bytes = self
+                .attachment_bodies
+                .borrow()
+                .get(url)
+                .cloned()
+                .ok_or_else(|| AppError::operation("missing mock attachment"))?;
+            if bytes.len() > max_bytes {
+                return Err(AppError::operation("attachment exceeds the download limit"));
+            }
+            Ok(super::super::OutlineDownloadedAttachment {
+                bytes,
+                content_type: None,
             })
         }
     }
@@ -2542,6 +2678,84 @@ mod tests {
         ]);
         assert_eq!(run(&second, &edited, true).conflicts, 1);
         assert_eq!(api.documents.borrow().len(), 2, "nothing was duplicated");
+    }
+
+    #[test]
+    fn adopt_unmanaged_reuses_the_attachments_a_document_already_references() {
+        let temp = tempdir().expect("temp dir");
+        let paths = VaultPaths::new(temp.path());
+        fs::create_dir_all(temp.path().join("assets")).expect("assets");
+        fs::write(temp.path().join("assets/logo.png"), b"png").expect("logo");
+        fs::write(temp.path().join("assets/map.png"), b"new map").expect("map");
+        let api = MockApi::default();
+        let logo_url = "/api/attachments.redirect?id=logo";
+        let old_map_url = "/api/attachments.redirect?id=old-map";
+        api.documents.borrow_mut().insert(
+            "remote-home".to_string(),
+            remote(
+                "remote-home",
+                "Home",
+                &format!("![logo]({logo_url}) ![map]({old_map_url})"),
+                None,
+            ),
+        );
+        api.attachment_bodies
+            .borrow_mut()
+            .insert(logo_url.to_string(), b"png".to_vec());
+        api.attachment_bodies
+            .borrow_mut()
+            .insert(old_map_url.to_string(), b"old map".to_vec());
+        let mut publication = plan(vec![document(
+            "Home.md",
+            "Home",
+            "![logo](uploads/a/logo.png) ![map](uploads/b/map.png)",
+            None,
+        )]);
+        for (path, archive, bytes) in [
+            ("assets/logo.png", "Wiki/uploads/a/logo.png", &b"png"[..]),
+            ("assets/map.png", "Wiki/uploads/b/map.png", &b"new map"[..]),
+        ] {
+            publication.attachments.push(OutlinePlannedAttachment {
+                source_path: path.to_string(),
+                archive_path: archive.to_string(),
+                content_hash: blake3::hash(bytes).to_hex().to_string(),
+                size: bytes.len() as u64,
+            });
+        }
+        let options = OutlinePublishOptions {
+            adopt_unmanaged: true,
+            ..OutlinePublishOptions::default()
+        };
+        let run = |dry_run| {
+            publish_outline_with_options_and_progress(
+                &paths,
+                &api,
+                "wiki",
+                "collection",
+                &publication,
+                dry_run,
+                &OutlineConflictPolicy::abort(),
+                &options,
+                |_| {},
+            )
+            .expect("publication")
+        };
+
+        let dry = run(true);
+        assert_eq!(dry.adopted_unmanaged_documents.len(), 1);
+        assert_eq!(
+            dry.adopted_unmanaged_documents[0].attachments,
+            ["assets/logo.png"]
+        );
+        assert!(api.mutations.borrow().is_empty());
+
+        let live = run(false);
+        assert_eq!(live.conflicts, 0);
+        // The logo is the remote's own attachment; only the changed map uploads.
+        assert_eq!(*api.mutations.borrow(), ["upload:map.png", "update:Home"]);
+        let text = api.documents.borrow()["remote-home"].text.clone();
+        assert!(text.contains(&format!("![logo]({logo_url})")), "{text}");
+        assert!(!text.contains(old_map_url), "{text}");
     }
 
     #[test]
