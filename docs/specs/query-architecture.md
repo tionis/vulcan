@@ -302,7 +302,9 @@ hydration keeps incoming links whose source is in the universe instead of scopin
 (`DataviewJsUniverse`: every readable note's stored fields, file objects hydrated on demand), which
 a one-shot render loads for each request. A host keeps one per permission profile name in
 `vulcan_app::routed::render::RetainedJsUniverses` and passes it to the renderers
-(`with_js_universe`); the daemon's REST `note_get` does. A universe is reused while the store
+(`with_js_universe`); the daemon's REST `note_get` does, and MCP servers keep one
+`RetainedRenders` (a note-store session and its universes) for their sessions' `note_get`, never
+used for a changeset's worktree. A universe is reused while the store
 clock, the effective vault configuration, and the profile's resolved definition are unchanged, and
 is never kept for a profile with a policy hook, whose decisions can change without the cache
 changing. The clock is read before the universe loads, so a write racing the load causes an extra

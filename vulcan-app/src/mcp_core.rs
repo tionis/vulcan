@@ -103,6 +103,8 @@ pub struct McpRequestContext<'a> {
     pub progress: Option<&'a McpProgress>,
     /// Asks a running call to stop, where its tool can stop safely.
     pub cancellation: Option<&'a crate::execution::ExecutionCancellationToken>,
+    /// What a long-lived host keeps for rendering, where it keeps any.
+    pub renders: Option<&'a crate::routed::render::RetainedRenders>,
 }
 
 /// The `_meta` of a modern request, once validated.
@@ -410,9 +412,12 @@ fn dispatch(
             let params: McpToolCallParams = parse(params)?;
             authority.call_tool_with(
                 ctx.client,
-                ctx.operations,
-                ctx.progress,
-                ctx.cancellation,
+                &crate::mcp_authority::McpCallHost {
+                    operations: ctx.operations,
+                    progress: ctx.progress,
+                    cancellation: ctx.cancellation,
+                    renders: ctx.renders,
+                },
                 &params.name,
                 &params.arguments,
             )?
@@ -775,6 +780,7 @@ mod tests {
             subscriptions: false,
             progress: None,
             cancellation: None,
+            renders: None,
         };
         let discover = handle(&ctx, "server/discover", None).unwrap().unwrap();
         assert_eq!(discover["resultType"], "complete");
@@ -841,6 +847,7 @@ mod tests {
             subscriptions: false,
             progress: None,
             cancellation: None,
+            renders: None,
         };
         let modern = context(McpEra::Modern);
         let discover = handle(&modern, "server/discover", None).unwrap().unwrap();

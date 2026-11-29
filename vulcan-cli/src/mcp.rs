@@ -723,7 +723,13 @@ fn run_mcp_stdio_server(
     request_timeout: Duration,
 ) -> Result<(), CliError> {
     let _sync_host = install_mcp_sync_host();
-    let server = McpServerCore::new(paths, requested_profile)?;
+    let mut server = McpServerCore::new(paths, requested_profile)?;
+    // The server lives as long as its client: keep what renders reuse.
+    server
+        .inner
+        .retain_renders(Arc::new(vulcan_app::routed::render::RetainedRenders::new(
+            paths,
+        )));
     stdio::serve(
         server,
         request_timeout,
@@ -805,6 +811,7 @@ fn run_mcp_http_server_inner(
         indieauth_exchange: lifecycle.indieauth_exchange,
         inner: McpHttpHost {
             paths: paths.clone(),
+            renders: std::sync::Arc::new(vulcan_app::routed::render::RetainedRenders::new(paths)),
             requested_profile: requested_profile.map(ToOwned::to_owned),
             endpoint,
             auth_token: options.auth_token.clone(),
@@ -1271,6 +1278,10 @@ impl vulcan_daemon::mcp_execution::McpRequestCore for McpServerCore {
         cancellation: Option<vulcan_app::execution::ExecutionCancellationToken>,
     ) {
         self.inner.set_cancellation(cancellation);
+    }
+
+    fn retain_renders(&mut self, renders: Arc<vulcan_app::routed::render::RetainedRenders>) {
+        self.inner.retain_renders(renders);
     }
 
     fn process_request(&mut self, request: Value) -> Vec<Value> {

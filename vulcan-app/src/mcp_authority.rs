@@ -152,16 +152,14 @@ impl McpAuthority {
         name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<Value, McpMethodError> {
-        self.call_tool_with(client, None, None, None, name, arguments)
+        self.call_tool_with(client, &McpCallHost::default(), name, arguments)
     }
 
-    /// Call a tool where the transport keeps operation records.
+    /// Call a tool with what the transport contributes to calls.
     pub fn call_tool_with(
         &self,
         client: &McpClientAttribution,
-        operations: Option<&dyn McpOperationLookup>,
-        progress: Option<&crate::mcp_progress::McpProgress>,
-        cancellation: Option<&crate::execution::ExecutionCancellationToken>,
+        host: &McpCallHost<'_>,
         name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<Value, McpMethodError> {
@@ -171,12 +169,26 @@ impl McpAuthority {
             profile_name: self.selection.name.as_str(),
             profile: &self.selection.profile,
             client,
-            operations,
-            progress,
-            cancellation,
+            operations: host.operations,
+            progress: host.progress,
+            cancellation: host.cancellation,
+            renders: host.renders,
         }
         .call_tool(name, arguments)
     }
+}
+
+/// What a transport contributes to one tool call, where it has it.
+#[derive(Default, Clone, Copy)]
+pub struct McpCallHost<'a> {
+    /// Operation records, for `operation_get`.
+    pub operations: Option<&'a dyn McpOperationLookup>,
+    /// Progress for this call, when the client asked for it.
+    pub progress: Option<&'a crate::mcp_progress::McpProgress>,
+    /// Asks the call to stop, where its tool can stop safely.
+    pub cancellation: Option<&'a crate::execution::ExecutionCancellationToken>,
+    /// What a long-lived host keeps for rendering.
+    pub renders: Option<&'a crate::routed::render::RetainedRenders>,
 }
 
 #[cfg(test)]

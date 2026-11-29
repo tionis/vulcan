@@ -718,6 +718,7 @@ pub fn create_mcp_http_core<C: McpRequestCore>(
     let mut core = (context.core_factory)(config)
         .map_err(|error| mcp_http_json_error_response(500, error.clone(), Value::Null))?;
     core.offer_subscriptions();
+    core.retain_renders(Arc::clone(&context.inner.renders));
     core.keep_operations(Arc::new(McpHttpOperations {
         owned: McpOwnedOperations {
             registry: Arc::clone(&context.operations),
@@ -1009,6 +1010,7 @@ mod tests {
     fn host<C: McpRequestCore>(paths: &VaultPaths) -> McpHttpHost<C> {
         McpHttpHost {
             paths: paths.clone(),
+            renders: std::sync::Arc::new(vulcan_app::routed::render::RetainedRenders::new(paths)),
             requested_profile: Some("readonly".into()),
             endpoint: "/mcp".into(),
             auth_token: None,

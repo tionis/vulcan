@@ -91,6 +91,51 @@ impl RetainedJsUniverses {
     }
 }
 
+/// What a long-lived host without other retained state keeps for
+/// rendering one vault: a note-store session for the store clock and the
+/// universes it keys. An MCP server shares one between its sessions.
+pub struct RetainedRenders {
+    paths: VaultPaths,
+    session: NoteStoreSession,
+    universes: RetainedJsUniverses,
+}
+
+impl RetainedRenders {
+    #[must_use]
+    pub fn new(paths: &VaultPaths) -> Self {
+        Self {
+            paths: paths.clone(),
+            session: NoteStoreSession::new(paths.clone()),
+            universes: RetainedJsUniverses::default(),
+        }
+    }
+
+    /// The universe a render of `paths` under `guard` shares, as
+    /// [`RetainedJsUniverses::universe`] decides. `None` for any tree but
+    /// this vault's, such as a changeset's worktree.
+    #[must_use]
+    pub fn js_universe(
+        &self,
+        paths: &VaultPaths,
+        guard: &ProfilePermissionGuard,
+    ) -> Option<DataviewJsUniverse> {
+        if paths != &self.paths {
+            return None;
+        }
+        self.universes
+            .universe(&self.session, &self.paths, Some(guard.profile_name()))
+    }
+}
+
+impl std::fmt::Debug for RetainedRenders {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RetainedRenders")
+            .field("paths", &self.paths)
+            .finish_non_exhaustive()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,6 +272,64 @@ mod tests {
             !redefined.same(&other),
             "a redefined profile kept its universe"
         );
+    }
+
+    /// MCP `note_get` renders through a host's retained renders as it does
+    /// without them, reusing the universe across calls until the cache
+    /// changes, and never for another tree such as a changeset's worktree.
+    #[test]
+    fn mcp_note_get_shares_the_hosts_retained_universe() {
+        use crate::mcp_authority::{McpAuthority, McpCallHost, McpClientAttribution};
+
+        let (_temp, paths) = vault();
+        let authority = McpAuthority::new(&paths, None).unwrap();
+        let renders = RetainedRenders::new(&paths);
+        let client = McpClientAttribution::default();
+        let arguments = serde_json::json!({
+            "note": "Dashboard.md",
+            "evaluate": true,
+            "dataview_js": "static",
+        });
+        let arguments = arguments.as_object().unwrap();
+        let call = |renders: Option<&RetainedRenders>| {
+            let host = McpCallHost {
+                renders,
+                ..McpCallHost::default()
+            };
+            let result = authority
+                .call_tool_with(&client, &host, "note_get", arguments)
+                .unwrap();
+            result["structuredContent"]["content"]
+                .as_str()
+                .unwrap_or_else(|| panic!("no content in {result}"))
+                .to_string()
+        };
+        let universe = || renders.js_universe(&paths, authority.guard()).unwrap();
+
+        let first = call(Some(&renders));
+        assert!(first.contains("Alpha: #work open"), "{first}");
+        assert_eq!(first, call(None));
+        let loaded = universe();
+        assert!(loaded.is_loaded(), "note_get did not use the universe");
+        assert_eq!(call(Some(&renders)), first);
+        assert!(universe().same(&loaded), "an unchanged cache reloaded");
+
+        std::fs::write(
+            paths.vault_root().join("Notes/Alpha.md"),
+            "---\nstatus: done\n---\n#work\n",
+        )
+        .unwrap();
+        scan_vault(&paths, ScanMode::Incremental).unwrap();
+        let edited = call(Some(&renders));
+        assert!(edited.contains("Alpha: #work done"), "{edited}");
+        assert_eq!(edited, call(None));
+        assert!(
+            !universe().same(&loaded),
+            "a changed cache kept the universe"
+        );
+
+        let (_other_temp, other) = vault();
+        assert!(renders.js_universe(&other, authority.guard()).is_none());
     }
 
     /// Profiles with a policy hook, and sessions without a snapshot, get no

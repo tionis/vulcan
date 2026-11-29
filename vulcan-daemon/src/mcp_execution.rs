@@ -27,6 +27,7 @@ use vulcan_app::mcp_operations::{indeterminate_response, McpOperationLookup};
 use vulcan_app::mcp_progress::McpNotifier;
 use vulcan_app::mcp_session_protocol::McpProtocolCore;
 use vulcan_app::mcp_task_ext::{task_after, task_created_response, task_eligible};
+use vulcan_app::routed::render::RetainedRenders;
 use vulcan_core::{PermissionGrant, VaultPaths};
 
 /// Owned protocol state is supplied by the app, never by CLI options or handlers.
@@ -49,6 +50,8 @@ pub trait McpRequestCore: Clone + Send + 'static {
     /// Let the requests this core serves next stop when `cancellation` is
     /// cancelled, where their tool can stop safely.
     fn set_cancellation(&mut self, _cancellation: Option<ExecutionCancellationToken>) {}
+    /// Render with what the host keeps for its vault.
+    fn retain_renders(&mut self, _renders: Arc<RetainedRenders>) {}
 }
 
 impl McpRequestCore for McpProtocolCore {
@@ -89,6 +92,9 @@ impl McpRequestCore for McpProtocolCore {
     }
     fn set_cancellation(&mut self, cancellation: Option<ExecutionCancellationToken>) {
         McpProtocolCore::set_cancellation(self, cancellation);
+    }
+    fn retain_renders(&mut self, renders: Arc<RetainedRenders>) {
+        McpProtocolCore::retain_renders(self, renders);
     }
 }
 
@@ -657,6 +663,7 @@ mod tests {
     fn host(paths: &VaultPaths) -> McpHttpHost<CounterCore> {
         McpHttpHost {
             paths: paths.clone(),
+            renders: std::sync::Arc::new(vulcan_app::routed::render::RetainedRenders::new(paths)),
             requested_profile: Some("readonly".into()),
             endpoint: "/mcp".into(),
             auth_token: None,

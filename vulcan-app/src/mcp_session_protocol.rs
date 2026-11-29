@@ -16,6 +16,7 @@ use crate::mcp_dispatch::{
 use crate::mcp_operations::McpOperationLookup;
 use crate::mcp_progress::{McpNotifier, McpProgress};
 use crate::mcp_protocol::{McpMethodError, McpMethodOutcome};
+use crate::routed::render::RetainedRenders;
 
 /// One client of one vault: the authority it acts under, the authenticated
 /// OAuth client when there is one, and the legacy connection state that a
@@ -39,6 +40,8 @@ pub struct McpProtocolCore {
     notifier: Option<McpNotifier>,
     /// Asks the request being served to stop.
     cancellation: Option<crate::execution::ExecutionCancellationToken>,
+    /// What the host keeps for rendering, shared between its sessions.
+    renders: Option<Arc<RetainedRenders>>,
 }
 
 impl McpProtocolCore {
@@ -59,6 +62,7 @@ impl McpProtocolCore {
             subscriptions: false,
             notifier: None,
             cancellation: None,
+            renders: None,
         })
     }
 
@@ -106,6 +110,12 @@ impl McpProtocolCore {
     /// Offer `operation_get` over the host's operation records.
     pub fn keep_operations(&mut self, operations: Arc<dyn McpOperationLookup>) {
         self.operations = Some(operations);
+    }
+
+    /// Render with what the host keeps for this vault: evaluated
+    /// `DataviewJS` blocks share its universes while the cache is unchanged.
+    pub fn retain_renders(&mut self, renders: Arc<RetainedRenders>) {
+        self.renders = Some(renders);
     }
 
     /// Tell modern clients that list changes can be subscribed to: the host
@@ -204,6 +214,7 @@ impl McpMethodHandler for McpProtocolCore {
                     subscriptions: self.subscriptions,
                     progress: progress.as_ref(),
                     cancellation: self.cancellation.as_ref(),
+                    renders: self.renders.as_deref(),
                 },
                 method,
                 params,
@@ -231,6 +242,7 @@ impl McpMethodHandler for McpProtocolCore {
                         subscriptions: self.subscriptions,
                         progress: progress.as_ref(),
                         cancellation: self.cancellation.as_ref(),
+                        renders: self.renders.as_deref(),
                     },
                     method,
                     params,

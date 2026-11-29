@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use ulid::Ulid;
 use vulcan_app::mcp_operations::McpOperationRegistry;
+use vulcan_app::routed::render::RetainedRenders;
 #[cfg(feature = "oauth")]
 use vulcan_core::LocalOAuthIssuer;
 use vulcan_core::VaultPaths;
@@ -41,6 +42,8 @@ pub struct McpHttpHost<C> {
     /// Records of tool calls not kept in the hosted ledger, for `operation_get`.
     pub operations: Arc<McpOperationRegistry>,
     pub request_timeout: Duration,
+    /// What the listener keeps for rendering its vault, shared by sessions.
+    pub renders: Arc<RetainedRenders>,
     #[cfg(feature = "oauth")]
     pub oauth: Option<McpOAuthMode>,
     #[cfg(feature = "oauth")]
@@ -213,6 +216,7 @@ mod tests {
     fn host(paths: &VaultPaths) -> McpHttpHost<()> {
         McpHttpHost {
             paths: paths.clone(),
+            renders: std::sync::Arc::new(vulcan_app::routed::render::RetainedRenders::new(paths)),
             requested_profile: Some("readonly".into()),
             endpoint: "/mcp".into(),
             auth_token: None,

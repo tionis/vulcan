@@ -33,6 +33,8 @@ pub struct McpToolExecution<'a> {
     pub progress: Option<&'a crate::mcp_progress::McpProgress>,
     /// Asks the call to stop, where its tool can stop safely.
     pub cancellation: Option<&'a crate::execution::ExecutionCancellationToken>,
+    /// What a long-lived host keeps for rendering, where it keeps any.
+    pub renders: Option<&'a crate::routed::render::RetainedRenders>,
 }
 
 impl McpToolExecution<'_> {
@@ -107,7 +109,12 @@ impl McpToolExecution<'_> {
         let (structured, written) = crate::commit::record_written_paths(|| match tool.id {
             McpToolId::NoteGet => {
                 let args: McpNoteGetArgs = parse(arguments)?;
-                let report = mcp_read_tools::note_get(self.paths, self.guard, &args)?;
+                let universe = self
+                    .renders
+                    .and_then(|renders| renders.js_universe(self.paths, self.guard));
+                let report = mcp_read_tools::note_get_with_universe(
+                    self.paths, self.guard, &args, universe,
+                )?;
                 let mut value = serde_json::to_value(report)
                     .map_err(|error| McpMethodError::internal(error.to_string()))?;
                 cap_note_content(&mut value);
@@ -666,6 +673,7 @@ mod tests {
             operations: None,
             progress: None,
             cancellation: None,
+            renders: None,
         };
         let status = executor.call_tool("status", &Map::new()).unwrap();
         assert_eq!(
@@ -736,6 +744,7 @@ mod tests {
                 operations: None,
                 progress: None,
                 cancellation: None,
+                renders: None,
             };
             let result = executor
                 .call_tool(name, arguments.as_object().unwrap())
@@ -795,6 +804,7 @@ mod tests {
             operations: None,
             progress: None,
             cancellation: None,
+            renders: None,
         };
         let arguments = Map::from_iter([
             ("note".to_string(), json!("Home.md")),
@@ -821,6 +831,7 @@ mod tests {
             operations: None,
             progress: None,
             cancellation: None,
+            renders: None,
         };
         let arguments = arguments.as_object().cloned().unwrap_or_default();
         executor
