@@ -144,6 +144,7 @@ fn outline_zip_of_a_bound_profile_publishes_only_what_players_may_read() {
 
     let output = vulcan(&vault)
         .args([
+            "-v",
             "export",
             "outline-zip",
             "--profile",
@@ -154,8 +155,15 @@ fn outline_zip_of_a_bound_profile_publishes_only_what_players_may_read() {
         .assert()
         .success();
     let stdout = String::from_utf8_lossy(&output.get_output().stdout).to_string();
-    assert!(stdout.contains("permissions=player (bound)"), "{stdout}");
-    assert!(stdout.contains("hidden_by_permissions\tWorld/GM Plot.md"));
+    assert!(
+        stdout.contains("Audience: permission profile player, bound to this publication."),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("3 selected notes are hidden from this audience and never published:\n"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("\n  World/GM Plot.md\n"), "{stdout}");
 
     let entries = zip_entries(&archive);
     let names = entries
@@ -328,7 +336,10 @@ fn permissions_may_narrow_a_bound_profile_but_never_widen_it() {
     // bound profile: it cannot widen it.
     let wider = export("unrestricted").assert().success();
     let stdout = String::from_utf8_lossy(&wider.get_output().stdout).to_string();
-    assert!(stdout.contains("permissions=player (bound)"), "{stdout}");
+    assert!(
+        stdout.contains("Audience: permission profile player, bound to this publication."),
+        "{stdout}"
+    );
     let published = zip_entries(&archive)
         .into_iter()
         .map(|(name, bytes)| format!("{name}\n{}", String::from_utf8_lossy(&bytes)))

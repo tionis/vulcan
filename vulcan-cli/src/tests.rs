@@ -138,53 +138,6 @@ fn query_ast_rendering_requires_explicit_diagnostics() {
 
 #[cfg(feature = "web")]
 #[test]
-fn outline_publish_human_output_summarizes_actions_and_only_expands_verbose_details() {
-    let summary = summarize_outline_publish_actions([
-        OutlinePublishActionKind::Create,
-        OutlinePublishActionKind::Update,
-        OutlinePublishActionKind::Move,
-        OutlinePublishActionKind::UpdateAndMove,
-        OutlinePublishActionKind::UploadAttachment,
-        OutlinePublishActionKind::Archive,
-        OutlinePublishActionKind::AdoptRemoteResult,
-        OutlinePublishActionKind::Unchanged,
-        OutlinePublishActionKind::Unchanged,
-        OutlinePublishActionKind::Conflict,
-    ]);
-
-    assert_eq!(summary.created, 1);
-    assert_eq!(summary.updated, 1);
-    assert_eq!(summary.moved, 1);
-    assert_eq!(summary.updated_and_moved, 1);
-    assert_eq!(summary.attachments, 1);
-    assert_eq!(summary.archived, 1);
-    assert_eq!(summary.adopted, 1);
-    assert_eq!(summary.unchanged, 2);
-    assert_eq!(summary.conflicts, 1);
-    assert_eq!(
-        render_outline_publish_action_summary(&summary, 3),
-        "Outline publication summary: created=1, updated=1, moved=1, updated_and_moved=1, attachments=1, archived=1, adopted=1, unchanged=2, conflicts=1, unmanaged=3"
-    );
-    assert!(!should_print_outline_publish_action(
-        OutlinePublishActionKind::Unchanged,
-        Verbosity::Normal
-    ));
-    assert!(!should_print_outline_publish_action(
-        OutlinePublishActionKind::Create,
-        Verbosity::Normal
-    ));
-    assert!(should_print_outline_publish_action(
-        OutlinePublishActionKind::Conflict,
-        Verbosity::Normal
-    ));
-    assert!(should_print_outline_publish_action(
-        OutlinePublishActionKind::Unchanged,
-        Verbosity::Verbose
-    ));
-}
-
-#[cfg(feature = "web")]
-#[test]
 fn outline_publish_progress_counters_are_compact_and_bounded() {
     assert_eq!(
         outline_publish_progress_counter(25, 419),

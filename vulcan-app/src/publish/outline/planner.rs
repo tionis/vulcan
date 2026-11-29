@@ -1137,8 +1137,7 @@ fn guard_unmanaged_duplicates(
         action.kind = OutlinePublishActionKind::Conflict;
         action.reason = format!(
             "Outline already has an unmanaged document `{}` titled {title:?} at this place; \
-             creating would duplicate it. Adopt it instead, or pass --overwrite-conflict to \
-             create a second one",
+             creating would duplicate it",
             existing.id
         );
         action.conflict = Some(OutlineConflictDetail {

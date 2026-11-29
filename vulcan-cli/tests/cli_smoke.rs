@@ -24912,11 +24912,16 @@ max_retries = 0
     assert!(stderr.contains("Selecting notes for Outline..."));
     assert!(stderr.contains("Preparing Outline-compatible content..."));
     assert!(stderr.contains("Reading Outline and planning reconciliation (2 documents)..."));
-    assert!(stderr.contains("Outline reconciliation complete."));
-    assert!(stdout.contains(
-        "Outline publication summary: created=2, updated=0, moved=0, updated_and_moved=0, attachments=0, archived=0, adopted=0, unchanged=0, conflicts=0, unmanaged=0"
-    ));
-    assert!(!stdout.contains("Create\t"));
+    assert!(!stderr.contains("reconciliation complete"), "{stderr}");
+    assert!(
+        stdout.starts_with("Dry run: nothing in Outline or the mapping state changes.\n"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("\ncreate  "), "{stdout}");
+    assert!(
+        stdout.ends_with("\nDry run: would create 2; 0 unchanged.\n"),
+        "{stdout}"
+    );
 }
 
 #[test]

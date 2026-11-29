@@ -28,6 +28,7 @@ pub(crate) mod metabind;
 pub(crate) mod note;
 pub(crate) mod numerals;
 pub(crate) mod open;
+pub(crate) mod outline_report;
 pub(crate) mod periodic;
 pub(crate) mod plugin;
 pub(crate) mod query;

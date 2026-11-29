@@ -540,8 +540,8 @@ use vulcan_app::publish::outline::{
     publish_outline_with_options_and_progress, validate_outline_collection_create,
     validate_outline_collection_update, HttpOutlineClient, OutlineApi, OutlineCollectionCreate,
     OutlineCollectionUpdate, OutlineConflictField, OutlineConflictPolicy, OutlineConflictSide,
-    OutlineConflictSideState, OutlinePublishAction, OutlinePublishActionKind,
-    OutlinePublishOptions, OutlinePublishPhase, OutlinePublishProgress, OutlineRemoteCollection,
+    OutlineConflictSideState, OutlinePublishAction, OutlinePublishOptions, OutlinePublishPhase,
+    OutlinePublishProgress, OutlineRemoteCollection,
 };
 #[cfg(feature = "web")]
 use vulcan_app::pull::outline::{
@@ -969,7 +969,11 @@ impl OutlinePullProgressReporter {
                 OutlinePullPhase::Applying => "Applying pulled documents...",
                 OutlinePullPhase::DownloadingAttachments => "Downloading Outline attachments...",
                 OutlinePullPhase::Scanning => "Refreshing the vault index...",
-                OutlinePullPhase::Completed => "Outline pull complete.",
+                // The report's summary follows.
+                OutlinePullPhase::Completed => {
+                    self.last_phase = Some(progress.phase);
+                    return;
+                }
             };
             eprintln!("{}", self.palette.cyan(message));
             self.last_phase = Some(progress.phase);
@@ -1042,7 +1046,8 @@ impl OutlinePublishProgressReporter {
                         unit,
                     ))
                 );
-            } else {
+            } else if progress.phase != OutlinePublishPhase::Completed {
+                // A completed run is followed by the report's summary.
                 eprintln!("{}", self.palette.cyan(message));
             }
             self.last_phase = Some(progress.phase);
@@ -2087,7 +2092,7 @@ fn run_publish_command(
     report.collection_provision = provision;
     report.permissions = audience.as_ref().map(PublicationAudience::summary);
     report.gate = gate;
-    print_outline_publish_report(cli.output, &report, cli.verbosity())
+    print_outline_publish_report(cli.output, &report, cli.verbosity(), cli.color)
 }
 
 #[cfg(feature = "web")]
@@ -3230,24 +3235,20 @@ fn run_configured_integration_route(
 fn print_publication_audience(
     permissions: &vulcan_app::publication::PublicationAudienceSummary,
     gate: Option<&vulcan_app::publication::PublicationGateReport>,
+    verbosity: Verbosity,
 ) {
-    match permissions.bound_profile.as_deref() {
-        Some(bound) if bound != permissions.profile => println!(
-            "permissions={} (narrowed from bound profile {bound})",
-            permissions.profile
-        ),
-        Some(_) => println!("permissions={} (bound)", permissions.profile),
-        None => println!("permissions={}", permissions.profile),
-    }
-    let Some(gate) = gate else {
-        return;
-    };
-    for path in &gate.hidden_by_permissions {
-        println!("hidden_by_permissions\t{path}");
-    }
-    for violation in &gate.violations {
-        println!("skipped\t{}\t{}", violation.path, violation.message);
-    }
+    let mut out = String::new();
+    commands::outline_report::render_audience(
+        &mut out,
+        permissions,
+        gate,
+        verbosity,
+        AnsiPalette::new(resolve_use_color(
+            ColorMode::Auto,
+            io::stdout().is_terminal(),
+        )),
+    );
+    print!("{out}");
 }
 
 #[cfg(feature = "web")]
@@ -3355,59 +3356,24 @@ fn print_outline_publish_report(
     output: OutputFormat,
     report: &vulcan_app::publish::outline::OutlinePublishReport,
     verbosity: Verbosity,
+    color: ColorMode,
 ) -> Result<(), CliError> {
     match output {
         OutputFormat::Json => print_json(&report)?,
         OutputFormat::Human | OutputFormat::Markdown => {
-            if let Some(permissions) = &report.permissions {
-                print_publication_audience(permissions, report.gate.as_ref());
-            }
             print_outline_diagnostics(&report.diagnostics);
-            println!("{}", outline_publish_action_summary(report));
-            // Renames are listed even without --verbose, so they can be
-            // reviewed before a live run.
-            for action in &report.plan.actions {
-                if let (Some(title), Some(remote_title)) = (&action.title, &action.remote_title) {
-                    println!(
-                        "rename\t{}\t{remote_title:?} -> {title:?}",
-                        action.source_path.as_deref().unwrap_or("-")
-                    );
-                }
-            }
-            for action in &report.plan.actions {
-                if !should_print_outline_publish_action(action.kind, verbosity) {
-                    continue;
-                }
-                println!(
-                    "{:?}\t{}\t{}",
-                    action.kind,
-                    action.source_path.as_deref().unwrap_or("-"),
-                    action.reason
-                );
-                if let Some(conflict) = action.conflict.as_ref().filter(|conflict| {
-                    conflict.kind
-                        != vulcan_app::publish::outline::OutlineConflictKind::UnmanagedRemoteDuplicate
-                }) {
-                    println!(
-                        "  conflict={:?}; local={}; remote={}",
-                        conflict.kind,
-                        outline_conflict_side_summary(&conflict.local),
-                        outline_conflict_side_summary(&conflict.remote),
-                    );
-                    println!(
-                        "  review this item, then use --overwrite-conflict <SOURCE_PATH> to replace only this managed document"
-                    );
-                }
-            }
-            if report.adopted_pull_bindings > 0 {
-                println!("adopted_pull_bindings={}", report.adopted_pull_bindings);
-            }
-            for adopted in &report.adopted_unmanaged_documents {
-                println!(
-                    "adopt\t{}\t{}",
-                    adopted.source_path, adopted.remote_document_id
-                );
-            }
+            print!(
+                "{}",
+                commands::outline_report::render_publish_report(
+                    report,
+                    output,
+                    verbosity,
+                    AnsiPalette::new(
+                        output == OutputFormat::Human
+                            && resolve_use_color(color, io::stdout().is_terminal())
+                    ),
+                )
+            );
         }
     }
     outline_conflict_outcome(
@@ -3416,78 +3382,6 @@ fn print_outline_publish_report(
         "publication",
         "remote conflict(s)",
     )
-}
-
-#[cfg(feature = "web")]
-#[derive(Default)]
-struct OutlinePublishActionSummary {
-    created: usize,
-    updated: usize,
-    moved: usize,
-    updated_and_moved: usize,
-    attachments: usize,
-    archived: usize,
-    adopted: usize,
-    unchanged: usize,
-    conflicts: usize,
-}
-
-#[cfg(feature = "web")]
-fn summarize_outline_publish_actions(
-    kinds: impl IntoIterator<Item = OutlinePublishActionKind>,
-) -> OutlinePublishActionSummary {
-    let mut summary = OutlinePublishActionSummary::default();
-    for kind in kinds {
-        match kind {
-            OutlinePublishActionKind::Create => summary.created += 1,
-            OutlinePublishActionKind::Update => summary.updated += 1,
-            OutlinePublishActionKind::Move => summary.moved += 1,
-            OutlinePublishActionKind::UpdateAndMove => summary.updated_and_moved += 1,
-            OutlinePublishActionKind::UploadAttachment => summary.attachments += 1,
-            OutlinePublishActionKind::Archive => summary.archived += 1,
-            OutlinePublishActionKind::AdoptRemoteResult => summary.adopted += 1,
-            OutlinePublishActionKind::Unchanged => summary.unchanged += 1,
-            OutlinePublishActionKind::Conflict => summary.conflicts += 1,
-        }
-    }
-    summary
-}
-
-#[cfg(feature = "web")]
-fn outline_publish_action_summary(
-    report: &vulcan_app::publish::outline::OutlinePublishReport,
-) -> String {
-    let summary =
-        summarize_outline_publish_actions(report.plan.actions.iter().map(|action| action.kind));
-    render_outline_publish_action_summary(&summary, report.plan.unmanaged_remote_documents)
-}
-
-#[cfg(feature = "web")]
-fn render_outline_publish_action_summary(
-    summary: &OutlinePublishActionSummary,
-    unmanaged_remote_documents: usize,
-) -> String {
-    format!(
-        "Outline publication summary: created={}, updated={}, moved={}, updated_and_moved={}, attachments={}, archived={}, adopted={}, unchanged={}, conflicts={}, unmanaged={}",
-        summary.created,
-        summary.updated,
-        summary.moved,
-        summary.updated_and_moved,
-        summary.attachments,
-        summary.archived,
-        summary.adopted,
-        summary.unchanged,
-        summary.conflicts,
-        unmanaged_remote_documents,
-    )
-}
-
-#[cfg(feature = "web")]
-fn should_print_outline_publish_action(
-    kind: OutlinePublishActionKind,
-    verbosity: Verbosity,
-) -> bool {
-    verbosity.is_verbose() || kind == OutlinePublishActionKind::Conflict
 }
 
 #[cfg(feature = "web")]
@@ -3711,7 +3605,7 @@ fn run_pull_command(
     }
     .map_err(CliError::operation)?;
     if *dry_run {
-        return print_outline_pull_report(cli.output, &plan);
+        return print_outline_pull_report(cli, &plan);
     }
     if *interactive && plan.conflicts > 0 {
         let decisions = {
@@ -3722,11 +3616,11 @@ fn run_pull_command(
             prompt_outline_pull_conflicts(&plan.actions, &mut input, &mut output)?
         };
         let Some(decisions) = decisions else {
-            return print_outline_pull_report(cli.output, &plan);
+            return print_outline_pull_report(cli, &plan);
         };
         policy = OutlinePullConflictPolicy::selected(decisions);
     } else if plan.conflicts > 0 {
-        return print_outline_pull_report(cli.output, &plan);
+        return print_outline_pull_report(cli, &plan);
     }
     if *interactive && plan.remote_missing > 0 {
         let decisions = {
@@ -3742,7 +3636,7 @@ fn run_pull_command(
             )?
         };
         let Some(decisions) = decisions else {
-            return print_outline_pull_report(cli.output, &plan);
+            return print_outline_pull_report(cli, &plan);
         };
         options.confirmed_delete_count = Some(
             decisions
@@ -3868,7 +3762,7 @@ fn run_pull_command(
             )
             .map_err(CliError::operation)?;
     }
-    print_outline_pull_report(cli.output, &report)
+    print_outline_pull_report(cli, &report)
 }
 
 #[cfg(feature = "web")]
@@ -4072,50 +3966,22 @@ fn prompt_outline_missing_items(
 }
 
 #[cfg(feature = "web")]
-fn print_outline_pull_report(
-    output: OutputFormat,
-    report: &OutlinePullReport,
-) -> Result<(), CliError> {
+fn print_outline_pull_report(cli: &Cli, report: &OutlinePullReport) -> Result<(), CliError> {
+    let output = cli.output;
     match output {
         OutputFormat::Json => print_json(report)?,
-        OutputFormat::Human | OutputFormat::Markdown => {
-            for action in &report.actions {
-                println!(
-                    "{:?}\t{}\t{}",
-                    action.kind, action.local_path, action.reason
-                );
-            }
-            for diagnostic in &report.diagnostics {
-                println!(
-                    "Warning\t{}\t{:?}\t{}",
-                    diagnostic.remote_document_id, diagnostic.kind, diagnostic.message
-                );
-            }
-            println!(
-                "created={}; updated={}; moved={}; unchanged={}; auto_merged={}; markers={}; conflicts={}; remote_missing={}; archived_missing={}; deleted_missing={}; out_of_scope={}; attachments_downloaded={}; stale_attachments={}; archived_stale_attachments={}; deleted_stale_attachments={}",
-                report.created,
-                report.updated,
-                report.moved,
-                report.unchanged,
-                report.auto_merged,
-                report.conflict_markers_written,
-                report.conflicts,
-                report.remote_missing,
-                report.archived_missing,
-                report.deleted_missing,
-                report.out_of_scope,
-                report.attachments_downloaded,
-                report.stale_attachments,
-                report.archived_stale_attachments,
-                report.deleted_stale_attachments
-            );
-            if let Some(operation_id) = report.operation_id.as_deref() {
-                println!(
-                    "operation_id={operation_id}; resumed_operation={}",
-                    report.resumed_operation
-                );
-            }
-        }
+        OutputFormat::Human | OutputFormat::Markdown => print!(
+            "{}",
+            commands::outline_report::render_pull_report(
+                report,
+                output,
+                cli.verbosity(),
+                AnsiPalette::new(
+                    output == OutputFormat::Human
+                        && resolve_use_color(cli.color, io::stdout().is_terminal())
+                ),
+            )
+        ),
     }
     outline_conflict_outcome(output, report.conflicts, "pull", "local/remote conflict(s)")
 }
@@ -7080,7 +6946,11 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
                         if let (Some(audience), OutputFormat::Human | OutputFormat::Markdown) =
                             (prepared.audience.as_ref(), cli.output)
                         {
-                            print_publication_audience(&audience.summary(), prepared.gate.as_ref());
+                            print_publication_audience(
+                                &audience.summary(),
+                                prepared.gate.as_ref(),
+                                cli.verbosity(),
+                            );
                         }
                         finish_outline_zip_export(
                             cli.output,
@@ -10609,7 +10479,11 @@ fn run_export_profile(
             gate: gated.map(|gated| gated.gate),
         })?;
     } else if let Some(audience) = audience.as_ref() {
-        print_publication_audience(&audience.summary(), gated.as_ref().map(|gated| &gated.gate));
+        print_publication_audience(
+            &audience.summary(),
+            gated.as_ref().map(|gated| &gated.gate),
+            cli.verbosity(),
+        );
     }
 
     Ok(())
