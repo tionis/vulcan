@@ -1411,6 +1411,25 @@ __vulcanDocument.documentElement = new VulcanElement("html");
 // starts over. An attached node shows its final HTML, an element that
 // dv.paragraph() and its kin rendered its new text, and a node taken off
 // the container again nothing.
+// A node's text as a reader sees it, like a browser's innerText: styles
+// and scripts show nothing, where textContent holds their source.
+function __vulcanVisibleText(node) {
+  if (node instanceof VulcanElement) {
+    return ["STYLE", "SCRIPT", "TEMPLATE"].includes(node.tagName)
+      ? ""
+      : node.childNodes.map(__vulcanVisibleText).join("");
+  }
+  if (node instanceof VulcanRawHtml) {
+    return node.html
+      .replace(/<(style|script|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
+      .replace(/<[^>]*>/g, "");
+  }
+  if (node instanceof VulcanFragment) {
+    return node.childNodes.map(__vulcanVisibleText).join("");
+  }
+  return node.textContent;
+}
+
 function __vulcanTakeContainerNodes() {
   const container = globalThis.dv?.container;
   if (!(container instanceof VulcanContainer)) {
@@ -1420,7 +1439,7 @@ function __vulcanTakeContainerNodes() {
   for (const { index, node, text, attributes } of container.__tracked.splice(0)) {
     const attached = node.parentNode === container;
     if (text === undefined) {
-      updates.push(attached ? { index, html: node.outerHTML, text: node.textContent } : { index, html: "", text: "" });
+      updates.push(attached ? { index, html: node.outerHTML, text: __vulcanVisibleText(node) } : { index, html: "", text: "" });
     } else if (!attached) {
       updates.push({ index, removed: true });
     } else if (
@@ -1429,7 +1448,7 @@ function __vulcanTakeContainerNodes() {
     ) {
       // Elements were rendered into it (`container` option, appendChild),
       // or its attributes changed (addClass, setAttr).
-      updates.push({ index, html: node.outerHTML, text: node.textContent });
+      updates.push({ index, html: node.outerHTML, text: __vulcanVisibleText(node) });
     } else if (node.textContent !== text) {
       updates.push({ index, text: node.textContent });
     }
@@ -5658,10 +5677,22 @@ const dv = {
       const wanted = target.replace(/^\/+/, "").toLowerCase();
       return path && (!wanted.includes("/") || `/${path.toLowerCase()}`.endsWith(`/${wanted}`)) ? path : null;
     };
-    const path = resolve(simplePath) ?? resolve(complexPath);
+    const simple = resolve(simplePath);
+    const path = simple ?? resolve(complexPath);
     if (!path) {
       __vulcanErrorBox(`Dataview: custom view not found for '${simplePath}' or '${complexPath}'.`);
       return;
+    }
+    // As Dataview: a `name/view.js` view brings the optional `view.css`
+    // beside it as a <style> in the container, taken out again if the view
+    // fails.
+    let style;
+    if (simple === null) {
+      const cssPath = resolve(`${viewName}/view.css`);
+      if (cssPath) {
+        const css = `${__vulcan_load_view(cssPath)}\n/*# sourceURL=${cssPath} */`;
+        style = dv.container.createEl("style", { text: css, attr: { scope: " " } });
+      }
     }
     let contents = __vulcan_load_view(path);
     if (contents.includes("await")) contents = "(async () => { " + contents + " })()";
@@ -5671,6 +5702,7 @@ const dv = {
       const result = await Promise.resolve(func(dv, input));
       if (result) __vulcanRenderViewResult(result);
     } catch (error) {
+      if (style) dv.container.removeChild(style);
       __vulcanErrorBox(`Dataview: Failed to execute view '${path}'.\n\n${error}`);
     }
   },
@@ -11273,12 +11305,13 @@ globalThis._error = undefined;
     /// `.js` files load, so this reads no other vault content.
     fn read_view_file(state: &JsEvalState, path: &str) -> Result<String, DataviewJsError> {
         let normalized = normalize_vault_path(state.paths.vault_root(), path, None, false)?;
+        // A view's script, or the `view.css` beside it.
         if Path::new(&normalized)
             .extension()
-            .is_none_or(|extension| extension != "js")
+            .is_none_or(|extension| extension != "js" && extension != "css")
         {
             return Err(DataviewJsError::Message(format!(
-                "dv.view() loads .js files only, not {normalized}"
+                "dv.view() loads .js and .css files only, not {normalized}"
             )));
         }
         if let Some(permissions) = state.permissions.as_ref() {
@@ -12575,10 +12608,8 @@ globalThis._error = undefined;
                     DataviewJsOutput::Paragraph {
                         text: "before".to_string()
                     },
-                    html(
-                        "<style>.grid > .rhs { color: red; }</style>",
-                        ".grid > .rhs { color: red; }",
-                    ),
+                    // A style shows no text, as in a browser.
+                    html("<style>.grid > .rhs { color: red; }</style>", ""),
                     html(
                         "<div class=\"grid\"><div class=\"lhs\">a &lt;b&gt;</div><div class=\"rhs\">1</div>\
                          <div class=\"lhs\">c</div><div class=\"rhs\">2</div></div>",
@@ -14519,13 +14550,35 @@ cpu_limit_ms = 25
         /// as a link; the script is a function of `dv` and `input` whose
         /// return value renders; failures show an error box in place.
         /// Views are code and load in the strict sandbox, as `CustomJS` does.
+        /// A `name/view.js` view brings the `view.css` beside it as a
+        /// `<style>` (text nothing), taken out again if the view fails; a
+        /// `name.js` view brings none.
         #[test]
         fn views_resolve_run_and_report_as_in_dataview() {
             let temp_dir = tempdir().expect("temp dir should be created");
             let vault_root = temp_dir.path().join("vault");
-            for dir in [".vulcan", "views/card", "deep/scripts"] {
+            for dir in [
+                ".vulcan",
+                "views/card",
+                "views/bad",
+                "views/hello",
+                "deep/scripts",
+            ] {
                 fs::create_dir_all(vault_root.join(dir)).unwrap();
             }
+            fs::write(
+                vault_root.join("views/card/view.css"),
+                ".card > p { color: red }",
+            )
+            .unwrap();
+            fs::write(
+                vault_root.join("views/bad/view.js"),
+                "throw new Error('bad');",
+            )
+            .unwrap();
+            fs::write(vault_root.join("views/bad/view.css"), ".bad {}").unwrap();
+            // Beside a `name.js` view, which brings no CSS.
+            fs::write(vault_root.join("views/hello/view.css"), ".hello {}").unwrap();
             fs::write(vault_root.join("Note.md"), "# Note\n").unwrap();
             fs::write(
                 vault_root.join("views/card/view.js"),
@@ -14553,7 +14606,8 @@ cpu_limit_ms = 25
                     "await dv.view('views/card', { n: 1 });
                      await dv.view('views/broken');
                      await dv.view('missing');
-                     await dv.view('hello', 'you');",
+                     await dv.view('hello', 'you');
+                     await dv.view('views/bad');",
                 )
                 .expect("block evaluates")
                 .outputs;
@@ -14564,6 +14618,12 @@ cpu_limit_ms = 25
             assert_eq!(
                 outputs,
                 vec![
+                    DataviewJsOutput::Html {
+                        html: "<style scope=\" \">.card > p { color: red }\n\
+                               /*# sourceURL=views/card/view.css */</style>"
+                            .to_string(),
+                        text: String::new(),
+                    },
                     DataviewJsOutput::Paragraph {
                         text: "card 1".to_string()
                     },
@@ -14577,8 +14637,49 @@ cpu_limit_ms = 25
                     DataviewJsOutput::Span {
                         text: "hello you".to_string()
                     },
+                    // The failed view's style, taken out again.
+                    DataviewJsOutput::Html {
+                        html: String::new(),
+                        text: String::new(),
+                    },
+                    error_box(
+                        "Dataview: Failed to execute view 'views/bad/view.js'.\n\nError: bad"
+                    ),
                 ]
             );
+        }
+
+        /// A container node's text shows what a reader sees, as a browser's
+        /// `innerText` does: styles and scripts, nested or in raw
+        /// `innerHTML`, show nothing; `textContent` keeps their source.
+        #[test]
+        fn container_text_leaves_out_styles_and_scripts() {
+            let temp_dir = tempdir().expect("temp dir should be created");
+            let vault_root = temp_dir.path().join("vault");
+            fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+            let paths = VaultPaths::new(&vault_root);
+            scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+            let session = DataviewJsSession::new(&paths, None, DataviewJsEvalOptions::default())
+                .expect("session should initialize");
+            let outputs = session
+                .evaluate_block(
+                    "const a = dv.container.createDiv();
+                     a.createEl('style', { text: 'p {}' });
+                     a.createSpan({ text: 'shown' });
+                     const b = dv.container.createDiv();
+                     b.innerHTML = '<STYLE>q {}</STYLE>x<script type=\"t\">y()</script >z';
+                     if (a.textContent !== 'p {}shown') throw new Error(a.textContent);",
+                )
+                .expect("block evaluates")
+                .outputs;
+            let texts = outputs
+                .iter()
+                .map(|output| match output {
+                    DataviewJsOutput::Html { text, .. } => text.as_str(),
+                    other => panic!("{other:?}"),
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(texts, ["shown", "xz"]);
         }
 
         /// `dv.io` as Dataview's: paths beside the note first, then from
