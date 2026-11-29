@@ -1307,17 +1307,33 @@ class VulcanContainer extends VulcanElement {
     } finally {
       this.__adopting = false;
     }
-    this.__tracked.push({ index, node, text });
+    this.__tracked.push({ index, node, text, attributes: JSON.stringify(node.attributes) });
   }
 }
 
-// Dataview's dv.el(): the output, plus the element it rendered into, kept
-// in dv.container and returned; a later change to its text shows.
-function __vulcanRenderedElement(tag, index, text, options) {
-  const settings = options && typeof options === "object" ? options : {};
-  const element = __vulcanCreateEl(String(tag), { cls: settings.cls, attr: settings.attr });
+// Dataview's dv.el(), which dv.paragraph(), dv.span(), and dv.header()
+// build on: an element with Obsidian's createEl options (`cls`, `attr`,
+// `title`, `href`, ...), returned. Rendered into dv.container, it leaves
+// an output (`plain`, the output without attributes, when it has none),
+// and later changes to its text or children show; with another
+// `container`, it is that element's child instead.
+function __vulcanRenderedElement(tag, plain, text, options) {
+  const { container, text: _text, parent: _parent, ...settings } =
+    options && typeof options === "object" ? options : {};
+  const element = __vulcanCreateEl(String(tag), settings);
   element.textContent = text;
-  globalThis.dv?.container?.__adopt?.(element, index, text);
+  const root = globalThis.dv?.container;
+  if (container instanceof VulcanNode && container !== root) {
+    container.appendChild(element);
+    return element;
+  }
+  const attrs = Object.fromEntries(element.attributes.map(({ name, value }) => [name, value]));
+  const output =
+    plain && Object.keys(attrs).length === 0
+      ? { ...plain, text }
+      : { kind: "element", element: String(tag), text, attrs };
+  const index = __vulcan_emit(JSON.stringify(output));
+  root?.__adopt?.(element, index, text);
   return element;
 }
 
@@ -1346,12 +1362,19 @@ function __vulcanTakeContainerNodes() {
     return "[]";
   }
   const updates = [];
-  for (const { index, node, text } of container.__tracked.splice(0)) {
+  for (const { index, node, text, attributes } of container.__tracked.splice(0)) {
     const attached = node.parentNode === container;
     if (text === undefined) {
       updates.push(attached ? { index, html: node.outerHTML, text: node.textContent } : { index, html: "", text: "" });
     } else if (!attached) {
       updates.push({ index, removed: true });
+    } else if (
+      node.childNodes.some((child) => child instanceof VulcanElement) ||
+      JSON.stringify(node.attributes) !== attributes
+    ) {
+      // Elements were rendered into it (`container` option, appendChild),
+      // or its attributes changed (addClass, setAttr).
+      updates.push({ index, html: node.outerHTML, text: node.textContent });
     } else if (node.textContent !== text) {
       updates.push({ index, text: node.textContent });
     }
@@ -4860,25 +4883,20 @@ const dv = {
   },
   // Each returns the element it rendered into, as Dataview's do.
   paragraph(text, options) {
-    const index = __vulcan_emit(JSON.stringify({ kind: "paragraph", text: String(text) }));
-    return __vulcanRenderedElement("p", index, String(text), options);
+    return __vulcanRenderedElement("p", { kind: "paragraph" }, String(text), options);
   },
   header(level, text, options) {
     if (!["1", "2", "3", "4", "5", "6"].includes(String(level))) {
       throw new Error(`Unrecognized level '${level}' (expected 1, 2, 3, 4, 5, or 6)`);
     }
-    const index = __vulcan_emit(JSON.stringify({ kind: "header", level: Number(level), text: String(text) }));
-    return __vulcanRenderedElement(`h${Number(level)}`, index, String(text), options);
+    const output = { kind: "header", level: Number(level) };
+    return __vulcanRenderedElement(`h${Number(level)}`, output, String(text), options);
   },
-  el(element, text, attrs = {}) {
-    const index = __vulcan_emit(
-      JSON.stringify({ kind: "element", element: String(element), text: String(text), attrs: __vulcanPlain(attrs) })
-    );
-    return __vulcanRenderedElement(String(element), index, String(text), attrs);
+  el(element, text, options) {
+    return __vulcanRenderedElement(String(element), null, String(text), options);
   },
   span(text, options) {
-    const index = __vulcan_emit(JSON.stringify({ kind: "span", text: String(text) }));
-    return __vulcanRenderedElement("span", index, String(text), options);
+    return __vulcanRenderedElement("span", { kind: "span" }, String(text), options);
   },
   container: new VulcanContainer(),
   io: {
@@ -6941,6 +6959,19 @@ globalThis._error = undefined;
                     None,
                     Some(new_text),
                 ) => *text = new_text,
+                (
+                    output @ (DataviewJsOutput::Paragraph { .. }
+                    | DataviewJsOutput::Header { .. }
+                    | DataviewJsOutput::Span { .. }
+                    | DataviewJsOutput::Element { .. }),
+                    Some(html),
+                    text,
+                ) => {
+                    *output = DataviewJsOutput::Html {
+                        html,
+                        text: text.unwrap_or_default(),
+                    };
+                }
                 _ => {}
             }
         }
@@ -11368,7 +11399,9 @@ globalThis._error = undefined;
             assert_eq!(
                 result.outputs,
                 vec![
-                    DataviewJsOutput::Paragraph {
+                    // Options become attributes, and later changes show.
+                    DataviewJsOutput::Html {
+                        html: "<p class=\"callout wide\">note</p>".to_string(),
                         text: "note".to_string()
                     },
                     DataviewJsOutput::Header {
@@ -13335,6 +13368,55 @@ cpu_limit_ms = 25
                 vec![DataviewJsOutput::Paragraph {
                     text: "no-fetch, eval, function".to_string(),
                 }]
+            );
+        }
+
+        /// `dv.el` and its kin take Obsidian's `createEl` options and may
+        /// render into another element, as in Dataview.
+        #[test]
+        fn element_options_become_attributes_and_containers_hold_children() {
+            let temp_dir = tempdir().expect("temp dir should be created");
+            let vault_root = temp_dir.path().join("vault");
+            fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+            fs::write(vault_root.join("Note.md"), "# Note\n").unwrap();
+            let paths = VaultPaths::new(&vault_root);
+            scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+            let session =
+                DataviewJsSession::new(&paths, Some("Note.md"), DataviewJsEvalOptions::default())
+                    .expect("session should initialize");
+            let outputs = session
+                .evaluate_block(
+                    "dv.paragraph('plain');
+                     dv.paragraph('styled', { cls: 'note' });
+                     dv.el('b', 'x', { cls: ['a', 'b'], attr: { 'data-n': 1, hidden: false }, title: 't' });
+                     const box = dv.el('div', '');
+                     dv.span('inside', { container: box });
+                     dv.header(3, 'H', { container: box });",
+                )
+                .expect("block evaluates")
+                .outputs;
+            let element = |tag: &str, text: &str, attrs: Value| DataviewJsOutput::Element {
+                element: tag.to_string(),
+                text: text.to_string(),
+                attrs: attrs.as_object().cloned().unwrap_or_default(),
+            };
+            assert_eq!(
+                outputs,
+                vec![
+                    DataviewJsOutput::Paragraph {
+                        text: "plain".to_string()
+                    },
+                    element("p", "styled", serde_json::json!({ "class": "note" })),
+                    element(
+                        "b",
+                        "x",
+                        serde_json::json!({ "class": "a b", "data-n": "1", "title": "t" })
+                    ),
+                    DataviewJsOutput::Html {
+                        html: "<div><span>inside</span><h3>H</h3></div>".to_string(),
+                        text: "insideH".to_string(),
+                    },
+                ]
             );
         }
 
