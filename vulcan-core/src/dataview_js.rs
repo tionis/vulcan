@@ -2005,14 +2005,40 @@ function __vulcanLazyFieldValue(state, key) {
   return state.revived.get(key);
 }
 
+// A lazy page's `file` object is built on first read: a filter on a page's
+// own fields never reads it, and building its two dozen fields is most of
+// what a page costs.
+const __vulcanLazyPageFileDescriptor = {
+  enumerable: true,
+  configurable: true,
+  get() {
+    const state = this[__vulcanLazyFieldState];
+    const file = __vulcanReviveFileMetadata(state.file, state.lazy);
+    state.file = undefined;
+    return __vulcanSettleFileField(this, "file", file);
+  },
+  set(value) {
+    this[__vulcanLazyFieldState].file = undefined;
+    __vulcanSettleFileField(this, "file", value);
+  },
+};
+
 function __vulcanReviveLazyPage(page, lazy) {
   const revived = {};
-  const state = { raw: page, origin: page.file?.path ?? null, revived: new Map(), aliases: null };
+  const state = {
+    raw: page,
+    origin: page.file?.path ?? null,
+    revived: new Map(),
+    aliases: null,
+    file: undefined,
+    lazy,
+  };
   Object.defineProperty(revived, __vulcanLazyFieldState, { value: state });
   for (const key in page) {
     if (key === "file") {
-      revived.file = __vulcanReviveFileMetadata(page.file, lazy);
+      state.file = page.file;
       page.file = undefined;
+      Object.defineProperty(revived, "file", __vulcanLazyPageFileDescriptor);
     } else {
       Object.defineProperty(revived, key, __vulcanLazyFieldDescriptor(key));
     }
@@ -7805,14 +7831,12 @@ globalThis._error = undefined;
                     let pages = lazy_pages_for_paths(&note_index, &selected);
                     note_index.page_sets.push(selected);
                     record_page_set(&lazy_pages_state, &mut note_index);
-                    to_json_string(
-                        &ctx,
-                        serde_json::json!({
-                            "generation": note_index.generation,
-                            "set": note_index.page_sets.len() - 1,
-                            "pages": pages,
-                        }),
-                    )
+                    // Built by hand: `json!` would deep-copy every page.
+                    let mut response = Map::new();
+                    response.insert("generation".to_string(), note_index.generation.into());
+                    response.insert("set".to_string(), (note_index.page_sets.len() - 1).into());
+                    response.insert("pages".to_string(), Value::Array(pages));
+                    to_json_string(&ctx, Value::Object(response))
                 }),
             )
             .map_err(|error| DataviewJsError::Message(error.to_string()))?;
@@ -10543,23 +10567,34 @@ globalThis._error = undefined;
     /// object's sorted keys, so the reviver defines the fields in order
     /// without sorting, and none of them is computed here.
     fn lazy_pages_for_paths(note_index: &JsNoteIndex, paths: &[String]) -> Vec<Value> {
-        let mut pages = paths
+        // Sorted by path before the pages are built, rather than comparing
+        // the built pages' `file.path` values.
+        let mut notes = paths
             .iter()
             .filter_map(|path| note_index.note(path))
-            .map(lazy_page_object)
             .collect::<Vec<_>>();
-        pages.sort_by(|left, right| {
+        notes.sort_by(|left, right| compare_page_paths(&left.document_path, &right.document_path));
+        notes.into_iter().map(lazy_page_object).collect()
+    }
+
+    /// Pages' order by path, as `compare_json_ordering` orders the paths as
+    /// strings. A Markdown path is never a date, duration, or link, so two
+    /// of them compare as plain strings; anything else takes the full
+    /// comparison.
+    fn compare_page_paths(left: &str, right: &str) -> Ordering {
+        let plain = |path: &str| {
+            std::path::Path::new(path)
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+        };
+        if plain(left) && plain(right) {
+            left.cmp(right)
+        } else {
             compare_json_ordering(
-                left.get("file")
-                    .and_then(|file| file.get("path"))
-                    .unwrap_or(&Value::Null),
-                right
-                    .get("file")
-                    .and_then(|file| file.get("path"))
-                    .unwrap_or(&Value::Null),
+                &Value::String(left.to_string()),
+                &Value::String(right.to_string()),
             )
-        });
-        pages
+        }
     }
 
     fn lazy_page_object(note: &NoteRecord) -> Value {
@@ -11807,6 +11842,22 @@ globalThis._error = undefined;
                  const other = dv.pages('\"A\"').array()[0];
                  if (other.file.tags.join() === 'x') throw new Error('shared');
                  if (other.file.day.toFormat('yyyy-MM-dd') !== '2026-01-01') throw new Error('day');
+                 dv.paragraph('ok');",
+            );
+            // A page's `file` builds on first read, in its place as the
+            // first key, settles into one object, and takes assignment; a
+            // filter on the page's own fields leaves it unbuilt.
+            check(
+                "const pages = dv.pages('\"A\"').array();
+                 const state = (page) => page[__vulcanLazyFieldState];
+                 if (pages.filter((p) => p.status === 'open').length !== 1) throw new Error('filter');
+                 if (pages.some((p) => state(p).file === undefined)) throw new Error('built by a filter');
+                 if (Object.keys(pages[0])[0] !== 'file') throw new Error('first key');
+                 const file = pages[0].file;
+                 if (pages[0].file !== file || state(pages[0]).file !== undefined) throw new Error('settle');
+                 if (!Object.getOwnPropertyDescriptor(pages[0], 'file').writable) throw new Error('data');
+                 pages[1].file = 'replaced';
+                 if (pages[1].file !== 'replaced' || state(pages[1]).file !== undefined) throw new Error('assign');
                  dv.paragraph('ok');",
             );
             // Lazy fields revive once: a canonical alias holds the field's
@@ -14684,6 +14735,44 @@ cpu_limit_ms = 25
                     "distinct": ["b", "a"],
                 }))
             );
+        }
+
+        /// Pages sort by path as the full value comparison sorts the paths,
+        /// including names that look like dates, durations, links, or
+        /// numbers, mixed case, and non-Markdown paths.
+        #[test]
+        fn page_paths_sort_as_the_value_comparison_sorts_them() {
+            let paths = [
+                "2025-01-01.md",
+                "2025-01-01",
+                "2024-12-31.md",
+                "Journal/2000-01-08.md",
+                "P1D.md",
+                "P1D",
+                "1 day.md",
+                "3 months",
+                "1.md",
+                "10.md",
+                "2.md",
+                "[[Target]].md",
+                "[[Target]]",
+                "a.MD",
+                "B.md",
+                "b.md",
+                "Ünïcode.md",
+                "folder/Note.md",
+                "folder/Note.base",
+                "",
+            ];
+            for left in paths {
+                for right in paths {
+                    let full = compare_json_ordering(
+                        &Value::String(left.to_string()),
+                        &Value::String(right.to_string()),
+                    );
+                    assert_eq!(compare_page_paths(left, right), full, "{left} vs {right}");
+                }
+            }
         }
 
         /// Luxon's parsing, presets, macros, relative times, calendar
