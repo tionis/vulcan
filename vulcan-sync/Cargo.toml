@@ -18,7 +18,6 @@ tempfile.workspace = true
 ulid.workspace = true
 unicode-normalization.workspace = true
 wait-timeout.workspace = true
-yaml_serde.workspace = true
 
 [dev-dependencies]
 

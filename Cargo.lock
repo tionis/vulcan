@@ -5365,7 +5365,6 @@ dependencies = [
  "ulid",
  "unicode-normalization",
  "wait-timeout",
- "yaml_serde",
 ]
 
 [[package]]
