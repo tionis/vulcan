@@ -38,6 +38,13 @@ impl FileMetadataResolver {
 
     #[must_use]
     pub fn object(note: &NoteRecord) -> Value {
+        Self::object_with_placeholders(note, &[])
+    }
+
+    /// [`Self::object`] with `null` in place of each field in
+    /// `placeholders`, which is never computed.
+    #[must_use]
+    pub fn object_with_placeholders(note: &NoteRecord, placeholders: &[&str]) -> Value {
         let mut object = Map::new();
         for field in [
             "path",
@@ -63,7 +70,12 @@ impl FileMetadataResolver {
             "starred",
             "properties",
         ] {
-            object.insert(field.to_string(), Self::field(note, field));
+            let value = if placeholders.contains(&field) {
+                Value::Null
+            } else {
+                Self::field(note, field)
+            };
+            object.insert(field.to_string(), value);
         }
         Value::Object(object)
     }

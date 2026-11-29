@@ -291,3 +291,29 @@ fn kept_pages_and_list_items_take_bounded_heap() {
     eprintln!("{report}");
     assert!(failures.is_empty(), "{}\n{report}", failures.join("\n"));
 }
+
+/// Listing pages costs the same once their notes are hydrated: page objects
+/// leave out the fields hydration fills in, so must not compute them.
+#[test]
+fn listing_hydrated_pages_costs_no_more_than_unhydrated() {
+    let (_dir, paths) = journal_vault(40);
+    let session = DataviewJsSession::new(&paths, None, DataviewJsEvalOptions::default())
+        .expect("session should open");
+    let list = || {
+        let before = snapshot();
+        session
+            .evaluate("dv.pages('\"Journal\"').length")
+            .expect("evaluates");
+        snapshot() - before
+    };
+    let unhydrated = list();
+    session
+        .evaluate("dv.pages('\"Journal\"').file.lists.length")
+        .expect("evaluates");
+    let hydrated = list();
+    assert_eq!(hydrated.json_bytes, unhydrated.json_bytes);
+    assert!(
+        hydrated.allocated_bytes * 10 <= unhydrated.allocated_bytes * 11,
+        "{unhydrated:?} then {hydrated:?}"
+    );
+}

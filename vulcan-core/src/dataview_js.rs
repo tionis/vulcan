@@ -9626,12 +9626,7 @@ globalThis.this = dv.current();
     }
 
     fn lazy_page_object(note: &NoteRecord) -> Value {
-        let mut file = FileMetadataResolver::object(note);
-        if let Value::Object(fields) = &mut file {
-            for key in LAZY_FILE_FIELDS {
-                fields.insert(key.to_string(), Value::Null);
-            }
-        }
+        let file = FileMetadataResolver::object_with_placeholders(note, &LAZY_FILE_FIELDS);
         page_object_with_file(note, file)
     }
 
