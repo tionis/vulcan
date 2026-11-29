@@ -200,7 +200,7 @@ mod runtime {
     use crate::dql::{evaluate_dql, DqlQueryResult};
     use crate::expression::eval::{compare_values, value_to_display};
     use crate::expression::functions::{
-        format_date, format_duration, link_meta_value, parse_date_like_string,
+        format_duration, format_luxon_date, link_meta_value, parse_date_like_string,
         parse_duration_string,
     };
     use crate::file_metadata::FileMetadataResolver;
@@ -2624,6 +2624,374 @@ function __vulcanUncachedZoneName(text) {
   return text.trim();
 }
 
+const __vulcanCalendarUnits = ["years", "quarters", "months", "weeks", "days"];
+const __vulcanMonthNames = ["January", "February", "March", "April", "May", "June", "July",
+  "August", "September", "October", "November", "December"];
+const __vulcanWeekdayNames = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
+// Luxon's diff() for calendar units (highOrderDiffs), `earlier` <= `later`.
+function __vulcanLuxonDiff(earlier, later, units) {
+  const dayStart = (date) => Date.UTC(date.year, date.month - 1, date.day);
+  const dayDiff = (a, b) => Math.floor((dayStart(b) - dayStart(a)) / 86400000);
+  const differs = [
+    ["years", (a, b) => b.year - a.year],
+    ["quarters", (a, b) => b.quarter - a.quarter + (b.year - a.year) * 4],
+    ["months", (a, b) => b.month - a.month + (b.year - a.year) * 12],
+    ["weeks", (a, b) => { const days = dayDiff(a, b); return (days - (days % 7)) / 7; }],
+    ["days", dayDiff],
+  ];
+  const results = {};
+  let cursor = earlier;
+  let lowestOrder;
+  let highWater;
+  for (const [unit, differ] of differs) {
+    if (!units.includes(unit)) continue;
+    lowestOrder = unit;
+    results[unit] = differ(cursor, later);
+    highWater = earlier.plus(results);
+    if (highWater > later) {
+      results[unit]--;
+      cursor = earlier.plus(results);
+      if (cursor > later) {
+        highWater = cursor;
+        results[unit]--;
+        cursor = earlier.plus(results);
+      }
+    } else {
+      cursor = highWater;
+    }
+  }
+  const remaining = later.toMillis() - cursor.toMillis();
+  const lowerUnits = units.filter((unit) => ["hours", "minutes", "seconds", "milliseconds"].includes(unit));
+  if (lowerUnits.length === 0) {
+    if (highWater < later) highWater = cursor.plus({ [lowestOrder]: 1 });
+    if (highWater.toMillis() !== cursor.toMillis()) {
+      results[lowestOrder] = (results[lowestOrder] || 0) + remaining / (highWater.toMillis() - cursor.toMillis());
+    }
+  }
+  const duration = VulcanDuration.fromObject(results);
+  return lowerUnits.length > 0
+    ? VulcanDuration.fromMillis(remaining).shiftTo(...lowerUnits).plus(duration)
+    : duration;
+}
+
+// Luxon's diffRelative with its English wording (as Intl.RelativeTimeFormat
+// writes en): "in 3 days", "3 days ago", and with `numeric: "auto"`
+// "today", "tomorrow", "last month".
+function __vulcanDiffRelative(start, end, options) {
+  const round = options.round === undefined ? true : options.round;
+  const short = options.style === "short" || options.style === "narrow";
+  const format = (count, unit) => {
+    const digits = round || options.calendary ? 0 : 2;
+    const factor = 10 ** digits;
+    count = Math.trunc(count * factor) / factor;
+    const singular = unit.replace(/s$/, "");
+    if (options.numeric === "auto" && ["year", "quarter", "month", "week", "day"].includes(singular)) {
+      const isDay = singular === "day";
+      if (count === 1) return isDay ? "tomorrow" : `next ${singular}`;
+      if (count === -1) return isDay ? "yesterday" : `last ${singular}`;
+      if (count === 0) return isDay ? "today" : `this ${singular}`;
+    }
+    const past = Object.is(count, -0) || count < 0;
+    const amount = Math.abs(count);
+    const shortNames = { year: "yr.", quarter: "qtr.", month: "mo.", week: "wk.", hour: "hr.",
+      minute: "min.", second: "sec." };
+    const name =
+      short && singular !== "day" ? shortNames[singular] : amount === 1 ? singular : `${singular}s`;
+    return past ? `${amount} ${name} ago` : `in ${amount} ${name}`;
+  };
+  const differ = (unit) => {
+    if (options.calendary) {
+      return end.hasSame(start, unit) ? 0 : end.startOf(unit).diff(start.startOf(unit), unit).get(unit);
+    }
+    return end.diff(start, unit).get(unit);
+  };
+  if (options.unit) return format(differ(options.unit), options.unit);
+  for (const unit of options.units) {
+    const count = differ(unit);
+    if (Math.abs(count) >= 1) return format(count, unit);
+  }
+  return format(start > end ? -0 : 0, options.units[options.units.length - 1]);
+}
+
+// A DateTime written with Intl.DateTimeFormat options, as en-US writes
+// them: "1/5/2026", "Jan 5, 2026", "Monday, January 5, 2026 at 2:30 PM".
+function __vulcanIntlFormat(date, options) {
+  const o = options ?? {};
+  const hasDate = o.year || o.month || o.day || o.weekday || o.era;
+  const hasTime = o.hour || o.minute || o.second;
+  if (!hasDate && !hasTime) return __vulcanIntlFormat(date, VulcanDateTime.DATE_SHORT);
+  const pad = (value) => String(value).padStart(2, "0");
+  const weekday = __vulcanWeekdayNames[date.weekday - 1];
+  const weekdayText = o.weekday === "long" ? weekday : o.weekday === "narrow" ? weekday[0] : weekday.slice(0, 3);
+  const year = o.year === "2-digit" ? pad(date.year % 100) : String(date.year);
+  const day = o.day === "2-digit" ? pad(date.day) : String(date.day);
+  let dateText = "";
+  if (hasDate) {
+    if (["long", "short", "narrow"].includes(o.month)) {
+      const month = __vulcanMonthNames[date.month - 1];
+      dateText = o.month === "long" ? month : o.month === "short" ? month.slice(0, 3) : month[0];
+      if (o.day) dateText += ` ${day}`;
+      if (o.year) dateText += o.day ? `, ${year}` : ` ${year}`;
+    } else {
+      const pieces = [];
+      if (o.month) pieces.push(o.month === "2-digit" ? pad(date.month) : String(date.month));
+      if (o.day) pieces.push(day);
+      if (o.year) pieces.push(year);
+      dateText = pieces.join("/");
+    }
+    if (o.weekday) dateText = dateText ? `${weekdayText}, ${dateText}` : weekdayText;
+  }
+  let timeText = "";
+  if (hasTime) {
+    const twelve = !(o.hour12 === false || o.hourCycle === "h23" || o.hourCycle === "h24");
+    const pieces = [];
+    if (o.hour) {
+      const hour = twelve ? date.hour % 12 || 12 : date.hour;
+      pieces.push(o.hour === "2-digit" || !twelve ? pad(hour) : String(hour));
+    }
+    if (o.minute) pieces.push(o.hour ? pad(date.minute) : String(date.minute));
+    if (o.second) pieces.push(o.hour || o.minute ? pad(date.second) : String(date.second));
+    timeText = pieces.join(":");
+    if (twelve && o.hour) timeText += date.hour < 12 ? " AM" : " PM";
+    if (o.timeZoneName) {
+      const offset = date.offset;
+      const gmt = offset === 0 ? "" : `${offset < 0 ? "-" : "+"}${Math.floor(Math.abs(offset) / 60)}${Math.abs(offset) % 60 ? `:${pad(Math.abs(offset) % 60)}` : ""}`;
+      timeText += date._zone === "UTC"
+        ? o.timeZoneName === "long" ? " Coordinated Universal Time" : " UTC"
+        : ` GMT${gmt}`;
+    }
+  }
+  if (dateText && timeText) return o.month === "long" ? `${dateText} at ${timeText}` : `${dateText}, ${timeText}`;
+  return dateText || timeText;
+}
+
+// Luxon's fromFormat tokens, as regular expression pieces and setters.
+function __vulcanFormatTokens(format) {
+  const tokens = [];
+  for (let index = 0; index < format.length; ) {
+    const ch = format[index];
+    if (ch === "'") {
+      const end = format.indexOf("'", index + 1);
+      const literal = end === -1 ? format.slice(index + 1) : format.slice(index + 1, end);
+      tokens.push({ literal: literal === "" && end === index + 1 ? "'" : literal });
+      index = end === -1 ? format.length : end + 1;
+      continue;
+    }
+    let count = 1;
+    while (format[index + count] === ch) count++;
+    tokens.push(/[a-zA-Z]/.test(ch) ? { ch, count } : { literal: ch.repeat(count) });
+    index += count;
+  }
+  return tokens;
+}
+
+function __vulcanFromFormat(text, format, options) {
+  const names = (list, length) => list.map((name) => (length ? name.slice(0, length) : name)).join("|");
+  const number = (width) => (width === 1 ? "\\d{1,2}" : `\\d{${width}}`);
+  const pieces = [];
+  const setters = [];
+  const field = (regex, set) => {
+    pieces.push(`(${regex})`);
+    setters.push(set);
+  };
+  for (const token of __vulcanFormatTokens(format)) {
+    if (token.literal !== undefined) {
+      pieces.push(__vulcanEscapeRegExp(token.literal));
+      continue;
+    }
+    const { ch, count } = token;
+    const twoDigitYear = (value) => {
+      const year = Number(value);
+      return year > 60 ? 1900 + year : 2000 + year;
+    };
+    if (ch === "y") {
+      if (count === 2) field("\\d{2}", (f, v) => (f.year = twoDigitYear(v)));
+      else field(count === 1 ? "\\d{1,6}" : `\\d{${count}}`, (f, v) => (f.year = Number(v)));
+    } else if (ch === "M" || ch === "L") {
+      if (count <= 2) field(number(count), (f, v) => (f.month = Number(v)));
+      else {
+        const length = count === 3 ? 3 : 0;
+        field(names(__vulcanMonthNames, length), (f, v) => {
+          f.month = __vulcanMonthNames.findIndex((name) => (length ? name.slice(0, 3) : name).toLowerCase() === v.toLowerCase()) + 1;
+        });
+      }
+    } else if (ch === "d" && count <= 2) field(number(count), (f, v) => (f.day = Number(v)));
+    else if (ch === "o") field(count === 1 ? "\\d{1,3}" : "\\d{3}", (f, v) => (f.ordinal = Number(v)));
+    else if ((ch === "E" || ch === "c") && count >= 3) {
+      field(names(__vulcanWeekdayNames, count === 3 ? 3 : 0), () => {});
+    } else if ((ch === "E" || ch === "c") && count === 1) field("\\d", () => {});
+    else if (ch === "H" && count <= 2) field(number(count), (f, v) => (f.hour = Number(v)));
+    else if (ch === "h" && count <= 2) field(number(count), (f, v) => (f.hour12 = Number(v)));
+    else if (ch === "m" && count <= 2) field(number(count), (f, v) => (f.minute = Number(v)));
+    else if (ch === "s" && count <= 2) field(number(count), (f, v) => (f.second = Number(v)));
+    else if (ch === "S" && (count === 1 || count === 3)) {
+      field(count === 1 ? "\\d{1,3}" : "\\d{3}", (f, v) => (f.millisecond = Number(v.padEnd(3, "0").slice(0, 3))));
+    } else if (ch === "a" && count === 1) field("AM|PM", (f, v) => (f.meridiem = v.toUpperCase()));
+    else if (ch === "q" && count <= 2) field(number(count), (f, v) => (f.quarter = Number(v)));
+    else if (ch === "Z" && count <= 3) {
+      const regex = count === 1 ? "[+-]\\d{1,2}(?::\\d{2})?" : count === 2 ? "[+-]\\d{2}:\\d{2}" : "[+-]\\d{4}";
+      field(regex, (f, v) => {
+        const match = /^([+-])(\d{1,2}):?(\d{2})?$/.exec(v);
+        f.offset = (match[1] === "-" ? -1 : 1) * (Number(match[2]) * 60 + Number(match[3] ?? 0));
+      });
+    } else if (ch === "z") field("[A-Za-z_]+(?:\\/[A-Za-z_+-]+)*", (f, v) => (f.zone = v));
+    else if (ch === "x" && count === 1) field("-?\\d+", (f, v) => (f.epoch = Number(v)));
+    else if (ch === "X" && count === 1) field("-?\\d+", (f, v) => (f.epoch = Number(v) * 1000));
+    else pieces.push(__vulcanEscapeRegExp(ch.repeat(count)));
+  }
+  const match = new RegExp(`^${pieces.join("")}$`, "i").exec(text);
+  if (!match) {
+    return VulcanDateTime.invalid("unparsable", `the input "${text}" can't be parsed as format ${format}`);
+  }
+  const f = {};
+  setters.forEach((set, index) => set(f, match[index + 1]));
+  if (f.epoch !== undefined) return VulcanDateTime.fromMillis(f.epoch, options);
+  if (f.hour12 !== undefined) f.hour = (f.hour12 % 12) + (f.meridiem === "PM" ? 12 : 0);
+  else if (f.meridiem !== undefined && f.hour !== undefined && f.hour < 12 && f.meridiem === "PM") f.hour += 12;
+  const year = f.year ?? VulcanDateTime.now().year;
+  let month = f.month ?? (f.quarter !== undefined ? (f.quarter - 1) * 3 + 1 : 1);
+  let day = f.day ?? 1;
+  if (f.ordinal !== undefined) {
+    const fromOrdinal = new Date(Date.UTC(year, 0, f.ordinal));
+    month = fromOrdinal.getUTCMonth() + 1;
+    day = fromOrdinal.getUTCDate();
+  }
+  const values = { year, month, day, hour: f.hour ?? 0, minute: f.minute ?? 0, second: f.second ?? 0,
+    millisecond: f.millisecond ?? 0 };
+  const check = new Date(Date.UTC(values.year, values.month - 1, values.day, values.hour, values.minute, values.second));
+  if (values.month < 1 || values.month > 12 || values.hour > 23 || values.minute > 59 || values.second > 59 ||
+      check.getUTCDate() !== values.day || check.getUTCMonth() !== values.month - 1) {
+    return VulcanDateTime.invalid("unit out of range", `the input "${text}" has a value out of range`);
+  }
+  if (f.offset !== undefined || f.zone !== undefined) {
+    const zone = f.zone ?? (f.offset === 0 ? "UTC" : `UTC${f.offset < 0 ? "-" : "+"}${Math.floor(Math.abs(f.offset) / 60)}${Math.abs(f.offset) % 60 ? `:${String(Math.abs(f.offset) % 60).padStart(2, "0")}` : ""}`);
+    const parsed = VulcanDateTime.fromObject(values, { zone });
+    return options.setZone ? parsed : parsed.setZone(options.zone ?? __vulcanLocalZone);
+  }
+  return VulcanDateTime.fromObject(values, { zone: options.zone });
+}
+
+// Luxon's Interval: the time from `start` up to (not including) `end`.
+class VulcanInterval {
+  constructor(start, end, invalidReason = null) {
+    this.s = start;
+    this.e = end;
+    this.invalidReason = invalidReason;
+    this.isLuxonInterval = true;
+  }
+
+  static fromDateTimes(start, end) {
+    const from = __vulcanAsDateTime(start);
+    const to = __vulcanAsDateTime(end);
+    if (!from?.isValid || !to?.isValid) return VulcanInterval.invalid("missing or invalid start or end");
+    if (to < from) return VulcanInterval.invalid("end before start");
+    return new VulcanInterval(from, to);
+  }
+
+  static after(start, duration) {
+    const from = __vulcanAsDateTime(start);
+    return VulcanInterval.fromDateTimes(from, from.plus(duration));
+  }
+
+  static before(end, duration) {
+    const to = __vulcanAsDateTime(end);
+    return VulcanInterval.fromDateTimes(to.minus(duration), to);
+  }
+
+  static fromISO(text, options = {}) {
+    const [start, end] = String(text).split("/", 2);
+    return VulcanInterval.fromDateTimes(VulcanDateTime.fromISO(start, options), VulcanDateTime.fromISO(end, options));
+  }
+
+  static invalid(reason) {
+    return new VulcanInterval(null, null, String(reason));
+  }
+
+  static isInterval(value) {
+    return value instanceof VulcanInterval;
+  }
+
+  get start() { return this.isValid ? this.s : null; }
+  get end() { return this.isValid ? this.e : null; }
+  get isValid() { return this.invalidReason === null; }
+
+  length(unit = "milliseconds") {
+    return this.isValid ? this.toDuration(unit).get(unit) : NaN;
+  }
+
+  count(unit = "milliseconds") {
+    if (!this.isValid) return NaN;
+    const start = this.s.startOf(unit);
+    const end = this.e.startOf(unit);
+    return Math.floor(end.diff(start, unit).get(unit)) + (end.toMillis() !== this.e.toMillis() ? 1 : 0);
+  }
+
+  toDuration(unit = "milliseconds") {
+    return this.isValid ? this.e.diff(this.s, unit) : VulcanDuration.fromMillis(NaN);
+  }
+
+  isEmpty() { return this.s.toMillis() === this.e.toMillis(); }
+  isAfter(date) { return this.isValid && this.s > __vulcanAsDateTime(date); }
+  isBefore(date) { return this.isValid && this.e <= __vulcanAsDateTime(date); }
+  contains(date) {
+    const at = __vulcanAsDateTime(date);
+    return this.isValid && this.s <= at && this.e > at;
+  }
+  hasSame(unit) { return this.isValid && (this.isEmpty() || this.e.minus(1).hasSame(this.s, unit)); }
+  overlaps(other) { return this.e > other.s && this.s < other.e; }
+  engulfs(other) { return this.s <= other.s && this.e >= other.e; }
+  abutsStart(other) { return this.e.toMillis() === other.s.toMillis(); }
+  abutsEnd(other) { return other.e.toMillis() === this.s.toMillis(); }
+  equals(other) { return other instanceof VulcanInterval && this.s.equals(other.s) && this.e.equals(other.e); }
+  set({ start, end } = {}) { return VulcanInterval.fromDateTimes(start ?? this.s, end ?? this.e); }
+  mapEndpoints(map) { return VulcanInterval.fromDateTimes(map(this.s), map(this.e)); }
+
+  intersection(other) {
+    const start = this.s > other.s ? this.s : other.s;
+    const end = this.e < other.e ? this.e : other.e;
+    return start >= end ? null : VulcanInterval.fromDateTimes(start, end);
+  }
+
+  union(other) {
+    return VulcanInterval.fromDateTimes(this.s < other.s ? this.s : other.s, this.e > other.e ? this.e : other.e);
+  }
+
+  splitBy(duration) {
+    const step = __vulcanToDuration(duration);
+    if (!this.isValid || step.toMillis() === 0) return [];
+    const parts = [];
+    let start = this.s;
+    for (let index = 1; start < this.e; index++) {
+      const next = this.s.plus(step.mapUnits((amount) => amount * index));
+      const end = next < this.e ? next : this.e;
+      parts.push(VulcanInterval.fromDateTimes(start, end));
+      start = end;
+    }
+    return parts;
+  }
+
+  divideEqually(count) {
+    if (!this.isValid) return [];
+    return this.splitBy(VulcanDuration.fromMillis(this.toDuration().toMillis() / count)).slice(0, count);
+  }
+
+  toISO() { return this.isValid ? `${this.s.toISO()}/${this.e.toISO()}` : "Invalid Interval"; }
+  toISODate() { return this.isValid ? `${this.s.toISODate()}/${this.e.toISODate()}` : "Invalid Interval"; }
+  toString() { return this.isValid ? `[${this.s.toISO()} – ${this.e.toISO()})` : "Invalid Interval"; }
+  toFormat(format, { separator = " – " } = {}) {
+    return this.isValid ? `${this.s.toFormat(format)}${separator}${this.e.toFormat(format)}` : "Invalid Interval";
+  }
+}
+
+function __vulcanAsDateTime(value) {
+  if (value instanceof VulcanDateTime) return value;
+  if (value instanceof Date) return VulcanDateTime.fromJSDate(value);
+  if (typeof value === "number") return VulcanDateTime.fromMillis(value);
+  if (value && typeof value === "object") return VulcanDateTime.fromObject(value);
+  return null;
+}
+
 class VulcanDateTime {
   // `offset`, when given, is the zone's offset at this instant, which an
   // instant knows even where the clock is set back and its wall-clock time
@@ -2683,7 +3051,34 @@ class VulcanDateTime {
       return options.zone ? date.setZone(options.zone, { keepLocalTime: true }) : date;
     }
     const millis = __vulcan_date_millis(String(value));
-    return millis == null ? null : new VulcanDateTime(new Date(millis));
+    return millis == null
+      ? VulcanDateTime.invalid("unparsable", `the input "${value}" can't be parsed as ISO 8601`)
+      : new VulcanDateTime(new Date(millis));
+  }
+
+  // Luxon's invalid DateTime: `isValid` false, with the reason.
+  static invalid(reason, explanation = null) {
+    const date = new VulcanDateTime(new Date(NaN));
+    date.invalidReason = String(reason);
+    date.invalidExplanation = explanation;
+    return date;
+  }
+
+  // Luxon's fromFormat with its tokens, in English; the whole text must
+  // match. Fields the format leaves out default as in Luxon: the current
+  // year, else the start of the unit.
+  static fromFormat(text, format, options = {}) {
+    return __vulcanFromFormat(String(text), String(format), options ?? {});
+  }
+
+  static fromSQL(text, options = {}) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?\s*(Z|[+-]\d{2}(?::?\d{2})?)?$/i.exec(String(text).trim());
+    if (!match) {
+      return VulcanDateTime.invalid("unparsable", `the input "${text}" can't be parsed as SQL`);
+    }
+    const [, year, month, day, hour = "00", minute = "00", second = "00", millis = "0", offset] = match;
+    const iso = `${year}-${month}-${day}T${hour}:${minute}:${second}.${millis.padEnd(3, "0")}${offset ? (offset.toUpperCase() === "Z" ? "Z" : offset.length === 3 ? `${offset}:00` : offset.replace(/^([+-]\d{2})(\d{2})$/, "$1:$2")) : ""}`;
+    return VulcanDateTime.fromISO(iso, options);
   }
 
   static fromMillis(value, options = {}) {
@@ -2811,8 +3206,65 @@ class VulcanDateTime {
     return __vulcan_format_date(this._date.getTime(), text);
   }
 
-  toLocaleString() {
-    return this.toFormat("M/d/yyyy");
+  // Luxon's toLocaleString: Intl options (or a preset such as
+  // DateTime.DATE_FULL) as en-US writes them; the short date by default.
+  toLocaleString(options = undefined) {
+    if (!this.isValid) return "Invalid DateTime";
+    return __vulcanIntlFormat(this, options ?? VulcanDateTime.DATE_SHORT);
+  }
+
+  toLocaleParts(options = undefined) {
+    return [{ type: "literal", value: this.toLocaleString(options) }];
+  }
+
+  // Vulcan writes English only; a locale is kept but changes nothing.
+  get locale() {
+    return this._locale ?? "en-US";
+  }
+
+  get outputCalendar() {
+    return "gregory";
+  }
+
+  get numberingSystem() {
+    return "latn";
+  }
+
+  setLocale(locale) {
+    const copy = new VulcanDateTime(this._date, this._zone, this.__offset);
+    copy._locale = String(locale);
+    return copy;
+  }
+
+  reconfigure(options = {}) {
+    return options.locale ? this.setLocale(options.locale) : this;
+  }
+
+  // Luxon's toRelative: the largest unit with at least one whole step,
+  // against `base` (now by default), as "in 3 days" or "3 days ago".
+  toRelative(options = {}) {
+    if (!this.isValid) return null;
+    const base = options.base ?? VulcanDateTime.now().setZone(this._zone);
+    const padding = options.padding ? (this < base ? -options.padding : options.padding) : 0;
+    let units = ["years", "months", "days", "hours", "minutes", "seconds"];
+    let unit = options.unit;
+    if (Array.isArray(options.unit)) {
+      units = options.unit;
+      unit = undefined;
+    }
+    return __vulcanDiffRelative(base, this.plus(padding), { ...options, numeric: "always", units, unit });
+  }
+
+  // Luxon's toRelativeCalendar: "today", "tomorrow", "last month", ...
+  toRelativeCalendar(options = {}) {
+    if (!this.isValid) return null;
+    const base = options.base ?? VulcanDateTime.now().setZone(this._zone);
+    return __vulcanDiffRelative(base.startOf("day"), this, {
+      ...options,
+      numeric: "auto",
+      units: ["years", "months", "days"],
+      calendary: true,
+    });
   }
 
   toLocal() {
@@ -2860,10 +3312,17 @@ class VulcanDateTime {
     return this.plus(__vulcanToDuration(value).negate());
   }
 
+  // Luxon's diff: calendar units (years to days) count whole calendar
+  // steps, with the rest as a fraction of the next step or in the time
+  // units asked for.
   diff(other, unit = "milliseconds") {
-    const millis = this.toMillis() - __vulcanInstantMillis(other);
     const units = (Array.isArray(unit) ? unit : [unit]).map(__vulcanDurationUnit);
-    return VulcanDuration.fromMillis(millis).shiftTo(...units);
+    if (!units.some((name) => __vulcanCalendarUnits.includes(name)) || !(other instanceof VulcanDateTime)) {
+      return VulcanDuration.fromMillis(this.toMillis() - __vulcanInstantMillis(other)).shiftTo(...units);
+    }
+    const otherIsLater = other.toMillis() > this.toMillis();
+    const diffed = otherIsLater ? __vulcanLuxonDiff(this, other, units) : __vulcanLuxonDiff(other, this, units);
+    return otherIsLater ? diffed.negate() : diffed;
   }
 
   diffNow(unit = "milliseconds") {
@@ -3128,6 +3587,38 @@ function __vulcanDurationUnit(unit) {
   }
   return plural;
 }
+
+// Luxon's presets: Intl.DateTimeFormat options.
+Object.assign(VulcanDateTime, (() => {
+  const n = "numeric";
+  const s = "short";
+  const l = "long";
+  const d2 = "2-digit";
+  return {
+    DATE_SHORT: { year: n, month: n, day: n },
+    DATE_MED: { year: n, month: s, day: n },
+    DATE_MED_WITH_WEEKDAY: { year: n, month: s, day: n, weekday: s },
+    DATE_FULL: { year: n, month: l, day: n },
+    DATE_HUGE: { year: n, month: l, day: n, weekday: l },
+    TIME_SIMPLE: { hour: n, minute: d2 },
+    TIME_WITH_SECONDS: { hour: n, minute: d2, second: d2 },
+    TIME_WITH_SHORT_OFFSET: { hour: n, minute: d2, second: d2, timeZoneName: s },
+    TIME_WITH_LONG_OFFSET: { hour: n, minute: d2, second: d2, timeZoneName: l },
+    TIME_24_SIMPLE: { hour: n, minute: d2, hourCycle: "h23" },
+    TIME_24_WITH_SECONDS: { hour: n, minute: d2, second: d2, hourCycle: "h23" },
+    TIME_24_WITH_SHORT_OFFSET: { hour: n, minute: d2, second: d2, hourCycle: "h23", timeZoneName: s },
+    TIME_24_WITH_LONG_OFFSET: { hour: n, minute: d2, second: d2, hourCycle: "h23", timeZoneName: l },
+    DATETIME_SHORT: { year: n, month: n, day: n, hour: n, minute: d2 },
+    DATETIME_SHORT_WITH_SECONDS: { year: n, month: n, day: n, hour: n, minute: d2, second: d2 },
+    DATETIME_MED: { year: n, month: s, day: n, hour: n, minute: d2 },
+    DATETIME_MED_WITH_SECONDS: { year: n, month: s, day: n, hour: n, minute: d2, second: d2 },
+    DATETIME_MED_WITH_WEEKDAY: { year: n, month: s, day: n, weekday: s, hour: n, minute: d2 },
+    DATETIME_FULL: { year: n, month: l, day: n, hour: n, minute: d2, timeZoneName: s },
+    DATETIME_FULL_WITH_SECONDS: { year: n, month: l, day: n, hour: n, minute: d2, second: d2, timeZoneName: s },
+    DATETIME_HUGE: { year: n, month: l, day: n, weekday: l, hour: n, minute: d2, timeZoneName: l },
+    DATETIME_HUGE_WITH_SECONDS: { year: n, month: l, day: n, weekday: l, hour: n, minute: d2, second: d2, timeZoneName: l },
+  };
+})());
 
 // Luxon's Duration: an amount per unit, as given.
 class VulcanDuration {
@@ -5213,6 +5704,7 @@ const dv = {
   luxon: {
     DateTime: VulcanDateTime,
     Duration: VulcanDuration,
+    Interval: VulcanInterval,
   },
 };
 
@@ -8060,7 +8552,7 @@ globalThis._error = undefined;
                 "__vulcan_format_date",
                 Func::from(move |ctx: Ctx<'_>, millis: i64, format: String| {
                     let _ = ctx;
-                    Ok::<String, rquickjs::Error>(format_date(millis, &format))
+                    Ok::<String, rquickjs::Error>(format_luxon_date(millis, &format))
                 }),
             )
             .map_err(|error| DataviewJsError::Message(error.to_string()))?;
@@ -14151,6 +14643,89 @@ cpu_limit_ms = 25
                     "sumDate": "January 06, 2026",
                     "unique": [1, 2, 3],
                     "distinct": ["b", "a"],
+                }))
+            );
+        }
+
+        /// Luxon's parsing, presets, macros, relative times, calendar
+        /// diffs, and `Interval`, as Luxon writes them in en-US.
+        #[test]
+        fn luxon_parses_formats_and_measures_as_luxon_does() {
+            let temp_dir = tempdir().expect("temp dir should be created");
+            let vault_root = temp_dir.path().join("vault");
+            fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+            fs::write(vault_root.join("Note.md"), "# Note\n").unwrap();
+            let paths = VaultPaths::new(&vault_root);
+            scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+            let result = evaluate_dataview_js(
+                &paths,
+                r#"(() => {
+                  const { DateTime, Interval } = dv.luxon;
+                  const d = DateTime.fromISO("2026-01-05T14:30:00");
+                  const iso = (date) => date.toFormat("yyyy-MM-dd HH:mm:ss");
+                  return {
+                    fromFormat: iso(DateTime.fromFormat("05.01.2026 2:30 pm", "dd.MM.yyyy h:mm a")),
+                    fromFormatNames: iso(DateTime.fromFormat("Mon, 5 January 26", "EEE, d MMMM yy")),
+                    fromFormatBad: DateTime.fromFormat("31.02.2026", "dd.MM.yyyy").invalidReason,
+                    fromFormatMismatch: DateTime.fromFormat("2026", "dd.MM.yyyy").isValid,
+                    fromSQL: iso(DateTime.fromSQL("2026-01-05 14:30:00")),
+                    invalid: [DateTime.fromISO("garbage").isValid, String(DateTime.fromISO("garbage"))],
+                    macros: d.toFormat("D | DD | DDD | DDDD | t | T | f | ff | F"),
+                    presets: [DateTime.DATE_SHORT, DateTime.DATE_MED, DateTime.DATE_HUGE,
+                              DateTime.TIME_SIMPLE, DateTime.TIME_24_WITH_SECONDS,
+                              DateTime.DATETIME_MED, DateTime.DATETIME_MED_WITH_WEEKDAY]
+                      .map((preset) => d.toLocaleString(preset)),
+                    custom: d.toLocaleString({ month: "long", day: "numeric" }),
+                    plain: d.toLocaleString(),
+                    relative: [
+                      d.toRelative({ base: d.plus({ days: 3 }) }),
+                      d.toRelative({ base: d.minus({ hours: 1, minutes: 5 }) }),
+                      d.toRelative({ base: d.minus({ months: 2 }), style: "short" }),
+                      d.toRelative({ base: d, unit: "days" }),
+                    ],
+                    calendar: [
+                      d.toRelativeCalendar({ base: d.plus({ days: 1 }) }),
+                      d.toRelativeCalendar({ base: d }),
+                      // Years come first, so across New Year it is "next year".
+                      d.toRelativeCalendar({ base: d.minus({ months: 1 }) }),
+                      d.plus({ months: 2 }).toRelativeCalendar({ base: d.plus({ months: 1 }) }),
+                      d.plus({ months: 2 }).toRelativeCalendar({ base: d.plus({ months: 2, days: 5 }) }),
+                    ],
+                    months: DateTime.fromISO("2026-03-31").diff(DateTime.fromISO("2026-01-31"), "months").months,
+                    monthsDays: DateTime.fromISO("2026-03-15").diff(DateTime.fromISO("2026-01-31"), ["months", "days"]).toObject(),
+                    years: DateTime.fromISO("2025-01-05").diff(d, "years").years < -1,
+                    interval: (() => {
+                      const span = Interval.fromDateTimes(DateTime.fromISO("2026-01-01"), DateTime.fromISO("2026-01-10"));
+                      return [span.length("days"), span.contains(d), span.count("days"),
+                              span.splitBy({ days: 4 }).length, Interval.fromDateTimes(d, d.minus(1)).isValid];
+                    })(),
+                    locale: [d.setLocale("de").locale, d.setLocale("de").toFormat("D")],
+                  };
+                })()"#,
+                Some("Note.md"),
+            )
+            .expect("evaluates");
+            assert_eq!(
+                result.value,
+                Some(serde_json::json!({
+                    "fromFormat": "2026-01-05 14:30:00",
+                    "fromFormatNames": "2026-01-05 00:00:00",
+                    "fromFormatBad": "unit out of range",
+                    "fromFormatMismatch": false,
+                    "fromSQL": "2026-01-05 14:30:00",
+                    "invalid": [false, "Invalid DateTime"],
+                    "macros": "1/5/2026 | Jan 5, 2026 | January 5, 2026 | Monday, January 5, 2026 | 2:30 PM | 14:30 | 1/5/2026, 2:30 PM | Jan 5, 2026, 2:30 PM | 1/5/2026, 2:30:00 PM",
+                    "presets": ["1/5/2026", "Jan 5, 2026", "Monday, January 5, 2026", "2:30 PM",
+                                "14:30:00", "Jan 5, 2026, 2:30 PM", "Mon, Jan 5, 2026, 2:30 PM"],
+                    "custom": "January 5",
+                    "plain": "1/5/2026",
+                    "relative": ["3 days ago", "in 1 hour", "in 2 mo.", "in 0 days"],
+                    "calendar": ["yesterday", "today", "next year", "next month", "5 days ago"],
+                    "months": 2,
+                    "monthsDays": { "months": 1, "days": 15 },
+                    "years": true,
+                    "interval": [9, true, 9, 3, false],
+                    "locale": ["de", "1/5/2026"],
                 }))
             );
         }

@@ -688,7 +688,7 @@ fn func_dateformat(args: &[Expr], ctx: &EvalContext) -> Result<Value, String> {
         };
 
         match date_value_ms(&value) {
-            Some(ms) => Ok(Value::String(format_date(ms, &format))),
+            Some(ms) => Ok(Value::String(format_luxon_date(ms, &format))),
             None => Ok(Value::Null),
         }
     })
@@ -2345,9 +2345,24 @@ fn push_quoted_format_literal(chars: &[char], start: usize, rendered: &mut Strin
 /// Format a timestamp with Luxon's `toFormat` tokens, in UTC and English:
 /// runs of one letter form a token (`yyyy`, `MMMM`, `h`, `a`, ...), text in
 /// single quotes is literal (`''` is a quote), and other characters pass
-/// through. `YYYY`, `YY`, `DD`, and `D` keep Vulcan's year and day meanings.
+/// through. For callers whose formats come from Moment.js (Kanban,
+/// Templater, Bases), `YYYY`, `YY`, `DD`, and `D` keep Moment's year and
+/// day meanings; [`format_luxon_date`] reads `D` and `DD` as Luxon does.
 #[must_use]
 pub fn format_date(ms: i64, format: &str) -> String {
+    format_date_in(ms, format, false)
+}
+
+/// Format a timestamp exactly as Luxon's `toFormat` does in en-US, for
+/// Dataview's `dateformat()` and `DataviewJS`: `D`, `DD`, `f`, `ff`, `F`,
+/// and `FF` are Luxon's localized macros (`1/5/2026`, `Jan 5, 2026`, ...),
+/// and `d`/`dd` the day of the month.
+#[must_use]
+pub fn format_luxon_date(ms: i64, format: &str) -> String {
+    format_date_in(ms, format, true)
+}
+
+fn format_date_in(ms: i64, format: &str, luxon: bool) -> String {
     let (year, month, day, hour, minute, second, millisecond) = date_components(ms);
     let weekday = iso_weekday(year, month, day);
     let hour12 = if hour % 12 == 0 { 12 } else { hour % 12 };
@@ -2375,8 +2390,13 @@ pub fn format_date(ms: i64, format: &str) -> String {
             ('M' | 'L', 3) => month_name(month)[..3].to_string(),
             ('M' | 'L', 4) => month_name(month).to_string(),
             ('M' | 'L', 5) => month_name(month)[..1].to_string(),
-            ('d' | 'D', 1) => day.to_string(),
-            ('d' | 'D', 2) => padded(day, 2),
+            ('d', 1) => day.to_string(),
+            ('d', 2) => padded(day, 2),
+            ('D', 1) if !luxon => day.to_string(),
+            ('D', 2) if !luxon => padded(day, 2),
+            // Luxon's localized macros, as en-US writes them.
+            ('D', 1) => format!("{month}/{day}/{year}"),
+            ('D', 2) => format!("{} {day}, {year}", &month_name(month)[..3]),
             ('D', 3) => format!("{} {day}, {year}", month_name(month)),
             ('D', 4) => format!(
                 "{}, {} {day}, {year}",
@@ -2416,15 +2436,17 @@ pub fn format_date(ms: i64, format: &str) -> String {
             ('z', _) => "UTC".to_string(),
             ('x', 1) => ms.to_string(),
             ('X', 1) => ms.div_euclid(1000).to_string(),
-            ('f', 4) => format!(
-                "{}, {} {}, {} {:02}:{:02}:{:02}",
-                weekday_name(weekday),
-                month_name(month),
-                day,
-                year,
-                hour,
-                minute,
-                second
+            ('f', 1) if luxon => format!("{month}/{day}/{year}, {hour12}:{minute:02} {meridiem}"),
+            ('f', 2) if luxon => format!(
+                "{} {day}, {year}, {hour12}:{minute:02} {meridiem}",
+                &month_name(month)[..3]
+            ),
+            ('F', 1) if luxon => {
+                format!("{month}/{day}/{year}, {hour12}:{minute:02}:{second:02} {meridiem}")
+            }
+            ('F', 2) if luxon => format!(
+                "{} {day}, {year}, {hour12}:{minute:02}:{second:02} {meridiem}",
+                &month_name(month)[..3]
             ),
             _ => std::iter::repeat_n(ch, count).collect(),
         };
@@ -2666,6 +2688,13 @@ mod tests {
         assert_eq!(format_date(ms, "yy/M/d h:m:s"), "26/1/2 3:4:5");
         assert_eq!(format_date(ms, "kkkk-'W'WW"), "2026-W01");
         assert_eq!(format_date(ms, "DDDD"), "Friday, January 2, 2026");
+        // Luxon's macros; Moment's callers keep D as the day.
+        assert_eq!(format_date(ms, "D DD"), "2 02");
+        assert_eq!(
+            format_luxon_date(ms, "D|DD|f|ff|F|FF|d dd"),
+            "1/2/2026|Jan 2, 2026|1/2/2026, 3:04 PM|Jan 2, 2026, 3:04 PM|\
+             1/2/2026, 3:04:05 PM|Jan 2, 2026, 3:04:05 PM|2 02"
+        );
     }
 
     #[test]
