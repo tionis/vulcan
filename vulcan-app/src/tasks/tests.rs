@@ -2112,6 +2112,47 @@ fn apply_task_add_creates_tasknote_from_natural_language_input() {
     assert!(rendered.contains("shipit"));
 }
 
+/// Wait until another thread blocks on the vault write lock that this test
+/// holds, so whatever that thread did before locking (such as reading the
+/// note it will change) has happened. Linux lists blocked lock requests in
+/// `/proc/locks`; elsewhere a short pause is the best available signal.
+fn wait_for_a_vault_lock_waiter(vault_root: &std::path::Path) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let inode = fs::metadata(
+            vault_root
+                .join(".vulcan")
+                .join(vulcan_core::write_lock::INTENT_FILE_NAME),
+        )
+        .expect("held intent lock file")
+        .ino();
+        let suffix = format!(":{inode}");
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let locks = fs::read_to_string("/proc/locks").expect("read /proc/locks");
+            if locks.lines().any(|line| {
+                line.contains("->")
+                    && line
+                        .split_whitespace()
+                        .any(|field| field.ends_with(&suffix))
+            }) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no thread blocked on the vault lock"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = vault_root;
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
 #[test]
 fn task_add_refuses_a_destination_created_while_waiting_for_the_vault_lock() {
     let temp_dir = tempdir().expect("temp dir");
@@ -2147,9 +2188,8 @@ fn task_add_refuses_a_destination_created_while_waiting_for_the_vault_lock() {
         result_sender.send(result).expect("result signal");
     });
     started_receiver.recv().expect("worker started");
-    assert!(result_receiver
-        .recv_timeout(Duration::from_millis(100))
-        .is_err());
+    wait_for_a_vault_lock_waiter(temp_dir.path());
+    assert!(result_receiver.try_recv().is_err());
     fs::create_dir_all(target.parent().expect("task folder")).expect("create task folder");
     fs::write(&target, "concurrent task\n").expect("create concurrent task");
     drop(held);
@@ -2560,9 +2600,8 @@ fn task_note_conversion_rejects_a_change_while_waiting_for_the_vault_lock() {
         result_sender.send(result).expect("result signal");
     });
     started_receiver.recv().expect("worker started");
-    assert!(result_receiver
-        .recv_timeout(Duration::from_millis(100))
-        .is_err());
+    wait_for_a_vault_lock_waiter(temp_dir.path());
+    assert!(result_receiver.try_recv().is_err());
     fs::write(temp_dir.path().join("Idea.md"), "concurrent edit\n").expect("change note");
     drop(held);
     let error = result_receiver
