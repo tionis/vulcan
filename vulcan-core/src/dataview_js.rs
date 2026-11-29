@@ -6947,7 +6947,13 @@ globalThis.this = dv.current();
                           key: String| {
                         read_lazy_page_field(&page_field_state, generation, set, &path, &key)
                             .map_err(|error| Exception::throw_message(&ctx, &error.to_string()))
-                            .and_then(|value| to_json_string(&ctx, value))
+                            .and_then(|field| match field {
+                                LazyField::Json(json) => {
+                                    crate::work_counters::record_json(json.len());
+                                    Ok(json)
+                                }
+                                LazyField::Value(value) => to_json_string(&ctx, value),
+                            })
                     },
                 ),
             )
@@ -9629,6 +9635,12 @@ globalThis.this = dv.current();
         page_object_with_file(note, file)
     }
 
+    /// A lazy file field, as a value or already written as JSON.
+    enum LazyField {
+        Value(Value),
+        Json(String),
+    }
+
     /// One lazy file field of a page from a lazy page set, hydrating the
     /// whole set on first read, in the universe the page came from.
     fn read_lazy_page_field(
@@ -9637,7 +9649,7 @@ globalThis.this = dv.current();
         set: usize,
         path: &str,
         key: &str,
-    ) -> Result<Value, DataviewJsError> {
+    ) -> Result<LazyField, DataviewJsError> {
         if !LAZY_FILE_FIELDS.contains(&key) {
             return Err(DataviewJsError::Message(format!(
                 "`{key}` is not a lazy page field"
@@ -9664,32 +9676,20 @@ globalThis.this = dv.current();
             note_index.hydrate(state, IndexNeed::Paths(selection))?;
         }
         let vault_root = Some(state.paths.vault_root());
-        Ok(note_index.note(path).map_or(Value::Null, |note| {
-            if key == "lists" {
-                // Each item once, children by index: the reviver links them
-                // to the same objects, as Dataview shares them. `keys` names
-                // every key the items use, so the reviver reads them by name.
-                let items = crate::file_metadata::dataview_list_objects_by_index(
-                    note,
-                    note_source(note, vault_root).as_deref(),
-                );
-                let keys = items
-                    .iter()
-                    .filter_map(Value::as_object)
-                    .flat_map(Map::keys)
-                    .collect::<std::collections::BTreeSet<_>>()
-                    .into_iter()
-                    .map(|key| Value::String(key.clone()))
-                    .collect();
-                // Built by hand: `json!` would copy the items.
-                let mut loaded = Map::new();
-                loaded.insert("keys".to_string(), Value::Array(keys));
-                loaded.insert("items".to_string(), Value::Array(items));
-                Value::Object(loaded)
-            } else {
-                dataview_file_field(note, key, vault_root)
-            }
-        }))
+        let Some(note) = note_index.note(path) else {
+            return Ok(LazyField::Value(Value::Null));
+        };
+        Ok(if key == "lists" {
+            // Each item once, children by index: the reviver links them to
+            // the same objects, as Dataview shares them. `keys` names every
+            // key the items use, so the reviver reads them by name.
+            LazyField::Json(crate::file_metadata::dataview_lists_json(
+                note,
+                note_source(note, vault_root).as_deref(),
+            ))
+        } else {
+            LazyField::Value(dataview_file_field(note, key, vault_root))
+        })
     }
 
     /// The note's source when its list items need it for Dataview's

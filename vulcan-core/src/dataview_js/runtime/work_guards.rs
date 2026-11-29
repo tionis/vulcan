@@ -193,10 +193,10 @@ fn dashboards_do_bounded_linear_work_per_note() {
     // per page for its lazy lists or tasks (projects: one per `dv.page()`
     // call), each note hydrated at most once, and no note file read.
     let bounds: [(&str, [f64; 5]); 4] = [
-        ("time report", [135_000.0, 1.0, 7_500.0, 1.0, 0.0]),
-        ("open tasks", [135_000.0, 1.0, 7_500.0, 1.0, 0.0]),
+        ("time report", [105_000.0, 1.0, 7_500.0, 1.0, 0.0]),
+        ("open tasks", [105_000.0, 1.0, 7_500.0, 1.0, 0.0]),
         ("projects", [190_000.0, 9.0, 9_000.0, 0.0, 0.0]),
-        ("moods", [170_000.0, 1.0, 8_000.0, 1.0, 0.0]),
+        ("moods", [137_000.0, 1.0, 8_000.0, 1.0, 0.0]),
     ];
     let sizes = [40, 80, 160];
     let vaults = sizes.map(journal_vault);

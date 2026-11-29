@@ -305,12 +305,146 @@ pub fn dataview_list_objects(note: &NoteRecord, source: Option<&str>) -> Vec<Val
 /// [`dataview_list_objects`] with each item written once: `children` holds
 /// the indexes of the child items in the returned list instead of copies of
 /// them, so a reader can link the same objects the way Dataview shares them.
+/// Scripts get these from [`dataview_lists_json`]; tests compare the two.
+#[cfg(test)]
 #[must_use]
 pub fn dataview_list_objects_by_index(note: &NoteRecord, source: Option<&str>) -> Vec<Value> {
     dataview_list_values(note, source, true)
 }
 
+/// [`dataview_list_objects_by_index`] written straight to JSON, as
+/// `{"items": [...], "keys": [...]}` where `keys` names every key the items
+/// use, in order. Byte for byte what serializing those objects would give,
+/// without building them first.
+#[must_use]
+pub fn dataview_lists_json(note: &NoteRecord, source: Option<&str>) -> String {
+    dataview_list_context(note, source, true, |context, items| {
+        let entries = items
+            .iter()
+            .map(|item| context.entries(item))
+            .collect::<Vec<_>>();
+        let keys = entries
+            .iter()
+            .flat_map(|entries| entries.iter().map(|(key, _)| *key))
+            .collect::<std::collections::BTreeSet<_>>();
+        let lists = ListsJson {
+            items: entries.iter().map(|entries| ItemJson(entries)).collect(),
+            keys,
+        };
+        serde_json::to_string(&lists).unwrap_or_else(|_| "{\"items\":[],\"keys\":[]}".into())
+    })
+}
+
+#[derive(serde::Serialize)]
+struct ListsJson<'a> {
+    items: Vec<ItemJson<'a>>,
+    keys: std::collections::BTreeSet<&'a str>,
+}
+
+struct ItemJson<'a>(&'a [(&'a str, ListEntry<'a>)]);
+
+impl serde::Serialize for ItemJson<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.0.iter().map(|(key, value)| (key, value)))
+    }
+}
+
+/// One value of a list item object, borrowed from the note where it can be.
+enum ListEntry<'a> {
+    Str(&'a str),
+    String(String),
+    Int(i64),
+    Bool(bool),
+    Json(&'a Value),
+    Strings(&'a [String]),
+    /// Children as indexes into the note's items.
+    Indexes(Vec<Option<usize>>),
+    /// Children written out in full.
+    Nested(Vec<Value>),
+    /// A position for an item on the given 0-based line, or null.
+    Position(Option<ListItemPosition>, i64),
+}
+
+impl ListEntry<'_> {
+    fn into_value(self) -> Value {
+        match self {
+            ListEntry::Str(text) => Value::String(text.to_string()),
+            ListEntry::String(text) => Value::String(text),
+            ListEntry::Int(number) => Value::Number(number.into()),
+            ListEntry::Bool(flag) => Value::Bool(flag),
+            ListEntry::Json(value) => value.clone(),
+            ListEntry::Strings(values) => json_string_array(values.to_vec()),
+            ListEntry::Indexes(indexes) => Value::Array(
+                indexes
+                    .into_iter()
+                    .map(|index| index.map_or(Value::Null, |index| Value::Number(index.into())))
+                    .collect(),
+            ),
+            ListEntry::Nested(children) => Value::Array(children),
+            ListEntry::Position(position, line) => {
+                position.map_or(Value::Null, |position| position.to_json(line))
+            }
+        }
+    }
+}
+
+impl serde::Serialize for ListEntry<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        match self {
+            ListEntry::Str(text) => serializer.serialize_str(text),
+            ListEntry::String(text) => serializer.serialize_str(text),
+            ListEntry::Int(number) => serializer.serialize_i64(*number),
+            ListEntry::Bool(flag) => serializer.serialize_bool(*flag),
+            ListEntry::Json(value) => value.serialize(serializer),
+            ListEntry::Strings(values) => serializer.collect_seq(values.iter()),
+            ListEntry::Indexes(indexes) => serializer.collect_seq(indexes.iter()),
+            ListEntry::Nested(children) => serializer.collect_seq(children.iter()),
+            ListEntry::Position(None, _) => serializer.serialize_unit(),
+            // As `ListItemPosition::to_json` gives it, keys sorted.
+            ListEntry::Position(Some(position), line) => {
+                struct Point(i64, i64, i64);
+                impl serde::Serialize for Point {
+                    fn serialize<S: serde::Serializer>(
+                        &self,
+                        serializer: S,
+                    ) -> Result<S::Ok, S::Error> {
+                        let mut map = serializer.serialize_map(Some(3))?;
+                        map.serialize_entry("col", &self.1)?;
+                        map.serialize_entry("line", &self.0)?;
+                        map.serialize_entry("offset", &self.2)?;
+                        map.end()
+                    }
+                }
+                let mut map = serializer.serialize_map(Some(2))?;
+                map.serialize_entry(
+                    "end",
+                    &Point(position.end_line, position.end_col, position.end_offset),
+                )?;
+                map.serialize_entry(
+                    "start",
+                    &Point(*line, position.start_col, position.start_offset),
+                )?;
+                map.end()
+            }
+        }
+    }
+}
+
 fn dataview_list_values(note: &NoteRecord, source: Option<&str>, by_index: bool) -> Vec<Value> {
+    dataview_list_context(note, source, by_index, |context, items| {
+        items.iter().map(|item| context.object(item)).collect()
+    })
+}
+
+/// Runs `write` with the context list item objects are built from and the
+/// note's items in order.
+fn dataview_list_context<T>(
+    note: &NoteRecord,
+    source: Option<&str>,
+    by_index: bool,
+    write: impl FnOnce(&DataviewListContext<'_>, &[&NoteListItemRecord]) -> T,
+) -> T {
     let mut items = note.list_items.iter().collect::<Vec<_>>();
     items.sort_by_key(|item| (item.line_number, item.byte_offset));
     let by_id = items
@@ -377,7 +511,7 @@ fn dataview_list_values(note: &NoteRecord, source: Option<&str>, by_index: bool)
         geometry: &geometry,
         indexes: indexes.as_ref(),
     };
-    items.iter().map(|item| context.object(item)).collect()
+    write(&context, &items)
 }
 
 struct DataviewListContext<'a> {
@@ -392,98 +526,101 @@ struct DataviewListContext<'a> {
     indexes: Option<&'a HashMap<&'a str, usize>>,
 }
 
-impl DataviewListContext<'_> {
-    fn object(&self, item: &NoteListItemRecord) -> Value {
+impl<'a> DataviewListContext<'a> {
+    fn object(&self, item: &'a NoteListItemRecord) -> Value {
+        Value::Object(
+            self.entries(item)
+                .into_iter()
+                .map(|(key, value)| (key.to_string(), value.into_value()))
+                .collect(),
+        )
+    }
+
+    /// The item's keys and values, sorted by key as a JSON object of them
+    /// orders them: built-in keys, then the item's (or its task's) own
+    /// fields where they take no built-in key, then the task's keys.
+    fn entries(&self, item: &'a NoteListItemRecord) -> Vec<(&'a str, ListEntry<'a>)> {
         let note = self.note;
         let line = item.line_number - 1;
         let section = section_link(&note.document_path, item.section_heading.as_deref())
             .unwrap_or_else(|| synthetic_file_link(&note.document_path, &note.file_ext));
-        let children = self
-            .children
-            .get(item.id.as_str())
-            .map_or_default(|children| {
+        let children = self.children.get(item.id.as_str());
+        let children = match self.indexes {
+            Some(indexes) => ListEntry::Indexes(children.map_or_default(|children| {
                 children
                     .iter()
-                    .map(|child| match self.indexes {
-                        Some(indexes) => indexes
-                            .get(child.id.as_str())
-                            .map_or(Value::Null, |index| Value::Number((*index).into())),
-                        None => self.object(child),
-                    })
+                    .map(|child| indexes.get(child.id.as_str()).copied())
                     .collect()
-            });
-        let task = self.tasks.get(item.id.as_str());
-
-        let mut object = Map::new();
-        object.insert("symbol".to_string(), Value::String(item.symbol.clone()));
-        object.insert(
-            "link".to_string(),
-            Value::String(list_item_link(note, item)),
-        );
-        object.insert("section".to_string(), Value::String(section));
-        object.insert("text".to_string(), Value::String(item.text.clone()));
-        object.insert("tags".to_string(), json_string_array(item.tags.clone()));
-        object.insert("line".to_string(), Value::Number(line.into()));
-        object.insert(
-            "lineCount".to_string(),
-            Value::Number(item.line_count.into()),
-        );
+            })),
+            None => ListEntry::Nested(children.map_or_default(|children| {
+                children.iter().map(|child| self.object(child)).collect()
+            })),
+        };
+        let task = self.tasks.get(item.id.as_str()).copied();
         let (list, position) = self
             .geometry
             .get(item.id.as_str())
             .copied()
             .unwrap_or((line, None));
-        object.insert("list".to_string(), Value::Number(list.into()));
-        object.insert(
-            "outlinks".to_string(),
-            json_string_array(item.outlinks.clone()),
-        );
-        object.insert(
-            "path".to_string(),
-            Value::String(note.document_path.clone()),
-        );
-        object.insert("children".to_string(), Value::Array(children));
-        object.insert("task".to_string(), Value::Bool(task.is_some()));
-        object.insert("annotated".to_string(), Value::Bool(item.annotated));
-        object.insert(
-            "position".to_string(),
-            position.map_or(Value::Null, |position| position.to_json(line)),
-        );
+
+        let mut entries: Vec<(&'a str, ListEntry<'a>)> = vec![
+            ("symbol", ListEntry::Str(&item.symbol)),
+            ("link", ListEntry::String(list_item_link(note, item))),
+            ("section", ListEntry::String(section)),
+            ("text", ListEntry::Str(&item.text)),
+            ("tags", ListEntry::Strings(&item.tags)),
+            ("line", ListEntry::Int(line)),
+            ("lineCount", ListEntry::Int(item.line_count)),
+            ("list", ListEntry::Int(list)),
+            ("outlinks", ListEntry::Strings(&item.outlinks)),
+            ("path", ListEntry::Str(&note.document_path)),
+            ("children", children),
+            ("task", ListEntry::Bool(task.is_some())),
+            ("annotated", ListEntry::Bool(item.annotated)),
+            ("position", ListEntry::Position(position, line)),
+        ];
         if let Some(parent) = item
             .parent_item_id
             .as_deref()
             .and_then(|parent| self.by_id.get(parent))
         {
-            object.insert(
-                "parent".to_string(),
-                Value::Number((parent.line_number - 1).into()),
-            );
+            entries.push(("parent", ListEntry::Int(parent.line_number - 1)));
         }
         if let Some(block_id) = &item.block_id {
-            object.insert("blockId".to_string(), Value::String(block_id.clone()));
+            entries.push(("blockId", ListEntry::Str(block_id)));
         }
         let fields = task.map_or(&item.properties, |task| &task.properties);
         for (key, value) in fields {
-            object.entry(key.clone()).or_insert_with(|| value.clone());
+            if !entries
+                .iter()
+                .any(|(existing, _)| *existing == key.as_str())
+            {
+                entries.push((key.as_str(), ListEntry::Json(value)));
+            }
         }
         if let Some(task) = task {
-            object.insert(
-                "status".to_string(),
-                Value::String(task.status_char.clone()),
-            );
-            object.insert("checked".to_string(), Value::Bool(task.checked));
-            object.insert("completed".to_string(), Value::Bool(task.completed));
-            object.insert(
-                "fullyCompleted".to_string(),
-                Value::Bool(task.completed && self.descendant_tasks_completed(item)),
+            let mut set = |key: &'a str, value: ListEntry<'a>| match entries
+                .iter_mut()
+                .find(|(existing, _)| *existing == key)
+            {
+                Some(entry) => entry.1 = value,
+                None => entries.push((key, value)),
+            };
+            set("status", ListEntry::Str(&task.status_char));
+            set("checked", ListEntry::Bool(task.checked));
+            set("completed", ListEntry::Bool(task.completed));
+            set(
+                "fullyCompleted",
+                ListEntry::Bool(task.completed && self.descendant_tasks_completed(item)),
             );
             for key in ["created", "due", "completion", "start", "scheduled"] {
                 if let Some(value) = task.properties.get(key) {
-                    object.insert(key.to_string(), value.clone());
+                    set(key, ListEntry::Json(value));
                 }
             }
         }
-        Value::Object(object)
+        entries.sort_unstable_by_key(|(key, _)| *key);
+        entries
     }
 
     fn descendant_tasks_completed(&self, item: &NoteListItemRecord) -> bool {
@@ -1145,6 +1282,44 @@ mod tests {
             assert_eq!(flat_without_children(flat), flat_without_children(nested));
         }
         assert_eq!(flat[0]["children"], serde_json::json!([1]));
+    }
+
+    #[test]
+    fn dataview_lists_json_writes_the_objects_byte_for_byte() {
+        let mut note = dataview_list_note();
+        // A task field named like a key the task sets, and nested values.
+        note.tasks[0].properties = Map::from_iter([
+            ("status".to_string(), Value::String("field".to_string())),
+            (
+                "start".to_string(),
+                serde_json::json!({"b": [1, 2.5], "a": null}),
+            ),
+            (
+                "ünïcode \"key\"".to_string(),
+                Value::String("line\nbreak".to_string()),
+            ),
+        ]);
+        note.list_items[3].tags = vec!["#a".to_string(), "#b/c".to_string()];
+        note.list_items[3].outlinks = vec!["[[Other|shown]]".to_string()];
+        for source in [Some(DATAVIEW_LIST_SOURCE), None] {
+            let items = dataview_list_objects_by_index(&note, source);
+            let keys = items
+                .iter()
+                .filter_map(Value::as_object)
+                .flat_map(Map::keys)
+                .collect::<std::collections::BTreeSet<_>>();
+            let expected = serde_json::to_string(&serde_json::json!({
+                "items": items,
+                "keys": keys,
+            }))
+            .unwrap();
+            assert_eq!(dataview_lists_json(&note, source), expected);
+        }
+        let empty = note_record();
+        assert_eq!(
+            dataview_lists_json(&empty, None),
+            r#"{"items":[],"keys":[]}"#
+        );
     }
 
     fn flat_items(note: &NoteRecord) -> Vec<Value> {
