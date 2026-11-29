@@ -37,15 +37,19 @@ and warns when a dashboard fails to render (out of memory or timed out) under th
 DAYS="730 3650 18250" RUNS=2 BIN=target/release/vulcan scripts/benchmark_dataviewjs.sh
 ```
 
-Costs grow linearly with the vault. On a 16-core machine with default settings (2026-11-28; peak
+Costs grow linearly with the vault. On a 16-core machine with default settings (2026-11-29; peak
 memory is the whole process's):
 
 | Dashboard | 2 years | 10 years | 50 years |
 |---|---|---|---|
-| Time report (`file.lists`) | 0.65 s, 115 MB | 3.3 s, 415 MB | 16.6 s, 1.9 GB |
-| Open tasks (`file.tasks`) | 0.52 s, 108 MB | 2.6 s, 382 MB | 13.4 s, 1.8 GB |
-| Projects (`dv.page()` per link) | 0.64 s, 46 MB | 3.1 s, 77 MB | 16.0 s, 229 MB |
-| Moods | 0.76 s, 118 MB | 3.9 s, 434 MB | 20.7 s, 2.0 GB |
+| Time report (`file.lists`) | 0.58 s, 115 MB | 3.7 s, 416 MB | 14.6 s, 1.9 GB |
+| Open tasks (`file.tasks`) | 0.46 s, 109 MB | 2.3 s, 383 MB | 11.5 s, 1.8 GB |
+| Projects (`dv.page()` per link) | 0.62 s, 46 MB | 3.0 s, 79 MB | 15.6 s, 237 MB |
+| Moods | 0.66 s, 120 MB | 3.4 s, 433 MB | 17.6 s, 2.0 GB |
+
+Most of the remaining time is JavaScript reviving list items (about 11 µs each, every step of it
+for Dataview's object shapes) and parsing their JSON; Rust's share of reading every list item fell
+below a quarter once items were written to JSON directly.
 
 Under the earlier defaults (256 MB, 30 s) every dashboard failed at 50 years, and Moods already at 10.
 In the runtime's heap a lazy page takes about 8 KB and a revived list item about 2.4 KB, so a script
