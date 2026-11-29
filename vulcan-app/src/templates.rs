@@ -2781,8 +2781,8 @@ impl TemplateSession<'_> {
     }
 }
 
-/// Moment.js 2.30.1, which Obsidian exposes to templates as `moment`.
-const MOMENT_JS: &str = include_str!("templates/vendor/moment.min.js");
+// Moment.js, which Obsidian exposes to templates as `moment`.
+use vulcan_core::MOMENT_JS;
 
 const TEMPLATER_PRELUDE_FILENAME: &str = "templater-prelude.js";
 

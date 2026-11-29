@@ -6532,6 +6532,25 @@ Prefer vault.* over app.vault.* for full Vulcan-native functionality.`
 );
 
 globalThis.dv = dv;
+// As Dataview's block preamble (`const dataview = this; const dv = this;`).
+globalThis.dataview = dv;
+// Obsidian exposes Moment.js as a global; it loads on first use.
+Object.defineProperty(globalThis, "moment", {
+  configurable: true,
+  get() {
+    delete globalThis.moment;
+    __vulcan_load_moment();
+    return globalThis.moment;
+  },
+  set(value) {
+    Object.defineProperty(globalThis, "moment", {
+      value,
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    });
+  },
+});
 globalThis.document = __vulcanDocument;
 globalThis.activeDocument = __vulcanDocument;
 globalThis.createEl = (tag, options, callback) => {
@@ -6556,7 +6575,6 @@ globalThis.help = help;
 globalThis.app = app;
 globalThis._ = undefined;
 globalThis._error = undefined;
-globalThis.this = dv.current();
 "##;
 
     pub fn evaluate_dataview_js(
@@ -6759,10 +6777,10 @@ globalThis.this = dv.current();
             self.evaluate_with_mode(source, false)
         }
 
-        /// Evaluate a `dataviewjs` block non-strictly inside its own braces:
-        /// its `const`, `let`, and `class` declarations stay local, as in
-        /// Dataview, where each block is a separate function, while plain
-        /// assignments (`fmt = (x) => …`) reach the session's shared scope.
+        /// Evaluate a `dataviewjs` block non-strictly as a function called
+        /// with `this` = `dv`, as Dataview runs each block: its declarations
+        /// stay local, while plain assignments (`fmt = (x) => …`) reach the
+        /// session's shared scope.
         ///
         /// A block that uses `await` runs as an async function, as Dataview
         /// runs every block, so `await cJS()` and `await dv.io.load()` work;
@@ -6770,11 +6788,15 @@ globalThis.this = dv.current();
         pub fn evaluate_block(&self, source: &str) -> Result<DataviewJsResult, DataviewJsError> {
             // The opening shares the first line so error line numbers match.
             if !uses_await(source) {
-                return self.evaluate_with_mode(&format!("{{{source}\n}}"), false);
+                return self.evaluate_with_mode(
+                    &format!("(function () {{{source}\n}}).call(globalThis.dv);"),
+                    false,
+                );
             }
             let mut result = self.evaluate_with_mode(
                 &format!(
-                    "globalThis.__vulcanBlockError = undefined; (async () => {{{source}\n}})()\
+                    "globalThis.__vulcanBlockError = undefined; \
+                     (async function () {{{source}\n}}).call(globalThis.dv)\
                      .catch((error) => {{ globalThis.__vulcanBlockError = error; }}); undefined"
                 ),
                 false,
@@ -7146,6 +7168,15 @@ globalThis.this = dv.current();
             .map_err(|error| DataviewJsError::Message(error.to_string()))?;
 
         let current_state = Arc::clone(&state);
+        globals
+            .set(
+                "__vulcan_load_moment",
+                Func::from(|ctx: Ctx<'_>| -> rquickjs::Result<()> {
+                    // Moment's UMD wrapper assigns `this.moment` globally.
+                    ctx.eval::<(), _>(crate::MOMENT_JS)
+                }),
+            )
+            .map_err(|error| DataviewJsError::Message(error.to_string()))?;
         globals
             .set(
                 "__vulcan_current_json",
@@ -13301,6 +13332,62 @@ cpu_limit_ms = 25
                 vec![DataviewJsOutput::Paragraph {
                     text: "no-fetch, eval, function".to_string(),
                 }]
+            );
+        }
+
+        /// Dataview runs each block with `this` and `dataview` bound to the
+        /// API, and Obsidian exposes Moment.js as `moment`.
+        #[test]
+        fn blocks_see_this_dataview_and_moment() {
+            let temp_dir = tempdir().expect("temp dir should be created");
+            let vault_root = temp_dir.path().join("vault");
+            fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+            fs::write(vault_root.join("Note.md"), "# Note\n").unwrap();
+            let paths = VaultPaths::new(&vault_root);
+            scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+            let session =
+                DataviewJsSession::new(&paths, Some("Note.md"), DataviewJsEvalOptions::default())
+                    .expect("session should initialize");
+            session
+                .evaluate_block("var local = 1; function helper() {} shared = typeof local")
+                .expect("block evaluates");
+            let outputs = session
+                .evaluate_block("dv.paragraph(typeof moment.duration)")
+                .expect("block evaluates")
+                .outputs;
+            assert_eq!(
+                outputs,
+                vec![DataviewJsOutput::Paragraph {
+                    text: "function".to_string()
+                }]
+            );
+            let texts = [
+                "this.paragraph(this.current().file.name)",
+                "dataview.paragraph(dataview === dv)",
+                "dv.paragraph(moment('2026-01-05').format('dddd, D MMM YYYY'))",
+                "dv.paragraph([typeof local, typeof helper, shared].join())",
+                "await Promise.resolve(); this.paragraph(this === dv)",
+            ]
+            .map(|block| {
+                match session
+                    .evaluate_block(block)
+                    .expect("evaluates")
+                    .outputs
+                    .as_slice()
+                {
+                    [DataviewJsOutput::Paragraph { text }] => text.clone(),
+                    other => panic!("unexpected outputs {other:?}"),
+                }
+            });
+            assert_eq!(
+                texts,
+                [
+                    "Note",
+                    "true",
+                    "Monday, 5 Jan 2026",
+                    "undefined,undefined,number",
+                    "true",
+                ]
             );
         }
 

@@ -130,6 +130,10 @@ pub mod wiki_package;
 pub(crate) mod work_counters;
 pub mod write_lock;
 
+/// Moment.js 2.30.1, the version Obsidian exposes to scripts as `moment`
+/// (see `src/vendor/README.md`); `DataviewJS` and Templater load it.
+pub const MOMENT_JS: &str = include_str!("vendor/moment.min.js");
+
 pub use assistant::{
     assistant_config_summary, assistant_prompts_root, assistant_skills_root,
     default_assistant_tool_reserved_names, list_assistant_prompts, list_assistant_skills,

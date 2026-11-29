@@ -132,7 +132,8 @@ profile. See `vulcan help js.plugins`.
 A note's inline DataviewJS (`` `$= …` ``) and `dataviewjs` blocks share one scope, run top to
 bottom: `` `$= rate = 150` `` early in a note makes `rate` available to every later expression and
 block, and a block can define helpers with a plain assignment (`hours = (minutes) => minutes / 60`).
-Block-level `const` and `let` stay inside their block.
+Declarations in a block (`const`, `let`, `var`, `function`) stay inside it. As in Obsidian, a block
+runs with `this` and `dataview` naming the `dv` API, and Moment.js is available as `moment`.
 
 Helpers shared across notes belong in CustomJS classes, as the Obsidian CustomJS plugin defines
 them: one class per `.js` file, configured in `[customjs]` (or imported with
