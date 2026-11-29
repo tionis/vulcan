@@ -1709,9 +1709,10 @@ fn doubly_owned_outline_refusal(
 /// Notes that pull or mirror routes for other Outline profiles of the same
 /// collection have materialized, by vault path, with the route's name and
 /// the remote document ID, so a publication links to them instead of
-/// redacting the links, and refuses to push them itself. A route whose
-/// state cannot be read is skipped: its notes are then treated as excluded,
-/// which only removes links.
+/// redacting the links, and refuses to push them itself. Without readable
+/// pull state (another device, a CI clone) a route still contributes its
+/// `document_bindings`; notes it pulled without a binding are then treated
+/// as excluded, which only removes links.
 #[cfg(feature = "web")]
 fn route_pulled_outline_documents(
     paths: &VaultPaths,
@@ -1736,14 +1737,21 @@ fn route_pulled_outline_documents(
         if !same_collection {
             continue;
         }
-        if let Ok(pulled) =
+        let pulled =
             vulcan_app::pull::outline::load_outline_pulled_paths(paths, name, collection_id)
-        {
-            documents.extend(
-                pulled
-                    .into_iter()
-                    .map(|(path, remote_id)| (path, (name.clone(), remote_id))),
-            );
+                .unwrap_or_default();
+        let pulled_ids = pulled.values().cloned().collect::<BTreeSet<_>>();
+        // The route's committed `document_bindings` stand in for pull state
+        // this device or CI clone does not have, so links to those notes
+        // render the same everywhere. Pull state wins where both exist.
+        let bound = route
+            .document_bindings
+            .iter()
+            .filter(|(remote_id, _)| !pulled_ids.contains(remote_id.as_str()))
+            .map(|(remote_id, path)| (path.to_string_lossy().into_owned(), remote_id.clone()))
+            .collect::<Vec<_>>();
+        for (path, remote_id) in bound.into_iter().chain(pulled) {
+            documents.insert(path, (name.clone(), remote_id));
         }
     }
     documents

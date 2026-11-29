@@ -7762,6 +7762,81 @@ fn a_profile_refuses_to_push_notes_a_route_pulls() {
 
 #[cfg(feature = "web")]
 #[test]
+fn route_document_bindings_stand_in_for_missing_pull_state() {
+    use vulcan_core::config::{
+        IntegrationRouteConfig, IntegrationRouteDirectionConfig, OutlinePublishProfileConfig,
+    };
+    // A fresh clone or CI runner has the shared config but no pull state.
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let paths = VaultPaths::new(temp_dir.path());
+    let mut config = vulcan_core::VaultConfig::default();
+    for (name, collection) in [("players", "c1"), ("logs", "c1"), ("elsewhere", "c2")] {
+        config.publish.outline.profiles.insert(
+            name.to_string(),
+            OutlinePublishProfileConfig {
+                collection_id: Some(collection.to_string()),
+                ..OutlinePublishProfileConfig::default()
+            },
+        );
+    }
+    let route = |profile: &str, direction, remote: &str, path: &str| IntegrationRouteConfig {
+        profile: profile.to_string(),
+        direction,
+        local_root: Some(PathBuf::from("Logs")),
+        document_bindings: BTreeMap::from([(remote.to_string(), PathBuf::from(path))]),
+        ..IntegrationRouteConfig::default()
+    };
+    config.integrations.routes.insert(
+        "logs".to_string(),
+        route(
+            "logs",
+            IntegrationRouteDirectionConfig::Pull,
+            "s1",
+            "Logs/Session 1.md",
+        ),
+    );
+    // Other collections, push routes, and the profile's own routes do not link.
+    config.integrations.routes.insert(
+        "other".to_string(),
+        route(
+            "elsewhere",
+            IntegrationRouteDirectionConfig::Pull,
+            "x1",
+            "Logs/Other.md",
+        ),
+    );
+    config.integrations.routes.insert(
+        "push".to_string(),
+        route(
+            "logs",
+            IntegrationRouteDirectionConfig::Push,
+            "p1",
+            "Logs/Pushed.md",
+        ),
+    );
+    config.integrations.routes.insert(
+        "own".to_string(),
+        route(
+            "players",
+            IntegrationRouteDirectionConfig::Mirror,
+            "o1",
+            "Logs/Own.md",
+        ),
+    );
+
+    let documents = route_pulled_outline_documents(&paths, &config, "players", "c1");
+
+    assert_eq!(
+        documents,
+        BTreeMap::from([(
+            "Logs/Session 1.md".to_string(),
+            ("logs".to_string(), "s1".to_string())
+        )])
+    );
+}
+
+#[cfg(feature = "web")]
+#[test]
 fn conflicted_outline_runs_print_one_json_document() {
     assert!(outline_conflict_outcome(OutputFormat::Json, 0, "pull", "conflict(s)").is_ok());
     let json = outline_conflict_outcome(OutputFormat::Json, 2, "publication", "conflict(s)")

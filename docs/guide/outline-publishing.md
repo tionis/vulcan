@@ -180,7 +180,7 @@ local_roots = ["Worlds/Shadowrun", "Systems/Shadowrun"]
 
 A document's title is the note's filename, or its `title` property when it has one, so a structural folder note such as `Campaigns.md` can publish as "Kampagnen". The archive path in a ZIP export still follows the filename.
 
-A link to a note outside the publication that an integration route pulls from the same collection (for example a session log players write in Outline) links to that document instead of following `excluded_target_policy`. Links to notes the bound permission profile cannot read are still redacted, and embeds of such notes are still dropped.
+A link to a note outside the publication that an integration route pulls from the same collection (for example a session log players write in Outline) links to that document instead of following `excluded_target_policy`. The route's pull state says which notes it pulled; on a device or CI clone without that state, the route's `document_bindings` still count. Links to notes the bound permission profile cannot read are still redacted, and embeds of such notes are still dropped.
 
 For a new wiki, omit `collection_id` and opt in to provisioning:
 
@@ -264,7 +264,7 @@ Publication mappings are device-local state in `.vulcan/`, which Git does not tr
 
 To adopt them, review `vulcan publish outline <profile> --adopt-unmanaged --dry-run` and then run it live. Each selected note without a mapping takes over the one active, unmanaged document with its title under the place it would be created, and children follow their adopted parents. A note with two candidates is not adopted and stays a conflict. The remote document's current state becomes the baseline, so the plan updates it where the vault's rendering differs (including whitespace Outline normalizes). The adoption is recorded only by a live run. Reports list `adopted_unmanaged_documents` (human output: `adopt` rows).
 
-Adoption restores identities, not everything else in the missing state. Attachments are uploaded again, because which Outline attachment holds which vault file is not recorded anywhere else. Links to documents that a pull route binds resolve only where that route's state exists; without it they are redacted. Review the dry run for both before publishing from a device that never published this profile. When the notes came from a pull, `--adopt-pulled` is the better choice.
+Adoption restores identities, not everything else in the missing state. Attachments are uploaded again, because which Outline attachment holds which vault file is not recorded anywhere else. Links to documents a pull route pulled resolve only where that route's state exists, or where the route lists the document in its `document_bindings`; other such links are redacted. Review the dry run for both before publishing from a device that never published this profile. When the notes came from a pull, `--adopt-pulled` is the better choice.
 
 For human terminal use, `--interactive` displays each conflict's path, kind, and changed local/remote dimensions and asks whether the canonical local version may overwrite it. `all` approves the current and remaining conflicts; `no`, Enter, EOF, or quit cancels without mutation. After approval Vulcan fetches and plans the collection again before applying, so changes made while the prompt was open are not overwritten from a stale plan. Interactive mode is intentionally unavailable with `--dry-run`, structured output, redirected input, or the non-interactive overwrite flags.
 
@@ -352,7 +352,7 @@ The last step commits to `main` whichever commit was published: CI is the only w
 
 To start CI publishing for a profile that a device already published, enable `shared_bindings` on that device, run one live publish there (with nothing to change it only writes the file), commit the file, and then set `owner_device` to the runner. Starting from no state at all, run `--adopt-unmanaged` once from the runner instead.
 
-Limits: only publish mappings are shared. A pull route's state, and with it the links to documents that route binds, stays on the device that runs the route, so CI redacts those links; publish profiles that link to pulled documents from the route's owner. Attachment uploads are shared like documents.
+Limits: only publish mappings are shared. A pull route's state stays on the device that runs the route. Without it, links to the documents the route pulled resolve only for documents listed in the route's `document_bindings` (which live in the shared config); CI redacts the rest. Bind the pulled documents your published notes link to, or publish those profiles from the route's owner. Attachment uploads are shared like documents.
 
 ## Audience-safe publication
 
