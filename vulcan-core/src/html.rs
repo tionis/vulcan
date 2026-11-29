@@ -598,6 +598,8 @@ fn render_inline_field_html(
     )
 }
 
+/// A value shown inline, as Dataview shows inline fields and expressions:
+/// lists and objects joined with commas.
 fn render_json_value_html(
     paths: &VaultPaths,
     value: &Value,
@@ -606,15 +608,106 @@ fn render_json_value_html(
     state: &mut HtmlRenderState,
     _diagnostics: &mut [HtmlRenderDiagnostic],
 ) -> String {
+    render_literal_html(paths, value, source_path, env, state, false, 0)
+}
+
+/// A table cell or list item, as Dataview shows them: lists and objects
+/// expand into nested lists.
+fn render_cell_value_html(
+    paths: &VaultPaths,
+    value: &Value,
+    source_path: Option<&str>,
+    env: &HtmlRenderEnvironment<'_>,
+    state: &mut HtmlRenderState,
+    _diagnostics: &mut [HtmlRenderDiagnostic],
+) -> String {
+    render_literal_html(paths, value, source_path, env, state, true, 0)
+}
+
+/// Dataview's `Lit`: null as its default `renderNullAs` (`-`), strings as
+/// Markdown, and lists and objects either expanded into nested lists or
+/// joined inline, at most `maxRecursiveRenderDepth` (4) levels deep.
+fn render_literal_html(
+    paths: &VaultPaths,
+    value: &Value,
+    source_path: Option<&str>,
+    env: &HtmlRenderEnvironment<'_>,
+    state: &mut HtmlRenderState,
+    expanded: bool,
+    depth: usize,
+) -> String {
+    const MAX_DEPTH: usize = 4;
+    if depth >= MAX_DEPTH {
+        return "...".to_string();
+    }
+    let child = |value: &Value, state: &mut HtmlRenderState| {
+        render_literal_html(paths, value, source_path, env, state, expanded, depth + 1)
+    };
     match value {
         Value::String(text) => strip_paragraph_wrapper(
             &render_html_internal(paths, text, source_path, false, env, state).html,
         ),
-        Value::Null => String::new(),
+        Value::Null => "-".to_string(),
         Value::Bool(flag) => escape_html_text(&flag.to_string()),
         Value::Number(number) => escape_html_text(&crate::dynamic_content::format_number(number)),
-        other => {
-            escape_html_text(&serde_json::to_string(other).unwrap_or_else(|_| other.to_string()))
+        Value::Array(items) if expanded => {
+            let mut rendered =
+                String::from("<ul class=\"dataview dataview-ul dataview-result-list-ul\">");
+            for item in items {
+                let item = child(item, state);
+                write!(
+                    rendered,
+                    "<li class=\"dataview-result-list-li\">{item}</li>"
+                )
+                .expect("writing to string cannot fail");
+            }
+            rendered.push_str("</ul>");
+            rendered
+        }
+        Value::Array(items) if items.is_empty() => "&lt;Empty List&gt;".to_string(),
+        Value::Array(items) => {
+            let parts = items
+                .iter()
+                .map(|item| child(item, state))
+                .collect::<Vec<_>>();
+            format!(
+                "<span class=\"dataview dataview-result-list-span\">{}</span>",
+                parts.join(", ")
+            )
+        }
+        // A duration inside an object, as scripts hand it over.
+        Value::Object(object)
+            if object.len() == 2
+                && object.contains_key("millis")
+                && object.contains_key("text") =>
+        {
+            escape_html_text(object["text"].as_str().unwrap_or_default())
+        }
+        Value::Object(object) if expanded => {
+            let mut rendered =
+                String::from("<ul class=\"dataview dataview-ul dataview-result-object-ul\">");
+            for (key, item) in object {
+                let item = child(item, state);
+                write!(
+                    rendered,
+                    "<li class=\"dataview dataview-li dataview-result-object-li\">{}: {item}</li>",
+                    escape_html_text(key)
+                )
+                .expect("writing to string cannot fail");
+            }
+            rendered.push_str("</ul>");
+            rendered
+        }
+        Value::Object(object) if object.is_empty() => "&lt;Empty Object&gt;".to_string(),
+        Value::Object(object) => {
+            let parts = object
+                .iter()
+                .map(|(key, item)| format!("{}: {}", escape_html_text(key), child(item, state)))
+                .collect::<Vec<_>>();
+            format!(
+                "<span class=\"dataview dataview-result-object-span\">{}</span>",
+                parts.join(", ")
+            )
         }
     }
 }
@@ -902,7 +995,7 @@ fn render_dql_table_html(
             headers
                 .iter()
                 .map(|column| {
-                    render_json_value_html(
+                    render_cell_value_html(
                         paths,
                         &row[column],
                         source_path,
@@ -932,12 +1025,12 @@ fn render_dql_list_html(
     for row in &result.rows {
         let item_html = match result.columns.as_slice() {
             [column] => {
-                render_json_value_html(paths, &row[column], source_path, env, state, diagnostics)
+                render_cell_value_html(paths, &row[column], source_path, env, state, diagnostics)
             }
             [left, right, ..] => format!(
                 "{}: {}",
-                render_json_value_html(paths, &row[left], source_path, env, state, diagnostics),
-                render_json_value_html(paths, &row[right], source_path, env, state, diagnostics)
+                render_cell_value_html(paths, &row[left], source_path, env, state, diagnostics),
+                render_cell_value_html(paths, &row[right], source_path, env, state, diagnostics)
             ),
             [] => escape_html_text(&serde_json::to_string(row).unwrap_or_default()),
         };
@@ -1103,7 +1196,7 @@ fn render_value_table_html(
         .map(|row| {
             row.iter()
                 .map(|value| {
-                    render_json_value_html(paths, value, source_path, env, state, diagnostics)
+                    render_cell_value_html(paths, value, source_path, env, state, diagnostics)
                 })
                 .collect::<Vec<_>>()
         })
@@ -1124,7 +1217,7 @@ fn render_value_list_html(
         write!(
             rendered,
             "<li>{}</li>",
-            render_json_value_html(paths, value, source_path, env, state, diagnostics)
+            render_cell_value_html(paths, value, source_path, env, state, diagnostics)
         )
         .expect("writing to string cannot fail");
     }
@@ -2102,6 +2195,65 @@ mod tests {
         );
 
         assert!(rendered.html.contains("Hello from JS"));
+    }
+
+    /// Cells and list items show values as Dataview's `Lit` does; inline
+    /// values join lists with commas.
+    #[test]
+    fn script_values_render_like_dataview() {
+        use std::fmt::Write as _;
+
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should exist");
+        let source = concat!(
+            "```dataviewjs\n",
+            "dv.table(['a', 'b', 'c'], [[null, ['x', 'y'], { due: 1, tags: [] }]]);\n",
+            "dv.list([null, [1, 2]]);\n",
+            "```\n\n",
+            "Inline: `= list(1, null)`\n",
+        );
+        fs::write(vault_root.join("Home.md"), source).expect("home should write");
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+
+        let html = render_vault_html(
+            &paths,
+            source,
+            &HtmlRenderOptions {
+                source_path: Some("Home.md"),
+                dataview_js_policy: HtmlDataviewJsPolicy::Static,
+                ..HtmlRenderOptions::default()
+            },
+        )
+        .html;
+
+        let list = |items: &[&str]| {
+            let mut rendered =
+                String::from("<ul class=\"dataview dataview-ul dataview-result-list-ul\">");
+            for item in items {
+                write!(
+                    rendered,
+                    "<li class=\"dataview-result-list-li\">{item}</li>"
+                )
+                .unwrap();
+            }
+            rendered + "</ul>"
+        };
+        for expected in [
+            "<td>-</td>".to_string(),
+            format!("<td>{}</td>", list(&["x", "y"])),
+            "<li class=\"dataview dataview-li dataview-result-object-li\">due: 1</li>".to_string(),
+            format!(
+                "<li class=\"dataview dataview-li dataview-result-object-li\">tags: {}</li>",
+                list(&[])
+            ),
+            "<li>-</li>".to_string(),
+            format!("<li>{}</li>", list(&["1", "2"])),
+            "<span class=\"dataview dataview-result-list-span\">1, -</span>".to_string(),
+        ] {
+            assert!(html.contains(&expected), "missing {expected} in {html}");
+        }
     }
 
     #[test]
