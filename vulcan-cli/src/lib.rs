@@ -508,10 +508,10 @@ use vulcan_app::export::{
     apply_export_profile_rule_update, apply_export_profile_set, build_content_transform_rules,
     build_export_profile_list, build_export_profile_rule_list, build_export_profile_show_report,
     execute_export_selection, execute_graph_export_selection, export_profile_format_label,
-    export_profile_query_args, prepare_audience_export_data, prepare_audience_outline_export_data,
-    prepare_evaluated_export_data, prepare_export_data, prepare_outline_export_data,
-    render_csv_export_payload, render_json_export_payload, render_markdown_export_payload,
-    require_export_profile_format, require_export_profile_path, validate_export_profile_config,
+    export_profile_query_args, prepare_audience_export_data, prepare_evaluated_export_data,
+    prepare_export_data, prepare_outline_export_data, render_csv_export_payload,
+    render_json_export_payload, render_markdown_export_payload, require_export_profile_format,
+    require_export_profile_path, validate_export_profile_config,
     write_epub_export as app_write_epub_export, write_sqlite_export, write_zip_export,
     BoolConfigUpdate, ConfigValueUpdate, CsvExportSummary,
     EpubExportOptions as AppEpubExportOptions, EpubRenderCallbacks as AppEpubRenderCallbacks,
@@ -521,12 +521,13 @@ use vulcan_app::export::{
     ExportProfileSetRequest, ExportProfileShowReport, ExportProfileWriteAction,
     ExportProfileWriteReport, JsonExportSummary, MarkdownExportSummary, PreparedExportData,
 };
-#[cfg(feature = "web")]
-use vulcan_app::integrations::{begin_route_run, ensure_route_owner};
+use vulcan_app::integrations::publication::{
+    prepare_outline_profile_publication, OutlineProfileGate,
+};
 use vulcan_app::integrations::{
-    list_routes as list_integration_routes, load_route_runtime_state, route as integration_route,
-    route_applies_on_this_device, route_is_due, validate_routes as validate_integration_routes,
-    RouteDiagnosticSeverity,
+    config_refusal as integration_config_refusal, list_routes as list_integration_routes,
+    load_route_runtime_state, route as integration_route, route_applies_on_this_device,
+    route_is_due, validate_routes as validate_integration_routes, RouteDiagnosticSeverity,
 };
 #[cfg(test)]
 use vulcan_app::mcp_catalog::McpToolAnnotations;
@@ -537,17 +538,14 @@ use vulcan_app::publication::{
 #[cfg(feature = "web")]
 use vulcan_app::publish::outline::{
     bind_outline_profile_collection, provision_outline_profile_collection,
-    publish_outline_with_options_and_progress, validate_outline_collection_create,
-    validate_outline_collection_update, HttpOutlineClient, OutlineApi, OutlineCollectionCreate,
-    OutlineCollectionUpdate, OutlineConflictField, OutlineConflictPolicy, OutlineConflictSide,
-    OutlineConflictSideState, OutlinePublishAction, OutlinePublishOptions, OutlinePublishPhase,
+    validate_outline_collection_create, validate_outline_collection_update, HttpOutlineClient,
+    OutlineApi, OutlineCollectionCreate, OutlineCollectionUpdate, OutlineConflictField,
+    OutlineConflictSide, OutlineConflictSideState, OutlinePublishAction, OutlinePublishPhase,
     OutlinePublishProgress, OutlineRemoteCollection,
 };
 #[cfg(feature = "web")]
 use vulcan_app::pull::outline::{
-    abort_outline_pull_conflicts, adopt_outline_document_binding,
-    pull_outline_with_options_and_write_authorizer,
-    pull_outline_with_options_progress_and_write_authorizer, OutlinePullAction,
+    abort_outline_pull_conflicts, adopt_outline_document_binding, OutlinePullAction,
     OutlinePullActionKind, OutlinePullConflictPolicy, OutlinePullConflictResolution,
     OutlinePullConflictStatusReport, OutlinePullMissingPolicy, OutlinePullMissingResolution,
     OutlinePullOptions, OutlinePullPhase, OutlinePullProgress, OutlinePullReport, OutlinePullScope,
@@ -1632,244 +1630,12 @@ fn outline_fallback_rendering(
     }
 }
 
-fn outline_export_request<'a>(
-    profile_name: &str,
-    profile: &'a vulcan_core::config::OutlinePublishProfileConfig,
-    read_filter: Option<&'a PermissionFilter>,
-) -> Result<ExportContentRequest<'a>, CliError> {
-    let request = ExportContentRequest {
-        query: profile.query.as_deref(),
-        query_json: profile.query_json.as_deref(),
-        selection: profile.selection.as_ref(),
-        read_filter,
-        transforms: profile.content_transform_rules.as_deref(),
-        evaluation: None,
-        audience: None,
-    };
-    let source_count = usize::from(request.query.is_some())
-        + usize::from(request.query_json.is_some())
-        + usize::from(request.selection.is_some());
-    if source_count != 1 {
-        return Err(CliError::operation(format!(
-            "Outline profile `{profile_name}` must set exactly one of `query`, `query_json`, or `selection`"
-        )));
-    }
-    Ok(request)
-}
-
-/// How an Outline profile's publication is gated; see
-/// [`prepare_outline_profile_publication`].
-#[derive(Clone, Default)]
-struct OutlineProfileGate<'a> {
-    /// The integration route's own `permissions`, which must agree with the
-    /// profile's.
-    route_permissions: Option<&'a str>,
-    remote_base_url: Option<&'a str>,
-    skip_violations: bool,
-    dry_run: bool,
-    /// Notes other routes pulled into the vault from the same collection,
-    /// by path, with their `/doc/<id>` link targets.
-    external_documents: BTreeMap<String, String>,
-}
-
-struct OutlineProfilePublication {
-    publication: vulcan_app::export::outline::OutlinePublicationPlan,
-    audience: Option<PublicationAudience>,
-    gate: Option<vulcan_app::publication::PublicationGateReport>,
-}
-
-/// Select, gate, prepare, and plan an Outline profile's publication. With a
-/// bound (or selected) permission profile the run goes through
-/// [`gate_publication_selection`], links to notes the audience cannot read
-/// are redacted, and excluded targets default to the `redact` policy.
-/// A note both pushed by this profile and pulled by a route of the same
-/// collection would have two owners overwriting each other; name them.
 #[cfg(feature = "web")]
-fn doubly_owned_outline_refusal(
-    profile: &str,
-    publication: &vulcan_app::export::outline::OutlinePublicationPlan,
-    route_pulled: &BTreeMap<String, (String, String)>,
-) -> Option<String> {
-    let doubly_owned = publication
-        .documents
-        .iter()
-        .filter_map(|document| {
-            route_pulled.get(&document.source_path).map(|(route, _)| {
-                format!("\n  {} (pulled by route `{route}`)", document.source_path)
-            })
-        })
-        .collect::<String>();
-    (!doubly_owned.is_empty()).then(|| {
-        format!(
-            "Outline profile `{profile}` selects notes that an integration route of the same collection pulls; leave them out of one of the two:{doubly_owned}"
-        )
-    })
-}
-
-/// Notes that pull or mirror routes for other Outline profiles of the same
-/// collection have materialized, by vault path, with the route's name and
-/// the remote document ID, so a publication links to them instead of
-/// redacting the links, and refuses to push them itself. Without readable
-/// pull state (another device, a CI clone) a route still contributes its
-/// `document_bindings`; notes it pulled without a binding are then treated
-/// as excluded, which only removes links.
-#[cfg(feature = "web")]
-fn route_pulled_outline_documents(
-    paths: &VaultPaths,
-    config: &vulcan_core::VaultConfig,
-    profile: &str,
-    collection_id: &str,
-) -> BTreeMap<String, (String, String)> {
-    let mut documents = BTreeMap::new();
-    for (name, route) in &config.integrations.routes {
-        if route.profile == profile
-            || route.direction == vulcan_core::config::IntegrationRouteDirectionConfig::Push
-        {
-            continue;
-        }
-        let same_collection = config
-            .publish
-            .outline
-            .profiles
-            .get(&route.profile)
-            .and_then(|outline| outline.collection_id.as_deref())
-            == Some(collection_id);
-        if !same_collection {
-            continue;
-        }
-        let pulled =
-            vulcan_app::pull::outline::load_outline_pulled_paths(paths, name, collection_id)
-                .unwrap_or_default();
-        let pulled_ids = pulled.values().cloned().collect::<BTreeSet<_>>();
-        // The route's committed `document_bindings` stand in for pull state
-        // this device or CI clone does not have, so links to those notes
-        // render the same everywhere. Pull state wins where both exist.
-        let bound = route
-            .document_bindings
-            .iter()
-            .filter(|(remote_id, _)| !pulled_ids.contains(remote_id.as_str()))
-            .map(|(remote_id, path)| (path.to_string_lossy().into_owned(), remote_id.clone()))
-            .collect::<Vec<_>>();
-        for (path, remote_id) in bound.into_iter().chain(pulled) {
-            documents.insert(path, (name.clone(), remote_id));
-        }
-    }
-    documents
-}
-
-fn prepare_outline_profile_publication(
-    cli: &Cli,
-    paths: &VaultPaths,
-    profile: &str,
-    profile_config: &vulcan_core::config::OutlinePublishProfileConfig,
-    read_filter: Option<&PermissionFilter>,
-    gate_options: OutlineProfileGate<'_>,
-) -> Result<OutlineProfilePublication, CliError> {
-    let bound_permissions = match (
-        gate_options.route_permissions,
-        profile_config.permissions.as_deref(),
-    ) {
-        (Some(route), Some(bound)) if route.trim() != bound.trim() => {
-            return Err(CliError::operation(format!(
-                "integration route permissions `{route}` disagree with Outline profile `{profile}` permissions `{bound}`"
-            )));
-        }
-        (route, bound) => route.or(bound),
-    };
-    let audience =
-        PublicationAudience::resolve(paths, bound_permissions, cli.permissions.as_deref())
-            .map_err(CliError::operation)?;
-    let read_filter = audience
-        .as_ref()
-        .map_or(read_filter, |audience| Some(audience.filter()));
-    let request = outline_export_request(profile, profile_config, read_filter)?;
-    let collection_title = profile_config
-        .collection_title
-        .as_deref()
-        .unwrap_or(profile);
-    let markdown_options = OutlineMarkdownOptions {
-        remove_toc: profile_config.remove_toc.unwrap_or(false),
-    };
-    let mut publication_options = outline_publication_options(paths, profile_config)?;
-    publication_options.external_documents = gate_options.external_documents;
-    let (prepared, gate) = if let Some(audience) = audience.as_ref() {
-        let gated = gate_publication_selection(
-            paths,
-            audience,
-            PublicationSource {
-                query: request.query,
-                query_json: request.query_json,
-                selection: request.selection,
-            },
-            GateOptions {
-                target: "outline",
-                profile,
-                remote_base_url: gate_options.remote_base_url,
-                skip_violations: gate_options.skip_violations,
-                dry_run: gate_options.dry_run,
-            },
-        )
-        .map_err(CliError::operation)?;
-        if profile_config.excluded_target_policy.is_none() {
-            publication_options.excluded_target_policy = OutlineExcludedTargetPolicyConfig::Redact;
-        }
-        let redaction = publication_options.redaction.clone();
-        let prepared = prepare_audience_outline_export_data(
-            paths,
-            &gated.report,
-            ExportAudience {
-                audience,
-                redaction: &redaction,
-            },
-            request.transforms,
-            markdown_options,
-        )
-        .map_err(CliError::operation)?;
-        (prepared, Some(gated.gate))
-    } else {
-        let query_report = execute_export_selection(
-            paths,
-            request.query,
-            request.query_json,
-            request.selection,
-            request.read_filter,
-        )
-        .map_err(CliError::operation)?;
-        let prepared = prepare_outline_export_data(
-            paths,
-            &query_report,
-            request.read_filter,
-            request.transforms,
-            markdown_options,
-        )
-        .map_err(CliError::operation)?;
-        (prepared, None)
-    };
-    let publication = plan_outline_publication_with_options(
-        paths,
-        collection_title,
-        &prepared.notes,
-        &prepared.links,
-        publication_options,
-    )
-    .map_err(CliError::operation)?;
-    Ok(OutlineProfilePublication {
-        publication,
-        audience,
-        gate,
-    })
-}
-
-#[cfg(feature = "web")]
-#[allow(clippy::too_many_lines)]
 fn run_publish_command(
     cli: &Cli,
     paths: &VaultPaths,
     command: &PublishCommand,
-    read_filter: Option<&PermissionFilter>,
     use_stderr_color: bool,
-    adoption_profile: Option<&str>,
-    route_permissions: Option<&str>,
 ) -> Result<(), CliError> {
     let PublishCommand::Outline {
         profile,
@@ -1884,228 +1650,196 @@ fn run_publish_command(
         create_collection,
         skip_violations,
     } = command;
-    if *interactive
-        && (cli.output != OutputFormat::Human
-            || !io::stdin().is_terminal()
-            || !io::stderr().is_terminal())
-    {
-        return Err(CliError::operation(
-            "interactive Outline conflict handling requires human output and terminal stdin/stderr",
-        ));
+    if *interactive {
+        require_interactive_terminal(cli, "interactive Outline conflict handling")?;
     }
     let loaded = load_vault_config(paths);
-    let profile_config = loaded
-        .config
-        .publish
-        .outline
-        .profiles
-        .get(profile)
-        .ok_or_else(|| unknown_outline_profile(&loaded.config, profile))?;
-    if !*dry_run {
-        vulcan_app::integrations::ensure_publish_profile_owner(profile, profile_config)
-            .map_err(CliError::operation)?;
+    if !loaded.config.publish.outline.profiles.contains_key(profile) {
+        return Err(unknown_outline_profile(&loaded.config, profile));
     }
-    let required = |value: &Option<String>, name: &str| {
-        value
-            .as_deref()
-            .filter(|value| !value.trim().is_empty())
-            .map(str::to_string)
-            .ok_or_else(|| {
-                CliError::operation(format!(
-                    "Outline publish profile `{profile}` requires `{name}`"
-                ))
-            })
-    };
-    let base_url = required(&profile_config.base_url, "base_url")?;
-    let token_env = required(&profile_config.token_env, "token_env")?;
-    let token = std::env::var(&token_env).map_err(|_| {
-        CliError::operation(format!(
-            "Outline token environment variable `{token_env}` is not set"
-        ))
-    })?;
-    let collection_title = profile_config
-        .collection_title
-        .as_deref()
-        .unwrap_or(profile);
-    let mut progress =
-        (cli.output == OutputFormat::Human && !cli.verbosity().is_quiet()).then(|| {
-            OutlinePublishProgressReporter::new(
-                use_stderr_color,
-                cli.verbosity(),
-                io::stderr().is_terminal(),
-            )
-        });
-    if let Some(progress) = progress.as_ref() {
-        progress.selecting();
-    }
-    let route_pulled =
-        profile_config
-            .collection_id
-            .as_deref()
-            .map_or_else(BTreeMap::new, |collection_id| {
-                route_pulled_outline_documents(paths, &loaded.config, profile, collection_id)
-            });
-    let OutlineProfilePublication {
-        publication,
-        audience,
-        gate,
-    } = prepare_outline_profile_publication(
-        cli,
+    let mut hooks = CliOutlineHooks::new(cli, use_stderr_color);
+    let report = vulcan_app::integrations::run::run_outline_publish(
         paths,
-        profile,
-        profile_config,
-        read_filter,
-        OutlineProfileGate {
-            route_permissions,
-            remote_base_url: Some(&base_url),
-            skip_violations: *skip_violations,
+        &loaded.config,
+        &vulcan_app::integrations::run::OutlinePublishRequest {
+            profile,
             dry_run: *dry_run,
-            external_documents: route_pulled
-                .iter()
-                .map(|(path, (_, remote_id))| (path.clone(), format!("/doc/{remote_id}")))
-                .collect(),
+            overwrite_conflicts: *overwrite_conflicts,
+            overwrite_conflict,
+            adopt_pulled: *adopt_pulled,
+            adopt_pulled_from: adopt_pulled_from.as_deref(),
+            adopt_map: adopt_map.as_deref(),
+            adopt_unmanaged: *adopt_unmanaged,
+            review: *interactive,
+            create_collection: *create_collection,
+            skip_violations: *skip_violations,
+            permissions: cli.permissions.as_deref(),
+            adoption_profile: None,
+            route_permissions: None,
         },
-    )?;
-    if let Some(message) = doubly_owned_outline_refusal(profile, &publication, &route_pulled) {
-        return Err(CliError::operation(message));
-    }
-    if let Some(progress) = progress.as_ref() {
-        progress.preparing();
-    }
-    let retained_paths = gate
-        .as_ref()
-        .map_or_else(Vec::new, |gate| gate.skipped.clone());
-    let client = HttpOutlineClient::new(
-        &base_url,
-        token,
-        Duration::from_secs(profile_config.timeout_seconds.unwrap_or(30).clamp(1, 300)),
-        profile_config.max_retries.unwrap_or(3),
-        profile_config.page_size.unwrap_or(100),
+        &mut hooks,
     )
     .map_err(CliError::operation)?;
-    let (collection_id, provision) = match profile_config
-        .collection_id
-        .as_deref()
-        .filter(|value| !value.trim().is_empty())
+    print_outline_publish_report(cli.output, &report, cli.verbosity(), cli.color)
+}
+
+/// Refuses interactive review without human output and a terminal on stdin
+/// and stderr.
+#[cfg(feature = "web")]
+fn require_interactive_terminal(cli: &Cli, what: &str) -> Result<(), CliError> {
+    if cli.output != OutputFormat::Human
+        || !io::stdin().is_terminal()
+        || !io::stderr().is_terminal()
     {
-        Some(collection_id) => (collection_id.to_string(), None),
-        None if *create_collection || profile_config.auto_create_collection.unwrap_or(false) => {
-            if *dry_run {
-                return Err(CliError::operation(format!(
-                    "Outline profile `{profile}` has no collection_id; dry-run cannot create or inspect the collection. Run `vulcan outline collections create {profile} {collection_title:?} --dry-run`, then run a live publish or collection create."
-                )));
-            }
-            let provision = provision_outline_profile_collection(
-                paths,
-                &client,
-                profile,
-                &OutlineCollectionCreate {
-                    name: collection_title.to_string(),
-                    ..OutlineCollectionCreate::default()
-                },
-                false,
-                false,
+        return Err(CliError::operation(format!(
+            "{what} requires human output and terminal stdin/stderr"
+        )));
+    }
+    Ok(())
+}
+
+/// The CLI's side of an Outline pull, publish, or route run: progress on
+/// stderr for human output, warnings, and terminal prompts for review.
+#[cfg(feature = "web")]
+struct CliOutlineHooks {
+    show_progress: bool,
+    quiet: bool,
+    color: ColorMode,
+    pull: Option<OutlinePullProgressReporter>,
+    publish: Option<OutlinePublishProgressReporter>,
+}
+
+#[cfg(feature = "web")]
+impl CliOutlineHooks {
+    fn new(cli: &Cli, use_stderr_color: bool) -> Self {
+        let show_progress = cli.output == OutputFormat::Human && !cli.verbosity().is_quiet();
+        Self {
+            show_progress,
+            quiet: cli.verbosity().is_quiet(),
+            color: cli.color,
+            pull: show_progress.then(|| OutlinePullProgressReporter::new(use_stderr_color)),
+            publish: show_progress.then(|| {
+                OutlinePublishProgressReporter::new(
+                    use_stderr_color,
+                    cli.verbosity(),
+                    io::stderr().is_terminal(),
+                )
+            }),
+        }
+    }
+}
+
+#[cfg(feature = "web")]
+fn review_error(error: CliError) -> vulcan_app::AppError {
+    vulcan_app::AppError::operation(error.message)
+}
+
+#[cfg(feature = "web")]
+impl vulcan_app::integrations::run::OutlineRunHooks for CliOutlineHooks {
+    fn route_step(
+        &mut self,
+        route: &str,
+        step: vulcan_app::integrations::run::RouteStep,
+        dry_run: bool,
+    ) {
+        if !self.show_progress {
+            return;
+        }
+        let action = match step {
+            vulcan_app::integrations::run::RouteStep::Pull => "pulling from",
+            vulcan_app::integrations::run::RouteStep::Publish => "publishing to",
+        };
+        eprintln!(
+            "{}",
+            AnsiPalette::new(resolve_use_color(self.color, io::stderr().is_terminal())).cyan(
+                &format!(
+                    "Route `{route}`: {action} Outline{}",
+                    if dry_run { " (dry run)" } else { "" }
+                )
             )
-            .map_err(CliError::operation)?;
-            let collection_id = provision
-                .collection
-                .as_ref()
-                .map(|collection| collection.id.clone())
-                .ok_or_else(|| CliError::operation("Outline collection creation returned no UUID"))?;
-            if cli.output == OutputFormat::Human && !cli.verbosity().is_quiet() {
+        );
+    }
+
+    fn pull_progress(&mut self, event: &OutlinePullProgress) {
+        if let Some(progress) = self.pull.as_mut() {
+            progress.record(event);
+        }
+    }
+
+    fn publish_selecting(&mut self) {
+        if let Some(progress) = self.publish.as_ref() {
+            progress.selecting();
+        }
+    }
+
+    fn publish_preparing(&mut self) {
+        if let Some(progress) = self.publish.as_ref() {
+            progress.preparing();
+        }
+    }
+
+    fn publish_progress(&mut self, event: &vulcan_app::publish::outline::OutlinePublishProgress) {
+        if let Some(progress) = self.publish.as_mut() {
+            progress.record(event);
+        }
+    }
+
+    fn collection_created(
+        &mut self,
+        title: &str,
+        report: &vulcan_app::publish::outline::OutlineCollectionProvisionReport,
+    ) {
+        if self.show_progress {
+            if let Some(collection) = report.collection.as_ref() {
                 eprintln!(
-                    "Created Outline collection `{}` ({collection_id}) and saved it to {}.",
-                    collection_title, provision.config_path
+                    "Created Outline collection `{title}` ({}) and saved it to {}.",
+                    collection.id, report.config_path
                 );
             }
-            (collection_id, Some(provision))
-        }
-        None => {
-            return Err(CliError::operation(format!(
-                "Outline publish profile `{profile}` requires `collection_id`; set `auto_create_collection = true` or pass --create-collection"
-            )))
-        }
-    };
-    let conflict_policy = outline_conflict_policy(*overwrite_conflicts, overwrite_conflict)
-        .retaining_paths(retained_paths.iter().cloned());
-    let publish_options = OutlinePublishOptions {
-        adopt_pull_bindings: if *adopt_pulled {
-            let pull_profile = adopt_pulled_from
-                .as_deref()
-                .or(adoption_profile)
-                .unwrap_or(profile);
-            let bindings = load_outline_pulled_bindings(paths, pull_profile, &collection_id)
-                .map_err(CliError::operation)?;
-            match adopt_map {
-                Some(map_path) => {
-                    let source = fs::read_to_string(map_path).map_err(|error| {
-                        CliError::operation(format!(
-                            "failed to read adoption map {}: {error}",
-                            map_path.display()
-                        ))
-                    })?;
-                    let map = vulcan_app::pull::outline::parse_outline_adoption_map(&source)
-                        .map_err(CliError::operation)?;
-                    vulcan_app::pull::outline::remap_outline_pulled_bindings(bindings, &map)
-                        .map_err(CliError::operation)?
-                }
-                None => bindings,
-            }
-        } else {
-            Vec::new()
-        },
-        adopt_unmanaged: *adopt_unmanaged,
-        shared_bindings: profile_config.shared_bindings.unwrap_or(false),
-    };
-    let mut report = publish_outline_with_options_and_progress(
-        paths,
-        &client,
-        profile,
-        &collection_id,
-        &publication,
-        *dry_run,
-        &conflict_policy,
-        &publish_options,
-        |event| {
-            if let Some(progress) = progress.as_mut() {
-                progress.record(event);
-            }
-        },
-    )
-    .map_err(CliError::operation)?;
-    if *interactive && report.conflicts > 0 {
-        let approved = {
-            let stdin = io::stdin();
-            let mut input = stdin.lock();
-            let stderr = io::stderr();
-            let mut output = stderr.lock();
-            prompt_outline_conflicts(&report.plan.actions, &mut input, &mut output)?
-        };
-        if let Some(paths_to_overwrite) = approved {
-            let reviewed_policy = OutlineConflictPolicy::overwrite_paths(paths_to_overwrite)
-                .retaining_paths(retained_paths.iter().cloned());
-            report = publish_outline_with_options_and_progress(
-                paths,
-                &client,
-                profile,
-                &collection_id,
-                &publication,
-                false,
-                &reviewed_policy,
-                &publish_options,
-                |event| {
-                    if let Some(progress) = progress.as_mut() {
-                        progress.record(event);
-                    }
-                },
-            )
-            .map_err(CliError::operation)?;
         }
     }
-    report.collection_provision = provision;
-    report.permissions = audience.as_ref().map(PublicationAudience::summary);
-    report.gate = gate;
-    print_outline_publish_report(cli.output, &report, cli.verbosity(), cli.color)
+
+    fn warning(&mut self, message: &str) {
+        if !self.quiet {
+            eprintln!("warning: {message}");
+        }
+    }
+
+    fn review_pull_conflicts(
+        &mut self,
+        actions: &[OutlinePullAction],
+    ) -> Result<Option<Vec<(String, OutlinePullConflictResolution)>>, vulcan_app::AppError> {
+        let stdin = io::stdin();
+        let stderr = io::stderr();
+        prompt_outline_pull_conflicts(actions, &mut stdin.lock(), &mut stderr.lock())
+            .map_err(review_error)
+    }
+
+    fn review_pull_missing(
+        &mut self,
+        actions: &[OutlinePullAction],
+        archive_directory: &str,
+    ) -> Result<Option<Vec<(String, OutlinePullMissingResolution)>>, vulcan_app::AppError> {
+        let stdin = io::stdin();
+        let stderr = io::stderr();
+        prompt_outline_missing_documents(
+            actions,
+            archive_directory,
+            &mut stdin.lock(),
+            &mut stderr.lock(),
+        )
+        .map_err(review_error)
+    }
+
+    fn review_publish_conflicts(
+        &mut self,
+        report: &vulcan_app::publish::outline::OutlinePublishReport,
+    ) -> Result<Option<Vec<String>>, vulcan_app::AppError> {
+        let stdin = io::stdin();
+        let stderr = io::stderr();
+        prompt_outline_conflicts(&report.plan.actions, &mut stdin.lock(), &mut stderr.lock())
+            .map_err(review_error)
+    }
 }
 
 #[cfg(feature = "web")]
@@ -2466,43 +2200,10 @@ fn run_pull_command(
     _paths: &VaultPaths,
     _command: &PullCommand,
     _use_stderr_color: bool,
-    _route: Option<&vulcan_core::config::IntegrationRouteConfig>,
-    _state_profile: Option<&str>,
 ) -> Result<(), CliError> {
     Err(CliError::operation(
         "Outline pulling requires the `web` feature",
     ))
-}
-
-/// Integration routes refuse to run on configuration that failed to parse,
-/// or whose diagnostics concern the sections routes read (`integrations`,
-/// `publish`, `permissions`, `folder_notes`), since a dropped section could
-/// silently change what a route touches. Diagnostics about other sections,
-/// such as untrusted embedding settings, do not block them. The refusal
-/// names the diagnostics.
-fn integration_config_refusal(diagnostics: &[vulcan_core::ConfigDiagnostic]) -> Option<String> {
-    const SECTIONS: [&str; 4] = ["integrations", "publish", "permissions", "folder_notes"];
-    let blocking = diagnostics
-        .iter()
-        .filter(|diagnostic| {
-            diagnostic.kind == vulcan_core::ConfigDiagnosticKind::ParseFailure
-                || SECTIONS
-                    .iter()
-                    .any(|section| diagnostic.message.contains(section))
-        })
-        .collect::<Vec<_>>();
-    if blocking.is_empty() {
-        return None;
-    }
-    let mut message =
-        "cannot manage integration routes while configuration has diagnostics:".to_string();
-    for diagnostic in blocking {
-        message.push_str("\n  ");
-        message.push_str(&diagnostic.path.display().to_string());
-        message.push_str(": ");
-        message.push_str(&diagnostic.message);
-    }
-    Some(message)
 }
 
 #[allow(clippy::too_many_lines)]
@@ -3065,7 +2766,6 @@ fn run_configured_outline_bind(
 }
 
 #[cfg(feature = "web")]
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn run_configured_integration_route(
     cli: &Cli,
     paths: &VaultPaths,
@@ -3075,10 +2775,8 @@ fn run_configured_integration_route(
     interactive: bool,
     no_commit: bool,
 ) -> Result<(), CliError> {
-    use vulcan_core::config::{
-        IntegrationMissingPolicyConfig as MissingPolicy,
-        IntegrationRouteAuthorityConfig as Authority, IntegrationRouteDirectionConfig as Direction,
-    };
+    use vulcan_app::integrations::run::{run_outline_route, RouteRunRequest, RouteStep};
+    use vulcan_core::config::IntegrationRouteAuthorityConfig as Authority;
 
     let validation = validate_integration_routes(config);
     if !validation.valid {
@@ -3094,128 +2792,42 @@ fn run_configured_integration_route(
     {
         return commands::calendar::run_reference_route(cli, paths, config, name, dry_run);
     }
-    let (route, _, destination) = configured_outline_route(config, name)?;
-    if !route.enabled {
-        return Err(CliError::operation(format!(
-            "integration route `{name}` is disabled"
-        )));
+    let (route, _, _) = configured_outline_route(config, name)?;
+    let review = interactive && route.authority == Authority::Review;
+    if review {
+        require_interactive_terminal(cli, "interactive Outline conflict handling")?;
     }
-    if !dry_run {
-        ensure_route_owner(name, route).map_err(CliError::operation)?;
-    }
-    let run_lock = (!dry_run)
-        .then(|| begin_route_run(paths, name, false))
-        .transpose()
-        .map_err(CliError::operation)?;
-    let pull = PullCommand::Outline {
-        profile: route.profile.clone(),
-        into: destination.unwrap_or(".").to_string(),
-        dry_run,
-        conflict_operation: None,
-        overwrite_conflicts: route.authority == Authority::Remote,
-        conflict_markers: false,
-        interactive: interactive && route.authority == Authority::Review,
-        apply_remote_moves: route.apply_remote_moves,
-        root_document: route.remote_roots.clone(),
-        max_depth: route.max_depth,
-        exclude_document: route.excluded_documents.clone(),
-        max_documents: route.max_documents.unwrap_or(10_000),
-        max_content_bytes: route.max_content_bytes.unwrap_or(268_435_456),
-        max_attachments: route.max_attachments.unwrap_or(10_000),
-        max_attachment_bytes: route.max_attachment_bytes.unwrap_or(26_214_400),
-        max_total_attachment_bytes: route.max_total_attachment_bytes.unwrap_or(1_073_741_824),
-        archive_missing: (route.missing_policy == MissingPolicy::Archive).then(|| {
-            route
-                .missing_archive
-                .as_deref()
-                .expect("validated archive policy")
-                .to_string_lossy()
-                .replace('\\', "/")
-        }),
-        delete_missing: false,
-        confirm_delete_count: None,
-        archive_stale_attachments: (route.stale_attachment_policy == MissingPolicy::Archive).then(
-            || {
-                route
-                    .stale_attachment_archive
-                    .as_deref()
-                    .expect("validated archive policy")
-                    .to_string_lossy()
-                    .replace('\\', "/")
-            },
-        ),
-        delete_stale_attachments: false,
-        confirm_stale_attachment_delete_count: None,
-        no_commit,
-    };
-    let publish = PublishCommand::Outline {
-        profile: route.profile.clone(),
-        dry_run,
-        overwrite_conflicts: route.authority == Authority::Local,
-        overwrite_conflict: Vec::new(),
-        adopt_pulled: true,
-        adopt_pulled_from: None,
-        adopt_map: None,
-        adopt_unmanaged: false,
-        interactive: interactive && route.authority == Authority::Review,
-        create_collection: false,
-        skip_violations: false,
-    };
-    let run_pull = || {
-        if cli.output == OutputFormat::Human && !cli.verbosity().is_quiet() {
-            eprintln!(
-                "{}",
-                AnsiPalette::new(resolve_use_color(cli.color, io::stderr().is_terminal())).cyan(
-                    &format!(
-                        "Route `{name}`: pulling from Outline{}",
-                        if dry_run { " (dry run)" } else { "" }
-                    )
-                )
-            );
+    let mut hooks = CliOutlineHooks::new(cli, false);
+    let report = run_outline_route(
+        paths,
+        config,
+        name,
+        RouteRunRequest {
+            dry_run,
+            review,
+            no_commit,
+            permissions: cli.permissions.as_deref(),
+            verbosity: cli.verbosity(),
+        },
+        &mut hooks,
+        &|| false,
+    )
+    .map_err(CliError::operation)?;
+    for step in &report.steps {
+        match step {
+            RouteStep::Pull => {
+                if let Some(pull) = report.pull.as_ref() {
+                    print_outline_pull_report(cli, pull)?;
+                }
+            }
+            RouteStep::Publish => {
+                if let Some(publish) = report.publish.as_ref() {
+                    print_outline_publish_report(cli.output, publish, cli.verbosity(), cli.color)?;
+                }
+            }
         }
-        run_pull_command(cli, paths, &pull, false, Some(route), Some(name))
-    };
-    let run_push = || {
-        if cli.output == OutputFormat::Human && !cli.verbosity().is_quiet() {
-            eprintln!(
-                "{}",
-                AnsiPalette::new(resolve_use_color(cli.color, io::stderr().is_terminal())).cyan(
-                    &format!(
-                        "Route `{name}`: publishing to Outline{}",
-                        if dry_run { " (dry run)" } else { "" }
-                    )
-                )
-            );
-        }
-        let read_filter = selected_read_permission_filter(cli, paths)?;
-        run_publish_command(
-            cli,
-            paths,
-            &publish,
-            read_filter.as_ref(),
-            false,
-            Some(name),
-            route.permissions.as_deref(),
-        )
-    };
-    let result = match (route.direction, route.authority) {
-        (Direction::Mirror, Authority::Local) => run_push().and_then(|()| run_pull()),
-        (Direction::Pull, _) => run_pull(),
-        (Direction::Push, _) => run_push(),
-        (Direction::Mirror, _) => run_pull().and_then(|()| run_push()),
-    };
-    if let Some(run_lock) = run_lock {
-        let outcome = if result.is_ok() {
-            "completed"
-        } else {
-            "failed"
-        };
-        let message = result.as_ref().err().map(|error| error.message.clone());
-        run_lock
-            .finish(outcome, message)
-            .map_err(CliError::operation)?;
     }
-    result
+    Ok(())
 }
 
 #[cfg(not(feature = "web"))]
@@ -3329,20 +2941,6 @@ fn prompt_outline_conflicts(
     Ok(Some(approved))
 }
 
-#[cfg(feature = "web")]
-fn outline_conflict_policy(
-    overwrite_all: bool,
-    overwrite_paths: &[String],
-) -> OutlineConflictPolicy {
-    if overwrite_all {
-        OutlineConflictPolicy::overwrite_all()
-    } else if overwrite_paths.is_empty() {
-        OutlineConflictPolicy::abort()
-    } else {
-        OutlineConflictPolicy::overwrite_paths(overwrite_paths.iter().cloned())
-    }
-}
-
 /// Fails a publish or pull that stopped on conflicts. JSON output already
 /// carries the report with its `conflicts` count; a second JSON document
 /// after it would make stdout unparseable, so only the exit code reports it.
@@ -3404,8 +3002,6 @@ fn run_pull_command(
     paths: &VaultPaths,
     command: &PullCommand,
     use_stderr_color: bool,
-    route: Option<&vulcan_core::config::IntegrationRouteConfig>,
-    state_profile: Option<&str>,
 ) -> Result<(), CliError> {
     let PullCommand::Outline {
         profile,
@@ -3432,15 +3028,9 @@ fn run_pull_command(
         confirm_stale_attachment_delete_count,
         no_commit,
     } = command;
-    let state_profile = state_profile.unwrap_or(profile);
-    if *interactive
-        && (cli.output != OutputFormat::Human
-            || !io::stdin().is_terminal()
-            || !io::stderr().is_terminal())
-    {
-        return Err(CliError::operation(
-            "interactive Outline pull conflict handling requires human output and terminal stdin/stderr",
-        ));
+    let state_profile = profile;
+    if *interactive {
+        require_interactive_terminal(cli, "interactive Outline pull conflict handling")?;
     }
     let loaded = load_vault_config(paths);
     let profile_config = loaded
@@ -3513,22 +3103,7 @@ fn run_pull_command(
             }
         }
     }
-    let base_url = required(&profile_config.base_url, "base_url")?;
-    let token_env = required(&profile_config.token_env, "token_env")?;
-    let token = std::env::var(&token_env).map_err(|_| {
-        CliError::operation(format!(
-            "Outline token environment variable `{token_env}` is not set"
-        ))
-    })?;
-    let client = HttpOutlineClient::new(
-        &base_url,
-        token,
-        Duration::from_secs(profile_config.timeout_seconds.unwrap_or(30).clamp(1, 300)),
-        profile_config.max_retries.unwrap_or(3),
-        profile_config.page_size.unwrap_or(100),
-    )
-    .map_err(CliError::operation)?;
-    let mut policy = if *overwrite_conflicts {
+    let conflict_policy = if *overwrite_conflicts {
         OutlinePullConflictPolicy::overwrite_all()
     } else if *conflict_markers {
         OutlinePullConflictPolicy::markers_all()
@@ -3542,7 +3117,7 @@ fn run_pull_command(
     } else {
         OutlinePullMissingPolicy::retain()
     };
-    let mut options = OutlinePullOptions {
+    let options = OutlinePullOptions {
         apply_remote_moves: *apply_remote_moves,
         missing_policy,
         confirmed_delete_count: *confirm_delete_count,
@@ -3561,221 +3136,33 @@ fn run_pull_command(
             OutlinePullStaleAttachmentPolicy::Retain
         },
         confirmed_stale_attachment_delete_count: *confirm_stale_attachment_delete_count,
-        connector_identity: Some(client.connector_identity()),
-        path_overrides: route.map_or_else(BTreeMap::new, |route| {
-            route
-                .document_bindings
-                .iter()
-                .map(|(remote_id, path)| {
-                    (remote_id.clone(), path.to_string_lossy().replace('\\', "/"))
-                })
-                .collect()
-        }),
-        new_note_frontmatter: route
-            .map(|route| vulcan_app::pull::outline::render_pull_properties(&route.pull_properties))
-            .transpose()
-            .map_err(CliError::operation)?
-            .flatten(),
-        paths_from_scope_roots: route.is_some(),
-        shared_bindings: route.is_some_and(|route| route.shared_bindings),
         max_remote_documents: *max_documents,
         max_remote_content_bytes: *max_content_bytes,
         max_attachments: *max_attachments,
         max_attachment_bytes: *max_attachment_bytes,
         max_total_attachment_bytes: *max_total_attachment_bytes,
+        ..OutlinePullOptions::default()
     };
-    let mut progress = (cli.output == OutputFormat::Human && !cli.verbosity().is_quiet())
-        .then(|| OutlinePullProgressReporter::new(use_stderr_color));
-    let plan = if *dry_run {
-        pull_outline_with_options_progress_and_write_authorizer(
-            paths,
-            &client,
-            state_profile,
-            &collection_id,
-            into,
-            true,
-            &policy,
-            &options,
-            &|_| Ok(()),
-            &mut |event| {
-                if let Some(progress) = progress.as_mut() {
-                    progress.record(event);
-                }
-            },
-            &|| false,
-        )
-    } else {
-        pull_outline_with_options_and_write_authorizer(
-            paths,
-            &client,
-            state_profile,
-            &collection_id,
-            into,
-            true,
-            &policy,
-            &options,
-            &|_| Ok(()),
-        )
-    }
-    .map_err(CliError::operation)?;
-    if *dry_run {
-        return print_outline_pull_report(cli, &plan);
-    }
-    if *interactive && plan.conflicts > 0 {
-        let decisions = {
-            let stdin = io::stdin();
-            let mut input = stdin.lock();
-            let stderr = io::stderr();
-            let mut output = stderr.lock();
-            prompt_outline_pull_conflicts(&plan.actions, &mut input, &mut output)?
-        };
-        let Some(decisions) = decisions else {
-            return print_outline_pull_report(cli, &plan);
-        };
-        policy = OutlinePullConflictPolicy::selected(decisions);
-    } else if plan.conflicts > 0 {
-        return print_outline_pull_report(cli, &plan);
-    }
-    if *interactive && plan.remote_missing > 0 {
-        let decisions = {
-            let stdin = io::stdin();
-            let mut input = stdin.lock();
-            let stderr = io::stderr();
-            let mut output = stderr.lock();
-            prompt_outline_missing_documents(
-                &plan.actions,
-                &format!("{}/_removed", into.trim_end_matches(['/', '\\'])),
-                &mut input,
-                &mut output,
-            )?
-        };
-        let Some(decisions) = decisions else {
-            return print_outline_pull_report(cli, &plan);
-        };
-        options.confirmed_delete_count = Some(
-            decisions
-                .iter()
-                .filter(|(_, resolution)| {
-                    matches!(resolution, OutlinePullMissingResolution::Delete)
-                })
-                .count(),
-        );
-        options.missing_policy = OutlinePullMissingPolicy::selected(decisions);
-    }
-    let guard = selected_permission_guard(cli, paths)?;
-    for action in &plan.actions {
-        if matches!(
-            action.kind,
-            OutlinePullActionKind::Create
-                | OutlinePullActionKind::Update
-                | OutlinePullActionKind::Move
-                | OutlinePullActionKind::WriteConflictMarkers
-                | OutlinePullActionKind::AutoMerge
-                | OutlinePullActionKind::ArchiveMissing
-                | OutlinePullActionKind::DeleteMissing
-                | OutlinePullActionKind::ArchiveStaleAttachment
-                | OutlinePullActionKind::DeleteStaleAttachment
-        ) {
-            if let Some(source_path) = action.source_local_path.as_deref() {
-                guard
-                    .check_write_path(source_path)
-                    .map_err(CliError::operation)?;
-            }
-            guard
-                .check_write_path(&action.local_path)
-                .map_err(CliError::operation)?;
-            for rewritten_path in &action.rewritten_local_paths {
-                guard
-                    .check_write_path(rewritten_path)
-                    .map_err(CliError::operation)?;
-            }
-            for attachment_path in &action.attachment_paths {
-                guard
-                    .check_write_path(attachment_path)
-                    .map_err(CliError::operation)?;
-            }
-        }
-    }
-    let auto_commit = AutoCommitPolicy::for_mutation(paths, *no_commit);
-    warn_auto_commit_if_needed(&auto_commit, cli.verbosity());
-    let authorize_write = |path: &str| {
-        guard
-            .check_write_path(path)
-            .map_err(vulcan_app::AppError::operation)
-    };
-    let report = pull_outline_with_options_progress_and_write_authorizer(
+    let mut hooks = CliOutlineHooks::new(cli, use_stderr_color);
+    let report = vulcan_app::integrations::run::run_outline_pull(
         paths,
-        &client,
-        state_profile,
-        &collection_id,
-        into,
-        false,
-        &policy,
-        &options,
-        &authorize_write,
-        &mut |event| {
-            if let Some(progress) = progress.as_mut() {
-                progress.record(event);
-            }
+        &loaded.config,
+        vulcan_app::integrations::run::OutlinePullRequest {
+            profile,
+            state_profile: profile,
+            destination: into,
+            dry_run: *dry_run,
+            conflict_policy,
+            options,
+            review: *interactive,
+            no_commit: *no_commit,
+            permissions: cli.permissions.as_deref(),
+            verbosity: cli.verbosity(),
         },
+        &mut hooks,
         &|| false,
     )
     .map_err(CliError::operation)?;
-    if report.applied {
-        let changed_paths = report
-            .actions
-            .iter()
-            .filter(|action| {
-                matches!(
-                    action.kind,
-                    OutlinePullActionKind::Create
-                        | OutlinePullActionKind::Update
-                        | OutlinePullActionKind::Move
-                        | OutlinePullActionKind::WriteConflictMarkers
-                        | OutlinePullActionKind::AutoMerge
-                        | OutlinePullActionKind::ArchiveMissing
-                        | OutlinePullActionKind::DeleteMissing
-                        | OutlinePullActionKind::ArchiveStaleAttachment
-                        | OutlinePullActionKind::DeleteStaleAttachment
-                )
-            })
-            .map(|action| action.local_path.clone())
-            .chain(
-                report
-                    .actions
-                    .iter()
-                    .filter_map(|action| action.source_local_path.clone()),
-            )
-            .chain(
-                report
-                    .actions
-                    .iter()
-                    .flat_map(|action| action.rewritten_local_paths.iter().cloned()),
-            )
-            .chain(
-                report
-                    .actions
-                    .iter()
-                    .flat_map(|action| action.downloaded_attachment_paths.iter().cloned()),
-            )
-            .chain(
-                report
-                    .actions
-                    .iter()
-                    .filter(|action| action.kind == OutlinePullActionKind::DeleteMissing)
-                    .flat_map(|action| action.attachment_paths.iter().cloned()),
-            )
-            .collect::<Vec<_>>();
-        auto_commit
-            .commit(
-                paths,
-                "pull-outline",
-                &changed_paths,
-                cli.permissions.as_deref(),
-                cli.verbosity(),
-            )
-            .map_err(CliError::operation)?;
-    }
     print_outline_pull_report(cli, &report)
 }
 
@@ -4048,28 +3435,6 @@ fn outline_conflict_side_summary(side: &OutlineConflictSide) -> String {
     }
 }
 
-fn outline_publication_options(
-    paths: &VaultPaths,
-    profile: &vulcan_core::config::OutlinePublishProfileConfig,
-) -> Result<OutlinePublicationOptions, CliError> {
-    Ok(OutlinePublicationOptions {
-        block_reference_policy: profile.block_reference_policy.unwrap_or_default(),
-        excluded_target_policy: profile.excluded_target_policy.unwrap_or_default(),
-        redaction: vulcan_app::export::LinkRedaction::new(
-            profile.excluded_target_placeholder.as_deref(),
-            profile.excluded_target_keep_alias,
-        ),
-        link_transform: profile
-            .link_transform
-            .as_deref()
-            .map(|path| load_outline_link_transform(paths, path))
-            .transpose()
-            .map_err(CliError::operation)?,
-        local_roots: profile.local_roots.clone().unwrap_or_default(),
-        external_documents: BTreeMap::new(),
-    })
-}
-
 #[allow(clippy::too_many_arguments)]
 fn run_outline_zip_export(
     output: OutputFormat,
@@ -4149,10 +3514,7 @@ fn run_publish_command(
     _cli: &Cli,
     _paths: &VaultPaths,
     _command: &PublishCommand,
-    _read_filter: Option<&PermissionFilter>,
     _use_stderr_color: bool,
-    _adoption_profile: Option<&str>,
-    _route_permissions: Option<&str>,
 ) -> Result<(), CliError> {
     Err(CliError::operation(
         "Outline publishing requires the `web` feature",
@@ -6341,20 +5703,9 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
             }
         },
         Command::Publish { ref command } => {
-            let read_filter = selected_read_permission_filter(cli, &paths)?;
-            run_publish_command(
-                cli,
-                &paths,
-                command,
-                read_filter.as_ref(),
-                use_stderr_color,
-                None,
-                None,
-            )
+            run_publish_command(cli, &paths, command, use_stderr_color)
         }
-        Command::Pull { ref command } => {
-            run_pull_command(cli, &paths, command, use_stderr_color, None, None)
-        }
+        Command::Pull { ref command } => run_pull_command(cli, &paths, command, use_stderr_color),
         Command::Integration { ref command } => run_integration_command(cli, &paths, command),
         Command::Outline { ref command } => run_outline_command(cli, &paths, command),
         Command::Export { ref command } => {
@@ -6946,17 +6297,18 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
                             .get(profile_name)
                             .ok_or_else(|| unknown_outline_profile(&loaded.config, profile_name))?;
                         let prepared = prepare_outline_profile_publication(
-                            cli,
                             &paths,
                             profile_name,
                             profile_config,
+                            cli.permissions.as_deref(),
                             read_filter.as_ref(),
                             OutlineProfileGate {
                                 remote_base_url: profile_config.base_url.as_deref(),
                                 dry_run: *dry_run,
                                 ..OutlineProfileGate::default()
                             },
-                        )?;
+                        )
+                        .map_err(CliError::operation)?;
                         if let (Some(audience), OutputFormat::Human | OutputFormat::Markdown) =
                             (prepared.audience.as_ref(), cli.output)
                         {

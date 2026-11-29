@@ -1,5 +1,9 @@
 //! Named external-content routes and topology validation.
 
+pub mod publication;
+#[cfg(feature = "web")]
+pub mod run;
+
 use crate::{device_state, AppError};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -318,6 +322,38 @@ pub fn route(config: &VaultConfig, name: &str) -> Option<IntegrationRouteView> {
             name: name.to_string(),
             config,
         })
+}
+
+/// Integration routes refuse to run on configuration that failed to parse,
+/// or whose diagnostics concern the sections routes read (`integrations`,
+/// `publish`, `permissions`, `folder_notes`), since a dropped section could
+/// silently change what a route touches. Diagnostics about other sections,
+/// such as untrusted embedding settings, do not block them. The refusal
+/// names the diagnostics.
+#[must_use]
+pub fn config_refusal(diagnostics: &[vulcan_core::ConfigDiagnostic]) -> Option<String> {
+    const SECTIONS: [&str; 4] = ["integrations", "publish", "permissions", "folder_notes"];
+    let blocking = diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic.kind == vulcan_core::ConfigDiagnosticKind::ParseFailure
+                || SECTIONS
+                    .iter()
+                    .any(|section| diagnostic.message.contains(section))
+        })
+        .collect::<Vec<_>>();
+    if blocking.is_empty() {
+        return None;
+    }
+    let mut message =
+        "cannot manage integration routes while configuration has diagnostics:".to_string();
+    for diagnostic in blocking {
+        message.push_str("\n  ");
+        message.push_str(&diagnostic.path.display().to_string());
+        message.push_str(": ");
+        message.push_str(&diagnostic.message);
+    }
+    Some(message)
 }
 
 #[must_use]
