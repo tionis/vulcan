@@ -4876,6 +4876,31 @@ function buildDvFunctions(dv) {
 const __vulcanPrivateEval = globalThis.eval;
 const __vulcanPrivateFunction = globalThis.Function;
 
+// Dataview's Groupings.isGrouping: every entry exactly `{ key, rows }`.
+function __vulcanIsGrouping(items) {
+  return (
+    items.length > 0 &&
+    items.every(
+      (entry) =>
+        __vulcanIsPlainObject(entry) &&
+        Object.keys(entry).length === 2 &&
+        "key" in entry &&
+        "rows" in entry
+    )
+  );
+}
+
+// A task list output; a task whose parent is also listed shows only
+// beneath it.
+function __vulcanEmitTaskList(items, groupByFile) {
+  const lineKey = (item, line) => `${item?.path ?? ""}:${line}`;
+  const present = new Set(items.map((item) => lineKey(item, item?.line)));
+  const roots = items.filter(
+    (item) => !(item && item.parent != null && present.has(lineKey(item, item.parent)))
+  );
+  __vulcan_emit(JSON.stringify({ kind: "task_list", tasks: roots.map(__vulcanPlain), group_by_file: !!groupByFile }));
+}
+
 // A dv.io path argument: a string, or a link's path.
 function __vulcanIoPath(path, operation) {
   if (path instanceof Link) return path.path;
@@ -4981,14 +5006,23 @@ const dv = {
   },
   // As in Dataview, tasks are grouped by file unless `groupByFile` is
   // false, and a task whose parent is also listed shows only beneath it.
+  // Tasks already grouped (`groupBy()`, at any depth) show their own
+  // groups under <h4> headings, as Dataview's TaskGrouping shows them.
   taskList(tasks, groupByFile = true) {
     const items = __vulcanAsArray(tasks);
-    const lineKey = (item, line) => `${item?.path ?? ""}:${line}`;
-    const present = new Set(items.map((item) => lineKey(item, item?.line)));
-    const roots = items.filter(
-      (item) => !(item && item.parent != null && present.has(lineKey(item, item.parent)))
-    );
-    __vulcan_emit(JSON.stringify({ kind: "task_list", tasks: roots.map(__vulcanPlain), group_by_file: !!groupByFile }));
+    if (__vulcanIsGrouping(items)) {
+      const emitGroups = (groups) => {
+        for (const group of groups) {
+          dv.header(4, __vulcanValueToString(group.key));
+          const rows = __vulcanAsArray(group.rows);
+          if (__vulcanIsGrouping(rows)) emitGroups(rows);
+          else __vulcanEmitTaskList(rows, false);
+        }
+      };
+      emitGroups(items);
+      return;
+    }
+    __vulcanEmitTaskList(items, groupByFile);
   },
   // Each returns the element it rendered into, as Dataview's do.
   paragraph(text, options) {
@@ -13797,6 +13831,77 @@ cpu_limit_ms = 25
                     "normalized": ["Daily/local.csv", "data/text.txt"],
                     "missing": "Could not find CSV for path 'nope.csv' (relative to origin 'Daily/Day.md')",
                 }))
+            );
+        }
+
+        /// A grouping handed to `dv.taskList` keeps its groups, at any
+        /// depth, each under an `<h4>` heading, as Dataview shows them.
+        #[test]
+        fn task_lists_show_groupings_as_dataview_does() {
+            let temp_dir = tempdir().expect("temp dir should be created");
+            let vault_root = temp_dir.path().join("vault");
+            fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+            fs::write(
+                vault_root.join("Note.md"),
+                "- [ ] one [area:: home]\n- [x] two [area:: work]\n- [ ] three [area:: work]\n",
+            )
+            .unwrap();
+            let paths = VaultPaths::new(&vault_root);
+            scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+            let session =
+                DataviewJsSession::new(&paths, Some("Note.md"), DataviewJsEvalOptions::default())
+                    .expect("session should initialize");
+            let summary = |block: &str| {
+                session
+                    .evaluate_block(block)
+                    .expect("block evaluates")
+                    .outputs
+                    .into_iter()
+                    .map(|output| match output {
+                        DataviewJsOutput::Header { level, text } => format!("h{level} {text}"),
+                        DataviewJsOutput::TaskList {
+                            tasks,
+                            group_by_file,
+                        } => format!(
+                            "tasks {group_by_file} {}",
+                            tasks
+                                .iter()
+                                .map(|task| task["text"].as_str().unwrap_or_default().to_string())
+                                .collect::<Vec<_>>()
+                                .join(",")
+                        ),
+                        other => format!("{other:?}"),
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                summary("dv.taskList(dv.current().file.tasks.groupBy((t) => t.area))"),
+                [
+                    "h4 home",
+                    "tasks false one [area:: home]",
+                    "h4 work",
+                    "tasks false two [area:: work],three [area:: work]",
+                ]
+            );
+            assert_eq!(
+                summary(
+                    "dv.taskList(dv.current().file.tasks.groupBy((t) => t.area)
+                       .map((g) => ({ key: g.key, rows: g.rows.groupBy((t) => t.completed) })))"
+                ),
+                [
+                    "h4 home",
+                    "h4 false",
+                    "tasks false one [area:: home]",
+                    "h4 work",
+                    "h4 false",
+                    "tasks false three [area:: work]",
+                    "h4 true",
+                    "tasks false two [area:: work]",
+                ]
+            );
+            assert_eq!(
+                summary("dv.taskList(dv.current().file.tasks.where((t) => !t.completed))"),
+                ["tasks true one [area:: home],three [area:: work]"]
             );
         }
 
