@@ -373,6 +373,7 @@ mod runtime {
                 &missing,
             )
             .map_err(|error| DataviewJsError::Message(error.to_string()))?;
+            crate::work_counters::record_hydrated(missing.len());
             self.hydrated.extend(missing);
             Ok(())
         }
@@ -9697,6 +9698,7 @@ globalThis.this = dv.current();
         if !crate::file_metadata::dataview_lists_need_source(note) {
             return None;
         }
+        crate::work_counters::record_note_read();
         vault_root.and_then(|root| secure_read_to_string(root, Path::new(&note.document_path)).ok())
     }
 
@@ -10415,7 +10417,9 @@ globalThis.this = dv.current();
             None => serde_json::to_value(value)
                 .and_then(|value| serde_json::to_string(&ScriptJson(&value))),
         };
-        result.map_err(|error| Exception::throw_message(ctx, &error.to_string()))
+        result
+            .inspect(|json| crate::work_counters::record_json(json.len()))
+            .map_err(|error| Exception::throw_message(ctx, &error.to_string()))
     }
 
     fn parse_json_string<T>(ctx: &Ctx<'_>, json: &str) -> rquickjs::Result<T>
@@ -10448,6 +10452,9 @@ globalThis.this = dv.current();
             ))),
         }
     }
+
+    #[cfg(test)]
+    mod work_guards;
 
     #[cfg(test)]
     mod tests {

@@ -52,7 +52,13 @@ In the runtime's heap a lazy page takes about 8 KB and a revived list item about
 that reads every list item of a 50-year journal (441,000 items) needs over 1 GB, which is why
 `js_runtime.memory_limit_mb` defaults to 2048 and `js_runtime.default_timeout_seconds` to 120.
 
-Deterministic tests guard the properties the timings depend on, since timings cannot run in CI:
+Timings cannot run in CI, so deterministic tests count the work instead. The guards in
+`vulcan-core/src/dataview_js/runtime/work_guards.rs` render the four dashboards on generated
+journals of three sizes and check, per note, the Rust bytes allocated, the JSON values and bytes
+handed to JavaScript, the notes hydrated, and the note files read, and the QuickJS heap bytes and
+objects a kept page or list item takes. Each must stay under a bound about 30% above what was
+measured and grow linearly; putting back the page copy removed in November 2026 trips them. Other
+tests guard specific properties:
 `file.lists` reads no note files once indexed (`file_lists_read_no_note_files`), a page's list items
 are written once and shared between `lists`, `children`, and `tasks`
 (`dataview_list_objects_by_index_write_each_item_once`, `lazy_page_fields_serialize_like_eager_pages`),
