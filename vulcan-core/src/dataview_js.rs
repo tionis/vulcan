@@ -4760,7 +4760,8 @@ const dv = {
     // Lazy like dv.pages(): scripts often call dv.page() per link and read
     // one field, so the file's lists, tasks, links, and tags load on use.
     const { generation, set, page } = JSON.parse(__vulcan_lazy_page_json(target));
-    return __vulcanReviveSelectedPage(page, { generation, set });
+    // Dataview returns undefined, not null, for a missing page.
+    return page == null ? undefined : __vulcanReviveSelectedPage(page, { generation, set });
   },
   current() {
     return __vulcanRevivePage(JSON.parse(__vulcan_current_json()));
@@ -7040,9 +7041,13 @@ globalThis.this = dv.current();
                         None => resolve_page_path(&single_lazy_state.paths, &path)
                             .map_err(|error| Exception::throw_message(&ctx, &error.to_string()))?,
                     };
-                    let Some(page) =
-                        lazy_pages_for_paths(&note_index, std::slice::from_ref(&resolved)).pop()
-                    else {
+                    // Dataview has pages for Markdown notes only.
+                    let page = crate::paths::has_markdown_extension(&resolved)
+                        .then(|| {
+                            lazy_pages_for_paths(&note_index, std::slice::from_ref(&resolved)).pop()
+                        })
+                        .flatten();
+                    let Some(page) = page else {
                         return to_json_string(&ctx, serde_json::json!({ "page": null }));
                     };
                     note_index.page_sets.push(vec![resolved]);
@@ -7101,9 +7106,15 @@ globalThis.this = dv.current();
                         |note_index, resolved| {
                             to_json_string(
                                 &ctx,
-                                note_index.note(&resolved).map_or(Value::Null, |note| {
-                                    page_object(note, Some(single_page_state.paths.vault_root()))
-                                }),
+                                note_index
+                                    .note(&resolved)
+                                    .filter(|_| crate::paths::has_markdown_extension(&resolved))
+                                    .map_or(Value::Null, |note| {
+                                        page_object(
+                                            note,
+                                            Some(single_page_state.paths.vault_root()),
+                                        )
+                                    }),
                             )
                         },
                     )
@@ -9663,7 +9674,13 @@ globalThis.this = dv.current();
         source: Option<&str>,
     ) -> Result<(IndexNeed, Vec<String>), DataviewJsError> {
         let Some(source) = source.filter(|value| !value.trim().is_empty()) else {
-            let mut all = note_index.by_path.keys().cloned().collect::<Vec<_>>();
+            // Dataview indexes Markdown notes only, as `FROM ""` selects.
+            let mut all = note_index
+                .by_path
+                .keys()
+                .filter(|path| crate::paths::has_markdown_extension(path))
+                .cloned()
+                .collect::<Vec<_>>();
             all.sort();
             return Ok((IndexNeed::All, all));
         };
@@ -10770,6 +10787,41 @@ globalThis.this = dv.current();
         /// render over many pages costs no file reads. Here the note changes
         /// on disk after the scan, and the items still report the indexed
         /// positions.
+        #[test]
+        fn pages_are_markdown_notes_only() {
+            let temp_dir = tempdir().expect("temp dir should be created");
+            let vault_root = temp_dir.path().join("vault");
+            fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+            fs::create_dir_all(vault_root.join("data")).unwrap();
+            fs::write(vault_root.join("Note.md"), "# Note\n").unwrap();
+            fs::write(vault_root.join("data/owners.csv"), "name\nBob\n").unwrap();
+            fs::write(vault_root.join("data/view.js"), "dv.paragraph(1)\n").unwrap();
+            let paths = VaultPaths::new(&vault_root);
+            scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+            let result = evaluate_dataview_js(
+                &paths,
+                "({
+                   all: dv.pages().file.path.array(),
+                   quoted: dv.pages('\"\"').file.path.array(),
+                   csv: dv.page('data/owners.csv') === undefined,
+                   missing: dv.page('Nowhere') === undefined,
+                   note: dv.page('Note')?.file.path,
+                 })",
+                Some("Note.md"),
+            )
+            .expect("evaluates");
+            assert_eq!(
+                result.value,
+                Some(serde_json::json!({
+                    "all": ["Note.md"],
+                    "quoted": ["Note.md"],
+                    "csv": true,
+                    "missing": true,
+                    "note": "Note.md",
+                }))
+            );
+        }
+
         #[test]
         fn file_lists_read_no_note_files() {
             let temp_dir = tempdir().expect("temp dir should be created");
