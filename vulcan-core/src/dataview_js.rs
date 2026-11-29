@@ -1499,15 +1499,21 @@ class DataArray {
     return this.distinct();
   }
 
+  // As Dataview: sorted by key, the first value of each run of equal keys.
   distinct(key = undefined, comparator = undefined) {
+    if (this.values.length === 0) {
+      return this;
+    }
     const { prepare, compare } = __vulcanKeyComparison(comparator);
-    const kept = [];
-    this.values.forEach((value, index, values) => {
-      const candidate = prepare(__vulcanResolveKey(value, key, index, values));
-      if (!kept.some((entry) => compare(entry.key, candidate) === 0)) {
-        kept.push({ key: candidate, value });
+    const keyed = this.values
+      .map((value, index, values) => ({ key: prepare(__vulcanResolveKey(value, key, index, values)), value, index }))
+      .sort((left, right) => compare(left.key, right.key) || left.index - right.index);
+    const kept = [keyed[0]];
+    for (let index = 1; index < keyed.length; index++) {
+      if (compare(keyed[index - 1].key, keyed[index].key) !== 0) {
+        kept.push(keyed[index]);
       }
-    });
+    }
     return new DataArray(kept.map((entry) => entry.value));
   }
 
@@ -2439,30 +2445,88 @@ function __vulcanExtreme(values, pickMax) {
   }, null);
 }
 
+// Dataview's binary arithmetic (binaryop.ts): numbers, string joining,
+// dates and durations, list and object merging. A pairing Dataview has no
+// rule for gives null rather than an error.
 function __vulcanReduceOperator(left, right, operand) {
-  const leftNumber = __vulcanToNumber(left);
-  const rightNumber = __vulcanToNumber(right);
-  switch (operand) {
-    case "+":
-      if (leftNumber != null && rightNumber != null) {
-        return leftNumber + rightNumber;
-      }
-      return `${__vulcanRenderScalar(left)}${__vulcanRenderScalar(right)}`;
-    case "-":
-      return leftNumber == null || rightNumber == null ? null : leftNumber - rightNumber;
-    case "*":
-      return leftNumber == null || rightNumber == null ? null : leftNumber * rightNumber;
-    case "/":
-      return leftNumber == null || rightNumber == null || rightNumber === 0
-        ? null
-        : leftNumber / rightNumber;
-    case "%":
-      return leftNumber == null || rightNumber == null || rightNumber === 0
-        ? null
-        : leftNumber % rightNumber;
-    default:
-      return null;
+  const isDate = (value) => value instanceof VulcanDateTime;
+  const isDuration = (value) => value instanceof VulcanDuration;
+  const isNumber = (value) => typeof value === "number";
+  if (operand === "&") return __vulcanTruthy(left) && __vulcanTruthy(right);
+  if (operand === "|") return __vulcanTruthy(left) || __vulcanTruthy(right);
+  if (isNumber(left) && isNumber(right)) {
+    switch (operand) {
+      case "+": return left + right;
+      case "-": return left - right;
+      case "*": return left * right;
+      case "/": return left / right;
+      case "%": return left % right;
+    }
   }
+  if (operand === "+" && (typeof left === "string" || typeof right === "string")) {
+    return __vulcanValueToString(left) + __vulcanValueToString(right);
+  }
+  if (operand === "*" && typeof left === "string" && isNumber(right)) return right < 0 ? "" : left.repeat(right);
+  if (operand === "*" && isNumber(left) && typeof right === "string") return left < 0 ? "" : right.repeat(left);
+  if (isDate(left) && isDate(right) && operand === "-") {
+    return left.diff(right, ["years", "months", "days", "hours", "minutes", "seconds", "milliseconds"]).normalize();
+  }
+  if (isDate(left) && isDuration(right) && (operand === "+" || operand === "-")) {
+    return operand === "+" ? left.plus(right) : left.minus(right);
+  }
+  if (isDuration(left) && isDate(right) && operand === "+") return right.plus(left);
+  if (isDuration(left) && isDuration(right) && (operand === "+" || operand === "-")) {
+    return (operand === "+" ? left.plus(right) : left.minus(right)).normalize();
+  }
+  if (isDuration(left) && isNumber(right) && (operand === "*" || operand === "/")) {
+    return left.mapUnits((amount) => (operand === "*" ? amount * right : amount / right)).normalize();
+  }
+  if (isNumber(left) && isDuration(right) && operand === "*") {
+    return right.mapUnits((amount) => amount * left).normalize();
+  }
+  if (operand === "+" && __vulcanIsListLike(left) && __vulcanIsListLike(right)) {
+    return [...__vulcanAsArray(left), ...__vulcanAsArray(right)];
+  }
+  if (operand === "+" && __vulcanIsPlainObject(left) && __vulcanIsPlainObject(right)) {
+    return Object.assign({}, left, right);
+  }
+  return null;
+}
+
+// Dataview's normalizeMarkdown: wikilinks as their text, then Markdown
+// removed as the remove-markdown package does with its defaults.
+function __vulcanNormalizeMarkdown(text) {
+  return String(text)
+    .replace(/\[\[([^\|]*?)\]\]/g, "$1")
+    .replace(/\[\[.*?\|(.*?)\]\]/, "$1")
+    .replace(/^(-\s*?|\*\s*?|_\s*?){3,}\s*/gm, "")
+    .replace(/^([\s\t]*)([\*\-\+]|\d+\.)\s+/gm, "$1")
+    .replace(/\n={2,}/g, "\n")
+    .replace(/~{3}.*\n/g, "")
+    .replace(/~~/g, "")
+    .replace(/`{3}.*\n/g, "")
+    .replace(/<[^>]*>/g, "")
+    .replace(/^[=\-]{2,}\s*$/g, "")
+    .replace(/\[\^.+?\](\: .*?$)?/g, "")
+    .replace(/\s{0,2}\[.*?\]: .*?$/g, "")
+    .replace(/\!\[(.*?)\][\[\(].*?[\]\)]/g, "$1")
+    .replace(/\[([^\]]*?)\][\[\(].*?[\]\)]/g, "$1")
+    .replace(/^\s{0,3}>\s?/gm, "")
+    .replace(/^\s{1,2}\[(.*?)\]: (\S+)( ".*?")?\s*$/g, "")
+    .replace(/^(\n)?\s{0,}#{1,6}\s+| {0,}(\n)?\s{0,}#{0,} #{0,}(\n)?\s{0,}$/gm, "$1$2$3")
+    .replace(/([\*]+)(\S)(.*?\S)??\1/g, "$2$3")
+    .replace(/(^|\W)([_]+)(\S)(.*?\S)??\2($|\W)/g, "$1$3$4$5")
+    .replace(/(`{3,})(.*?)\1/gm, "$2")
+    .replace(/`(.+?)`/g, "$1")
+    .replace(/~(.*?)~/g, "$1");
+}
+
+function __vulcanIsListLike(value) {
+  return value instanceof DataArray || Array.isArray(value);
+}
+
+function __vulcanIsPlainObject(value) {
+  return value != null && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype;
 }
 
 // Luxon's DateTime over a wall-clock time kept in UTC.
@@ -4197,10 +4261,9 @@ function buildDvFunctions(dv) {
         return __vulcanToNumber(item);
       });
     },
+    // As Dataview: Values.toString of the whole value, lists included.
     string(value) {
-      return __vulcanVectorizeUnary(value, (item) =>
-        item == null ? null : __vulcanRenderScalar(item)
-      );
+      return __vulcanValueToString(value);
     },
     // Dataview's link(): a Link to the note `path` resolves to.
     link(path, display) {
@@ -4292,11 +4355,15 @@ function buildDvFunctions(dv) {
     max(...values) {
       return __vulcanExtreme(values, true);
     },
+    // As Dataview: the values added with `+`, so durations sum to a
+    // duration and strings join; null when there are none. Null values are
+    // skipped, where Dataview stops with an error.
     sum(values) {
-      return __vulcanAsArray(values).reduce((total, item) => {
-        const number = __vulcanToNumber(item);
-        return number == null ? total : total + number;
-      }, 0);
+      if (!__vulcanIsListLike(values)) {
+        return values;
+      }
+      const items = __vulcanAsArray(values).filter((item) => item != null);
+      return items.length === 0 ? null : items.reduce((total, item) => __vulcanReduceOperator(total, item, "+"));
     },
     product(values) {
       return __vulcanAsArray(values).reduce((total, item) => {
@@ -4365,16 +4432,11 @@ function buildDvFunctions(dv) {
       return __vulcanWrapLike(value, [...__vulcanAsArray(value)].reverse());
     },
     unique(value) {
-      const seen = new Set();
-      const unique = [];
-      for (const item of __vulcanAsArray(value)) {
-        const serialized = JSON.stringify(__vulcanPlain(item));
-        if (!seen.has(serialized)) {
-          seen.add(serialized);
-          unique.push(item);
-        }
+      if (value == null) {
+        return null;
       }
-      return __vulcanWrapLike(value, unique);
+      // As Dataview: DataArray.distinct(), sorted.
+      return dv.array(__vulcanAsArray(value)).distinct().array();
     },
     flat(value, depth = 1) {
       return __vulcanWrapLike(value, __vulcanAsArray(value).flat(Number(depth ?? 1)));
@@ -4456,8 +4518,14 @@ function buildDvFunctions(dv) {
         __vulcanAsArray(values).map((item, index) => predicate(item, index))
       );
     },
-    join(values, separator = ", ") {
-      return __vulcanAsArray(values).map(__vulcanRenderScalar).join(separator);
+    // As Dataview: each value through Values.toString; a single value is
+    // itself as text.
+    join(values, separator) {
+      const between = separator == null ? ", " : String(separator);
+      if (!__vulcanIsListLike(values)) {
+        return __vulcanValueToString(values);
+      }
+      return __vulcanAsArray(values).map((item) => __vulcanValueToString(item)).join(between);
     },
     lower(value) {
       return __vulcanVectorizeUnary(value, (item) =>
@@ -4733,14 +4801,25 @@ function buildDvFunctions(dv) {
         { secondVector: false, thirdVector: false }
       );
     },
+    // As Dataview: text without Markdown. Nothing for null, a list joined
+    // with commas, a link as its display text or name.
     display(value) {
-      // As Dataview: nothing for null, a list joined with commas.
       const display = (item) => {
         if (item == null) {
           return "";
         }
-        const items = item instanceof DataArray ? item.values : item;
-        return Array.isArray(items) ? items.map(display).join(", ") : __vulcanRenderScalar(item);
+        if (__vulcanIsListLike(item)) {
+          return __vulcanAsArray(item).map(display).join(", ");
+        }
+        if (typeof item === "string") {
+          return __vulcanNormalizeMarkdown(item);
+        }
+        if (item instanceof Link) {
+          return item.display
+            ? display(item.display)
+            : __vulcanValueToString(item).replace(/\[\[.*\|(.*)\]\]/, "$1");
+        }
+        return __vulcanValueToString(item);
       };
       return display(value);
     },
@@ -13729,6 +13808,68 @@ cpu_limit_ms = 25
                     "objectKey": true,
                     "objectValue": false,
                     "linkText": false,
+                }))
+            );
+        }
+
+        /// `string`, `join`, `display`, `sum`, `unique`, and `distinct` as
+        /// Dataview's `functions.ts` and `data-array.ts` define them.
+        #[test]
+        fn dv_func_text_sum_and_distinct_follow_dataview() {
+            let temp_dir = tempdir().expect("temp dir should be created");
+            let vault_root = temp_dir.path().join("vault");
+            fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+            fs::write(vault_root.join("Note.md"), "# Note\n").unwrap();
+            let paths = VaultPaths::new(&vault_root);
+            scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+            let result = evaluate_dataview_js(
+                &paths,
+                r#"(() => {
+                  const day = dv.date("2026-01-05");
+                  const f = dv.func;
+                  return {
+                    stringDate: f.string(day),
+                    stringTime: f.string(dv.date("2026-01-05T14:30")),
+                    stringList: f.string([1, "a"]),
+                    stringNull: f.string(null),
+                    joinDates: f.join([day, dv.date("2026-02-01")]),
+                    joinOne: f.join(5),
+                    joinSeparator: f.join([1, 2], " / "),
+                    displayShown: f.display(dv.fileLink("Other", false, "Shown")),
+                    displayBare: f.display(dv.fileLink("Other")),
+                    displayMarkdown: f.display("**b** [[Other|x]] `c`"),
+                    displayList: f.display([null, "_i_"]),
+                    sumDurations: f.string(f.sum([dv.duration("1 hour"), dv.duration("30 minutes")])),
+                    sumNumbers: f.sum([1, null, 2]),
+                    sumNone: f.sum([]),
+                    sumDate: f.string(f.sum([day, dv.duration("1 day")])),
+                    unique: f.unique([3, 1, 3, 2]),
+                    distinct: dv.array([{ k: 2, n: "a" }, { k: 1, n: "b" }, { k: 2, n: "c" }]).distinct((x) => x.k).n.array(),
+                  };
+                })()"#,
+                Some("Note.md"),
+            )
+            .expect("evaluates");
+            assert_eq!(
+                result.value,
+                Some(serde_json::json!({
+                    "stringDate": "January 05, 2026",
+                    "stringTime": "2:30 PM - January 05, 2026",
+                    "stringList": "1, a",
+                    "stringNull": "\\-",
+                    "joinDates": "January 05, 2026, February 01, 2026",
+                    "joinOne": "5",
+                    "joinSeparator": "1 / 2",
+                    "displayShown": "Shown",
+                    "displayBare": "Other",
+                    "displayMarkdown": "b x c",
+                    "displayList": ", i",
+                    "sumDurations": "1 hour, 30 minutes",
+                    "sumNumbers": 3,
+                    "sumNone": null,
+                    "sumDate": "January 06, 2026",
+                    "unique": [1, 2, 3],
+                    "distinct": ["b", "a"],
                 }))
             );
         }
