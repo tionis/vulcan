@@ -99,6 +99,10 @@ pub struct DataviewJsEvalOptions {
     /// without the `execute` permission: the host commands a device granted
     /// to the skill command being run (`vulcan tool grant`).
     pub granted_host_commands: Vec<Vec<String>>,
+    /// A page universe to share with the other sessions given the same
+    /// handle, such as the notes of one site build or export. Sessions of a
+    /// different vault or permission scope load their own.
+    pub universe: Option<DataviewJsUniverse>,
 }
 
 impl std::fmt::Debug for DataviewJsEvalOptions {
@@ -113,6 +117,7 @@ impl std::fmt::Debug for DataviewJsEvalOptions {
             .field("read_only", &self.read_only)
             .field("disable_policy_hooks", &self.disable_policy_hooks)
             .field("granted_host_commands", &self.granted_host_commands)
+            .field("universe", &self.universe)
             .field(
                 "tool_registry",
                 &self.tool_registry.as_ref().map(|_| "<registered>"),
@@ -237,10 +242,13 @@ mod runtime {
     struct JsEvalState {
         paths: VaultPaths,
         current_file: Option<String>,
-        note_index: Mutex<JsNoteIndex>,
+        note_index: Arc<Mutex<JsNoteIndex>>,
         /// Universes replaced by reloads after mutations, kept so lazy page
         /// fields keep reading the snapshot their page came from.
-        retired_note_indexes: Mutex<Vec<JsNoteIndex>>,
+        retired_note_indexes: Arc<Mutex<Vec<JsNoteIndex>>>,
+        /// The page sets (generation, set) this session added, emptied when
+        /// it ends so a shared universe does not keep them.
+        own_page_sets: Mutex<Vec<(usize, usize)>>,
         periodic_config: crate::PeriodicConfig,
         inbox_config: crate::InboxConfig,
         #[cfg_attr(not(feature = "web"), allow(dead_code))]
@@ -256,6 +264,107 @@ mod runtime {
         tool_registry: Option<Arc<dyn DataviewJsToolRegistry>>,
         mutation_committer: Option<Arc<dyn DataviewJsMutationCommitter>>,
         granted_host_commands: Vec<Vec<String>>,
+    }
+
+    impl Drop for JsEvalState {
+        fn drop(&mut self) {
+            let sets = std::mem::take(
+                self.own_page_sets
+                    .get_mut()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+            if sets.is_empty() {
+                return;
+            }
+            let release = |index: &mut JsNoteIndex| {
+                for (generation, set) in &sets {
+                    if *generation == index.generation {
+                        if let Some(selection) = index.page_sets.get_mut(*set) {
+                            *selection = Vec::new();
+                        }
+                    }
+                }
+            };
+            if let Ok(mut current) = self.note_index.lock() {
+                release(&mut current);
+            }
+            if let Ok(mut retired) = self.retired_note_indexes.lock() {
+                retired.iter_mut().for_each(release);
+            }
+        }
+    }
+
+    /// A page universe several sessions share: the notes of one site build
+    /// or export, which would otherwise each load the vault's index and
+    /// hydrate the notes they read again. Only sessions of the vault and
+    /// permission scope that first used it share it; others load their own.
+    /// Rendering never writes, so the universe stays current for the whole
+    /// operation; a script that does write reloads it for every session.
+    #[derive(Clone, Default)]
+    pub struct DataviewJsUniverse(Arc<Mutex<Option<SharedUniverse>>>);
+
+    struct SharedUniverse {
+        scope: UniverseScope,
+        note_index: Arc<Mutex<JsNoteIndex>>,
+        retired: Arc<Mutex<Vec<JsNoteIndex>>>,
+    }
+
+    /// What decides which notes a session may read.
+    #[derive(PartialEq, Eq)]
+    struct UniverseScope {
+        vault_root: PathBuf,
+        permission_profile: Option<String>,
+        policy_hooks: bool,
+    }
+
+    type UniverseHandles = (Arc<Mutex<JsNoteIndex>>, Arc<Mutex<Vec<JsNoteIndex>>>);
+
+    impl DataviewJsUniverse {
+        #[must_use]
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        /// The universe for a session of `scope`, loaded with `load` when
+        /// this handle has none yet or holds another scope's.
+        fn share(
+            &self,
+            scope: UniverseScope,
+            load: impl FnOnce() -> Result<HashMap<String, NoteRecord>, DataviewJsError>,
+        ) -> Result<UniverseHandles, DataviewJsError> {
+            let mut shared = self.0.lock().map_err(|_| {
+                DataviewJsError::Message("DataviewJS universe lock poisoned".to_string())
+            })?;
+            if let Some(shared) = shared.as_ref().filter(|shared| shared.scope == scope) {
+                return Ok((Arc::clone(&shared.note_index), Arc::clone(&shared.retired)));
+            }
+            let handles = own_universe(load()?);
+            if shared.is_none() {
+                *shared = Some(SharedUniverse {
+                    scope,
+                    note_index: Arc::clone(&handles.0),
+                    retired: Arc::clone(&handles.1),
+                });
+            }
+            Ok(handles)
+        }
+    }
+
+    impl std::fmt::Debug for DataviewJsUniverse {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            let loaded = self.0.lock().is_ok_and(|shared| shared.is_some());
+            formatter
+                .debug_struct("DataviewJsUniverse")
+                .field("loaded", &loaded)
+                .finish()
+        }
+    }
+
+    fn own_universe(notes: HashMap<String, NoteRecord>) -> UniverseHandles {
+        (
+            Arc::new(Mutex::new(JsNoteIndex::new(notes, 0))),
+            Arc::new(Mutex::new(Vec::new())),
+        )
     }
 
     /// The runtime's page universe (QRY.3): every readable note with stored
@@ -6486,7 +6595,19 @@ globalThis.this = dv.current();
                     ProfilePermissionGuard::new(paths, selection)
                 }
             });
-            let note_index = load_scoped_note_index(paths, permissions.as_ref())?;
+            let load = || load_scoped_note_index(paths, permissions.as_ref());
+            let (note_index, retired_note_indexes) = match options.universe.as_ref() {
+                // An explicitly resolved profile has no name to compare.
+                Some(universe) if options.resolved_permissions.is_none() => universe.share(
+                    UniverseScope {
+                        vault_root: paths.vault_root().to_path_buf(),
+                        permission_profile: options.permission_profile.clone(),
+                        policy_hooks: !options.disable_policy_hooks,
+                    },
+                    load,
+                )?,
+                _ => own_universe(load()?),
+            };
             let sandbox = options
                 .sandbox
                 .unwrap_or(loaded_config.js_runtime.default_sandbox);
@@ -6516,8 +6637,9 @@ globalThis.this = dv.current();
             let state = Arc::new(JsEvalState {
                 paths: paths.clone(),
                 current_file: current_file.map(ToOwned::to_owned),
-                note_index: Mutex::new(JsNoteIndex::new(note_index, 0)),
-                retired_note_indexes: Mutex::new(Vec::new()),
+                note_index,
+                retired_note_indexes,
+                own_page_sets: Mutex::new(Vec::new()),
                 periodic_config: loaded_config.periodic.clone(),
                 inbox_config: loaded_config.inbox.clone(),
                 web_config: loaded_config.web.clone(),
@@ -6892,6 +7014,7 @@ globalThis.this = dv.current();
                             .map_err(|error| Exception::throw_message(&ctx, &error.to_string()))?;
                     let pages = lazy_pages_for_paths(&note_index, &selected);
                     note_index.page_sets.push(selected);
+                    record_page_set(&lazy_pages_state, &note_index);
                     to_json_string(
                         &ctx,
                         serde_json::json!({
@@ -6923,6 +7046,7 @@ globalThis.this = dv.current();
                         return to_json_string(&ctx, serde_json::json!({ "page": null }));
                     };
                     note_index.page_sets.push(vec![resolved]);
+                    record_page_set(&single_lazy_state, &note_index);
                     to_json_string(
                         &ctx,
                         serde_json::json!({
@@ -9634,6 +9758,13 @@ globalThis.this = dv.current();
     enum LazyField {
         Value(Value),
         Json(String),
+    }
+
+    /// Note the page set just added to `note_index` as `state`'s.
+    fn record_page_set(state: &JsEvalState, note_index: &JsNoteIndex) {
+        if let Ok(mut own) = state.own_page_sets.lock() {
+            own.push((note_index.generation, note_index.page_sets.len() - 1));
+        }
     }
 
     /// One lazy file field of a page from a lazy page set, hydrating the
@@ -13965,5 +14096,5 @@ shell = "allow"
 
 pub use runtime::{
     evaluate_dataview_js, evaluate_dataview_js_query, evaluate_dataview_js_with_options,
-    DataviewJsSession,
+    DataviewJsSession, DataviewJsUniverse,
 };

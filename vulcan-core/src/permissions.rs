@@ -743,6 +743,7 @@ __vulcanPolicyHandler(__vulcanPolicyInput);\n",
                 tool_registry: None,
                 mutation_committer: None,
                 granted_host_commands: Vec::new(),
+                universe: None,
             },
         )
         .map_err(|error| PermissionError::PolicyHookFailed {

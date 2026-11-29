@@ -104,6 +104,8 @@ pub struct VaultHtmlRenderer {
     note_index: Option<HashMap<String, NoteRecord>>,
     resolver_documents: Option<Vec<ResolverDocument>>,
     guarded: bool,
+    /// Shared by the `DataviewJS` sessions of every note this renders.
+    js_universe: crate::DataviewJsUniverse,
 }
 
 #[derive(Debug, Default)]
@@ -122,6 +124,7 @@ struct HtmlRenderEnvironment<'a> {
     permission_profile: Option<&'a str>,
     raw_html_policy: HtmlRawHtmlPolicy,
     max_embed_depth: usize,
+    js_universe: &'a crate::DataviewJsUniverse,
 }
 
 #[derive(Debug, Clone)]
@@ -162,6 +165,7 @@ impl VaultHtmlRenderer {
             note_index,
             resolver_documents,
             guarded: guard.is_some(),
+            js_universe: crate::DataviewJsUniverse::new(),
         }
     }
 
@@ -187,6 +191,7 @@ impl VaultHtmlRenderer {
             permission_profile: options.permission_profile,
             raw_html_policy: options.raw_html_policy,
             max_embed_depth: options.max_embed_depth.max(1),
+            js_universe: &self.js_universe,
         };
         let mut state = HtmlRenderState::default();
         render_html_internal(
@@ -341,6 +346,7 @@ fn render_markdown_with_replacements(
         permission_profile: env.permission_profile,
         dataview_js: env.dataview_js_policy,
         deterministic: env.deterministic,
+        js_universe: Some(env.js_universe),
     };
     for region in evaluate_dynamic_regions(&ctx, source_path, source, parsed, diagnostics) {
         let replacement = render_dynamic_outcome_html(

@@ -112,6 +112,8 @@ pub(crate) struct DynamicContentContext<'a> {
     /// Reject wall-clock time in `static` `DataviewJS`, so rebuilds produce
     /// the same output.
     pub deterministic: bool,
+    /// The page universe the renderer's `DataviewJS` sessions share.
+    pub js_universe: Option<&'a crate::DataviewJsUniverse>,
 }
 
 /// The evaluated result of one dynamic region.
@@ -771,7 +773,12 @@ fn evaluate_dataview_js_block(
 /// Evaluation options for the render's `DataviewJS` policy; `None` when it
 /// is off. Renders are always read-only.
 fn dataview_js_options(ctx: &DynamicContentContext<'_>) -> Option<crate::DataviewJsEvalOptions> {
-    render_policy_options(ctx.dataview_js, ctx.permission_profile, ctx.deterministic)
+    render_policy_options(ctx.dataview_js, ctx.permission_profile, ctx.deterministic).map(
+        |options| crate::DataviewJsEvalOptions {
+            universe: ctx.js_universe.cloned(),
+            ..options
+        },
+    )
 }
 
 /// The `DataviewJS` options a render with `policy` evaluates with; `None`
@@ -967,6 +974,7 @@ pub struct EvaluatedMarkdownRenderer {
     note_index: std::cell::OnceCell<Option<HashMap<String, NoteRecord>>>,
     resolver_documents: std::cell::OnceCell<Vec<ResolverDocument>>,
     guarded: bool,
+    js_universe: crate::DataviewJsUniverse,
 }
 
 /// How deep note embeds nest before the renderer stops transcluding, as in
@@ -984,6 +992,7 @@ impl EvaluatedMarkdownRenderer {
             note_index: std::cell::OnceCell::new(),
             resolver_documents: std::cell::OnceCell::new(),
             guarded: guard.is_some(),
+            js_universe: crate::DataviewJsUniverse::new(),
         }
     }
 
@@ -1042,6 +1051,7 @@ impl EvaluatedMarkdownRenderer {
             permission_profile: options.permission_profile,
             dataview_js: options.dataview_js,
             deterministic: options.deterministic,
+            js_universe: Some(&self.js_universe),
         };
         let mut diagnostics = Vec::new();
         let mut regions =
@@ -1132,6 +1142,7 @@ impl EvaluatedMarkdownRenderer {
             permission_profile: options.permission_profile,
             dataview_js: options.dataview_js,
             deterministic: options.deterministic,
+            js_universe: Some(&self.js_universe),
         };
         let mut regions = Vec::new();
         push_script_regions(
@@ -1210,6 +1221,7 @@ impl EvaluatedMarkdownRenderer {
             permission_profile: options.permission_profile,
             dataview_js: options.dataview_js,
             deterministic: options.deterministic,
+            js_universe: Some(&self.js_universe),
         };
         let mut diagnostics = Vec::new();
         let mut replacements = rendered_inline_fields(&parsed)
@@ -2628,6 +2640,30 @@ mod tests {
         let on = render_evaluated_markdown(&paths, source, &options).markdown;
         assert!(on.contains("x = 2 → 2\nx * 3 → 6  # six"), "{on}");
         assert!(on.contains("Total 1,000 + 1 = 1,001"), "{on}");
+    }
+
+    #[test]
+    fn a_renderers_notes_share_one_dataviewjs_universe() {
+        let (_temp_dir, paths, _) = build_vault();
+        let source = "```dataviewjs\ndv.paragraph(dv.pages().file.lists.length)\n```\n";
+        let options = EvaluatedMarkdownOptions {
+            source_path: Some("Home.md"),
+            dataview_js: DataviewJsRenderPolicy::On,
+            ..EvaluatedMarkdownOptions::default()
+        };
+        let renderer = EvaluatedMarkdownRenderer::load(&paths, None);
+        let before = crate::work_counters::snapshot();
+        let first = renderer.render(source, &options).markdown;
+        let between = crate::work_counters::snapshot();
+        let second = renderer.render(source, &options).markdown;
+        let after = crate::work_counters::snapshot();
+        assert_eq!(first, second);
+        assert_eq!(
+            first,
+            render_evaluated_markdown(&paths, source, &options).markdown
+        );
+        assert!((between - before).hydrated_notes > 0);
+        assert_eq!((after - between).hydrated_notes, 0, "{first}");
     }
 
     #[test]

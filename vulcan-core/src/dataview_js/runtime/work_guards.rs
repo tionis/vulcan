@@ -292,6 +292,69 @@ fn kept_pages_and_list_items_take_bounded_heap() {
     assert!(failures.is_empty(), "{}\n{report}", failures.join("\n"));
 }
 
+/// Sessions given one universe load the index once and hydrate each note
+/// once between them, render what unshared sessions render, and leave no
+/// page sets behind; a session of another permission scope loads its own.
+#[test]
+fn sessions_sharing_a_universe_load_and_hydrate_once() {
+    let (_dir, paths) = journal_vault(40);
+    std::fs::write(
+        paths.vault_root().join(".vulcan/config.toml"),
+        "[permissions.profiles.projects]\nread = { allow = [\"folder:Projects/**\"] }\n",
+    )
+    .unwrap();
+    let script = DASHBOARDS[0].1;
+    let render = |options: DataviewJsEvalOptions| {
+        let before = snapshot();
+        let session = DataviewJsSession::new(&paths, Some("Dashboard.md"), options)
+            .expect("session should open");
+        let outputs = session.evaluate_block(script).expect("renders").outputs;
+        drop(session);
+        (outputs, snapshot() - before)
+    };
+    let (alone, alone_work) = render(DataviewJsEvalOptions::default());
+    assert_eq!(alone_work.hydrated_notes, 40);
+
+    let universe = DataviewJsUniverse::new();
+    let shared = || DataviewJsEvalOptions {
+        universe: Some(universe.clone()),
+        ..DataviewJsEvalOptions::default()
+    };
+    let (first, first_work) = render(shared());
+    let (second, second_work) = render(shared());
+    assert_eq!(first, alone);
+    assert_eq!(second, alone);
+    assert_eq!(first_work.hydrated_notes, 40);
+    assert_eq!(second_work.hydrated_notes, 0);
+    assert!(
+        second_work.allocated_bytes * 5 < first_work.allocated_bytes * 4,
+        "{first_work:?} then {second_work:?}"
+    );
+    {
+        let shared = universe.0.lock().unwrap();
+        let index = shared.as_ref().unwrap().note_index.lock().unwrap();
+        assert!(!index.page_sets.is_empty());
+        assert!(index.page_sets.iter().all(Vec::is_empty), "page sets kept");
+    }
+
+    // Another scope sees only its own notes, through the same handle.
+    let session = DataviewJsSession::new(
+        &paths,
+        None,
+        DataviewJsEvalOptions {
+            permission_profile: Some("projects".to_string()),
+            universe: Some(universe.clone()),
+            ..DataviewJsEvalOptions::default()
+        },
+    )
+    .expect("session should open");
+    let count = session.evaluate("dv.pages().length").expect("evaluates");
+    assert_eq!(count.value, Some(serde_json::json!(PROJECTS)));
+    drop(session);
+    let (third, _) = render(shared());
+    assert_eq!(third, alone);
+}
+
 /// Listing pages costs the same once their notes are hydrated: page objects
 /// leave out the fields hydration fills in, so must not compute them.
 #[test]

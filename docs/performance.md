@@ -52,6 +52,12 @@ In the runtime's heap a lazy page takes about 8 KB and a revived list item about
 that reads every list item of a 50-year journal (441,000 items) needs over 1 GB, which is why
 `js_runtime.memory_limit_mb` defaults to 2048 and `js_runtime.default_timeout_seconds` to 120.
 
+A site build or an export renders many notes with one renderer, and the DataviewJS sessions of
+its notes share one page universe: the vault's index loads once and each note is hydrated once for
+the whole operation instead of once per note that has a script
+(`sessions_sharing_a_universe_load_and_hydrate_once`). Each session still has its own JavaScript
+context, and a session with another permission profile loads its own universe.
+
 Timings cannot run in CI, so deterministic tests count the work instead. The guards in
 `vulcan-core/src/dataview_js/runtime/work_guards.rs` render the four dashboards on generated
 journals of three sizes and check, per note, the Rust bytes allocated, the JSON values and bytes
