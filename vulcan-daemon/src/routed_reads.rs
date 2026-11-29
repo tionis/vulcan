@@ -17,6 +17,7 @@ use vulcan_app::routed::dql::{run_dql, DqlRequest};
 use vulcan_app::routed::graph::{GraphAnswer, GraphRequest, RetainedGraph};
 use vulcan_app::routed::ls::{run_ls, LsRequest, LsWire};
 use vulcan_app::routed::query::{run_query, QueryRequest};
+use vulcan_app::routed::render::RetainedJsUniverses;
 use vulcan_app::routed::search;
 use vulcan_app::routed::tasks::{RetainedTasks, TasksQueryRequest};
 use vulcan_app::routed::wire::QueryReportWire;
@@ -46,6 +47,7 @@ pub struct RoutedVault {
     session: NoteStoreSession,
     graph: RetainedGraph,
     tasks: RetainedTasks,
+    js_universes: RetainedJsUniverses,
 }
 
 impl RoutedVault {
@@ -60,6 +62,7 @@ impl RoutedVault {
             session: NoteStoreSession::new(paths.clone()),
             graph: RetainedGraph::default(),
             tasks: RetainedTasks::default(),
+            js_universes: RetainedJsUniverses::default(),
             paths,
             tracker,
             permissions_profile,
@@ -71,6 +74,16 @@ impl RoutedVault {
     /// The retained note-store session REST reads are served from.
     pub(crate) fn session(&self) -> &NoteStoreSession {
         &self.session
+    }
+
+    /// The `DataviewJS` universe a REST render under `guard` shares, kept
+    /// while the cache is unchanged.
+    pub(crate) fn js_universe(
+        &self,
+        guard: &ProfilePermissionGuard,
+    ) -> Option<vulcan_core::DataviewJsUniverse> {
+        self.js_universes
+            .universe(&self.session, &self.paths, Some(guard.profile_name()))
     }
 
     /// The retained graph REST graph reports are served from.

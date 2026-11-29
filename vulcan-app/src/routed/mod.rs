@@ -11,6 +11,7 @@ pub mod graph;
 pub mod ls;
 pub mod note;
 pub mod query;
+pub mod render;
 pub mod search;
 pub mod tasks;
 pub mod wire;

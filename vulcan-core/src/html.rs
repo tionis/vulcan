@@ -169,6 +169,14 @@ impl VaultHtmlRenderer {
         }
     }
 
+    /// Share `universe` with the `DataviewJS` sessions of this render, for
+    /// a host that keeps one across requests while the cache is unchanged.
+    #[must_use]
+    pub fn with_js_universe(mut self, universe: crate::DataviewJsUniverse) -> Self {
+        self.js_universe = universe;
+        self
+    }
+
     /// # Panics
     ///
     /// Panics when `options.guard` is set but the renderer was loaded without

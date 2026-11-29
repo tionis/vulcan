@@ -996,6 +996,14 @@ impl EvaluatedMarkdownRenderer {
         }
     }
 
+    /// Share `universe` with the `DataviewJS` sessions of this render, for
+    /// a host that keeps one across requests while the cache is unchanged.
+    #[must_use]
+    pub fn with_js_universe(mut self, universe: crate::DataviewJsUniverse) -> Self {
+        self.js_universe = universe;
+        self
+    }
+
     /// Render `source` with every dynamic region replaced by its evaluated
     /// result as Markdown. Static content is left byte-for-byte unchanged.
     ///

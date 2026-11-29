@@ -31,13 +31,13 @@ use vulcan_core::{
     expected_periodic_note_path, load_vault_config, match_periodic_note_path, parse_document,
     parse_dql_with_diagnostics, period_range_for_date, query_backlinks,
     query_backlinks_with_filter, query_links_with_filter, query_note_link_confidence_with_filter,
-    render_evaluated_markdown, render_vault_html, resolve_link, resolve_note_reference,
-    resolve_note_reference_with_filter, resolve_permission_profile, BacklinkRecord,
-    DataviewJsRenderPolicy, DoctorByteRange, DoctorDiagnosticIssue, EvaluatedMarkdownOptions,
+    resolve_link, resolve_note_reference, resolve_note_reference_with_filter,
+    resolve_permission_profile, BacklinkRecord, DataviewJsRenderPolicy, DoctorByteRange,
+    DoctorDiagnosticIssue, EvaluatedMarkdownOptions, EvaluatedMarkdownRenderer,
     GraphConfidenceBreakdown, GraphQueryError, LinkResolutionProblem, NoteLineSpan, NoteMatchKind,
     ParsedDocument, PeriodicConfig, PermissionFilter, PermissionGuard, PluginEvent,
     ProfilePermissionGuard, RefactorChange, RenderDiagnostic, ResolverDocument, ResolverLink,
-    VaultConfig, VaultPaths,
+    VaultConfig, VaultHtmlRenderer, VaultPaths,
 };
 
 #[derive(Debug, Clone)]
@@ -519,6 +519,18 @@ pub fn read_note(
     paths: &VaultPaths,
     options: NoteGetOptions<'_>,
 ) -> Result<NoteGetReport, AppError> {
+    read_note_with_universe(paths, options, None)
+}
+
+/// [`read_note`], with evaluated `DataviewJS` blocks sharing `js_universe`:
+/// a long-lived host passes the universe it keeps for the reader's scope
+/// ([`crate::routed::render::RetainedJsUniverses`]), so a render does not
+/// load the vault's index and hydrate its notes again.
+pub fn read_note_with_universe(
+    paths: &VaultPaths,
+    options: NoteGetOptions<'_>,
+    js_universe: Option<vulcan_core::DataviewJsUniverse>,
+) -> Result<NoteGetReport, AppError> {
     let _read_guard = vulcan_core::ordinary_write::acquire_consistent_ordinary_read(paths)
         .map_err(|error| AppError::operation_with_code(error.code, error.message))?;
     let NoteGetOptions {
@@ -570,6 +582,7 @@ pub fn read_note(
             dataview_js,
             guard,
         },
+        js_universe,
     );
 
     let frontmatter = parsed
@@ -622,12 +635,16 @@ fn render_note_selection(
     content: &str,
     source_path: Option<&str>,
     render: NoteSelectionRender<'_>,
+    js_universe: Option<vulcan_core::DataviewJsUniverse>,
 ) -> (String, Vec<RenderDiagnostic>) {
     let permission_profile = render.guard.map(PermissionGuard::profile_name);
     match render.mode {
         NoteReadMode::Markdown if render.evaluate => {
-            let evaluated = render_evaluated_markdown(
-                paths,
+            let mut renderer = EvaluatedMarkdownRenderer::load(paths, render.guard);
+            if let Some(universe) = js_universe {
+                renderer = renderer.with_js_universe(universe);
+            }
+            let evaluated = renderer.render(
                 content,
                 &EvaluatedMarkdownOptions {
                     source_path,
@@ -641,8 +658,11 @@ fn render_note_selection(
         }
         NoteReadMode::Markdown => (content.to_string(), Vec::new()),
         NoteReadMode::Html => {
-            let rendered = render_vault_html(
-                paths,
+            let mut html_renderer = VaultHtmlRenderer::load_with_guard(paths, render.guard);
+            if let Some(universe) = js_universe {
+                html_renderer = html_renderer.with_js_universe(universe);
+            }
+            let rendered = html_renderer.render(
                 content,
                 &HtmlRenderOptions {
                     source_path,

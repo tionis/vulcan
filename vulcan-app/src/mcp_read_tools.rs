@@ -19,8 +19,8 @@ use crate::mcp_protocol::{
 };
 use crate::notes::{
     build_note_info_report,
-    check_read_markdown_source_access as app_check_read_markdown_source_access, read_note,
-    read_note_outline, NoteGetOptions, NoteGetReport, NoteInfoReport, NoteOutlineReport,
+    check_read_markdown_source_access as app_check_read_markdown_source_access, read_note_outline,
+    read_note_with_universe, NoteGetOptions, NoteGetReport, NoteInfoReport, NoteOutlineReport,
     NoteReadMode,
 };
 use crate::periodic::{
@@ -334,8 +334,20 @@ pub fn note_get(
     guard: &ProfilePermissionGuard,
     args: &McpNoteGetArgs,
 ) -> Result<NoteGetReport, McpMethodError> {
+    note_get_with_universe(paths, guard, args, None)
+}
+
+/// [`note_get`] for a long-lived host, whose evaluated `DataviewJS` blocks
+/// share the universe it keeps for the caller's scope
+/// ([`crate::routed::render::RetainedJsUniverses`]).
+pub fn note_get_with_universe(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    args: &McpNoteGetArgs,
+    js_universe: Option<vulcan_core::DataviewJsUniverse>,
+) -> Result<NoteGetReport, McpMethodError> {
     check_read_markdown_source_access(paths, guard, &args.note)?;
-    read_note(
+    read_note_with_universe(
         paths,
         NoteGetOptions {
             note: &args.note,
@@ -352,6 +364,7 @@ pub fn note_get(
             dataview_js: parse_dataview_js_policy(paths, args.dataview_js.as_deref())?,
             guard: Some(guard),
         },
+        js_universe,
     )
     .map_err(|error| McpMethodError::tool(error.to_string()))
 }

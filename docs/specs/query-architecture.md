@@ -298,6 +298,20 @@ candidate SQL carries no permission clause (candidates are filtered by universe 
 hydration keeps incoming links whose source is in the universe instead of scoping them in SQL
 (whose plan probed every permitted note's links: 250 ms for a 50-note page at 10K).
 
+**`DataviewJS` universes.** A rendered note's `DataviewJS` blocks read their own page universe
+(`DataviewJsUniverse`: every readable note's stored fields, file objects hydrated on demand), which
+a one-shot render loads for each request. A host keeps one per permission profile name in
+`vulcan_app::routed::render::RetainedJsUniverses` and passes it to the renderers
+(`with_js_universe`); the daemon's REST `note_get` does. A universe is reused while the store
+clock, the effective vault configuration, and the profile's resolved definition are unchanged, and
+is never kept for a profile with a policy hook, whose decisions can change without the cache
+changing. The clock is read before the universe loads, so a write racing the load causes an extra
+reload rather than a stale universe under the newer key. Page selections a session returns are
+released when it ends, and the universe drops them once no session holds one, so it does not grow
+per request. Hydration still reads the cache when a page is first used, as in a one-shot render: a
+write committed during a request can reach that request's later hydrations, and the next request
+loads a fresh universe.
+
 Session lookups decide candidates on the request's thread: a host serving concurrent requests
 already uses its cores, and per-request fan-out only queued requests behind each other (eight
 readers at 10K: p95 60 ms with fan-out, 32 ms without).

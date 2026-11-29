@@ -330,12 +330,26 @@ fn sessions_sharing_a_universe_load_and_hydrate_once() {
         second_work.allocated_bytes * 5 < first_work.allocated_bytes * 4,
         "{first_work:?} then {second_work:?}"
     );
-    {
-        let shared = universe.0.lock().unwrap();
-        let index = shared.as_ref().unwrap().note_index.lock().unwrap();
-        assert!(!index.page_sets.is_empty());
-        assert!(index.page_sets.iter().all(Vec::is_empty), "page sets kept");
-    }
+    // Released page sets are dropped once no session holds one, so a
+    // universe kept across requests does not grow with each render.
+    assert_eq!(universe.page_set_count(), 0, "page sets kept");
+    let holder = DataviewJsSession::new(&paths, Some("Dashboard.md"), shared())
+        .expect("session should open");
+    holder
+        .evaluate("globalThis.kept = dv.pages(); kept.length")
+        .expect("evaluates");
+    let (while_held, _) = render(shared());
+    assert_eq!(while_held, alone);
+    assert!(
+        universe.page_set_count() > 0,
+        "a live session's set dropped"
+    );
+    let tags = holder
+        .evaluate("kept.map((page) => page.file.tags.length).length")
+        .expect("a held set still hydrates");
+    assert!(tags.value.is_some());
+    drop(holder);
+    assert_eq!(universe.page_set_count(), 0, "page sets kept");
 
     // Another scope sees only its own notes, through the same handle.
     let session = DataviewJsSession::new(

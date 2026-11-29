@@ -281,8 +281,14 @@ mod runtime {
                     if *generation == index.generation {
                         if let Some(selection) = index.page_sets.get_mut(*set) {
                             *selection = Vec::new();
+                            index.live_page_sets = index.live_page_sets.saturating_sub(1);
                         }
                     }
+                }
+                // With no session holding a set, none is referenced any
+                // more, so a long-lived universe does not grow per request.
+                if index.live_page_sets == 0 {
+                    index.page_sets.clear();
                 }
             };
             if let Ok(mut current) = self.note_index.lock() {
@@ -325,6 +331,36 @@ mod runtime {
             Self::default()
         }
 
+        /// Whether a session has loaded this universe's notes yet.
+        #[must_use]
+        pub fn is_loaded(&self) -> bool {
+            self.0.lock().is_ok_and(|shared| shared.is_some())
+        }
+
+        /// Whether `other` is a handle to this same universe.
+        #[must_use]
+        pub fn same(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+
+        /// The page sets the loaded universe holds, released or not.
+        #[cfg(test)]
+        fn page_set_count(&self) -> usize {
+            self.0
+                .lock()
+                .ok()
+                .and_then(|shared| {
+                    shared.as_ref().and_then(|shared| {
+                        shared
+                            .note_index
+                            .lock()
+                            .ok()
+                            .map(|index| index.page_sets.len())
+                    })
+                })
+                .unwrap_or(0)
+        }
+
         /// The universe for a session of `scope`, loaded with `load` when
         /// this handle has none yet or holds another scope's.
         fn share(
@@ -352,10 +388,9 @@ mod runtime {
 
     impl std::fmt::Debug for DataviewJsUniverse {
         fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            let loaded = self.0.lock().is_ok_and(|shared| shared.is_some());
             formatter
                 .debug_struct("DataviewJsUniverse")
-                .field("loaded", &loaded)
+                .field("loaded", &self.is_loaded())
                 .finish()
         }
     }
@@ -380,6 +415,8 @@ mod runtime {
         /// Page selections returned with lazy file fields; the first lazy
         /// read in a selection hydrates all of it.
         page_sets: Vec<Vec<String>>,
+        /// How many of `page_sets` a live session still holds.
+        live_page_sets: usize,
         /// Link resolution over this universe, built on first use.
         resolver: Option<crate::resolver::ResolverIndex>,
     }
@@ -407,6 +444,7 @@ mod runtime {
                 complete: false,
                 generation,
                 page_sets: Vec::new(),
+                live_page_sets: 0,
                 resolver: None,
             }
         }
@@ -7766,7 +7804,7 @@ globalThis._error = undefined;
                             .map_err(|error| Exception::throw_message(&ctx, &error.to_string()))?;
                     let pages = lazy_pages_for_paths(&note_index, &selected);
                     note_index.page_sets.push(selected);
-                    record_page_set(&lazy_pages_state, &note_index);
+                    record_page_set(&lazy_pages_state, &mut note_index);
                     to_json_string(
                         &ctx,
                         serde_json::json!({
@@ -7802,7 +7840,7 @@ globalThis._error = undefined;
                         return to_json_string(&ctx, serde_json::json!({ "page": null }));
                     };
                     note_index.page_sets.push(vec![resolved]);
-                    record_page_set(&single_lazy_state, &note_index);
+                    record_page_set(&single_lazy_state, &mut note_index);
                     to_json_string(
                         &ctx,
                         serde_json::json!({
@@ -10536,9 +10574,10 @@ globalThis._error = undefined;
     }
 
     /// Note the page set just added to `note_index` as `state`'s.
-    fn record_page_set(state: &JsEvalState, note_index: &JsNoteIndex) {
+    fn record_page_set(state: &JsEvalState, note_index: &mut JsNoteIndex) {
         if let Ok(mut own) = state.own_page_sets.lock() {
             own.push((note_index.generation, note_index.page_sets.len() - 1));
+            note_index.live_page_sets += 1;
         }
     }
 
