@@ -5,3 +5,4 @@
 //! synchronous and network-free; sources and replicas live in `vulcan-app`.
 
 pub mod contentline;
+pub mod ical;
