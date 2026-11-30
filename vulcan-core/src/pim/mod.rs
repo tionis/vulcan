@@ -6,6 +6,7 @@
 
 pub mod bases;
 pub mod contentline;
+pub mod full_calendar;
 pub mod ical;
 pub mod identity;
 pub mod occurrences;

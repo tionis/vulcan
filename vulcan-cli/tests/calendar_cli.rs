@@ -759,3 +759,50 @@ fn starter_event_and_person_types_validate_vault_records() {
     );
     assert_eq!(again["installed"], serde_json::json!([]));
 }
+
+#[test]
+fn full_calendar_notes_and_settings_are_adapted() {
+    let vault = TempDir::new().expect("temp dir");
+    let root_path = vault.path();
+    std::fs::create_dir_all(root_path.join(".obsidian/plugins/full-calendar")).expect("dir");
+    std::fs::create_dir_all(root_path.join(".vulcan")).expect("dir");
+    std::fs::write(
+        root_path.join(".obsidian/plugins/full-calendar/data.json"),
+        r#"{"calendarSources":[{"type":"local","name":"Personal","directory":"Calendar"},{"type":"ical","name":"Holidays","url":"https://feeds.example.invalid/h.ics"}]}"#,
+    )
+    .expect("settings");
+    std::fs::create_dir_all(root_path.join("Calendar")).expect("dir");
+    std::fs::write(
+        root_path.join("Calendar/(Every MON) Standup.md"),
+        "---\ntitle: Standup\ntype: recurring\ndaysOfWeek: [M]\nstartRecur: 2026-12-07\nallDay: false\nstartTime: \"09:00\"\nendTime: \"09:15\"\nskipDates: [2026-12-14]\n---\n",
+    )
+    .expect("note");
+    let root = root_path.to_str().expect("utf-8 path");
+    let run = |args: &[&str]| {
+        let mut command = vulcan();
+        command
+            .args(["--vault", root, "--output", "json"])
+            .args(args);
+        command.assert()
+    };
+    run(&["index", "scan"]).success();
+
+    let listed = json(&run(&["calendar", "full-calendar", "list"]).success());
+    assert_eq!(listed[0]["native"]["set"]["rrule"], "FREQ=WEEKLY;BYDAY=MO");
+    assert_eq!(
+        listed[0]["native"]["set"]["exdates"],
+        serde_json::json!(["2026-12-14"])
+    );
+
+    let imported = json(&run(&["calendar", "full-calendar", "import-settings"]).success());
+    assert_eq!(imported["imported"][0]["route"], "holidays");
+    run(&["integration", "validate"]).success();
+
+    run(&["calendar", "full-calendar", "migrate", "--no-commit"]).success();
+    let text =
+        std::fs::read_to_string(root_path.join("Calendar/(Every MON) Standup.md")).expect("note");
+    assert!(
+        text.contains("type: event") && !text.contains("daysOfWeek"),
+        "{text}"
+    );
+}

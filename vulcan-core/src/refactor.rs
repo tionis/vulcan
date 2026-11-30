@@ -476,6 +476,22 @@ pub fn plan_update_note_property(
     key: &str,
     update: &dyn Fn(&serde_json::Value) -> Option<serde_json::Value>,
 ) -> Result<RefactorWritePlan, RefactorError> {
+    plan_update_note_properties(paths, note_identifier, &|frontmatter| {
+        update(frontmatter).map(|value| vec![(key.to_string(), value)])
+    })
+}
+
+/// Derives `(key, value)` changes from a note's frontmatter, or `None`.
+pub type PropertiesUpdate<'a> =
+    dyn Fn(&serde_json::Value) -> Option<Vec<(String, serde_json::Value)>> + 'a;
+
+/// Like [`plan_update_note_property`] for several keys at once: `update`
+/// returns `(key, value)` pairs (`null` removes the key) applied together.
+pub fn plan_update_note_properties(
+    paths: &VaultPaths,
+    note_identifier: &str,
+    update: &PropertiesUpdate<'_>,
+) -> Result<RefactorWritePlan, RefactorError> {
     let _lock = acquire_write_lock(paths)?;
     ensure_no_pending_ordinary_write_batch(paths)?;
     let note = resolve_note_reference(paths, note_identifier)?;
@@ -490,24 +506,51 @@ pub fn plan_update_note_property(
         .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
     let plans = match update(&frontmatter) {
         None => Vec::new(),
-        Some(value) => {
-            let desired =
-                if value.is_null() {
+        Some(changes) => {
+            let mut yaml_changes = Vec::with_capacity(changes.len());
+            let mut described = Vec::with_capacity(changes.len());
+            for (key, value) in &changes {
+                let before = frontmatter
+                    .get(key)
+                    .map_or_else(|| "(unset)".to_string(), ToString::to_string);
+                let after = if value.is_null() {
+                    "(removed)".to_string()
+                } else {
+                    value.to_string()
+                };
+                if before != after {
+                    described.push(RefactorChange {
+                        before: format!("{key}: {before}"),
+                        after: format!("{key}: {after}"),
+                    });
+                }
+            }
+            for (key, value) in changes {
+                let value = if value.is_null() {
                     None
                 } else {
                     Some(yaml_serde::to_value(&value).map_err(|error| {
                         RefactorError::Io(std::io::Error::other(error.to_string()))
                     })?)
                 };
-            match plan_set_note_property_replacement(&source, &path, key, desired.as_ref())? {
-                Some((edit, changes)) => build_file_plan(&path, &source, &[edit], changes)
+                yaml_changes.push((key, value));
+            }
+            let updated = patch_frontmatter_source(&source, &path, &yaml_changes)?;
+            if updated == source {
+                Vec::new()
+            } else {
+                let edit = TextEdit {
+                    start: 0,
+                    end: source.len(),
+                    replacement: updated,
+                };
+                build_file_plan(&path, &source, &[edit], described)
                     .into_iter()
-                    .collect(),
-                None => Vec::new(),
+                    .collect()
             }
         }
     };
-    write_plan(paths, "update_note_property", plans)
+    write_plan(paths, "update_note_properties", plans)
 }
 
 /// Apply a property set or unset to all notes that match the given query filters.

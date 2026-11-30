@@ -7585,6 +7585,28 @@ pub enum IntegrationBindingCommand {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum CalendarFullCalendarCommand {
+    #[command(about = "List the event notes of its local calendars and their native form")]
+    List,
+    #[command(
+        about = "Rewrite its local event notes to the native `event` keys (it stops reading them)"
+    )]
+    Migrate {
+        #[arg(long, help = "Show what would change")]
+        dry_run: bool,
+        #[arg(long, help = "Suppress auto-commit for this invocation")]
+        no_commit: bool,
+    },
+    #[command(
+        about = "Import its iCal and CalDAV calendars as calendar sources (never credentials)"
+    )]
+    ImportSettings {
+        #[arg(long, help = "Show what would be imported")]
+        dry_run: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum CalendarTypesCommand {
     #[command(
         about = "Write `event.md` and `person.md` into the mdbase types folder; existing files are kept"
@@ -7663,6 +7685,11 @@ pub enum CalendarCommand {
         dry_run: bool,
         #[arg(long, help = "Suppress auto-commit for this invocation")]
         no_commit: bool,
+    },
+    #[command(about = "Read, migrate, and import the Full Calendar Remastered plugin's calendars")]
+    FullCalendar {
+        #[command(subcommand)]
+        command: CalendarFullCalendarCommand,
     },
     #[command(about = "Install the starter mdbase `event` and `person` types")]
     Types {

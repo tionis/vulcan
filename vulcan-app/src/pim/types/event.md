@@ -39,6 +39,10 @@ schema:
         type: string
         pattern: '^FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)(;[A-Z]+=[A-Za-z0-9,+-]+)*$'
         description: A simple RFC 5545 RRULE. Vault-owned series have no overrides; give a changed occurrence its own event note.
+      exdates:
+        type: array
+        items: {type: string, format: date}
+        description: Days the series skips (YYYY-MM-DD).
       status:
         enum: [confirmed, tentative, cancelled]
 ---

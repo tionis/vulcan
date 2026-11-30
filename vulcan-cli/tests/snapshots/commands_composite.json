@@ -20952,6 +20952,75 @@
             "subcommands": []
           },
           {
+            "about": "Read, migrate, and import the Full Calendar Remastered plugin's calendars",
+            "name": "full-calendar",
+            "options": [],
+            "subcommands": [
+              {
+                "about": "List the event notes of its local calendars and their native form",
+                "name": "list",
+                "options": [],
+                "subcommands": []
+              },
+              {
+                "about": "Rewrite its local event notes to the native `event` keys (it stops reading them)",
+                "name": "migrate",
+                "options": [
+                  {
+                    "help": "Show what would change",
+                    "id": "dry_run",
+                    "long": "dry-run",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "DRY_RUN"
+                    ]
+                  },
+                  {
+                    "help": "Suppress auto-commit for this invocation",
+                    "id": "no_commit",
+                    "long": "no-commit",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "NO_COMMIT"
+                    ]
+                  }
+                ],
+                "subcommands": []
+              },
+              {
+                "about": "Import its iCal and CalDAV calendars as calendar sources (never credentials)",
+                "name": "import-settings",
+                "options": [
+                  {
+                    "help": "Show what would be imported",
+                    "id": "dry_run",
+                    "long": "dry-run",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "DRY_RUN"
+                    ]
+                  }
+                ],
+                "subcommands": []
+              }
+            ]
+          },
+          {
             "about": "Install the starter mdbase `event` and `person` types",
             "name": "types",
             "options": [],

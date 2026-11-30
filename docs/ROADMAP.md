@@ -7182,7 +7182,8 @@ Done (2026-11-30):
   - Done (2026-11-30): `vulcan calendar meeting-note`, MCP `meeting_note_create`, and the chat bot's `/meetings` buttons (`vulcan-app/src/pim/meeting.rs`). A recurring event needs the occurrence; a second note for the same event or occurrence is refused.
 - [x] Define mdbase-typed native event and person schemas with plain keys. Vault-owned events are single or use a simple RRULE without overrides.
   - Done (2026-11-30): starter `event` and `person` mdbase types (`vulcan-app/src/pim/types/`), installed with `vulcan calendar types install` and checked by `mdbase validate`; `rrule` is limited to a simple pattern, and the person `email`/`emails` keys are what person-note matching reads.
-- [ ] Add a Full Calendar Remastered adapter for its local event notes (flat and `rrule` shapes, child override notes, filename identity). Also add a settings importer that brings over source URLs and names, never credentials, and warns when a published collection would show twice.
+- [x] Add a Full Calendar Remastered adapter for its local event notes (flat and `rrule` shapes, child override notes, filename identity). Also add a settings importer that brings over source URLs and names, never credentials, and warns when a published collection would show twice.
+  - Done (2026-11-30) except the double-display warning, which needs Vulcan-published collections (15.11.6): `vulcan_core::pim::full_calendar` converts the plugin's note shapes to native keys (with `exdates`, now in the starter `event` type), and `vulcan calendar full-calendar list|migrate|import-settings` (`vulcan-app/src/pim/full_calendar.rs`) reads, migrates and imports without credentials. The format was checked against the plugin's source (`src/types/schema.ts`, `src/providers/fullnote/`, `src/types/calendar_settings.ts`, `src/types/settings.ts`).
 - [ ] Connect OBS.5's VCF Contacts adapter to the person schema and to contact linking.
 
 #### 15.11.4 Read-only views

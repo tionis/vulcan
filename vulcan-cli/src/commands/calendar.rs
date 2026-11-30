@@ -76,6 +76,7 @@ pub(crate) fn handle_calendar_command(
             *dry_run,
             *no_commit,
         ),
+        CalendarCommand::FullCalendar { command } => full_calendar(cli, paths, command),
         CalendarCommand::Types {
             command: crate::CalendarTypesCommand::Install { dry_run, no_commit },
         } => install_types(cli, paths, *dry_run, *no_commit),
@@ -788,4 +789,103 @@ fn install_types(
         println!("kept {path} (already exists)");
     }
     Ok(())
+}
+
+fn full_calendar(
+    cli: &Cli,
+    paths: &VaultPaths,
+    command: &crate::CalendarFullCalendarCommand,
+) -> Result<(), CliError> {
+    use vulcan_app::pim::full_calendar as adapter;
+    match command {
+        crate::CalendarFullCalendarCommand::List => {
+            let notes = adapter::local_event_notes(paths).map_err(CliError::operation)?;
+            if cli.output == OutputFormat::Json {
+                return print_json(&notes);
+            }
+            if notes.is_empty() {
+                println!("No local event notes.");
+            }
+            for note in &notes {
+                match (&note.native, &note.error) {
+                    (_, Some(error)) => {
+                        println!("{}\t[{}]\terror: {error}", note.path, note.calendar);
+                    }
+                    (Some(native), None) => {
+                        let rule = native
+                            .set
+                            .get("rrule")
+                            .and_then(serde_json::Value::as_str)
+                            .map_or_else(String::new, |rule| format!("\t{rule}"));
+                        println!("{}\t[{}]{rule}", note.path, note.calendar);
+                        for line in &native.notes {
+                            println!("  note: {line}");
+                        }
+                    }
+                    (None, None) => {}
+                }
+            }
+            Ok(())
+        }
+        crate::CalendarFullCalendarCommand::Migrate { dry_run, no_commit } => {
+            let auto_commit = crate::AutoCommitPolicy::for_mutation(paths, *no_commit);
+            let report = adapter::migrate_local_events(paths, *dry_run, cli.permissions.as_deref())
+                .map_err(CliError::operation)?;
+            if !dry_run && !report.changed.is_empty() {
+                auto_commit
+                    .commit(
+                        paths,
+                        "full-calendar-migrate",
+                        &report.changed,
+                        cli.permissions.as_deref(),
+                        cli.verbosity(),
+                    )
+                    .map_err(CliError::operation)?;
+            }
+            if cli.output == OutputFormat::Json {
+                return print_json(&report);
+            }
+            let verb = if *dry_run {
+                "would migrate"
+            } else {
+                "migrated"
+            };
+            for path in &report.changed {
+                println!("{verb} {path}");
+            }
+            for note in report.notes.iter().filter(|note| note.error.is_some()) {
+                println!(
+                    "skipped {}: {}",
+                    note.path,
+                    note.error.as_deref().unwrap_or_default()
+                );
+            }
+            Ok(())
+        }
+        crate::CalendarFullCalendarCommand::ImportSettings { dry_run } => {
+            let config = load_config(paths)?;
+            let report =
+                adapter::import_settings(paths, &config, *dry_run).map_err(CliError::operation)?;
+            if cli.output == OutputFormat::Json {
+                return print_json(&report);
+            }
+            let verb = if *dry_run { "would import" } else { "imported" };
+            for source in &report.imported {
+                println!(
+                    "{verb} {} as `{}` ({})",
+                    source.name, source.route, source.connector
+                );
+                if let Some(variable) = &source.password_env {
+                    println!("  set its password in the environment variable {variable}");
+                }
+            }
+            for line in &report.skipped {
+                println!("skipped {line}");
+            }
+            for line in &report.warnings {
+                eprintln!("warning: {line}");
+            }
+            Ok(())
+        }
+    }
 }
