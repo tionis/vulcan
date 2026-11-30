@@ -30334,7 +30334,7 @@ schedule = "every 1h"
     let shown = vulcan(&["show", "team"]).success();
     assert_eq!(parse_stdout_json(&shown)["connector"], "webcal");
 
-    let status = vulcan(&["status", "team"]).failure();
+    let status = vulcan(&["bindings", "team"]).failure();
     let output = String::from_utf8_lossy(&status.get_output().stderr).into_owned()
         + &String::from_utf8_lossy(&status.get_output().stdout);
     assert!(

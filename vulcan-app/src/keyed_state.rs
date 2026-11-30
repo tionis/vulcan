@@ -430,7 +430,7 @@ impl KeyedStateStore {
 /// Creates the database file owner-only before `SQLite` opens it, and tightens
 /// an existing one. `SQLite` gives its `-wal` and `-shm` files the same mode.
 #[cfg(unix)]
-fn restrict_to_owner(path: &Path) -> Result<(), AppError> {
+pub(crate) fn restrict_to_owner(path: &Path) -> Result<(), AppError> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     fs::OpenOptions::new()
         .write(true)
@@ -444,7 +444,7 @@ fn restrict_to_owner(path: &Path) -> Result<(), AppError> {
 
 #[cfg(not(unix))]
 #[allow(clippy::unnecessary_wraps)] // One fallible contract across platforms.
-fn restrict_to_owner(_path: &Path) -> Result<(), AppError> {
+pub(crate) fn restrict_to_owner(_path: &Path) -> Result<(), AppError> {
     Ok(())
 }
 

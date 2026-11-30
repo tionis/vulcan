@@ -107,6 +107,7 @@ pub mod numerals;
 pub mod obsidian_companion;
 pub mod outline_markdown;
 pub mod periodic;
+pub mod pim;
 pub mod plugins;
 pub mod properties;
 pub mod publish;

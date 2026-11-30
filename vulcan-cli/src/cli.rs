@@ -7478,9 +7478,17 @@ Examples:
   vulcan calendar expand work.ics --from 2026-12-01 --to 2027-01-01
   curl -s https://example.org/feed.ics | vulcan --output json calendar expand - --zone Europe/Berlin
 
-Both commands read one file (or `-` for stdin) and use no vault, cache, or
-configuration. `expand` applies RRULE, RDATE, EXDATE, and overrides; floating
-times and all-day dates are placed in `--zone`, which defaults to the system zone.";
+  vulcan calendar list
+  vulcan calendar refresh team-calendar
+
+`inspect` and `expand` read one file (or `-` for stdin) and use no vault, cache,
+or configuration. `expand` applies RRULE, RDATE, EXDATE, and overrides; floating
+times and all-day dates are placed in `--zone`, which defaults to the system zone.
+
+`list` and `refresh` work on the vault's calendar sources: `[integrations.routes]`
+with a `webcal` connector, read into a device-local replica under `.vulcan/pim/`
+and never written into the vault. `refresh` without names refreshes every enabled
+source; `vulcan integration run --scheduled` refreshes the ones that are due.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum CalendarCommand {
@@ -7514,6 +7522,13 @@ pub enum CalendarCommand {
             help = "Occurrences generated per recurring event before it is cut short"
         )]
         series_limit: usize,
+    },
+    #[command(about = "List the vault's calendar and contact sources and their replicas")]
+    List,
+    #[command(about = "Fetch calendar sources into their device-local replicas")]
+    Refresh {
+        #[arg(help = "Source (route) names; default every enabled source")]
+        sources: Vec<String>,
     },
 }
 

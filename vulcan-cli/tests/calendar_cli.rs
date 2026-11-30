@@ -1,4 +1,4 @@
-//! `vulcan calendar inspect|expand`: stateless iCalendar commands.
+//! `vulcan calendar`: stateless iCalendar commands and calendar sources.
 
 use assert_cmd::Command;
 use predicates::prelude::*;
@@ -198,4 +198,121 @@ fn expand_rejects_bad_arguments_and_input() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("not UTF-8"));
+}
+
+/// Serves one canned HTTP response per connection.
+fn serve(responses: Vec<String>) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+    let address = listener.local_addr().expect("address");
+    std::thread::spawn(move || {
+        for response in responses {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => request.extend_from_slice(&chunk[..read]),
+                }
+            }
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    format!("http://{address}")
+}
+
+fn source_vault() -> TempDir {
+    let vault = TempDir::new().expect("temp dir");
+    std::fs::create_dir_all(vault.path().join(".vulcan")).expect("vulcan dir");
+    std::fs::write(
+        vault.path().join(".vulcan/config.toml"),
+        r#"
+[integrations.profiles.team]
+connector = "webcal"
+url_env = "TEAM_FEED_URL"
+max_retries = 0
+
+[integrations.routes.team]
+connector = "webcal"
+profile = "team"
+direction = "pull"
+authority = "remote"
+schedule = "every 1h"
+"#,
+    )
+    .expect("config");
+    vault
+}
+
+#[test]
+fn sources_refresh_into_a_replica_outside_the_vault_content() {
+    let base = serve(vec![
+        format!(
+            "HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{FEED}",
+            FEED.len()
+        ),
+        "HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+    ]);
+    let vault = source_vault();
+    let root = vault.path().to_str().expect("utf-8 path");
+    let url = format!("{base}/private-token/team.ics");
+    let run = |args: &[&str]| {
+        let mut command = vulcan();
+        command
+            .env("TEAM_FEED_URL", &url)
+            .args(["--vault", root, "--output", "json"])
+            .args(args);
+        command.assert()
+    };
+
+    let listed = json(&run(&["calendar", "list"]).success());
+    assert_eq!(listed[0]["name"], "team");
+    assert_eq!(listed[0]["replicated"], false);
+
+    let planned = json(&run(&["integration", "run", "team", "--dry-run"]).success());
+    assert_eq!(planned["action"], "refresh");
+
+    let refreshed = json(&run(&["calendar", "refresh"]).success());
+    assert_eq!(refreshed["refreshed"][0]["outcome"], "updated");
+    assert_eq!(refreshed["refreshed"][0]["events"], 3);
+    assert!(vault.path().join(".vulcan/pim/team.sqlite").is_file());
+
+    let again = json(&run(&["integration", "run", "team"]).success());
+    assert_eq!(again["outcome"], "not_modified");
+
+    let status = json(&run(&["integration", "status", "team"]).success());
+    assert_eq!(status["source"]["events"], 3);
+    assert_eq!(status["runtime"]["last_run"]["outcome"], "completed");
+    // Refreshed just now, so a scheduled run has nothing due.
+    let scheduled = json(&run(&["integration", "run", "--scheduled"]).success());
+    assert_eq!(scheduled["due"], serde_json::json!([]));
+}
+
+#[test]
+fn failed_refreshes_never_print_the_feed_url() {
+    let base = serve(vec![
+        "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+    ]);
+    let vault = source_vault();
+    let root = vault.path().to_str().expect("utf-8 path");
+    let assert = vulcan()
+        .env("TEAM_FEED_URL", format!("{base}/private-token/team.ics"))
+        .args(["--vault", root, "calendar", "refresh", "team"])
+        .assert()
+        .failure();
+    let output = String::from_utf8_lossy(&assert.get_output().stderr).into_owned()
+        + &String::from_utf8_lossy(&assert.get_output().stdout);
+    assert!(output.contains("HTTP 403"), "{output}");
+    assert!(!output.contains("private-token"), "{output}");
+
+    let missing = vulcan()
+        .env_remove("TEAM_FEED_URL")
+        .args(["--vault", root, "calendar", "refresh", "team"])
+        .assert()
+        .failure();
+    let output = String::from_utf8_lossy(&missing.get_output().stderr).into_owned();
+    assert!(output.contains("`TEAM_FEED_URL`"), "{output}");
 }

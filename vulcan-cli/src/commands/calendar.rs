@@ -1,4 +1,5 @@
-//! `vulcan calendar`: stateless inspection and expansion of iCalendar files.
+//! `vulcan calendar`: stateless inspection and expansion of iCalendar files,
+//! and the vault's calendar sources (read-only replicas of remote calendars).
 
 use std::io::Read;
 use std::path::Path;
@@ -12,6 +13,11 @@ use vulcan_core::pim::report::{
 };
 use vulcan_core::pim::tz::ZoneSource;
 
+use serde_json::json;
+use vulcan_app::integrations::{ensure_route_owner, route_applies_on_this_device};
+use vulcan_app::pim::{list_sources, reference_routes, refresh_route, RefreshOutcome};
+use vulcan_core::{load_vault_config, VaultConfig, VaultPaths};
+
 use crate::output::print_json;
 use crate::{CalendarCommand, Cli, CliError, OutputFormat};
 
@@ -22,9 +28,40 @@ const DEFAULT_WINDOW_DAYS: i64 = 30;
 
 pub(crate) fn handle_calendar_command(
     cli: &Cli,
+    paths: &VaultPaths,
     command: &CalendarCommand,
 ) -> Result<(), CliError> {
     match command {
+        CalendarCommand::List => {
+            let config = load_config(paths)?;
+            let sources = list_sources(paths, &config).map_err(CliError::operation)?;
+            if cli.output == OutputFormat::Json {
+                return print_json(&sources);
+            }
+            if sources.is_empty() {
+                println!("No calendar sources configured.");
+            }
+            for source in sources {
+                let refreshed = source
+                    .refreshed_unix_seconds
+                    .map_or_else(|| "never refreshed".to_string(), describe_time);
+                let state = if source.enabled { "" } else { " (disabled)" };
+                println!(
+                    "{}\t{}\t{} events\t{refreshed}{state}",
+                    source.name,
+                    source.connector.as_str(),
+                    source.events
+                );
+                if let Some(error) = source.last_error {
+                    println!("  last refresh failed: {error}");
+                }
+            }
+            Ok(())
+        }
+        CalendarCommand::Refresh { sources } => {
+            let config = load_config(paths)?;
+            refresh_sources(cli, paths, &config, sources)
+        }
         CalendarCommand::Inspect { file } => {
             let text = read_calendar(file)?;
             print_inspection(cli.output, &inspect_calendar(&text))
@@ -233,4 +270,143 @@ fn human_line(occurrence: &Occurrence, zone: &TimeZone) -> String {
         line.push_str(" [changed]");
     }
     line
+}
+
+fn load_config(paths: &VaultPaths) -> Result<VaultConfig, CliError> {
+    let loaded = load_vault_config(paths);
+    if let Some(diagnostic) = loaded.diagnostics.first() {
+        return Err(CliError::operation(format!(
+            "fix the configuration first: {}",
+            diagnostic.message
+        )));
+    }
+    Ok(loaded.config)
+}
+
+fn environment(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+fn refresh_sources(
+    cli: &Cli,
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    names: &[String],
+) -> Result<(), CliError> {
+    let names = if names.is_empty() {
+        let all: Vec<String> = reference_routes(config)
+            .filter(|(_, route)| route.enabled && route_applies_on_this_device(route))
+            .map(|(name, _)| name.clone())
+            .collect();
+        if all.is_empty() {
+            return Err(CliError::operation(
+                "no enabled calendar sources apply on this device",
+            ));
+        }
+        all
+    } else {
+        names.to_vec()
+    };
+    let mut refreshed = Vec::new();
+    let mut failed = Vec::new();
+    for name in &names {
+        let result = config
+            .integrations
+            .routes
+            .get(name)
+            .filter(|route| route.connector.is_reference_source())
+            .ok_or_else(|| {
+                vulcan_app::AppError::operation(format!("no calendar source named `{name}`"))
+            })
+            .and_then(|route| ensure_route_owner(name, route))
+            .and_then(|()| refresh_route(paths, config, name, &environment));
+        match result {
+            Ok(report) => {
+                if cli.output != OutputFormat::Json {
+                    print_refresh_line(&report);
+                }
+                refreshed.push(report);
+            }
+            Err(error) => {
+                if cli.output != OutputFormat::Json {
+                    eprintln!("{name}: refresh failed: {error}");
+                }
+                failed.push(json!({"source": name, "error": error.to_string()}));
+            }
+        }
+    }
+    if cli.output == OutputFormat::Json {
+        print_json(&json!({"refreshed": refreshed, "failed": failed}))?;
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(CliError::issues(format!(
+            "{} of {} source(s) failed to refresh",
+            failed.len(),
+            names.len()
+        )))
+    }
+}
+
+/// `integration run <route>` for a reference source: a refresh. A dry run
+/// only reports what would happen; it never contacts the server.
+pub(crate) fn run_reference_route(
+    cli: &Cli,
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    name: &str,
+    dry_run: bool,
+) -> Result<(), CliError> {
+    let route = &config.integrations.routes[name];
+    if !route.enabled {
+        return Err(CliError::operation(format!(
+            "integration route `{name}` is disabled"
+        )));
+    }
+    if dry_run {
+        let report = json!({
+            "route": name,
+            "connector": route.connector,
+            "dry_run": true,
+            "action": "refresh",
+        });
+        if cli.output == OutputFormat::Json {
+            return print_json(&report);
+        }
+        println!(
+            "{name}: would refresh the `{}` replica (no vault changes)",
+            route.connector.as_str()
+        );
+        return Ok(());
+    }
+    ensure_route_owner(name, route).map_err(CliError::operation)?;
+    let report = refresh_route(paths, config, name, &environment).map_err(CliError::operation)?;
+    if cli.output == OutputFormat::Json {
+        return print_json(&report);
+    }
+    print_refresh_line(&report);
+    Ok(())
+}
+
+fn print_refresh_line(report: &vulcan_app::pim::RefreshReport) {
+    match report.outcome {
+        RefreshOutcome::Updated => println!(
+            "{}: updated, {} events ({} bytes)",
+            report.source, report.events, report.bytes
+        ),
+        RefreshOutcome::NotModified => {
+            println!("{}: not modified, {} events", report.source, report.events);
+        }
+    }
+}
+
+fn describe_time(unix_seconds: u64) -> String {
+    i64::try_from(unix_seconds)
+        .ok()
+        .and_then(|seconds| Timestamp::from_second(seconds).ok())
+        .map_or_else(
+            || unix_seconds.to_string(),
+            |timestamp| format!("refreshed {}", timestamp.strftime("%Y-%m-%d %H:%M:%S UTC")),
+        )
 }

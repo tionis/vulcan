@@ -9,6 +9,7 @@ pub const CONFIG_FILE_NAME: &str = "config.toml";
 pub const LOCAL_CONFIG_FILE_NAME: &str = "config.local.toml";
 pub const GITIGNORE_FILE_NAME: &str = ".gitignore";
 pub const REPORTS_DIR_NAME: &str = "reports";
+pub const PIM_REPLICA_DIR_NAME: &str = "pim";
 pub const TRUSTED_VAULTS_FILE_NAME: &str = "trusted_vaults.json";
 /// Upper bound when reading the trusted-vault list; it holds a few paths.
 pub const MAX_TRUSTED_VAULTS_FILE_BYTES: u64 = 4 * 1024 * 1024;
@@ -110,6 +111,18 @@ impl VaultPaths {
     #[must_use]
     pub fn cache_db(&self) -> &Path {
         &self.cache_db
+    }
+
+    /// Directory of the derived, device-local calendar and contact replicas: one
+    /// SQLite file per reference source, beside `cache.db` (so in private state
+    /// on Android) but separate from it, so rebuilding the cache never forces a
+    /// network refetch. Never synced; deleting it is always safe.
+    #[must_use]
+    pub fn pim_replica_dir(&self) -> PathBuf {
+        self.cache_db
+            .parent()
+            .unwrap_or(&self.vulcan_dir)
+            .join(PIM_REPLICA_DIR_NAME)
     }
 
     /// Device-local authoritative workflow state. On Android this stays off
@@ -1258,6 +1271,18 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use std::collections::BTreeMap;
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn pim_replicas_live_beside_the_cache_and_are_ignored() {
+        let paths = VaultPaths::new("/tmp/example-vault");
+        assert_eq!(
+            paths.pim_replica_dir(),
+            Path::new("/tmp/example-vault/.vulcan/pim")
+        );
+        // `.vulcan/.gitignore` ignores everything not explicitly allowed.
+        assert!(!DEFAULT_VULCAN_GITIGNORE.contains("!pim"));
+    }
 
     #[test]
     fn regular_read_preserves_bytes_and_rejects_directories() {

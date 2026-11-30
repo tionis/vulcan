@@ -2417,6 +2417,52 @@ fn run_integration_command(
             }
             Ok(())
         }
+        IntegrationCommand::Status { name }
+            if loaded
+                .config
+                .integrations
+                .routes
+                .get(name)
+                .is_some_and(|route| route.connector.is_reference_source()) =>
+        {
+            let route = &loaded.config.integrations.routes[name];
+            let runtime = load_route_runtime_state(paths, name).map_err(CliError::operation)?;
+            let source = vulcan_app::pim::list_sources(paths, &loaded.config)
+                .map_err(CliError::operation)?
+                .into_iter()
+                .find(|source| source.name == *name);
+            let report = json!({
+                "route": name,
+                "connector": route.connector,
+                "enabled": route.enabled,
+                "direction": route.direction,
+                "authority": route.authority,
+                "schedule": route.schedule.as_deref(),
+                "runtime": &runtime,
+                "source": &source,
+            });
+            match cli.output {
+                OutputFormat::Json => print_json(&report),
+                OutputFormat::Human | OutputFormat::Markdown => {
+                    println!(
+                        "Route: {name} ({} reference source)",
+                        route.connector.as_str()
+                    );
+                    println!("Enabled: {}", route.enabled);
+                    if let Some(source) = source {
+                        println!("Events: {}", source.events);
+                        if let Some(error) = source.last_error {
+                            println!("Last error: {error}");
+                        }
+                    }
+                    match runtime.and_then(|runtime| runtime.last_run) {
+                        Some(run) => println!("Last run: {} ({})", run.operation_id, run.outcome),
+                        None => println!("Last run: never"),
+                    }
+                    Ok(())
+                }
+            }
+        }
         IntegrationCommand::Status { name } => {
             let (route, collection_id, destination) =
                 configured_outline_route(&loaded.config, name)?;
@@ -2670,6 +2716,14 @@ fn run_configured_integration_route(
             "integration route configuration is invalid; run `vulcan integration validate`",
         ));
     }
+    if config
+        .integrations
+        .routes
+        .get(name)
+        .is_some_and(|route| route.connector.is_reference_source())
+    {
+        return commands::calendar::run_reference_route(cli, paths, config, name, dry_run);
+    }
     let (route, _, destination) = configured_outline_route(config, name)?;
     if !route.enabled {
         return Err(CliError::operation(format!(
@@ -2776,14 +2830,23 @@ fn run_configured_integration_route(
 #[cfg(not(feature = "web"))]
 #[allow(clippy::too_many_arguments)]
 fn run_configured_integration_route(
-    _cli: &Cli,
-    _paths: &VaultPaths,
-    _config: &vulcan_core::VaultConfig,
-    _name: &str,
-    _dry_run: bool,
+    cli: &Cli,
+    paths: &VaultPaths,
+    config: &vulcan_core::VaultConfig,
+    name: &str,
+    dry_run: bool,
     _interactive: bool,
     _no_commit: bool,
 ) -> Result<(), CliError> {
+    if config
+        .integrations
+        .routes
+        .get(name)
+        .is_some_and(|route| route.connector.is_reference_source())
+    {
+        // Dry runs work; a live refresh reports that it needs the `web` feature.
+        return commands::calendar::run_reference_route(cli, paths, config, name, dry_run);
+    }
     Err(CliError::operation(
         "Outline integration routes require the `web` feature",
     ))
@@ -5764,7 +5827,7 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
             commands::artifact::handle_artifact_command(cli, &paths, command)
         }
         Command::Calendar { ref command } => {
-            commands::calendar::handle_calendar_command(cli, command)
+            commands::calendar::handle_calendar_command(cli, &paths, command)
         }
         Command::Exchange { ref command } => match command {
             ExchangeCommand::Textbundle { command } => {

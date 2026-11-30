@@ -1,0 +1,17 @@
+//! Calendar and contact reference sources: read-only remote collections held
+//! in a derived device-local replica (design document §4.2,
+//! `docs/specs/calendars-and-contacts.md`).
+//!
+//! A source is an `[integrations.routes.<name>]` with a `webcal`, `caldav` or
+//! `carddav` connector. Nothing here writes to the vault, and nothing outbound
+//! selects from a replica.
+
+pub mod replica;
+pub mod sources;
+#[cfg(feature = "web")]
+mod webcal;
+
+pub use sources::{
+    list_sources, reference_routes, refresh_route, refresh_source, resolve_endpoint,
+    RefreshOutcome, RefreshReport, SourceStatus,
+};

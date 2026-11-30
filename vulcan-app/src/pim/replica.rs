@@ -1,0 +1,298 @@
+//! The derived, device-local replica of one reference source.
+//!
+//! One SQLite file per source under [`VaultPaths::pim_replica_dir`], separate
+//! from `cache.db`. It holds raw resource bytes and refresh metadata, and
+//! nothing durable: deleting it is always safe, and the next refresh fetches
+//! everything again. An unreadable or unsupported file is therefore replaced
+//! rather than migrated.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use vulcan_core::VaultPaths;
+
+use crate::keyed_state::restrict_to_owner;
+use crate::AppError;
+
+const SCHEMA_VERSION: i64 = 1;
+
+/// Metadata keys.
+pub mod meta {
+    /// The connector that filled the replica.
+    pub const CONNECTOR: &str = "connector";
+    /// Digest of the endpoint the replica came from; a change refetches everything.
+    pub const ENDPOINT: &str = "endpoint";
+    pub const ETAG: &str = "etag";
+    pub const LAST_MODIFIED: &str = "last_modified";
+    pub const SYNC_TOKEN: &str = "sync_token";
+    pub const CTAG: &str = "ctag";
+    /// Unix seconds of the last successful refresh.
+    pub const REFRESHED: &str = "refreshed_unix_seconds";
+    /// Unix seconds of the last refresh attempt, successful or not.
+    pub const ATTEMPTED: &str = "attempted_unix_seconds";
+    /// The last refresh error, already free of URLs and credentials.
+    pub const LAST_ERROR: &str = "last_error";
+}
+
+/// One stored resource: a whole feed body, or one DAV object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resource {
+    pub href: String,
+    pub etag: Option<String>,
+    pub body: Vec<u8>,
+}
+
+pub struct Replica {
+    connection: Connection,
+}
+
+/// The replica file of source `name`.
+#[must_use]
+pub fn replica_path(paths: &VaultPaths, name: &str) -> PathBuf {
+    paths.pim_replica_dir().join(format!("{name}.sqlite"))
+}
+
+impl Replica {
+    /// Opens the replica for writing, creating it, or replacing a file that is
+    /// unreadable or from another schema version.
+    pub fn open(path: &Path) -> Result<Self, AppError> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(AppError::operation)?;
+        }
+        if let Ok(replica) = Self::open_existing(path) {
+            return Ok(replica);
+        }
+        remove_replica_files(path)?;
+        Self::open_existing(path)
+    }
+
+    fn open_existing(path: &Path) -> Result<Self, AppError> {
+        restrict_to_owner(path)?;
+        let connection = Connection::open(path).map_err(AppError::operation)?;
+        connection
+            .busy_timeout(Duration::from_secs(10))
+            .map_err(AppError::operation)?;
+        let version: i64 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(AppError::operation)?;
+        if version != 0 && version != SCHEMA_VERSION {
+            return Err(AppError::operation(format!(
+                "unsupported replica schema version {version}"
+            )));
+        }
+        connection
+            .execute_batch(&format!(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE IF NOT EXISTS meta (
+                     key TEXT PRIMARY KEY,
+                     value TEXT NOT NULL
+                 ) WITHOUT ROWID;
+                 CREATE TABLE IF NOT EXISTS resources (
+                     href TEXT PRIMARY KEY,
+                     etag TEXT,
+                     body BLOB NOT NULL
+                 ) WITHOUT ROWID;
+                 PRAGMA user_version = {SCHEMA_VERSION};"
+            ))
+            .map_err(AppError::operation)?;
+        Ok(Self { connection })
+    }
+
+    /// Opens an existing replica without creating or changing anything.
+    /// A missing, unreadable or foreign file reads as no replica.
+    #[must_use]
+    pub fn open_read_only(path: &Path) -> Option<Self> {
+        if !path.is_file() {
+            return None;
+        }
+        let connection = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .ok()?;
+        connection.busy_timeout(Duration::from_secs(10)).ok()?;
+        let version: i64 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .ok()?;
+        (version == SCHEMA_VERSION).then_some(Self { connection })
+    }
+
+    pub fn meta(&self, key: &str) -> Result<Option<String>, AppError> {
+        self.connection
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(AppError::operation)
+    }
+
+    pub fn set_meta(&self, key: &str, value: Option<&str>) -> Result<(), AppError> {
+        match value {
+            Some(value) => self.connection.execute(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            ),
+            None => self
+                .connection
+                .execute("DELETE FROM meta WHERE key = ?1", [key]),
+        }
+        .map_err(AppError::operation)?;
+        Ok(())
+    }
+
+    /// Replaces every resource and the given metadata in one transaction, so a
+    /// reader sees either the old or the new state, never a mix.
+    pub fn replace_all(
+        &mut self,
+        resources: &[Resource],
+        meta: &[(&str, Option<&str>)],
+    ) -> Result<(), AppError> {
+        let transaction = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(AppError::operation)?;
+        transaction
+            .execute("DELETE FROM resources", [])
+            .map_err(AppError::operation)?;
+        for resource in resources {
+            transaction
+                .execute(
+                    "INSERT INTO resources (href, etag, body) VALUES (?1, ?2, ?3)",
+                    params![resource.href, resource.etag, resource.body],
+                )
+                .map_err(AppError::operation)?;
+        }
+        for (key, value) in meta {
+            match value {
+                Some(value) => transaction.execute(
+                    "INSERT INTO meta (key, value) VALUES (?1, ?2)
+                     ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                    params![key, value],
+                ),
+                None => transaction.execute("DELETE FROM meta WHERE key = ?1", [key]),
+            }
+            .map_err(AppError::operation)?;
+        }
+        transaction.commit().map_err(AppError::operation)
+    }
+
+    pub fn resources(&self) -> Result<Vec<Resource>, AppError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT href, etag, body FROM resources ORDER BY href")
+            .map_err(AppError::operation)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(Resource {
+                    href: row.get(0)?,
+                    etag: row.get(1)?,
+                    body: row.get(2)?,
+                })
+            })
+            .map_err(AppError::operation)?;
+        rows.collect::<Result<_, _>>().map_err(AppError::operation)
+    }
+
+    pub fn resource_count(&self) -> Result<usize, AppError> {
+        self.connection
+            .query_row("SELECT COUNT(*) FROM resources", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .map(|count| usize::try_from(count).unwrap_or_default())
+            .map_err(AppError::operation)
+    }
+}
+
+/// Deletes a replica and its SQLite companions.
+pub fn remove_replica_files(path: &Path) -> Result<(), AppError> {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        match fs::remove_file(PathBuf::from(file)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(AppError::operation(error)),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resource(href: &str, body: &str) -> Resource {
+        Resource {
+            href: href.to_string(),
+            etag: Some(format!("\"{href}\"")),
+            body: body.as_bytes().to_vec(),
+        }
+    }
+
+    #[test]
+    fn replace_all_swaps_resources_and_meta_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pim/team.sqlite");
+        let mut replica = Replica::open(&path).unwrap();
+        replica
+            .replace_all(
+                &[resource("a", "one"), resource("b", "two")],
+                &[(meta::ETAG, Some("\"1\""))],
+            )
+            .unwrap();
+        replica
+            .replace_all(&[resource("c", "three")], &[(meta::ETAG, None)])
+            .unwrap();
+        drop(replica);
+
+        let reader = Replica::open_read_only(&path).unwrap();
+        assert_eq!(reader.resources().unwrap(), [resource("c", "three")]);
+        assert_eq!(reader.resource_count().unwrap(), 1);
+        assert_eq!(reader.meta(meta::ETAG).unwrap(), None);
+    }
+
+    #[test]
+    fn foreign_or_corrupt_files_are_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("team.sqlite");
+        fs::write(&path, b"not a database").unwrap();
+        assert!(Replica::open_read_only(&path).is_none());
+        let replica = Replica::open(&path).unwrap();
+        replica.set_meta(meta::CONNECTOR, Some("webcal")).unwrap();
+        assert_eq!(
+            replica.meta(meta::CONNECTOR).unwrap().as_deref(),
+            Some("webcal")
+        );
+
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("PRAGMA user_version = 99")
+            .unwrap();
+        drop(replica);
+        assert!(Replica::open_read_only(&path).is_none());
+        let replica = Replica::open(&path).unwrap();
+        assert_eq!(replica.meta(meta::CONNECTOR).unwrap(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replicas_are_private_to_the_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("team.sqlite");
+        Replica::open(&path).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn missing_replicas_read_as_absent_and_remove_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("none.sqlite");
+        assert!(Replica::open_read_only(&path).is_none());
+        remove_replica_files(&path).unwrap();
+    }
+}

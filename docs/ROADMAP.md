@@ -7151,7 +7151,8 @@ Done (2026-11-30):
   - a per-source SQLite replica kept apart from `cache.db` (`.vulcan/pim/` on desktop, private state on Android);
   - never selectable by outbound routes;
   - results marked non-reproducible and excluded from snapshots, evaluated exports and 9.41 publication unless a profile names them.
-- [ ] Add a `webcal` source: conditional GET, a body cap, timeouts, bounded redirects, `webcal://` treated as HTTPS, and UID disambiguation inside the replica.
+- [x] Add a `webcal` source: conditional GET, a body cap, timeouts, bounded redirects, `webcal://` treated as HTTPS, and UID disambiguation inside the replica.
+  - Done (2026-11-30): `vulcan_app::pim` holds the replica (`replica.rs`, one owner-only SQLite file per source under `VaultPaths::pim_replica_dir`, replaced rather than migrated), the sources (`sources.rs`) and the fetcher (`webcal.rs`, which also refuses HTTPS-to-HTTP redirects and keeps the previous replica when a response is not iCalendar). `vulcan_core::pim::identity::disambiguate_uids` gives reused UIDs stable replacements for the query surfaces over replicas (the agenda item below). `calendar list|refresh` and `integration run|status` cover sources.
 - [ ] Add read-only `caldav` and `carddav` sources using a blocking client in `vulcan-app`:
   - RFC 6764 discovery;
   - `sync-collection` with multiget, handling invalid tokens and 507 paging;
