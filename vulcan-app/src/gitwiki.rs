@@ -21,9 +21,11 @@ use crate::silverbullet::{
 };
 use crate::AppError;
 use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::UNIX_EPOCH;
+use vulcan_core::config::GitWikiPageNamesConfig;
 use vulcan_core::VaultPaths;
 
 /// The branch a profile uses when it names none.
@@ -126,6 +128,10 @@ pub struct GitWikiClone {
     repository: String,
     branch: String,
     binding: String,
+    page_names: GitWikiPageNamesConfig,
+    /// The names that `page_names` cannot derive: wiki file name to vault
+    /// name, kept beside the clone so it outlives a fresh clone.
+    names_path: PathBuf,
 }
 
 impl GitWikiClone {
@@ -149,18 +155,108 @@ impl GitWikiClone {
                 "`{branch}` is not a branch name Vulcan will use"
             )));
         }
-        let root = crate::device_state::path(
-            paths,
-            &Path::new("integrations")
-                .join("gitwiki")
-                .join(format!("{route}.clone")),
-        )?;
+        let folder = Path::new("integrations").join("gitwiki");
+        let root = crate::device_state::path(paths, &folder.join(format!("{route}.clone")))?;
+        let names_path =
+            crate::device_state::path(paths, &folder.join(format!("{route}.names.json")))?;
         Ok(Self {
             root,
             repository: repository.to_string(),
             branch: branch.to_string(),
             binding: format!("{repository}#{branch}"),
+            page_names: GitWikiPageNamesConfig::Verbatim,
+            names_path,
         })
+    }
+
+    /// The clone with `page_names` deciding how file names map to note
+    /// names.
+    #[must_use]
+    pub fn with_page_names(mut self, page_names: GitWikiPageNamesConfig) -> Self {
+        self.page_names = page_names;
+        self
+    }
+
+    fn hyphenated(&self) -> bool {
+        self.page_names == GitWikiPageNamesConfig::Hyphenated
+    }
+
+    /// The vault name `page_names` derives for wiki file `file`.
+    fn derived_vault_name(&self, file: &str) -> String {
+        if self.hyphenated() {
+            map_page_stem(file, '-', ' ')
+        } else {
+            file.to_string()
+        }
+    }
+
+    /// The wiki file name `page_names` derives for vault name `name`.
+    fn derived_file_name(&self, name: &str) -> String {
+        if self.hyphenated() {
+            map_page_stem(name, ' ', '-')
+        } else {
+            name.to_string()
+        }
+    }
+
+    fn load_names(&self) -> Result<BTreeMap<String, String>, SpaceError> {
+        match std::fs::read(&self.names_path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
+                SpaceError::Protocol(format!("the route's page-name map is damaged: {error}"))
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(error) => Err(SpaceError::Transport(error.to_string())),
+        }
+    }
+
+    fn save_names(&self, names: &BTreeMap<String, String>) -> Result<(), SpaceError> {
+        if names.is_empty() {
+            return match std::fs::remove_file(&self.names_path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    Err(SpaceError::Transport(error.to_string()))
+                }
+                _ => Ok(()),
+            };
+        }
+        let bytes = serde_json::to_vec_pretty(names).unwrap_or_default();
+        crate::durable_file::replace(&self.names_path, &bytes)
+            .map_err(|error| SpaceError::Transport(error.to_string()))
+    }
+
+    /// The wiki file holding vault name `name`: a recorded exception, the
+    /// file of that very name when `page_names` leaves it as is, or the
+    /// derived file name. This mirrors the order [`SpaceApi::list`] gives
+    /// names out in.
+    fn file_for(&self, name: &str, names: &BTreeMap<String, String>) -> String {
+        if let Some((file, _)) = names.iter().find(|(_, vault)| vault.as_str() == name) {
+            return file.clone();
+        }
+        if self.derived_vault_name(name) == name && self.root.join(name).is_file() {
+            return name.to_string();
+        }
+        self.derived_file_name(name)
+    }
+
+    /// Records that wiki file `file` now holds vault name `name`.
+    fn remember(&self, file: &str, name: Option<&str>) -> Result<(), SpaceError> {
+        if !self.hyphenated() {
+            return Ok(());
+        }
+        let mut names = self.load_names()?;
+        let before = names.clone();
+        match name {
+            Some(name) if self.derived_vault_name(file) != name => {
+                names.insert(file.to_string(), name.to_string());
+            }
+            _ => {
+                names.remove(file);
+            }
+        }
+        names.retain(|file, _| self.root.join(file).is_file());
+        if names == before {
+            return Ok(());
+        }
+        self.save_names(&names)
     }
 
     /// The identity route state is bound to: `<repository>#<branch>`.
@@ -530,12 +626,39 @@ impl SpaceApi for GitWikiClone {
     fn list(&self) -> Result<Vec<SpaceFileMeta>, SpaceError> {
         let mut files = Vec::new();
         Self::walk(&self.root, "", &mut files)?;
+        if self.hyphenated() {
+            let names = self.load_names()?;
+            // Names that need no derivation are given out first, so a page
+            // named `A B.md` keeps its name when `A-B.md` sits beside it;
+            // `A-B.md` then keeps its own file name.
+            let wanted = |file: &str| {
+                names
+                    .get(file)
+                    .cloned()
+                    .unwrap_or_else(|| self.derived_vault_name(file))
+            };
+            let mut taken = BTreeSet::new();
+            for file in &files {
+                if names.contains_key(&file.name) || wanted(&file.name) == file.name {
+                    taken.insert(wanted(&file.name));
+                }
+            }
+            for file in &mut files {
+                let name = wanted(&file.name);
+                let claimed = names.contains_key(&file.name) || name == file.name;
+                if claimed || taken.insert(name.clone()) {
+                    file.name = name;
+                }
+            }
+        }
         files.sort_by(|left, right| left.name.cmp(&right.name));
+        files.dedup_by(|right, left| right.name == left.name);
         Ok(files)
     }
 
     fn read(&self, path: &str) -> Result<SpaceFile, SpaceError> {
-        let full = self.resolve(path)?;
+        let file = self.file_for(path, &self.load_names()?);
+        let full = self.resolve(&file)?;
         let bytes = Self::current(&full)?.ok_or(SpaceError::NotFound)?;
         let last_modified = std::fs::metadata(&full).map_or(0, |meta| modified_millis(&meta));
         Ok(SpaceFile {
@@ -552,7 +675,8 @@ impl SpaceApi for GitWikiClone {
         bytes: &[u8],
         condition: &WriteCondition,
     ) -> Result<String, SpaceError> {
-        let full = self.resolve(path)?;
+        let file = self.file_for(path, &self.load_names()?);
+        let full = self.resolve(&file)?;
         let current = Self::current(&full)?.map(|bytes| content_revision(&bytes));
         let holds = match (condition, &current) {
             (WriteCondition::Create, current) => current.is_none(),
@@ -564,11 +688,13 @@ impl SpaceApi for GitWikiClone {
         }
         crate::durable_file::replace(&full, bytes)
             .map_err(|error| SpaceError::Transport(error.to_string()))?;
+        self.remember(&file, Some(path))?;
         Ok(content_revision(bytes))
     }
 
     fn delete(&self, path: &str, revision: &str) -> Result<(), SpaceError> {
-        let full = self.resolve(path)?;
+        let file = self.file_for(path, &self.load_names()?);
+        let full = self.resolve(&file)?;
         let current = Self::current(&full)?.map(|bytes| content_revision(&bytes));
         if current.as_deref() != Some(revision) {
             return Err(SpaceError::PreconditionFailed { current });
@@ -582,7 +708,25 @@ impl SpaceApi for GitWikiClone {
             }
             folder = current.parent().map(Path::to_path_buf);
         }
+        self.remember(&file, None)?;
         Ok(())
+    }
+}
+
+/// `path` with `from` replaced by `to` in its last segment's stem, for
+/// Markdown pages only; folders and attachments keep their names.
+fn map_page_stem(path: &str, from: char, to: char) -> String {
+    let (folder, name) = match path.rsplit_once('/') {
+        Some((folder, name)) => (Some(folder), name),
+        None => (None, path),
+    };
+    let Some(stem) = name.strip_suffix(".md") else {
+        return path.to_string();
+    };
+    let name = format!("{}.md", stem.replace(from, &to.to_string()));
+    match folder {
+        Some(folder) => format!("{folder}/{name}"),
+        None => name,
     }
 }
 
@@ -881,5 +1025,98 @@ mod tests {
                 .is_symlink());
             assert_eq!(clone.read("Link.md").unwrap().bytes, b"/etc/hostname");
         }
+    }
+
+    #[test]
+    fn hyphenated_wikis_name_pages_as_their_titles() {
+        let (dir, bare, work) = wiki();
+        std::fs::write(work.join("Getting-Started.md"), "start\n").unwrap();
+        std::fs::write(work.join("Two Ways.md"), "spaces\n").unwrap();
+        std::fs::write(work.join("Two-Ways.md"), "hyphens\n").unwrap();
+        std::fs::write(work.join("logo-dark.png"), [1_u8, 2]).unwrap();
+        helper(&work, &["add", "--all"]);
+        helper(&work, &["commit", "--quiet", "-m", "pages"]);
+        helper(&work, &["push", "--quiet", "origin", "main"]);
+        let paths = vault(dir.path());
+        let clone = GitWikiClone::for_route(&paths, "wiki", bare.to_str().unwrap(), None)
+            .unwrap()
+            .with_page_names(GitWikiPageNamesConfig::Hyphenated);
+        clone.prepare().unwrap();
+        let names = || {
+            clone
+                .list()
+                .unwrap()
+                .into_iter()
+                .map(|file| file.name)
+                .collect::<Vec<_>>()
+        };
+        // A file named with spaces keeps its name; the hyphenated file
+        // beside it, which would take the same title, keeps its own.
+        assert_eq!(
+            names(),
+            [
+                "Getting Started.md",
+                "Pages/Home.md",
+                "Two Ways.md",
+                "Two-Ways.md",
+                "logo-dark.png"
+            ]
+        );
+        assert_eq!(clone.read("Getting Started.md").unwrap().bytes, b"start\n");
+        assert_eq!(clone.read("Two Ways.md").unwrap().bytes, b"spaces\n");
+        assert_eq!(clone.read("Two-Ways.md").unwrap().bytes, b"hyphens\n");
+
+        // New notes are written under their wiki names; a name the
+        // convention cannot reproduce is remembered.
+        clone
+            .write("Release Notes.md", b"notes\n", &WriteCondition::Create)
+            .unwrap();
+        clone
+            .write("2026-11-30.md", b"daily\n", &WriteCondition::Create)
+            .unwrap();
+        assert!(clone.root().join("Release-Notes.md").is_file());
+        assert!(clone.root().join("2026-11-30.md").is_file());
+        assert!(names().contains(&"Release Notes.md".to_string()));
+        assert!(names().contains(&"2026-11-30.md".to_string()));
+        assert!(!names().contains(&"2026 11 30.md".to_string()));
+
+        // The same title from both sides is one page: creating it again
+        // fails its precondition instead of writing a second file.
+        assert!(matches!(
+            clone.write("Release-Notes.md", b"again\n", &WriteCondition::Create),
+            Err(SpaceError::PreconditionFailed { .. })
+        ));
+
+        // Deleting forgets the remembered name; a fresh clone keeps it.
+        let daily = clone.read("2026-11-30.md").unwrap();
+        clone.delete("2026-11-30.md", &daily.revision).unwrap();
+        assert!(!clone.root().join("2026-11-30.md").exists());
+        clone
+            .write("2026-11-30.md", b"daily\n", &WriteCondition::Create)
+            .unwrap();
+        clone.finish("pages", true).unwrap();
+        std::fs::remove_dir_all(clone.root()).unwrap();
+        clone.prepare().unwrap();
+        assert!(names().contains(&"2026-11-30.md".to_string()));
+        assert_eq!(
+            remote_file(&work, "Release-Notes.md").as_deref(),
+            Some("notes\n")
+        );
+    }
+
+    #[test]
+    fn verbatim_wikis_keep_file_names() {
+        let (dir, bare, _work) = wiki();
+        let paths = vault(dir.path());
+        let clone = GitWikiClone::for_route(&paths, "wiki", bare.to_str().unwrap(), None).unwrap();
+        clone.prepare().unwrap();
+        clone
+            .write("Release Notes.md", b"notes\n", &WriteCondition::Create)
+            .unwrap();
+        assert!(clone.root().join("Release Notes.md").is_file());
+        assert!(!paths
+            .vulcan_dir()
+            .join("integrations/gitwiki/wiki.names.json")
+            .exists());
     }
 }

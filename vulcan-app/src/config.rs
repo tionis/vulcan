@@ -1619,6 +1619,14 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
         &[],
     );
     push(
+        "integrations.gitwiki.profiles.<name>.page_names",
+        ConfigValueKind::Enum,
+        ConfigTargetSupport::SharedAndLocal,
+        Some("vulcan config set"),
+        Some(TomlValue::String("verbatim".to_string())),
+        &["verbatim", "hyphenated"],
+    );
+    push(
         "site.profiles.<name>",
         ConfigValueKind::Object,
         ConfigTargetSupport::SharedAndLocal,

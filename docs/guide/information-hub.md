@@ -235,6 +235,7 @@ remote_root = "docs"             # the whole repository when unset
 # query, permissions, remote_archive: as for SilverBullet push routes
 # push = false                   # commit in the clone but leave pushing to you
 # commit_message = "Update from the vault"
+# page_names = "hyphenated"      # GitHub, Gitea, and Gollum wikis: `Getting-Started.md` is the page `Getting Started`
 
 [integrations.routes.team]
 connector = "gitwiki"
@@ -248,7 +249,13 @@ missing_archive = "Archive/Wiki"
 
 Each route works in its own clone under the vault's operational state (`.vulcan/integrations/gitwiki/<route>.clone`). Before a run Vulcan fetches the branch and rebases any commits it has not pushed onto it; after the run it commits what it wrote and pushes, retrying once after a rebase if the wiki moved meanwhile. If its unpushed commits conflict with the wiki, the run stops with `gitwiki_diverged` and leaves the clone as it was for you to resolve. Credentials stay with Git (SSH keys, credential helpers); URLs carrying a password are refused, prompts are disabled, and links in the wiki are checked out as plain files.
 
-Pull, push, and mirror routes behave as the SilverBullet ones below, with the same route state, diff3 merges, audience-gated selection, and conflicts, except that pages are kept byte for byte (no admonition or callout conversion). File conventions other than plain `.md` files in folders, such as GitHub's hyphenated page names, are not translated yet.
+Pull, push, and mirror routes behave as the SilverBullet ones below, with the same route state, diff3 merges, audience-gated selection, and conflicts, except that pages are kept byte for byte (no admonition or callout conversion).
+
+File conventions:
+
+- **Page names.** `page_names = "verbatim"` (the default) keeps file names and note names identical, as a docs repository expects. `page_names = "hyphenated"` follows the GitHub, Gitea, and Gollum wiki convention, where the page titled `Getting Started` lives in `Getting-Started.md`: pulled pages arrive under their titles, so `[[Getting Started]]` resolves in the vault as it does in the wiki, and pushed notes get hyphenated file names. A note whose name the convention cannot reproduce, such as `2026-11-30.md`, is published under its own name and remembered in `.vulcan/integrations/gitwiki/<route>.names.json`. When the wiki holds both `A B.md` and `A-B.md`, the first keeps the title and the second keeps its file name. Only `.md` pages are renamed; folders and attachments keep their names.
+- **Extensions.** `.md` files are pages. Other markup a wiki may hold (`.markdown`, `.mediawiki`, `.org`, `.rst`) travels byte for byte as a file, like an attachment, and is not indexed as a note.
+- **Frontmatter.** YAML frontmatter is kept byte for byte both ways. Gollum reads it as page metadata, and GitHub and Gitea show it as a table at the top of the page. Nothing strips or rewrites it, so mirror routes round-trip.
 
 ### SilverBullet
 

@@ -2793,6 +2793,24 @@ pub struct GitWikiProfileConfig {
     /// <route>` when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_message: Option<String>,
+    /// How page file names relate to note names: `verbatim` (the default)
+    /// keeps them identical; `hyphenated` follows the GitHub, Gitea, and
+    /// Gollum wiki convention, where the page `Getting Started` is the file
+    /// `Getting-Started.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_names: Option<GitWikiPageNamesConfig>,
+}
+
+/// `page_names` of a Git wiki profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum GitWikiPageNamesConfig {
+    /// Page files carry the note's name unchanged.
+    #[default]
+    Verbatim,
+    /// Spaces in a note's name are hyphens in its page file's name, and
+    /// hyphens in a page file's name are spaces in the note's.
+    Hyphenated,
 }
 
 /// `[integrations.silverbullet]`.

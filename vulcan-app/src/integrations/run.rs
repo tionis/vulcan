@@ -1296,7 +1296,8 @@ impl FolderClient {
                     AppError::operation("Git wiki route profile requires `repository`")
                 })?;
                 let clone =
-                    GitWikiClone::for_route(paths, name, repository, profile.branch.as_deref())?;
+                    GitWikiClone::for_route(paths, name, repository, profile.branch.as_deref())?
+                        .with_page_names(profile.page_names.unwrap_or_default());
                 clone.prepare()?;
                 Some(Self::GitWiki {
                     clone,

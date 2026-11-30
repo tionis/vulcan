@@ -42496,6 +42496,118 @@ missing_archive = "Archive/Garden"
 }
 
 #[test]
+fn gitwiki_routes_with_hyphenated_page_names_pull_titles_and_publish_files() {
+    let temp = TempDir::new().unwrap();
+    let git = |directory: &Path, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(directory)
+            .args([
+                "-c",
+                "user.name=Tester",
+                "-c",
+                "user.email=tester@example.invalid",
+            ])
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    // A GitHub-style wiki: pages at the root, titles hyphenated.
+    let bare = temp.path().join("wiki.git");
+    fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--quiet", "--bare", "-b", "main"]);
+    git(
+        temp.path(),
+        &["clone", "--quiet", bare.to_str().unwrap(), "editor"],
+    );
+    let editor = temp.path().join("editor");
+    git(&editor, &["checkout", "--quiet", "-B", "main"]);
+    fs::write(
+        editor.join("Getting-Started.md"),
+        "See [[Release Notes]].\n",
+    )
+    .unwrap();
+    git(&editor, &["add", "--all"]);
+    git(&editor, &["commit", "--quiet", "-m", "seed"]);
+    git(&editor, &["push", "--quiet", "origin", "main"]);
+
+    let vault_root = temp.path().join("vault");
+    fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+    fs::create_dir_all(vault_root.join("Wiki")).unwrap();
+    fs::write(vault_root.join("Wiki/Release Notes.md"), "# Notes\n").unwrap();
+    fs::write(vault_root.join("Wiki/2026-11-30.md"), "daily\n").unwrap();
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        format!(
+            r#"
+[integrations.gitwiki.profiles.team]
+repository = "{}"
+page_names = "hyphenated"
+
+[integrations.routes.team]
+connector = "gitwiki"
+profile = "team"
+direction = "mirror"
+authority = "review"
+local_root = "Wiki"
+missing_policy = "archive"
+missing_archive = "Archive/Wiki"
+"#,
+            bare.display()
+        ),
+    )
+    .unwrap();
+    let root = vault_root.to_str().unwrap();
+    let run = || {
+        let output = Command::cargo_bin("vulcan")
+            .unwrap()
+            .args(["--vault", root, "integration", "run", "team"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).to_string()
+    };
+
+    run();
+    // The wiki's page arrives under its title, so its link resolves in the
+    // vault as it does in the wiki.
+    assert_eq!(
+        fs::read_to_string(vault_root.join("Wiki/Getting Started.md")).unwrap(),
+        "See [[Release Notes]].\n"
+    );
+    git(&editor, &["pull", "--quiet", "--rebase", "origin", "main"]);
+    assert_eq!(
+        fs::read_to_string(editor.join("Release-Notes.md")).unwrap(),
+        "# Notes\n"
+    );
+    assert_eq!(
+        fs::read_to_string(editor.join("2026-11-30.md")).unwrap(),
+        "daily\n"
+    );
+    assert!(!editor.join("Release Notes.md").exists());
+
+    // Nothing moves on a repeat: the dated note keeps its name.
+    let settled = run();
+    assert!(
+        settled.contains("0 created, 0 updated, 0 merged"),
+        "{settled}"
+    );
+    assert!(vault_root.join("Wiki/2026-11-30.md").exists());
+    assert!(!vault_root.join("Wiki/2026 11 30.md").exists());
+}
+
+#[test]
 fn gitwiki_routes_mirror_a_vault_folder_with_a_wiki_repository() {
     let temp = TempDir::new().unwrap();
     let git = |directory: &Path, args: &[&str]| {

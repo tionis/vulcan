@@ -1203,6 +1203,10 @@ Named connector profiles and external-content routes: topology, authority, confl
   Edit `integrations.gitwiki.profiles.<name>.commit_message` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.gitwiki.profiles.<name>.commit_message <value>`
+- `integrations.gitwiki.profiles.<name>.page_names` — type: `enum`; target: `shared|local|device`; default: `verbatim`; values: `verbatim`, `hyphenated`
+  Edit `integrations.gitwiki.profiles.<name>.page_names` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.gitwiki.profiles.<name>.page_names <value>`
 - `integrations.gitwiki.profiles.<name>.permissions` — type: `string`; target: `shared|local|device`
   Edit `integrations.gitwiki.profiles.<name>.permissions` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Preferred command: `vulcan config set`
