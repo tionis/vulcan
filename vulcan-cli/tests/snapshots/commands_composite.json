@@ -20952,6 +20952,48 @@
             "subcommands": []
           },
           {
+            "about": "Install the starter mdbase `event` and `person` types",
+            "name": "types",
+            "options": [],
+            "subcommands": [
+              {
+                "about": "Write `event.md` and `person.md` into the mdbase types folder; existing files are kept",
+                "name": "install",
+                "options": [
+                  {
+                    "help": "Show what would be written",
+                    "id": "dry_run",
+                    "long": "dry-run",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "DRY_RUN"
+                    ]
+                  },
+                  {
+                    "help": "Suppress auto-commit for this invocation",
+                    "id": "no_commit",
+                    "long": "no-commit",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "NO_COMMIT"
+                    ]
+                  }
+                ],
+                "subcommands": []
+              }
+            ]
+          },
+          {
             "about": "List the events of the vault's calendar sources in a time window",
             "name": "agenda",
             "options": [

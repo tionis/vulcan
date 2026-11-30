@@ -427,8 +427,8 @@ mod app_config {
 pub use cli::{
     AgentCommand, AgentImportArgs, AgentInstallArgs, AgentPrintConfigArgs, AgentRuntimeArg,
     ArtifactCommand, ArtifactHierarchyArg, AutomationCommand, BasesCommand, CacheCommand,
-    CalendarCommand, CheckpointCommand, Cli, ClonePlatformArg, ColorMode, Command,
-    ConfigAliasCommand, ConfigCommand, ConfigImportArgs, ConfigImportCommand,
+    CalendarCommand, CalendarTypesCommand, CheckpointCommand, Cli, ClonePlatformArg, ColorMode,
+    Command, ConfigAliasCommand, ConfigCommand, ConfigImportArgs, ConfigImportCommand,
     ConfigImportSelection, ConfigLocalCommand, ConfigPermissionsCommand,
     ConfigPermissionsProfileCommand, ConfigTargetArg, ContactCommand, CustomJsCommand,
     DaemonAgentKindArg, DaemonCommand, DaemonCompanionCommand, DaemonConfigCommand,

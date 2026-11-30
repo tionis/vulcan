@@ -7180,7 +7180,8 @@ Done (2026-11-30):
   - Done (2026-11-30): `integration binding add <note> <source> <uid> [--recurrence-id]`; `integration binding validate` warns when a bound item vanished from its source. `pim::meeting::person_notes` matches contacts and attendees by email, then name, reporting ambiguity; `calendar event` and `contact show` (CLI and MCP) list bound notes, and contacts their person notes.
 - [x] Add "meeting note from event": an explicit, import-once note with the binding, the time, and attendees resolved to `[[Person]]` links. Expose it on the CLI, MCP and the chat bot.
   - Done (2026-11-30): `vulcan calendar meeting-note`, MCP `meeting_note_create`, and the chat bot's `/meetings` buttons (`vulcan-app/src/pim/meeting.rs`). A recurring event needs the occurrence; a second note for the same event or occurrence is refused.
-- [ ] Define mdbase-typed native event and person schemas with plain keys. Vault-owned events are single or use a simple RRULE without overrides.
+- [x] Define mdbase-typed native event and person schemas with plain keys. Vault-owned events are single or use a simple RRULE without overrides.
+  - Done (2026-11-30): starter `event` and `person` mdbase types (`vulcan-app/src/pim/types/`), installed with `vulcan calendar types install` and checked by `mdbase validate`; `rrule` is limited to a simple pattern, and the person `email`/`emails` keys are what person-note matching reads.
 - [ ] Add a Full Calendar Remastered adapter for its local event notes (flat and `rrule` shapes, child override notes, filename identity). Also add a settings importer that brings over source URLs and names, never credentials, and warns when a published collection would show twice.
 - [ ] Connect OBS.5's VCF Contacts adapter to the person schema and to contact linking.
 

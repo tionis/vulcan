@@ -357,6 +357,8 @@ For `caldav` and `carddav`, the profile URL may be the collection itself, a prin
 
 Both read the replicas only, follow the profile's `sources` scopes, and never write to the vault.
 
+- `vulcan calendar types install [--dry-run]`: write starter mdbase types into the collection's types folder (`_types/` by default; the vault needs an `mdbase.yaml`): `event` for events the vault owns (`type: event`, `title`, `date`, optional `start`, `end`, `timezone`, `location`, `organizer`, `attendees`, `status`, and a simple `rrule` without overrides) and `person` (`type: person`, `title`, `email`, `emails`, `phone`, `organization`, `birthday` as `YYYY-MM-DD` or `--MM-DD`, `aliases`). Existing type files are kept, so edited types are never overwritten. `vulcan mdbase validate` then checks records against them. Meeting notes are not `event` records: they are notes about a remote event, bound to it.
+
 ### Git commands
 
 - `vulcan git status`: show staged, unstaged, and untracked vault files while filtering out `.vulcan/` internals.

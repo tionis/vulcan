@@ -12,6 +12,7 @@ pub mod meeting;
 pub mod query;
 pub mod replica;
 pub mod sources;
+pub mod types;
 #[cfg(feature = "web")]
 mod webcal;
 

@@ -76,6 +76,9 @@ pub(crate) fn handle_calendar_command(
             *dry_run,
             *no_commit,
         ),
+        CalendarCommand::Types {
+            command: crate::CalendarTypesCommand::Install { dry_run, no_commit },
+        } => install_types(cli, paths, *dry_run, *no_commit),
         CalendarCommand::Agenda {
             from,
             to,
@@ -743,6 +746,46 @@ fn list_sources_command(cli: &Cli, paths: &VaultPaths) -> Result<(), CliError> {
         if let Some(error) = source.last_error {
             println!("  last refresh failed: {error}");
         }
+    }
+    Ok(())
+}
+
+fn install_types(
+    cli: &Cli,
+    paths: &VaultPaths,
+    dry_run: bool,
+    no_commit: bool,
+) -> Result<(), CliError> {
+    let auto_commit = crate::AutoCommitPolicy::for_mutation(paths, no_commit);
+    let report =
+        vulcan_app::pim::types::install_starter_types(paths, cli.permissions.as_deref(), dry_run)
+            .map_err(CliError::operation)?;
+    if !dry_run && !report.installed.is_empty() {
+        vulcan_app::scan::refresh_cache_for_paths(paths, &report.installed)
+            .map_err(CliError::operation)?;
+        auto_commit
+            .commit(
+                paths,
+                "calendar-types",
+                &report.installed,
+                cli.permissions.as_deref(),
+                cli.verbosity(),
+            )
+            .map_err(CliError::operation)?;
+    }
+    if cli.output == OutputFormat::Json {
+        return print_json(&report);
+    }
+    let verb = if dry_run {
+        "would install"
+    } else {
+        "installed"
+    };
+    for path in &report.installed {
+        println!("{verb} {path}");
+    }
+    for path in &report.kept {
+        println!("kept {path} (already exists)");
     }
     Ok(())
 }

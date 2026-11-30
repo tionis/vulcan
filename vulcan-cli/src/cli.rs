@@ -7585,6 +7585,19 @@ pub enum IntegrationBindingCommand {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum CalendarTypesCommand {
+    #[command(
+        about = "Write `event.md` and `person.md` into the mdbase types folder; existing files are kept"
+    )]
+    Install {
+        #[arg(long, help = "Show what would be written")]
+        dry_run: bool,
+        #[arg(long, help = "Suppress auto-commit for this invocation")]
+        no_commit: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum CalendarCommand {
     #[command(about = "Show the events, zones, and problems of an iCalendar file")]
     Inspect {
@@ -7650,6 +7663,11 @@ pub enum CalendarCommand {
         dry_run: bool,
         #[arg(long, help = "Suppress auto-commit for this invocation")]
         no_commit: bool,
+    },
+    #[command(about = "Install the starter mdbase `event` and `person` types")]
+    Types {
+        #[command(subcommand)]
+        command: CalendarTypesCommand,
     },
     #[command(about = "List the events of the vault's calendar sources in a time window")]
     Agenda {

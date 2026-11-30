@@ -700,3 +700,62 @@ fn meeting_notes_are_created_once_from_source_events() {
     assert!(text.contains("start: 2026-12-08T13:00:00"), "{text}");
     run(&note).failure();
 }
+
+#[test]
+fn starter_event_and_person_types_validate_vault_records() {
+    let vault = TempDir::new().expect("temp dir");
+    let root_path = vault.path();
+    std::fs::create_dir_all(root_path.join("Events")).expect("dir");
+    std::fs::create_dir_all(root_path.join("People")).expect("dir");
+    std::fs::write(root_path.join("mdbase.yaml"), "spec_version: '0.3.0'\n").expect("config");
+    std::fs::write(
+        root_path.join("Events/Offsite.md"),
+        "---\ntype: event\ntitle: Offsite\ndate: 2026-12-10\nstart: 2026-12-10T09:00:00\nrrule: FREQ=WEEKLY;COUNT=3\n---\n",
+    )
+    .expect("event");
+    std::fs::write(
+        root_path.join("Events/Broken.md"),
+        "---\ntype: event\ntitle: Broken\n---\n",
+    )
+    .expect("event");
+    std::fs::write(
+        root_path.join("People/Kim.md"),
+        "---\ntype: person\nemail: kim@example.invalid\nbirthday: --03-01\n---\n",
+    )
+    .expect("person");
+    let root = root_path.to_str().expect("utf-8 path");
+
+    let installed = json(
+        &vulcan()
+            .args(["--vault", root, "--output", "json"])
+            .args(["calendar", "types", "install", "--no-commit"])
+            .assert()
+            .success(),
+    );
+    assert_eq!(
+        installed["installed"],
+        serde_json::json!(["_types/event.md", "_types/person.md"])
+    );
+    let validated = vulcan()
+        .args(["--vault", root, "--output", "json", "mdbase", "validate"])
+        .assert()
+        .success();
+    let report = json(&validated);
+    let invalid: Vec<&str> = report["result"]["records"]
+        .as_array()
+        .expect("records")
+        .iter()
+        .filter(|record| record["valid"] == false)
+        .filter_map(|record| record["path"].as_str())
+        .collect();
+    assert_eq!(invalid, ["Events/Broken.md"]);
+
+    let again = json(
+        &vulcan()
+            .args(["--vault", root, "--output", "json"])
+            .args(["calendar", "types", "install", "--no-commit"])
+            .assert()
+            .success(),
+    );
+    assert_eq!(again["installed"], serde_json::json!([]));
+}
