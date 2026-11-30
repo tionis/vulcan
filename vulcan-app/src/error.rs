@@ -87,3 +87,9 @@ impl From<vulcan_sync::RepositoryLockError> for AppError {
         }
     }
 }
+
+impl From<vulcan_core::pim::replica::ReplicaError> for AppError {
+    fn from(error: vulcan_core::pim::replica::ReplicaError) -> Self {
+        Self::operation(error)
+    }
+}

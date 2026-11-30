@@ -919,14 +919,20 @@ mod tests {
     #[test]
     fn calendar_and_contact_tools_need_a_named_source() {
         use vulcan_core::config::{SourcePermissionConfig, SourceScopeConfig};
-        let pim = ["calendar_agenda", "event_show", "contact_search", "contact_show"];
+        let pim = [
+            "calendar_agenda",
+            "event_show",
+            "contact_search",
+            "contact_show",
+        ];
         let has_all = |profile: &PermissionProfile| {
             let names = active_tool_names(profile);
             pim.iter().all(|tool| names.iter().any(|name| name == tool))
         };
         let has_none = |profile: &PermissionProfile| {
             let names = active_tool_names(profile);
-            pim.iter().all(|tool| !names.iter().any(|name| name == tool))
+            pim.iter()
+                .all(|tool| !names.iter().any(|name| name == tool))
         };
         assert!(has_none(&PermissionProfile::readonly()));
         assert!(has_none(&PermissionProfile::maintainer()));

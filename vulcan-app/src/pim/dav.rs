@@ -383,8 +383,9 @@ impl Sync<'_> {
         if !upserts.is_empty() || !all_deletes.is_empty() {
             self.changed = true;
         }
-        self.replica
-            .apply_changes(&upserts, &all_deletes, &meta_values)
+        Ok(self
+            .replica
+            .apply_changes(&upserts, &all_deletes, &meta_values)?)
     }
 
     fn multiget(&self, hrefs: &[String]) -> Result<(Vec<Resource>, Vec<String>), AppError> {

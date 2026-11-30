@@ -2,13 +2,14 @@
 //! projections, and recurrence expansion.
 //!
 //! See `docs/specs/calendars-and-contacts.md`. Everything here is
-//! synchronous and network-free; sources and replicas live in `vulcan-app`.
+//! synchronous and network-free; `replica` stores what `vulcan-app` fetches.
 
 pub mod contentline;
 pub mod ical;
 pub mod identity;
 pub mod occurrences;
 pub mod recurrence;
+pub mod replica;
 pub mod report;
 pub mod tz;
 pub mod vcard;
