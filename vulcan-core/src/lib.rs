@@ -105,6 +105,7 @@ pub mod properties;
 pub mod query;
 pub mod refactor;
 pub mod render;
+pub mod render_inputs;
 pub mod resolver;
 mod resource_limits;
 pub mod saved_queries;

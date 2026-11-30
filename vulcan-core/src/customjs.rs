@@ -68,11 +68,15 @@ pub fn load_customjs_sources(
     selected.sort();
     if !config.js_folder.is_empty() {
         let prefix = normalize(&config.js_folder);
-        selected.extend(
-            vault_js_files(paths.vault_root())
-                .into_iter()
-                .filter(|path| path.starts_with(&prefix)),
+        let files = vault_js_files_under(paths.vault_root(), &prefix);
+        // A file added to or removed from the folder changes the classes.
+        crate::render_inputs::record_dependency(
+            crate::render_inputs::RenderDependency::CustomJsFolder {
+                prefix,
+                files: files.clone(),
+            },
         );
+        selected.extend(files);
     }
     selected.sort_by(|left, right| compare_file_names(basename(left), basename(right)));
 
@@ -87,12 +91,19 @@ pub fn load_customjs_sources(
                 continue;
             }
         }
-        match std::fs::read_to_string(paths.vault_root().join(&path)) {
-            Ok(source) => sources.files.push(CustomJsSource { path, source }),
-            Err(error) => sources.skipped.push(CustomJsSkippedFile {
-                path,
-                reason: error.to_string(),
-            }),
+        let absolute = paths.vault_root().join(&path);
+        match std::fs::read_to_string(&absolute) {
+            Ok(source) => {
+                crate::render_inputs::record_file(&absolute, Some(source.as_bytes()));
+                sources.files.push(CustomJsSource { path, source });
+            }
+            Err(error) => {
+                crate::render_inputs::record_file(&absolute, None);
+                sources.skipped.push(CustomJsSkippedFile {
+                    path,
+                    reason: error.to_string(),
+                });
+            }
         }
     }
     sources
@@ -123,6 +134,17 @@ fn compare_file_names(left: &str, right: &str) -> Ordering {
 
 /// Every `.js` file in the vault as Obsidian lists vault files: hidden
 /// files and folders (`.obsidian`, `.vulcan`, `.git`) are not vault files.
+/// The vault's `.js` files under the folder `prefix` (vault-relative), in
+/// path order.
+pub(crate) fn vault_js_files_under(vault_root: &Path, prefix: &str) -> Vec<String> {
+    let mut files: Vec<String> = vault_js_files(vault_root)
+        .into_iter()
+        .filter(|path| path.starts_with(prefix))
+        .collect();
+    files.sort();
+    files
+}
+
 fn vault_js_files(vault_root: &Path) -> Vec<String> {
     let mut builder = ignore::WalkBuilder::new(vault_root);
     builder

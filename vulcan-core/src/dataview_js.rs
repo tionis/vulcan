@@ -679,6 +679,50 @@ if (__vulcanDeterministicStatic) {
   Math.random = () => {
     throw new Error("DataviewJS static mode does not allow randomness via Math.random(); derive values from the notes instead.");
   };
+} else if (globalThis.__vulcan_recording) {
+  // A host that may reuse the render needs to know whether the script read
+  // the time or randomness (see vulcan-core's render_inputs). Each is
+  // reported once; Luxon and moment read the time through Date.
+  let timeRead = false;
+  const readTime = () => {
+    if (!timeRead) {
+      timeRead = true;
+      __vulcan_record_time();
+    }
+  };
+  globalThis.Date = new Proxy(__vulcanOriginalDate, {
+    apply(target, thisArg, args) {
+      if ((args?.length ?? 0) === 0) {
+        readTime();
+      }
+      return Reflect.apply(target, thisArg, args);
+    },
+    construct(target, args, newTarget) {
+      if ((args?.length ?? 0) === 0) {
+        readTime();
+      }
+      return Reflect.construct(target, args, newTarget);
+    },
+    get(target, prop, receiver) {
+      if (prop === "now") {
+        return () => {
+          readTime();
+          return target.now();
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    }
+  });
+  const random = Math.random;
+  let randomRead = false;
+  Math.random = () => {
+    if (!randomRead) {
+      randomRead = true;
+      __vulcan_record_random();
+    }
+    return random();
+  };
 }
 
 // A small DOM for scripts that build their output from elements, as
@@ -7835,6 +7879,23 @@ globalThis._error = undefined;
             .set("__vulcan_deterministic_static", state.deterministic_static)
             .map_err(|error| DataviewJsError::Message(error.to_string()))?;
         globals
+            .set("__vulcan_recording", crate::render_inputs::capturing())
+            .map_err(|error| DataviewJsError::Message(error.to_string()))?;
+        globals
+            .set(
+                "__vulcan_record_time",
+                Func::from(|| {
+                    crate::render_inputs::record_clock(crate::render_inputs::ClockRead::Time);
+                }),
+            )
+            .map_err(|error| DataviewJsError::Message(error.to_string()))?;
+        globals
+            .set(
+                "__vulcan_record_random",
+                Func::from(|| crate::render_inputs::record_unrepeatable("Math.random()")),
+            )
+            .map_err(|error| DataviewJsError::Message(error.to_string()))?;
+        globals
             .set("__vulcan_rendering", state.read_only)
             .map_err(|error| DataviewJsError::Message(error.to_string()))?;
         globals
@@ -8179,6 +8240,12 @@ globalThis._error = undefined;
                             &static_mode_time_denied(&format!("dv.date(\"{name}\")")).to_string(),
                         ));
                     }
+                    // Every shorthand but `now` names a day.
+                    crate::render_inputs::record_clock(if name == "now" {
+                        crate::render_inputs::ClockRead::Time
+                    } else {
+                        crate::render_inputs::ClockRead::Date
+                    });
                     Ok::<Option<i64>, rquickjs::Error>(Some(millis))
                 }),
             )
@@ -9017,7 +9084,7 @@ globalThis._error = undefined;
         let paths = &state.paths;
         let path = resolve_existing_note_path(paths, note)?;
         ensure_read_access(state, &path, "vault.note().details()")?;
-        let source = secure_read_to_string(paths.vault_root(), Path::new(&path))
+        let source = read_recorded(paths.vault_root(), &path)
             .map_err(|error| DataviewJsError::Message(error.to_string()))?;
         let note = note_by_path(note_index, &path)
             .ok_or_else(|| DataviewJsError::Message(format!("note is not indexed: {path}")))?;
@@ -9059,7 +9126,7 @@ globalThis._error = undefined;
         let paths = &state.paths;
         let path = resolve_existing_note_path(paths, note)?;
         ensure_read_access(state, &path, "vault.note().read()")?;
-        let source = secure_read_to_string(paths.vault_root(), Path::new(&path))
+        let source = read_recorded(paths.vault_root(), &path)
             .map_err(|error| DataviewJsError::Message(error.to_string()))?;
         let config = load_vault_config(paths).config;
         let parsed = parse_document(&source, &config);
@@ -9692,7 +9759,19 @@ globalThis._error = undefined;
         if state.deterministic_static {
             return Err(static_mode_time_denied(operation));
         }
+        crate::render_inputs::record_clock(crate::render_inputs::ClockRead::Date);
         Ok(today_local_string())
+    }
+
+    /// A vault file's text, recorded as read for a render that may be
+    /// reused.
+    fn read_recorded(vault_root: &Path, relative: &str) -> std::io::Result<String> {
+        let source = secure_read_to_string(vault_root, Path::new(relative));
+        crate::render_inputs::record_file(
+            &vault_root.join(relative),
+            source.as_ref().ok().map(String::as_bytes),
+        );
+        source
     }
 
     fn ensure_fs_access(state: &JsEvalState, operation: &str) -> Result<(), DataviewJsError> {
@@ -9706,6 +9785,8 @@ globalThis._error = undefined;
 
     fn ensure_network_access(state: &JsEvalState, operation: &str) -> Result<(), DataviewJsError> {
         ensure_static_mode_allows(state, operation, "network access")?;
+        // Checked before every network call: what comes back can change.
+        crate::render_inputs::record_unrepeatable(operation);
         if !sandbox_allows_network(state.sandbox) {
             return Err(DataviewJsError::Message(format!(
                 "{operation} requires --sandbox net or higher"
@@ -9725,6 +9806,7 @@ globalThis._error = undefined;
 
     fn ensure_execute_access(state: &JsEvalState, operation: &str) -> Result<(), DataviewJsError> {
         ensure_static_mode_allows(state, operation, "host execution")?;
+        crate::render_inputs::record_unrepeatable(operation);
         if state.sandbox != JsRuntimeSandbox::None {
             return Err(DataviewJsError::Message(format!(
                 "{operation} requires --sandbox none"
@@ -10746,7 +10828,7 @@ globalThis._error = undefined;
             return None;
         }
         crate::work_counters::record_note_read();
-        vault_root.and_then(|root| secure_read_to_string(root, Path::new(&note.document_path)).ok())
+        vault_root.and_then(|root| read_recorded(root, &note.document_path).ok())
     }
 
     /// A `file` field as Dataview reports it: tags carry `#` and come in
@@ -11297,9 +11379,10 @@ globalThis._error = undefined;
         let normalized = dataview_io_path(state, path, origin_file)?;
         ensure_read_access(state, &normalized, operation)?;
         if !state.paths.vault_root().join(&normalized).is_file() {
+            crate::render_inputs::record_file(&state.paths.vault_root().join(&normalized), None);
             return Ok(None);
         }
-        secure_read_to_string(state.paths.vault_root(), Path::new(&normalized))
+        read_recorded(state.paths.vault_root(), &normalized)
             .map(Some)
             .map_err(|error| DataviewJsError::Message(error.to_string()))
     }
@@ -11323,7 +11406,7 @@ globalThis._error = undefined;
                 .check_read_path(&normalized)
                 .map_err(|error| DataviewJsError::Message(error.to_string()))?;
         }
-        secure_read_to_string(state.paths.vault_root(), Path::new(&normalized))
+        read_recorded(state.paths.vault_root(), &normalized)
             .map_err(|error| DataviewJsError::Message(error.to_string()))
     }
 
@@ -11339,9 +11422,10 @@ globalThis._error = undefined;
         let normalized = dataview_io_path(state, path, origin_file)?;
         ensure_read_access(state, &normalized, "dv.io.csv()")?;
         if !state.paths.vault_root().join(&normalized).is_file() {
+            crate::render_inputs::record_file(&state.paths.vault_root().join(&normalized), None);
             return Ok(None);
         }
-        let contents = secure_read_to_string(state.paths.vault_root(), Path::new(&normalized))
+        let contents = read_recorded(state.paths.vault_root(), &normalized)
             .map_err(|error| DataviewJsError::Message(error.to_string()))?;
         let mut reader = ReaderBuilder::new()
             .flexible(true)

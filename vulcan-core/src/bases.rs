@@ -201,6 +201,17 @@ pub trait BasesSource: Send + Sync {
     }
 }
 
+/// A `.base` file's source, recorded as read for a render that may be
+/// reused.
+fn read_base_source(paths: &VaultPaths, normalized: &str) -> Result<String, std::io::Error> {
+    let source = secure_read_to_string(paths.vault_root(), Path::new(normalized));
+    crate::render_inputs::record_file(
+        &paths.vault_root().join(normalized),
+        source.as_ref().ok().map(String::as_bytes),
+    );
+    source
+}
+
 fn owned(rows: Vec<Arc<NoteRecord>>) -> Vec<NoteRecord> {
     rows.into_iter()
         .map(|row| Arc::try_unwrap(row).unwrap_or_else(|shared| (*shared).clone()))
@@ -367,7 +378,7 @@ impl BasesEvaluator {
         read_filter: Option<&PermissionFilter>,
     ) -> Result<BasesEvalReport, BasesError> {
         let normalized = normalize_base_path(relative_path)?;
-        let source = secure_read_to_string(paths.vault_root(), Path::new(&normalized))?;
+        let source = read_base_source(paths, &normalized)?;
         self.evaluate_yaml_with_filter(paths, &normalized, &source, read_filter)
     }
 
@@ -396,7 +407,7 @@ impl BasesEvaluator {
         guard
             .check_read_path(&normalized)
             .map_err(|error| BasesError::Property(PropertyError::Permission(error)))?;
-        let source = secure_read_to_string(paths.vault_root(), Path::new(&normalized))?;
+        let source = read_base_source(paths, &normalized)?;
         let parsed = parse_base_file(&source)?;
         self.evaluate_parsed(
             store,
@@ -997,7 +1008,7 @@ pub fn bases_view_add(
     dry_run: bool,
 ) -> Result<BasesViewEditReport, BasesError> {
     let normalized = normalize_base_path(relative_path)?;
-    let source = secure_read_to_string(paths.vault_root(), Path::new(&normalized))?;
+    let source = read_base_source(paths, &normalized)?;
     let mut parsed = parse_base_file(&source)?;
 
     let view_name = spec.name.clone().unwrap_or_else(|| "(unnamed)".to_string());
@@ -1027,7 +1038,7 @@ pub fn bases_view_delete(
     dry_run: bool,
 ) -> Result<BasesViewEditReport, BasesError> {
     let normalized = normalize_base_path(relative_path)?;
-    let source = secure_read_to_string(paths.vault_root(), Path::new(&normalized))?;
+    let source = read_base_source(paths, &normalized)?;
     let mut parsed = parse_base_file(&source)?;
 
     let pos = parsed
@@ -1062,7 +1073,7 @@ pub fn bases_view_rename(
     dry_run: bool,
 ) -> Result<BasesViewEditReport, BasesError> {
     let normalized = normalize_base_path(relative_path)?;
-    let source = secure_read_to_string(paths.vault_root(), Path::new(&normalized))?;
+    let source = read_base_source(paths, &normalized)?;
     let mut parsed = parse_base_file(&source)?;
 
     let view = parsed
@@ -1099,7 +1110,7 @@ pub fn bases_view_edit(
     dry_run: bool,
 ) -> Result<BasesViewEditReport, BasesError> {
     let normalized = normalize_base_path(relative_path)?;
-    let source = secure_read_to_string(paths.vault_root(), Path::new(&normalized))?;
+    let source = read_base_source(paths, &normalized)?;
     let mut parsed = parse_base_file(&source)?;
 
     let view = parsed
@@ -1156,7 +1167,7 @@ pub fn plan_base_note_create(
     view_index: usize,
 ) -> Result<BasesCreateContext, BasesError> {
     let normalized = normalize_base_path(relative_path)?;
-    let source = secure_read_to_string(paths.vault_root(), Path::new(&normalized))?;
+    let source = read_base_source(paths, &normalized)?;
     let parsed = parse_base_file(&source)?;
     if parsed.source.source_type != "file" {
         return Err(BasesError::Source(format!(
@@ -1239,7 +1250,7 @@ pub fn inspect_base_file(
     relative_path: &str,
 ) -> Result<BasesFileInfo, BasesError> {
     let normalized = normalize_base_path(relative_path)?;
-    let source = secure_read_to_string(paths.vault_root(), Path::new(&normalized))?;
+    let source = read_base_source(paths, &normalized)?;
     BasesEvaluator::new().inspect_yaml(&normalized, &source)
 }
 

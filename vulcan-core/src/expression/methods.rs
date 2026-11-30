@@ -288,6 +288,7 @@ fn date_method(ms: i64, method: &str, args: &[Expr], ctx: &EvalContext) -> Resul
         }
         "time" => Ok(Value::String(format!("{hour:02}:{minute:02}:{second:02}"))),
         "relative" => {
+            crate::render_inputs::record_clock(crate::render_inputs::ClockRead::Time);
             let diff_ms = ctx.now_ms - ms;
             let diff_seconds = diff_ms.abs() / 1000;
             let label = if diff_seconds < 60 {

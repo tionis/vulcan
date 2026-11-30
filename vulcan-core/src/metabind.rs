@@ -1905,14 +1905,27 @@ fn render_js_view<S: std::hash::BuildHasher>(
 
 /// Now as a date or time input shows it, in the device's time zone.
 fn now_value(input_type: &str, now_ms: i64, preferred_date_format: &str) -> Option<Value> {
+    use crate::render_inputs::{record_clock, ClockRead};
     let now = jiff::Timestamp::from_millisecond(now_ms)
         .ok()?
         .to_zoned(jiff::tz::TimeZone::system());
     let text = match input_type {
-        "date" => now.strftime("%Y-%m-%d").to_string(),
-        "time" => now.strftime("%H:%M").to_string(),
-        "dateTime" => now.strftime("%Y-%m-%dT%H:%M").to_string(),
-        "datePicker" => moment_date(now.date(), preferred_date_format),
+        "date" => {
+            record_clock(ClockRead::Date);
+            now.strftime("%Y-%m-%d").to_string()
+        }
+        "time" => {
+            record_clock(ClockRead::Time);
+            now.strftime("%H:%M").to_string()
+        }
+        "dateTime" => {
+            record_clock(ClockRead::Time);
+            now.strftime("%Y-%m-%dT%H:%M").to_string()
+        }
+        "datePicker" => {
+            record_clock(ClockRead::Date);
+            moment_date(now.date(), preferred_date_format)
+        }
         _ => return None,
     };
     Some(Value::String(text))

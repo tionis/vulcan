@@ -1,5 +1,6 @@
 use std::fmt::Write;
 
+use crate::render_inputs::ClockRead;
 use regex::Regex;
 use serde_json::Value;
 
@@ -17,8 +18,10 @@ use crate::resource_limits::{ensure_collection_items, ensure_expression_output_c
 pub fn call_function(name: &str, args: &[Expr], ctx: &EvalContext) -> Result<Value, String> {
     match name {
         "if" => func_if(args, ctx),
-        "now" => Ok(Value::Number(localized_now_ms(ctx).into())),
-        "today" => Ok(Value::Number(start_of_day(localized_now_ms(ctx)).into())),
+        "now" => Ok(Value::Number(localized_now_ms(ctx, ClockRead::Time).into())),
+        "today" => Ok(Value::Number(
+            start_of_day(localized_now_ms(ctx, ClockRead::Date)).into(),
+        )),
         "date" => func_date(args, ctx),
         "meta" => func_meta(args, ctx),
         "typeof" => func_typeof(args, ctx),
@@ -2134,7 +2137,14 @@ fn date_shortcut_arg(expr: &Expr, ctx: &EvalContext) -> Option<i64> {
     let Expr::Identifier(name) = expr else {
         return None;
     };
-    date_shortcut_value(name, localized_now_ms(ctx))
+    // Every shorthand but `now` names a day.
+    let read = if name == "now" {
+        ClockRead::Time
+    } else {
+        ClockRead::Date
+    };
+    let now_ms = localized_now_ms(ctx, read);
+    date_shortcut_value(name, now_ms)
 }
 
 /// The time Dataview's date shorthand `name` (`today`, `sow`,
@@ -2172,7 +2182,10 @@ pub(crate) fn date_shortcut_value(name: &str, now_ms: i64) -> Option<i64> {
     }
 }
 
-fn localized_now_ms(ctx: &EvalContext) -> i64 {
+/// The evaluation's current time in its zone, recorded as read at `read`
+/// precision for a render that may be reused.
+fn localized_now_ms(ctx: &EvalContext, read: ClockRead) -> i64 {
+    crate::render_inputs::record_clock(read);
     ctx.time_zone.localize_utc_ms(ctx.now_ms)
 }
 

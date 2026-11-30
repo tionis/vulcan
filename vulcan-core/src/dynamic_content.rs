@@ -678,8 +678,10 @@ pub(crate) fn resolve_note_embed_content(
             format!("embed cycle detected at `{}`", link.raw_text),
         );
     }
-    let Ok(target_source) = std::fs::read_to_string(ctx.paths.vault_root().join(&target_path))
-    else {
+    let target_file = ctx.paths.vault_root().join(&target_path);
+    let target_source = std::fs::read_to_string(&target_file).ok();
+    crate::render_inputs::record_file(&target_file, target_source.as_deref().map(str::as_bytes));
+    let Some(target_source) = target_source else {
         return fail(
             "missing_embed_target",
             format!("embedded note `{target_path}` could not be read"),
@@ -2249,6 +2251,106 @@ mod tests {
         let paths = VaultPaths::new(&vault_root);
         crate::scan_vault(&paths, crate::ScanMode::Full).expect("scan should succeed");
         (temp_dir, paths, home.to_string())
+    }
+
+    /// What a render read besides the cache, as `render_inputs` records
+    /// it for hosts that reuse renders.
+    #[test]
+    fn renders_record_the_clock_randomness_and_files_they_read() {
+        use crate::render_inputs::{capture, ClockRead};
+        let (_temp_dir, paths, _) = build_vault();
+        let root = paths.vault_root().to_path_buf();
+        std::fs::create_dir_all(root.join("views")).expect("views");
+        std::fs::write(root.join("views/hello.js"), "dv.paragraph('hello')").expect("view");
+        std::fs::write(root.join("Embedded.md"), "Embedded text\n").expect("embed");
+        crate::scan_vault(&paths, crate::ScanMode::Incremental).expect("scan");
+        let render = |source: &str, dataview_js: DataviewJsRenderPolicy| {
+            let (rendered, inputs) = capture(|| {
+                render_evaluated_markdown(
+                    &paths,
+                    source,
+                    &EvaluatedMarkdownOptions {
+                        source_path: Some("Home.md"),
+                        dataview_js,
+                        ..EvaluatedMarkdownOptions::default()
+                    },
+                )
+            });
+            assert!(
+                rendered.diagnostics.is_empty(),
+                "{source}: {:?}",
+                rendered.diagnostics
+            );
+            inputs
+        };
+        let js = |script: &str| format!("```dataviewjs\n{script}\n```\n");
+        let dql = |expression: &str| {
+            format!("```dataview\nTABLE WITHOUT ID {expression} FROM \"Alpha\"\n```\n")
+        };
+        let on = DataviewJsRenderPolicy::On;
+
+        let plain = render("```dataview\nTABLE status FROM \"Alpha\"\n```\n", on);
+        assert_eq!(plain.clock, None);
+        assert!(
+            plain.reusable() && plain.dependencies().count() == 0,
+            "{plain:?}"
+        );
+        let script = render(&js("dv.paragraph(new Date(0).getTime())"), on);
+        assert_eq!(script.clock, None, "a Date with arguments reads no clock");
+        assert!(script.reusable());
+
+        for (source, read) in [
+            (dql("date(today)"), ClockRead::Date),
+            (dql("dateformat(date(sow), \"yyyy\")"), ClockRead::Date),
+            (dql("now()"), ClockRead::Time),
+            (js("dv.paragraph(dv.date('today'))"), ClockRead::Date),
+            (js("dv.paragraph(dv.date('now'))"), ClockRead::Time),
+            (
+                js("dv.paragraph(new Date().getFullYear())"),
+                ClockRead::Time,
+            ),
+            (js("dv.paragraph(Date.now() > 0)"), ClockRead::Time),
+            (
+                js("dv.paragraph(dv.luxon.DateTime.now().year)"),
+                ClockRead::Time,
+            ),
+            (
+                "```tasks\ndue before today\n```\n".to_string(),
+                ClockRead::Date,
+            ),
+        ] {
+            let inputs = render(&source, on);
+            assert_eq!(inputs.clock, Some(read), "{source}");
+            assert_eq!(inputs.reusable(), read == ClockRead::Date, "{source}");
+        }
+
+        let random = render(&js("dv.paragraph(Math.random() < 2)"), on);
+        assert_eq!(random.unrepeatable.as_deref(), Some("Math.random()"));
+        assert!(!random.reusable());
+
+        let embed = render("![[Embedded]]\n", on);
+        let view = render(
+            &js("await dv.view('views/hello')"),
+            DataviewJsRenderPolicy::Static,
+        );
+        for (inputs, file) in [(&embed, "Embedded.md"), (&view, "views/hello.js")] {
+            let dependencies: Vec<_> = inputs.dependencies().collect();
+            assert!(
+                dependencies.iter().any(|dependency| matches!(
+                    dependency,
+                    crate::render_inputs::RenderDependency::File { path, hash: Some(_) }
+                        if path == &root.join(file)
+                )),
+                "{file}: {dependencies:?}"
+            );
+            assert!(dependencies
+                .iter()
+                .all(|dependency| dependency.is_current(&root)));
+        }
+        std::fs::write(root.join("Embedded.md"), "Changed\n").expect("embed");
+        assert!(!embed
+            .dependencies()
+            .all(|dependency| dependency.is_current(&root)));
     }
 
     #[test]

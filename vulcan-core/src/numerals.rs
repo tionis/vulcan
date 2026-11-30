@@ -223,6 +223,12 @@ pub fn evaluate_note_numerals(
     }
 
     let calls = numerals_calls(note.source, &regions, numerals);
+    if calls.iter().any(|call| match call {
+        result_cache::Call::Block { text, .. } => text.contains("random"),
+        result_cache::Call::Inline { expression, .. } => expression.contains("random"),
+    }) {
+        crate::render_inputs::record_unrepeatable("random() in a numerals block");
+    }
     let key = note
         .cache
         .and_then(|_| result_cache::key(config, note, &calls));

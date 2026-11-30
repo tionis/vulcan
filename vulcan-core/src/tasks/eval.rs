@@ -366,6 +366,7 @@ fn resolve_filter_dates(
 /// Today on the device's local calendar, in days since 1970-01-01, as the
 /// Tasks plugin counts relative dates from the local day.
 fn local_today() -> i64 {
+    crate::render_inputs::record_clock(crate::render_inputs::ClockRead::Date);
     crate::expression::value::DataviewTimeZone::System
         .localize_utc_ms(crate::current_utc_timestamp_ms())
         .div_euclid(86_400_000)
