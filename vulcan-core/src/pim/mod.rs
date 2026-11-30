@@ -7,4 +7,6 @@
 pub mod contentline;
 pub mod ical;
 pub mod recurrence;
+pub mod tz;
 pub mod vcard;
+mod windows_zones;
