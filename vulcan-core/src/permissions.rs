@@ -6,6 +6,7 @@ use crate::config::{
 use crate::dataview_js::{evaluate_dataview_js_with_options, DataviewJsEvalOptions};
 use crate::paths::VaultPaths;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::fmt::{Display, Formatter};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -57,6 +58,54 @@ pub struct PermissionGrant {
     pub execute: bool,
     pub shell: bool,
     pub limits: ResourceLimits,
+    /// Calendar and contact sources that may be read.
+    #[serde(default, skip_serializing_if = "SourceScope::is_none")]
+    pub sources_read: SourceScope,
+    /// Calendar and contact sources that may be written (write-through).
+    #[serde(default, skip_serializing_if = "SourceScope::is_none")]
+    pub sources_write: SourceScope,
+}
+
+/// A set of calendar and contact sources: every source, or the named ones.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SourceScope {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all: bool,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub names: BTreeSet<String>,
+}
+
+impl SourceScope {
+    #[must_use]
+    pub fn from_config(config: &crate::config::SourceScopeConfig) -> Self {
+        use crate::config::{PathPermissionKeyword, SourceScopeConfig};
+        match config {
+            SourceScopeConfig::Keyword(PathPermissionKeyword::All) => Self {
+                all: true,
+                names: BTreeSet::new(),
+            },
+            SourceScopeConfig::Keyword(PathPermissionKeyword::None) => Self::default(),
+            SourceScopeConfig::Names(names) => Self {
+                all: false,
+                names: names.iter().cloned().collect(),
+            },
+        }
+    }
+
+    #[must_use]
+    pub fn is_none(&self) -> bool {
+        !self.all && self.names.is_empty()
+    }
+
+    #[must_use]
+    pub fn allows(&self, source: &str) -> bool {
+        self.all || self.names.contains(source)
+    }
+
+    #[must_use]
+    pub fn is_subset_of(&self, active: &Self) -> bool {
+        active.all || (!self.all && self.names.is_subset(&active.names))
+    }
 }
 
 /// The stored form of a [`PermissionGrant`]. Grants recorded before
@@ -80,6 +129,10 @@ struct PermissionGrantRecord {
     execute: bool,
     shell: bool,
     limits: ResourceLimits,
+    #[serde(default)]
+    sources_read: SourceScope,
+    #[serde(default)]
+    sources_write: SourceScope,
 }
 
 impl From<PermissionGrantRecord> for PermissionGrant {
@@ -99,6 +152,8 @@ impl From<PermissionGrantRecord> for PermissionGrant {
             execute: record.execute,
             shell: record.shell,
             limits: record.limits,
+            sources_read: record.sources_read,
+            sources_write: record.sources_write,
         }
     }
 }
@@ -148,6 +203,12 @@ pub enum PermissionError {
         resource: Option<String>,
         reason: String,
     },
+    /// A calendar or contact source the profile does not name.
+    SourceDenied {
+        profile: String,
+        action: &'static str,
+        source: String,
+    },
 }
 
 impl Display for PermissionError {
@@ -183,6 +244,14 @@ impl Display for PermissionError {
             } => write!(
                 formatter,
                 "permission denied: profile `{profile}` does not allow {action} `{path}`"
+            ),
+            Self::SourceDenied {
+                profile,
+                action,
+                source,
+            } => write!(
+                formatter,
+                "permission denied: profile `{profile}` does not allow {action} of calendar or contact source `{source}`"
             ),
             Self::CapabilityDenied {
                 profile,
@@ -297,6 +366,32 @@ pub trait PermissionGuard {
                 profile: self.profile_name().to_string(),
                 action: "read",
                 path: normalize_permission_path(path),
+            })
+        }
+    }
+
+    /// Reading calendar or contact source `source` (its replica).
+    fn check_source_read(&self, source: &str) -> Result<(), PermissionError> {
+        if self.grant().sources_read.allows(source) {
+            Ok(())
+        } else {
+            Err(PermissionError::SourceDenied {
+                profile: self.profile_name().to_string(),
+                action: "read",
+                source: source.to_string(),
+            })
+        }
+    }
+
+    /// Writing through to calendar or contact source `source`.
+    fn check_source_write(&self, source: &str) -> Result<(), PermissionError> {
+        if self.grant().sources_write.allows(source) {
+            Ok(())
+        } else {
+            Err(PermissionError::SourceDenied {
+                profile: self.profile_name().to_string(),
+                action: "write",
+                source: source.to_string(),
             })
         }
     }
@@ -733,6 +828,8 @@ impl PermissionGrant {
                 memory_limit_mb: permission_limit_value(&profile.memory_limit_mb),
                 stack_limit_kb: permission_limit_value(&profile.stack_limit_kb),
             },
+            sources_read: SourceScope::from_config(&profile.sources.read),
+            sources_write: SourceScope::from_config(&profile.sources.write),
         }
     }
 
@@ -757,6 +854,8 @@ impl PermissionGrant {
             && limit_is_subset(self.limits.cpu_limit_ms, active.limits.cpu_limit_ms)
             && limit_is_subset(self.limits.memory_limit_mb, active.limits.memory_limit_mb)
             && limit_is_subset(self.limits.stack_limit_kb, active.limits.stack_limit_kb)
+            && self.sources_read.is_subset_of(&active.sources_read)
+            && self.sources_write.is_subset_of(&active.sources_write)
     }
 }
 
@@ -1477,6 +1576,7 @@ fn policy_hook_profile() -> PermissionProfile {
         memory_limit_mb: PermissionLimit::Value(32),
         stack_limit_kb: PermissionLimit::Value(128),
         policy_hook: None,
+        sources: crate::config::SourcePermissionConfig::default(),
     }
 }
 
@@ -2020,6 +2120,7 @@ mod tests {
             memory_limit_mb: PermissionLimit::Value(64),
             stack_limit_kb: PermissionLimit::Value(512),
             policy_hook: None,
+            sources: crate::config::SourcePermissionConfig::default(),
         };
 
         let grant = PermissionGrant::from_profile(&profile);
@@ -2177,6 +2278,50 @@ mod tests {
     }
 
     #[test]
+    fn source_scopes_default_to_denied_and_compare_by_name() {
+        use crate::config::{SourcePermissionConfig, SourceScopeConfig};
+        let unrestricted = PermissionGrant::from_profile(&PermissionProfile::unrestricted());
+        assert!(unrestricted.sources_read.allows("team"));
+        for builtin in [
+            PermissionProfile::readonly(),
+            PermissionProfile::writer(),
+            PermissionProfile::maintainer(),
+        ] {
+            let grant = PermissionGrant::from_profile(&builtin);
+            assert!(!grant.sources_read.allows("team"));
+            assert!(grant.is_subset_of(&unrestricted));
+        }
+
+        let named = PermissionGrant::from_profile(&PermissionProfile {
+            sources: SourcePermissionConfig {
+                read: SourceScopeConfig::Names(vec!["team".into(), "family".into()]),
+                ..SourcePermissionConfig::default()
+            },
+            ..PermissionProfile::readonly()
+        });
+        assert!(named.sources_read.allows("team"));
+        assert!(!named.sources_read.allows("work"));
+        assert!(!named.sources_write.allows("team"));
+        let narrower = PermissionGrant::from_profile(&PermissionProfile {
+            sources: SourcePermissionConfig {
+                read: SourceScopeConfig::Names(vec!["team".into()]),
+                ..SourcePermissionConfig::default()
+            },
+            ..PermissionProfile::readonly()
+        });
+        assert!(narrower.is_subset_of(&named));
+        assert!(!named.is_subset_of(&narrower));
+        assert!(named.is_subset_of(&unrestricted));
+        assert!(!unrestricted.is_subset_of(&named));
+
+        // Grants stored before scopes existed read back as denying every source.
+        let mut stored = serde_json::to_value(&named).unwrap();
+        stored.as_object_mut().unwrap().remove("sources_read");
+        let restored: PermissionGrant = serde_json::from_value(stored).unwrap();
+        assert!(!restored.sources_read.allows("team"));
+    }
+
+    #[test]
     fn permission_grants_compare_capabilities_domains_and_limits() {
         let active = PermissionGrant {
             read: PathPermission::from_config(&PathPermissionConfig::Keyword(
@@ -2201,6 +2346,8 @@ mod tests {
                 memory_limit_mb: Some(64),
                 stack_limit_kb: Some(256),
             },
+            sources_read: crate::permissions::SourceScope::default(),
+            sources_write: crate::permissions::SourceScope::default(),
         };
         let requested = PermissionGrant {
             read: PathPermission::from_config(&PathPermissionConfig::Rules(PathPermissionRules {
@@ -2223,6 +2370,8 @@ mod tests {
                 memory_limit_mb: Some(32),
                 stack_limit_kb: Some(128),
             },
+            sources_read: crate::permissions::SourceScope::default(),
+            sources_write: crate::permissions::SourceScope::default(),
         };
 
         assert!(requested.is_subset_of(&active));

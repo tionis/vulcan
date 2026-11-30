@@ -36,8 +36,11 @@ pub struct VaultAgenda {
     pub this_week: Vec<AgendaTask>,
     /// Reminders still to come today.
     pub reminders: Vec<AgendaReminder>,
-    /// Events written in today's daily note.
+    /// Events written in today's daily note, then today's events from the
+    /// calendar sources the profile may read, in time order.
     pub events: Vec<AgendaEvent>,
+    /// Birthdays today, from the contact sources the profile may read.
+    pub birthdays: Vec<crate::pim::SourceBirthday>,
     /// Titles of tasks completed yesterday.
     pub done_yesterday: Vec<String>,
     /// Open entries in the inbox note, when the profile can read it.
@@ -53,6 +56,7 @@ impl VaultAgenda {
             && self.this_week.is_empty()
             && self.reminders.is_empty()
             && self.events.is_empty()
+            && self.birthdays.is_empty()
             && self.done_yesterday.is_empty()
             && self.inbox.unwrap_or(0) == 0
     }
@@ -87,12 +91,15 @@ pub struct AgendaReminder {
     pub title: String,
 }
 
-/// An event from today's daily note.
+/// An event today: from the daily note, or from a calendar source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AgendaEvent {
     /// `HH:MM`, or `None` for an all-day event.
     pub time: Option<String>,
     pub title: String,
+    /// The calendar source, for events not written in the daily note.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 /// The agenda of the vault at `paths` at `now_ms`, as `guard` may see it.
@@ -180,8 +187,18 @@ pub fn build_vault_agenda(
         .map(|event| AgendaEvent {
             time: (event.start_time != "all-day").then_some(event.start_time),
             title: event.title,
+            source: None,
         })
         .collect();
+    agenda
+        .events
+        .extend(source_events(paths, &config, guard, today, &settings));
+    agenda
+        .events
+        .sort_by(|left, right| left.time.cmp(&right.time));
+    // Contact sources are device-local replicas; an unreadable one only
+    // leaves birthdays out.
+    agenda.birthdays = crate::pim::birthdays_on(paths, &config, guard, today).unwrap_or_default();
 
     agenda.inbox = crate::inbox::inbox_path(&config.inbox)
         .ok()
@@ -189,6 +206,64 @@ pub fn build_vault_agenda(
         .and_then(|path| std::fs::read_to_string(paths.vault_root().join(path)).ok())
         .map(|text| crate::inbox::count_inbox_entries(&text, config.inbox.heading.as_deref()));
     Ok(agenda)
+}
+
+/// Today's events from the calendar sources `guard` may read. A source that
+/// cannot be read only leaves its events out of the agenda.
+fn source_events(
+    paths: &VaultPaths,
+    config: &vulcan_core::VaultConfig,
+    guard: &ProfilePermissionGuard,
+    today: Date,
+    settings: &ReminderSettings,
+) -> Vec<AgendaEvent> {
+    let zone = settings.timezone.time_zone();
+    let bounds = [today, today.tomorrow().unwrap_or(today)].map(|day| {
+        zone.to_ambiguous_timestamp(day.to_datetime(jiff::civil::Time::midnight()))
+            .compatible()
+            .ok()
+    });
+    let [Some(from), Some(to)] = bounds else {
+        return Vec::new();
+    };
+    let Ok(found) = crate::pim::source_agenda(
+        paths,
+        config,
+        guard,
+        &[],
+        from,
+        to,
+        zone,
+        vulcan_core::pim::occurrences::DEFAULT_SERIES_LIMIT,
+    ) else {
+        return Vec::new();
+    };
+    found
+        .occurrences
+        .into_iter()
+        .filter(|row| row.occurrence.status.as_deref() != Some("CANCELLED"))
+        .map(|row| {
+            use vulcan_core::pim::occurrences::OccurrenceTime;
+            let time = match &row.occurrence.start {
+                OccurrenceTime::Date(_) => None,
+                OccurrenceTime::Floating(local) => Some(local.strftime("%H:%M").to_string()),
+                OccurrenceTime::Instant { at, .. } => {
+                    Some(at.to_zoned(zone.clone()).strftime("%H:%M").to_string())
+                }
+            };
+            // An event that started before today shows as all day.
+            let time = time.filter(|_| row.occurrence.span.0 >= from);
+            AgendaEvent {
+                time,
+                title: row
+                    .occurrence
+                    .summary
+                    .clone()
+                    .unwrap_or_else(|| "(untitled event)".to_string()),
+                source: Some(row.source),
+            }
+        })
+        .collect()
 }
 
 fn agenda_task(task: &Value, today: Date) -> Option<AgendaTask> {

@@ -8,7 +8,7 @@ use vulcan_core::config::{
 };
 use vulcan_core::pim::contentline::Document;
 use vulcan_core::pim::ical::project;
-use vulcan_core::VaultPaths;
+use vulcan_core::{PermissionGuard, VaultPaths};
 
 use super::replica::{meta, replica_path, Replica, Resource};
 use crate::integrations::{begin_route_run, validate_routes, RouteDiagnosticSeverity};
@@ -81,13 +81,18 @@ impl std::fmt::Debug for Auth {
     }
 }
 
-/// Every configured reference source with its replica's state on this device.
+/// Every configured reference source `guard` may read, with its replica's
+/// state on this device.
 pub fn list_sources(
     paths: &VaultPaths,
     config: &VaultConfig,
+    guard: &impl PermissionGuard,
 ) -> Result<Vec<SourceStatus>, AppError> {
     let mut sources = Vec::new();
     for (name, route) in reference_routes(config) {
+        if guard.check_source_read(name).is_err() {
+            continue;
+        }
         let replica = Replica::open_read_only(&replica_path(paths, name));
         let mut status = SourceStatus {
             name: name.clone(),

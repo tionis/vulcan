@@ -297,6 +297,7 @@ pub(super) struct PartialPermissionProfile {
     pub(super) memory_limit_mb: Option<PermissionLimit>,
     pub(super) stack_limit_kb: Option<PermissionLimit>,
     pub(super) policy_hook: Option<PathBuf>,
+    pub(super) sources: Option<SourcePermissionConfig>,
 }
 
 #[derive(Debug, Deserialize, Default)]

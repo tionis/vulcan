@@ -19,7 +19,7 @@ use vulcan_app::pim::{
     list_sources, reference_routes, refresh_route, source_agenda, RefreshOutcome, SourceAgenda,
 };
 use vulcan_core::config::IntegrationConnectorConfig;
-use vulcan_core::{load_vault_config, VaultConfig, VaultPaths};
+use vulcan_core::{load_vault_config, PermissionGuard, VaultConfig, VaultPaths};
 
 use crate::output::print_json;
 use crate::{CalendarCommand, Cli, CliError, OutputFormat};
@@ -39,7 +39,8 @@ pub(crate) fn handle_calendar_command(
     match command {
         CalendarCommand::List => {
             let config = load_config(paths)?;
-            let sources = list_sources(paths, &config).map_err(CliError::operation)?;
+            let guard = crate::selected_permission_guard(cli, paths)?;
+            let sources = list_sources(paths, &config, &guard).map_err(CliError::operation)?;
             if cli.output == OutputFormat::Json {
                 return print_json(&sources);
             }
@@ -78,18 +79,21 @@ pub(crate) fn handle_calendar_command(
             sources,
             series_limit,
         } => {
-            // Calendar sources are not yet covered by permission profiles
-            // (roadmap 15.11.2), so a restricted caller sees none of them.
-            if crate::selected_read_permission_filter(cli, paths)?.is_some() {
-                return Err(CliError::operation(
-                    "calendar sources are not readable under a restricted permission profile yet",
-                ));
-            }
+            let guard = crate::selected_permission_guard(cli, paths)?;
             let zone = resolve_zone(zone.as_deref())?;
             let (from, to) = window(from.as_deref(), to.as_deref(), &zone, DEFAULT_AGENDA_DAYS)?;
             let config = load_config(paths)?;
-            let agenda = source_agenda(paths, &config, sources, from, to, &zone, *series_limit)
-                .map_err(CliError::operation)?;
+            let agenda = source_agenda(
+                paths,
+                &config,
+                &guard,
+                sources,
+                from,
+                to,
+                &zone,
+                *series_limit,
+            )
+            .map_err(CliError::operation)?;
             print_agenda(cli.output, &agenda, &zone)
         }
         CalendarCommand::Inspect { file } => {
@@ -365,9 +369,14 @@ fn refresh_sources(
     config: &VaultConfig,
     names: &[String],
 ) -> Result<(), CliError> {
+    let guard = crate::selected_permission_guard(cli, paths)?;
     let names = if names.is_empty() {
         let all: Vec<String> = reference_routes(config)
-            .filter(|(_, route)| route.enabled && route_applies_on_this_device(route))
+            .filter(|(name, route)| {
+                route.enabled
+                    && route_applies_on_this_device(route)
+                    && guard.check_source_read(name).is_ok()
+            })
             .map(|(name, _)| name.clone())
             .collect();
         if all.is_empty() {
@@ -390,7 +399,12 @@ fn refresh_sources(
             .ok_or_else(|| {
                 vulcan_app::AppError::operation(format!("no calendar source named `{name}`"))
             })
-            .and_then(|route| ensure_route_owner(name, route))
+            .and_then(|route| {
+                guard
+                    .check_source_read(name)
+                    .map_err(vulcan_app::AppError::operation)?;
+                ensure_route_owner(name, route)
+            })
             .and_then(|()| refresh_route(paths, config, name, &environment));
         match result {
             Ok(report) => {
@@ -452,6 +466,9 @@ pub(crate) fn run_reference_route(
         );
         return Ok(());
     }
+    crate::selected_permission_guard(cli, paths)?
+        .check_source_read(name)
+        .map_err(CliError::operation)?;
     ensure_route_owner(name, route).map_err(CliError::operation)?;
     let report = refresh_route(paths, config, name, &environment).map_err(CliError::operation)?;
     if cli.output == OutputFormat::Json {

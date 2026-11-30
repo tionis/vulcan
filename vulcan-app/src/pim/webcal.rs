@@ -386,7 +386,11 @@ mod tests {
             .to_ascii_lowercase()
             .contains("if-modified-since: mon, 30 nov 2026 10:00:00 gmt"));
 
-        let listed = list_sources(&paths, &config).unwrap();
+        let guard = vulcan_core::ProfilePermissionGuard::new(
+            &paths,
+            vulcan_core::resolve_permission_profile(&paths, None).unwrap(),
+        );
+        let listed = list_sources(&paths, &config, &guard).unwrap();
         assert_eq!(listed[0].events, 2);
         assert!(listed[0].replicated);
         assert!(listed[0].refreshed_unix_seconds.is_some());
@@ -415,7 +419,11 @@ mod tests {
         assert!(error.contains("HTTP 401"), "{error}");
         assert!(!error.contains("private-token"));
 
-        let listed = list_sources(&paths, &config).unwrap();
+        let guard = vulcan_core::ProfilePermissionGuard::new(
+            &paths,
+            vulcan_core::resolve_permission_profile(&paths, None).unwrap(),
+        );
+        let listed = list_sources(&paths, &config, &guard).unwrap();
         assert_eq!(listed[0].events, 2);
         let recorded = listed[0].last_error.as_deref().unwrap();
         assert!(recorded.contains("HTTP 401") && !recorded.contains("private-token"));

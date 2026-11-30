@@ -13,7 +13,7 @@ use vulcan_core::pim::ical::project;
 use vulcan_core::pim::identity::disambiguate_uids;
 use vulcan_core::pim::occurrences::{occurrences, Occurrence, Window};
 use vulcan_core::pim::tz::ZoneResolver;
-use vulcan_core::VaultPaths;
+use vulcan_core::{PermissionGuard, VaultPaths};
 
 use super::replica::{meta, replica_path, Replica};
 use super::sources::reference_routes;
@@ -56,11 +56,14 @@ pub struct SourceAgenda {
     pub diagnostics: Vec<SourceDiagnostic>,
 }
 
-/// The occurrences in `[from, to)` of every enabled calendar source, or of
-/// the named ones. Contact sources are skipped.
+/// The occurrences in `[from, to)` of every enabled calendar source `guard`
+/// may read, or of the named ones (an error if one is not readable). Contact
+/// sources are skipped.
+#[allow(clippy::too_many_arguments)]
 pub fn source_agenda(
     paths: &VaultPaths,
     config: &VaultConfig,
+    guard: &impl PermissionGuard,
     names: &[String],
     from: Timestamp,
     to: Timestamp,
@@ -71,7 +74,7 @@ pub fn source_agenda(
         .filter(|(_, route)| route.connector != IntegrationConnectorConfig::Carddav)
         .filter(|(name, route)| {
             if names.is_empty() {
-                route.enabled
+                route.enabled && guard.check_source_read(name).is_ok()
             } else {
                 names.contains(name)
             }
@@ -84,6 +87,7 @@ pub fn source_agenda(
                 "no calendar source named `{name}`"
             )));
         }
+        guard.check_source_read(name).map_err(AppError::operation)?;
     }
     let window = Window {
         from,
@@ -133,6 +137,70 @@ pub fn source_agenda(
             .then_with(|| left.occurrence.summary.cmp(&right.occurrence.summary))
     });
     Ok(agenda)
+}
+
+/// A contact whose birthday falls on the asked-for day.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SourceBirthday {
+    pub source: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uid: Option<String>,
+    /// The age reached that day, when the birth year is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub age: Option<i16>,
+}
+
+/// The contacts of every enabled contact source `guard` may read whose
+/// birthday is `day`. A 29 February birthday counts on 28 February in other
+/// years.
+pub fn birthdays_on(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    guard: &impl PermissionGuard,
+    day: jiff::civil::Date,
+) -> Result<Vec<SourceBirthday>, AppError> {
+    let leap_day_moved = day.month() == 2 && day.day() == 28 && !day.in_leap_year();
+    let mut birthdays = Vec::new();
+    for (name, route) in reference_routes(config) {
+        if route.connector != IntegrationConnectorConfig::Carddav
+            || !route.enabled
+            || guard.check_source_read(name).is_err()
+        {
+            continue;
+        }
+        let Some(replica) = Replica::open_read_only(&replica_path(paths, name)) else {
+            continue;
+        };
+        for resource in replica.resources()? {
+            let Ok(text) = std::str::from_utf8(&resource.body) else {
+                continue;
+            };
+            for contact in vulcan_core::pim::vcard::project(&Document::parse(text)).contacts {
+                let Some(birthday) = contact.birthday else {
+                    continue;
+                };
+                let (Some(month), Some(date)) = (birthday.month, birthday.day) else {
+                    continue;
+                };
+                let matches = (month == day.month() && date == day.day())
+                    || (leap_day_moved && month == 2 && date == 29);
+                if !matches {
+                    continue;
+                }
+                birthdays.push(SourceBirthday {
+                    source: name.clone(),
+                    name: contact
+                        .display_name()
+                        .unwrap_or_else(|| "(unnamed contact)".to_string()),
+                    uid: contact.uid.clone(),
+                    age: birthday.year.map(|year| day.year() - year),
+                });
+            }
+        }
+    }
+    birthdays.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(birthdays)
 }
 
 fn expand_resource(source: &str, text: &str, window: &Window, agenda: &mut SourceAgenda) {
@@ -209,10 +277,18 @@ mod tests {
             .unwrap();
     }
 
+    fn guard(paths: &VaultPaths, profile: &str) -> vulcan_core::ProfilePermissionGuard {
+        vulcan_core::ProfilePermissionGuard::new(
+            paths,
+            vulcan_core::resolve_permission_profile(paths, Some(profile)).unwrap(),
+        )
+    }
+
     fn agenda(paths: &VaultPaths, config: &VaultConfig, names: &[String]) -> SourceAgenda {
         source_agenda(
             paths,
             config,
+            &guard(paths, "unrestricted"),
             names,
             "2026-12-01T00:00:00Z".parse().unwrap(),
             "2026-12-03T00:00:00Z".parse().unwrap(),
@@ -223,6 +299,46 @@ mod tests {
     }
 
     #[test]
+    fn birthdays_come_from_readable_contact_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path());
+        let mut config = VaultConfig::default();
+        config.integrations.routes.insert(
+            "people".into(),
+            route(IntegrationConnectorConfig::Carddav, true),
+        );
+        store(
+            &paths,
+            "people",
+            "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:kim\r\nFN:Kim\r\nBDAY:19900301\r\nEND:VCARD\r\nBEGIN:VCARD\r\nVERSION:3.0\r\nFN:Lee\r\nBDAY:--0301\r\nEND:VCARD\r\nBEGIN:VCARD\r\nVERSION:4.0\r\nFN:Leap\r\nBDAY:20000229\r\nEND:VCARD\r\n",
+        );
+        let all = guard(&paths, "unrestricted");
+        let march = birthdays_on(&paths, &config, &all, jiff::civil::date(2027, 3, 1)).unwrap();
+        let names: Vec<_> = march
+            .iter()
+            .map(|birthday| (birthday.name.as_str(), birthday.age))
+            .collect();
+        assert_eq!(names, [("Kim", Some(37)), ("Lee", None)]);
+        assert_eq!(march[0].uid.as_deref(), Some("kim"));
+        let leap = birthdays_on(&paths, &config, &all, jiff::civil::date(2027, 2, 28)).unwrap();
+        assert_eq!(leap[0].name, "Leap");
+        assert!(
+            birthdays_on(&paths, &config, &all, jiff::civil::date(2028, 2, 28))
+                .unwrap()
+                .is_empty()
+        );
+        let hidden = birthdays_on(
+            &paths,
+            &config,
+            &guard(&paths, "readonly"),
+            jiff::civil::date(2027, 3, 1),
+        )
+        .unwrap();
+        assert!(hidden.is_empty());
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)] // One fixture covers ordering, identity and scopes.
     fn merges_sources_in_time_order_with_stable_ids() {
         let dir = tempfile::tempdir().unwrap();
         let paths = VaultPaths::new(dir.path());
@@ -287,11 +403,44 @@ mod tests {
             ]
         );
 
+        // A profile that names no sources sees none, and naming one is refused.
+        let readonly = guard(&paths, "readonly");
+        let window = (
+            "2026-12-01T00:00:00Z".parse().unwrap(),
+            "2026-12-03T00:00:00Z".parse().unwrap(),
+        );
+        let hidden = source_agenda(
+            &paths,
+            &config,
+            &readonly,
+            &[],
+            window.0,
+            window.1,
+            &TimeZone::UTC,
+            10,
+        )
+        .unwrap();
+        assert!(hidden.occurrences.is_empty() && hidden.sources.is_empty());
+        let denied = source_agenda(
+            &paths,
+            &config,
+            &readonly,
+            &["work".to_string()],
+            window.0,
+            window.1,
+            &TimeZone::UTC,
+            10,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(denied.contains("source `work`"), "{denied}");
+
         let only_off = agenda(&paths, &config, &["off".to_string()]);
         assert_eq!(only_off.occurrences.len(), 2);
         assert!(source_agenda(
             &paths,
             &config,
+            &guard(&paths, "unrestricted"),
             &["people".to_string()],
             Timestamp::UNIX_EPOCH,
             Timestamp::MAX,

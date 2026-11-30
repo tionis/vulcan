@@ -1149,6 +1149,14 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
         &[],
     );
     push(
+        "permissions.profiles.<name>.sources",
+        ConfigValueKind::Object,
+        ConfigTargetSupport::SharedAndLocal,
+        Some("vulcan config permissions profile set"),
+        None,
+        &[],
+    );
+    push(
         "export.profiles.<name>",
         ConfigValueKind::Object,
         ConfigTargetSupport::SharedOnly,

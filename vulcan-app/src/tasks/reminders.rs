@@ -94,6 +94,11 @@ impl ReminderTimezone {
             .to_zoned(self.0.clone())
     }
 
+    #[must_use]
+    pub fn time_zone(&self) -> &TimeZone {
+        &self.0
+    }
+
     /// The calendar date at `now_ms` (Unix ms) in this timezone.
     #[must_use]
     pub fn date_at(&self, now_ms: i64) -> Date {

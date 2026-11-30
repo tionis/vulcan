@@ -1003,6 +1003,10 @@ Static permission profiles used by plugins, MCP, and scripted callers.
   Static permission profile rule used to restrict reads, writes, network, shell, or runtime limits.
   Preferred command: `vulcan config permissions profile set`
   Example: `vulcan config permissions profile set agent network '{ allow = true, domains = ["example.com"] }'`
+- `permissions.profiles.<name>.sources` — type: `object`; target: `shared|local|device`
+  Static permission profile rule used to restrict reads, writes, network, shell, or runtime limits.
+  Preferred command: `vulcan config permissions profile set`
+  Example: `vulcan config permissions profile set agent network '{ allow = true, domains = ["example.com"] }'`
 - `permissions.profiles.<name>.stack_limit_kb` — type: `integer`; target: `shared|local|device`; values: `unlimited`
   Static permission profile rule used to restrict reads, writes, network, shell, or runtime limits.
   Preferred command: `vulcan config permissions profile set`

@@ -298,6 +298,8 @@ mod tests {
             execute: false,
             shell: false,
             limits: ResourceLimits::default(),
+            sources_read: crate::permissions::SourceScope::default(),
+            sources_write: crate::permissions::SourceScope::default(),
         };
         let profile = PermissionProfile {
             read: PathPermissionConfig::default(),
@@ -314,6 +316,7 @@ mod tests {
             memory_limit_mb: PermissionLimit::default(),
             stack_limit_kb: PermissionLimit::default(),
             policy_hook: None,
+            sources: crate::config::SourcePermissionConfig::default(),
         };
         ProfilePermissionGuard::new(
             &VaultPaths::new(root),

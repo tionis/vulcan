@@ -531,6 +531,7 @@ fn permission_profile_strategy() -> impl Strategy<Value = PermissionProfile> {
                 memory_limit_mb,
                 stack_limit_kb,
                 policy_hook,
+                sources: SourcePermissionConfig::default(),
             },
         )
 }
@@ -579,6 +580,7 @@ fn partial_permission_profile_strategy() -> impl Strategy<Value = PartialPermiss
                 memory_limit_mb,
                 stack_limit_kb,
                 policy_hook,
+                sources: None,
             },
         )
 }
@@ -3473,6 +3475,48 @@ fn url_userinfo_detection() {
     assert!(!url_has_userinfo("https://host/a@b"));
     assert!(!url_has_userinfo("https://host/?mail=a@b"));
     assert!(!url_has_userinfo("not a url"));
+}
+
+#[test]
+fn permission_profiles_name_calendar_and_contact_sources() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path();
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir should exist");
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        r#"
+[permissions.profiles.assistant]
+read = "all"
+sources = { read = ["team"] }
+
+[permissions.profiles.everything]
+read = "all"
+sources = { read = "all", write = "none" }
+"#,
+    )
+    .expect("config should be written");
+    let loaded = load_permission_profiles(&VaultPaths::new(vault_root));
+    assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+    assert_eq!(
+        loaded.profiles["assistant"].sources.read,
+        SourceScopeConfig::Names(vec!["team".into()])
+    );
+    assert_eq!(
+        loaded.profiles["assistant"].sources.write,
+        SourceScopeConfig::default()
+    );
+    assert_eq!(
+        loaded.profiles["everything"].sources.read,
+        SourceScopeConfig::Keyword(PathPermissionKeyword::All)
+    );
+    assert_eq!(
+        loaded.profiles["readonly"].sources,
+        SourcePermissionConfig::default()
+    );
+    assert_eq!(
+        loaded.profiles["unrestricted"].sources,
+        SourcePermissionConfig::all()
+    );
 }
 
 #[test]

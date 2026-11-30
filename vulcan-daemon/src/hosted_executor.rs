@@ -443,6 +443,8 @@ mod tests {
             execute: false,
             shell: false,
             limits: ResourceLimits::default(),
+            sources_read: vulcan_core::permissions::SourceScope::default(),
+            sources_write: vulcan_core::permissions::SourceScope::default(),
         }
     }
 

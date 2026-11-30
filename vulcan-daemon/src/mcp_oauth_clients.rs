@@ -1149,6 +1149,8 @@ mod tests {
                 execute: false,
                 shell: false,
                 limits: ResourceLimits::default(),
+                sources_read: vulcan_core::permissions::SourceScope::default(),
+                sources_write: vulcan_core::permissions::SourceScope::default(),
             },
             scopes: vec!["mcp:tools".to_string()],
             audience: "https://mcp.example.test/personal".to_string(),

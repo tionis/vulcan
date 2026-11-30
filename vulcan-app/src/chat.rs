@@ -1206,6 +1206,17 @@ fn push_agenda_sections(lines: &mut Vec<String>, agenda: &crate::agenda::VaultAg
             .collect(),
     );
     section(
+        "Birthdays today:".to_string(),
+        agenda
+            .birthdays
+            .iter()
+            .map(|birthday| match birthday.age {
+                Some(age) => format!("• 🎂 {} ({age})", birthday.name),
+                None => format!("• 🎂 {}", birthday.name),
+            })
+            .collect(),
+    );
+    section(
         "Reminders today:".to_string(),
         agenda
             .reminders

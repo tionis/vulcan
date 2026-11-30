@@ -2427,7 +2427,8 @@ fn run_integration_command(
         {
             let route = &loaded.config.integrations.routes[name];
             let runtime = load_route_runtime_state(paths, name).map_err(CliError::operation)?;
-            let source = vulcan_app::pim::list_sources(paths, &loaded.config)
+            let guard = selected_permission_guard(cli, paths)?;
+            let source = vulcan_app::pim::list_sources(paths, &loaded.config, &guard)
                 .map_err(CliError::operation)?
                 .into_iter()
                 .find(|source| source.name == *name);

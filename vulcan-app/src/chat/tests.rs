@@ -951,6 +951,86 @@ fn digests_respect_the_permission_profile() {
 }
 
 #[test]
+fn digests_include_readable_calendar_and_contact_sources() {
+    use crate::pim::replica::{meta, replica_path, Replica, Resource};
+    let today = utc_day(0);
+    let compact = today.strftime("%Y%m%d").to_string();
+    let birthday = today.strftime("%m%d").to_string();
+    let fixture = Fixture::new(
+        "[tasks.reminders]\ntimezone = \"UTC\"\n\
+         [integrations.routes.team]\nconnector = \"webcal\"\nprofile = \"team\"\ndirection = \"pull\"\nauthority = \"remote\"\n\
+         [integrations.routes.people]\nconnector = \"carddav\"\nprofile = \"people\"\ndirection = \"pull\"\nauthority = \"remote\"\n",
+        &[("Notes.md", "body\n")],
+    );
+    let store = |name: &str, body: String| {
+        let mut replica = Replica::open(&replica_path(&fixture.paths, name)).unwrap();
+        replica
+            .replace_all(
+                &[Resource {
+                    href: "item".into(),
+                    etag: None,
+                    body: body.into_bytes(),
+                }],
+                &[(meta::REFRESHED, Some("1"))],
+            )
+            .unwrap();
+    };
+    store(
+        "team",
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:review\r\nDTSTART:{compact}T120000Z\r\nSUMMARY:Design review\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:off\r\nDTSTART:{compact}T150000Z\r\nSTATUS:CANCELLED\r\nSUMMARY:Cancelled call\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        ),
+    );
+    store(
+        "people",
+        format!("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Kim\r\nBDAY:--{birthday}\r\nEND:VCARD\r\n"),
+    );
+    fs::write(
+        fixture.paths.vulcan_dir().join("config.local.toml"),
+        "[permissions.profiles.notes-only]\nread = \"all\"\nwrite = \"none\"\n\
+         [permissions.profiles.team-only]\nread = \"all\"\nwrite = \"none\"\nsources = { read = [\"team\"] }\n",
+    )
+    .unwrap();
+    let now = jiff::Timestamp::now().as_millisecond();
+
+    let guard = fixture.guard("unrestricted");
+    let agenda = chat_vault_agenda(&vault_for(&fixture, &guard, "unrestricted"), now).unwrap();
+    assert_eq!(
+        agenda
+            .events
+            .iter()
+            .map(|event| (
+                event.time.as_deref(),
+                event.title.as_str(),
+                event.source.as_deref()
+            ))
+            .collect::<Vec<_>>(),
+        [(Some("12:00"), "Design review", Some("team"))]
+    );
+    assert_eq!(agenda.birthdays[0].name, "Kim");
+    let text = render_chat_digest(&[("notes".to_string(), agenda)])
+        .expect("a digest")
+        .text;
+    assert!(
+        text.contains("Today's plan:\n• 12:00 Design review"),
+        "{text}"
+    );
+    assert!(text.contains("Birthdays today:\n• 🎂 Kim"), "{text}");
+
+    let guard = fixture.guard("notes-only");
+    let agenda = chat_vault_agenda(&vault_for(&fixture, &guard, "notes-only"), now).unwrap();
+    assert!(agenda.events.is_empty() && agenda.birthdays.is_empty());
+
+    let guard = fixture.guard("team-only");
+    let agenda = chat_vault_agenda(&vault_for(&fixture, &guard, "team-only"), now).unwrap();
+    assert_eq!(agenda.events.len(), 1);
+    assert!(
+        agenda.birthdays.is_empty(),
+        "the contact source is not named"
+    );
+}
+
+#[test]
 fn digests_merge_vaults_into_one_message() {
     use crate::agenda::{AgendaTask, VaultAgenda};
     let today = utc_day(0).to_string();

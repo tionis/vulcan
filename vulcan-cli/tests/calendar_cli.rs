@@ -318,6 +318,7 @@ fn failed_refreshes_never_print_the_feed_url() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // One vault walks refresh, agenda and scopes.
 fn agenda_reads_refreshed_sources_in_a_window() {
     let base = serve(vec![format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{FEED}",
@@ -384,6 +385,38 @@ fn agenda_reads_refreshed_sources_in_a_window() {
             ("team".to_string(), "Holidays".to_string()),
         ]
     );
+
+    // A profile that names no sources sees none of them.
+    let restricted = json(
+        &vulcan()
+            .args([
+                "--vault",
+                root,
+                "--output",
+                "json",
+                "--permissions",
+                "readonly",
+            ])
+            .args([
+                "calendar",
+                "agenda",
+                "--from",
+                "2026-12-01",
+                "--to",
+                "2026-12-31",
+            ])
+            .assert()
+            .success(),
+    );
+    assert_eq!(restricted["occurrences"], serde_json::json!([]));
+    assert_eq!(restricted["sources"], serde_json::json!([]));
+    let denied = vulcan()
+        .args(["--vault", root, "--permissions", "readonly"])
+        .args(["calendar", "agenda", "--source", "team"])
+        .assert()
+        .failure();
+    let output = String::from_utf8_lossy(&denied.get_output().stderr).into_owned();
+    assert!(output.contains("source `team`"), "{output}");
 
     let unknown = vulcan()
         .args(["--vault", root, "calendar", "agenda", "--source", "nope"])

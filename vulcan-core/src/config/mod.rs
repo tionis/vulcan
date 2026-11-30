@@ -2359,6 +2359,41 @@ impl Default for PermissionLimit {
     }
 }
 
+/// Which calendar and contact sources (reference-source routes, by name) a
+/// profile may read or write. Denied unless a profile names them, so remote
+/// principals see no calendar or contact data by default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct SourcePermissionConfig {
+    #[serde(default)]
+    pub read: SourceScopeConfig,
+    #[serde(default)]
+    pub write: SourceScopeConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SourceScopeConfig {
+    Keyword(PathPermissionKeyword),
+    Names(Vec<String>),
+}
+
+impl Default for SourceScopeConfig {
+    fn default() -> Self {
+        Self::Keyword(PathPermissionKeyword::None)
+    }
+}
+
+impl SourcePermissionConfig {
+    #[must_use]
+    pub fn all() -> Self {
+        Self {
+            read: SourceScopeConfig::Keyword(PathPermissionKeyword::All),
+            write: SourceScopeConfig::Keyword(PathPermissionKeyword::All),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionProfile {
     #[serde(default)]
@@ -2392,6 +2427,13 @@ pub struct PermissionProfile {
     pub stack_limit_kb: PermissionLimit,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy_hook: Option<PathBuf>,
+    /// Calendar and contact sources this profile may read or write.
+    #[serde(default, skip_serializing_if = "is_default_sources")]
+    pub sources: SourcePermissionConfig,
+}
+
+fn is_default_sources(sources: &SourcePermissionConfig) -> bool {
+    sources == &SourcePermissionConfig::default()
 }
 
 impl Default for PermissionProfile {
@@ -2411,6 +2453,7 @@ impl Default for PermissionProfile {
             memory_limit_mb: PermissionLimit::Keyword(PermissionLimitKeyword::Unlimited),
             stack_limit_kb: PermissionLimit::Keyword(PermissionLimitKeyword::Unlimited),
             policy_hook: None,
+            sources: SourcePermissionConfig::default(),
         }
     }
 }
@@ -2433,6 +2476,7 @@ impl PermissionProfile {
             memory_limit_mb: PermissionLimit::Keyword(PermissionLimitKeyword::Unlimited),
             stack_limit_kb: PermissionLimit::Keyword(PermissionLimitKeyword::Unlimited),
             policy_hook: None,
+            sources: SourcePermissionConfig::all(),
         }
     }
 
@@ -6103,6 +6147,9 @@ fn apply_partial_permission_profile(
     }
     if let Some(policy_hook) = overrides.policy_hook {
         profile.policy_hook = normalize_filesystem_pathbuf(&policy_hook).or(Some(policy_hook));
+    }
+    if let Some(sources) = overrides.sources {
+        profile.sources = sources;
     }
 }
 

@@ -67,6 +67,13 @@ content: replacing a whole note (`note set`), deleting a note, overwriting a fil
 changeset, and over MCP `config_set` and `task_reminder_remove`. It adds to `write`, which must
 still allow the path. Creating, appending and patching notes need only `write`.
 
+`sources` names the calendar and contact sources (`[integrations.routes]` with a `webcal`, `caldav`
+or `carddav` connector) a profile may read or write: `sources = { read = ["team", "family"] }`,
+`"all"`, or `"none"`. Only `unrestricted` allows every source; every other built-in profile, and
+any profile that does not set `sources`, sees none. A remote client (an MCP remote, a REST token,
+the chat bot's digest) therefore gets no calendar or contact data unless its profile names the
+source. Grants issued before `sources` existed deny every source.
+
 All but `readonly` and `unrestricted` cap JavaScript at 5 s CPU, 64 MB memory and a 256 KB stack.
 `vulcan config permissions profile show <name>` prints one in full. A profile with a built-in's name
 in a vault or device file changes only the fields it sets; the rest keep the built-in's values, so
