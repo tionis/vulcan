@@ -41859,16 +41859,94 @@ fn spawn_silverbullet_space(files: SpaceFiles) -> String {
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { break };
-            let mut request = [0_u8; 8192];
-            let read = stream.read(&mut request).unwrap_or(0);
-            let request = String::from_utf8_lossy(&request[..read]).to_string();
+            // Read the head, then exactly Content-Length body bytes.
+            let mut raw = Vec::new();
+            let mut buffer = [0_u8; 8192];
+            let (head, request_body) = loop {
+                let read = stream.read(&mut buffer).unwrap_or(0);
+                raw.extend_from_slice(&buffer[..read]);
+                if let Some(end) = raw.windows(4).position(|window| window == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&raw[..end]).to_string();
+                    let length = head
+                        .lines()
+                        .find_map(|line| {
+                            line.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .and_then(|value| value.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    if raw.len() >= end + 4 + length || read == 0 {
+                        break (head, raw[end + 4..].to_vec());
+                    }
+                } else if read == 0 {
+                    break (String::from_utf8_lossy(&raw).to_string(), Vec::new());
+                }
+            };
+            let request = head;
+            let method = request.split_whitespace().next().unwrap_or("").to_string();
             let target = request.split_whitespace().nth(1).unwrap_or("").to_string();
-            let authorized = request
-                .to_ascii_lowercase()
-                .contains("authorization: bearer sb-test-token");
-            let files = files.lock().expect("files");
+            let lowered = request.to_ascii_lowercase();
+            let authorized = lowered.contains("authorization: bearer sb-test-token");
+            let header = |name: &str| {
+                request.lines().find_map(|line| {
+                    let (key, value) = line.split_once(':')?;
+                    key.trim()
+                        .eq_ignore_ascii_case(name)
+                        .then(|| value.trim().to_string())
+                })
+            };
+            let revision_of = |bytes: &[u8]| {
+                Sha256::digest(bytes)
+                    .iter()
+                    .fold(String::new(), |mut hex, byte| {
+                        use std::fmt::Write as _;
+                        let _ = write!(hex, "{byte:02x}");
+                        hex
+                    })
+            };
+            let mut files = files.lock().expect("files");
             let (status, headers, body): (&str, String, Vec<u8>) = if !authorized {
                 ("401 Unauthorized", String::new(), Vec::new())
+            } else if let (true, Some(path)) = (
+                method == "PUT" || method == "DELETE",
+                target.strip_prefix("/notes/.fs/"),
+            ) {
+                let path = decode(path);
+                let current = files.get(&path).map(|(_, bytes)| revision_of(bytes));
+                let holds = match (header("If-Match"), header("If-None-Match"), &current) {
+                    (Some(expected), _, Some(current)) => {
+                        expected.trim_matches('"') == format!("sha256:{current}")
+                    }
+                    (Some(_), _, None) => false,
+                    (None, Some(_), current) => current.is_none(),
+                    (None, None, _) => true,
+                };
+                if !holds {
+                    (
+                        "412 Precondition Failed",
+                        current.map_or_else(String::new, |current| {
+                            format!("ETag: \"sha256:{current}\"\r\n")
+                        }),
+                        Vec::new(),
+                    )
+                } else if method == "PUT" {
+                    let modified = files
+                        .values()
+                        .map(|(modified, _)| *modified)
+                        .max()
+                        .unwrap_or(0)
+                        + 1;
+                    let revision = revision_of(&request_body);
+                    files.insert(path, (modified, request_body.clone()));
+                    (
+                        "200 OK",
+                        format!("ETag: \"sha256:{revision}\"\r\n"),
+                        Vec::new(),
+                    )
+                } else {
+                    files.remove(&path);
+                    ("200 OK", String::new(), Vec::new())
+                }
             } else if target == "/notes/.ping" {
                 (
                     "200 OK",
@@ -42038,8 +42116,8 @@ local_root = "Imported/Garden"
         "one\nlocal\n"
     );
 
-    // Push routes are not implemented for SilverBullet yet and say so.
-    fs::write(vault_root.join(".vulcan/config.toml"), config("push")).unwrap();
+    // Mirror routes are not implemented for SilverBullet yet and say so.
+    fs::write(vault_root.join(".vulcan/config.toml"), config("mirror")).unwrap();
     let invalid = vulcan(&["integration", "validate"]);
     assert!(!invalid.status.success());
     assert!(
@@ -42047,4 +42125,200 @@ local_root = "Imported/Garden"
         "{}",
         String::from_utf8_lossy(&invalid.stdout)
     );
+}
+
+#[test]
+fn silverbullet_push_routes_publish_notes_and_never_overwrite_remote_edits() {
+    let temp = TempDir::new().unwrap();
+    let vault_root = temp.path();
+    fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+    fs::create_dir_all(vault_root.join("Publish/Garden")).unwrap();
+    fs::write(
+        vault_root.join("Publish/Garden/Roses.md"),
+        "# Roses\n\n> [!tip] Water daily\n\n![[rose.png]]\n",
+    )
+    .unwrap();
+    fs::write(vault_root.join("Publish/Garden/rose.png"), [0_u8, 1, 2, 3]).unwrap();
+    fs::write(vault_root.join("Publish/Garden/Tulips.md"), "# Tulips\n").unwrap();
+    let files: SpaceFiles = std::sync::Arc::default();
+    files
+        .lock()
+        .unwrap()
+        .insert("Elsewhere.md".to_string(), (1, b"not ours".to_vec()));
+    let space_url = spawn_silverbullet_space(std::sync::Arc::clone(&files));
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        format!(
+            r#"
+[integrations.silverbullet.profiles.garden]
+space_url = "{space_url}"
+token_env = "VULCAN_TEST_SB_TOKEN"
+remote_root = "Garden"
+max_retries = 0
+
+[integrations.routes.garden]
+connector = "silverbullet"
+profile = "garden"
+direction = "push"
+authority = "local"
+local_root = "Publish/Garden"
+"#
+        ),
+    )
+    .unwrap();
+    let root = vault_root.to_str().unwrap();
+    let vulcan = |args: &[&str]| {
+        let mut command = Command::cargo_bin("vulcan").unwrap();
+        command
+            .env("VULCAN_TEST_SB_TOKEN", "sb-test-token")
+            .args(["--vault", root, "--output", "json"])
+            .args(args);
+        command.output().unwrap()
+    };
+    let remote = |path: &str| {
+        files
+            .lock()
+            .unwrap()
+            .get(path)
+            .map(|(_, bytes)| String::from_utf8_lossy(bytes).to_string())
+    };
+
+    let validated = vulcan(&["integration", "validate"]);
+    assert!(
+        validated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&validated.stdout)
+    );
+
+    let plan = vulcan(&["integration", "run", "garden", "--dry-run"]);
+    assert!(
+        plan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plan.stderr)
+    );
+    let plan: Value = serde_json::from_slice(&plan.stdout).unwrap();
+    assert_eq!(plan["created"], 3, "{plan}");
+    assert!(remote("Garden/Roses.md").is_none());
+
+    let run = vulcan(&["integration", "run", "garden"]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        remote("Garden/Roses.md").unwrap(),
+        "# Roses\n\n> **tip** Water daily\n\n![[rose.png]]\n"
+    );
+    assert_eq!(
+        files.lock().unwrap()["Garden/rose.png"].1,
+        vec![0_u8, 1, 2, 3]
+    );
+    assert_eq!(remote("Elsewhere.md").unwrap(), "not ours");
+
+    let again = vulcan(&["integration", "run", "garden"]);
+    let again: Value = serde_json::from_slice(&again.stdout).unwrap();
+    assert_eq!(again["unchanged"], 3, "{again}");
+
+    // Someone edits a page in SilverBullet; the next local edit is refused.
+    files.lock().unwrap().insert(
+        "Garden/Tulips.md".to_string(),
+        (50, b"# Tulips\n\ntheirs\n".to_vec()),
+    );
+    fs::write(
+        vault_root.join("Publish/Garden/Tulips.md"),
+        "# Tulips\n\nmine\n",
+    )
+    .unwrap();
+    let conflicted = vulcan(&["integration", "run", "garden"]);
+    assert!(!conflicted.status.success());
+    let report: Value = serde_json::from_slice(&conflicted.stdout).unwrap();
+    assert_eq!(report["conflicts"], 1, "{report}");
+    assert_eq!(remote("Garden/Tulips.md").unwrap(), "# Tulips\n\ntheirs\n");
+
+    // A note removed locally moves its page, and the attachment only it
+    // embedded, to the archive folder.
+    fs::remove_file(vault_root.join("Publish/Garden/Roses.md")).unwrap();
+    let archived = vulcan(&["integration", "run", "garden"]);
+    let archived: Value = serde_json::from_slice(&archived.stdout).unwrap();
+    assert_eq!(archived["archived"], 2, "{archived}");
+    assert!(remote("Garden/_archive/rose.png").is_some());
+    assert!(remote("Garden/Roses.md").is_none());
+    assert!(remote("Garden/_archive/Roses.md").is_some());
+}
+
+#[test]
+fn silverbullet_push_routes_publish_only_what_their_audience_may_read() {
+    let temp = TempDir::new().unwrap();
+    let vault_root = temp.path();
+    fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+    fs::create_dir_all(vault_root.join("Campaign/GM")).unwrap();
+    fs::write(
+        vault_root.join("Campaign/Town.md"),
+        "# Town\n\nThe mayor hides [[Secret Plot]].\n",
+    )
+    .unwrap();
+    fs::write(
+        vault_root.join("Campaign/GM/Secret Plot.md"),
+        "# Secret Plot\n",
+    )
+    .unwrap();
+    let files: SpaceFiles = std::sync::Arc::default();
+    let space_url = spawn_silverbullet_space(std::sync::Arc::clone(&files));
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        format!(
+            r#"
+[permissions.profiles.players]
+read = {{ allow = ["folder:Campaign/**"], deny = ["folder:Campaign/GM/**"] }}
+write = "all"
+
+[integrations.silverbullet.profiles.players]
+space_url = "{space_url}"
+token_env = "VULCAN_TEST_SB_TOKEN"
+remote_root = "Campaign"
+max_retries = 0
+
+[integrations.routes.players]
+connector = "silverbullet"
+profile = "players"
+direction = "push"
+authority = "local"
+local_root = "Campaign"
+permissions = "players"
+"#
+        ),
+    )
+    .unwrap();
+    pin_profiles(vault_root);
+    run_scan(vault_root);
+    let output = Command::cargo_bin("vulcan")
+        .unwrap()
+        .env("VULCAN_TEST_SB_TOKEN", "sb-test-token")
+        .args([
+            "--vault",
+            vault_root.to_str().unwrap(),
+            "--output",
+            "json",
+            "integration",
+            "run",
+            "players",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["permissions"]["profile"], "players", "{report}");
+    let files = files.lock().unwrap();
+    assert!(
+        !files.contains_key("Campaign/GM/Secret Plot.md"),
+        "{:?}",
+        files.keys()
+    );
+    let town = String::from_utf8_lossy(&files["Campaign/Town.md"].1).to_string();
+    assert!(!town.contains("Secret Plot"), "{town}");
 }

@@ -1407,6 +1407,10 @@ Named external-content topology, authority, conflict, limit, and scheduling poli
   Edit `integrations.silverbullet.profiles.<name>.query` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.silverbullet.profiles.<name>.query <value>`
+- `integrations.silverbullet.profiles.<name>.remote_archive` — type: `string`; target: `shared|local|device`
+  Edit `integrations.silverbullet.profiles.<name>.remote_archive` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.silverbullet.profiles.<name>.remote_archive <value>`
 - `integrations.silverbullet.profiles.<name>.remote_root` — type: `string`; target: `shared|local|device`
   Edit `integrations.silverbullet.profiles.<name>.remote_root` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Preferred command: `vulcan config set`

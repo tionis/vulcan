@@ -12,16 +12,19 @@
 //! (`integrations/silverbullet/<route>.json`, with content-addressed bases
 //! beside it): remote identity is the space URL plus the page path.
 
-use super::{is_space_control_path, SpaceApi, SpaceError, SpaceFileMeta};
+use super::state::{
+    is_page, load_base, load_state, local_hash, read_local, save_state, store_base, Mapping,
+    RouteState, STATE_VERSION,
+};
+use super::transform::transform_inbound;
+use super::{is_space_control_path, SpaceApi, SpaceDiagnostic, SpaceError, SpaceFileMeta};
 use crate::AppError;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use unicode_normalization::UnicodeNormalization;
-use vulcan_core::paths::{secure_read, secure_write};
+use vulcan_core::paths::secure_write;
 use vulcan_core::VaultPaths;
-
-const STATE_VERSION: u32 = 1;
 
 /// Who wins when the space and the vault both changed a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -102,16 +105,6 @@ pub struct SpacePullAction {
     pub reason: Option<String>,
 }
 
-/// Something in a pulled page the route kept as it was or converted.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct SpacePullDiagnostic {
-    pub remote_path: String,
-    /// `admonition`, `space-lua`, `space-style`, `expression`,
-    /// `baked-section`, `non-utf8-page`, or `path-collision`.
-    pub kind: String,
-    pub message: String,
-}
-
 /// What a pull planned or did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SpacePullReport {
@@ -133,7 +126,7 @@ pub struct SpacePullReport {
     pub retained: usize,
     pub archived: usize,
     pub actions: Vec<SpacePullAction>,
-    pub diagnostics: Vec<SpacePullDiagnostic>,
+    pub diagnostics: Vec<SpaceDiagnostic>,
 }
 
 impl SpacePullReport {
@@ -165,147 +158,6 @@ impl SpacePullReport {
     #[must_use]
     pub fn changes(&self) -> usize {
         self.created + self.updated + self.merged + self.moved + self.overwritten + self.archived
-    }
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct PullState {
-    version: u32,
-    space_url: String,
-    #[serde(default)]
-    server_version: String,
-    #[serde(default)]
-    files: BTreeMap<String, Mapping>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Mapping {
-    local_path: String,
-    /// The remote revision last agreed.
-    revision: String,
-    last_modified: i64,
-    size: u64,
-    #[serde(default)]
-    content_type: String,
-    /// BLAKE3 of the bytes the route last wrote or adopted locally.
-    local_hash: String,
-    /// BLAKE3 of the transformed remote page last agreed, whose text is the
-    /// diff3 base; pages only.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    base: Option<String>,
-}
-
-fn state_relative(route: &str) -> PathBuf {
-    Path::new("integrations")
-        .join("silverbullet")
-        .join(format!("{route}.json"))
-}
-
-fn bases_relative(route: &str) -> PathBuf {
-    Path::new("integrations")
-        .join("silverbullet")
-        .join(format!("{route}.bases"))
-}
-
-fn load_state(paths: &VaultPaths, route: &str) -> Result<Option<PullState>, AppError> {
-    let path = crate::device_state::readable_path(paths, &state_relative(route))?;
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(AppError::operation(error)),
-    };
-    let state: PullState = serde_json::from_slice(&bytes).map_err(|error| {
-        AppError::operation_with_code(
-            "silverbullet_state_invalid",
-            format!(
-                "SilverBullet route state at {} is malformed ({error}); nothing was changed",
-                path.display()
-            ),
-        )
-    })?;
-    if state.version != STATE_VERSION {
-        return Err(AppError::operation_with_code(
-            "silverbullet_state_invalid",
-            format!(
-                "SilverBullet route state at {} has unsupported version {}; nothing was changed",
-                path.display(),
-                state.version
-            ),
-        ));
-    }
-    Ok(Some(state))
-}
-
-fn save_state(paths: &VaultPaths, route: &str, state: &PullState) -> Result<(), AppError> {
-    let path = crate::device_state::path(paths, &state_relative(route))?;
-    let bytes = serde_json::to_vec_pretty(state).map_err(AppError::operation)?;
-    crate::durable_file::replace(&path, &bytes)?;
-    // Drop bases nothing refers to any more.
-    let bases = crate::device_state::path(paths, &bases_relative(route))?;
-    let referenced = state
-        .files
-        .values()
-        .filter_map(|mapping| mapping.base.clone())
-        .collect::<BTreeSet<_>>();
-    if let Ok(entries) = std::fs::read_dir(&bases) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !referenced.contains(&name) {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-    }
-    Ok(())
-}
-
-fn store_base(paths: &VaultPaths, route: &str, text: &str) -> Result<String, AppError> {
-    let hash = local_hash(text.as_bytes());
-    let path = crate::device_state::path(paths, &bases_relative(route))?.join(&hash);
-    if !path.exists() {
-        crate::durable_file::replace(&path, text.as_bytes())?;
-    }
-    Ok(hash)
-}
-
-fn load_base(paths: &VaultPaths, route: &str, hash: &str) -> Result<Option<String>, AppError> {
-    if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Ok(None);
-    }
-    let path = crate::device_state::path(paths, &bases_relative(route))?.join(hash);
-    match std::fs::read(&path) {
-        Ok(bytes) if local_hash(&bytes) == hash => Ok(String::from_utf8(bytes).ok()),
-        Ok(_) => Ok(None),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(AppError::operation(error)),
-    }
-}
-
-/// The number of files a route's state maps, for `integration status`.
-///
-/// # Errors
-///
-/// When the state cannot be read.
-pub fn pulled_file_count(paths: &VaultPaths, route: &str) -> Result<usize, AppError> {
-    Ok(load_state(paths, route)?.map_or(0, |state| state.files.len()))
-}
-
-fn local_hash(bytes: &[u8]) -> String {
-    blake3::hash(bytes).to_hex().to_string()
-}
-
-fn is_page(path: &str) -> bool {
-    Path::new(path)
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
-}
-
-fn read_local(paths: &VaultPaths, path: &str) -> Result<Option<Vec<u8>>, AppError> {
-    match secure_read(paths.vault_root(), Path::new(path)) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(AppError::operation(format!(
-            "failed to read `{path}`: {error}"
-        ))),
     }
 }
 
@@ -372,127 +224,6 @@ fn suffixed(name: &str, suffix: &str) -> String {
     }
 }
 
-const ADMONITION_TYPES: &[&str] = &[
-    "note",
-    "warning",
-    "danger",
-    "success",
-    "info",
-    "tip",
-    "question",
-    "example",
-    "quote",
-    "abstract",
-    "todo",
-    "failure",
-    "bug",
-    "important",
-    "caution",
-];
-
-/// The inbound transforms: SilverBullet admonitions (`> **note** Title`)
-/// become callouts (`> [!note] Title`). Space Lua, Space Style, `${…}`
-/// expressions, and baked sections are kept byte for byte and reported.
-fn transform_inbound(
-    remote_path: &str,
-    text: &str,
-    diagnostics: &mut Vec<SpacePullDiagnostic>,
-) -> String {
-    let mut output = String::with_capacity(text.len());
-    let mut fence: Option<String> = None;
-    let mut previous_quoted = false;
-    let mut converted = 0;
-    let mut kinds = BTreeSet::new();
-    for line in text.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        if let Some(open) = &fence {
-            if trimmed.starts_with(open.as_str()) {
-                fence = None;
-            }
-            output.push_str(line);
-            previous_quoted = false;
-            continue;
-        }
-        if let Some(marker) = ["```", "~~~"]
-            .into_iter()
-            .find(|marker| trimmed.starts_with(marker))
-        {
-            let info = trimmed[marker.len()..].trim();
-            match info.split_whitespace().next() {
-                Some("space-lua") => {
-                    kinds.insert("space-lua");
-                }
-                Some("space-style") => {
-                    kinds.insert("space-style");
-                }
-                _ => {}
-            }
-            fence = Some(
-                trimmed
-                    .chars()
-                    .take_while(|c| *c == '`' || *c == '~')
-                    .collect(),
-            );
-            output.push_str(line);
-            previous_quoted = false;
-            continue;
-        }
-        if line.contains("${") {
-            kinds.insert("expression");
-        }
-        if trimmed.starts_with("<!--#") {
-            kinds.insert("baked-section");
-        }
-        let quoted = trimmed.starts_with('>');
-        if quoted && !previous_quoted {
-            if let Some(callout) = admonition_to_callout(line) {
-                output.push_str(&callout);
-                converted += 1;
-                previous_quoted = true;
-                continue;
-            }
-        }
-        previous_quoted = quoted;
-        output.push_str(line);
-    }
-    if converted > 0 {
-        diagnostics.push(SpacePullDiagnostic {
-            remote_path: remote_path.to_string(),
-            kind: "admonition".to_string(),
-            message: format!("converted {converted} SilverBullet admonition(s) to callouts"),
-        });
-    }
-    for kind in kinds {
-        let what = match kind {
-            "space-lua" => "Space Lua blocks",
-            "space-style" => "Space Style blocks",
-            "expression" => "`${…}` expressions",
-            _ => "baked sections",
-        };
-        diagnostics.push(SpacePullDiagnostic {
-            remote_path: remote_path.to_string(),
-            kind: kind.to_string(),
-            message: format!("kept {what} as text; Vulcan never runs them"),
-        });
-    }
-    output
-}
-
-fn admonition_to_callout(line: &str) -> Option<String> {
-    let indent = &line[..line.len() - line.trim_start().len()];
-    let rest = line.trim_start().strip_prefix('>')?;
-    let rest = rest.strip_prefix(' ').unwrap_or(rest);
-    let body = rest.strip_prefix("**")?;
-    let (kind, after) = body.split_once("**")?;
-    let lowered = kind.to_ascii_lowercase();
-    if !ADMONITION_TYPES.contains(&lowered.as_str()) {
-        return None;
-    }
-    let after = after.strip_prefix(' ').unwrap_or(after);
-    let separator = if after.trim().is_empty() { "" } else { " " };
-    Some(format!("{indent}> [!{lowered}]{separator}{after}"))
-}
-
 /// A change the apply phase makes.
 enum Planned {
     Write {
@@ -530,7 +261,7 @@ struct Plan {
     report: SpacePullReport,
     changes: Vec<Planned>,
     listing: Vec<SpaceFileMeta>,
-    state: PullState,
+    state: RouteState,
 }
 
 fn selected_listing(
@@ -568,7 +299,7 @@ fn plan_pull(
     request: &SpacePullRequest<'_>,
     server_version: String,
 ) -> Result<Plan, AppError> {
-    let state = load_state(paths, request.route)?.unwrap_or_else(|| PullState {
+    let state = load_state(paths, request.route)?.unwrap_or_else(|| RouteState {
         version: STATE_VERSION,
         space_url: request.space_url.to_string(),
         server_version: server_version.clone(),
@@ -624,8 +355,8 @@ fn plan_pull(
         if !claimed.insert(collision_key(&path)) {
             path = collision_path(&path, &file.name);
             claimed.insert(collision_key(&path));
-            report.diagnostics.push(SpacePullDiagnostic {
-                remote_path: file.name.clone(),
+            report.diagnostics.push(SpaceDiagnostic {
+                path: file.name.clone(),
                 kind: "path-collision".to_string(),
                 message: format!(
                     "another remote file claims the same local name; pulled as `{path}`"
@@ -676,8 +407,8 @@ fn plan_pull(
             if let Ok(text) = std::str::from_utf8(&remote.bytes) {
                 Some(transform_inbound(&file.name, text, &mut report.diagnostics))
             } else {
-                report.diagnostics.push(SpacePullDiagnostic {
-                    remote_path: file.name.clone(),
+                report.diagnostics.push(SpaceDiagnostic {
+                    path: file.name.clone(),
                     kind: "non-utf8-page".to_string(),
                     message: "the page is not UTF-8; pulled byte for byte".to_string(),
                 });
@@ -1102,6 +833,7 @@ pub fn pull_space(
 
 #[cfg(test)]
 mod tests {
+    use super::super::state::{pulled_file_count, state_relative};
     use super::*;
     use crate::silverbullet::MemorySpace;
 
@@ -1401,26 +1133,5 @@ mod tests {
                 .code(),
             Some("silverbullet_state_invalid")
         );
-    }
-
-    #[test]
-    fn inbound_transforms_convert_admonitions_and_keep_runtime_text() {
-        let mut diagnostics = Vec::new();
-        let text = "> **note** Heads up\n> body\n\n```space-lua\n> **note** not this\n```\n\
-            Value: ${1 + 1}\n<!--#lua query-->\nbaked\n<!--/lua-->\n> **custom** stays\n";
-        let output = transform_inbound("p.md", text, &mut diagnostics);
-        assert!(output.starts_with("> [!note] Heads up\n> body\n"));
-        assert!(output.contains("```space-lua\n> **note** not this\n```"));
-        assert!(output.contains("${1 + 1}") && output.contains("<!--#lua query-->"));
-        assert!(output.contains("> **custom** stays"));
-        let kinds = diagnostics
-            .iter()
-            .map(|diagnostic| diagnostic.kind.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            kinds,
-            ["admonition", "baked-section", "expression", "space-lua"]
-        );
-        assert_eq!(admonition_to_callout("> **tip**\n").unwrap(), "> [!tip]\n");
     }
 }

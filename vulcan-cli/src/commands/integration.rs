@@ -357,6 +357,84 @@ pub(crate) fn render_route_status(status: &RouteStatus<'_>, palette: AnsiPalette
     out
 }
 
+/// A SilverBullet push: one line per change, then a summary and what the
+/// outbound transforms converted or kept.
+#[cfg(feature = "web")]
+pub(crate) fn render_silverbullet_push(
+    report: &vulcan_app::silverbullet::SpacePushReport,
+    palette: AnsiPalette,
+) -> String {
+    use vulcan_app::silverbullet::SpacePushActionKind as Kind;
+    let mut out = String::new();
+    if let Some(permissions) = &report.permissions {
+        let _ = writeln!(
+            out,
+            "publishing as permission profile `{}`",
+            permissions.profile
+        );
+    }
+    for action in &report.actions {
+        let (verb, done) = match action.kind {
+            Kind::Create => ("create", "created"),
+            Kind::Update => ("update", "updated"),
+            Kind::Adopt => ("adopt", "adopted"),
+            Kind::Overwrite => ("overwrite", "overwrote"),
+            Kind::Conflict => ("conflict", "conflict"),
+            Kind::Archive => ("archive", "archived"),
+            Kind::Retain => ("retain", "retained"),
+        };
+        let label = if action.kind == Kind::Conflict {
+            palette.red(verb)
+        } else if report.applied {
+            done.to_string()
+        } else {
+            format!("would {verb}")
+        };
+        let target = match &action.to_remote_path {
+            Some(to) => format!("{} -> {to}", action.remote_path),
+            None => action.remote_path.clone(),
+        };
+        let _ = write!(out, "{label}\t{}\t{target}", action.local_path);
+        if let Some(reason) = &action.reason {
+            let _ = write!(out, "\t{reason}");
+        }
+        out.push('\n');
+    }
+    let _ = writeln!(
+        out,
+        "SilverBullet {} at {}: {} file(s) selected, {} unchanged, {} created, {} updated, {} archived, {} retained, {} conflict(s){}",
+        report.server_version,
+        report.space_url,
+        report.selected,
+        report.unchanged,
+        report.created,
+        report.updated + report.overwritten,
+        report.archived,
+        report.retained,
+        report.conflicts,
+        if report.dry_run { " (dry run)" } else { "" },
+    );
+    if let Some(gate) = &report.gate {
+        for hidden in &gate.hidden_by_permissions {
+            let _ = writeln!(
+                out,
+                "{}\t{hidden}\tthe audience cannot read it; not published",
+                palette.dim("hidden")
+            );
+        }
+    }
+    for diagnostic in &report.diagnostics {
+        let _ = writeln!(
+            out,
+            "{}\t{}\t{}",
+            palette.dim(&diagnostic.kind),
+            diagnostic.path,
+            diagnostic.message
+        );
+    }
+    out
+}
+
 #[cfg(feature = "web")]
 /// A SilverBullet pull: one line per change, then a summary and what the
 /// inbound transforms converted or kept.
@@ -417,7 +495,7 @@ pub(crate) fn render_silverbullet_pull(
             out,
             "{}\t{}\t{}",
             palette.dim(&diagnostic.kind),
-            diagnostic.remote_path,
+            diagnostic.path,
             diagnostic.message
         );
     }
@@ -703,7 +781,7 @@ mod tests {
     #[test]
     fn silverbullet_pulls_list_changes_then_a_summary_and_diagnostics() {
         use vulcan_app::silverbullet::{
-            SpacePullAction, SpacePullActionKind, SpacePullDiagnostic, SpacePullReport,
+            SpaceDiagnostic, SpacePullAction, SpacePullActionKind, SpacePullReport,
         };
         let action = |kind, remote: &str, local: &str, from: Option<&str>| SpacePullAction {
             kind,
@@ -738,8 +816,8 @@ mod tests {
                     Some("In/B.md"),
                 ),
             ],
-            diagnostics: vec![SpacePullDiagnostic {
-                remote_path: "Garden/A.md".into(),
+            diagnostics: vec![SpaceDiagnostic {
+                path: "Garden/A.md".into(),
                 kind: "admonition".into(),
                 message: "converted 1 SilverBullet admonition(s) to callouts".into(),
             }],

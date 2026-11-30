@@ -9663,11 +9663,11 @@ The SilverBullet connector of 15.8. It reuses Outline's route surfaces: `[integr
 
 ##### SB.5.3 Push routes
 
-- [ ] Publish a canonical query selection into a remote folder with authority `local`. Use the SB.3 transform set and bind the route's 9.41 permission profile and fail-closed publication gate. Skip unchanged projections by comparing the projection hash to the stored ETag.
-- [ ] Create pages with `If-None-Match: *` and update them with `If-Match: <last agreed ETag>`. A `412`, or a listing showing remote drift, means an unexpected remote edit. Under `local` authority this rejects the action and reports the conflict, unless an explicit reviewed overwrite is requested. Never write last-writer-wins silently.
-- [ ] Only create, update, move, or delete route-managed remote pages. Archive by default (move into a configured remote archive folder) rather than deleting. Leave unmanaged pages, `Library/`, and other people's pages untouched.
-- [ ] Translate links between pages included in the same route. Apply the 9.41 redacting policy to links to excluded notes. Upload referenced attachments under deterministic remote paths, and record their ETags so attachment pushes are idempotent too.
-- [ ] Test first publication, unchanged repeats, local edits, remote drift, `412` handling, archive, attachments, excluded-link redaction, audience gate failures, interruption and idempotent retry, and dry-run immutability.
+- [x] Publish a canonical query selection into a remote folder with authority `local`. Use the SB.3 transform set and bind the route's 9.41 permission profile and fail-closed publication gate. Skip unchanged projections by comparing the projection hash to the stored ETag. (2026-11-30: `vulcan_app::silverbullet::push_space`, with sources from `collect_push_sources`; callouts of the shared types become admonitions, and the outbound and inbound transforms invert each other.)
+- [x] Create pages with `If-None-Match: *` and update them with `If-Match: <last agreed ETag>`. A `412`, or a listing showing remote drift, means an unexpected remote edit. Under `local` authority this rejects the action and reports the conflict, unless an explicit reviewed overwrite is requested. Never write last-writer-wins silently.
+- [x] Only create, update, move, or delete route-managed remote pages. Archive by default (move into a configured remote archive folder) rather than deleting. Leave unmanaged pages, `Library/`, and other people's pages untouched.
+- [ ] Translate links between pages included in the same route. Apply the 9.41 redacting policy to links to excluded notes. Upload referenced attachments under deterministic remote paths, and record their ETags so attachment pushes are idempotent too. (2026-11-30: redaction and attachments under `local_root` are done; link translation waits for SB.2's link model, and wiki links pass through unchanged, which SilverBullet resolves by name the same way for pages within the folder.)
+- [ ] Test first publication, unchanged repeats, local edits, remote drift, `412` handling, archive, attachments, excluded-link redaction, audience gate failures, interruption and idempotent retry, and dry-run immutability. (2026-11-30: all but gate failures and interruption, through `silverbullet::push` tests and CLI smoke tests against the mock server.)
 
 ##### SB.5.4 Reviewed two-way subtree routes
 

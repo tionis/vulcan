@@ -2775,6 +2775,11 @@ pub struct SilverBulletProfileConfig {
     /// Permission profile push routes publish as.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<String>,
+    /// The space folder push routes move pages to when their notes leave the
+    /// selection: `<remote_root>/_archive` when unset, or `""` to leave such
+    /// pages in place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_archive: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

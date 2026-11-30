@@ -12,14 +12,22 @@
 mod client;
 mod memory;
 mod pull;
+mod push;
+mod state;
+mod transform;
 
 #[cfg(feature = "web")]
 pub use client::{HttpSpaceClient, SpaceClientOptions};
 pub use memory::MemorySpace;
 pub use pull::{
-    pull_space, pulled_file_count, SpaceMissingPolicy, SpacePullAction, SpacePullActionKind,
-    SpacePullAuthority, SpacePullDiagnostic, SpacePullReport, SpacePullRequest,
+    pull_space, SpaceMissingPolicy, SpacePullAction, SpacePullActionKind, SpacePullAuthority,
+    SpacePullReport, SpacePullRequest,
 };
+pub use push::{
+    collect_push_sources, push_space, CollectedSources, PushSelection, PushSource, SpacePushAction,
+    SpacePushActionKind, SpacePushReport, SpacePushRequest,
+};
+pub use state::pulled_file_count;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -216,6 +224,19 @@ impl From<SpaceError> for crate::AppError {
         };
         crate::AppError::operation_with_code(code, error.to_string())
     }
+}
+
+/// Something in a page a route converted, kept as it was, or could not
+/// place, reported with the run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SpaceDiagnostic {
+    /// The space path (pull) or vault path (push) concerned.
+    pub path: String,
+    /// `admonition`, `callout`, `callout-kept`, `space-lua`, `space-style`,
+    /// `expression`, `baked-section`, `non-utf8-page`, `path-collision`,
+    /// `outside-local-root`, or `attachment-outside-local-root`.
+    pub kind: String,
+    pub message: String,
 }
 
 /// The file operations a SilverBullet route needs. [`HttpSpaceClient`]

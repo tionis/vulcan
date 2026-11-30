@@ -956,6 +956,7 @@ fn validate_environment_name(
 
 /// The checks only a SilverBullet route needs; `false` when its profile is
 /// missing and nothing else can be checked.
+#[allow(clippy::too_many_lines)]
 fn validate_silverbullet_route(
     config: &VaultConfig,
     name: &str,
@@ -1018,21 +1019,64 @@ fn validate_silverbullet_route(
             );
         }
     }
-    if route.direction != IntegrationRouteDirectionConfig::Pull {
-        error(
+    match (route.direction, route.authority) {
+        (IntegrationRouteDirectionConfig::Mirror, _) => error(
             diagnostics,
             name,
             "direction",
-            "SilverBullet routes support `direction = \"pull\"` so far; push and mirror routes are not implemented yet",
-        );
-    }
-    if route.authority == IntegrationRouteAuthorityConfig::Local {
-        error(
+            "SilverBullet routes support `direction = \"pull\"` and `\"push\"` so far; mirror routes are not implemented yet",
+        ),
+        (IntegrationRouteDirectionConfig::Pull, IntegrationRouteAuthorityConfig::Local) => error(
             diagnostics,
             name,
             "authority",
             "a SilverBullet pull route takes `authority = \"remote\"` or `\"review\"`",
-        );
+        ),
+        (IntegrationRouteDirectionConfig::Push, IntegrationRouteAuthorityConfig::Remote) => error(
+            diagnostics,
+            name,
+            "authority",
+            "a SilverBullet push route takes `authority = \"local\"` or `\"review\"`; it never overwrites pages edited in the space",
+        ),
+        _ => {}
+    }
+    if route.direction.pushes() {
+        if route
+            .local_root
+            .as_deref()
+            .is_none_or(|root| !valid_local_root(root))
+        {
+            error(
+                diagnostics,
+                name,
+                "local_root",
+                "a SilverBullet push route requires a non-internal relative `local_root`; its layout becomes the space folder's",
+            );
+        }
+        if let Some(query) = profile.query.as_deref() {
+            if let Err(message) = QueryAst::from_dsl(query) {
+                error(
+                    diagnostics,
+                    name,
+                    "profile.query",
+                    format!("invalid note query: {message}"),
+                );
+            }
+        }
+    }
+    if let Some(archive) = profile.remote_archive.as_deref() {
+        let archive = archive.trim_matches('/');
+        if !archive.is_empty()
+            && (!crate::silverbullet::is_safe_space_path(archive)
+                || crate::silverbullet::is_space_control_path(archive))
+        {
+            error(
+                diagnostics,
+                name,
+                "profile.remote_archive",
+                "`remote_archive` must be a relative space folder outside `Library/` and hidden folders",
+            );
+        }
     }
     for (field, unsupported) in [
         ("remote_roots", !route.remote_roots.is_empty()),
@@ -1838,11 +1882,42 @@ mod tests {
                 "profile.token_env",
                 "profile.remote_root",
                 "direction",
-                "authority",
                 "remote_roots",
                 "excluded_documents",
             ]
         );
+
+        // Push routes never take remote authority and need a valid query
+        // and archive folder.
+        let mut push = silverbullet_config();
+        let profile = push
+            .integrations
+            .silverbullet
+            .profiles
+            .get_mut("garden")
+            .unwrap();
+        profile.query = Some("from notes where (".into());
+        profile.remote_archive = Some(".trash".into());
+        let route = push.integrations.routes.get_mut("garden").unwrap();
+        route.direction = IntegrationRouteDirectionConfig::Push;
+        assert_eq!(
+            fields(&validate_routes(&push)),
+            ["authority", "profile.query", "profile.remote_archive"]
+        );
+        let profile = push
+            .integrations
+            .silverbullet
+            .profiles
+            .get_mut("garden")
+            .unwrap();
+        profile.query = None;
+        profile.remote_archive = Some(String::new());
+        push.integrations
+            .routes
+            .get_mut("garden")
+            .unwrap()
+            .authority = IntegrationRouteAuthorityConfig::Local;
+        assert!(validate_routes(&push).valid);
     }
 
     #[test]

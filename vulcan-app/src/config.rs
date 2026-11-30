@@ -1561,6 +1561,7 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
         "integrations.silverbullet.profiles.<name>.remote_root",
         "integrations.silverbullet.profiles.<name>.query",
         "integrations.silverbullet.profiles.<name>.permissions",
+        "integrations.silverbullet.profiles.<name>.remote_archive",
     ] {
         push(
             key,

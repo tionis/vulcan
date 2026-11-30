@@ -24,8 +24,9 @@ use crate::pull::outline::{
     OutlinePullStaleAttachmentPolicy,
 };
 use crate::silverbullet::{
-    pull_space, HttpSpaceClient, SpaceClientOptions, SpaceMissingPolicy, SpacePullAuthority,
-    SpacePullReport, SpacePullRequest,
+    collect_push_sources, pull_space, push_space, HttpSpaceClient, PushSelection,
+    SpaceClientOptions, SpaceMissingPolicy, SpacePullAuthority, SpacePullReport, SpacePullRequest,
+    SpacePushReport, SpacePushRequest,
 };
 use crate::AppError;
 use serde::Serialize;
@@ -687,6 +688,9 @@ pub struct RouteRunReport {
     /// A SilverBullet route's pull.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub silverbullet_pull: Option<SpacePullReport>,
+    /// A SilverBullet route's push.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub silverbullet_push: Option<SpacePushReport>,
     /// Why the route stopped early, such as conflicts nobody decided.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stopped: Option<String>,
@@ -704,13 +708,21 @@ impl RouteRunReport {
                     .silverbullet_pull
                     .as_ref()
                     .map_or(0, SpacePullReport::changes),
-            publish_changes: self.publish.as_ref().map_or(0, publish_changes),
+            publish_changes: self.publish.as_ref().map_or(0, publish_changes)
+                + self
+                    .silverbullet_push
+                    .as_ref()
+                    .map_or(0, SpacePushReport::changes),
             conflicts: self.pull.as_ref().map_or(0, |pull| pull.conflicts)
                 + self.publish.as_ref().map_or(0, |publish| publish.conflicts)
                 + self
                     .silverbullet_pull
                     .as_ref()
-                    .map_or(0, |pull| pull.conflicts),
+                    .map_or(0, |pull| pull.conflicts)
+                + self
+                    .silverbullet_push
+                    .as_ref()
+                    .map_or(0, |push| push.conflicts),
         }
     }
 }
@@ -798,6 +810,7 @@ pub fn run_outline_route(
         pull: None,
         publish: None,
         silverbullet_pull: None,
+        silverbullet_push: None,
         stopped: None,
         steps: Vec::new(),
     };
@@ -920,7 +933,7 @@ pub fn sanitize_route_message(message: &str, secrets: &[String]) -> String {
     sanitized
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn run_route_steps(
     paths: &VaultPaths,
     config: &VaultConfig,
@@ -956,6 +969,17 @@ fn run_route_steps(
                 if conflicts > 0 {
                     report.stopped = Some(format!(
                         "SilverBullet pull stopped with {conflicts} local/remote conflict(s)"
+                    ));
+                    return Ok(());
+                }
+            }
+            RouteStep::Publish if route.connector == IntegrationConnectorConfig::SilverBullet => {
+                let push = run_silverbullet_push(paths, config, name, route, request)?;
+                let conflicts = push.conflicts;
+                report.silverbullet_push = Some(push);
+                if conflicts > 0 {
+                    report.stopped = Some(format!(
+                        "SilverBullet push left {conflicts} page(s) unwritten because they changed in the space"
                     ));
                     return Ok(());
                 }
@@ -1139,6 +1163,87 @@ fn run_silverbullet_pull(
             .map_err(AppError::operation)?;
     }
     Ok(report)
+}
+
+/// A SilverBullet route's push: notes selected and gated as the route's
+/// audience, planned first, then, unless it is a dry run or over its change
+/// budget, written under preconditions. Pages edited in the space are
+/// reported as conflicts and left alone.
+fn run_silverbullet_push(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    name: &str,
+    route: &IntegrationRouteConfig,
+    request: RouteRunRequest<'_>,
+) -> Result<SpacePushReport, AppError> {
+    let client = silverbullet_profile_client(config, &route.profile)?;
+    let profile = &config.integrations.silverbullet.profiles[&route.profile];
+    let local_root = route
+        .local_root
+        .as_deref()
+        .and_then(Path::to_str)
+        .ok_or_else(|| AppError::operation("a SilverBullet push route requires `local_root`"))?
+        .replace('\\', "/");
+    let remote_root = profile
+        .remote_root
+        .as_deref()
+        .map(|root| root.trim_matches('/'))
+        .filter(|root| !root.is_empty());
+    let default_archive =
+        remote_root.map_or_else(|| "_archive".to_string(), |root| format!("{root}/_archive"));
+    let remote_archive = match profile
+        .remote_archive
+        .as_deref()
+        .map(|archive| archive.trim_matches('/'))
+    {
+        Some("") => None,
+        Some(archive) => Some(archive.to_string()),
+        None => Some(default_archive),
+    };
+    let collect = |dry_run: bool| {
+        collect_push_sources(
+            paths,
+            &PushSelection {
+                route: name,
+                space_url: client.space_url(),
+                local_root: &local_root,
+                query: profile.query.as_deref(),
+                bound_permissions: route
+                    .permissions
+                    .as_deref()
+                    .or(profile.permissions.as_deref()),
+                selected_permissions: request.permissions,
+                dry_run,
+            },
+        )
+    };
+    let push_request = SpacePushRequest {
+        route: name,
+        space_url: client.space_url(),
+        remote_root,
+        local_root: &local_root,
+        remote_archive: remote_archive.as_deref(),
+        overwrite_conflicts: false,
+        max_files: route.max_documents.unwrap_or(10_000),
+        max_content_bytes: route.max_content_bytes.unwrap_or(268_435_456) as u64,
+        dry_run: true,
+    };
+    let plan = push_space(paths, &client, &push_request, collect(true)?)?;
+    if request.dry_run {
+        return Ok(plan);
+    }
+    if let Some(error) = work_budget_error("publication", plan.changes(), route.max_changes) {
+        return Err(error);
+    }
+    push_space(
+        paths,
+        &client,
+        &SpacePushRequest {
+            dry_run: false,
+            ..push_request
+        },
+        collect(false)?,
+    )
 }
 
 #[cfg(test)]

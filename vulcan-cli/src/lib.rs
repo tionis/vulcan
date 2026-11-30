@@ -2916,6 +2916,9 @@ fn run_configured_integration_route(
                 if let Some(publish) = report.publish.as_ref() {
                     print_outline_publish_report(cli.output, publish, cli.verbosity(), cli.color)?;
                 }
+                if let Some(push) = report.silverbullet_push.as_ref() {
+                    print_silverbullet_push_report(cli, push)?;
+                }
             }
         }
     }
@@ -3507,6 +3510,37 @@ fn print_silverbullet_pull_report(
     } else {
         Err(CliError::operation(format!(
             "SilverBullet pull stopped with {} local/remote conflict(s); nothing was written",
+            report.conflicts
+        )))
+    }
+}
+
+#[cfg(feature = "web")]
+fn print_silverbullet_push_report(
+    cli: &Cli,
+    report: &vulcan_app::silverbullet::SpacePushReport,
+) -> Result<(), CliError> {
+    let output = cli.output;
+    match output {
+        OutputFormat::Json => print_json(report)?,
+        OutputFormat::Human | OutputFormat::Markdown => print!(
+            "{}",
+            commands::integration::render_silverbullet_push(
+                report,
+                AnsiPalette::new(
+                    output == OutputFormat::Human
+                        && resolve_use_color(cli.color, io::stdout().is_terminal())
+                ),
+            )
+        ),
+    }
+    if report.conflicts == 0 {
+        Ok(())
+    } else if output == OutputFormat::Json {
+        Err(CliError::reported_failure())
+    } else {
+        Err(CliError::operation(format!(
+            "SilverBullet push left {} page(s) unwritten because they changed in the space",
             report.conflicts
         )))
     }
