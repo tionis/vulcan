@@ -85,6 +85,10 @@ pub struct BasesEvalReport {
     pub file: String,
     pub views: Vec<BasesEvaluatedView>,
     pub diagnostics: Vec<BasesDiagnostic>,
+    /// Set when rows came from calendar or contact sources: they depend on
+    /// this device's replicas and when they were last refreshed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub non_reproducible: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -152,6 +156,10 @@ pub struct BasesSourceRequest {
     /// tags, links, inlinks, tasks, or lists.
     #[serde(skip)]
     pub stored_only: bool,
+    /// Calendar and contact sources the caller may read; `None` when the
+    /// evaluation is unrestricted.
+    #[serde(skip)]
+    pub sources_read: Option<crate::permissions::SourceScope>,
 }
 
 pub trait BasesSource: Send + Sync {
@@ -324,6 +332,8 @@ impl BasesEvaluator {
         let mut evaluator = Self::default();
         evaluator.register_source("file", FileSource);
         evaluator.register_source("tasknotes", TaskNotesSource);
+        evaluator.register_source("calendar", crate::pim::bases::CalendarSource);
+        evaluator.register_source("contacts", crate::pim::bases::ContactsSource);
         evaluator
     }
 
@@ -497,6 +507,9 @@ impl BasesEvaluator {
             file: normalized.to_string(),
             views,
             diagnostics,
+            non_reproducible: crate::pim::bases::is_pim_source_type(&normalize_source_type(
+                &source.source_type,
+            )),
         })
     }
 
@@ -620,6 +633,15 @@ fn authorize_guarded_rows(
 ) -> Result<Vec<Arc<NoteRecord>>, BasesError> {
     let mut authorized = Vec::with_capacity(rows.len());
     for mut row in rows {
+        // Calendar and contact rows were already limited to the caller's
+        // source scope by their source; they are not vault paths.
+        if row
+            .document_path
+            .starts_with(crate::pim::bases::PIM_ROW_PREFIX)
+        {
+            authorized.push(row);
+            continue;
+        }
         if universe.contains(&row.document_path) {
             if !rows_from_universe {
                 if let Some(indexed) = universe.hydrated_at(&row.document_path) {
@@ -1255,6 +1277,13 @@ fn evaluate_base_view(
         config: source.config.clone(),
         read_filter: read_filter.cloned(),
         stored_only: context.stored_only,
+        // A guard carries its source scope; a bare path filter cannot, so
+        // it sees no calendar or contact sources.
+        sources_read: match (context.guard, read_filter) {
+            (Some(guard), _) => Some(guard.grant().sources_read.clone()),
+            (None, Some(_)) => Some(crate::permissions::SourceScope::default()),
+            (None, None) => None,
+        },
     };
     let universe = context.universe.as_ref();
     let time_zone =
@@ -3596,6 +3625,7 @@ mod tests {
                 config: None,
                 read_filter: Some(guard.read_filter()),
                 stored_only: false,
+                sources_read: None,
             },
             Some(&universe),
             None,

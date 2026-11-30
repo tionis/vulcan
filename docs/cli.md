@@ -480,6 +480,7 @@ Behavior:
 `vulcan bases` now covers both read and write workflows:
 
 - `vulcan bases eval <file.base>`: evaluate a `.base` file against the indexed vault state.
+- A `.base` file may read the vault's calendar and contact sources instead of notes. `source: { type: calendar, config: { from: 2026-12-01, to: 2026-12-31, zone: Europe/Berlin, sources: [team] } }` gives one row per event occurrence (default window: today plus 30 days in the system zone; default sources: every enabled one), with `summary`, `start`, `end`, `all_day`, `location`, `status`, `uid`, `recurrence_id`, `overridden`, and `source`; `file.name` is the summary. `source: { type: contacts }` gives one row per contact with `name`, `email(s)`, `phone(s)`, `organization`, `title`, `birthday` (`YYYY-MM-DD` or `--MM-DD`), `nicknames`, `categories`, `kind`, `uid`, and `source`. View filters, formulas, sorting, and grouping work as for notes. Rows live at `pim://<source>/...`, never in the vault; only sources the profile's `sources` scope names appear, and the report says `non_reproducible: true` because it depends on this device's replicas.
 - `vulcan bases create <file.base> [--title <title>] [--dry-run] [--no-commit]`: create a note matching the first view context.
 - `vulcan bases tui <file.base>`: open the interactive Bases TUI.
 - `vulcan bases view-add <file.base> <name> ...`: add a view definition.

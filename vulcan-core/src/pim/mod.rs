@@ -4,6 +4,7 @@
 //! See `docs/specs/calendars-and-contacts.md`. Everything here is
 //! synchronous and network-free; `replica` stores what `vulcan-app` fetches.
 
+pub mod bases;
 pub mod contentline;
 pub mod ical;
 pub mod identity;

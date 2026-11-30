@@ -1189,6 +1189,7 @@ mod tests {
         std::fs::write(vault_root.join("Gear/C.md"), "# C\n\nRating note.\n")
             .expect("c note should write");
         let report = BasesEvalReport {
+            non_reproducible: false,
             file: "Indexes/Gear.base".to_string(),
             views: vec![
                 BasesEvaluatedView {
