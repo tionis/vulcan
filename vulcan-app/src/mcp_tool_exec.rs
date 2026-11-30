@@ -401,6 +401,34 @@ impl McpToolExecution<'_> {
                 )?;
                 self.value(tool.name, report)
             }
+            McpToolId::CalendarAgenda => {
+                let args: crate::mcp_pim::McpCalendarAgendaArgs = parse(arguments)?;
+                self.value(
+                    tool.name,
+                    crate::mcp_pim::calendar_agenda(self.paths, self.guard, &args)?,
+                )
+            }
+            McpToolId::EventShow => {
+                let args: crate::mcp_pim::McpEventShowArgs = parse(arguments)?;
+                self.value(
+                    tool.name,
+                    crate::mcp_pim::event_show(self.paths, self.guard, &args)?,
+                )
+            }
+            McpToolId::ContactSearch => {
+                let args: crate::mcp_pim::McpContactSearchArgs = parse(arguments)?;
+                self.value(
+                    tool.name,
+                    crate::mcp_pim::contact_search(self.paths, self.guard, &args)?,
+                )
+            }
+            McpToolId::ContactShow => {
+                let args: crate::mcp_pim::McpContactShowArgs = parse(arguments)?;
+                self.value(
+                    tool.name,
+                    crate::mcp_pim::contact_show(self.paths, self.guard, &args)?,
+                )
+            }
             McpToolId::OperationGet => {
                 let args: mcp_protocol::McpOperationGetArgs = parse(arguments)?;
                 let Some(lookup) = self.operations else {

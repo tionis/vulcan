@@ -2377,6 +2377,128 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "description": "List the events of the vault's calendar sources (subscribed webcal or CalDAV calendars) in a time window, in time order with their source. Results come from device-local replicas; check `sources[].refreshed_unix_seconds` before saying what is or is not on the calendar.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "description": "Window start: a date (YYYY-MM-DD), a local date-time, or an RFC 3339 instant; default today.",
+            "type": "string"
+          },
+          "sources": {
+            "description": "Only these calendar sources; default every readable one.",
+            "items": {
+              "description": "Calendar source name.",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "to": {
+            "description": "Window end (exclusive), same forms; default 7 days after `from`, at most 366 days.",
+            "type": "string"
+          },
+          "zone": {
+            "description": "IANA zone for dates, local times and all-day events; default the vault's reminder timezone.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "calendar_agenda",
+      "title": "Calendar Agenda"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Show one event of a calendar source by UID (from `calendar_agenda`): its series master and overrides with times, recurrence, location, organizer, attendees and description.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "description": "Only this calendar source.",
+            "type": "string"
+          },
+          "uid": {
+            "description": "The event UID, as `calendar_agenda` reports it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "uid"
+        ],
+        "type": "object"
+      },
+      "name": "event_show",
+      "title": "Show A Calendar Event"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Find contacts in the vault's contact sources (CardDAV address books) by name, nickname, organization, email, or phone digits.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "description": "Most contacts to return (default 20, at most 200).",
+            "type": "integer"
+          },
+          "query": {
+            "description": "Text in a name, nickname, organization or email, or digits of a phone number; empty lists every contact.",
+            "type": "string"
+          },
+          "source": {
+            "description": "Only this contact source.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "contact_search",
+      "title": "Search Contacts"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Show one contact of a contact source by UID (from `contact_search`).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "description": "Only this contact source.",
+            "type": "string"
+          },
+          "uid": {
+            "description": "The contact UID, as `contact_search` reports it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "uid"
+        ],
+        "type": "object"
+      },
+      "name": "contact_show",
+      "title": "Show A Contact"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
       "description": "Report how a tool call that timed out with an `indeterminate` error ended: running, succeeded with its result, or failed. Check it before repeating the call.",
       "inputSchema": {
         "additionalProperties": false,

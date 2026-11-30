@@ -78,6 +78,10 @@ const INSTRUCTION_FAMILIES: &[(&[&str], &str)] = &[
         "Sync: sync_status, sync_doctor, and sync_conflicts report on Git sync; sync_refresh and sync_resume start it.",
     ),
     (
+        &["calendar_agenda", "contact_search"],
+        "Calendars and contacts: calendar_agenda lists events from the vault's subscribed calendars and event_show shows one; contact_search and contact_show look up people. They read device-local copies that may be stale, and are never notes.",
+    ),
+    (
         &["config_get", "config_set", "index_scan"],
         "Maintenance: config_get and config_set for settings, index_scan to refresh the index.",
     ),

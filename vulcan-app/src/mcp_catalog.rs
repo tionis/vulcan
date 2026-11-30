@@ -89,6 +89,10 @@ pub enum McpToolId {
     ChangesetLand,
     ChangesetAbandon,
     OperationGet,
+    CalendarAgenda,
+    EventShow,
+    ContactSearch,
+    ContactShow,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +108,8 @@ pub enum McpVisibilityRequirement {
     /// Git access with full-vault read and write: a commit takes every change.
     GitCommit,
     Refactor,
+    /// A `sources.read` scope naming at least one calendar or contact source.
+    SourcesRead,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -682,6 +688,54 @@ pub const MCP_TOOL_CATALOG: &[McpToolCatalogEntry] = &[
         output_schema: None,
         examples: &["operation_get {\"id\":\"01J…\"}"],
     },
+    McpToolCatalogEntry {
+        id: McpToolId::CalendarAgenda,
+        name: "calendar_agenda",
+        title: "Calendar Agenda",
+        description: "List the events of the vault's calendar sources (subscribed webcal or CalDAV calendars) in a time window, in time order with their source. Results come from device-local replicas; check `sources[].refreshed_unix_seconds` before saying what is or is not on the calendar.",
+        visibility: McpVisibilityRequirement::SourcesRead,
+        destructive: false,
+        annotations: mcp_annotations(true, false, true, false),
+        input_schema: crate::mcp_pim::calendar_agenda_input_schema,
+        output_schema: None,
+        examples: &["calendar_agenda {\"from\":\"2026-12-01\",\"to\":\"2026-12-08\"}"],
+    },
+    McpToolCatalogEntry {
+        id: McpToolId::EventShow,
+        name: "event_show",
+        title: "Show A Calendar Event",
+        description: "Show one event of a calendar source by UID (from `calendar_agenda`): its series master and overrides with times, recurrence, location, organizer, attendees and description.",
+        visibility: McpVisibilityRequirement::SourcesRead,
+        destructive: false,
+        annotations: mcp_annotations(true, false, true, false),
+        input_schema: crate::mcp_pim::event_show_input_schema,
+        output_schema: None,
+        examples: &["event_show {\"uid\":\"standup@example.com\"}"],
+    },
+    McpToolCatalogEntry {
+        id: McpToolId::ContactSearch,
+        name: "contact_search",
+        title: "Search Contacts",
+        description: "Find contacts in the vault's contact sources (CardDAV address books) by name, nickname, organization, email, or phone digits.",
+        visibility: McpVisibilityRequirement::SourcesRead,
+        destructive: false,
+        annotations: mcp_annotations(true, false, true, false),
+        input_schema: crate::mcp_pim::contact_search_input_schema,
+        output_schema: None,
+        examples: &["contact_search {\"query\":\"kim\"}"],
+    },
+    McpToolCatalogEntry {
+        id: McpToolId::ContactShow,
+        name: "contact_show",
+        title: "Show A Contact",
+        description: "Show one contact of a contact source by UID (from `contact_search`).",
+        visibility: McpVisibilityRequirement::SourcesRead,
+        destructive: false,
+        annotations: mcp_annotations(true, false, true, false),
+        input_schema: crate::mcp_pim::contact_show_input_schema,
+        output_schema: None,
+        examples: &["contact_show {\"uid\":\"kim\"}"],
+    },
 ];
 
 /// Tools that take an optional `changeset` argument and then run in that
@@ -784,6 +838,7 @@ fn visibility_requirement_name(requirement: McpVisibilityRequirement) -> &'stati
         McpVisibilityRequirement::GitReadAll => "Git access and full-vault read access",
         McpVisibilityRequirement::GitCommit => "Git access and full-vault read and write access",
         McpVisibilityRequirement::Refactor => "refactor access",
+        McpVisibilityRequirement::SourcesRead => "a calendar or contact source in `sources.read`",
     }
 }
 
@@ -848,12 +903,51 @@ pub fn requirement_met(
                 && profile.write.is_all()
         }
         McpVisibilityRequirement::Refactor => !profile.refactor.is_none(),
+        McpVisibilityRequirement::SourcesRead => match &profile.sources.read {
+            vulcan_core::config::SourceScopeConfig::Keyword(keyword) => {
+                *keyword == vulcan_core::config::PathPermissionKeyword::All
+            }
+            vulcan_core::config::SourceScopeConfig::Names(names) => !names.is_empty(),
+        },
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calendar_and_contact_tools_need_a_named_source() {
+        use vulcan_core::config::{SourcePermissionConfig, SourceScopeConfig};
+        let pim = ["calendar_agenda", "event_show", "contact_search", "contact_show"];
+        let has_all = |profile: &PermissionProfile| {
+            let names = active_tool_names(profile);
+            pim.iter().all(|tool| names.iter().any(|name| name == tool))
+        };
+        let has_none = |profile: &PermissionProfile| {
+            let names = active_tool_names(profile);
+            pim.iter().all(|tool| !names.iter().any(|name| name == tool))
+        };
+        assert!(has_none(&PermissionProfile::readonly()));
+        assert!(has_none(&PermissionProfile::maintainer()));
+        assert!(has_all(&PermissionProfile::unrestricted()));
+        let named = PermissionProfile {
+            sources: SourcePermissionConfig {
+                read: SourceScopeConfig::Names(vec!["team".into()]),
+                ..SourcePermissionConfig::default()
+            },
+            ..PermissionProfile::readonly()
+        };
+        assert!(has_all(&named));
+        let empty = PermissionProfile {
+            sources: SourcePermissionConfig {
+                read: SourceScopeConfig::Names(Vec::new()),
+                ..SourcePermissionConfig::default()
+            },
+            ..PermissionProfile::readonly()
+        };
+        assert!(has_none(&empty));
+    }
 
     #[test]
     fn the_changeset_argument_is_offered_where_changesets_can_be_used() {

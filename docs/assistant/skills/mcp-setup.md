@@ -1,7 +1,7 @@
 ---
 name: mcp-setup
 description: Set up, debug, and operate Vulcan's MCP server for ChatGPT or other MCP clients. Use when the user asks about MCP transport, OAuth/IndieAuth, which tools a connection sees, remote HTTPS setup, credential migration, ChatGPT Developer Mode, or MCP tool/resource visibility.
-version: 27
+version: 28
 tools:
   - mcp
   - describe
@@ -48,6 +48,7 @@ debugging, and which tools a connection sees (its permission profile).
 - `vulcan://help/tools` lists every tool the connection may call with its arguments, custom tools included; `vulcan://note/{path}` and `vulcan://file/{path}` read vault content under the profile's read permission; `vulcan://agents` is the vault's AGENTS.md.
 - [OpenAI's MCP guide](https://developers.openai.com/api/docs/mcp) documents remote MCP behavior and authentication. ChatGPT does not pick up tool changes on its own: use the connection's Refresh action after metadata changes, and retest in a new conversation.
 - The sync tools require Git permission and full-vault read permission because its safety reports may name paths anywhere in the repository. A path-filtered read profile intentionally sees no sync tools; use scoped note/search tools or a separately reviewed full-read Git profile.
+- `calendar_agenda`, `event_show`, `contact_search` and `contact_show` appear only for a profile whose `sources.read` names a calendar or contact source; built-in profiles other than `unrestricted` name none. To give a remote calendar access, add the source to its profile's `sources = { read = [...] }` and refresh the client's tool list.
 - `graph_communities` normally persists derived cluster rows and is scheduled as a mutation; set `dry_run: true` for a read-only calculation.
 - For `link_suggestion_resolve`, the connection must be allowed to read both endpoint notes and write the suggestion cache. A denied endpoint does not change suggestion state or disclose that note's path.
 - If ChatGPT cannot start auth, check issuer metadata, redirect URI, PKCE, allowed principals, and public URL consistency before changing tool permissions.
