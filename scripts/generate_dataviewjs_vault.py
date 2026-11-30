@@ -5,7 +5,8 @@ The vault resembles a personal journal that DataviewJS dashboards report on:
 daily notes with frontmatter, time-log list items carrying inline fields,
 nested children, and tasks; project notes that the journal links to; and
 dashboards whose scripts read `dv.pages()`, `file.lists`, `file.tasks`,
-frontmatter, and links the way real vaults do.
+frontmatter, and links the way real vaults do. The three "Due" dashboards
+ask one task question through DataviewJS, DQL, and a Tasks query.
 
 Usage: generate_dataviewjs_vault.py <output-dir> [--days N] [--projects N]
 """
@@ -78,6 +79,29 @@ dv.list(byMood.map((group) => `${group.key}: ${group.rows.length} days, ${
   group.rows.file.lists.where((item) => item.children.length > 0).length} items with notes`));
 const tags = dv.pages('#focus').file.frontmatter.tags.distinct();
 dv.paragraph(`Tags on focus days: ${tags.array().join(", ")}`);
+```
+""",
+    # One question asked three ways, so the routes can be compared: open
+    # tasks due on one day, through DataviewJS, DQL, and a Tasks query.
+    "Due JS.md": """# Due (DataviewJS)
+
+```dataviewjs
+dv.taskList(dv.pages('"Journal"').file.tasks
+  .where((task) => !task.completed && task.due && task.due.toISODate() === "2024-03-10"), false);
+```
+""",
+    "Due DQL.md": """# Due (DQL)
+
+```dataview
+TASK FROM "Journal" WHERE !completed AND due = date(2024-03-10)
+```
+""",
+    "Due Tasks.md": """# Due (Tasks)
+
+```tasks
+not done
+due on 2024-03-10
+path includes Journal/
 ```
 """,
 }

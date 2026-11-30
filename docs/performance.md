@@ -16,9 +16,10 @@ Vulcan's performance model is built around cheap incremental rescans and rebuild
 
 `scripts/benchmark_dataviewjs.sh` generates a journal vault with
 `scripts/generate_dataviewjs_vault.py` (daily notes with frontmatter, time-log list items with inline
-fields and nested children, tasks, and project notes) and times four dashboards with hyperfine:
+fields and nested children, tasks, and project notes) and times its dashboards with hyperfine:
 a time report over `file.lists`, open tasks over `file.tasks`, a project table that calls `dv.page()`
-per incoming link, and a mood summary with inline `$=` expressions. The vault holds no private data,
+per incoming link, and a mood summary with inline `$=` expressions, plus three dashboards that ask one task question
+through DataviewJS, DQL, and a Tasks query. The vault holds no private data,
 so the benchmark runs anywhere, sprites included.
 
 ```bash
@@ -46,6 +47,36 @@ memory is the whole process's):
 | Open tasks (`file.tasks`) | 0.46 s, 109 MB | 2.3 s, 383 MB | 11.5 s, 1.8 GB |
 | Projects (`dv.page()` per link) | 0.62 s, 46 MB | 3.0 s, 79 MB | 15.6 s, 237 MB |
 | Moods | 0.66 s, 120 MB | 3.4 s, 433 MB | 17.6 s, 2.0 GB |
+
+A long-lived host (the daemon's REST and MCP `note_get`) keeps the page universe between
+renders. `vulcan-app/tests/dataview_lifetime_benchmark.rs` times that path in process over a
+generated vault: a cold render (a new host) and the warm median with a retained universe. The
+generator's three "Due" dashboards ask one question, open tasks due on one day, through
+DataviewJS, DQL `TASK`, and a Tasks query, and the run fails unless all three list the same tasks:
+
+```bash
+scripts/generate_dataviewjs_vault.py /tmp/dv-50y --days 18250
+VULCAN_DV_BENCH_VAULT=/tmp/dv-50y cargo test --release -p vulcan-app \
+  --test dataview_lifetime_benchmark -- --ignored --nocapture --test-threads=1
+```
+
+At 50 years (enterprise, release, 2026-11-30; the first scan of the vault took 48 s):
+
+| Dashboard | Cold | Warm (retained universe) |
+|---|---|---|
+| Time report (`file.lists`) | 13.7 s | 12.4 s |
+| Open tasks (`file.tasks`) | 10.3 s | 9.2 s |
+| Projects (`dv.page()` per link) | 16.4 s | 16.1 s |
+| Moods | 15.4 s | 14.1 s |
+| Due, DataviewJS | 9.9 s | 8.6 s |
+| Due, DQL `TASK` | 4.9 s | 4.5 s |
+| Due, Tasks query | 2.6 s | 2.6 s |
+
+Keeping the universe saves only about a tenth: the time goes into running the scripts over every
+page and list item, not into loading the index. The Rust query routes answer the same task
+question two to three times faster than DataviewJS but still take seconds at this size, since
+each reads every task in the journal. Repeat views of lifetime-scale dashboards need their
+rendered output cached; see QRY.10 in the roadmap.
 
 Most of the remaining time is JavaScript reviving list items (about 11 µs each, every step of it
 for Dataview's object shapes) and parsing their JSON; Rust's share of reading every list item fell
