@@ -14146,6 +14146,32 @@
                     ]
                   },
                   {
+                    "help": "Environment variable containing a secret that signs each delivery (Vulcan-Signature header)",
+                    "id": "secret_env",
+                    "long": "secret-env",
+                    "possible_values": [],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "SECRET_ENV"
+                    ]
+                  },
+                  {
+                    "help": "Event to deliver; repeat for several (default: sync)",
+                    "id": "events",
+                    "long": "event",
+                    "possible_values": [
+                      "sync",
+                      "integration_route_completed",
+                      "integration_route_failed"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "EVENTS"
+                    ]
+                  },
+                  {
                     "help": "Validate and report without writing daemon configuration",
                     "id": "dry_run",
                     "long": "dry-run",
@@ -14197,6 +14223,21 @@
                     "short": null,
                     "value_names": [
                       "ARGS"
+                    ]
+                  },
+                  {
+                    "help": "Event to deliver; repeat for several (default: sync)",
+                    "id": "events",
+                    "long": "event",
+                    "possible_values": [
+                      "sync",
+                      "integration_route_completed",
+                      "integration_route_failed"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "EVENTS"
                     ]
                   },
                   {

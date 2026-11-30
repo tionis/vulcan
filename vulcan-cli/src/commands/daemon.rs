@@ -1,4 +1,4 @@
-use crate::cli::{ColorMode, NetworkNotificationModeArg};
+use crate::cli::{ColorMode, NetworkNotificationModeArg, NotificationEventArg};
 use crate::output::print_json;
 use crate::{
     Cli, CliError, DaemonAgentKindArg, DaemonCommand, DaemonCompanionCommand, DaemonConfigCommand,
@@ -32,7 +32,7 @@ use vulcan_daemon::process::{
 use vulcan_daemon::registry::{
     DaemonAgentConfig, DaemonAgentKind, DaemonAutoCommitAgentConfig, DaemonBotUser,
     DaemonCommandNotificationConfig, DaemonConfig, DaemonConflictWorkerConfig, DaemonWebhookFormat,
-    DaemonWebhookNotificationConfig, NetworkNotificationMode, WikiId,
+    DaemonWebhookNotificationConfig, NetworkNotificationMode, NotificationEvent, WikiId,
 };
 use vulcan_daemon::service::{
     apply_daemon_service, inspect_daemon_service, plan_daemon_service, DaemonServiceAction,
@@ -354,14 +354,22 @@ fn print_alert_delivery_status(
     } else {
         println!("Remote/command sinks:");
         for sink in &status.configured_sinks {
-            println!("  {} ({})", sink.name, sink.kind);
+            let events = sink
+                .events
+                .iter()
+                .map(|event| event.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let signed = if sink.signed { ", signed" } else { "" };
+            println!("  {} ({}{signed}): {events}", sink.name, sink.kind);
         }
     }
     println!("Retained alert events: {}", status.retained_events);
     println!("Pending deliveries: {}", status.pending_deliveries.len());
     for pending in &status.pending_deliveries {
         println!(
-            "  {} -> {} (attempts {}, next retry {} ms{})",
+            "  {} {} -> {} (attempts {}, next retry {} ms{})",
+            pending.event,
             pending.wiki_id,
             pending.sink,
             pending.attempts,
@@ -933,6 +941,8 @@ fn handle_notification_config(
             url,
             format,
             token_env,
+            secret_env,
+            events,
             dry_run,
         } => context.registry.set_notification_webhook(
             DaemonWebhookNotificationConfig {
@@ -943,6 +953,8 @@ fn handle_notification_config(
                     DaemonWebhookFormatArg::Ntfy => DaemonWebhookFormat::Ntfy,
                 },
                 token_env: token_env.clone(),
+                secret_env: secret_env.clone(),
+                events: notification_events(events),
             },
             *dry_run,
         ),
@@ -950,12 +962,14 @@ fn handle_notification_config(
             name,
             program,
             args,
+            events,
             dry_run,
         } => context.registry.set_notification_command(
             DaemonCommandNotificationConfig {
                 name: name.clone(),
                 program: program.clone(),
                 args: args.clone(),
+                events: notification_events(events),
             },
             *dry_run,
         ),
@@ -965,6 +979,29 @@ fn handle_notification_config(
         _ => return None,
     };
     Some(result.map_err(CliError::operation))
+}
+
+/// The events a sink receives: those named, or sync alerts by default.
+fn notification_events(events: &[NotificationEventArg]) -> Vec<NotificationEvent> {
+    if events.is_empty() {
+        return vec![NotificationEvent::Sync];
+    }
+    let mut selected = Vec::new();
+    for event in events {
+        let event = match event {
+            NotificationEventArg::Sync => NotificationEvent::Sync,
+            NotificationEventArg::IntegrationRouteCompleted => {
+                NotificationEvent::IntegrationRouteCompleted
+            }
+            NotificationEventArg::IntegrationRouteFailed => {
+                NotificationEvent::IntegrationRouteFailed
+            }
+        };
+        if !selected.contains(&event) {
+            selected.push(event);
+        }
+    }
+    selected
 }
 
 const fn daemon_agent_kind(kind: DaemonAgentKindArg) -> DaemonAgentKind {

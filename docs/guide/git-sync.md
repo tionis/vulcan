@@ -395,7 +395,12 @@ vulcan daemon alert-status
 
 Remote deliveries are recorded under the device state directory before dispatch, retried with
 bounded exponential backoff across restarts, and identified by the durable sync job ID. Receivers
-should deduplicate on the `Idempotency-Key` header or JSON `job_id`. Remove a sink with
+should deduplicate on the `Idempotency-Key` header or JSON `job_id`.
+
+Webhooks and commands receive sync alerts unless they list other events with repeated `--event`
+flags: `sync`, `integration_route_completed`, or `integration_route_failed` (see the information
+hub guide). `--secret-env <NAME>` on a webhook signs every delivery with a `Vulcan-Signature`
+HMAC header computed from the secret in that variable. Remove a sink with
 `vulcan daemon config remove-notification-sink <name> --dry-run` and then apply the reviewed change.
 
 ## Unattended branch replay

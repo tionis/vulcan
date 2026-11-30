@@ -53,8 +53,12 @@ permission profiles, or diagnoses permission and trust failures.
     current retained terminal job into the durable alert ledger once; successful delivery prevents
     repeat alerts on later restarts.
 18. Add remote alerts with `daemon config set-notification-webhook <name> --url <url>
-    --format json|ntfy [--token-env <name>] --dry-run`, or an absolute shell-free local bridge with
-    `set-notification-command <name> --program <path> [--arg <literal>]... --dry-run`. Restart after
+    --format json|ntfy [--token-env <name>] [--secret-env <name>] [--event <kind>]... --dry-run`,
+    or an absolute shell-free local bridge with
+    `set-notification-command <name> --program <path> [--arg <literal>]... [--event <kind>]... --dry-run`.
+    Sinks get sync alerts by default; `--event integration_route_completed` and
+    `--event integration_route_failed` subscribe them to finished live integration route runs,
+    and `--secret-env` signs webhook deliveries with a `Vulcan-Signature` HMAC header. Restart after
     applying configuration and inspect the secret-minimal queue with `daemon alert-status`. Remove
     either kind with `daemon config remove-notification-sink <name> --dry-run`.
 19. Read `vulcan help mcp-remotes` and manage hosted-client MCP exposure with `vulcan mcp remote init/list/show/set/run/remove`.

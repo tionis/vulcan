@@ -9870,6 +9870,19 @@ fn daemon_config_cli_persists_only_non_secret_agent_settings() {
         "vulcan.sync.alerts",
     ])
     .success();
+    daemon(&[
+        "set-notification-webhook",
+        "routes",
+        "--url",
+        "https://n8n.example.test/webhook/routes",
+        "--event",
+        "integration_route_completed",
+        "--event",
+        "integration_route_failed",
+        "--secret-env",
+        "VULCAN_ROUTE_HOOK_SECRET",
+    ])
+    .success();
     let shown = parse_stdout_json(&daemon(&["show"]).success());
     assert_eq!(shown["notifications"]["desktop"], true);
     assert_eq!(shown["notifications"]["webhooks"][0]["name"], "phone");
@@ -9878,6 +9891,18 @@ fn daemon_config_cli_persists_only_non_secret_agent_settings() {
         "VULCAN_NTFY_TOKEN"
     );
     assert_eq!(shown["notifications"]["commands"][0]["name"], "nats");
+    assert_eq!(shown["notifications"]["webhooks"][1]["name"], "routes");
+    assert_eq!(
+        shown["notifications"]["webhooks"][1]["events"],
+        serde_json::json!(["integration_route_completed", "integration_route_failed"])
+    );
+    assert_eq!(
+        shown["notifications"]["webhooks"][1]["secret_env"],
+        "VULCAN_ROUTE_HOOK_SECRET"
+    );
+    assert!(shown["notifications"]["webhooks"][0]
+        .get("events")
+        .is_none());
     let persisted = fs::read_to_string(config_home.join("vulcan/daemon.toml"))
         .expect("notification config should exist");
     assert!(persisted.contains("VULCAN_NTFY_TOKEN"));
@@ -9895,7 +9920,13 @@ fn daemon_config_cli_persists_only_non_secret_agent_settings() {
     assert_eq!(alert_status["network_failure_count"], 4);
     assert_eq!(alert_status["network_failure_minutes"], 10);
     assert_eq!(alert_status["configured_sinks"][0]["name"], "phone");
-    assert_eq!(alert_status["configured_sinks"][1]["name"], "nats");
+    assert_eq!(
+        alert_status["configured_sinks"][0]["events"],
+        serde_json::json!(["sync"])
+    );
+    assert_eq!(alert_status["configured_sinks"][1]["name"], "routes");
+    assert_eq!(alert_status["configured_sinks"][1]["signed"], true);
+    assert_eq!(alert_status["configured_sinks"][2]["name"], "nats");
     assert_eq!(alert_status["pending_deliveries"], serde_json::json!([]));
     Command::cargo_bin("vulcan")
         .expect("binary should build")
@@ -9906,8 +9937,12 @@ fn daemon_config_cli_persists_only_non_secret_agent_settings() {
         .success()
         .stdout(predicate::str::contains(
             "Native network alerts: count (count 4, duration 10 min)",
+        ))
+        .stdout(predicate::str::contains(
+            "routes (webhook, signed): integration_route_completed, integration_route_failed",
         ));
     daemon(&["remove-notification-sink", "nats"]).success();
+    daemon(&["remove-notification-sink", "routes"]).success();
     daemon(&[
         "set-notification-webhook",
         "bad",

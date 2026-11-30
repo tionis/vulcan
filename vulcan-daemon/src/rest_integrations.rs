@@ -679,8 +679,21 @@ pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
         .into()
 }
 
+/// The `t=<timestamp>,s=<hex HMAC-SHA256 of "<timestamp>.<body>">` value
+/// [`verify_webhook_signature`] accepts, for deliveries Vulcan sends.
+#[must_use]
+pub fn sign_webhook(secret: &[u8], body: &[u8], timestamp: u64) -> String {
+    let timestamp = timestamp.to_string();
+    let mut message = timestamp.as_bytes().to_vec();
+    message.push(b'.');
+    message.extend_from_slice(body);
+    format!(
+        "t={timestamp},s={}",
+        hex_encode(&hmac_sha256(secret, &message))
+    )
+}
+
 /// Lowercase hex, as signatures are written.
-#[cfg(test)]
 pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     bytes.iter().fold(String::new(), |mut text, byte| {
@@ -719,6 +732,25 @@ mod tests {
                 b"Test Using Larger Than Block-Size Key - Hash Key First"
             )),
             "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+        );
+    }
+
+    #[test]
+    fn signed_deliveries_verify_as_route_webhooks() {
+        let body = br#"{"event":"integration_route_completed"}"#;
+        let now_ms = 1_800_000_000_123;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "Vulcan-Signature",
+            sign_webhook(b"shared", body, now_ms).parse().unwrap(),
+        );
+        assert_eq!(
+            verify_webhook_signature(&headers, body, b"shared", now_ms / 1000),
+            Ok(())
+        );
+        assert_eq!(
+            verify_webhook_signature(&headers, body, b"other", now_ms / 1000),
+            Err("signature mismatch")
         );
     }
 

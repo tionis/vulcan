@@ -4,7 +4,7 @@ use crate::alerts::{deliver_desktop, DesktopNetworkPolicy, SyncAlert};
 use crate::registry::{
     DaemonCommandNotificationConfig, DaemonConfig, DaemonNotificationConfig,
     DaemonTelegramBotConfig, DaemonWebhookFormat, DaemonWebhookNotificationConfig,
-    NetworkNotificationMode, WikiId, WikiRegistry,
+    NetworkNotificationMode, NotificationEvent, WikiId, WikiRegistry,
 };
 use crate::shutdown::ShutdownSignal;
 use crate::supervisor::SyncSupervisor;
@@ -35,6 +35,183 @@ impl<'a> RemoteAlertPayload<'a> {
         }
     }
 }
+
+/// A live integration route run that finished, as webhooks and command
+/// adapters subscribed to route events receive it. It carries the route's
+/// history record (counts and an already sanitized message), never remote
+/// content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteRunEvent {
+    pub version: u32,
+    /// `integration_route_completed` or `integration_route_failed`.
+    pub event: String,
+    pub wiki_id: String,
+    pub route: String,
+    pub operation_id: String,
+    /// `completed`, `failed`, or `interrupted`.
+    pub outcome: String,
+    /// What started the run: `cli`, `timer`, `schedule`, `rest`, or `webhook`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    pub started_unix_seconds: u64,
+    pub completed_unix_seconds: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts: Option<vulcan_app::integrations::RouteRunCounts>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+impl RouteRunEvent {
+    /// The event for a finished live run, or `None` for dry runs and runs
+    /// still going.
+    #[must_use]
+    pub fn from_record(
+        wiki_id: &str,
+        route: &str,
+        record: &vulcan_app::integrations::RouteRunRecord,
+    ) -> Option<Self> {
+        let completed = record.completed_unix_seconds?;
+        if record.dry_run || record.outcome == "running" {
+            return None;
+        }
+        let kind = if record.outcome == "completed" {
+            NotificationEvent::IntegrationRouteCompleted
+        } else {
+            NotificationEvent::IntegrationRouteFailed
+        };
+        Some(Self {
+            version: 1,
+            event: kind.as_str().to_string(),
+            wiki_id: wiki_id.to_string(),
+            route: route.to_string(),
+            operation_id: record.operation_id.clone(),
+            outcome: record.outcome.clone(),
+            origin: record.origin.clone(),
+            started_unix_seconds: record.started_unix_seconds,
+            completed_unix_seconds: completed,
+            counts: record.counts,
+            message: record.message.clone(),
+        })
+    }
+
+    fn kind(&self) -> NotificationEvent {
+        if self.event == NotificationEvent::IntegrationRouteCompleted.as_str() {
+            NotificationEvent::IntegrationRouteCompleted
+        } else {
+            NotificationEvent::IntegrationRouteFailed
+        }
+    }
+
+    fn title(&self) -> String {
+        if self.kind() == NotificationEvent::IntegrationRouteCompleted {
+            format!("Vulcan route {} completed", self.route)
+        } else {
+            format!("Vulcan route {} failed", self.route)
+        }
+    }
+
+    fn body(&self) -> String {
+        let via = self
+            .origin
+            .as_deref()
+            .map_or_else(String::new, |origin| format!(" (started by {origin})"));
+        let counts = self.counts.map_or_else(String::new, |counts| {
+            format!(
+                ": {} pulled, {} published, {} conflicts",
+                counts.pull_changes, counts.publish_changes, counts.conflicts
+            )
+        });
+        let mut body = format!(
+            "Route `{}` in wiki `{}` {}{via}{counts}.",
+            self.route, self.wiki_id, self.outcome
+        );
+        if let Some(message) = &self.message {
+            body.push(' ');
+            body.push_str(message);
+        }
+        if self.kind() == NotificationEvent::IntegrationRouteFailed {
+            body.push_str(" Run `vulcan integration status ");
+            body.push_str(&self.route);
+            body.push_str("` for details.");
+        }
+        body
+    }
+}
+
+#[derive(Serialize)]
+struct RemoteRoutePayload<'a> {
+    #[serde(flatten)]
+    event: &'a RouteRunEvent,
+    title: String,
+    body: String,
+}
+
+/// One event the ledger delivers. The variant names are the record fields
+/// that hold them, so version 1 ledgers (sync alerts only, under `alert`)
+/// still load.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+enum DeliveryEvent {
+    #[serde(rename = "alert")]
+    Sync(SyncAlert),
+    #[serde(rename = "route")]
+    Route(RouteRunEvent),
+}
+
+impl DeliveryEvent {
+    /// The ledger key: the sync job, or the route run's operation.
+    fn key(&self) -> String {
+        match self {
+            Self::Sync(alert) => alert.job_id.clone(),
+            Self::Route(event) => format!("route-{}", event.operation_id),
+        }
+    }
+
+    fn wiki_id(&self) -> &str {
+        match self {
+            Self::Sync(alert) => &alert.wiki_id,
+            Self::Route(event) => &event.wiki_id,
+        }
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Self::Sync(alert) => &alert.event,
+            Self::Route(event) => &event.event,
+        }
+    }
+
+    fn title(&self) -> String {
+        match self {
+            Self::Sync(alert) => alert.desktop_title().to_string(),
+            Self::Route(event) => event.title(),
+        }
+    }
+
+    fn body(&self) -> String {
+        match self {
+            Self::Sync(alert) => alert.desktop_body(),
+            Self::Route(event) => event.body(),
+        }
+    }
+
+    fn urgent(&self) -> bool {
+        match self {
+            Self::Sync(alert) => alert.severity == crate::alerts::AlertSeverity::Error,
+            Self::Route(event) => event.kind() == NotificationEvent::IntegrationRouteFailed,
+        }
+    }
+
+    fn payload(&self) -> Result<Vec<u8>, serde_json::Error> {
+        match self {
+            Self::Sync(alert) => serde_json::to_vec(&RemoteAlertPayload::new(alert)),
+            Self::Route(event) => serde_json::to_vec(&RemoteRoutePayload {
+                event,
+                title: event.title(),
+                body: event.body(),
+            }),
+        }
+    }
+}
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
@@ -44,7 +221,9 @@ use vulcan_core::{
     resolve_device_permission_profile, PermissionGuard, ProfilePermissionGuard, VaultPaths,
 };
 
-const LEDGER_VERSION: u32 = 1;
+/// Version 2 adds route-run events and per-wiki route cursors; version 1
+/// ledgers still load.
+const LEDGER_VERSION: u32 = 2;
 const LEDGER_FILE: &str = "alert-delivery.json";
 const MAX_LEDGER_BYTES: u64 = 1024 * 1024;
 const MAX_RECORDS: usize = 512;
@@ -148,7 +327,7 @@ impl AlertDeliverySender {
         }
         let ledger_result = if let Some(ledger) = &self.ledger {
             match ledger.lock() {
-                Ok(mut ledger) => ledger.record(alert.clone(), sink_ids),
+                Ok(mut ledger) => ledger.record(DeliveryEvent::Sync(alert.clone()), sink_ids),
                 Err(_) => Err(AlertDeliveryError::InvalidState(
                     "alert delivery ledger lock is poisoned".to_string(),
                 )),
@@ -188,6 +367,10 @@ pub struct AlertDeliveryStatus {
 pub struct AlertSinkStatus {
     pub name: String,
     pub kind: &'static str,
+    pub events: Vec<NotificationEvent>,
+    /// Whether deliveries carry a `Vulcan-Signature` header.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub signed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -220,9 +403,9 @@ pub fn alert_delivery_status(
                 .iter()
                 .filter(|target| !target.delivered)
                 .map(move |target| PendingAlertDelivery {
-                    job_id: record.alert.job_id.clone(),
-                    wiki_id: record.alert.wiki_id.clone(),
-                    event: record.alert.event.clone(),
+                    job_id: record.event.key(),
+                    wiki_id: record.event.wiki_id().to_string(),
+                    event: record.event.name().to_string(),
                     sink: target.sink_id.clone(),
                     attempts: target.attempts,
                     next_attempt_unix_ms: target.next_attempt_unix_ms,
@@ -246,14 +429,20 @@ pub fn alert_delivery_status(
                         DaemonWebhookFormat::Json => "webhook",
                         DaemonWebhookFormat::Ntfy => "ntfy",
                     },
+                    events: config.events.clone(),
+                    signed: config.secret_env.is_some(),
                 }),
                 DeliverySink::Command(config) => Some(AlertSinkStatus {
                     name: config.name.clone(),
                     kind: "command",
+                    events: config.events.clone(),
+                    signed: false,
                 }),
                 DeliverySink::Telegram(_) => Some(AlertSinkStatus {
                     name: "telegram".to_string(),
                     kind: "telegram",
+                    events: vec![NotificationEvent::Sync],
+                    signed: false,
                 }),
             })
             .collect(),
@@ -319,21 +508,24 @@ pub fn spawn_alert_delivery(
     if sinks.is_empty() {
         return Ok(None);
     }
-    let sink_ids = sinks.iter().map(DeliverySink::id).collect::<Vec<_>>();
+    let all_sink_ids = sinks.iter().map(DeliverySink::id).collect::<Vec<_>>();
+    let sink_ids = sink_ids_for(&sinks, NotificationEvent::Sync);
     let retained = supervisor
         .list()
         .map_err(|error| AlertDeliveryError::InvalidState(error.to_string()))?;
     let mut policy = DesktopNetworkPolicy::new(config.clone());
     policy.prime(&retained);
     let mut ledger = DeliveryLedger::load(state_root.join("daemon").join(LEDGER_FILE))?;
-    ledger.retire_missing_sinks(&sink_ids)?;
+    ledger.retire_missing_sinks(&all_sink_ids)?;
     for record in &ledger.state.records {
-        if record
-            .targets
-            .iter()
-            .any(|target| target.sink_id == "desktop")
-        {
-            policy.acknowledge_existing(&record.alert);
+        if let DeliveryEvent::Sync(alert) = &record.event {
+            if record
+                .targets
+                .iter()
+                .any(|target| target.sink_id == "desktop")
+            {
+                policy.acknowledge_existing(alert);
+            }
         }
     }
     if config.network_mode == NetworkNotificationMode::Ignore {
@@ -352,6 +544,7 @@ pub fn spawn_alert_delivery(
             .connect_timeout(DELIVERY_TIMEOUT)
             .timeout(DELIVERY_TIMEOUT)
             .build();
+        collect_route_events(worker_ledger.as_ref(), &sinks, &registry);
         process_pending(
             worker_ledger.as_ref(),
             &sinks,
@@ -369,6 +562,7 @@ pub fn spawn_alert_delivery(
             if desktop_enabled {
                 record_due_desktop(worker_ledger.as_ref(), &worker_policy);
             }
+            collect_route_events(worker_ledger.as_ref(), &sinks, &registry);
             process_pending(
                 worker_ledger.as_ref(),
                 &sinks,
@@ -400,7 +594,7 @@ fn record_due_desktop(
         if let Some(ledger) = ledger {
             if ledger.lock().map_or(true, |mut ledger| {
                 ledger
-                    .record(alert.clone(), &["desktop".to_string()])
+                    .record(DeliveryEvent::Sync(alert.clone()), &["desktop".to_string()])
                     .is_err()
             }) {
                 if let Ok(mut policy) = policy.lock() {
@@ -432,7 +626,7 @@ fn reconcile_retained_jobs(
                 .cloned()
                 .collect::<Vec<_>>();
             if !selected.is_empty() {
-                ledger.record(alert, &selected)?;
+                ledger.record(DeliveryEvent::Sync(alert), &selected)?;
             }
         }
     }
@@ -477,6 +671,92 @@ impl DeliverySink {
             Self::Telegram(_) => "telegram",
         }
     }
+
+    /// Desktop and Telegram show sync alerts only; webhooks and commands
+    /// receive the events they list.
+    fn accepts(&self, event: NotificationEvent) -> bool {
+        match self {
+            Self::Desktop | Self::Telegram(_) => event == NotificationEvent::Sync,
+            Self::Webhook(config) => config.events.contains(&event),
+            Self::Command(config) => config.events.contains(&event),
+        }
+    }
+}
+
+fn sink_ids_for(sinks: &[DeliverySink], event: NotificationEvent) -> Vec<String> {
+    sinks
+        .iter()
+        .filter(|sink| sink.accepts(event))
+        .map(DeliverySink::id)
+        .collect()
+}
+
+/// Records, for the sinks that want them, the live route runs every
+/// registered wiki finished since its cursor, whatever started them (the
+/// CLI, a timer, a daemon schedule, REST, or a webhook). A wiki seen for the
+/// first time starts its cursor now instead of replaying old history.
+fn collect_route_events(
+    ledger: Option<&Arc<Mutex<DeliveryLedger>>>,
+    sinks: &[DeliverySink],
+    registry: &WikiRegistry,
+) {
+    let Some(ledger) = ledger else {
+        return;
+    };
+    let completed = sink_ids_for(sinks, NotificationEvent::IntegrationRouteCompleted);
+    let failed = sink_ids_for(sinks, NotificationEvent::IntegrationRouteFailed);
+    if completed.is_empty() && failed.is_empty() {
+        return;
+    }
+    let Ok(config) = registry.load() else {
+        return;
+    };
+    let now = unix_time_ms().unwrap_or_default() / 1000;
+    for registration in &config.vaults {
+        let paths = VaultPaths::new(&registration.path);
+        let events = finished_route_runs(&paths, registration.id.as_str());
+        let Ok(mut ledger) = ledger.lock() else {
+            log_delivery_failure("ledger", "lock_poisoned", 1);
+            return;
+        };
+        if let Err(error) =
+            ledger.record_route_events(registration.id.as_str(), events, now, |event| {
+                if event.kind() == NotificationEvent::IntegrationRouteCompleted {
+                    &completed
+                } else {
+                    &failed
+                }
+            })
+        {
+            eprintln!(
+                "level=warning event=notification_delivery_failed sink=ledger reason=route_events; {error}"
+            );
+        }
+    }
+}
+
+/// The finished live runs in every configured route's history.
+fn finished_route_runs(paths: &VaultPaths, wiki_id: &str) -> Vec<RouteRunEvent> {
+    let loaded = vulcan_core::load_vault_config(paths);
+    loaded
+        .config
+        .integrations
+        .routes
+        .keys()
+        .filter_map(|route| {
+            vulcan_app::integrations::load_route_runtime_state(paths, route)
+                .ok()
+                .flatten()
+                .map(|state| (route, state))
+        })
+        .flat_map(|(route, state)| {
+            state
+                .history
+                .iter()
+                .filter_map(|record| RouteRunEvent::from_record(wiki_id, route, record))
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 fn configured_sinks(
@@ -516,17 +796,20 @@ fn process_pending(
         log_delivery_failure("ledger", "lock_poisoned", 1);
         return;
     };
-    for (job_id, sink_id, alert) in pending {
+    for (job_id, sink_id, event) in pending {
         if stop.is_cancelled() {
             return;
         }
         let Some(sink) = sinks.iter().find(|sink| sink.id() == sink_id) else {
             continue;
         };
-        let result = authorize_sink(registry, &alert, sink).and_then(|()| match sink {
-            DeliverySink::Telegram(fallback) => deliver_telegram(registry, fallback, &alert),
-            _ => deliver_sink(sink, &alert, client),
-        });
+        let result =
+            authorize_sink(registry, event.wiki_id(), sink).and_then(|()| match (sink, &event) {
+                (DeliverySink::Telegram(fallback), DeliveryEvent::Sync(alert)) => {
+                    deliver_telegram(registry, fallback, alert)
+                }
+                _ => deliver_sink(sink, &event, client),
+            });
         let update =
             ledger
                 .lock()
@@ -553,14 +836,14 @@ fn process_pending(
 
 fn authorize_sink(
     registry: &WikiRegistry,
-    alert: &SyncAlert,
+    wiki_id: &str,
     sink: &DeliverySink,
 ) -> Result<(), &'static str> {
     let config = registry.load().map_err(|_| "registry_unavailable")?;
     let registration = config
         .vaults
         .iter()
-        .find(|registration| registration.id.as_str() == alert.wiki_id)
+        .find(|registration| registration.id.as_str() == wiki_id)
         .ok_or("registration_unavailable")?;
     let paths = VaultPaths::new(&registration.path);
     let selection =
@@ -582,16 +865,21 @@ fn authorize_sink(
 
 fn deliver_sink(
     sink: &DeliverySink,
-    alert: &SyncAlert,
+    event: &DeliveryEvent,
     client: Option<&reqwest::blocking::Client>,
 ) -> Result<(), &'static str> {
-    match sink {
-        DeliverySink::Desktop => deliver_desktop(alert).map_err(|error| delivery_io_reason(&error)),
-        DeliverySink::Webhook(config) => {
-            deliver_webhook(config, alert, client.ok_or("http_client_unavailable")?)
+    match (sink, event) {
+        (DeliverySink::Desktop, DeliveryEvent::Sync(alert)) => {
+            deliver_desktop(alert).map_err(|error| delivery_io_reason(&error))
         }
-        DeliverySink::Command(config) => deliver_command(config, alert),
-        DeliverySink::Telegram(_) => Err("telegram_requires_registry"),
+        (DeliverySink::Webhook(config), _) => {
+            deliver_webhook(config, event, client.ok_or("http_client_unavailable")?)
+        }
+        (DeliverySink::Command(config), _) => deliver_command(config, event),
+        (DeliverySink::Telegram(_), DeliveryEvent::Sync(_)) => Err("telegram_requires_registry"),
+        (DeliverySink::Desktop | DeliverySink::Telegram(_), DeliveryEvent::Route(_)) => {
+            Err("unsupported_event")
+        }
     }
 }
 
@@ -643,36 +931,52 @@ pub(crate) fn deliver_telegram(
 
 fn deliver_webhook(
     config: &DaemonWebhookNotificationConfig,
-    alert: &SyncAlert,
+    event: &DeliveryEvent,
     client: &reqwest::blocking::Client,
 ) -> Result<(), &'static str> {
+    let idempotency = match event {
+        DeliveryEvent::Sync(alert) => format!("vulcan-sync-alert-{}", alert.job_id),
+        DeliveryEvent::Route(route) => format!("vulcan-route-run-{}", route.operation_id),
+    };
     let mut request = client
         .post(&config.url)
         .header("User-Agent", "vulcan-daemon/1")
-        .header(
-            "Idempotency-Key",
-            format!("vulcan-sync-alert-{}", alert.job_id),
-        );
+        .header("Idempotency-Key", idempotency);
     if let Some(name) = &config.token_env {
         let token = std::env::var(name).map_err(|_| "credential_unavailable")?;
         request = request.bearer_auth(token);
     }
-    request = match config.format {
-        DaemonWebhookFormat::Json => request.json(&RemoteAlertPayload::new(alert)),
-        DaemonWebhookFormat::Ntfy => request
-            .header("Title", alert.desktop_title())
-            .header("X-Sequence-ID", format!("vulcan-{}", alert.job_id))
-            .header(
-                "Priority",
-                if alert.severity == crate::alerts::AlertSeverity::Error {
-                    "high"
-                } else {
-                    "default"
-                },
-            )
-            .header("Tags", "warning,vulcan")
-            .body(alert.desktop_body()),
+    let body = match config.format {
+        DaemonWebhookFormat::Json => {
+            request = request.header("Content-Type", "application/json");
+            event.payload().map_err(|_| "serialization_error")?
+        }
+        DaemonWebhookFormat::Ntfy => {
+            let tags = match event {
+                DeliveryEvent::Route(route)
+                    if route.kind() == NotificationEvent::IntegrationRouteCompleted =>
+                {
+                    "white_check_mark,vulcan"
+                }
+                _ => "warning,vulcan",
+            };
+            request = request
+                .header("Title", event.title())
+                .header("X-Sequence-ID", format!("vulcan-{}", event.key()))
+                .header("Priority", if event.urgent() { "high" } else { "default" })
+                .header("Tags", tags);
+            event.body().into_bytes()
+        }
     };
+    if let Some(name) = &config.secret_env {
+        let secret = std::env::var(name).map_err(|_| "credential_unavailable")?;
+        let now = unix_time_ms().map_err(|_| "clock_error")?;
+        request = request.header(
+            "Vulcan-Signature",
+            crate::rest_integrations::sign_webhook(secret.as_bytes(), &body, now),
+        );
+    }
+    request = request.body(body);
     let response = request.send().map_err(|_| "transport_error")?;
     if response.status().is_success() {
         Ok(())
@@ -683,10 +987,9 @@ fn deliver_webhook(
 
 fn deliver_command(
     config: &DaemonCommandNotificationConfig,
-    alert: &SyncAlert,
+    event: &DeliveryEvent,
 ) -> Result<(), &'static str> {
-    let payload =
-        serde_json::to_vec(&RemoteAlertPayload::new(alert)).map_err(|_| "serialization_error")?;
+    let payload = event.payload().map_err(|_| "serialization_error")?;
     let mut child = Command::new(&config.program)
         .args(&config.args)
         .stdin(Stdio::piped())
@@ -744,6 +1047,10 @@ fn log_delivery_failure(sink: &str, reason: &str, attempts: u32) {
 struct DeliveryLedgerState {
     version: u32,
     records: Vec<DeliveryRecord>,
+    /// Per wiki, the completion time (Unix seconds) of the newest route run
+    /// already considered; earlier runs are never delivered.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    route_cursors: BTreeMap<String, u64>,
 }
 
 impl Default for DeliveryLedgerState {
@@ -751,13 +1058,15 @@ impl Default for DeliveryLedgerState {
         Self {
             version: LEDGER_VERSION,
             records: Vec::new(),
+            route_cursors: BTreeMap::new(),
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct DeliveryRecord {
-    alert: SyncAlert,
+    #[serde(flatten)]
+    event: DeliveryEvent,
     targets: Vec<DeliveryTarget>,
 }
 
@@ -794,14 +1103,18 @@ impl DeliveryLedger {
                     )));
                 }
                 let bytes = fs::read(&path)?;
-                let state: DeliveryLedgerState = serde_json::from_slice(&bytes)?;
-                if state.version != LEDGER_VERSION || state.records.len() > MAX_RECORDS {
+                let mut state: DeliveryLedgerState = serde_json::from_slice(&bytes)?;
+                if !(1..=LEDGER_VERSION).contains(&state.version)
+                    || state.records.len() > MAX_RECORDS
+                    || state.route_cursors.len() > MAX_RECORDS
+                {
                     return Err(AlertDeliveryError::InvalidState(format!(
                         "alert delivery ledger `{}` has an unsupported version or record count",
                         path.display()
                     )));
                 }
                 validate_ledger_state(&state, &path)?;
+                state.version = LEDGER_VERSION;
                 state
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -812,12 +1125,64 @@ impl DeliveryLedger {
         Ok(Self { path, state })
     }
 
-    fn record(&mut self, alert: SyncAlert, sink_ids: &[String]) -> Result<(), AlertDeliveryError> {
+    /// Records the finished runs of `wiki_id` newer than its cursor for
+    /// the sinks `targets` names, then moves the cursor to the newest. A
+    /// wiki without a cursor starts one at `now` and records nothing.
+    fn record_route_events<'a>(
+        &mut self,
+        wiki_id: &str,
+        events: Vec<RouteRunEvent>,
+        now: u64,
+        targets: impl Fn(&RouteRunEvent) -> &'a Vec<String>,
+    ) -> Result<(), AlertDeliveryError> {
+        let Some(&cursor) = self.state.route_cursors.get(wiki_id) else {
+            let previous = self.state.clone();
+            self.state.route_cursors.insert(wiki_id.to_string(), now);
+            return self.save_or_restore(previous);
+        };
+        let mut newest = cursor;
+        let mut fresh = events
+            .into_iter()
+            .filter(|event| event.completed_unix_seconds >= cursor)
+            .collect::<Vec<_>>();
+        fresh.sort_by_key(|event| event.completed_unix_seconds);
+        for event in fresh {
+            newest = newest.max(event.completed_unix_seconds);
+            let key = format!("route-{}", event.operation_id);
+            // A run completing in the cursor's own second may already be
+            // recorded (or delivered and trimmed is negligible at 512).
+            if self
+                .state
+                .records
+                .iter()
+                .any(|record| record.event.key() == key)
+            {
+                continue;
+            }
+            let sinks = targets(&event);
+            if !sinks.is_empty() {
+                self.record(DeliveryEvent::Route(event), sinks)?;
+            }
+        }
+        if newest != cursor {
+            let previous = self.state.clone();
+            self.state.route_cursors.insert(wiki_id.to_string(), newest);
+            self.save_or_restore(previous)?;
+        }
+        Ok(())
+    }
+
+    fn record(
+        &mut self,
+        event: DeliveryEvent,
+        sink_ids: &[String],
+    ) -> Result<(), AlertDeliveryError> {
+        let key = event.key();
         if let Some(index) = self
             .state
             .records
             .iter()
-            .position(|record| record.alert.job_id == alert.job_id)
+            .position(|record| record.event.key() == key)
         {
             let previous = self.state.clone();
             let record = &mut self.state.records[index];
@@ -854,7 +1219,7 @@ impl DeliveryLedger {
             ));
         }
         self.state.records.push(DeliveryRecord {
-            alert,
+            event,
             targets: sink_ids
                 .iter()
                 .map(|sink_id| DeliveryTarget {
@@ -869,7 +1234,7 @@ impl DeliveryLedger {
         self.save_or_restore(previous)
     }
 
-    fn pending(&self, now: u64) -> Vec<(String, String, SyncAlert)> {
+    fn pending(&self, now: u64) -> Vec<(String, String, DeliveryEvent)> {
         self.state
             .records
             .iter()
@@ -880,9 +1245,9 @@ impl DeliveryLedger {
                     .filter(move |target| !target.delivered && target.next_attempt_unix_ms <= now)
                     .map(move |target| {
                         (
-                            record.alert.job_id.clone(),
+                            record.event.key(),
                             target.sink_id.clone(),
-                            record.alert.clone(),
+                            record.event.clone(),
                         )
                     })
             })
@@ -921,7 +1286,7 @@ impl DeliveryLedger {
         self.state
             .records
             .iter_mut()
-            .find(|record| record.alert.job_id == job_id)
+            .find(|record| record.event.key() == job_id)
             .and_then(|record| {
                 record
                     .targets
@@ -956,7 +1321,9 @@ impl DeliveryLedger {
         let previous = self.state.clone();
         let mut changed = false;
         for record in &mut self.state.records {
-            if record.alert.category == Some(vulcan_sync::SyncErrorCategory::Network) {
+            if matches!(&record.event, DeliveryEvent::Sync(alert)
+                if alert.category == Some(vulcan_sync::SyncErrorCategory::Network))
+            {
                 let before = record.targets.len();
                 record
                     .targets
@@ -996,8 +1363,25 @@ fn validate_ledger_state(
     path: &Path,
 ) -> Result<(), AlertDeliveryError> {
     let mut jobs = BTreeSet::new();
+    for wiki in state.route_cursors.keys() {
+        if WikiId::parse(wiki.clone()).is_err() {
+            return Err(invalid_ledger(path));
+        }
+    }
     for record in &state.records {
-        let alert = &record.alert;
+        let alert = match &record.event {
+            DeliveryEvent::Sync(alert) => alert,
+            DeliveryEvent::Route(event) => {
+                if !valid_route_event(event)
+                    || !jobs.insert(record.event.key())
+                    || record.targets.len() > MAX_TARGETS_PER_RECORD
+                {
+                    return Err(invalid_ledger(path));
+                }
+                validate_targets(record, path)?;
+                continue;
+            }
+        };
         let valid_job = !alert.job_id.is_empty()
             && alert.job_id.len() <= 128
             && alert
@@ -1026,11 +1410,43 @@ fn validate_ledger_state(
             || !valid_job
             || !valid_event
             || !valid_wiki
-            || !jobs.insert(&alert.job_id)
+            || !jobs.insert(alert.job_id.clone())
             || record.targets.len() > MAX_TARGETS_PER_RECORD
         {
             return Err(invalid_ledger(path));
         }
+        validate_targets(record, path)?;
+    }
+    Ok(())
+}
+
+fn valid_route_event(event: &RouteRunEvent) -> bool {
+    let identifier = |text: &str| {
+        !text.is_empty()
+            && text.len() <= 96
+            && text
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    };
+    let kind_matches = match event.event.as_str() {
+        "integration_route_completed" => event.outcome == "completed",
+        "integration_route_failed" => matches!(event.outcome.as_str(), "failed" | "interrupted"),
+        _ => false,
+    };
+    event.version == 1
+        && kind_matches
+        && WikiId::parse(event.wiki_id.clone()).is_ok()
+        && identifier(&event.route)
+        && identifier(&event.operation_id)
+        && event.origin.as_deref().is_none_or(identifier)
+        && event
+            .message
+            .as_ref()
+            .is_none_or(|message| message.len() <= 4096)
+}
+
+fn validate_targets(record: &DeliveryRecord, path: &Path) -> Result<(), AlertDeliveryError> {
+    {
         let mut targets = BTreeSet::new();
         for target in &record.targets {
             if target.sink_id.is_empty()
@@ -1112,7 +1528,19 @@ mod tests {
         }
     }
 
+    fn sync(job_id: &str) -> DeliveryEvent {
+        DeliveryEvent::Sync(alert(job_id))
+    }
+
     fn capture_webhook_request(format: DaemonWebhookFormat) -> String {
+        capture_webhook(format, None, &sync("job-1"))
+    }
+
+    fn capture_webhook(
+        format: DaemonWebhookFormat,
+        secret_env: Option<&str>,
+        event: &DeliveryEvent,
+    ) -> String {
         use std::io::Read;
         use std::net::TcpListener;
 
@@ -1160,8 +1588,10 @@ mod tests {
                 url: format!("http://{address}/alert"),
                 format,
                 token_env: None,
+                secret_env: secret_env.map(str::to_string),
+                events: vec![NotificationEvent::Sync],
             },
-            &alert("job-1"),
+            event,
             &client,
         )
         .expect("deliver webhook");
@@ -1174,7 +1604,7 @@ mod tests {
         let path = temporary.path().join("alerts.json");
         let sinks = vec!["webhook:primary".to_string()];
         let mut ledger = DeliveryLedger::load(path.clone()).expect("ledger");
-        ledger.record(alert("job-1"), &sinks).expect("record");
+        ledger.record(sync("job-1"), &sinks).expect("record");
         assert_eq!(ledger.pending(100).len(), 1);
         assert_eq!(
             ledger
@@ -1203,12 +1633,12 @@ mod tests {
         let mut ledger =
             DeliveryLedger::load(temporary.path().join("alerts.json")).expect("ledger");
         let sinks = vec!["webhook:first".to_string(), "command:second".to_string()];
-        ledger.record(alert("job-1"), &sinks).expect("record");
-        ledger.record(alert("job-1"), &sinks).expect("deduplicate");
+        ledger.record(sync("job-1"), &sinks).expect("record");
+        ledger.record(sync("job-1"), &sinks).expect("deduplicate");
         assert_eq!(ledger.state.records.len(), 1);
         ledger
             .record(
-                alert("job-1"),
+                sync("job-1"),
                 &[
                     "webhook:first".to_string(),
                     "command:second".to_string(),
@@ -1230,7 +1660,7 @@ mod tests {
             .retire_missing_sinks(&replacements)
             .expect("remove obsolete target identities");
         ledger
-            .record(alert("job-1"), &replacements)
+            .record(sync("job-1"), &replacements)
             .expect("add replacement targets within the active bound");
         assert_eq!(ledger.state.records[0].targets.len(), 17);
         DeliveryLedger::load(ledger.path.clone()).expect("rotated ledger remains valid");
@@ -1248,10 +1678,10 @@ mod tests {
 
         let mut state = DeliveryLedgerState::default();
         state.records.push(DeliveryRecord {
-            alert: SyncAlert {
+            event: DeliveryEvent::Sync(SyncAlert {
                 event: "arbitrary_event".to_string(),
                 ..alert("job-1")
-            },
+            }),
             targets: Vec::new(),
         });
         fs::write(&path, serde_json::to_vec(&state).expect("serialize")).expect("forged ledger");
@@ -1273,7 +1703,7 @@ mod tests {
         let mut ledger = DeliveryLedger::load(path.clone()).expect("ledger");
         symlink(&target, &path).expect("symlink");
         assert!(ledger
-            .record(alert("job-1"), &["webhook:primary".to_string()])
+            .record(sync("job-1"), &["webhook:primary".to_string()])
             .is_err());
         assert!(ledger.state.records.is_empty());
         assert_eq!(fs::read_to_string(target).expect("target"), "untouched");
@@ -1287,7 +1717,7 @@ mod tests {
         let mut ledger = DeliveryLedger::load(path.clone()).expect("ledger");
         ledger
             .record(
-                alert("job-1"),
+                sync("job-1"),
                 &["desktop".to_string(), "webhook:primary".to_string()],
             )
             .expect("record");
@@ -1415,7 +1845,7 @@ mod tests {
         )
         .expect("reconcile");
         assert_eq!(ledger.pending(u64::MAX).len(), 1);
-        assert_eq!(ledger.state.records[0].alert.job_id, queued.job.job.id);
+        assert_eq!(ledger.state.records[0].event.key(), queued.job.job.id);
     }
 
     #[test]
@@ -1452,18 +1882,21 @@ mod tests {
             url: "https://example.test/alerts".to_string(),
             format: DaemonWebhookFormat::Json,
             token_env: None,
+            secret_env: None,
+            events: vec![NotificationEvent::Sync],
         });
         let command = DeliverySink::Command(DaemonCommandNotificationConfig {
             name: "local".to_string(),
             program: PathBuf::from("/usr/bin/adapter"),
             args: Vec::new(),
+            events: vec![NotificationEvent::Sync],
         });
         assert_eq!(
-            authorize_sink(&registry, &alert("job-1"), &webhook),
+            authorize_sink(&registry, "alpha", &webhook),
             Err("network_permission_denied")
         );
         assert_eq!(
-            authorize_sink(&registry, &alert("job-1"), &command),
+            authorize_sink(&registry, "alpha", &command),
             Err("execute_permission_denied")
         );
     }
@@ -1478,6 +1911,8 @@ mod tests {
                 url: "https://secret-endpoint.example.test/topic".to_string(),
                 format: DaemonWebhookFormat::Ntfy,
                 token_env: Some("SECRET_TOKEN".to_string()),
+                secret_env: None,
+                events: vec![NotificationEvent::Sync],
             }],
             commands: Vec::new(),
             ..DaemonNotificationConfig::default()
@@ -1485,7 +1920,7 @@ mod tests {
         let mut ledger = DeliveryLedger::load(temporary.path().join("daemon").join(LEDGER_FILE))
             .expect("ledger");
         ledger
-            .record(alert("job-1"), &["webhook:phone".to_string()])
+            .record(sync("job-1"), &["webhook:phone".to_string()])
             .expect("record");
         let status = alert_delivery_status(&config, None, temporary.path()).expect("status");
         let json = serde_json::to_string(&status).expect("serialize");
@@ -1512,8 +1947,9 @@ mod tests {
             name: "capture".to_string(),
             program: adapter,
             args: vec![output.to_string_lossy().into_owned()],
+            events: vec![NotificationEvent::Sync],
         };
-        deliver_command(&config, &alert("job-1")).expect("deliver command");
+        deliver_command(&config, &sync("job-1")).expect("deliver command");
         let received: SyncAlert =
             serde_json::from_slice(&fs::read(output).expect("output")).expect("event JSON");
         assert_eq!(received, alert("job-1"));
@@ -1544,5 +1980,240 @@ mod tests {
         assert!(lower.contains("x-sequence-id: vulcan-job-1"));
         assert!(request.contains("Wiki `alpha` needs attention"));
         assert!(!request.contains("\"job_id\""));
+    }
+
+    fn route_event(outcome: &str) -> RouteRunEvent {
+        RouteRunEvent::from_record(
+            "alpha",
+            "wiki-pull",
+            &vulcan_app::integrations::RouteRunRecord {
+                operation_id: "01JROUTE".to_string(),
+                started_unix_seconds: 100,
+                completed_unix_seconds: Some(110),
+                dry_run: false,
+                outcome: outcome.to_string(),
+                message: (outcome != "completed").then(|| "Outline refused".to_string()),
+                counts: Some(vulcan_app::integrations::RouteRunCounts {
+                    pull_changes: 3,
+                    publish_changes: 1,
+                    conflicts: 0,
+                }),
+                origin: Some("webhook".to_string()),
+            },
+        )
+        .expect("finished live run")
+    }
+
+    #[test]
+    fn version_one_ledgers_still_load_and_upgrade_on_save() {
+        let temporary = tempdir().expect("temporary directory");
+        let path = temporary.path().join("alerts.json");
+        let v1 = serde_json::json!({
+            "version": 1,
+            "records": [{
+                "alert": serde_json::to_value(alert("job-1")).expect("alert"),
+                "targets": [{
+                    "sink_id": "webhook:primary",
+                    "delivered": false,
+                    "attempts": 0,
+                    "next_attempt_unix_ms": 0
+                }]
+            }]
+        });
+        fs::write(&path, serde_json::to_vec(&v1).expect("v1")).expect("write");
+        let mut ledger = DeliveryLedger::load(path.clone()).expect("v1 ledger loads");
+        assert_eq!(ledger.state.records[0].event, sync("job-1"));
+        ledger
+            .mark_delivered("job-1", "webhook:primary")
+            .expect("save");
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).expect("read")).expect("json");
+        assert_eq!(saved["version"], 2);
+        assert_eq!(saved["records"][0]["alert"]["job_id"], "job-1");
+    }
+
+    #[test]
+    fn route_events_follow_the_cursor_and_reach_only_subscribed_sinks() {
+        let temporary = tempdir().expect("temporary directory");
+        let path = temporary.path().join("alerts.json");
+        let mut ledger = DeliveryLedger::load(path.clone()).expect("ledger");
+        let completed = vec!["webhook:n8n".to_string()];
+        let failed = Vec::new();
+        let targets = |event: &RouteRunEvent| {
+            if event.kind() == NotificationEvent::IntegrationRouteCompleted {
+                &completed
+            } else {
+                &failed
+            }
+        };
+        let at = |id: &str, outcome: &str, completed_at: u64| RouteRunEvent {
+            operation_id: id.to_string(),
+            completed_unix_seconds: completed_at,
+            ..route_event(outcome)
+        };
+
+        // First sight starts the cursor instead of replaying history.
+        ledger
+            .record_route_events("alpha", vec![at("OLD", "completed", 90)], 100, targets)
+            .expect("first sight");
+        assert!(ledger.state.records.is_empty());
+        assert_eq!(ledger.state.route_cursors["alpha"], 100);
+
+        let history = vec![
+            at("OLD", "completed", 90),
+            at("NEW", "completed", 120),
+            at("BAD", "failed", 125),
+        ];
+        ledger
+            .record_route_events("alpha", history.clone(), 130, targets)
+            .expect("new runs");
+        assert_eq!(ledger.state.records.len(), 1, "only the subscribed event");
+        assert_eq!(ledger.state.records[0].event.key(), "route-NEW");
+        assert_eq!(ledger.state.records[0].targets[0].sink_id, "webhook:n8n");
+        assert_eq!(ledger.state.route_cursors["alpha"], 125);
+
+        // Polling again records nothing twice, and the state survives reload.
+        ledger
+            .record_route_events("alpha", history, 140, targets)
+            .expect("repeat");
+        assert_eq!(ledger.state.records.len(), 1);
+        let reloaded = DeliveryLedger::load(path).expect("reload");
+        assert_eq!(reloaded.state.records, ledger.state.records);
+        assert_eq!(reloaded.state.route_cursors["alpha"], 125);
+    }
+
+    #[test]
+    fn route_history_yields_events_for_finished_live_runs_only() {
+        let temporary = tempdir().expect("temporary directory");
+        let vault = temporary.path().join("vault");
+        fs::create_dir_all(vault.join(".vulcan")).expect("vault");
+        fs::write(
+            vault.join(".vulcan/config.toml"),
+            "[publish.outline.profiles.wiki]\nbase_url = \"https://outline.invalid\"\ncollection_id = \"c1\"\ntoken_env = \"VULCAN_TEST_UNSET_NOTIFY_TOKEN\"\nquery = \"from notes\"\n\n[integrations.routes.wiki-pull]\nprofile = \"wiki\"\ndirection = \"pull\"\nauthority = \"remote\"\nlocal_root = \"Wiki\"\n",
+        )
+        .expect("config");
+        let paths = VaultPaths::new(&vault);
+        vulcan_app::integrations::begin_route_run_from(&paths, "wiki-pull", true, Some("cli"))
+            .expect("dry run")
+            .finish("completed", None)
+            .expect("finish dry run");
+        vulcan_app::integrations::begin_route_run_from(&paths, "wiki-pull", false, Some("timer"))
+            .expect("live run")
+            .finish("failed", Some("Outline refused".to_string()))
+            .expect("finish live run");
+        let _running =
+            vulcan_app::integrations::begin_route_run_from(&paths, "wiki-pull", false, None)
+                .expect("running run");
+
+        let events = finished_route_runs(&paths, "alpha");
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].event, "integration_route_failed");
+        assert_eq!(events[0].origin.as_deref(), Some("timer"));
+        assert_eq!(events[0].message.as_deref(), Some("Outline refused"));
+    }
+
+    #[test]
+    fn signed_route_webhook_carries_a_verifiable_signature_and_summary() {
+        std::env::set_var("VULCAN_TEST_ROUTE_NOTIFY_SECRET", "hook-secret");
+        let request = capture_webhook(
+            DaemonWebhookFormat::Json,
+            Some("VULCAN_TEST_ROUTE_NOTIFY_SECRET"),
+            &DeliveryEvent::Route(route_event("completed")),
+        );
+        let (head, body) = request.split_once("\r\n\r\n").expect("request body");
+        let lower = head.to_ascii_lowercase();
+        assert!(lower.contains("idempotency-key: vulcan-route-run-01jroute"));
+        assert!(lower.contains("content-type: application/json"));
+        let signature = head
+            .lines()
+            .find_map(|line| {
+                line.to_ascii_lowercase()
+                    .starts_with("vulcan-signature:")
+                    .then(|| line.split_once(':').unwrap().1.trim().to_string())
+            })
+            .expect("signature header");
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert("Vulcan-Signature", signature.parse().expect("header"));
+        let now = unix_time_ms().expect("time") / 1000;
+        assert_eq!(
+            crate::rest_integrations::verify_webhook_signature(
+                &headers,
+                body.as_bytes(),
+                b"hook-secret",
+                now
+            ),
+            Ok(())
+        );
+        let payload: serde_json::Value = serde_json::from_str(body).expect("json");
+        assert_eq!(payload["event"], "integration_route_completed");
+        assert_eq!(payload["route"], "wiki-pull");
+        assert_eq!(payload["counts"]["pull_changes"], 3);
+        assert_eq!(payload["title"], "Vulcan route wiki-pull completed");
+        assert_eq!(
+            payload["body"],
+            "Route `wiki-pull` in wiki `alpha` completed (started by webhook): 3 pulled, 1 published, 0 conflicts."
+        );
+    }
+
+    #[test]
+    fn failed_route_runs_go_out_urgent_through_ntfy() {
+        let request = capture_webhook(
+            DaemonWebhookFormat::Ntfy,
+            None,
+            &DeliveryEvent::Route(route_event("interrupted")),
+        );
+        let lower = request.to_ascii_lowercase();
+        assert!(lower.contains("title: vulcan route wiki-pull failed"));
+        assert!(lower.contains("priority: high"));
+        assert!(lower.contains("x-sequence-id: vulcan-route-01jroute"));
+        assert!(!lower.contains("vulcan-signature"));
+        assert!(request.contains("Outline refused"));
+        assert!(request.contains("vulcan integration status wiki-pull"));
+    }
+
+    #[test]
+    fn only_sinks_listing_an_event_receive_it() {
+        let webhook = |events: Vec<NotificationEvent>| {
+            DeliverySink::Webhook(DaemonWebhookNotificationConfig {
+                name: "hook".to_string(),
+                url: "https://example.test/hook".to_string(),
+                format: DaemonWebhookFormat::Json,
+                token_env: None,
+                secret_env: None,
+                events,
+            })
+        };
+        let routes_only = webhook(vec![NotificationEvent::IntegrationRouteFailed]);
+        assert!(!routes_only.accepts(NotificationEvent::Sync));
+        assert!(routes_only.accepts(NotificationEvent::IntegrationRouteFailed));
+        assert!(!routes_only.accepts(NotificationEvent::IntegrationRouteCompleted));
+        assert!(webhook(vec![NotificationEvent::Sync]).accepts(NotificationEvent::Sync));
+        assert!(!DeliverySink::Desktop.accepts(NotificationEvent::IntegrationRouteFailed));
+        assert_eq!(
+            sink_ids_for(
+                &[DeliverySink::Desktop, routes_only],
+                NotificationEvent::Sync
+            ),
+            ["desktop"]
+        );
+    }
+
+    #[test]
+    fn forged_route_records_are_rejected() {
+        let temporary = tempdir().expect("temporary directory");
+        let path = temporary.path().join("alerts.json");
+        let mut state = DeliveryLedgerState::default();
+        state.records.push(DeliveryRecord {
+            event: DeliveryEvent::Route(RouteRunEvent {
+                outcome: "failed".to_string(),
+                ..route_event("completed")
+            }),
+            targets: Vec::new(),
+        });
+        fs::write(&path, serde_json::to_vec(&state).expect("serialize")).expect("forged");
+        assert!(matches!(
+            DeliveryLedger::load(path),
+            Err(AlertDeliveryError::InvalidState(_))
+        ));
     }
 }

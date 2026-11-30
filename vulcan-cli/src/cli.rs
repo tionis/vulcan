@@ -5814,6 +5814,17 @@ pub enum DaemonConfigCommand {
         token_env: Option<String>,
         #[arg(
             long,
+            help = "Environment variable containing a secret that signs each delivery (Vulcan-Signature header)"
+        )]
+        secret_env: Option<String>,
+        #[arg(
+            long = "event",
+            value_enum,
+            help = "Event to deliver; repeat for several (default: sync)"
+        )]
+        events: Vec<NotificationEventArg>,
+        #[arg(
+            long,
             help = "Validate and report without writing daemon configuration"
         )]
         dry_run: bool,
@@ -5830,6 +5841,12 @@ pub enum DaemonConfigCommand {
             help = "Literal adapter argument; repeat in order (JSON event is written to stdin)"
         )]
         args: Vec<String>,
+        #[arg(
+            long = "event",
+            value_enum,
+            help = "Event to deliver; repeat for several (default: sync)"
+        )]
+        events: Vec<NotificationEventArg>,
         #[arg(
             long,
             help = "Validate and report without writing daemon configuration"
@@ -5941,6 +5958,17 @@ pub enum DaemonConfigCommand {
 pub enum DaemonAgentKindArg {
     Resolution,
     Semantic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[value(rename_all = "snake_case")]
+pub enum NotificationEventArg {
+    /// Sync failures, conflicts, and pauses.
+    Sync,
+    /// Live integration route runs that completed.
+    IntegrationRouteCompleted,
+    /// Live integration route runs that failed or were interrupted.
+    IntegrationRouteFailed,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]

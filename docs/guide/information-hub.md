@@ -153,6 +153,17 @@ Webhook-triggered routes cannot feed back into themselves:
 
 Each run's history records what started it (`origin`: `cli`, `timer`, `schedule`, `rest`, or `webhook`) next to its operation ID, outcome, and counts.
 
+To hear about finished runs, subscribe a daemon notification webhook or command to route events. The daemon reads every registered vault's route history, so runs started from the CLI, a systemd timer, a schedule, REST, or a webhook are all reported, and delivers each live run once through the same durable, retried ledger as sync alerts:
+
+```sh
+vulcan daemon config set-notification-webhook n8n \
+  --url https://n8n.example.com/webhook/vulcan-routes \
+  --event integration_route_completed --event integration_route_failed \
+  --secret-env VULCAN_ROUTE_HOOK_SECRET --dry-run
+```
+
+The JSON event carries `event`, `wiki_id`, `route`, `operation_id`, `outcome` (`completed`, `failed`, or `interrupted`), `origin`, start and completion times, `counts`, the sanitized `message`, and a readable `title` and `body`; never note or remote content. With `--secret-env`, each delivery has a `Vulcan-Signature: t=<ms>,s=<hex HMAC-SHA256 of "<t>.<body>">` header, the format route webhooks verify, so one Vulcan daemon can trigger another vault's route when a route finishes. Dry runs are not reported, and a vault's history before the daemon first looked is not replayed.
+
 Shared configuration contains non-secret topology and policy. Device-local endpoint overrides, executable paths, and credential environment-variable names may live in ignored local or daemon configuration. Credential values stay in environment variables or a device secret store and must never be logged.
 
 Implemented direct CLI surfaces include:

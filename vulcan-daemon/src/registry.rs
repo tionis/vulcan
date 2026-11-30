@@ -469,6 +469,49 @@ pub struct DaemonWebhookNotificationConfig {
     pub format: DaemonWebhookFormat,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_env: Option<String>,
+    /// The environment variable holding a secret that signs each delivery
+    /// with a `Vulcan-Signature: t=<ms>,s=<hex HMAC-SHA256 of "<t>.<body>">`
+    /// header, the format route webhooks verify.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_env: Option<String>,
+    /// The events this sink receives; sync alerts only by default.
+    #[serde(
+        default = "default_notification_events",
+        skip_serializing_if = "is_default_notification_events"
+    )]
+    pub events: Vec<NotificationEvent>,
+}
+
+/// An event kind a webhook or command sink can receive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationEvent {
+    /// Sync failures, conflicts, pauses, and states that need attention.
+    Sync,
+    /// A live integration route run that completed.
+    IntegrationRouteCompleted,
+    /// A live integration route run that failed or was interrupted.
+    IntegrationRouteFailed,
+}
+
+impl NotificationEvent {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sync => "sync",
+            Self::IntegrationRouteCompleted => "integration_route_completed",
+            Self::IntegrationRouteFailed => "integration_route_failed",
+        }
+    }
+}
+
+fn default_notification_events() -> Vec<NotificationEvent> {
+    vec![NotificationEvent::Sync]
+}
+
+#[allow(clippy::ptr_arg)] // serde skip_serializing_if requires &Vec.
+fn is_default_notification_events(events: &Vec<NotificationEvent>) -> bool {
+    events.as_slice() == [NotificationEvent::Sync]
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -482,6 +525,12 @@ pub struct DaemonCommandNotificationConfig {
     pub program: PathBuf,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
+    /// The events this sink receives; sync alerts only by default.
+    #[serde(
+        default = "default_notification_events",
+        skip_serializing_if = "is_default_notification_events"
+    )]
+    pub events: Vec<NotificationEvent>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2147,6 +2196,22 @@ fn validate_webhook(webhook: &DaemonWebhookNotificationConfig) -> Result<(), Reg
     if let Some(name) = &webhook.token_env {
         validate_environment_name(name, "notification token")?;
     }
+    if let Some(name) = &webhook.secret_env {
+        validate_environment_name(name, "notification signing secret")?;
+    }
+    validate_notification_events(&webhook.name, &webhook.events)
+}
+
+fn validate_notification_events(
+    sink: &str,
+    events: &[NotificationEvent],
+) -> Result<(), RegistryError> {
+    let unique = events.iter().collect::<BTreeSet<_>>();
+    if events.is_empty() || unique.len() != events.len() {
+        return Err(RegistryError::InvalidDaemonSetting(format!(
+            "notification sink `{sink}` must list each event it receives once, and at least one"
+        )));
+    }
     Ok(())
 }
 
@@ -2171,7 +2236,7 @@ fn validate_notification_command(
             command.name
         )));
     }
-    Ok(())
+    validate_notification_events(&command.name, &command.events)
 }
 
 fn remove_notification_sink(config: &mut DaemonNotificationConfig, name: &str) -> bool {
@@ -3601,6 +3666,8 @@ profile = "files_only"
             url: "https://ntfy.example.test/vulcan".to_string(),
             format: DaemonWebhookFormat::Ntfy,
             token_env: Some("VULCAN_NTFY_TOKEN".to_string()),
+            secret_env: None,
+            events: vec![NotificationEvent::Sync],
         };
         let configured = registry
             .set_notification_webhook(webhook.clone(), false)
@@ -3612,6 +3679,7 @@ profile = "files_only"
             name: "primary".to_string(),
             program: absolute_notification_program(),
             args: vec!["--stdin".to_string()],
+            events: vec![NotificationEvent::Sync],
         };
         let replaced = registry
             .set_notification_command(command.clone(), false)
@@ -3623,6 +3691,78 @@ profile = "files_only"
             .expect("remove sink");
         assert!(removed.notifications.commands.is_empty());
         assert!(removed.notifications.desktop);
+    }
+
+    #[test]
+    fn notification_sinks_keep_their_events_and_signing_secret_name() {
+        let temporary = tempdir().expect("temporary directory");
+        let registry = WikiRegistry::at(temporary.path().join("daemon.toml"));
+        let webhook = DaemonWebhookNotificationConfig {
+            name: "n8n".to_string(),
+            url: "https://n8n.example.test/webhook/routes".to_string(),
+            format: DaemonWebhookFormat::Json,
+            token_env: None,
+            secret_env: Some("VULCAN_ROUTE_HOOK_SECRET".to_string()),
+            events: vec![
+                NotificationEvent::IntegrationRouteCompleted,
+                NotificationEvent::IntegrationRouteFailed,
+            ],
+        };
+        registry
+            .set_notification_webhook(webhook.clone(), false)
+            .expect("webhook");
+        let text = fs::read_to_string(temporary.path().join("daemon.toml")).expect("daemon.toml");
+        assert!(
+            text.contains("secret_env = \"VULCAN_ROUTE_HOOK_SECRET\""),
+            "{text}"
+        );
+        assert!(text.contains("events = ["), "{text}");
+        assert!(text.contains("\"integration_route_failed\""), "{text}");
+        assert_eq!(
+            registry.load().expect("load").notifications.webhooks,
+            [webhook]
+        );
+
+        // The default, sync alerts only, stays out of the file.
+        registry
+            .set_notification_webhook(
+                DaemonWebhookNotificationConfig {
+                    name: "phone".to_string(),
+                    url: "https://ntfy.example.test/vulcan".to_string(),
+                    format: DaemonWebhookFormat::Ntfy,
+                    token_env: None,
+                    secret_env: None,
+                    events: vec![NotificationEvent::Sync],
+                },
+                false,
+            )
+            .expect("sync webhook");
+        let text = fs::read_to_string(temporary.path().join("daemon.toml")).expect("daemon.toml");
+        assert_eq!(text.matches("events =").count(), 1, "{text}");
+
+        for (events, secret) in [
+            (Vec::new(), None),
+            (vec![NotificationEvent::Sync, NotificationEvent::Sync], None),
+            (
+                vec![NotificationEvent::Sync],
+                Some("not a name".to_string()),
+            ),
+        ] {
+            assert!(matches!(
+                registry.set_notification_webhook(
+                    DaemonWebhookNotificationConfig {
+                        name: "bad".to_string(),
+                        url: "https://example.test/hook".to_string(),
+                        format: DaemonWebhookFormat::Json,
+                        token_env: None,
+                        secret_env: secret,
+                        events,
+                    },
+                    true,
+                ),
+                Err(RegistryError::InvalidDaemonSetting(_))
+            ));
+        }
     }
 
     #[test]
@@ -3640,6 +3780,8 @@ profile = "files_only"
                     url: url.to_string(),
                     format: DaemonWebhookFormat::Json,
                     token_env: None,
+                    secret_env: None,
+                    events: vec![NotificationEvent::Sync],
                 },
                 true,
             );
@@ -3654,6 +3796,7 @@ profile = "files_only"
                     name: "bad".to_string(),
                     program: PathBuf::from("nats"),
                     args: Vec::new(),
+                    events: vec![NotificationEvent::Sync],
                 },
                 true,
             ),
@@ -3672,6 +3815,7 @@ profile = "files_only"
                         name: format!("sink-{index}"),
                         program: absolute_notification_program(),
                         args: Vec::new(),
+                        events: vec![NotificationEvent::Sync],
                     },
                     false,
                 )
@@ -3682,6 +3826,7 @@ profile = "files_only"
                 name: "sink-extra".to_string(),
                 program: absolute_notification_program(),
                 args: Vec::new(),
+                events: vec![NotificationEvent::Sync],
             },
             false,
         );
