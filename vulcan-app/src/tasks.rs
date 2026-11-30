@@ -29,6 +29,7 @@ use vulcan_core::expression::parse_expression;
 use vulcan_core::ordinary_write::{recover_ordinary_write_batch, OrdinaryWriteChange};
 use vulcan_core::paths::{normalize_relative_input_path, RelativePathOptions};
 use vulcan_core::properties::extract_indexed_properties;
+use vulcan_core::tasks::{strip_global_filter_from_output, tasks_query_source};
 use vulcan_core::Verbosity;
 use vulcan_core::{
     active_tasknote_time_entry, evaluate_base_file, expected_periodic_note_path, extract_tasknote,
@@ -3503,36 +3504,6 @@ fn build_tasks_query_result_with_options_in(
     Ok(result)
 }
 
-fn tasks_query_source(
-    config: &vulcan_core::config::TasksConfig,
-    source: &str,
-    include_global_query: bool,
-) -> String {
-    let mut sections = Vec::new();
-    if let Some(tag) = config
-        .global_filter
-        .as_deref()
-        .map(str::trim)
-        .filter(|tag| !tag.is_empty())
-    {
-        sections.push(format!("tag includes {tag}"));
-    }
-    if include_global_query {
-        if let Some(query) = config
-            .global_query
-            .as_deref()
-            .map(str::trim)
-            .filter(|query| !query.is_empty())
-        {
-            sections.push(query.to_string());
-        }
-    }
-    if !source.trim().is_empty() {
-        sections.push(source.trim().to_string());
-    }
-    sections.join("\n")
-}
-
 fn build_tasks_list_dql_filter(
     paths: &VaultPaths,
     filter: &str,
@@ -3709,67 +3680,6 @@ fn tasks_dql_filter_expression(config: &vulcan_core::config::TasksConfig, filter
     }
     clauses.push(format!("({})", filter.trim()));
     clauses.join(" && ")
-}
-
-fn strip_global_filter_from_output(
-    result: &mut TasksQueryResult,
-    config: &vulcan_core::config::TasksConfig,
-) {
-    if !config.remove_global_filter {
-        return;
-    }
-    let Some(global_filter) = config
-        .global_filter
-        .as_deref()
-        .map(str::trim)
-        .filter(|tag| !tag.is_empty())
-    else {
-        return;
-    };
-
-    let normalized = normalize_tag_name(global_filter);
-    for task in &mut result.tasks {
-        strip_task_global_filter(task, global_filter, &normalized);
-    }
-    for group in &mut result.groups {
-        for task in &mut group.tasks {
-            strip_task_global_filter(task, global_filter, &normalized);
-        }
-    }
-}
-
-fn strip_task_global_filter(task: &mut Value, raw_tag: &str, normalized_tag: &str) {
-    let Some(object) = task.as_object_mut() else {
-        return;
-    };
-
-    if let Some(Value::Array(tags)) = object.get_mut("tags") {
-        tags.retain(|tag| {
-            tag.as_str()
-                .is_none_or(|tag| normalize_tag_name(tag) != normalized_tag)
-        });
-    }
-
-    for field in ["text", "visual"] {
-        if let Some(Value::String(text)) = object.get_mut(field) {
-            *text = strip_tag_from_text(text, raw_tag, normalized_tag);
-        }
-    }
-
-    if let Some(Value::Array(children)) = object.get_mut("children") {
-        for child in children {
-            strip_task_global_filter(child, raw_tag, normalized_tag);
-        }
-    }
-}
-
-fn strip_tag_from_text(text: &str, raw_tag: &str, normalized_tag: &str) -> String {
-    text.split_whitespace()
-        .filter(|token| {
-            !token.eq_ignore_ascii_case(raw_tag) && normalize_tag_name(token) != normalized_tag
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 fn task_dependency_key(task: &Value) -> Option<String> {

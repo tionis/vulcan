@@ -1,6 +1,7 @@
 mod ast;
 mod dates;
 mod eval;
+mod global_filter;
 mod parse;
 mod recurrence;
 mod reminder;
@@ -24,6 +25,7 @@ pub use eval::{
     evaluate_tasks_query_with_filter, shape_tasks_query_result, TaskRowIndex, TasksQueryGroup,
     TasksQueryResult,
 };
+pub use global_filter::{strip_global_filter_from_output, tasks_query_source};
 pub use parse::parse_tasks_query;
 pub(crate) use recurrence::{inject_task_recurrence_fields, task_recurrence_properties};
 pub use recurrence::{

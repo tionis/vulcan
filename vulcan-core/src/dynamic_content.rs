@@ -822,6 +822,9 @@ pub fn render_policy_options(
 }
 
 fn evaluate_tasks_block(ctx: &DynamicContentContext<'_>, source: &str) -> DynamicOutcome {
+    // As in Obsidian, a code block runs under the global filter and query.
+    let tasks_config = &ctx.config.tasks;
+    let source = &crate::tasks::tasks_query_source(tasks_config, source, true);
     let result = match (ctx.note_store, ctx.guard, ctx.note_index) {
         // Only the notes with tasks load, through the host's store.
         (Some(store), Some(guard), _) => {
@@ -857,7 +860,10 @@ fn evaluate_tasks_block(ctx: &DynamicContentContext<'_>, source: &str) -> Dynami
             title: "Tasks error:".to_string(),
             message: error.to_string(),
         },
-        DynamicOutcome::Tasks,
+        |mut result| {
+            crate::tasks::strip_global_filter_from_output(&mut result, tasks_config);
+            DynamicOutcome::Tasks(result)
+        },
     )
 }
 
@@ -2279,6 +2285,39 @@ mod tests {
         let plain =
             renderer.render_regions("No dynamic content.", &EvaluatedMarkdownOptions::default());
         assert!(plain.regions.is_empty());
+    }
+
+    #[test]
+    fn tasks_blocks_run_under_the_global_filter_and_query() {
+        let temp_dir = tempfile::TempDir::new().expect("temp dir should be created");
+        let root = temp_dir.path();
+        std::fs::create_dir_all(root.join(".vulcan")).expect(".vulcan dir should exist");
+        std::fs::write(
+            root.join(".vulcan/config.toml"),
+            "[tasks]\nglobal_filter = \"#task\"\nglobal_query = \"not done\"\n\
+             remove_global_filter = true\n",
+        )
+        .expect("config should be written");
+        std::fs::write(
+            root.join("Note.md"),
+            "- [ ] #task Ship it\n- [ ] Just a checklist item\n- [x] #task Shipped\n",
+        )
+        .expect("note should be written");
+        let paths = VaultPaths::new(root);
+        crate::scan_vault(&paths, crate::ScanMode::Full).expect("vault should scan");
+
+        let rendered = EvaluatedMarkdownRenderer::load(&paths, None)
+            .render(
+                "```tasks\npath includes Note\n```\n",
+                &EvaluatedMarkdownOptions::default(),
+            )
+            .markdown;
+        // Only tagged items are tasks, the global query hides done ones, and
+        // the tag itself is hidden.
+        assert!(rendered.contains("- [ ] Ship it"), "{rendered}");
+        assert!(!rendered.contains("#task"), "{rendered}");
+        assert!(!rendered.contains("checklist item"), "{rendered}");
+        assert!(!rendered.contains("Shipped"), "{rendered}");
     }
 
     fn build_vault() -> (tempfile::TempDir, VaultPaths, String) {
