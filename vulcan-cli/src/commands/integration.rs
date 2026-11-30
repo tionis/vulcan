@@ -65,6 +65,7 @@ fn connector_name(connector: IntegrationConnectorConfig) -> &'static str {
         IntegrationConnectorConfig::Webcal => "webcal",
         IntegrationConnectorConfig::Caldav => "CalDAV",
         IntegrationConnectorConfig::Carddav => "CardDAV",
+        IntegrationConnectorConfig::GitWiki => "the Git wiki",
     }
 }
 
@@ -402,7 +403,8 @@ pub(crate) fn render_silverbullet_push(
     }
     let _ = writeln!(
         out,
-        "SilverBullet {} at {}: {} file(s) selected, {} unchanged, {} created, {} updated, {} archived, {} retained, {} conflict(s){}",
+        "{} {} at {}: {} file(s) selected, {} unchanged, {} created, {} updated, {} archived, {} retained, {} conflict(s){}",
+        report.system.label(),
         report.server_version,
         report.space_url,
         report.selected,
@@ -476,7 +478,8 @@ pub(crate) fn render_silverbullet_pull(
     }
     let _ = writeln!(
         out,
-        "SilverBullet {} at {}: {} file(s), {} unchanged, {} created, {} updated, {} merged, {} moved, {} archived, {} retained, {} conflict(s){}",
+        "{} {} at {}: {} file(s), {} unchanged, {} created, {} updated, {} merged, {} moved, {} archived, {} retained, {} conflict(s){}",
+        report.system.label(),
         report.server_version,
         report.space_url,
         report.remote_files,
@@ -791,6 +794,7 @@ mod tests {
             reason: None,
         };
         let mut report = SpacePullReport {
+            system: vulcan_app::silverbullet::SpaceKind::SilverBullet,
             route: "garden".into(),
             space_url: "https://sb.example/notes/".into(),
             server_version: "3.0.0".into(),

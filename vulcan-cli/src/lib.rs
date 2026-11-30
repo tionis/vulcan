@@ -2909,7 +2909,7 @@ fn run_configured_integration_route(
                 if let Some(pull) = report.pull.as_ref() {
                     print_outline_pull_report(cli, pull)?;
                 }
-                if let Some(pull) = report.silverbullet_pull.as_ref() {
+                if let Some(pull) = report.folder_pull.as_ref() {
                     print_silverbullet_pull_report(cli, pull)?;
                 }
             }
@@ -2917,7 +2917,7 @@ fn run_configured_integration_route(
                 if let Some(publish) = report.publish.as_ref() {
                     print_outline_publish_report(cli.output, publish, cli.verbosity(), cli.color)?;
                 }
-                if let Some(push) = report.silverbullet_push.as_ref() {
+                if let Some(push) = report.folder_push.as_ref() {
                     print_silverbullet_push_report(cli, push)?;
                 }
             }
@@ -3510,7 +3510,8 @@ fn print_silverbullet_pull_report(
         Err(CliError::reported_failure())
     } else {
         Err(CliError::operation(format!(
-            "SilverBullet pull stopped with {} local/remote conflict(s); nothing was written",
+            "{} pull stopped with {} local/remote conflict(s); nothing was written",
+            report.system.label(),
             report.conflicts
         )))
     }
@@ -3541,7 +3542,8 @@ fn print_silverbullet_push_report(
         Err(CliError::reported_failure())
     } else {
         Err(CliError::operation(format!(
-            "SilverBullet push left {} page(s) unwritten because they changed in the space",
+            "{} push left {} page(s) unwritten because they changed remotely",
+            report.system.label(),
             report.conflicts
         )))
     }

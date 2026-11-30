@@ -18,7 +18,8 @@ use super::state::{
 };
 use super::transform::transform_outbound;
 use super::{
-    content_revision, SpaceApi, SpaceDiagnostic, SpaceError, SpaceFileMeta, WriteCondition,
+    content_revision, SpaceApi, SpaceDiagnostic, SpaceError, SpaceFileMeta, SpaceKind,
+    WriteCondition,
 };
 use crate::publication::{
     gate_publication_selection, redact_unreadable_links, GateOptions, PublicationAudience,
@@ -103,6 +104,8 @@ pub struct SpacePushAction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SpacePushReport {
     pub route: String,
+    /// What the remote is.
+    pub system: SpaceKind,
     pub space_url: String,
     pub server_version: String,
     pub dry_run: bool,
@@ -330,10 +333,10 @@ fn collect_files(
         } else {
             format!("{folder}/{name}")
         };
-        let kind = entry.file_type().map_err(AppError::operation)?;
-        if kind.is_dir() {
+        let file_type = entry.file_type().map_err(AppError::operation)?;
+        if file_type.is_dir() {
             collect_files(paths, &path, files)?;
-        } else if kind.is_file() && !super::state::is_page(&path) {
+        } else if file_type.is_file() && !super::state::is_page(&path) {
             files.insert(path);
         }
     }
@@ -450,8 +453,9 @@ pub fn push_space(
     request: &SpacePushRequest<'_>,
     collected: CollectedSources,
 ) -> Result<SpacePushReport, AppError> {
+    let kind = space.kind();
     let server_version = space.server_version()?;
-    let mut state = load_state(paths, request.route)?.unwrap_or_else(|| RouteState {
+    let mut state = load_state(paths, kind, request.route)?.unwrap_or_else(|| RouteState {
         version: STATE_VERSION,
         space_url: request.space_url.to_string(),
         server_version: server_version.clone(),
@@ -489,6 +493,7 @@ pub fn push_space(
         .collect::<BTreeMap<_, _>>();
     let mut report = SpacePushReport {
         route: request.route.to_string(),
+        system: kind,
         space_url: request.space_url.to_string(),
         server_version: server_version.clone(),
         dry_run: request.dry_run,
@@ -516,7 +521,7 @@ pub fn push_space(
             .unwrap_or(&source.local_path)
             .to_string();
         let remote_path = remote_path_for(request.remote_root, &relative);
-        if !super::is_safe_space_path(&remote_path) || super::is_space_control_path(&remote_path) {
+        if !super::is_safe_space_path(&remote_path) || kind.is_control_path(&remote_path) {
             diagnostics.push(SpaceDiagnostic {
                 path: source.local_path.clone(),
                 kind: "unsafe-remote-path".to_string(),
@@ -527,6 +532,7 @@ pub fn push_space(
         published.insert(remote_path.clone());
         let (projection, base_text) = if source.page {
             match String::from_utf8(source.content.clone()) {
+                Ok(text) if !kind.transforms() => (text.clone().into_bytes(), Some(text)),
                 Ok(text) => {
                     let page = transform_outbound(&source.local_path, &text, &mut diagnostics);
                     if request.require_round_trip
@@ -776,7 +782,7 @@ pub fn push_space(
             } => match space.write(&remote_path, &projection, &condition) {
                 Ok(revision) => (|| {
                     let base = base_text
-                        .map(|text| store_base(paths, request.route, &text))
+                        .map(|text| store_base(paths, kind, request.route, &text))
                         .transpose()?;
                     state.files.insert(
                         remote_path,
@@ -795,8 +801,8 @@ pub fn push_space(
                     Ok(())
                 })(),
                 Err(SpaceError::PreconditionFailed { .. }) => {
-                    let kind = report.actions[action].kind;
-                    refused(&mut report, action, kind);
+                    let action_kind = report.actions[action].kind;
+                    refused(&mut report, action, action_kind);
                     Ok(())
                 }
                 Err(error) => Err(AppError::from(error)),
@@ -807,7 +813,7 @@ pub fn push_space(
                 base_text,
             } => (|| {
                 mapping.base = match base_text {
-                    Some(text) => Some(store_base(paths, request.route, &text)?),
+                    Some(text) => Some(store_base(paths, kind, request.route, &text)?),
                     None => state
                         .files
                         .get(&remote_path)
@@ -843,7 +849,7 @@ pub fn push_space(
         }
     }
     // Keep what was written even when a later step failed.
-    save_state(paths, request.route, &state)?;
+    save_state(paths, kind, request.route, &state)?;
     result?;
     report.applied = true;
     Ok(report)
@@ -1046,9 +1052,11 @@ mod tests {
         // and only the write's `If-Match` catches the edit.
         space.put("Garden/A.md", "xyz\n");
         let listing = space.list().unwrap();
-        let mut state = load_state(&paths, "garden").unwrap().unwrap();
+        let mut state = load_state(&paths, SpaceKind::SilverBullet, "garden")
+            .unwrap()
+            .unwrap();
         state.files.get_mut("Garden/A.md").unwrap().last_modified = listing[0].last_modified;
-        save_state(&paths, "garden", &state).unwrap();
+        save_state(&paths, SpaceKind::SilverBullet, "garden", &state).unwrap();
 
         let report = push(
             &paths,

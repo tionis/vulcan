@@ -10,6 +10,7 @@ use super::publication::{
 };
 use super::{ensure_publish_profile_owner, ensure_route_owner, validate_routes};
 use crate::commit::AutoCommitPolicy;
+use crate::gitwiki::{GitWikiClone, GitWikiFinish};
 use crate::publish::outline::{
     provision_outline_profile_collection, publish_outline_with_cancellation, HttpOutlineClient,
     OutlineCollectionCreate, OutlineCollectionProvisionReport, OutlineConflictPolicy,
@@ -24,9 +25,9 @@ use crate::pull::outline::{
     OutlinePullStaleAttachmentPolicy,
 };
 use crate::silverbullet::{
-    collect_push_sources, pull_space, push_space, HttpSpaceClient, PushSelection,
-    SpaceClientOptions, SpaceMissingPolicy, SpacePullAuthority, SpacePullReport, SpacePullRequest,
-    SpacePushReport, SpacePushRequest,
+    collect_push_sources, pull_space, push_space, HttpSpaceClient, PushSelection, SpaceApi,
+    SpaceClientOptions, SpaceKind, SpaceMissingPolicy, SpacePullAuthority, SpacePullReport,
+    SpacePullRequest, SpacePushReport, SpacePushRequest,
 };
 use crate::AppError;
 use serde::Serialize;
@@ -687,12 +688,15 @@ pub struct RouteRunReport {
     pub pull: Option<OutlinePullReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub publish: Option<OutlinePublishReport>,
-    /// A SilverBullet route's pull.
+    /// A folder route's pull (SilverBullet or Git wiki).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub silverbullet_pull: Option<SpacePullReport>,
-    /// A SilverBullet route's push.
+    pub folder_pull: Option<SpacePullReport>,
+    /// A folder route's push (SilverBullet or Git wiki).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub silverbullet_push: Option<SpacePushReport>,
+    pub folder_push: Option<SpacePushReport>,
+    /// What a Git wiki route committed and pushed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gitwiki: Option<GitWikiFinish>,
     /// Why the route stopped early, such as conflicts nobody decided.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stopped: Option<String>,
@@ -707,24 +711,18 @@ impl RouteRunReport {
         super::RouteRunCounts {
             pull_changes: self.pull.as_ref().map_or(0, pull_changes)
                 + self
-                    .silverbullet_pull
+                    .folder_pull
                     .as_ref()
                     .map_or(0, SpacePullReport::changes),
             publish_changes: self.publish.as_ref().map_or(0, publish_changes)
                 + self
-                    .silverbullet_push
+                    .folder_push
                     .as_ref()
                     .map_or(0, SpacePushReport::changes),
             conflicts: self.pull.as_ref().map_or(0, |pull| pull.conflicts)
                 + self.publish.as_ref().map_or(0, |publish| publish.conflicts)
-                + self
-                    .silverbullet_pull
-                    .as_ref()
-                    .map_or(0, |pull| pull.conflicts)
-                + self
-                    .silverbullet_push
-                    .as_ref()
-                    .map_or(0, |push| push.conflicts),
+                + self.folder_pull.as_ref().map_or(0, |pull| pull.conflicts)
+                + self.folder_push.as_ref().map_or(0, |push| push.conflicts),
         }
     }
 }
@@ -779,7 +777,7 @@ pub fn run_outline_route(
         ));
     }
     let (route, destination) = match config.integrations.routes.get(name) {
-        Some(route) if route.connector == IntegrationConnectorConfig::SilverBullet => {
+        Some(route) if super::space_kind(route.connector).is_some() => {
             (route, route.local_root.as_deref().and_then(Path::to_str))
         }
         _ => {
@@ -811,8 +809,9 @@ pub fn run_outline_route(
         dry_run: request.dry_run,
         pull: None,
         publish: None,
-        silverbullet_pull: None,
-        silverbullet_push: None,
+        folder_pull: None,
+        folder_push: None,
+        gitwiki: None,
         stopped: None,
         steps: Vec::new(),
     };
@@ -883,6 +882,8 @@ pub fn route_secrets(config: &VaultConfig, route: &IntegrationRouteConfig) -> Ve
             .profiles
             .get(&route.profile)
             .and_then(|profile| profile.token_env.as_deref()),
+        // Git keeps a wiki's credentials; Vulcan never sees them.
+        IntegrationConnectorConfig::GitWiki => None,
     };
     token_env
         .and_then(|name| std::env::var(name).ok())
@@ -935,7 +936,9 @@ pub fn sanitize_route_message(message: &str, secrets: &[String]) -> String {
     sanitized
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+/// A route's steps, around which a Git wiki's clone is fetched first and
+/// committed and pushed after, unless a step failed or it is a dry run.
+#[allow(clippy::too_many_arguments)]
 fn run_route_steps(
     paths: &VaultPaths,
     config: &VaultConfig,
@@ -953,6 +956,49 @@ fn run_route_steps(
             route.connector.as_str()
         )));
     }
+    let folder = FolderClient::open(paths, config, name, route)?;
+    run_route_step_list(
+        paths,
+        config,
+        name,
+        route,
+        destination,
+        folder.as_ref(),
+        request,
+        hooks,
+        is_cancelled,
+        report,
+    )?;
+    if let Some(FolderClient::GitWiki {
+        clone,
+        push,
+        message,
+    }) = &folder
+    {
+        if !request.dry_run {
+            report.gitwiki = Some(clone.finish(message, *push)?);
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn run_route_step_list(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    name: &str,
+    route: &IntegrationRouteConfig,
+    destination: Option<&str>,
+    folder: Option<&FolderClient>,
+    request: RouteRunRequest<'_>,
+    hooks: &mut dyn OutlineRunHooks,
+    is_cancelled: &dyn Fn() -> bool,
+    report: &mut RouteRunReport,
+) -> Result<(), AppError> {
+    let remote = folder.map(|folder| folder.remote(config, route));
+    let label = remote
+        .as_ref()
+        .map_or("Outline", |remote| remote.space.kind().label());
     let review = request.review && route.authority == IntegrationRouteAuthorityConfig::Review;
     let steps = match (route.direction, route.authority) {
         (IntegrationRouteDirectionConfig::Mirror, IntegrationRouteAuthorityConfig::Local) => {
@@ -967,39 +1013,32 @@ fn run_route_steps(
             report.stopped = Some("cancelled".to_string());
             return Ok(());
         }
-        let remote = match route.connector {
-            IntegrationConnectorConfig::SilverBullet => "SilverBullet",
-            IntegrationConnectorConfig::Outline => "Outline",
-            IntegrationConnectorConfig::Webcal
-            | IntegrationConnectorConfig::Caldav
-            | IntegrationConnectorConfig::Carddav => route.connector.as_str(),
-        };
-        hooks.route_step(name, remote, step, request.dry_run);
+        hooks.route_step(name, label, step, request.dry_run);
         report.steps.push(step);
-        match step {
-            RouteStep::Pull if route.connector == IntegrationConnectorConfig::SilverBullet => {
-                let pull = run_silverbullet_pull(paths, config, name, route, request, hooks)?;
+        match (step, &remote) {
+            (RouteStep::Pull, Some(remote)) => {
+                let pull = run_folder_pull(paths, remote, name, route, request, hooks)?;
                 let conflicts = pull.conflicts;
-                report.silverbullet_pull = Some(pull);
+                report.folder_pull = Some(pull);
                 if conflicts > 0 {
                     report.stopped = Some(format!(
-                        "SilverBullet pull stopped with {conflicts} local/remote conflict(s)"
+                        "{label} pull stopped with {conflicts} local/remote conflict(s)"
                     ));
                     return Ok(());
                 }
             }
-            RouteStep::Publish if route.connector == IntegrationConnectorConfig::SilverBullet => {
-                let push = run_silverbullet_push(paths, config, name, route, request)?;
+            (RouteStep::Publish, Some(remote)) => {
+                let push = run_folder_push(paths, remote, name, route, request)?;
                 let conflicts = push.conflicts;
-                report.silverbullet_push = Some(push);
+                report.folder_push = Some(push);
                 if conflicts > 0 {
                     report.stopped = Some(format!(
-                        "SilverBullet push left {conflicts} page(s) unwritten because they changed in the space"
+                        "{label} push left {conflicts} page(s) unwritten because they changed remotely"
                     ));
                     return Ok(());
                 }
             }
-            RouteStep::Pull => {
+            (RouteStep::Pull, None) => {
                 let (conflict_policy, options) = route_pull_options(route)?;
                 let pull = run_outline_pull(
                     paths,
@@ -1029,7 +1068,7 @@ fn run_route_steps(
                     return Ok(());
                 }
             }
-            RouteStep::Publish => {
+            (RouteStep::Publish, None) => {
                 let publish = run_outline_publish(
                     paths,
                     config,
@@ -1099,24 +1138,23 @@ pub fn silverbullet_profile_client(
     )?)
 }
 
-/// A SilverBullet route's pull: planned first, then, unless it is a dry
-/// run, over its change budget, or stopped at conflicts under review,
-/// applied under the selected permission profile and auto-committed.
-fn run_silverbullet_pull(
+/// A folder route's pull (SilverBullet or Git wiki): planned first, then,
+/// unless it is a dry run, over its change budget, or stopped at conflicts
+/// under review, applied under the selected permission profile and
+/// auto-committed.
+fn run_folder_pull(
     paths: &VaultPaths,
-    config: &VaultConfig,
+    remote: &FolderRemote<'_>,
     name: &str,
     route: &IntegrationRouteConfig,
     request: RouteRunRequest<'_>,
     hooks: &mut dyn OutlineRunHooks,
 ) -> Result<SpacePullReport, AppError> {
-    let client = silverbullet_profile_client(config, &route.profile)?;
-    let profile = &config.integrations.silverbullet.profiles[&route.profile];
     let local_root = route
         .local_root
         .as_deref()
         .and_then(Path::to_str)
-        .ok_or_else(|| AppError::operation("a SilverBullet pull route requires `local_root`"))?
+        .ok_or_else(|| AppError::operation("a folder pull route requires `local_root`"))?
         .replace('\\', "/");
     let missing = match (route.missing_policy, route.missing_archive.as_deref()) {
         (IntegrationMissingPolicyConfig::Archive, Some(directory)) => {
@@ -1127,12 +1165,12 @@ fn run_silverbullet_pull(
     // A route that also pushes never pulls back its own archive.
     let mut excluded = route.excluded_documents.clone();
     if route.direction.pushes() {
-        excluded.extend(silverbullet_remote_archive(profile));
+        excluded.extend(remote.remote_archive.clone());
     }
     let pull_request = SpacePullRequest {
         route: name,
-        space_url: client.space_url(),
-        remote_root: profile.remote_root.as_deref(),
+        space_url: remote.binding,
+        remote_root: remote.remote_root,
         local_root: &local_root,
         excluded: &excluded,
         authority: if route.authority == IntegrationRouteAuthorityConfig::Remote {
@@ -1146,7 +1184,7 @@ fn run_silverbullet_pull(
         max_content_bytes: route.max_content_bytes.unwrap_or(268_435_456) as u64,
         dry_run: true,
     };
-    let plan = pull_space(paths, &client, &pull_request, &|_| Ok(()))?;
+    let plan = pull_space(paths, remote.space, &pull_request, &|_| Ok(()))?;
     if request.dry_run {
         return Ok(plan);
     }
@@ -1163,7 +1201,7 @@ fn run_silverbullet_pull(
     }
     let report = pull_space(
         paths,
-        &client,
+        remote.space,
         &SpacePullRequest {
             dry_run: false,
             ..pull_request
@@ -1175,7 +1213,10 @@ fn run_silverbullet_pull(
         auto_commit
             .commit(
                 paths,
-                "pull-silverbullet",
+                match remote.space.kind() {
+                    SpaceKind::SilverBullet => "pull-silverbullet",
+                    SpaceKind::GitWiki => "pull-gitwiki",
+                },
                 &changed,
                 request.permissions,
                 request.verbosity,
@@ -1185,23 +1226,15 @@ fn run_silverbullet_pull(
     Ok(report)
 }
 
-/// The space folder a profile's push routes archive into:
+/// The folder a profile's push routes archive into:
 /// `<remote_root>/_archive` unless `remote_archive` names another, or is
 /// empty to leave removed pages in place.
-fn silverbullet_remote_archive(
-    profile: &vulcan_core::config::SilverBulletProfileConfig,
-) -> Option<String> {
-    match profile
-        .remote_archive
-        .as_deref()
-        .map(|archive| archive.trim_matches('/'))
-    {
+fn folder_remote_archive(remote_root: Option<&str>, configured: Option<&str>) -> Option<String> {
+    match configured.map(|archive| archive.trim_matches('/')) {
         Some("") => None,
         Some(archive) => Some(archive.to_string()),
         None => Some(
-            profile
-                .remote_root
-                .as_deref()
+            remote_root
                 .map(|root| root.trim_matches('/'))
                 .filter(|root| !root.is_empty())
                 .map_or_else(|| "_archive".to_string(), |root| format!("{root}/_archive")),
@@ -1209,44 +1242,154 @@ fn silverbullet_remote_archive(
     }
 }
 
-/// A SilverBullet route's push: notes selected and gated as the route's
+/// A folder route's remote and what its profile chooses.
+struct FolderRemote<'a> {
+    space: &'a dyn SpaceApi,
+    /// The identity route state is bound to.
+    binding: &'a str,
+    remote_root: Option<&'a str>,
+    query: Option<&'a str>,
+    permissions: Option<&'a str>,
+    remote_archive: Option<String>,
+}
+
+/// The client behind a folder route, opened once per run.
+enum FolderClient {
+    SilverBullet(HttpSpaceClient),
+    GitWiki {
+        clone: GitWikiClone,
+        push: bool,
+        message: String,
+    },
+}
+
+impl FolderClient {
+    /// The client for a SilverBullet or Git wiki route; a Git wiki's clone is
+    /// fetched and rebased first. `None` for Outline routes.
+    fn open(
+        paths: &VaultPaths,
+        config: &VaultConfig,
+        name: &str,
+        route: &IntegrationRouteConfig,
+    ) -> Result<Option<Self>, AppError> {
+        Ok(match route.connector {
+            IntegrationConnectorConfig::Outline
+            | IntegrationConnectorConfig::Webcal
+            | IntegrationConnectorConfig::Caldav
+            | IntegrationConnectorConfig::Carddav => None,
+            IntegrationConnectorConfig::SilverBullet => Some(Self::SilverBullet(
+                silverbullet_profile_client(config, &route.profile)?,
+            )),
+            IntegrationConnectorConfig::GitWiki => {
+                let profile = config
+                    .integrations
+                    .gitwiki
+                    .profiles
+                    .get(&route.profile)
+                    .ok_or_else(|| {
+                        AppError::operation(format!(
+                            "Git wiki profile `{}` does not exist",
+                            route.profile
+                        ))
+                    })?;
+                let repository = profile.repository.as_deref().ok_or_else(|| {
+                    AppError::operation("Git wiki route profile requires `repository`")
+                })?;
+                let clone =
+                    GitWikiClone::for_route(paths, name, repository, profile.branch.as_deref())?;
+                clone.prepare()?;
+                Some(Self::GitWiki {
+                    clone,
+                    push: profile.push.unwrap_or(true),
+                    message: profile
+                        .commit_message
+                        .clone()
+                        .unwrap_or_else(|| format!("Update from Vulcan route {name}")),
+                })
+            }
+        })
+    }
+
+    fn remote<'a>(
+        &'a self,
+        config: &'a VaultConfig,
+        route: &'a IntegrationRouteConfig,
+    ) -> FolderRemote<'a> {
+        match self {
+            Self::SilverBullet(client) => {
+                let profile = &config.integrations.silverbullet.profiles[&route.profile];
+                folder_remote(
+                    client,
+                    client.space_url(),
+                    profile.remote_root.as_deref(),
+                    profile.query.as_deref(),
+                    profile.permissions.as_deref(),
+                    profile.remote_archive.as_deref(),
+                )
+            }
+            Self::GitWiki { clone, .. } => {
+                let profile = &config.integrations.gitwiki.profiles[&route.profile];
+                folder_remote(
+                    clone,
+                    clone.binding(),
+                    profile.remote_root.as_deref(),
+                    profile.query.as_deref(),
+                    profile.permissions.as_deref(),
+                    profile.remote_archive.as_deref(),
+                )
+            }
+        }
+    }
+}
+
+fn folder_remote<'a>(
+    space: &'a dyn SpaceApi,
+    binding: &'a str,
+    remote_root: Option<&'a str>,
+    query: Option<&'a str>,
+    permissions: Option<&'a str>,
+    remote_archive: Option<&'a str>,
+) -> FolderRemote<'a> {
+    let remote_root = remote_root
+        .map(|root| root.trim_matches('/'))
+        .filter(|root| !root.is_empty());
+    FolderRemote {
+        space,
+        binding,
+        remote_root,
+        query,
+        permissions,
+        remote_archive: folder_remote_archive(remote_root, remote_archive),
+    }
+}
+
+/// A folder route's push: notes selected and gated as the route's
 /// audience, planned first, then, unless it is a dry run or over its change
-/// budget, written under preconditions. Pages edited in the space are
-/// reported as conflicts and left alone.
-fn run_silverbullet_push(
+/// budget, written under preconditions. Pages edited remotely are reported
+/// as conflicts and left alone.
+fn run_folder_push(
     paths: &VaultPaths,
-    config: &VaultConfig,
+    remote: &FolderRemote<'_>,
     name: &str,
     route: &IntegrationRouteConfig,
     request: RouteRunRequest<'_>,
 ) -> Result<SpacePushReport, AppError> {
-    let client = silverbullet_profile_client(config, &route.profile)?;
-    let profile = &config.integrations.silverbullet.profiles[&route.profile];
     let local_root = route
         .local_root
         .as_deref()
         .and_then(Path::to_str)
-        .ok_or_else(|| AppError::operation("a SilverBullet push route requires `local_root`"))?
+        .ok_or_else(|| AppError::operation("a folder push route requires `local_root`"))?
         .replace('\\', "/");
-    let remote_root = profile
-        .remote_root
-        .as_deref()
-        .map(|root| root.trim_matches('/'))
-        .filter(|root| !root.is_empty());
-    let remote_archive = silverbullet_remote_archive(profile);
     let mirror = route.direction == IntegrationRouteDirectionConfig::Mirror;
     let collect = |dry_run: bool| {
         collect_push_sources(
             paths,
             &PushSelection {
                 route: name,
-                space_url: client.space_url(),
+                space_url: remote.binding,
                 local_root: &local_root,
-                query: profile.query.as_deref(),
-                bound_permissions: route
-                    .permissions
-                    .as_deref()
-                    .or(profile.permissions.as_deref()),
+                query: remote.query,
+                bound_permissions: route.permissions.as_deref().or(remote.permissions),
                 selected_permissions: request.permissions,
                 all_files: mirror,
                 dry_run,
@@ -1255,17 +1398,17 @@ fn run_silverbullet_push(
     };
     let push_request = SpacePushRequest {
         route: name,
-        space_url: client.space_url(),
-        remote_root,
+        space_url: remote.binding,
+        remote_root: remote.remote_root,
         local_root: &local_root,
-        remote_archive: remote_archive.as_deref(),
+        remote_archive: remote.remote_archive.as_deref(),
         overwrite_conflicts: false,
         max_files: route.max_documents.unwrap_or(10_000),
         max_content_bytes: route.max_content_bytes.unwrap_or(268_435_456) as u64,
         require_round_trip: mirror,
         dry_run: true,
     };
-    let plan = push_space(paths, &client, &push_request, collect(true)?)?;
+    let plan = push_space(paths, remote.space, &push_request, collect(true)?)?;
     if request.dry_run {
         return Ok(plan);
     }
@@ -1274,7 +1417,7 @@ fn run_silverbullet_push(
     }
     push_space(
         paths,
-        &client,
+        remote.space,
         &SpacePushRequest {
             dry_run: false,
             ..push_request

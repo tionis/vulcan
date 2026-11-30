@@ -2739,6 +2739,60 @@ pub struct IntegrationsConfig {
         skip_serializing_if = "SilverBulletIntegrationConfig::is_empty"
     )]
     pub silverbullet: SilverBulletIntegrationConfig,
+    /// Connection profiles for Git-backed wiki routes.
+    #[serde(default, skip_serializing_if = "GitWikiIntegrationConfig::is_empty")]
+    pub gitwiki: GitWikiIntegrationConfig,
+}
+
+/// `[integrations.gitwiki]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct GitWikiIntegrationConfig {
+    #[serde(default)]
+    pub profiles: BTreeMap<String, GitWikiProfileConfig>,
+}
+
+impl GitWikiIntegrationConfig {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.profiles.is_empty()
+    }
+}
+
+/// `[integrations.gitwiki.profiles.<name>]`: one Git repository holding a
+/// Markdown wiki, such as a Forgejo, Gitea, GitLab, or GitHub wiki. Routes
+/// work in a private clone of it; credentials come from Git's own
+/// configuration (SSH keys or credential helpers), never from Vulcan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct GitWikiProfileConfig {
+    /// The repository's clone URL.
+    pub repository: Option<String>,
+    /// The branch routes read and write; `main` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The folder of the repository routes of this profile work in; the
+    /// whole repository when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_root: Option<String>,
+    /// The notes a push route publishes, as a query; the route's
+    /// `local_root` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// Permission profile push routes publish as.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<String>,
+    /// The folder push routes move pages to when their notes leave the
+    /// selection: `<remote_root>/_archive` when unset, or `""` to leave such
+    /// pages in place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_archive: Option<String>,
+    /// Whether runs push their commits; `false` leaves them in the clone
+    /// for someone to review and push by hand. Defaults to `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<bool>,
+    /// The message of the commits runs make; `Update from Vulcan route
+    /// <route>` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_message: Option<String>,
 }
 
 /// `[integrations.silverbullet]`.
@@ -2801,6 +2855,10 @@ pub enum IntegrationConnectorConfig {
     /// `[integrations.silverbullet.profiles]`.
     #[serde(rename = "silverbullet")]
     SilverBullet,
+    /// A Git repository holding a Markdown wiki, with a profile from
+    /// `[integrations.gitwiki.profiles]`.
+    #[serde(rename = "gitwiki")]
+    GitWiki,
 }
 
 impl IntegrationConnectorConfig {
@@ -2820,6 +2878,7 @@ impl IntegrationConnectorConfig {
             Self::Caldav => "caldav",
             Self::Carddav => "carddav",
             Self::SilverBullet => "silverbullet",
+            Self::GitWiki => "gitwiki",
         }
     }
 }
@@ -6307,6 +6366,11 @@ fn apply_vulcan_overrides(config: &mut VaultConfig, overrides: PartialVulcanConf
                     .silverbullet
                     .profiles
                     .insert(name, profile);
+            }
+        }
+        if let Some(profiles) = integrations.gitwiki.and_then(|gitwiki| gitwiki.profiles) {
+            for (name, profile) in profiles {
+                config.integrations.gitwiki.profiles.insert(name, profile);
             }
         }
     }

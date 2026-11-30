@@ -19,7 +19,8 @@ This document describes both the implemented baseline and the planned architectu
 | Per-vault daemon REST API with API tokens and routed CLI reads | Implemented; non-Git sync backends remain planned (Phase 12) |
 | Named, authority-aware Outline routes, exact document bindings, route validation/status/history, interval-driven direct CLI execution, route dependencies, run budgets, daemon schedules, REST endpoints, and signed webhooks with loop prevention (15.7) | Implemented |
 | SilverBullet 3.0 pull, push, and reviewed two-way mirror routes over the HTTP file API: diff3 merges and rename detection inbound; audience-gated, precondition-guarded publication with remote archiving outbound | Implemented |
-| Connector-neutral frontmatter bindings, HedgeDoc routes, and Git-wiki routes | Planned first connector wave |
+| Git-backed wiki pull, push, and reviewed mirror routes through a private clone, with fetch-and-rebase before each run and commit-and-push after | Implemented |
+| Connector-neutral frontmatter bindings and HedgeDoc routes | Planned first connector wave |
 | Full-space SilverBullet mirror, SilverBullet plug, and optional runtime adapter | Planned optional capabilities; the SilverBullet server peer is deferred |
 
 The focused Outline publisher remains strictly one-way, and the focused pull command remains an explicit inbound operation. Named Outline routes safely compose those primitives through declared direction and authority; they do not introduce implicit last-writer-wins behavior.
@@ -224,7 +225,30 @@ The first goal is document-focused binding: push, pull, create, and open one Hed
 
 ### Simple Git-backed wikis
 
-A Git-wiki connector works through a materialized worktree, maps a configured content root and file conventions, and imports or publishes a selected tree with explicit commit/pull/push policy. This differs from device Git sync: the connector translates a wiki content tree, while the sync backend replicates the canonical vault itself.
+A Git wiki route maps one folder of a Git repository of Markdown pages (a Forgejo, Gitea, GitLab, or GitHub wiki, or any docs repository) to one vault folder. This differs from device Git sync: the route maps a selected folder of another repository, while sync replicates the vault itself.
+
+```toml
+[integrations.gitwiki.profiles.team]
+repository = "git@forge.example:team/project.wiki.git"   # or https://, ssh://, file://, a local path
+branch = "main"                  # the default
+remote_root = "docs"             # the whole repository when unset
+# query, permissions, remote_archive: as for SilverBullet push routes
+# push = false                   # commit in the clone but leave pushing to you
+# commit_message = "Update from the vault"
+
+[integrations.routes.team]
+connector = "gitwiki"
+profile = "team"
+direction = "mirror"             # or "pull" / "push"
+authority = "review"
+local_root = "Wiki"
+missing_policy = "archive"
+missing_archive = "Archive/Wiki"
+```
+
+Each route works in its own clone under the vault's operational state (`.vulcan/integrations/gitwiki/<route>.clone`). Before a run Vulcan fetches the branch and rebases any commits it has not pushed onto it; after the run it commits what it wrote and pushes, retrying once after a rebase if the wiki moved meanwhile. If its unpushed commits conflict with the wiki, the run stops with `gitwiki_diverged` and leaves the clone as it was for you to resolve. Credentials stay with Git (SSH keys, credential helpers); URLs carrying a password are refused, prompts are disabled, and links in the wiki are checked out as plain files.
+
+Pull, push, and mirror routes behave as the SilverBullet ones below, with the same route state, diff3 merges, audience-gated selection, and conflicts, except that pages are kept byte for byte (no admonition or callout conversion). File conventions other than plain `.md` files in folders, such as GitHub's hyphenated page names, are not translated yet.
 
 ### SilverBullet
 

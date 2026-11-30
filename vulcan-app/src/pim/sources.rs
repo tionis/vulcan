@@ -235,7 +235,9 @@ fn refresh_into(
                 route.connector.as_str()
             )))
         }
-        IntegrationConnectorConfig::Outline | IntegrationConnectorConfig::SilverBullet => {
+        IntegrationConnectorConfig::Outline
+        | IntegrationConnectorConfig::SilverBullet
+        | IntegrationConnectorConfig::GitWiki => {
             Err(AppError::operation(format!(
                 "`{}` routes are not reference sources",
                 route.connector.as_str()

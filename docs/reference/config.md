@@ -1187,6 +1187,42 @@ Explicit folder-note placement and filename convention used across Vulcan.
 
 Named external-content topology, authority, conflict, limit, and scheduling policy.
 
+- `integrations.gitwiki.profiles.<name>` — type: `object`; target: `shared|local|device`
+  Edit `integrations.gitwiki.profiles.<name>` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.gitwiki.profiles.<name> <value>`
+- `integrations.gitwiki.profiles.<name>.branch` — type: `string`; target: `shared|local|device`
+  Edit `integrations.gitwiki.profiles.<name>.branch` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.gitwiki.profiles.<name>.branch <value>`
+- `integrations.gitwiki.profiles.<name>.commit_message` — type: `string`; target: `shared|local|device`
+  Edit `integrations.gitwiki.profiles.<name>.commit_message` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.gitwiki.profiles.<name>.commit_message <value>`
+- `integrations.gitwiki.profiles.<name>.permissions` — type: `string`; target: `shared|local|device`
+  Edit `integrations.gitwiki.profiles.<name>.permissions` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.gitwiki.profiles.<name>.permissions <value>`
+- `integrations.gitwiki.profiles.<name>.push` — type: `boolean`; target: `shared|local|device`
+  Edit `integrations.gitwiki.profiles.<name>.push` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.gitwiki.profiles.<name>.push <value>`
+- `integrations.gitwiki.profiles.<name>.query` — type: `string`; target: `shared|local|device`
+  Edit `integrations.gitwiki.profiles.<name>.query` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.gitwiki.profiles.<name>.query <value>`
+- `integrations.gitwiki.profiles.<name>.remote_archive` — type: `string`; target: `shared|local|device`
+  Edit `integrations.gitwiki.profiles.<name>.remote_archive` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.gitwiki.profiles.<name>.remote_archive <value>`
+- `integrations.gitwiki.profiles.<name>.remote_root` — type: `string`; target: `shared|local|device`
+  Edit `integrations.gitwiki.profiles.<name>.remote_root` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.gitwiki.profiles.<name>.remote_root <value>`
+- `integrations.gitwiki.profiles.<name>.repository` — type: `string`; target: `shared|local|device`
+  Edit `integrations.gitwiki.profiles.<name>.repository` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.gitwiki.profiles.<name>.repository <value>`
 - `integrations.routes.<name>` — type: `object`; target: `shared`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
@@ -1199,7 +1235,7 @@ Named external-content topology, authority, conflict, limit, and scheduling poli
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players '{ profile = "wiki", direction = "mirror", authority = "review", local_root = "Players/Wiki" }'`
-- `integrations.routes.<name>.connector` — type: `enum`; target: `shared`; default: `outline`; values: `outline`, `silverbullet`
+- `integrations.routes.<name>.connector` — type: `enum`; target: `shared`; default: `outline`; values: `outline`, `silverbullet`, `gitwiki`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players '{ profile = "wiki", direction = "mirror", authority = "review", local_root = "Players/Wiki" }'`

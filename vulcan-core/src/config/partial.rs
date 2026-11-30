@@ -141,6 +141,12 @@ pub(super) struct PartialIntegrationsConfig {
     pub(super) profiles: Option<BTreeMap<String, IntegrationProfileConfig>>,
     pub(super) routes: Option<BTreeMap<String, IntegrationRouteConfig>>,
     pub(super) silverbullet: Option<PartialSilverBulletIntegrationConfig>,
+    pub(super) gitwiki: Option<PartialGitWikiIntegrationConfig>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub(super) struct PartialGitWikiIntegrationConfig {
+    pub(super) profiles: Option<BTreeMap<String, GitWikiProfileConfig>>,
 }
 
 #[derive(Debug, Deserialize, Default)]

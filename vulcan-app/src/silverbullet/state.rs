@@ -7,6 +7,7 @@
 //! (`integrations/silverbullet/<route>.json`, bases in `<route>.bases/`),
 //! outside the rebuildable cache, bound to the normalized space URL.
 
+use super::SpaceKind;
 use crate::AppError;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -43,20 +44,24 @@ pub(super) struct Mapping {
     pub(super) base: Option<String>,
 }
 
-pub(super) fn state_relative(route: &str) -> PathBuf {
+pub(super) fn state_relative(kind: SpaceKind, route: &str) -> PathBuf {
     Path::new("integrations")
-        .join("silverbullet")
+        .join(kind.state_dir())
         .join(format!("{route}.json"))
 }
 
-fn bases_relative(route: &str) -> PathBuf {
+fn bases_relative(kind: SpaceKind, route: &str) -> PathBuf {
     Path::new("integrations")
-        .join("silverbullet")
+        .join(kind.state_dir())
         .join(format!("{route}.bases"))
 }
 
-pub(super) fn load_state(paths: &VaultPaths, route: &str) -> Result<Option<RouteState>, AppError> {
-    let path = crate::device_state::readable_path(paths, &state_relative(route))?;
+pub(super) fn load_state(
+    paths: &VaultPaths,
+    kind: SpaceKind,
+    route: &str,
+) -> Result<Option<RouteState>, AppError> {
+    let path = crate::device_state::readable_path(paths, &state_relative(kind, route))?;
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -66,7 +71,8 @@ pub(super) fn load_state(paths: &VaultPaths, route: &str) -> Result<Option<Route
         AppError::operation_with_code(
             "silverbullet_state_invalid",
             format!(
-                "SilverBullet route state at {} is malformed ({error}); nothing was changed",
+                "{} route state at {} is malformed ({error}); nothing was changed",
+                kind.label(),
                 path.display()
             ),
         )
@@ -75,7 +81,8 @@ pub(super) fn load_state(paths: &VaultPaths, route: &str) -> Result<Option<Route
         return Err(AppError::operation_with_code(
             "silverbullet_state_invalid",
             format!(
-                "SilverBullet route state at {} has unsupported version {}; nothing was changed",
+                "{} route state at {} has unsupported version {}; nothing was changed",
+                kind.label(),
                 path.display(),
                 state.version
             ),
@@ -86,14 +93,15 @@ pub(super) fn load_state(paths: &VaultPaths, route: &str) -> Result<Option<Route
 
 pub(super) fn save_state(
     paths: &VaultPaths,
+    kind: SpaceKind,
     route: &str,
     state: &RouteState,
 ) -> Result<(), AppError> {
-    let path = crate::device_state::path(paths, &state_relative(route))?;
+    let path = crate::device_state::path(paths, &state_relative(kind, route))?;
     let bytes = serde_json::to_vec_pretty(state).map_err(AppError::operation)?;
     crate::durable_file::replace(&path, &bytes)?;
     // Drop bases nothing refers to any more.
-    let bases = crate::device_state::path(paths, &bases_relative(route))?;
+    let bases = crate::device_state::path(paths, &bases_relative(kind, route))?;
     let referenced = state
         .files
         .values()
@@ -110,9 +118,14 @@ pub(super) fn save_state(
     Ok(())
 }
 
-pub(super) fn store_base(paths: &VaultPaths, route: &str, text: &str) -> Result<String, AppError> {
+pub(super) fn store_base(
+    paths: &VaultPaths,
+    kind: SpaceKind,
+    route: &str,
+    text: &str,
+) -> Result<String, AppError> {
     let hash = local_hash(text.as_bytes());
-    let path = crate::device_state::path(paths, &bases_relative(route))?.join(&hash);
+    let path = crate::device_state::path(paths, &bases_relative(kind, route))?.join(&hash);
     if !path.exists() {
         crate::durable_file::replace(&path, text.as_bytes())?;
     }
@@ -121,13 +134,14 @@ pub(super) fn store_base(paths: &VaultPaths, route: &str, text: &str) -> Result<
 
 pub(super) fn load_base(
     paths: &VaultPaths,
+    kind: SpaceKind,
     route: &str,
     hash: &str,
 ) -> Result<Option<String>, AppError> {
     if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Ok(None);
     }
-    let path = crate::device_state::path(paths, &bases_relative(route))?.join(hash);
+    let path = crate::device_state::path(paths, &bases_relative(kind, route))?.join(hash);
     match std::fs::read(&path) {
         Ok(bytes) if local_hash(&bytes) == hash => Ok(String::from_utf8(bytes).ok()),
         Ok(_) => Ok(None),
@@ -141,8 +155,12 @@ pub(super) fn load_base(
 /// # Errors
 ///
 /// When the state cannot be read.
-pub fn pulled_file_count(paths: &VaultPaths, route: &str) -> Result<usize, AppError> {
-    Ok(load_state(paths, route)?.map_or(0, |state| state.files.len()))
+pub fn pulled_file_count(
+    paths: &VaultPaths,
+    kind: SpaceKind,
+    route: &str,
+) -> Result<usize, AppError> {
+    Ok(load_state(paths, kind, route)?.map_or(0, |state| state.files.len()))
 }
 
 pub(super) fn local_hash(bytes: &[u8]) -> String {

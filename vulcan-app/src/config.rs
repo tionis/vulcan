@@ -1454,7 +1454,7 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
         (
             "integrations.routes.<name>.connector",
             "outline",
-            &["outline", "silverbullet"][..],
+            &["outline", "silverbullet", "gitwiki"][..],
         ),
         (
             "integrations.routes.<name>.direction",
@@ -1585,6 +1585,40 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
             &[],
         );
     }
+    push(
+        "integrations.gitwiki.profiles.<name>",
+        ConfigValueKind::Object,
+        ConfigTargetSupport::SharedAndLocal,
+        Some("vulcan config set"),
+        None,
+        &[],
+    );
+    for key in [
+        "integrations.gitwiki.profiles.<name>.repository",
+        "integrations.gitwiki.profiles.<name>.branch",
+        "integrations.gitwiki.profiles.<name>.remote_root",
+        "integrations.gitwiki.profiles.<name>.query",
+        "integrations.gitwiki.profiles.<name>.permissions",
+        "integrations.gitwiki.profiles.<name>.remote_archive",
+        "integrations.gitwiki.profiles.<name>.commit_message",
+    ] {
+        push(
+            key,
+            ConfigValueKind::String,
+            ConfigTargetSupport::SharedAndLocal,
+            Some("vulcan config set"),
+            None,
+            &[],
+        );
+    }
+    push(
+        "integrations.gitwiki.profiles.<name>.push",
+        ConfigValueKind::Boolean,
+        ConfigTargetSupport::SharedAndLocal,
+        Some("vulcan config set"),
+        None,
+        &[],
+    );
     push(
         "site.profiles.<name>",
         ConfigValueKind::Object,

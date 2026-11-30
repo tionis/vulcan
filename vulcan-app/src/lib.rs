@@ -67,6 +67,7 @@ pub mod execution;
 pub mod export;
 pub mod folder_notes;
 pub mod git_ops;
+pub mod gitwiki;
 pub mod helix_config;
 pub mod inbox;
 pub mod integrations;

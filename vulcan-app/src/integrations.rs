@@ -5,6 +5,7 @@ pub mod publication;
 pub mod run;
 pub mod webhook;
 
+use crate::silverbullet::SpaceKind;
 use crate::{device_state, AppError};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -409,7 +410,7 @@ pub fn route_status(
         .routes
         .get(name)
         .ok_or_else(|| AppError::operation(format!("unknown integration route `{name}`")))?;
-    if route.connector == IntegrationConnectorConfig::SilverBullet {
+    if let Some(kind) = space_kind(route.connector) {
         return Ok(RouteStatusReport {
             route: name.to_string(),
             enabled: route.enabled,
@@ -417,7 +418,7 @@ pub fn route_status(
             authority: route.authority,
             schedule: route.schedule.clone(),
             runtime: load_route_runtime_state(paths, name)?,
-            binding_count: crate::silverbullet::pulled_file_count(paths, name)?,
+            binding_count: crate::silverbullet::pulled_file_count(paths, kind, name)?,
             conflicts: None,
         });
     }
@@ -540,6 +541,7 @@ fn validate_route(
         IntegrationConnectorConfig::Webcal
         | IntegrationConnectorConfig::Caldav
         | IntegrationConnectorConfig::Carddav => return,
+        IntegrationConnectorConfig::GitWiki => "Git wiki",
     };
     if route.profile.trim().is_empty() {
         error(
@@ -583,6 +585,11 @@ fn validate_route(
         IntegrationConnectorConfig::Webcal
         | IntegrationConnectorConfig::Caldav
         | IntegrationConnectorConfig::Carddav => return,
+        IntegrationConnectorConfig::GitWiki => {
+            if !validate_gitwiki_route(config, name, route, diagnostics) {
+                return;
+            }
+        }
     }
 
     if route.direction.pulls() {
@@ -602,7 +609,10 @@ fn validate_route(
             ),
         }
     }
-    if route.max_depth.is_some() && route.remote_roots.is_empty() {
+    if route.max_depth.is_some()
+        && route.remote_roots.is_empty()
+        && space_kind(route.connector).is_none()
+    {
         error(
             diagnostics,
             name,
@@ -1005,19 +1015,109 @@ fn validate_silverbullet_route(
         "SILVERBULLET_TOKEN",
         diagnostics,
     );
-    if let Some(root) = profile.remote_root.as_deref() {
-        let root = root.trim_matches('/');
-        if !root.is_empty()
-            && (!crate::silverbullet::is_safe_space_path(root)
-                || crate::silverbullet::is_space_control_path(root))
-        {
+    validate_space_route(
+        SpaceKind::SilverBullet,
+        name,
+        route,
+        &SpaceRouteFields {
+            remote_root: profile.remote_root.as_deref(),
+            query: profile.query.as_deref(),
+            remote_archive: profile.remote_archive.as_deref(),
+        },
+        diagnostics,
+    );
+    true
+}
+
+/// A Git wiki route: a valid profile, then the rules every folder route
+/// shares.
+fn validate_gitwiki_route(
+    config: &VaultConfig,
+    name: &str,
+    route: &IntegrationRouteConfig,
+    diagnostics: &mut Vec<RouteDiagnostic>,
+) -> bool {
+    let Some(profile) = config.integrations.gitwiki.profiles.get(&route.profile) else {
+        error(
+            diagnostics,
+            name,
+            "profile",
+            format!("Git wiki profile `{}` does not exist", route.profile),
+        );
+        return false;
+    };
+    match profile.repository.as_deref() {
+        None | Some("") => error(
+            diagnostics,
+            name,
+            "profile.repository",
+            "Git wiki route profile requires `repository`",
+        ),
+        Some(repository) => {
+            if let Err(problem) = crate::gitwiki::validate_repository(repository) {
+                error(diagnostics, name, "profile.repository", problem);
+            }
+        }
+    }
+    if let Some(branch) = profile.branch.as_deref() {
+        if !crate::gitwiki::valid_branch(branch) {
             error(
                 diagnostics,
                 name,
-                "profile.remote_root",
-                "`remote_root` must be a relative space folder outside `Library/` and hidden folders",
+                "profile.branch",
+                format!("`{branch}` is not a branch name Vulcan will use"),
             );
         }
+    }
+    validate_space_route(
+        SpaceKind::GitWiki,
+        name,
+        route,
+        &SpaceRouteFields {
+            remote_root: profile.remote_root.as_deref(),
+            query: profile.query.as_deref(),
+            remote_archive: profile.remote_archive.as_deref(),
+        },
+        diagnostics,
+    );
+    true
+}
+
+/// What a folder route's profile chooses, whichever connector it is for.
+struct SpaceRouteFields<'a> {
+    remote_root: Option<&'a str>,
+    query: Option<&'a str>,
+    remote_archive: Option<&'a str>,
+}
+
+/// The rules every folder route (SilverBullet or Git wiki) follows: safe
+/// remote folders, an authority that fits the direction, a `local_root` to
+/// push from, a valid query, and folder-level selection only.
+#[allow(clippy::too_many_lines)]
+fn validate_space_route(
+    kind: SpaceKind,
+    name: &str,
+    route: &IntegrationRouteConfig,
+    fields: &SpaceRouteFields<'_>,
+    diagnostics: &mut Vec<RouteDiagnostic>,
+) {
+    let label = kind.label();
+    let unsafe_folder = |folder: &str| {
+        let folder = folder.trim_matches('/');
+        !folder.is_empty()
+            && (!crate::silverbullet::is_safe_space_path(folder) || kind.is_control_path(folder))
+    };
+    let folder_rule = match kind {
+        SpaceKind::SilverBullet => "a relative space folder outside `Library/` and hidden folders",
+        SpaceKind::GitWiki => "a relative repository folder outside hidden folders",
+    };
+    if fields.remote_root.is_some_and(unsafe_folder) {
+        error(
+            diagnostics,
+            name,
+            "profile.remote_root",
+            format!("`remote_root` must be {folder_rule}"),
+        );
     }
     match (route.direction, route.authority) {
         (IntegrationRouteDirectionConfig::Mirror, IntegrationRouteAuthorityConfig::Review) => {
@@ -1026,7 +1126,7 @@ fn validate_silverbullet_route(
                     diagnostics,
                     name,
                     "missing_policy",
-                    "a SilverBullet mirror route needs `missing_policy = \"archive\"`, or a page deleted in the space would be published again from the retained note",
+                    format!("a {label} mirror route needs `missing_policy = \"archive\"`, or a page deleted remotely would be published again from the retained note"),
                 );
             }
         }
@@ -1034,19 +1134,19 @@ fn validate_silverbullet_route(
             diagnostics,
             name,
             "authority",
-            "a SilverBullet mirror route takes `authority = \"review\"`: overlapping edits stop for review instead of either side winning",
+            format!("a {label} mirror route takes `authority = \"review\"`: overlapping edits stop for review instead of either side winning"),
         ),
         (IntegrationRouteDirectionConfig::Pull, IntegrationRouteAuthorityConfig::Local) => error(
             diagnostics,
             name,
             "authority",
-            "a SilverBullet pull route takes `authority = \"remote\"` or `\"review\"`",
+            format!("a {label} pull route takes `authority = \"remote\"` or `\"review\"`"),
         ),
         (IntegrationRouteDirectionConfig::Push, IntegrationRouteAuthorityConfig::Remote) => error(
             diagnostics,
             name,
             "authority",
-            "a SilverBullet push route takes `authority = \"local\"` or `\"review\"`; it never overwrites pages edited in the space",
+            format!("a {label} push route takes `authority = \"local\"` or `\"review\"`; it never overwrites pages edited remotely"),
         ),
         _ => {}
     }
@@ -1060,10 +1160,10 @@ fn validate_silverbullet_route(
                 diagnostics,
                 name,
                 "local_root",
-                "a SilverBullet push route requires a non-internal relative `local_root`; its layout becomes the space folder's",
+                format!("a {label} push route requires a non-internal relative `local_root`; its layout becomes the remote folder's"),
             );
         }
-        if let Some(query) = profile.query.as_deref() {
+        if let Some(query) = fields.query {
             if let Err(message) = QueryAst::from_dsl(query) {
                 error(
                     diagnostics,
@@ -1074,19 +1174,13 @@ fn validate_silverbullet_route(
             }
         }
     }
-    if let Some(archive) = profile.remote_archive.as_deref() {
-        let archive = archive.trim_matches('/');
-        if !archive.is_empty()
-            && (!crate::silverbullet::is_safe_space_path(archive)
-                || crate::silverbullet::is_space_control_path(archive))
-        {
-            error(
-                diagnostics,
-                name,
-                "profile.remote_archive",
-                "`remote_archive` must be a relative space folder outside `Library/` and hidden folders",
-            );
-        }
+    if fields.remote_archive.is_some_and(unsafe_folder) {
+        error(
+            diagnostics,
+            name,
+            "profile.remote_archive",
+            format!("`remote_archive` must be {folder_rule}"),
+        );
     }
     for (field, unsupported) in [
         ("remote_roots", !route.remote_roots.is_empty()),
@@ -1098,7 +1192,7 @@ fn validate_silverbullet_route(
                 diagnostics,
                 name,
                 field,
-                "SilverBullet routes select their folder with the profile's `remote_root` and `excluded_documents`",
+                format!("{label} routes select their folder with the profile's `remote_root` and `excluded_documents`"),
             );
         }
     }
@@ -1108,11 +1202,24 @@ fn validate_silverbullet_route(
                 diagnostics,
                 name,
                 "excluded_documents",
-                format!("`{excluded}` is not a relative space path"),
+                format!("`{excluded}` is not a relative remote path"),
             );
         }
     }
-    true
+}
+
+/// The folder engine behind a connector; `None` for Outline, whose routes
+/// bind documents rather than files, and for read-only reference sources.
+#[must_use]
+pub fn space_kind(connector: IntegrationConnectorConfig) -> Option<SpaceKind> {
+    match connector {
+        IntegrationConnectorConfig::Outline
+        | IntegrationConnectorConfig::Webcal
+        | IntegrationConnectorConfig::Caldav
+        | IntegrationConnectorConfig::Carddav => None,
+        IntegrationConnectorConfig::SilverBullet => Some(SpaceKind::SilverBullet),
+        IntegrationConnectorConfig::GitWiki => Some(SpaceKind::GitWiki),
+    }
 }
 
 fn validate_archive_policy(
@@ -1842,6 +1949,65 @@ mod tests {
         route.remote_roots.clear();
         config.integrations.routes.insert("garden".into(), route);
         config
+    }
+
+    #[test]
+    fn gitwiki_routes_validate_their_repository_and_shape() {
+        let mut config = VaultConfig::default();
+        config.integrations.gitwiki.profiles.insert(
+            "team".into(),
+            vulcan_core::config::GitWikiProfileConfig {
+                repository: Some("https://forge.example/team/wiki.git".into()),
+                remote_root: Some("docs".into()),
+                ..Default::default()
+            },
+        );
+        let mut route = route("Wiki");
+        route.connector = IntegrationConnectorConfig::GitWiki;
+        route.profile = "team".into();
+        route.direction = IntegrationRouteDirectionConfig::Push;
+        route.authority = IntegrationRouteAuthorityConfig::Local;
+        route.remote_roots.clear();
+        config.integrations.routes.insert("team".into(), route);
+        assert!(
+            validate_routes(&config).valid,
+            "{:?}",
+            validate_routes(&config)
+        );
+        let dir = tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path());
+        initialize_vulcan_dir(&paths).unwrap();
+        assert_eq!(
+            super::route_status(&paths, &config, "team")
+                .map(|status| status.binding_count)
+                .ok(),
+            Some(0)
+        );
+
+        let profile = config
+            .integrations
+            .gitwiki
+            .profiles
+            .get_mut("team")
+            .unwrap();
+        profile.repository = Some("https://user:secret@forge.example/wiki.git".into());
+        profile.branch = Some("../main".into());
+        profile.remote_root = Some(".git".into());
+        let route = config.integrations.routes.get_mut("team").unwrap();
+        route.authority = IntegrationRouteAuthorityConfig::Remote;
+        route.max_depth = Some(2);
+        assert_eq!(
+            fields(&validate_routes(&config)),
+            [
+                "profile.repository",
+                "profile.branch",
+                "profile.remote_root",
+                "authority",
+                "max_depth"
+            ]
+        );
+        config.integrations.gitwiki.profiles.clear();
+        assert_eq!(fields(&validate_routes(&config)), ["profile"]);
     }
 
     fn fields(report: &RouteValidationReport) -> Vec<&str> {

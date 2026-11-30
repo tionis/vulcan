@@ -289,7 +289,7 @@ fn run_route_job(
             if pull.applied { "" } else { " planned" }
         );
     }
-    if let Some(pull) = &report.silverbullet_pull {
+    if let Some(pull) = &report.folder_pull {
         let _ = write!(
             summary,
             ": pull {} change(s){}",
@@ -297,11 +297,11 @@ fn run_route_job(
             if pull.applied { "" } else { " planned" }
         );
     }
-    if let Some(push) = &report.silverbullet_push {
+    if let Some(push) = &report.folder_push {
         let _ = write!(
             summary,
             "{} push {} change(s){}",
-            if report.silverbullet_pull.is_some() {
+            if report.folder_pull.is_some() {
                 ";"
             } else {
                 ":"

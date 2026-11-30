@@ -42423,3 +42423,147 @@ missing_archive = "Archive/Garden"
         "{settled}"
     );
 }
+
+#[test]
+fn gitwiki_routes_mirror_a_vault_folder_with_a_wiki_repository() {
+    let temp = TempDir::new().unwrap();
+    let git = |directory: &Path, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(directory)
+            .args([
+                "-c",
+                "user.name=Tester",
+                "-c",
+                "user.email=tester@example.invalid",
+            ])
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    // A wiki with one page, and someone else's clone of it.
+    let bare = temp.path().join("wiki.git");
+    fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--quiet", "--bare", "-b", "main"]);
+    git(
+        temp.path(),
+        &["clone", "--quiet", bare.to_str().unwrap(), "editor"],
+    );
+    let editor = temp.path().join("editor");
+    git(&editor, &["checkout", "--quiet", "-B", "main"]);
+    fs::create_dir_all(editor.join("docs")).unwrap();
+    fs::write(editor.join("docs/Remote.md"), "# Remote\none\ntwo\nthree\n").unwrap();
+    git(&editor, &["add", "--all"]);
+    git(&editor, &["commit", "--quiet", "-m", "seed"]);
+    git(&editor, &["push", "--quiet", "origin", "main"]);
+
+    let vault_root = temp.path().join("vault");
+    fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+    fs::create_dir_all(vault_root.join("Wiki")).unwrap();
+    fs::write(vault_root.join("Wiki/Local.md"), "# Local\n").unwrap();
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        format!(
+            r#"
+[integrations.gitwiki.profiles.team]
+repository = "{}"
+remote_root = "docs"
+commit_message = "Sync from the vault"
+
+[integrations.routes.team]
+connector = "gitwiki"
+profile = "team"
+direction = "mirror"
+authority = "review"
+local_root = "Wiki"
+missing_policy = "archive"
+missing_archive = "Archive/Wiki"
+"#,
+            bare.display()
+        ),
+    )
+    .unwrap();
+    let root = vault_root.to_str().unwrap();
+    let vulcan = |args: &[&str]| {
+        Command::cargo_bin("vulcan")
+            .unwrap()
+            .args(["--vault", root])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let run = || {
+        let output = vulcan(&["integration", "run", "team"]);
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).to_string()
+    };
+    let published = |path: &str| {
+        git(&editor, &["pull", "--quiet", "--rebase", "origin", "main"]);
+        fs::read_to_string(editor.join(path)).ok()
+    };
+
+    let validated = vulcan(&["integration", "validate"]);
+    assert!(
+        validated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&validated.stdout)
+    );
+
+    let first = run();
+    assert!(first.contains("Git wiki branch main"), "{first}");
+    assert_eq!(
+        fs::read_to_string(vault_root.join("Wiki/Remote.md")).unwrap(),
+        "# Remote\none\ntwo\nthree\n"
+    );
+    assert_eq!(published("docs/Local.md").unwrap(), "# Local\n");
+
+    // Separate edits on both sides end up on both sides.
+    fs::write(editor.join("docs/Remote.md"), "# Remote\none\ntwo\nTHREE\n").unwrap();
+    git(&editor, &["commit", "--quiet", "-am", "edit"]);
+    git(&editor, &["push", "--quiet", "origin", "main"]);
+    fs::write(
+        vault_root.join("Wiki/Remote.md"),
+        "# Remote\nONE\ntwo\nthree\n",
+    )
+    .unwrap();
+    run();
+    assert_eq!(
+        fs::read_to_string(vault_root.join("Wiki/Remote.md")).unwrap(),
+        "# Remote\nONE\ntwo\nTHREE\n"
+    );
+    assert_eq!(
+        published("docs/Remote.md").unwrap(),
+        "# Remote\nONE\ntwo\nTHREE\n"
+    );
+
+    // A repeat changes nothing and commits nothing.
+    let settled = run();
+    assert!(
+        settled.contains("0 created, 0 updated, 0 merged"),
+        "{settled}"
+    );
+    let log = std::process::Command::new("git")
+        .current_dir(&editor)
+        .args(["log", "--format=%s", "origin/main"])
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&log.stdout).to_string();
+    assert_eq!(log.matches("Sync from the vault").count(), 2, "{log}");
+
+    // Removing the note archives its page in the wiki.
+    fs::remove_file(vault_root.join("Wiki/Local.md")).unwrap();
+    run();
+    assert!(published("docs/Local.md").is_none());
+    assert_eq!(published("docs/_archive/Local.md").unwrap(), "# Local\n");
+}

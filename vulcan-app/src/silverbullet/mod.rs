@@ -242,6 +242,12 @@ pub struct SpaceDiagnostic {
 /// The file operations a SilverBullet route needs. [`HttpSpaceClient`]
 /// talks to a server; [`MemorySpace`] stands in for one in tests.
 pub trait SpaceApi {
+    /// What kind of remote this is, which decides its path rules,
+    /// transforms, and where its route state lives.
+    fn kind(&self) -> SpaceKind {
+        SpaceKind::SilverBullet
+    }
+
     /// The server's release (`X-Server-Version` from `/.ping`), already
     /// checked against [`SUPPORTED_SERIES`].
     ///
@@ -284,6 +290,55 @@ pub trait SpaceApi {
     ///
     /// [`SpaceError::PreconditionFailed`] when it changed.
     fn delete(&self, path: &str, revision: &str) -> Result<(), SpaceError>;
+}
+
+/// The kinds of remote folder the pull, push, and mirror engines work
+/// against through [`SpaceApi`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum SpaceKind {
+    /// A SilverBullet 3.0 space over its HTTP file API.
+    #[serde(rename = "silverbullet")]
+    SilverBullet,
+    /// A clone of a Git-backed wiki (`crate::gitwiki`).
+    #[serde(rename = "gitwiki")]
+    GitWiki,
+}
+
+impl SpaceKind {
+    /// The name people know the system by, for messages.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SilverBullet => "SilverBullet",
+            Self::GitWiki => "Git wiki",
+        }
+    }
+
+    /// The folder of the operational state directory route state lives in.
+    #[must_use]
+    pub(crate) fn state_dir(self) -> &'static str {
+        match self {
+            Self::SilverBullet => "silverbullet",
+            Self::GitWiki => "gitwiki",
+        }
+    }
+
+    /// Whether pages pass through the SilverBullet admonition and callout
+    /// transforms; a Git wiki's pages are kept byte for byte.
+    #[must_use]
+    pub(crate) fn transforms(self) -> bool {
+        self == Self::SilverBullet
+    }
+
+    /// Files a route leaves alone: see [`is_space_control_path`] for
+    /// SilverBullet; hidden files and folders in a Git wiki.
+    #[must_use]
+    pub fn is_control_path(self, path: &str) -> bool {
+        match self {
+            Self::SilverBullet => is_space_control_path(path),
+            Self::GitWiki => path.split('/').any(|segment| segment.starts_with('.')),
+        }
+    }
 }
 
 /// The content revision SilverBullet reports for `bytes`: lowercase hex

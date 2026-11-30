@@ -17,7 +17,7 @@ use super::state::{
     RouteState, STATE_VERSION,
 };
 use super::transform::transform_inbound;
-use super::{is_space_control_path, SpaceApi, SpaceDiagnostic, SpaceError, SpaceFileMeta};
+use super::{SpaceApi, SpaceDiagnostic, SpaceError, SpaceFileMeta, SpaceKind};
 use crate::AppError;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -109,6 +109,8 @@ pub struct SpacePullAction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SpacePullReport {
     pub route: String,
+    /// What the remote is.
+    pub system: SpaceKind,
     pub space_url: String,
     pub server_version: String,
     pub dry_run: bool,
@@ -265,6 +267,7 @@ struct Plan {
 }
 
 fn selected_listing(
+    kind: SpaceKind,
     listing: Vec<SpaceFileMeta>,
     request: &SpacePullRequest<'_>,
 ) -> Result<Vec<SpaceFileMeta>, AppError> {
@@ -272,8 +275,8 @@ fn selected_listing(
         .into_iter()
         .filter(|file| {
             relative_to_root(&file.name, request.remote_root).is_some_and(|relative| {
-                !is_space_control_path(relative)
-                    && !is_space_control_path(&file.name)
+                !kind.is_control_path(relative)
+                    && !kind.is_control_path(&file.name)
                     && !is_excluded(&file.name, request.excluded)
             })
         })
@@ -299,7 +302,8 @@ fn plan_pull(
     request: &SpacePullRequest<'_>,
     server_version: String,
 ) -> Result<Plan, AppError> {
-    let state = load_state(paths, request.route)?.unwrap_or_else(|| RouteState {
+    let kind = space.kind();
+    let state = load_state(paths, kind, request.route)?.unwrap_or_else(|| RouteState {
         version: STATE_VERSION,
         space_url: request.space_url.to_string(),
         server_version: server_version.clone(),
@@ -314,9 +318,10 @@ fn plan_pull(
             ),
         ));
     }
-    let listing = selected_listing(space.list()?, request)?;
+    let listing = selected_listing(kind, space.list()?, request)?;
     let mut report = SpacePullReport {
         route: request.route.to_string(),
+        system: kind,
         space_url: request.space_url.to_string(),
         server_version,
         dry_run: request.dry_run,
@@ -405,7 +410,11 @@ fn plan_pull(
         }
         let page_text = if is_page(&file.name) {
             if let Ok(text) = std::str::from_utf8(&remote.bytes) {
-                Some(transform_inbound(&file.name, text, &mut report.diagnostics))
+                Some(if kind.transforms() {
+                    transform_inbound(&file.name, text, &mut report.diagnostics)
+                } else {
+                    text.to_string()
+                })
             } else {
                 report.diagnostics.push(SpaceDiagnostic {
                     path: file.name.clone(),
@@ -499,7 +508,7 @@ fn plan_pull(
             }
             (Some(mapping), Some(local_bytes)) => {
                 let base = match (&mapping.base, &page_text) {
-                    (Some(hash), Some(_)) => load_base(paths, request.route, hash)?,
+                    (Some(hash), Some(_)) => load_base(paths, kind, request.route, hash)?,
                     _ => None,
                 };
                 match (base, page_text.as_deref(), std::str::from_utf8(local_bytes)) {
@@ -681,6 +690,7 @@ pub fn pull_space(
     request: &SpacePullRequest<'_>,
     authorize_write: &dyn Fn(&str) -> Result<(), AppError>,
 ) -> Result<SpacePullReport, AppError> {
+    let kind = space.kind();
     let server_version = space.server_version()?;
     let Plan {
         mut report,
@@ -702,7 +712,7 @@ pub fn pull_space(
     }
     let _write_lock =
         vulcan_core::write_lock::acquire_write_lock(paths).map_err(AppError::operation)?;
-    let recheck = selected_listing(space.list()?, request)?;
+    let recheck = selected_listing(kind, space.list()?, request)?;
     if !same_listing(&listing, &recheck) {
         return Err(AppError::operation_with_code(
             "listing_changed",
@@ -759,7 +769,7 @@ pub fn pull_space(
                     written = true;
                 }
                 let base = base_text
-                    .map(|text| store_base(paths, request.route, &text))
+                    .map(|text| store_base(paths, kind, request.route, &text))
                     .transpose()?;
                 state.files.insert(
                     remote.name.clone(),
@@ -822,7 +832,7 @@ pub fn pull_space(
             }
         }
     }
-    save_state(paths, request.route, &state)?;
+    save_state(paths, kind, request.route, &state)?;
     if written {
         vulcan_core::scan::scan_vault_unlocked(paths, vulcan_core::ScanMode::Incremental)
             .map_err(AppError::operation)?;
@@ -919,7 +929,10 @@ mod tests {
             .diagnostics
             .iter()
             .any(|diagnostic| diagnostic.kind == "admonition"));
-        assert_eq!(pulled_file_count(&paths, "garden").unwrap(), 2);
+        assert_eq!(
+            pulled_file_count(&paths, SpaceKind::SilverBullet, "garden").unwrap(),
+            2
+        );
 
         let again = pull(&paths, &space, &request(&excluded));
         assert_eq!(again.unchanged, 2);
@@ -1042,7 +1055,10 @@ mod tests {
             local(&paths, "Imported/Garden/Edited.md").unwrap(),
             "mine\n"
         );
-        assert_eq!(pulled_file_count(&paths, "garden").unwrap(), 1);
+        assert_eq!(
+            pulled_file_count(&paths, SpaceKind::SilverBullet, "garden").unwrap(),
+            1
+        );
     }
 
     #[test]
@@ -1123,7 +1139,8 @@ mod tests {
             Some("silverbullet_state_invalid")
         );
         std::fs::write(
-            crate::device_state::path(&paths, &state_relative("garden")).unwrap(),
+            crate::device_state::path(&paths, &state_relative(SpaceKind::SilverBullet, "garden"))
+                .unwrap(),
             "{not json",
         )
         .unwrap();
