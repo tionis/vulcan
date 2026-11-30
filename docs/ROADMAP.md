@@ -7190,7 +7190,8 @@ Done (2026-11-30):
 
 - [ ] Grow the daemon's `tasks.ics` into a read-only agenda feed (tasks, daily-note events, calendars, birthdays) with the existing feed-token model.
 - [ ] Add a person panel and an agenda view to the companion plugin: desktop over loopback first. Remote use goes through the documented path-limited HTTPS proxy with a read-only `vat_` token, never the companion credential.
-- [ ] Add a `vulcan doctor` check for DAV credentials in synced plugin settings. Also add diagnostics when more than one tool writes VTODO to the same collection.
+- [x] Add a `vulcan doctor` check for DAV credentials in synced plugin settings. Also add diagnostics when more than one tool writes VTODO to the same collection.
+  - Done (2026-11-30): `vulcan doctor` reports `plugin_settings` (`vulcan_core::pim::plugin_settings`): plaintext CalDAV passwords and Google/Microsoft tokens in a plugin's `data.json`, and a task collection URL written by more than one tool (Full Calendar `caldavtasks` sources and CalDAV URLs in other plugins' settings, such as TaskNotes).
 
 #### 15.11.5 Write-through to remote collections
 

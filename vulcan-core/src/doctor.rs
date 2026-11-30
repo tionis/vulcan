@@ -81,6 +81,10 @@ pub struct DoctorReport {
     /// the original (`Note.sync-conflict-20261123-101500-ABCDEFG.md`). They
     /// are indexed like any file until someone merges and deletes them.
     pub sync_conflict_copies: Vec<String>,
+    /// Plugin settings that risk calendar data: DAV passwords or tokens in
+    /// `.obsidian/plugins/*/data.json`, which is usually synced, and one
+    /// collection's tasks written by more than one tool.
+    pub plugin_settings: Vec<DoctorDiagnosticIssue>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -97,6 +101,7 @@ pub struct DoctorSummary {
     pub orphan_assets: usize,
     pub html_links: usize,
     pub sync_conflict_copies: usize,
+    pub plugin_settings: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -166,7 +171,9 @@ pub fn doctor_vault(paths: &VaultPaths) -> Result<DoctorReport, DoctorError> {
 
     let Some(connection) = open_existing_cache(paths)? else {
         let copies = on_disk_paths.clone();
-        return Ok(empty_report(on_disk_paths).with_sync_conflict_copies(&copies));
+        return Ok(empty_report(on_disk_paths)
+            .with_sync_conflict_copies(&copies)
+            .with_plugin_settings(paths));
     };
 
     let indexed_documents = load_indexed_documents(&connection)?;
@@ -202,7 +209,8 @@ pub fn doctor_vault(paths: &VaultPaths) -> Result<DoctorReport, DoctorError> {
         orphan_assets,
         sections.html_links,
     )
-    .with_sync_conflict_copies(&on_disk_paths);
+    .with_sync_conflict_copies(&on_disk_paths)
+    .with_plugin_settings(paths);
     fill_issue_lines(paths, &mut report);
     Ok(report)
 }
@@ -410,6 +418,13 @@ impl DoctorReport {
         self
     }
 
+    fn with_plugin_settings(mut self, paths: &VaultPaths) -> Self {
+        self.plugin_settings =
+            crate::pim::plugin_settings::plugin_settings_issues(paths.vault_root());
+        self.summary.plugin_settings = self.plugin_settings.len();
+        self
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn new(
         unresolved_links: Vec<DoctorLinkIssue>,
@@ -438,6 +453,7 @@ impl DoctorReport {
                 orphan_assets: orphan_assets.len(),
                 html_links: html_links.len(),
                 sync_conflict_copies: 0,
+                plugin_settings: 0,
             },
             unresolved_links,
             ambiguous_links,
@@ -451,6 +467,7 @@ impl DoctorReport {
             orphan_assets,
             html_links,
             sync_conflict_copies: Vec::new(),
+            plugin_settings: Vec::new(),
         }
     }
 }
@@ -998,6 +1015,7 @@ mod tests {
                 orphan_assets: 0,
                 html_links: 0,
                 sync_conflict_copies: 0,
+                plugin_settings: 0,
             }
         );
     }
@@ -1028,6 +1046,7 @@ mod tests {
                     orphan_assets: 0,
                     html_links: 0,
                     sync_conflict_copies: 0,
+                    plugin_settings: 0,
                 },
                 "fixture {fixture} should be doctor-clean"
             );

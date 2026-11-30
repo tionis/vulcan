@@ -4482,6 +4482,7 @@ fn doctor_summary_has_issues(summary: &vulcan_core::DoctorSummary) -> bool {
         || summary.orphan_assets > 0
         || summary.html_links > 0
         || summary.sync_conflict_copies > 0
+        || summary.plugin_settings > 0
 }
 
 fn cli_search_mode(mode: SearchMode) -> vulcan_core::search::SearchMode {
@@ -8857,6 +8858,7 @@ fn print_doctor_report(
                 "- sync conflict copies: {}",
                 report.summary.sync_conflict_copies
             );
+            println!("- plugin settings: {}", report.summary.plugin_settings);
 
             if report.summary == zero_summary() {
                 println!("No issues found.");
@@ -8878,6 +8880,7 @@ fn print_doctor_report(
                 "Sync conflict copies (merge into the original, then delete)",
                 &report.sync_conflict_copies,
             );
+            print_diagnostic_section("Plugin settings", &report.plugin_settings);
             Ok(())
         }
         OutputFormat::Json => print_json(report),
@@ -10857,6 +10860,7 @@ fn zero_summary() -> vulcan_core::DoctorSummary {
         orphan_assets: 0,
         html_links: 0,
         sync_conflict_copies: 0,
+        plugin_settings: 0,
     }
 }
 

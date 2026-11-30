@@ -10,6 +10,7 @@ pub mod full_calendar;
 pub mod ical;
 pub mod identity;
 pub mod occurrences;
+pub mod plugin_settings;
 pub mod recurrence;
 pub mod replica;
 pub mod report;
