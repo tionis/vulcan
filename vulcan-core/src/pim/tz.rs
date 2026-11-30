@@ -160,8 +160,8 @@ pub fn lookup_iana(tzid: &str) -> Option<(String, TimeZone)> {
     None
 }
 
-/// Legacy IANA link names that older feeds still write and the bundled tzdb
-/// does not carry, with their canonical names.
+/// Legacy IANA link names that older feeds still write, with their canonical
+/// names. Some tzdb builds carry them as links and some do not.
 const LEGACY_NAMES: &[(&str, &str)] = &[
     ("America/Buenos_Aires", "America/Argentina/Buenos_Aires"),
     ("America/Godthab", "America/Nuuk"),
@@ -180,16 +180,20 @@ const LEGACY_NAMES: &[(&str, &str)] = &[
 ];
 
 fn get_zone(name: &str) -> Option<(String, TimeZone)> {
-    if let Ok(zone) = TimeZone::get(name) {
-        return Some((name.to_string(), zone));
-    }
-    let canonical = LEGACY_NAMES
+    // Legacy names first: some platforms' tzdb carries them as links and some
+    // do not, and the reported name must be the same everywhere.
+    if let Some(canonical) = LEGACY_NAMES
         .iter()
         .find(|(legacy, _)| legacy.eq_ignore_ascii_case(name))
-        .map(|(_, canonical)| *canonical)?;
-    TimeZone::get(canonical)
+        .map(|(_, canonical)| *canonical)
+    {
+        if let Ok(zone) = TimeZone::get(canonical) {
+            return Some((canonical.to_string(), zone));
+        }
+    }
+    TimeZone::get(name)
         .ok()
-        .map(|zone| (canonical.to_string(), zone))
+        .map(|zone| (name.to_string(), zone))
 }
 
 /// The IANA name CLDR maps a Windows zone name to.
