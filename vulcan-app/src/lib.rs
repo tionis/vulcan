@@ -33,6 +33,8 @@ mod credential_transport;
 mod device_state;
 mod durable_file;
 mod error;
+#[cfg(feature = "web")]
+mod http_retry;
 pub mod keyed_state;
 #[cfg(windows)]
 pub use vulcan_winacl as windows_acl;
@@ -122,6 +124,7 @@ pub mod scan;
 pub mod schedule_trust;
 pub mod schedules;
 pub mod serve;
+pub mod silverbullet;
 pub mod site;
 pub mod sync;
 pub mod sync_conflicts;
