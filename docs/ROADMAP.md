@@ -4933,6 +4933,13 @@ Features removed from Phase 9 sub-phases that need deeper research, depend on la
 
 Calendar integration should not be a TaskNotes-specific feature. It needs a holistic design covering how the vault and assistant interact with calendars in general — task scheduling, event creation from notes, daily note linkage, assistant-managed calendar entries.
 
+**Moved (2026-11-30):** designed and planned as [15.11 Calendars and contacts](#1511-calendars-and-contacts) with the contract [docs/specs/calendars-and-contacts.md](specs/calendars-and-contacts.md). Answers to the items below:
+
+- ICS feeds: `webcal` reference sources.
+- Authority: exactly one authority per collection.
+- Agents: the agenda, MCP surfaces and journaled write-through.
+- Google and Microsoft OAuth, and timeblocking, remain open: neither is part of 15.11.
+
 - [-] Research OAuth2 flows for Google Calendar and Microsoft Calendar — deferred from struck Phase 9.15.10 into a future calendar integration design
 - [-] Research ICS import/export and subscription feeds — deferred from struck Phase 9.15.10 into a future calendar integration design
 - [-] Define bidirectional sync semantics (vault-as-source-of-truth vs calendar-as-source-of-truth) — deferred from struck Phase 9.15.10 into a future calendar integration design
@@ -6979,7 +6986,7 @@ Use this subphase only when an entire SilverBullet space should behave as a file
 
 ### 15.1 Shared vocabulary, capability model, and ownership
 
-- [ ] Define four separate contracts and use the names consistently in code/docs: **sync backend** (replicates a working tree), **external document binding** (relates one local note to one remote object), **content route** (selects and moves logical content through the vault), and **connector** (implements one external system's capabilities).
+- [ ] Define five separate contracts and use the names consistently in code/docs: **sync backend** (replicates a working tree), **external document binding** (relates one local note to one remote object), **content route** (selects and moves logical content through the vault), **connector** (implements one external system's capabilities), and **reference source** (a read-only remote collection queried from a derived replica, never materialized or selected by outbound routes; design document §4.2, first used by 15.11).
 - [ ] Define a transport-neutral connector capability descriptor for enumerate/get/create/update/move/archive/delete, hierarchy, attachments, stable remote IDs, revisions/ETags, incremental cursors, link translation, content formats, and server-side search. Unsupported capabilities must fail explicitly rather than be approximated.
 - [ ] Define normalized `ExternalObject`, `ExternalRevision`, `ExternalAttachment`, `ConnectorError`, plan/action/report, and remote-link types in shared core/app contracts without importing async runtimes into `vulcan-core`.
 - [ ] Keep reusable synchronous planning, transformation, mapping, and direct-mode orchestration in `vulcan-app`; keep CLI parsing/rendering in `vulcan-cli`; keep async scheduling, webhook delivery, long-lived clients, and cancellation in `vulcan-daemon`.
@@ -7081,7 +7088,7 @@ Use this subphase only when an entire SilverBullet space should behave as a file
 - [ ] Define a capability-declared supervised external-tool adapter with explicit executable paths/argument templates, bounded execution, sanitized output, environment allowlists, permission profiles, cancellation, and structured status. Do not expose a generic unaudited shell hook through route configuration.
 - [ ] Add a signed webhook delivery/trigger system with bounded retries and a delivery log. Webhooks may invoke named routes or report route completion, but cannot bypass route planning, authorization, or secret policy.
 - [ ] Keep custom daemon endpoints mapped to a fixed registry of built-in or projected skill-command actions. Revisit a compiled Rust daemon-plugin trait only after connector and webhook contracts prove what extension points are actually needed.
-- [ ] Adapt later providers such as CardDAV/VCF Contacts to the same binding/route/state model after their local loss-aware interchange exists. Keep provider-specific identities and ETags durable, credentials device-local, and conflicts visible.
+- [ ] Adapt later providers such as CardDAV/VCF Contacts to the same binding/route/state model after their local loss-aware interchange exists. Keep provider-specific identities and ETags durable, credentials device-local, and conflicts visible. Calendars and contacts are planned in 15.11.
 - [ ] Keep Telegram and richer chat platform adapters as separate candidate interfaces over authenticated daemon tools/events. They are not part of the knowledge-connector completion gate and must not introduce connector-specific content stores.
 
 ### 15.10 Integration tests, rollout, and completion gate
@@ -7092,6 +7099,95 @@ Use this subphase only when an entire SilverBullet space should behave as a file
 - [ ] Verify CLI and daemon JSON parity, non-interactive operation, permission denial/filtering, feature-disabled behavior, auto-commit opt-in, secret/error sanitization, and deterministic plans across platforms and filesystem case/Unicode behavior.
 - [ ] Document current versus planned connector capabilities, setup, frontmatter bindings, route configuration, authority/deletion choices, conflict recovery, scheduling, security, and backup guidance. Do not claim generic bidirectional sync merely because a connector implements both pull and push.
 - [ ] Consider the shared hub foundation complete when at least one inbound route and one outbound route can be chained through an inspectable local vault revision, the HedgeDoc single-document binding use case works, and connector-specific state can be recovered without SQLite. Individual optional connectors remain independently claimable capabilities.
+
+### 15.11 Calendars and contacts
+
+**Contract:** [docs/specs/calendars-and-contacts.md](specs/calendars-and-contacts.md). Design document §4.2 defines the *reference source* concept this section builds on.
+
+**Goal:** Let a vault be where its owner, agents and the chat bot work with calendars and contacts, while phones, other people's apps and Obsidian keep using a real CalDAV/CardDAV server. Each collection has exactly one authority: remote collections are read as reference sources and changed only through journaled, conditional write-through; vault-authored events and people are published one-way. Server-neutral throughout.
+
+**Not in scope:** being a DAV server, relaying one remote system into another, CalDAV scheduling, and two-way merges of a collection or of person notes with vCards.
+
+**Replaces:** the deferred [Calendar integration research](#deferred-calendar-integration) entry. It extends 15.9's CardDAV item and builds on OBS.5.
+
+**Order:** 15.11.1 needs no network and comes first. Phases 15.11.2–15.11.4 then follow in order. 15.11.3's adapters can run in parallel at any time. 15.11.5 and 15.11.6 wait for an explicit go-ahead after 15.11.4.
+
+#### 15.11.1 Network-free core
+
+- [ ] Add a lossless iCalendar/vCard content-line layer in `vulcan-core`. It unfolds lines while keeping their byte spans, parses properties, parameters and vCard groups (including unknown ones), and edits by rewriting only touched lines and re-folding at 75 octets on UTF-8 boundaries. Untouched items must round-trip byte for byte.
+- [ ] Derive a typed projection from those lines: events, overrides and alarms; contacts with emails, phones, addresses, birthday and organization. Support vCard 3.0 and 4.0. Never index or rewrite `PHOTO`.
+- [ ] Add a jiff-native recurrence engine:
+  - full RFC 5545 RRULE: the BYxxx expand/limit table, BYSETPOS, WKST, COUNT and UNTIL;
+  - RDATE, EXDATE, RECURRENCE-ID overrides and RANGE=THISANDFUTURE, expanded in a bounded window;
+  - TZID resolution through IANA names, a Windows-zone table and VTIMEZONE evaluation;
+  - floating and all-day events as their own kinds.
+
+  No run-time dependency on `calcard`, `rrule` or `icalendar`; at most dev-dependency oracles.
+- [ ] Build the conformance corpus:
+  - the RFC 5545 §3.8.5.3 examples, and offline goldens from python-dateutil and ical4j;
+  - real Stalwart, Google, Apple and Outlook exports;
+  - DST gaps and overlaps, UTC versus local UNTIL;
+  - overrides crossing the window, cancelled overrides;
+  - Windows TZIDs, unmatched VTIMEZONEs, and limits on unbounded rules.
+- [ ] Add stateless `vulcan calendar inspect|expand <file.ics> [--from] [--to]` with JSON output: no source, cache or config.
+
+#### 15.11.2 Read-only reference sources and the agenda
+
+- [ ] Implement reference sources per design document §4.2:
+  - a per-source SQLite replica kept apart from `cache.db` (`.vulcan/pim/` on desktop, private state on Android);
+  - never selectable by outbound routes;
+  - results marked non-reproducible and excluded from snapshots, evaluated exports and 9.41 publication unless a profile names them.
+- [ ] Add a `webcal` source: conditional GET, a body cap, timeouts, bounded redirects, `webcal://` treated as HTTPS, and UID disambiguation inside the replica.
+- [ ] Add read-only `caldav` and `carddav` sources using a blocking client in `vulcan-app`:
+  - RFC 6764 discovery;
+  - `sync-collection` with multiget, handling invalid tokens and 507 paging;
+  - a CTag/ETag fallback;
+  - a periodic full href/ETag reconcile for tombstones the server failed to report;
+  - one pinned vCard version per address book.
+- [ ] Configure sources through `[integrations.profiles]` and `[[integrations.routes]]` with `authority = "remote"` (15.3). Endpoint overrides and credential references go in device-local config, and credentials in the environment or `vulcan-secrets`. Add `calendar list|refresh` and scheduled refresh through vault schedules; no connector-specific timer.
+- [ ] Extend `VaultAgenda` (`vulcan-app/src/agenda.rs`) with calendar events and vCard birthdays. Expose `calendar agenda`, `event show` and `contact search|show` on the CLI and MCP, and calendar and contact sources for DQL and Bases.
+- [ ] Add per-collection read/write scopes to permission profiles. Remote principals (MCP remotes, REST tokens) are denied calendar and contact collections unless named.
+- [ ] Test discovery, tokens, truncation, missing tombstones, replica deletion and refetch, and independence from `cache.db`. Also test permission denial and publication exclusion, in CI against Stalwart and Radicale.
+
+#### 15.11.3 Linking, materialization and vault-native records
+
+- [ ] Use 15.2 `reference` bindings (source + UID, plus RECURRENCE-ID for one occurrence) to link notes to remote items. A vanished item yields a diagnostic. Match contacts by email address, then name, with ambiguity diagnostics, and show backlinks in both directions.
+- [ ] Add "meeting note from event": an explicit, import-once note with the binding, the time, and attendees resolved to `[[Person]]` links. Expose it on the CLI, MCP and the chat bot.
+- [ ] Define mdbase-typed native event and person schemas with plain keys. Vault-owned events are single or use a simple RRULE without overrides.
+- [ ] Add a Full Calendar Remastered adapter for its local event notes (flat and `rrule` shapes, child override notes, filename identity). Also add a settings importer that brings over source URLs and names, never credentials, and warns when a published collection would show twice.
+- [ ] Connect OBS.5's VCF Contacts adapter to the person schema and to contact linking.
+
+#### 15.11.4 Read-only views
+
+- [ ] Grow the daemon's `tasks.ics` into a read-only agenda feed (tasks, daily-note events, calendars, birthdays) with the existing feed-token model.
+- [ ] Add a person panel and an agenda view to the companion plugin: desktop over loopback first. Remote use goes through the documented path-limited HTTPS proxy with a read-only `vat_` token, never the companion credential.
+- [ ] Add a `vulcan doctor` check for DAV credentials in synced plugin settings. Also add diagnostics when more than one tool writes VTODO to the same collection.
+
+#### 15.11.5 Write-through to remote collections
+
+- [ ] Add a journaled route action:
+  - Vulcan generates the UID and derives the href from it;
+  - the pending action is recorded under `.vulcan/integrations/<route>/` before mutation;
+  - `If-None-Match: *` on create and `If-Match` on edit;
+  - after a 412, refetch and re-apply only if the touched properties are unchanged;
+  - re-GET after every write;
+  - synchronous and online only, with no offline queue.
+- [ ] First slice: create non-recurring events without attendees, and edit allowlisted contact properties. Grouped vCard properties move with their siblings.
+- [ ] Then patch edits to events: summary, time, location and description. Bump `SEQUENCE` on time changes, update `DTSTAMP` and `LAST-MODIFIED`, and add a `VTIMEZONE` for a new TZID. Refuse:
+  - writes to events with `ORGANIZER` or `ATTENDEE`;
+  - time edits on `RRULE` or `RECURRENCE-ID` items;
+  - alarm edits.
+- [ ] Gate writes with per-collection write scopes and a mandatory dry-run preview on agent surfaces. Test 412 races, retried creates, scheduling refusals and vCard dialects.
+
+#### 15.11.6 Publication of vault-owned collections
+
+- [ ] Publish vault-owned events and people one-way into a Vulcan-owned calendar or address book with `authority = "local"`, reusing the Outline publication model:
+  - durable mappings and pending creates;
+  - `owner_device`;
+  - UIDs derived from note identity, so a lost mapping re-adopts rather than duplicates.
+
+  Prefer the agenda feed when a feed is enough.
+- [ ] Require a server-side read-only ACL where available, and otherwise fail-closed drift detection on established mappings.
 
 ---
 
@@ -9263,7 +9359,7 @@ The mdbase event/action interoperability, durable runtime, workflow execution, p
 - [ ] Treat avatars as normal resolved attachments: validate containment and existence, copy/embed them deterministically on import/export where requested, and reuse attachment move/export/publication policies.
 - [ ] Keep contact notes ordinary Markdown/frontmatter so existing query, Bases, Dataview, search, export, and graph operations work without a special runtime.
 - [ ] Test single and multi-card files, organization/group cards, repeated fields, quoted-printable/base64 or explicitly unsupported encodings, folded lines, malformed cards, UID/path collisions, avatars, unknown fields, deterministic output, and import-export-import round trips.
-- [ ] Defer CardDAV synchronization, remote conflict resolution, address-book discovery, and scheduled refresh to the daemon integration boundary in Phases 12/15.
+- [ ] Defer CardDAV synchronization, remote conflict resolution, address-book discovery, and scheduled refresh to 15.11, which reads address books as reference sources and links them to the person schema.
 
 #### OBS.6 Asset Localizer with a Local Images Plus adapter
 
@@ -9319,7 +9415,7 @@ The mdbase event/action interoperability, durable runtime, workflow execution, p
 
 - **Seafile and general vault synchronization:** implement in Phase 12 after the daemon and conflict/versioning contracts exist. Prefer a supervised standalone Seafile client or reusable sync engine over duplicating Seafile's protocol in `vulcan-core`.
 - **Virtual or remote vault storage:** do not retrofit as OBS compatibility work. The initial daemon keeps a materialized local vault as canonical. Revisit a `VaultStorage` boundary only for a concrete embedded deployment and only if it can provide coherent snapshots, safe enumeration, atomic writes/renames, locking, metadata, change notifications, and a fully rebuildable local cache.
-- **CardDAV and contact synchronization:** defer to Phases 12/15; OBS.5 covers deterministic local Markdown/vCard interchange only.
+- **CardDAV and contact synchronization:** planned in 15.11; OBS.5 covers deterministic local Markdown/vCard interchange only.
 - **Editor-only compatibility:** Wikilink Types and @ Symbol autocomplete, Auto Link Title paste interception, LanguageTool inline feedback, contact forms/actions, and other cursor/clipboard/command-palette behavior belong in Phase 14.
 - **HedgeDoc live/bidirectional synchronization:** remain delegated to HedgeSync. A later daemon integration may supervise its CLI as an external process, but HedgeDoc content must not become a second Vulcan cache or an implicit input to unrelated publication flows.
 
