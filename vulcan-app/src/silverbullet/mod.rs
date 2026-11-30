@@ -470,7 +470,14 @@ mod tests {
 
     #[test]
     fn only_reviewed_release_series_are_accepted() {
-        for version in ["3.0.0", "3.0.7", "v3.0.1", "3.0.0-rc.1"] {
+        for version in [
+            "3.0.0",
+            "3.0.7",
+            "v3.0.1",
+            "3.0.0-rc.1",
+            // What a 3.0.1 release binary reports in `x-server-version`.
+            "3.0.1-0-g1a4e3ad6-2026-11-26T10-51-36Z",
+        ] {
             assert_eq!(check_server_version(version), Ok(()), "{version}");
         }
         for version in ["2.6.1", "3.1.0", "4.0.0", "", "dev", "3", "3.x.0"] {
