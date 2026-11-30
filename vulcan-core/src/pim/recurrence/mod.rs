@@ -7,5 +7,8 @@
 pub mod expand;
 pub mod rule;
 
+#[cfg(test)]
+mod corpus_tests;
+
 pub use expand::{expand, Bounds, Expansion, Truncation};
 pub use rule::{Frequency, Rule, WeekdayNum};
