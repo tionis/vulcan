@@ -12,6 +12,12 @@ const {
 } = require("obsidian");
 const { VulcanCompanionClient } = require("./protocol");
 const {
+  AGENDA_VIEW,
+  PERSON_VIEW,
+  VulcanAgendaView,
+  VulcanPersonView,
+} = require("./views");
+const {
   DEFAULT_SETTINGS,
   SaveSyncCoordinator,
   SyncFailureAlertTracker,
@@ -62,6 +68,24 @@ module.exports = class VulcanCompanionPlugin extends Plugin {
     });
     this.addSettingTab(new VulcanSettingTab(this.app, this));
 
+    this.registerView(AGENDA_VIEW, (leaf) => new VulcanAgendaView(leaf, this));
+    this.registerView(PERSON_VIEW, (leaf) => new VulcanPersonView(leaf, this));
+    this.addCommand({
+      id: "open-agenda",
+      name: "Open calendar agenda",
+      callback: () => void this.openView(AGENDA_VIEW),
+    });
+    this.addCommand({
+      id: "open-person",
+      name: "Open person panel",
+      callback: () => void this.openView(PERSON_VIEW),
+    });
+    this.registerEvent(this.app.workspace.on("active-leaf-change", () => {
+      for (const leaf of this.app.workspace.getLeavesOfType(PERSON_VIEW)) {
+        void leaf.view.refresh();
+      }
+    }));
+
     this.rebuildSaveCoordinator();
     this.registerEvent(this.app.vault.on("modify", () => {
       if (this.settings.syncOnSave) this.saveCoordinator.notifySave();
@@ -71,6 +95,14 @@ module.exports = class VulcanCompanionPlugin extends Plugin {
       void this.refreshStatus(false);
       this.reconnectEvents();
     });
+  }
+
+  async openView(type) {
+    const existing = this.app.workspace.getLeavesOfType(type)[0];
+    const leaf = existing || this.app.workspace.getRightLeaf(false);
+    if (!existing) await leaf.setViewState({ type, active: true });
+    this.app.workspace.revealLeaf(leaf);
+    if (leaf.view && typeof leaf.view.refresh === "function") await leaf.view.refresh();
   }
 
   onunload() {

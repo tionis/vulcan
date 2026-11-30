@@ -11,6 +11,7 @@ mod dav;
 pub mod feed;
 pub mod full_calendar;
 pub mod meeting;
+pub mod person;
 pub mod query;
 pub mod replica;
 pub mod sources;
@@ -26,3 +27,15 @@ pub use sources::{
     list_sources, reference_routes, refresh_route, refresh_source, resolve_endpoint,
     RefreshOutcome, RefreshReport, SourceStatus,
 };
+
+/// The zone calendar views use: the vault's reminder timezone
+/// (`tasks.reminders.timezone`), else the device's.
+pub fn vault_time_zone(
+    config: &vulcan_core::VaultConfig,
+) -> Result<jiff::tz::TimeZone, crate::AppError> {
+    Ok(
+        crate::tasks::reminders::ReminderTimezone::from_config(&config.tasks.reminders)?
+            .time_zone()
+            .clone(),
+    )
+}

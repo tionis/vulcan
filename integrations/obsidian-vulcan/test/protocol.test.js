@@ -102,3 +102,24 @@ test("event stream uses bearer subprotocol and accepts only v1 state snapshots",
   assert.equal(snapshots.length, 1);
   assert.equal(errors.length, 1);
 });
+
+test("calendar requests build vault-scoped, encoded query strings", async () => {
+  const calls = [];
+  const client = new VulcanCompanionClient({
+    baseUrl: "http://127.0.0.1:3210",
+    token: TOKEN,
+    request: async (request) => {
+      calls.push(request);
+      return { status: 200, json: { occurrences: [] } };
+    },
+  });
+  await client.calendarAgenda("notes", { from: "2026-12-01" });
+  await client.personPanel("notes", "People/Kim Lee.md");
+  assert.equal(calls[0].url, "http://127.0.0.1:3210/notes/calendar/agenda?from=2026-12-01");
+  assert.equal(
+    calls[1].url,
+    "http://127.0.0.1:3210/notes/contacts/person?path=People%2FKim%20Lee.md",
+  );
+  assert.equal(calls[1].method, "GET");
+});
+

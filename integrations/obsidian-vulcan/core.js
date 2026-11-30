@@ -220,7 +220,41 @@ class SaveSyncCoordinator {
   }
 }
 
+/** `HH:MM` or the date of an occurrence time from the daemon. */
+function describeTime(time) {
+  if (!time) return "";
+  if (time.kind === "date") return time.value;
+  const local = time.local || time.value || "";
+  return local.replace("T", " ").slice(0, 16);
+}
+
+/** Rows grouped by local day, for rendering. */
+function groupByDay(occurrences) {
+  const days = new Map();
+  for (const row of occurrences || []) {
+    const start = describeTime(row.start);
+    const day = start.slice(0, 10);
+    if (!days.has(day)) days.set(day, []);
+    days.get(day).push({
+      time: row.all_day ? "all day" : start.slice(11, 16),
+      title: row.summary || "(untitled event)",
+      source: row.source,
+      location: row.location || "",
+    });
+  }
+  return [...days.entries()];
+}
+
+function staleSources(agenda) {
+  return (agenda.sources || [])
+    .filter((source) => source.refreshed_unix_seconds === null || source.refreshed_unix_seconds === undefined)
+    .map((source) => source.source);
+}
+
 module.exports = {
+  describeTime,
+  groupByDay,
+  staleSources,
   BUSY_STATES,
   DEFAULT_SETTINGS,
   SaveSyncCoordinator,

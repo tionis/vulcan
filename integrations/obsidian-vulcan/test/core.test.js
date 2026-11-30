@@ -180,3 +180,26 @@ test("ignoring network failures leaves other failures visible", () => {
   assert.equal(tracker.observe(failedJob("two"), settings), null);
   assert.match(tracker.observe(failedJob("three", "repository"), settings).message, /repository failure/);
 });
+
+test("calendar rows group by local day with all-day and stale-source handling", () => {
+  const { describeTime, groupByDay, staleSources } = require("../core");
+  assert.equal(describeTime({ kind: "date", value: "2026-12-24" }), "2026-12-24");
+  assert.equal(
+    describeTime({ kind: "instant", value: "2026-12-03T12:00:00Z", local: "2026-12-03T13:00:00" }),
+    "2026-12-03 13:00",
+  );
+  const days = groupByDay([
+    { start: { kind: "instant", value: "x", local: "2026-12-03T13:00:00" }, summary: "Review", source: "team" },
+    { start: { kind: "date", value: "2026-12-03" }, all_day: true, summary: "Holiday", source: "feed" },
+    { start: { kind: "floating", value: "2026-12-04T08:00:00" }, source: "team" },
+  ]);
+  assert.deepEqual(days.map(([day, rows]) => [day, rows.map((row) => `${row.time} ${row.title}`)]), [
+    ["2026-12-03", ["13:00 Review", "all day Holiday"]],
+    ["2026-12-04", ["08:00 (untitled event)"]],
+  ]);
+  assert.deepEqual(
+    staleSources({ sources: [{ source: "team", refreshed_unix_seconds: 1 }, { source: "new", refreshed_unix_seconds: null }] }),
+    ["new"],
+  );
+});
+

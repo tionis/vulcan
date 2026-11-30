@@ -29,3 +29,18 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.vulcan-calendar-source,
+.vulcan-calendar-location {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.vulcan-calendar-note {
+  color: var(--text-warning);
+  font-size: var(--font-ui-smaller);
+}
+
+.vulcan-person-contact {
+  margin-bottom: var(--size-4-3);
+}

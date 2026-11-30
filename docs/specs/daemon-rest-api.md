@@ -140,6 +140,8 @@ indexed, under the registration's profile. Their responses are the CLI's JSON re
   report names every note it flags, so a profile that does not read every note, or that has a policy
   hook, is refused with 403.
 
+- `GET /{id}/calendar/agenda?from=YYYY-MM-DD&to=YYYY-MM-DD`: the events of the calendar sources the profile may read, as `vulcan calendar agenda --output json` reports them (default: today plus 7 days in the vault's reminder timezone, at most 366 days).
+- `GET /{id}/contacts/person?path=<note>&from=&to=`: for the companion's person panel, the contacts matching a readable note (by its `email`, `emails`, or `mail` property, else its name) and their events in the window (default 30 days).
 - `GET /{id}/agenda.ics?from=...&to=...&name=...`: the task feed plus daily-note events, events of the calendar sources, and yearly birthday events from the contact sources, all as the profile may read them (sources need its `sources` scope). Read-only, with stable UIDs.
 - `GET /{id}/tasks.ics?from=...&to=...&name=...`: the open TaskNotes tasks the profile can read, as
   `vulcan tasks export-ics` writes them (`text/calendar`, `Cache-Control: no-store`): one event per

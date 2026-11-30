@@ -71,8 +71,8 @@ var require_protocol = __commonJS({
         return capabilities;
       }
       listWikis(group) {
-        const query = group ? `?group=${encodeURIComponent(group)}` : "";
-        return this.request("GET", `/vaults${query}`);
+        const query2 = group ? `?group=${encodeURIComponent(group)}` : "";
+        return this.request("GET", `/vaults${query2}`);
       }
       status(wiki) {
         return this.request("GET", `/${segment(wiki)}/sync/status`);
@@ -97,6 +97,15 @@ var require_protocol = __commonJS({
         return this.request(
           "GET",
           `/${segment(wiki)}/sync/conflicts/${segment(conflict)}`
+        );
+      }
+      calendarAgenda(wiki, { from, to } = {}) {
+        return this.request("GET", `/${segment(wiki)}/calendar/agenda${query({ from, to })}`);
+      }
+      personPanel(wiki, path, { from, to } = {}) {
+        return this.request(
+          "GET",
+          `/${segment(wiki)}/contacts/person${query({ path, from, to })}`
         );
       }
       connectEvents({ onSnapshot, onError, onClose }) {
@@ -169,6 +178,10 @@ var require_protocol = __commonJS({
         return value;
       }
     };
+    function query(values) {
+      const pairs = Object.entries(values).filter(([, value]) => value !== void 0 && value !== null && value !== "").map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`);
+      return pairs.length ? `?${pairs.join("&")}` : "";
+    }
     function segment(value) {
       const text = String(value || "");
       if (!text) throw new Error("Vulcan resource identifier is required");
@@ -387,7 +400,34 @@ var require_core = __commonJS({
         this.timer = null;
       }
     };
+    function describeTime(time) {
+      if (!time) return "";
+      if (time.kind === "date") return time.value;
+      const local = time.local || time.value || "";
+      return local.replace("T", " ").slice(0, 16);
+    }
+    function groupByDay(occurrences) {
+      const days = /* @__PURE__ */ new Map();
+      for (const row of occurrences || []) {
+        const start = describeTime(row.start);
+        const day = start.slice(0, 10);
+        if (!days.has(day)) days.set(day, []);
+        days.get(day).push({
+          time: row.all_day ? "all day" : start.slice(11, 16),
+          title: row.summary || "(untitled event)",
+          source: row.source,
+          location: row.location || ""
+        });
+      }
+      return [...days.entries()];
+    }
+    function staleSources(agenda) {
+      return (agenda.sources || []).filter((source) => source.refreshed_unix_seconds === null || source.refreshed_unix_seconds === void 0).map((source) => source.source);
+    }
     module2.exports = {
+      describeTime,
+      groupByDay,
+      staleSources,
       BUSY_STATES,
       DEFAULT_SETTINGS: DEFAULT_SETTINGS2,
       SaveSyncCoordinator: SaveSyncCoordinator2,
@@ -395,6 +435,129 @@ var require_core = __commonJS({
       sanitizeSettings: sanitizeSettings2,
       syncFailureAlert,
       statusPresentation: statusPresentation2
+    };
+  }
+});
+
+// views.js
+var require_views = __commonJS({
+  "views.js"(exports2, module2) {
+    "use strict";
+    var { ItemView } = require("obsidian");
+    var { groupByDay, staleSources } = require_core();
+    var AGENDA_VIEW2 = "vulcan-agenda";
+    var PERSON_VIEW2 = "vulcan-person";
+    var VulcanCalendarView = class extends ItemView {
+      constructor(leaf, plugin) {
+        super(leaf);
+        this.plugin = plugin;
+      }
+      renderError(error) {
+        this.contentEl.empty();
+        this.contentEl.createEl("p", { text: `Vulcan: ${error.message || error}` });
+      }
+      renderOccurrences(container, occurrences) {
+        const days = groupByDay(occurrences);
+        if (!days.length) {
+          container.createEl("p", { text: "No events." });
+          return;
+        }
+        for (const [day, rows] of days) {
+          container.createEl("h4", { text: day });
+          const list = container.createEl("ul");
+          for (const row of rows) {
+            const item = list.createEl("li");
+            item.createSpan({ text: `${row.time} ${row.title}` });
+            item.createSpan({ cls: "vulcan-calendar-source", text: ` \xB7 ${row.source}` });
+            if (row.location) item.createSpan({ cls: "vulcan-calendar-location", text: ` \xB7 ${row.location}` });
+          }
+        }
+      }
+    };
+    var VulcanAgendaView2 = class extends VulcanCalendarView {
+      getViewType() {
+        return AGENDA_VIEW2;
+      }
+      getDisplayText() {
+        return "Vulcan agenda";
+      }
+      getIcon() {
+        return "calendar-days";
+      }
+      async onOpen() {
+        await this.refresh();
+      }
+      async refresh() {
+        try {
+          const client = await this.plugin.client();
+          const agenda = await client.calendarAgenda(this.plugin.settings.wikiId);
+          this.contentEl.empty();
+          this.contentEl.createEl("h3", { text: "Agenda" });
+          const stale = staleSources(agenda);
+          if (stale.length) {
+            this.contentEl.createEl("p", {
+              cls: "vulcan-calendar-note",
+              text: `Not yet refreshed on this device: ${stale.join(", ")}`
+            });
+          }
+          this.renderOccurrences(this.contentEl, agenda.occurrences);
+        } catch (error) {
+          this.renderError(error);
+        }
+      }
+    };
+    var VulcanPersonView2 = class extends VulcanCalendarView {
+      getViewType() {
+        return PERSON_VIEW2;
+      }
+      getDisplayText() {
+        return "Vulcan person";
+      }
+      getIcon() {
+        return "contact";
+      }
+      async onOpen() {
+        await this.refresh();
+      }
+      async refresh() {
+        const file = this.app.workspace.getActiveFile();
+        this.contentEl.empty();
+        if (!file || file.extension !== "md") {
+          this.contentEl.createEl("p", { text: "Open a note about a person." });
+          return;
+        }
+        try {
+          const client = await this.plugin.client();
+          const panel = await client.personPanel(this.plugin.settings.wikiId, file.path);
+          this.contentEl.empty();
+          this.contentEl.createEl("h3", { text: file.basename });
+          if (!panel.contacts.length) {
+            this.contentEl.createEl("p", { text: "No matching contact in the vault's address books." });
+          }
+          for (const contact of panel.contacts) {
+            const box = this.contentEl.createDiv({ cls: "vulcan-person-contact" });
+            box.createEl("strong", { text: contact.formatted_name || contact.uid || "Contact" });
+            box.createSpan({ cls: "vulcan-calendar-source", text: ` \xB7 ${contact.source}` });
+            const lines = [
+              ...(contact.emails || []).map((email) => email.value),
+              ...(contact.phones || []).map((phone) => phone.value),
+              ...contact.organization || []
+            ];
+            const list = box.createEl("ul");
+            for (const line of lines) list.createEl("li", { text: line });
+          }
+          this.contentEl.createEl("h4", { text: "Upcoming" });
+          this.renderOccurrences(this.contentEl, panel.events);
+        } catch (error) {
+          this.renderError(error);
+        }
+      }
+    };
+    module2.exports = {
+      AGENDA_VIEW: AGENDA_VIEW2,
+      PERSON_VIEW: PERSON_VIEW2,
+      VulcanAgendaView: VulcanAgendaView2,
+      VulcanPersonView: VulcanPersonView2
     };
   }
 });
@@ -409,6 +572,12 @@ var {
   requestUrl
 } = require("obsidian");
 var { VulcanCompanionClient } = require_protocol();
+var {
+  AGENDA_VIEW,
+  PERSON_VIEW,
+  VulcanAgendaView,
+  VulcanPersonView
+} = require_views();
 var {
   DEFAULT_SETTINGS,
   SaveSyncCoordinator,
@@ -456,6 +625,23 @@ module.exports = class VulcanCompanionPlugin extends Plugin {
       callback: () => void this.resumeSync()
     });
     this.addSettingTab(new VulcanSettingTab(this.app, this));
+    this.registerView(AGENDA_VIEW, (leaf) => new VulcanAgendaView(leaf, this));
+    this.registerView(PERSON_VIEW, (leaf) => new VulcanPersonView(leaf, this));
+    this.addCommand({
+      id: "open-agenda",
+      name: "Open calendar agenda",
+      callback: () => void this.openView(AGENDA_VIEW)
+    });
+    this.addCommand({
+      id: "open-person",
+      name: "Open person panel",
+      callback: () => void this.openView(PERSON_VIEW)
+    });
+    this.registerEvent(this.app.workspace.on("active-leaf-change", () => {
+      for (const leaf of this.app.workspace.getLeavesOfType(PERSON_VIEW)) {
+        void leaf.view.refresh();
+      }
+    }));
     this.rebuildSaveCoordinator();
     this.registerEvent(this.app.vault.on("modify", () => {
       if (this.settings.syncOnSave) this.saveCoordinator.notifySave();
@@ -465,6 +651,13 @@ module.exports = class VulcanCompanionPlugin extends Plugin {
       void this.refreshStatus(false);
       this.reconnectEvents();
     });
+  }
+  async openView(type) {
+    const existing = this.app.workspace.getLeavesOfType(type)[0];
+    const leaf = existing || this.app.workspace.getRightLeaf(false);
+    if (!existing) await leaf.setViewState({ type, active: true });
+    this.app.workspace.revealLeaf(leaf);
+    if (leaf.view && typeof leaf.view.refresh === "function") await leaf.view.refresh();
   }
   onunload() {
     if (this.saveCoordinator) this.saveCoordinator.dispose();

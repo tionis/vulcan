@@ -7191,6 +7191,7 @@ Done (2026-11-30):
 - [x] Grow the daemon's `tasks.ics` into a read-only agenda feed (tasks, daily-note events, calendars, birthdays) with the existing feed-token model.
   - Done (2026-11-30): `GET /{id}/agenda.ics` (`vulcan_app::pim::feed::build_agenda_ics_with_guard`) adds daily-note events, readable calendar-source events, and yearly birthday events to the task feed; feed tokens reach it like `tasks.ics`. `tasks.ics` is unchanged.
 - [ ] Add a person panel and an agenda view to the companion plugin: desktop over loopback first. Remote use goes through the documented path-limited HTTPS proxy with a read-only `vat_` token, never the companion credential.
+  - Desktop part done (2026-11-30): the companion's "Open calendar agenda" and "Open person panel" views (`integrations/obsidian-vulcan/views.js`) over the new `GET /{id}/calendar/agenda` and `GET /{id}/contacts/person` routes (`vulcan_app::pim::person`). Remote use through the path-limited proxy with a read-only `vat_` token is still open.
 - [x] Add a `vulcan doctor` check for DAV credentials in synced plugin settings. Also add diagnostics when more than one tool writes VTODO to the same collection.
   - Done (2026-11-30): `vulcan doctor` reports `plugin_settings` (`vulcan_core::pim::plugin_settings`): plaintext CalDAV passwords and Google/Microsoft tokens in a plugin's `data.json`, and a task collection URL written by more than one tool (Full Calendar `caldavtasks` sources and CalDAV URLs in other plugins' settings, such as TaskNotes).
 

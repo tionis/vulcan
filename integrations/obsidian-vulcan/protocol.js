@@ -103,6 +103,17 @@ class VulcanCompanionClient {
     );
   }
 
+  calendarAgenda(wiki, { from, to } = {}) {
+    return this.request("GET", `/${segment(wiki)}/calendar/agenda${query({ from, to })}`);
+  }
+
+  personPanel(wiki, path, { from, to } = {}) {
+    return this.request(
+      "GET",
+      `/${segment(wiki)}/contacts/person${query({ path, from, to })}`,
+    );
+  }
+
   connectEvents({ onSnapshot, onError, onClose }) {
     if (typeof this.WebSocketCtor !== "function") {
       throw new Error("WebSocket event transport is unavailable");
@@ -173,6 +184,13 @@ class VulcanCompanionClient {
     }
     return value;
   }
+}
+
+function query(values) {
+  const pairs = Object.entries(values)
+    .filter(([, value]) => value !== undefined && value !== null && value !== "")
+    .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`);
+  return pairs.length ? `?${pairs.join("&")}` : "";
 }
 
 function segment(value) {

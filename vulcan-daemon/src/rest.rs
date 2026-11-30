@@ -91,6 +91,8 @@ pub const REST_VAULT_SEGMENTS: &[&str] = &[
     "metabind",
     TASK_FEED_SEGMENT,
     AGENDA_FEED_SEGMENT,
+    "calendar",
+    "contacts",
 ];
 
 /// The route segment of the task calendar feed, `GET /{id}/tasks.ics`.
@@ -197,6 +199,8 @@ pub(crate) fn routes() -> Router<CompanionHttpState> {
         .route("/{id}/graph/{report}", get(graph))
         .route("/{id}/tasks.ics", get(task_feed))
         .route("/{id}/agenda.ics", get(agenda_feed))
+        .route("/{id}/calendar/agenda", get(calendar_agenda))
+        .route("/{id}/contacts/person", get(contact_person))
         .route("/{id}/history", get(history))
         .route("/{id}/history/{*path}", get(file_history))
         .route("/{id}/diff", get(diff))
@@ -399,6 +403,119 @@ async fn agenda_feed(
         export.content,
     )
         .into_response())
+}
+
+/// The `[from, to)` window of a calendar request: `from` and `to` as
+/// `YYYY-MM-DD` in the vault's reminder timezone, default today plus
+/// `days`.
+fn calendar_window(
+    paths: &vulcan_core::VaultPaths,
+    from: Option<String>,
+    to: Option<String>,
+    days: i64,
+) -> Result<(jiff::Timestamp, jiff::Timestamp, jiff::tz::TimeZone), RestError> {
+    let config = vulcan_core::load_vault_config(paths).config;
+    let zone = vulcan_app::pim::vault_time_zone(&config)
+        .map_err(|error| RestError::from_message(error.to_string()))?;
+    let bad = |text: &str| {
+        RestError::new(
+            StatusCode::BAD_REQUEST,
+            format!("`{text}` is not a YYYY-MM-DD date"),
+        )
+    };
+    let day = |text: Option<String>,
+               default: jiff::civil::Date|
+     -> Result<jiff::civil::Date, RestError> {
+        text.map_or(Ok(default), |text| text.parse().map_err(|_| bad(&text)))
+    };
+    let today = jiff::Timestamp::now().to_zoned(zone.clone()).date();
+    let start = day(from, today)?;
+    let end = day(
+        to,
+        start
+            .checked_add(jiff::Span::new().days(days))
+            .unwrap_or(start),
+    )?;
+    if end <= start || start.until(end).map_or(true, |span| span.get_days() > 366) {
+        return Err(RestError::new(
+            StatusCode::BAD_REQUEST,
+            "`to` must be after `from`, at most 366 days later",
+        ));
+    }
+    let instant = |date: jiff::civil::Date| {
+        zone.to_ambiguous_timestamp(date.to_datetime(jiff::civil::Time::midnight()))
+            .compatible()
+            .map_err(|error| RestError::from_message(error.to_string()))
+    };
+    Ok((instant(start)?, instant(end)?, zone))
+}
+
+/// `GET /{id}/calendar/agenda?from=&to=`: events of the calendar sources the
+/// profile may read, as `vulcan calendar agenda` reports them.
+async fn calendar_agenda(
+    State(state): State<CompanionHttpState>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<String>,
+    uri: Uri,
+) -> Result<Json<Value>, RestError> {
+    let pairs = query_pairs(&uri);
+    let first = |key: &str| pairs.get(key).and_then(|values| values.first()).cloned();
+    let (from, to) = (first("from"), first("to"));
+    let vault = served_vault(&state, &principal, &id)?;
+    let value = tokio::task::spawn_blocking(move || {
+        let guard = vault.rest_read_guard()?;
+        let (from, to, zone) = calendar_window(&vault.paths, from, to, 7)?;
+        let config = vulcan_core::load_vault_config(&vault.paths).config;
+        let agenda = vulcan_app::pim::source_agenda(
+            &vault.paths,
+            &config,
+            &guard,
+            &[],
+            from,
+            to,
+            &zone,
+            vulcan_core::pim::occurrences::DEFAULT_SERIES_LIMIT,
+        )
+        .map_err(|error| RestError::from_message(error.to_string()))?;
+        serde_json::to_value(agenda).map_err(|error| RestError::from_message(error.to_string()))
+    })
+    .await
+    .map_err(|error| RestError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))??;
+    Ok(Json(value))
+}
+
+/// `GET /{id}/contacts/person?path=&from=&to=`: the contacts matching the
+/// note at `path` and their upcoming events, for the companion's person panel.
+async fn contact_person(
+    State(state): State<CompanionHttpState>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<String>,
+    uri: Uri,
+) -> Result<Json<Value>, RestError> {
+    let pairs = query_pairs(&uri);
+    let first = |key: &str| pairs.get(key).and_then(|values| values.first()).cloned();
+    let path = vault_relative(&first("path").unwrap_or_default())?;
+    let (from, to) = (first("from"), first("to"));
+    let vault = served_vault(&state, &principal, &id)?;
+    let value = tokio::task::spawn_blocking(move || {
+        let guard = vault.rest_read_guard()?;
+        let (from, to, zone) = calendar_window(&vault.paths, from, to, 30)?;
+        let config = vulcan_core::load_vault_config(&vault.paths).config;
+        let panel = vulcan_app::pim::person::person_panel(
+            &vault.paths,
+            &config,
+            &guard,
+            &path,
+            from,
+            to,
+            &zone,
+        )
+        .map_err(|error| RestError::from_message(error.to_string()))?;
+        serde_json::to_value(panel).map_err(|error| RestError::from_message(error.to_string()))
+    })
+    .await
+    .map_err(|error| RestError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))??;
+    Ok(Json(value))
 }
 
 /// Vault-relative paths only: no absolute paths or parent components.
@@ -2538,6 +2655,83 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::UPGRADE_REQUIRED);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn calendar_routes_serve_sources_under_the_profile() {
+        use vulcan_app::pim::replica::{replica_path, Replica, Resource};
+        let served = served();
+        for id in ["notes", "projects"] {
+            let root = served.temporary.path().join(id);
+            std::fs::write(
+                root.join(".vulcan/config.toml"),
+                "[integrations.routes.team]\nconnector = \"webcal\"\nprofile = \"team\"\ndirection = \"pull\"\nauthority = \"remote\"\n\
+                 [integrations.routes.people]\nconnector = \"carddav\"\nprofile = \"people\"\ndirection = \"pull\"\nauthority = \"remote\"\n",
+            )
+            .unwrap();
+            std::fs::write(
+                root.join("Projects/Kim.md"),
+                "---\nemail: kim@example.invalid\n---\n",
+            )
+            .unwrap();
+            let paths = vulcan_core::VaultPaths::new(&root);
+            for (name, body) in [
+                ("team", "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:review\r\nDTSTART:20261203T120000Z\r\nSUMMARY:Design review\r\nATTENDEE:mailto:kim@example.invalid\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"),
+                ("people", "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:kim\r\nFN:Kim\r\nEMAIL:kim@example.invalid\r\nEND:VCARD\r\n"),
+            ] {
+                Replica::open(&replica_path(&paths, name))
+                    .unwrap()
+                    .replace_all(
+                        &[Resource {
+                            href: "item".into(),
+                            etag: None,
+                            body: body.as_bytes().to_vec(),
+                        }],
+                        &[],
+                    )
+                    .unwrap();
+            }
+            vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Full).unwrap();
+        }
+        let token = device(&served);
+
+        let (status, agenda) = get(
+            &served,
+            &token,
+            "/notes/calendar/agenda?from=2026-12-01&to=2026-12-31",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{agenda}");
+        assert_eq!(agenda["occurrences"][0]["summary"], "Design review");
+        assert_eq!(agenda["reproducible"], false);
+        let (status, person) = get(
+            &served,
+            &token,
+            "/notes/contacts/person?path=Projects/Kim.md&from=2026-12-01&to=2026-12-31",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{person}");
+        assert_eq!(person["contacts"][0]["uid"], "kim");
+        assert_eq!(person["events"][0]["summary"], "Design review");
+
+        // `projects` reads only `Projects/` and names no sources.
+        let (status, hidden) = get(
+            &served,
+            &token,
+            "/projects/calendar/agenda?from=2026-12-01&to=2026-12-31",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{hidden}");
+        assert_eq!(hidden["occurrences"], serde_json::json!([]));
+        let (status, _) = get(
+            &served,
+            &token,
+            "/notes/calendar/agenda?from=2026-12-31&to=2026-12-01",
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = get(&served, &token, "/notes/contacts/person?path=../x.md").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     #[test]

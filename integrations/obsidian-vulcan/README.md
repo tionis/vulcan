@@ -64,6 +64,21 @@ first observes the failure; a restart resets its timer. Other failures still not
 Temporary companion connection loss changes the status bar to offline and is not treated as a sync
 failure. Disable **Notify on failed synchronization** to suppress every failure notice.
 
+## Calendar views
+
+Two read-only views show the vault's calendar and contact sources (configured in Vulcan; see
+`vulcan calendar list`). Both ask the local daemon, so they need the pairing above.
+
+- **Open calendar agenda** shows the next seven days of events from the calendar sources, grouped by
+  day, and names any source that has not been refreshed on this device yet.
+- **Open person panel** follows the active note: when it is about a person (its `email`, `emails`,
+  or `mail` property, else its name), the panel shows the matching contacts and their events in the
+  next 30 days.
+
+Sources appear only when the registration's permission profile names them in its `sources` scope.
+The views use the loopback endpoint only; remote use through a proxy with a read-only `vat_` token
+is not built yet.
+
 ## Conflict review
 
 Sync no longer records conflicts: a branch it cannot reconcile pauses with an alert. **Vulcan
