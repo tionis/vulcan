@@ -39,6 +39,34 @@ jobs:
       - name: Check workspace on MSRV
         run: cargo check --workspace --all-targets
 
+  dav-conformance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30
+        with:
+          toolchain: 1.100.0
+
+      - name: Cache cargo registry
+        uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2
+        with:
+          key: dav-conformance
+
+      - name: Install Python for Radicale
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.13"
+
+      - name: Install Radicale
+        run: python -m pip install radicale==3.9.2
+
+      - name: CalDAV and CardDAV conformance against Radicale
+        run: |
+          shellcheck scripts/dav-conformance.sh
+          scripts/dav-conformance.sh
+
   release-tooling:
     strategy:
       fail-fast: false

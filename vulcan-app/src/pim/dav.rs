@@ -869,4 +869,6 @@ fn parse_status(text: &str) -> Option<u16> {
 }
 
 #[cfg(test)]
+mod live_tests;
+#[cfg(test)]
 mod tests;

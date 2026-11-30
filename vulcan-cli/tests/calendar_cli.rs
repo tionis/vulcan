@@ -502,3 +502,60 @@ fn contacts_are_searched_and_shown_from_contact_sources() {
         .failure()
         .stderr(predicate::str::contains("no contact with UID `nobody`"));
 }
+
+#[test]
+fn replicas_survive_cache_rebuilds_and_refetch_after_deletion() {
+    let ok = || {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{FEED}",
+            FEED.len()
+        )
+    };
+    let base = serve(vec![ok(), ok()]);
+    let vault = source_vault();
+    let root = vault.path().to_str().expect("utf-8 path");
+    let url = format!("{base}/team.ics");
+    let run = |args: &[&str]| {
+        let mut command = vulcan();
+        command
+            .env("TEAM_FEED_URL", &url)
+            .args(["--vault", root, "--output", "json"])
+            .args(args);
+        command.assert()
+    };
+    let agenda = || {
+        json(
+            &run(&[
+                "calendar",
+                "agenda",
+                "--from",
+                "2026-12-01",
+                "--to",
+                "2026-12-31",
+                "--zone",
+                "Europe/Berlin",
+            ])
+            .success(),
+        )["occurrences"]
+            .clone()
+    };
+
+    run(&["calendar", "refresh"]).success();
+    let before = agenda();
+    assert_eq!(before.as_array().map(Vec::len), Some(4));
+
+    // Rebuilding the cache never touches the replica.
+    run(&["index", "scan", "--full"]).success();
+    let cache = vault.path().join(".vulcan/cache.db");
+    if cache.exists() {
+        std::fs::remove_file(&cache).expect("remove cache");
+    }
+    assert_eq!(agenda(), before);
+
+    // Deleting the replica is safe: the next refresh fetches the same data.
+    let replica = vault.path().join(".vulcan/pim/team.sqlite");
+    std::fs::remove_file(&replica).expect("remove replica");
+    assert_eq!(agenda(), serde_json::json!([]));
+    run(&["calendar", "refresh"]).success();
+    assert_eq!(agenda(), before);
+}
