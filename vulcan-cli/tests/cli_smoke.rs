@@ -30297,6 +30297,52 @@ direction = "push"
         .contains("unknown source"));
 }
 
+#[test]
+fn integration_reference_source_routes_validate_and_refuse_outline_operations() {
+    let temp = TempDir::new().unwrap();
+    let vault_root = temp.path();
+    fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        r#"
+[integrations.profiles.team]
+connector = "webcal"
+
+[integrations.routes.team]
+connector = "webcal"
+profile = "team"
+direction = "pull"
+authority = "remote"
+schedule = "every 1h"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        vault_root.join(".vulcan/config.local.toml"),
+        "[integrations.profiles.team]\nurl_env = \"TEAM_FEED_URL\"\n",
+    )
+    .unwrap();
+    let root = vault_root.to_str().unwrap();
+    let vulcan = |args: &[&str]| {
+        let mut all = vec!["--vault", root, "--output", "json", "integration"];
+        all.extend_from_slice(args);
+        Command::cargo_bin("vulcan").unwrap().args(all).assert()
+    };
+
+    let validated = vulcan(&["validate"]).success();
+    assert_eq!(parse_stdout_json(&validated)["valid"], true);
+    let shown = vulcan(&["show", "team"]).success();
+    assert_eq!(parse_stdout_json(&shown)["connector"], "webcal");
+
+    let status = vulcan(&["status", "team"]).failure();
+    let output = String::from_utf8_lossy(&status.get_output().stderr).into_owned()
+        + &String::from_utf8_lossy(&status.get_output().stdout);
+    assert!(
+        output.contains("read-only `webcal` reference source"),
+        "{output}"
+    );
+}
+
 fn parse_stdout_json(assert: &assert_cmd::assert::Assert) -> Value {
     serde_json::from_slice(&assert.get_output().stdout).expect("stdout should contain valid json")
 }

@@ -72,6 +72,25 @@ name = "{{folder_name}}"   # note stem; examples: index, README, readme, {{folde
 # enabled = true
 # schedule = "every 15m" # @hourly | @daily | @weekly | every Nm/Nh/Nd
 
+# [integrations.profiles.team-calendar]
+# connector = "webcal" # webcal | caldav | carddav
+# url = "https://calendar.example.com/team.ics"
+# url_env = "TEAM_CALENDAR_URL" # instead of url, for feed URLs that embed a secret token
+# username = "me" # HTTP Basic user; usually set in config.local.toml
+# password_env = "TEAM_CALENDAR_PASSWORD" # the password value is never stored in config
+# token_env = "TEAM_CALENDAR_TOKEN" # bearer token instead of Basic authentication
+# timeout_seconds = 30
+# max_retries = 3
+# max_redirects = 5
+
+# [integrations.routes.team-calendar]
+# connector = "webcal" # a read-only reference source, never written into the vault
+# profile = "team-calendar" # references [integrations.profiles.team-calendar]
+# direction = "pull" # reference sources only pull
+# authority = "remote" # reference sources are always remote-authority
+# max_content_bytes = 20971520 # largest accepted feed body
+# schedule = "every 1h"
+
 # [extraction]
 # command = "sh"
 # args = ["-c", "case \"$2\" in pdf) pdftotext \"$1\" - ;; png|jpg|jpeg|webp) tesseract \"$1\" stdout ;; *) exit 0 ;; esac", "sh", "{path}", "{extension}"]

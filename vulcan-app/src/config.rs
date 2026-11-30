@@ -1324,6 +1324,52 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
         &[],
     );
     push(
+        "integrations.profiles.<name>",
+        ConfigValueKind::Object,
+        ConfigTargetSupport::SharedAndLocal,
+        Some("vulcan config set"),
+        None,
+        &[],
+    );
+    push(
+        "integrations.profiles.<name>.connector",
+        ConfigValueKind::Enum,
+        ConfigTargetSupport::SharedAndLocal,
+        Some("vulcan config set"),
+        None,
+        &["webcal", "caldav", "carddav"],
+    );
+    for key in [
+        "integrations.profiles.<name>.url",
+        "integrations.profiles.<name>.url_env",
+        "integrations.profiles.<name>.username",
+        "integrations.profiles.<name>.password_env",
+        "integrations.profiles.<name>.token_env",
+    ] {
+        push(
+            key,
+            ConfigValueKind::String,
+            ConfigTargetSupport::SharedAndLocal,
+            Some("vulcan config set"),
+            None,
+            &[],
+        );
+    }
+    for key in [
+        "integrations.profiles.<name>.timeout_seconds",
+        "integrations.profiles.<name>.max_retries",
+        "integrations.profiles.<name>.max_redirects",
+    ] {
+        push(
+            key,
+            ConfigValueKind::Integer,
+            ConfigTargetSupport::SharedAndLocal,
+            Some("vulcan config set"),
+            None,
+            &[],
+        );
+    }
+    push(
         "integrations.routes.<name>",
         ConfigValueKind::Object,
         ConfigTargetSupport::SharedOnly,
@@ -1331,9 +1377,16 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
         None,
         &[],
     );
+    push(
+        "integrations.routes.<name>.connector",
+        ConfigValueKind::Enum,
+        ConfigTargetSupport::SharedOnly,
+        Some("vulcan config set"),
+        Some(TomlValue::String("outline".to_string())),
+        &["outline", "webcal", "caldav", "carddav"],
+    );
     for (key, default) in [
-        ("integrations.routes.<name>.connector", Some("outline")),
-        ("integrations.routes.<name>.profile", None),
+        ("integrations.routes.<name>.profile", None::<&str>),
         ("integrations.routes.<name>.local_root", None),
         ("integrations.routes.<name>.missing_archive", None),
         ("integrations.routes.<name>.stale_attachment_archive", None),
@@ -1808,6 +1861,10 @@ fn is_sample_dynamic_storage_path(segments: &[String]) -> bool {
         [first, second, _, ..] if first == "site" && second == "profiles"
     ) || matches!(
         segments,
+        [first, second, _, ..]
+            if first == "integrations" && (second == "profiles" || second == "routes")
+    ) || matches!(
+        segments,
         [first, second, third, _, ..]
             if first == "publish" && second == "outline" && third == "profiles"
     )
@@ -2015,9 +2072,9 @@ fn sync_category_descriptor() -> CategoryDescriptor {
 fn integration_routes_category_descriptor() -> CategoryDescriptor {
     CategoryDescriptor {
         key: "integrations",
-        title: "Integration Routes",
+        title: "Integrations",
         description:
-            "Named external-content topology, authority, conflict, limit, and scheduling policy.",
+            "Named connector profiles and external-content routes: topology, authority, conflict, limit, and scheduling policy.",
     }
 }
 
@@ -2145,6 +2202,15 @@ fn config_path_description(path: &str) -> String {
             "One-way Outline target, query, credential environment binding, and request limits."
                 .to_string()
         }
+        _ if path == "integrations.profiles.<name>.url" => {
+            "Endpoint URL: a feed URL (`https`, `http`, or `webcal`), or a CalDAV/CardDAV collection URL. A URL with credentials in it is ignored in the shared config; put a secret URL in `config.local.toml` or name an environment variable with `url_env`.".to_string()
+        }
+        _ if path.starts_with("integrations.profiles.<name>.") && path.ends_with("_env") => {
+            "Name of an environment variable holding a secret for this profile. The value itself is never stored in config.".to_string()
+        }
+        _ if path.starts_with("integrations.profiles.") => {
+            "Connector profile for webcal, CalDAV, and CardDAV reference sources: endpoint, user name, credential environment variables, and request limits. The shared config declares the profile; `config.local.toml` adds device-local endpoints and credential references.".to_string()
+        }
         _ if path.starts_with("integrations.routes.") => {
             "Named external-content route topology, authority, conflict policy, bounds, and schedule interval."
                 .to_string()
@@ -2168,7 +2234,11 @@ fn preferred_command_for_key(path: &str) -> Option<String> {
         _ if path.starts_with("plugins.") => Some("vulcan plugin set".to_string()),
         _ if path.starts_with("export.profiles.") => Some("vulcan export profile set".to_string()),
         _ if path.starts_with("publish.outline.profiles.") => Some("vulcan config set".to_string()),
-        _ if path.starts_with("integrations.routes.") => Some("vulcan config set".to_string()),
+        _ if path.starts_with("integrations.routes.")
+            || path.starts_with("integrations.profiles.") =>
+        {
+            Some("vulcan config set".to_string())
+        }
         _ if path.starts_with("site.profiles.") => Some("vulcan config set".to_string()),
         _ if path.starts_with("folder_notes.") => Some("vulcan refactor folder-notes".to_string()),
         _ => None,
@@ -2195,6 +2265,11 @@ fn config_path_examples(path: &str) -> Vec<String> {
         _ if path.starts_with("publish.outline.profiles.<name>.")
             || path == "publish.outline.profiles.<name>" => vec![
             r#"vulcan config set publish.outline.profiles.wiki.base_url '"https://outline.example.com"'"#.to_string(),
+        ],
+        _ if path.starts_with("integrations.profiles.<name>.")
+            || path == "integrations.profiles.<name>" => vec![
+            r#"vulcan config set integrations.profiles.team '{ connector = "caldav", url = "https://dav.example.com/calendars/team/" }'"#.to_string(),
+            r#"vulcan config set integrations.profiles.team.password_env '"TEAM_DAV_PASSWORD"' --target local"#.to_string(),
         ],
         _ if path.starts_with("integrations.routes.<name>.")
             || path == "integrations.routes.<name>" => vec![
@@ -3508,6 +3583,8 @@ read = { allow = ["folder:Projects/**"] }
             "export.profiles.<name>.format",
             "publish.outline.profiles.<name>",
             "publish.outline.profiles.<name>.token_env",
+            "integrations.profiles.<name>",
+            "integrations.profiles.<name>.url_env",
             "integrations.routes.<name>",
             "integrations.routes.<name>.authority",
             "integrations.routes.<name>.document_bindings",

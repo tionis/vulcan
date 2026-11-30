@@ -264,8 +264,10 @@ Writes to local-authority data edit the notes; publication follows (15.11.6).
 - **`vulcan-daemon`:** scheduling through vault schedules, the agenda feed, and companion
   endpoints.
 - **Configuration:**
-  - Sources and routes use `[integrations.profiles]` and `[[integrations.routes]]` (15.3) in the
-    shared config.
+  - Sources and routes use `[integrations.profiles.<name>]` and `[integrations.routes.<name>]`
+    (15.3) in the shared config. A source is a route with `connector = "webcal"`, `"caldav"` or
+    `"carddav"`, `direction = "pull"` and `authority = "remote"`; the route name names the
+    replica.
   - Endpoint overrides and credential references live in device-local config, never in synced
     files. Secrets are held by environment variables or `vulcan-secrets`.
 

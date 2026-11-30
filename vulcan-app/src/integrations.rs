@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use unicode_normalization::UnicodeNormalization;
 use vulcan_core::config::{
-    IntegrationMissingPolicyConfig, IntegrationRouteConfig, IntegrationRouteDirectionConfig,
+    IntegrationConnectorConfig, IntegrationMissingPolicyConfig, IntegrationProfileConfig,
+    IntegrationRouteAuthorityConfig, IntegrationRouteConfig, IntegrationRouteDirectionConfig,
     OutlinePublishProfileConfig, VaultConfig,
 };
 use vulcan_core::{validate_selection_plan, QueryAst, VaultPaths};
@@ -312,6 +313,10 @@ fn validate_route(
             "route names may contain only ASCII letters, digits, `_`, and `-`",
         );
     }
+    if route.connector.is_reference_source() {
+        validate_reference_route(config, name, route, diagnostics);
+        return;
+    }
     if route.profile.trim().is_empty() {
         error(
             diagnostics,
@@ -431,6 +436,247 @@ fn validate_route(
             );
         }
     }
+}
+
+/// Validates a read-only reference-source route (webcal, `CalDAV`, `CardDAV`): it pulls into a
+/// device-local replica, never into the vault, so only the profile, limits and schedule
+/// apply.
+fn validate_reference_route(
+    config: &VaultConfig,
+    name: &str,
+    route: &IntegrationRouteConfig,
+    diagnostics: &mut Vec<RouteDiagnostic>,
+) {
+    let connector = route.connector.as_str();
+    if route.direction != IntegrationRouteDirectionConfig::Pull {
+        error(
+            diagnostics,
+            name,
+            "direction",
+            format!(
+                "`{connector}` routes are read-only reference sources: use `direction = \"pull\"`"
+            ),
+        );
+    }
+    if route.authority != IntegrationRouteAuthorityConfig::Remote {
+        error(
+            diagnostics,
+            name,
+            "authority",
+            format!("`{connector}` routes read a remote-authority collection: use `authority = \"remote\"`"),
+        );
+    }
+    for (field, set) in [
+        ("local_root", route.local_root.is_some()),
+        ("remote_roots", !route.remote_roots.is_empty()),
+        ("max_depth", route.max_depth.is_some()),
+        ("excluded_documents", !route.excluded_documents.is_empty()),
+        ("document_bindings", !route.document_bindings.is_empty()),
+        ("apply_remote_moves", route.apply_remote_moves),
+        (
+            "missing_policy",
+            route.missing_policy != IntegrationMissingPolicyConfig::Retain,
+        ),
+        ("missing_archive", route.missing_archive.is_some()),
+        (
+            "stale_attachment_policy",
+            route.stale_attachment_policy != IntegrationMissingPolicyConfig::Retain,
+        ),
+        (
+            "stale_attachment_archive",
+            route.stale_attachment_archive.is_some(),
+        ),
+        ("max_attachments", route.max_attachments.is_some()),
+        ("max_attachment_bytes", route.max_attachment_bytes.is_some()),
+        (
+            "max_total_attachment_bytes",
+            route.max_total_attachment_bytes.is_some(),
+        ),
+    ] {
+        if set {
+            error(
+                diagnostics,
+                name,
+                field,
+                format!("`{field}` does not apply to `{connector}` reference sources, which are never written into the vault"),
+            );
+        }
+    }
+    for (field, limit) in [
+        ("max_documents", route.max_documents),
+        ("max_content_bytes", route.max_content_bytes),
+    ] {
+        if limit == Some(0) {
+            error(
+                diagnostics,
+                name,
+                field,
+                "work limits must be greater than zero",
+            );
+        }
+    }
+    if let Some(schedule) = route.schedule.as_deref() {
+        if !valid_schedule(schedule) {
+            error(
+                diagnostics,
+                name,
+                "schedule",
+                "use `@hourly`, `@daily`, `@weekly`, or `every <N>[m|h|d]`",
+            );
+        }
+    }
+    if !valid_name(&route.profile) {
+        error(
+            diagnostics,
+            name,
+            "profile",
+            "a profile name of ASCII letters, digits, `_`, and `-` is required",
+        );
+        return;
+    }
+    let Some(profile) = config.integrations.profiles.get(&route.profile) else {
+        error(
+            diagnostics,
+            name,
+            "profile",
+            format!(
+                "integration profile `{}` does not exist in `[integrations.profiles]`",
+                route.profile
+            ),
+        );
+        return;
+    };
+    validate_connector_profile(name, route.connector, profile, diagnostics);
+}
+
+fn validate_connector_profile(
+    route_name: &str,
+    connector: IntegrationConnectorConfig,
+    profile: &IntegrationProfileConfig,
+    diagnostics: &mut Vec<RouteDiagnostic>,
+) {
+    match profile.connector {
+        Some(declared) if declared == connector => {}
+        Some(declared) => error(
+            diagnostics,
+            route_name,
+            "profile.connector",
+            format!(
+                "the profile is for `{}`, but the route uses `{}`",
+                declared.as_str(),
+                connector.as_str()
+            ),
+        ),
+        None => error(
+            diagnostics,
+            route_name,
+            "profile.connector",
+            format!(
+                "the profile must declare `connector = \"{}\"`",
+                connector.as_str()
+            ),
+        ),
+    }
+    match (profile.url.as_deref(), profile.url_env.as_deref()) {
+        (Some(_), Some(_)) => error(
+            diagnostics,
+            route_name,
+            "profile.url",
+            "set either `url` or `url_env`, not both",
+        ),
+        (None, None) => error(
+            diagnostics,
+            route_name,
+            "profile.url",
+            "the profile needs `url`, or `url_env` naming a variable that holds it",
+        ),
+        (Some(url), None) => {
+            if let Err(message) = check_endpoint_url(connector, url) {
+                error(diagnostics, route_name, "profile.url", message);
+            }
+        }
+        (None, Some(_)) => {}
+    }
+    for (field, value) in [
+        ("url_env", profile.url_env.as_deref()),
+        ("password_env", profile.password_env.as_deref()),
+        ("token_env", profile.token_env.as_deref()),
+    ] {
+        if value.is_some_and(|value| !valid_env_name(value)) {
+            error(
+                diagnostics,
+                route_name,
+                format!("profile.{field}"),
+                "environment variable names may contain only ASCII letters, digits, and `_`, and must not start with a digit",
+            );
+        }
+    }
+    if profile.password_env.is_some() && profile.token_env.is_some() {
+        error(
+            diagnostics,
+            route_name,
+            "profile.token_env",
+            "use either Basic authentication (`password_env`) or a bearer token (`token_env`)",
+        );
+    }
+    if profile.password_env.is_some() && profile.username.as_deref().is_none_or(str::is_empty) {
+        error(
+            diagnostics,
+            route_name,
+            "profile.username",
+            "`password_env` needs `username`",
+        );
+    }
+    if profile.timeout_seconds == Some(0) {
+        error(
+            diagnostics,
+            route_name,
+            "profile.timeout_seconds",
+            "the timeout must be greater than zero",
+        );
+    }
+}
+
+/// Checks an endpoint URL's scheme and shape for `connector`. Messages never repeat the
+/// URL, which may embed a secret.
+pub fn check_endpoint_url(connector: IntegrationConnectorConfig, url: &str) -> Result<(), String> {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return Err("the URL must be absolute, such as `https://host/path`".to_string());
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    let allowed: &[&str] = match connector {
+        IntegrationConnectorConfig::Webcal => &["https", "http", "webcal", "webcals"],
+        _ => &["https", "http"],
+    };
+    if !allowed.contains(&scheme.as_str()) {
+        return Err(format!(
+            "`{}` URLs must use one of: {}",
+            connector.as_str(),
+            allowed.join(", ")
+        ));
+    }
+    let host = rest.split(['/', '?', '#']).next().map_or("", |authority| {
+        authority.rsplit('@').next().unwrap_or(authority)
+    });
+    if host.is_empty() {
+        return Err("the URL has no host".to_string());
+    }
+    Ok(())
+}
+
+fn valid_name(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+fn valid_env_name(value: &str) -> bool {
+    !value.is_empty()
+        && !value.as_bytes()[0].is_ascii_digit()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
 fn validate_archive_policy(
@@ -594,9 +840,11 @@ fn validate_route_ownership(
     routes: &BTreeMap<String, IntegrationRouteConfig>,
     diagnostics: &mut Vec<RouteDiagnostic>,
 ) {
+    // Reference sources pull into their own replica and own no local subtree or remote
+    // selection, so ownership applies only to Outline routes.
     let enabled = routes
         .iter()
-        .filter(|(_, route)| route.enabled)
+        .filter(|(_, route)| route.enabled && !route.connector.is_reference_source())
         .collect::<Vec<_>>();
     for (index, (left_name, left)) in enabled.iter().enumerate() {
         for (right_name, right) in enabled.iter().skip(index + 1) {
@@ -932,5 +1180,148 @@ mod tests {
         assert_eq!(completed.last_run.as_ref().unwrap().outcome, "completed");
         assert!(completed.last_successful_unix_seconds.is_some());
         assert_eq!(completed.history.len(), 1);
+    }
+
+    fn webcal_profile() -> IntegrationProfileConfig {
+        IntegrationProfileConfig {
+            connector: Some(IntegrationConnectorConfig::Webcal),
+            url: Some("webcal://feeds.example.invalid/team.ics".into()),
+            ..IntegrationProfileConfig::default()
+        }
+    }
+
+    fn reference_route(connector: IntegrationConnectorConfig) -> IntegrationRouteConfig {
+        IntegrationRouteConfig {
+            connector,
+            profile: "team".into(),
+            direction: IntegrationRouteDirectionConfig::Pull,
+            authority: IntegrationRouteAuthorityConfig::Remote,
+            schedule: Some("every 1h".into()),
+            ..IntegrationRouteConfig::default()
+        }
+    }
+
+    fn fields(report: &RouteValidationReport) -> Vec<&str> {
+        report
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.field.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn validates_a_reference_source_route() {
+        let mut config = VaultConfig::default();
+        config
+            .integrations
+            .profiles
+            .insert("team".into(), webcal_profile());
+        config.integrations.routes.insert(
+            "team".into(),
+            reference_route(IntegrationConnectorConfig::Webcal),
+        );
+        let report = validate_routes(&config);
+        assert!(report.valid, "{:?}", report.diagnostics);
+        assert!(report.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn reference_routes_are_read_only_and_never_materialize() {
+        let mut config = VaultConfig::default();
+        config
+            .integrations
+            .profiles
+            .insert("team".into(), webcal_profile());
+        let mut route = reference_route(IntegrationConnectorConfig::Webcal);
+        route.direction = IntegrationRouteDirectionConfig::Mirror;
+        route.authority = IntegrationRouteAuthorityConfig::Review;
+        route.local_root = Some(PathBuf::from("Calendar"));
+        route.max_attachments = Some(3);
+        config.integrations.routes.insert("team".into(), route);
+        let report = validate_routes(&config);
+        assert!(!report.valid);
+        assert_eq!(
+            fields(&report),
+            ["direction", "authority", "local_root", "max_attachments"]
+        );
+    }
+
+    #[test]
+    fn reference_profiles_must_match_and_name_credentials_only() {
+        let mut config = VaultConfig::default();
+        config.integrations.profiles.insert(
+            "team".into(),
+            IntegrationProfileConfig {
+                connector: Some(IntegrationConnectorConfig::Carddav),
+                url: Some("ftp://dav.example.invalid/".into()),
+                url_env: Some("9BAD".into()),
+                password_env: Some("DAV_PASSWORD".into()),
+                token_env: Some("DAV_TOKEN".into()),
+                ..IntegrationProfileConfig::default()
+            },
+        );
+        config.integrations.routes.insert(
+            "team".into(),
+            reference_route(IntegrationConnectorConfig::Caldav),
+        );
+        let report = validate_routes(&config);
+        assert_eq!(
+            fields(&report),
+            [
+                "profile.connector",
+                "profile.url",
+                "profile.url_env",
+                "profile.token_env",
+                "profile.username",
+            ]
+        );
+
+        config.integrations.profiles.clear();
+        let report = validate_routes(&config);
+        assert_eq!(fields(&report), ["profile"]);
+    }
+
+    #[test]
+    fn endpoint_urls_are_checked_without_echoing_them() {
+        let secret = "https://feeds.example.invalid/private-token-123.ics";
+        assert!(check_endpoint_url(IntegrationConnectorConfig::Webcal, secret).is_ok());
+        assert!(check_endpoint_url(
+            IntegrationConnectorConfig::Webcal,
+            "webcals://feeds.example.invalid/a.ics"
+        )
+        .is_ok());
+        let error = check_endpoint_url(
+            IntegrationConnectorConfig::Caldav,
+            "webcal://host/private-token-123",
+        )
+        .unwrap_err();
+        assert!(!error.contains("private-token-123"));
+        assert!(check_endpoint_url(IntegrationConnectorConfig::Caldav, "https:///x").is_err());
+        assert!(check_endpoint_url(IntegrationConnectorConfig::Caldav, "relative/path").is_err());
+    }
+
+    #[test]
+    fn reference_routes_do_not_claim_outline_ownership() {
+        let mut config = VaultConfig::default();
+        config
+            .publish
+            .outline
+            .profiles
+            .insert("team".into(), profile());
+        config
+            .integrations
+            .profiles
+            .insert("team".into(), webcal_profile());
+        config
+            .integrations
+            .routes
+            .insert("wiki".into(), route("Players/Campaign"));
+        config.integrations.routes.get_mut("wiki").unwrap().profile = "team".into();
+        config.integrations.routes.insert(
+            "feed".into(),
+            reference_route(IntegrationConnectorConfig::Webcal),
+        );
+        let report = validate_routes(&config);
+        assert!(report.valid, "{:?}", report.diagnostics);
     }
 }

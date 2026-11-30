@@ -2586,6 +2586,11 @@ pub struct PublishConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct IntegrationsConfig {
+    /// Connector profiles: endpoint and credential references for one external system,
+    /// shared by the routes that name them. Outline routes still use
+    /// `[publish.outline.profiles]`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub profiles: BTreeMap<String, IntegrationProfileConfig>,
     #[serde(default)]
     pub routes: BTreeMap<String, IntegrationRouteConfig>,
 }
@@ -2595,6 +2600,63 @@ pub struct IntegrationsConfig {
 pub enum IntegrationConnectorConfig {
     #[default]
     Outline,
+    /// An iCalendar feed fetched over HTTP(S) (`webcal://` is treated as `https://`).
+    Webcal,
+    /// A `CalDAV` calendar collection (RFC 4791).
+    Caldav,
+    /// A `CardDAV` address book collection (RFC 6352).
+    Carddav,
+}
+
+impl IntegrationConnectorConfig {
+    /// Whether routes of this connector are read-only reference sources: queried from a
+    /// derived device-local replica and never materialized into the vault (design
+    /// document §4.2).
+    #[must_use]
+    pub const fn is_reference_source(self) -> bool {
+        matches!(self, Self::Webcal | Self::Caldav | Self::Carddav)
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Outline => "outline",
+            Self::Webcal => "webcal",
+            Self::Caldav => "caldav",
+            Self::Carddav => "carddav",
+        }
+    }
+}
+
+/// One connector profile. Every field is optional so `config.local.toml` can add the
+/// device-local parts (a secret feed URL, a user name, credential variable names) to a
+/// profile declared in the shared config. Credential values are never stored here: only
+/// the names of environment variables that hold them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct IntegrationProfileConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connector: Option<IntegrationConnectorConfig>,
+    /// Endpoint URL: a feed URL, or a DAV collection or server URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Environment variable holding the endpoint URL, for URLs that embed a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url_env: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// Environment variable holding the password for HTTP Basic authentication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_env: Option<String>,
+    /// Environment variable holding a bearer token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_env: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_retries: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_redirects: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -3330,6 +3392,11 @@ pub fn load_vault_config(paths: &VaultPaths) -> ConfigLoadResult {
             paths.config_file(),
             &mut loaded.diagnostics,
         );
+        remove_shared_integration_credentials(
+            &mut vulcan_config,
+            paths.config_file(),
+            &mut loaded.diagnostics,
+        );
         apply_vulcan_overrides(&mut loaded.config, vulcan_config);
     }
 
@@ -3422,6 +3489,45 @@ fn remove_retired_sync_keys(
             ));
         }
     }
+}
+
+/// Drops integration profile URLs that carry credentials (`https://user:secret@host/`)
+/// from the shared config, which is usually synced. They belong in `config.local.toml`
+/// or behind `url_env`.
+fn remove_shared_integration_credentials(
+    config: &mut PartialVulcanConfig,
+    path: &Path,
+    diagnostics: &mut Vec<ConfigDiagnostic>,
+) {
+    let Some(profiles) = config
+        .integrations
+        .as_mut()
+        .and_then(|integrations| integrations.profiles.as_mut())
+    else {
+        return;
+    };
+    for (name, profile) in profiles {
+        if profile.url.as_deref().is_some_and(url_has_userinfo) {
+            profile.url = None;
+            diagnostics.push(ConfigDiagnostic {
+                kind: ConfigDiagnosticKind::Message,
+                path: path.to_path_buf(),
+                message: format!(
+                    "ignored integrations.profiles.{name}.url: it embeds credentials; move it to config.local.toml or name an environment variable with url_env"
+                ),
+            });
+        }
+    }
+}
+
+/// Whether `url` has a user-info part (`scheme://user[:password]@host`).
+#[must_use]
+pub fn url_has_userinfo(url: &str) -> bool {
+    url.split_once("://").is_some_and(|(_, rest)| {
+        rest.split(['/', '?', '#'])
+            .next()
+            .is_some_and(|authority| authority.contains('@'))
+    })
 }
 
 fn remove_untrusted_executable_overrides(
@@ -4767,6 +4873,49 @@ fn merge_export_profile_config(target: &mut ExportProfileConfig, profile: Export
     }
 }
 
+fn merge_integration_profile_config(
+    target: &mut IntegrationProfileConfig,
+    profile: IntegrationProfileConfig,
+) {
+    let IntegrationProfileConfig {
+        connector,
+        url,
+        url_env,
+        username,
+        password_env,
+        token_env,
+        timeout_seconds,
+        max_retries,
+        max_redirects,
+    } = profile;
+    if connector.is_some() {
+        target.connector = connector;
+    }
+    // A layer that sets one way of giving the URL replaces the other.
+    if url.is_some() || url_env.is_some() {
+        target.url = url;
+        target.url_env = url_env;
+    }
+    if username.is_some() {
+        target.username = username;
+    }
+    if password_env.is_some() {
+        target.password_env = password_env;
+    }
+    if token_env.is_some() {
+        target.token_env = token_env;
+    }
+    if timeout_seconds.is_some() {
+        target.timeout_seconds = timeout_seconds;
+    }
+    if max_retries.is_some() {
+        target.max_retries = max_retries;
+    }
+    if max_redirects.is_some() {
+        target.max_redirects = max_redirects;
+    }
+}
+
 fn merge_outline_publish_profile_config(
     target: &mut OutlinePublishProfileConfig,
     profile: OutlinePublishProfileConfig,
@@ -5809,6 +5958,12 @@ fn apply_vulcan_overrides(config: &mut VaultConfig, overrides: PartialVulcanConf
     }
 
     if let Some(integrations) = overrides.integrations {
+        if let Some(profiles) = integrations.profiles {
+            for (name, profile) in profiles {
+                let target = config.integrations.profiles.entry(name).or_default();
+                merge_integration_profile_config(target, profile);
+            }
+        }
         if let Some(routes) = integrations.routes {
             for (name, route) in routes {
                 config.integrations.routes.insert(name, route);

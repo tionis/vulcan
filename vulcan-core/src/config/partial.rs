@@ -138,6 +138,7 @@ pub(super) struct PartialOutlinePublishConfig {
 
 #[derive(Debug, Deserialize, Default)]
 pub(super) struct PartialIntegrationsConfig {
+    pub(super) profiles: Option<BTreeMap<String, IntegrationProfileConfig>>,
     pub(super) routes: Option<BTreeMap<String, IntegrationRouteConfig>>,
 }
 

@@ -2549,6 +2549,12 @@ fn configured_outline_route<'a>(
         config.integrations.routes.get(name).ok_or_else(|| {
             CliError::operation(format!("integration route `{name}` does not exist"))
         })?;
+    if route.connector.is_reference_source() {
+        return Err(CliError::operation(format!(
+            "integration route `{name}` is a read-only `{}` reference source; this operation applies only to Outline routes",
+            route.connector.as_str()
+        )));
+    }
     let profile = config
         .publish
         .outline

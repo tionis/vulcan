@@ -3372,6 +3372,110 @@ schedule = "every 15m"
 }
 
 #[test]
+fn integration_profiles_layer_shared_topology_with_local_endpoints() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path();
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir should exist");
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        r#"
+[integrations.profiles.team]
+connector = "caldav"
+url = "https://dav.example.invalid/calendars/team/"
+timeout_seconds = 20
+
+[integrations.profiles.feed]
+connector = "webcal"
+url = "https://feeds.example.invalid/public.ics"
+
+[integrations.routes.team]
+connector = "caldav"
+profile = "team"
+direction = "pull"
+authority = "remote"
+"#,
+    )
+    .expect("config should be written");
+    fs::write(
+        vault_root.join(".vulcan/config.local.toml"),
+        r#"
+[integrations.profiles.team]
+username = "me"
+password_env = "TEAM_DAV_PASSWORD"
+
+[integrations.profiles.feed]
+url_env = "PRIVATE_FEED_URL"
+"#,
+    )
+    .expect("local config should be written");
+
+    let loaded = load_vault_config(&VaultPaths::new(vault_root));
+    assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+    let team = &loaded.config.integrations.profiles["team"];
+    assert_eq!(team.connector, Some(IntegrationConnectorConfig::Caldav));
+    assert_eq!(
+        team.url.as_deref(),
+        Some("https://dav.example.invalid/calendars/team/")
+    );
+    assert_eq!(team.username.as_deref(), Some("me"));
+    assert_eq!(team.password_env.as_deref(), Some("TEAM_DAV_PASSWORD"));
+    assert_eq!(team.timeout_seconds, Some(20));
+    // A local url_env replaces the shared url instead of leaving both set.
+    let feed = &loaded.config.integrations.profiles["feed"];
+    assert_eq!(feed.url, None);
+    assert_eq!(feed.url_env.as_deref(), Some("PRIVATE_FEED_URL"));
+    let route = &loaded.config.integrations.routes["team"];
+    assert_eq!(route.connector, IntegrationConnectorConfig::Caldav);
+    assert!(route.connector.is_reference_source());
+}
+
+#[test]
+fn shared_integration_profile_urls_with_credentials_are_ignored() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path();
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir should exist");
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        r#"
+[integrations.profiles.team]
+connector = "caldav"
+url = "https://me:hunter2@dav.example.invalid/calendars/team/"
+"#,
+    )
+    .expect("config should be written");
+    fs::write(
+        vault_root.join(".vulcan/config.local.toml"),
+        r#"
+[integrations.profiles.local-only]
+connector = "webcal"
+url = "https://me:token@feeds.example.invalid/private.ics"
+"#,
+    )
+    .expect("local config should be written");
+
+    let loaded = load_vault_config(&VaultPaths::new(vault_root));
+    assert_eq!(loaded.diagnostics.len(), 1, "{:?}", loaded.diagnostics);
+    assert!(loaded.diagnostics[0]
+        .message
+        .contains("integrations.profiles.team.url"));
+    assert!(!loaded.diagnostics[0].message.contains("hunter2"));
+    assert_eq!(loaded.config.integrations.profiles["team"].url, None);
+    // The device-local file may hold such a URL.
+    assert!(loaded.config.integrations.profiles["local-only"]
+        .url
+        .is_some());
+}
+
+#[test]
+fn url_userinfo_detection() {
+    assert!(url_has_userinfo("https://a:b@host/x"));
+    assert!(url_has_userinfo("webcal://token@host"));
+    assert!(!url_has_userinfo("https://host/a@b"));
+    assert!(!url_has_userinfo("https://host/?mail=a@b"));
+    assert!(!url_has_userinfo("not a url"));
+}
+
+#[test]
 fn integration_routes_default_to_empty() {
     assert!(VaultConfig::default().integrations.routes.is_empty());
 }
