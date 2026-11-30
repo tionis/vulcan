@@ -1266,6 +1266,39 @@ pub fn load_task_note_index_with_plan(
     )
 }
 
+/// The readable notes in `scope` with tasks in their text, hydrated through
+/// `store` and in path order. Records a host's session retains are shared,
+/// not copied. `TaskNotes` notes are not included unless they hold tasks.
+pub fn load_inline_task_notes_in(
+    store: &dyn crate::note_store::NoteStore,
+    scope: NoteIndexReadScope<'_>,
+) -> Result<Vec<Arc<NoteRecord>>, PropertyError> {
+    let lookup = store.lookup(scope, None)?;
+    let mut task_paths = {
+        let database = lookup
+            .database()
+            .expect("the indexed lookup shares its connection");
+        let mut statement = database.connection().prepare(
+            "SELECT DISTINCT documents.path FROM tasks \
+             JOIN documents ON documents.id = tasks.document_id",
+        )?;
+        let task_paths = statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        task_paths
+    };
+    task_paths.retain(|path| lookup.contains(path));
+    task_paths.sort();
+    lookup.prefetch_hydrated(task_paths.iter().map(String::as_str));
+    if let Some(error) = lookup.take_error() {
+        return Err(error);
+    }
+    Ok(task_paths
+        .iter()
+        .filter_map(|path| lookup.hydrated_arc_at(path))
+        .collect())
+}
+
 /// [`load_task_note_index_with_plan`] through `store`, such as a host's
 /// retained note session.
 pub fn load_task_note_index_with_plan_in(

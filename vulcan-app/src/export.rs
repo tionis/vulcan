@@ -810,6 +810,7 @@ fn prepare_loaded_export_data(
                 .render(
                     &transformed,
                     &vulcan_core::EvaluatedMarkdownOptions {
+                        note_store: None,
                         source_path: Some(&entry.note.document_path),
                         dataview_js: evaluation.dataview_js,
                         guard: evaluation.guard,

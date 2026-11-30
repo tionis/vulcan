@@ -84,6 +84,7 @@ pub(crate) fn run_render_command(
                 paths,
                 &source,
                 &EvaluatedMarkdownOptions {
+                    note_store: None,
                     source_path: source_path.as_deref(),
                     dataview_js: options.dataview_js,
                     guard: options.guard,

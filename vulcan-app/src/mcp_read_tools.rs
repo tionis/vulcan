@@ -384,6 +384,7 @@ pub fn note_get_cached(
                 guard: Some(guard),
             },
             js_universe,
+            cache.map(|(_, session)| session),
         )
         .map_err(|error| McpMethodError::tool(error.to_string()))
     };

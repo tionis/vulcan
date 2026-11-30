@@ -346,7 +346,8 @@ mod tests {
     const DASHBOARD: &str = "# Dashboard\n\n```dataviewjs\n\
         dv.list(dv.pages('\"Notes\"').sort((page) => page.file.name)\n  \
         .map((page) => `${page.file.name}: ${page.file.tags.join(\" \")} ${page.status ?? \"\"}`))\n\
-        ```\n";
+        ```\n\n```dataview\nTABLE status, length(file.tasks) AS Tasks FROM \"Notes\"\n```\n\n\
+        ```tasks\nnot done\n```\n";
 
     fn vault() -> (tempfile::TempDir, VaultPaths) {
         let temp = tempfile::tempdir().unwrap();
@@ -356,7 +357,7 @@ mod tests {
         std::fs::write(root.join("Dashboard.md"), DASHBOARD).unwrap();
         std::fs::write(
             root.join("Notes/Alpha.md"),
-            "---\nstatus: open\n---\n#work\n",
+            "---\nstatus: open\n---\n#work\n- [ ] Ship alpha\n",
         )
         .unwrap();
         std::fs::write(root.join("Notes/Beta.md"), "#home\n").unwrap();
@@ -397,9 +398,13 @@ mod tests {
         let profile = Some(guard.profile_name());
         let render = |mode| {
             let universe = retained.universe(&session, &paths, profile).unwrap();
-            let report =
-                read_note_with_universe(&paths, options(&guard, mode), Some(universe.clone()))
-                    .unwrap();
+            let report = read_note_with_universe(
+                &paths,
+                options(&guard, mode),
+                Some(universe.clone()),
+                Some(&session),
+            )
+            .unwrap();
             let direct = read_note(&paths, options(&guard, mode)).unwrap();
             assert_eq!(report.content, direct.content);
             assert!(universe.is_loaded(), "the render did not use the universe");
@@ -408,18 +413,21 @@ mod tests {
 
         let (first, universe) = render(NoteReadMode::Markdown);
         assert!(first.contains("Alpha: #work open"), "{first}");
+        assert!(first.contains("- [ ] Ship alpha"), "{first}");
         let (again, reused) = render(NoteReadMode::Html);
         assert!(again.contains("Alpha: #work open"), "{again}");
         assert!(reused.same(&universe), "an unchanged cache reloaded");
 
         std::fs::write(
             paths.vault_root().join("Notes/Alpha.md"),
-            "---\nstatus: done\n---\n#work #urgent\n",
+            "---\nstatus: done\n---\n#work #urgent\n- [ ] Ship alpha later\n- [x] Planned\n",
         )
         .unwrap();
         scan_vault(&paths, ScanMode::Incremental).unwrap();
         let (edited, after_edit) = render(NoteReadMode::Markdown);
         assert!(edited.contains("Alpha: #work #urgent done"), "{edited}");
+        assert!(edited.contains("- [ ] Ship alpha later"), "{edited}");
+        assert!(!edited.contains("- [x] Planned"), "{edited}");
         assert!(
             !after_edit.same(&universe),
             "a changed cache kept the universe"

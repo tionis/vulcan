@@ -114,6 +114,8 @@ pub(crate) struct DynamicContentContext<'a> {
     pub deterministic: bool,
     /// The page universe the renderer's `DataviewJS` sessions share.
     pub js_universe: Option<&'a crate::DataviewJsUniverse>,
+    /// The host's note store; see [`EvaluatedMarkdownOptions::note_store`].
+    pub note_store: Option<&'a dyn crate::note_store::NoteStore>,
 }
 
 /// The evaluated result of one dynamic region.
@@ -347,10 +349,11 @@ fn inline_field_markdown(source: &str, field: &RenderedInlineField<'_>) -> Strin
     }
 }
 
-/// Whether rendering `parsed` reads the whole note universe.
-fn needs_note_index(parsed: &ParsedDocument) -> bool {
+/// Whether evaluating `parsed` reads the whole note universe. Tasks blocks
+/// do unless a note store loads their tasks (`tasks_from_store`).
+fn needs_note_index(parsed: &ParsedDocument, tasks_from_store: bool) -> bool {
     !parsed.inline_expressions.is_empty()
-        || !parsed.tasks_blocks.is_empty()
+        || (!parsed.tasks_blocks.is_empty() && !tasks_from_store)
         || !parsed.numerals_blocks.is_empty()
         || !parsed.inline_numerals.is_empty()
         || !parsed.meta_bind_fields.is_empty()
@@ -724,7 +727,17 @@ fn evaluate_dataview_block(
     match language {
         "dataview" => {
             let result = match (ctx.guard, ctx.note_index) {
-                (Some(guard), _) => evaluate_dql_with_guard(ctx.paths, source, source_path, guard),
+                (Some(guard), _) => match ctx.note_store {
+                    Some(store) => crate::dql::evaluate_dql_in(
+                        store,
+                        ctx.paths,
+                        source,
+                        source_path,
+                        guard,
+                        false,
+                    ),
+                    None => evaluate_dql_with_guard(ctx.paths, source, source_path, guard),
+                },
                 (None, Some(note_index)) => evaluate_dql_with_note_index_and_config(
                     ctx.paths,
                     source,
@@ -809,17 +822,35 @@ pub fn render_policy_options(
 }
 
 fn evaluate_tasks_block(ctx: &DynamicContentContext<'_>, source: &str) -> DynamicOutcome {
-    let result = match ctx.note_index {
-        Some(note_index) => evaluate_tasks_query_with_note_index(source, note_index),
+    let result = match (ctx.note_store, ctx.guard, ctx.note_index) {
+        // Only the notes with tasks load, through the host's store.
+        (Some(store), Some(guard), _) => {
+            match crate::properties::load_inline_task_notes_in(
+                store,
+                crate::properties::NoteIndexReadScope::Guard(guard),
+            ) {
+                Ok(task_notes) => crate::tasks::TaskRowIndex::from_notes(
+                    task_notes.iter().map(std::convert::AsRef::as_ref),
+                )
+                .evaluate(source),
+                Err(error) => {
+                    return DynamicOutcome::Error {
+                        title: "Tasks error:".to_string(),
+                        message: error.to_string(),
+                    }
+                }
+            }
+        }
+        (_, _, Some(note_index)) => evaluate_tasks_query_with_note_index(source, note_index),
         // Without a loaded universe a guarded render must not fall back to the
         // whole vault.
-        None if ctx.guard.is_some() => {
+        (_, Some(_), None) => {
             return DynamicOutcome::Error {
                 title: "Tasks error:".to_string(),
                 message: "the note index is unavailable for this permission profile".to_string(),
             }
         }
-        None => evaluate_tasks_query(ctx.paths, source),
+        (_, None, None) => evaluate_tasks_query(ctx.paths, source),
     };
     result.map_or_else(
         |error| DynamicOutcome::Error {
@@ -900,6 +931,11 @@ pub struct EvaluatedMarkdownOptions<'a> {
     /// Publication output that must be reproducible: `static` `DataviewJS`
     /// may not read wall-clock time. Interactive views leave this unset.
     pub deterministic: bool,
+    /// The host's note store, such as a long-lived session's snapshot,
+    /// which DQL and Tasks blocks read through instead of loading from the
+    /// cache themselves; every block of a render then sees one cache state
+    /// and reuses the notes the session retains. Requires `guard`.
+    pub note_store: Option<&'a dyn crate::note_store::NoteStore>,
 }
 
 /// The value of one inline `DataviewJS` expression (`` `$= …` ``).
@@ -1052,7 +1088,7 @@ impl EvaluatedMarkdownRenderer {
                 diagnostics: Vec::new(),
             };
         }
-        let note_index = self.note_index_for(&parsed, options.guard);
+        let note_index = self.note_index_for(&parsed, options);
         let ctx = DynamicContentContext {
             paths: &self.paths,
             config: &self.config,
@@ -1062,6 +1098,7 @@ impl EvaluatedMarkdownRenderer {
             dataview_js: options.dataview_js,
             deterministic: options.deterministic,
             js_universe: Some(&self.js_universe),
+            note_store: options.note_store,
         };
         let mut diagnostics = Vec::new();
         let mut regions =
@@ -1143,7 +1180,7 @@ impl EvaluatedMarkdownRenderer {
                 })
                 .collect();
         }
-        let note_index = self.note_index_for(&parsed, options.guard);
+        let note_index = self.note_index_for(&parsed, options);
         let ctx = DynamicContentContext {
             paths: &self.paths,
             config: &self.config,
@@ -1153,6 +1190,7 @@ impl EvaluatedMarkdownRenderer {
             dataview_js: options.dataview_js,
             deterministic: options.deterministic,
             js_universe: Some(&self.js_universe),
+            note_store: options.note_store,
         };
         let mut regions = Vec::new();
         push_script_regions(
@@ -1189,15 +1227,18 @@ impl EvaluatedMarkdownRenderer {
     }
 
     /// The note universe, loaded only for what reads it: inline expressions,
-    /// Tasks blocks, Meta Bind fields, Numerals, and note embeds. DQL blocks
-    /// plan their own reads without it, so a note with only queries never
-    /// loads every note; once loaded, every later render shares it.
+    /// Tasks blocks without a note store, Meta Bind fields, Numerals, and
+    /// note embeds. DQL blocks plan their own reads without it, so a note
+    /// with only queries never loads every note; once loaded, every later
+    /// render shares it.
     fn note_index_for(
         &self,
         parsed: &ParsedDocument,
-        guard: Option<&dyn PermissionGuard>,
+        options: &EvaluatedMarkdownOptions<'_>,
     ) -> Option<&HashMap<String, NoteRecord>> {
-        if !needs_note_index(parsed) {
+        let guard = options.guard;
+        let tasks_from_store = options.note_store.is_some() && guard.is_some();
+        if !needs_note_index(parsed, tasks_from_store) {
             return self.note_index.get().and_then(Option::as_ref);
         }
         self.note_index
@@ -1222,7 +1263,7 @@ impl EvaluatedMarkdownRenderer {
                 diagnostics: Vec::new(),
             };
         }
-        let note_index = self.note_index_for(&parsed, options.guard);
+        let note_index = self.note_index_for(&parsed, options);
         let ctx = DynamicContentContext {
             paths: &self.paths,
             config: &self.config,
@@ -1232,6 +1273,7 @@ impl EvaluatedMarkdownRenderer {
             dataview_js: options.dataview_js,
             deterministic: options.deterministic,
             js_universe: Some(&self.js_universe),
+            note_store: options.note_store,
         };
         let mut diagnostics = Vec::new();
         let mut replacements = rendered_inline_fields(&parsed)
@@ -2051,14 +2093,23 @@ mod tests {
 
     #[test]
     fn only_what_reads_every_note_loads_the_note_index() {
-        let needs =
-            |source: &str| needs_note_index(&parse_document(source, &VaultConfig::default()));
+        let needs = |source: &str| {
+            needs_note_index(&parse_document(source, &VaultConfig::default()), false)
+        };
         assert!(!needs("```dataview\nLIST\n```\n"));
         assert!(!needs("![[View.base]]\n"));
         assert!(!needs("key:: value\n"));
         assert!(needs("`= this.key`\n"));
         assert!(needs("```tasks\nnot done\n```\n"));
         assert!(needs("![[Other note]]\n"));
+        // A host's note store loads only the notes with tasks.
+        let parsed = parse_document("```tasks\nnot done\n```\n", &VaultConfig::default());
+        assert!(!needs_note_index(&parsed, true));
+        let parsed = parse_document(
+            "```tasks\nnot done\n```\n`= this.key`\n",
+            &VaultConfig::default(),
+        );
+        assert!(needs_note_index(&parsed, true));
     }
     use serde_json::json;
 

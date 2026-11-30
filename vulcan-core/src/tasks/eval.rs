@@ -150,7 +150,13 @@ pub struct TaskRowIndex {
 impl TaskRowIndex {
     #[must_use]
     pub fn from_note_index(note_index: &HashMap<String, NoteRecord, impl BuildHasher>) -> Self {
-        let rows = task_rows(note_index);
+        Self::from_notes(note_index.values())
+    }
+
+    /// The rows of `notes`' tasks; notes without tasks are skipped.
+    #[must_use]
+    pub fn from_notes<'n>(notes: impl IntoIterator<Item = &'n NoteRecord>) -> Self {
+        let rows = task_rows(notes);
         let completion_by_id = task_completion_by_id(&rows);
         Self {
             rows,
@@ -187,11 +193,11 @@ impl TaskRowIndex {
     }
 }
 
-fn task_rows(note_index: &HashMap<String, crate::NoteRecord, impl BuildHasher>) -> Vec<TaskRow> {
-    // Only notes with tasks yield rows; the index also holds every other
+fn task_rows<'n>(notes: impl IntoIterator<Item = &'n NoteRecord>) -> Vec<TaskRow> {
+    // Only notes with tasks yield rows; an index also holds every other
     // note of the vault, which cloning cost more than reading the tasks.
-    let mut notes = note_index
-        .values()
+    let mut notes = notes
+        .into_iter()
         .filter(|note| !note.tasks.is_empty())
         .collect::<Vec<_>>();
     notes.sort_by(|left, right| left.document_path.cmp(&right.document_path));

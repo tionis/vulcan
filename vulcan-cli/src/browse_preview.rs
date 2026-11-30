@@ -164,6 +164,7 @@ fn render_note(
         .render(
             &source,
             &EvaluatedMarkdownOptions {
+                note_store: None,
                 source_path: Some(path),
                 dataview_js,
                 guard,

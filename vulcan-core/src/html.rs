@@ -61,6 +61,11 @@ pub struct HtmlRenderOptions<'a> {
     pub deterministic: bool,
     pub raw_html_policy: HtmlRawHtmlPolicy,
     pub max_embed_depth: usize,
+    /// The host's note store, such as a long-lived session's snapshot,
+    /// which DQL and Tasks blocks read through instead of loading from the
+    /// cache themselves; every block of a render then sees one cache state
+    /// and reuses the notes the session retains. Requires `guard`.
+    pub note_store: Option<&'a dyn crate::note_store::NoteStore>,
 }
 
 impl Default for HtmlRenderOptions<'_> {
@@ -75,6 +80,7 @@ impl Default for HtmlRenderOptions<'_> {
             deterministic: false,
             raw_html_policy: HtmlRawHtmlPolicy::Sanitize,
             max_embed_depth: 4,
+            note_store: None,
         }
     }
 }
@@ -125,6 +131,7 @@ struct HtmlRenderEnvironment<'a> {
     raw_html_policy: HtmlRawHtmlPolicy,
     max_embed_depth: usize,
     js_universe: &'a crate::DataviewJsUniverse,
+    note_store: Option<&'a dyn crate::note_store::NoteStore>,
 }
 
 #[derive(Debug, Clone)]
@@ -200,6 +207,7 @@ impl VaultHtmlRenderer {
             raw_html_policy: options.raw_html_policy,
             max_embed_depth: options.max_embed_depth.max(1),
             js_universe: &self.js_universe,
+            note_store: options.note_store,
         };
         let mut state = HtmlRenderState::default();
         render_html_internal(
@@ -355,6 +363,7 @@ fn render_markdown_with_replacements(
         dataview_js: env.dataview_js_policy,
         deterministic: env.deterministic,
         js_universe: Some(env.js_universe),
+        note_store: env.note_store,
     };
     for region in evaluate_dynamic_regions(&ctx, source_path, source, parsed, diagnostics) {
         let replacement = render_dynamic_outcome_html(

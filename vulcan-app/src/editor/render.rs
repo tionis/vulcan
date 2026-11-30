@@ -59,6 +59,7 @@ impl EditorSession {
         let evaluated = renderer.render_regions(
             &view.text,
             &EvaluatedMarkdownOptions {
+                note_store: None,
                 source_path: Some(path),
                 dataview_js,
                 guard,

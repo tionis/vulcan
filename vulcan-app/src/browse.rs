@@ -333,6 +333,7 @@ fn evaluate_inline_js_report(
     Ok(renderer.evaluate_inline_js(
         &source,
         &vulcan_core::EvaluatedMarkdownOptions {
+            note_store: None,
             source_path: Some(path),
             dataview_js: vulcan_core::DataviewJsRenderPolicy::On,
             guard,

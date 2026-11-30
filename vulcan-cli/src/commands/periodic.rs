@@ -985,6 +985,7 @@ fn print_periodic_note(
         paths,
         content,
         &vulcan_core::EvaluatedMarkdownOptions {
+            note_store: None,
             source_path: path,
             dataview_js: vulcan_core::vault_dataview_js_policy(paths, None),
             guard: Some(&guard),

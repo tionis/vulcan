@@ -526,17 +526,20 @@ pub fn read_note(
     paths: &VaultPaths,
     options: NoteGetOptions<'_>,
 ) -> Result<NoteGetReport, AppError> {
-    read_note_with_universe(paths, options, None)
+    read_note_with_universe(paths, options, None, None)
 }
 
-/// [`read_note`], with evaluated `DataviewJS` blocks sharing `js_universe`:
-/// a long-lived host passes the universe it keeps for the reader's scope
-/// ([`crate::routed::render::RetainedJsUniverses`]), so a render does not
-/// load the vault's index and hydrate its notes again.
+/// [`read_note`] in a long-lived host, which passes what it keeps for the
+/// reader's scope so a render does not load the vault's index and hydrate
+/// its notes again: `js_universe`, shared by evaluated `DataviewJS` blocks
+/// ([`crate::routed::render::RetainedJsUniverses`]), and `session`, through
+/// whose snapshot guarded DQL and Tasks blocks read, reusing the notes it
+/// retains across renders and cache writes.
 pub fn read_note_with_universe(
     paths: &VaultPaths,
     options: NoteGetOptions<'_>,
     js_universe: Option<vulcan_core::DataviewJsUniverse>,
+    session: Option<&vulcan_core::note_session::NoteStoreSession>,
 ) -> Result<NoteGetReport, AppError> {
     let _read_guard = vulcan_core::ordinary_write::acquire_consistent_ordinary_read(paths)
         .map_err(|error| AppError::operation_with_code(error.code, error.message))?;
@@ -590,6 +593,7 @@ pub fn read_note_with_universe(
             guard,
         },
         js_universe,
+        session,
     );
 
     let frontmatter = parsed
@@ -643,8 +647,16 @@ fn render_note_selection(
     source_path: Option<&str>,
     render: NoteSelectionRender<'_>,
     js_universe: Option<vulcan_core::DataviewJsUniverse>,
+    session: Option<&vulcan_core::note_session::NoteStoreSession>,
 ) -> (String, Vec<RenderDiagnostic>) {
     let permission_profile = render.guard.map(PermissionGuard::profile_name);
+    // One snapshot for the whole render, so every block reads one state.
+    let snapshot = session
+        .filter(|_| render.guard.is_some())
+        .and_then(vulcan_core::note_session::NoteStoreSession::snapshot);
+    let note_store = snapshot
+        .as_ref()
+        .map(|snapshot| snapshot as &dyn vulcan_core::note_store::NoteStore);
     match render.mode {
         NoteReadMode::Markdown if render.evaluate => {
             let mut renderer = EvaluatedMarkdownRenderer::load(paths, render.guard);
@@ -654,6 +666,7 @@ fn render_note_selection(
             let evaluated = renderer.render(
                 content,
                 &EvaluatedMarkdownOptions {
+                    note_store,
                     source_path,
                     dataview_js: render.dataview_js,
                     guard: render.guard,
@@ -677,6 +690,7 @@ fn render_note_selection(
                     permission_profile,
                     full_document: render.full_document,
                     dataview_js_policy: render.dataview_js,
+                    note_store,
                     ..HtmlRenderOptions::default()
                 },
             );

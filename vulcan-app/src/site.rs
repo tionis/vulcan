@@ -1912,6 +1912,7 @@ fn render_site_plan_note(
     let rendered = html_renderer.render(
         adjusted.as_ref(),
         &HtmlRenderOptions {
+            note_store: None,
             source_path: Some(&note.note.document_path),
             guard: None,
             permission_profile: None,
