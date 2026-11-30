@@ -69,6 +69,7 @@ curl -s -H "Authorization: Bearer $TOKEN" -H "Vulcan-Protocol-Version: 1" \
 | `GET /{id}/diff?path=...` | `vulcan git diff` (uncommitted changes) |
 | `GET /{id}/diff/{path}?from=<commit>&to=<commit>` | one file between two commits, or from a commit to the working tree when `to` is left out |
 | `GET /{id}/tasks.ics?from=...&to=...&name=...` | `vulcan tasks export-ics`, as an iCalendar feed (see [Calendar feed](#calendar-feed)) |
+| `GET /{id}/agenda.ics?from=...&to=...&name=...` | The task feed plus daily-note events, calendar sources, and birthdays (see [Calendar feed](#calendar-feed)) |
 | `GET /health` | each visible vault: whether it is served, its cache state and last scan error, and each watcher component (`observer`, `index`, `sync`, `auto-commit`) with whether it runs, how often it restarted, and its last error; `healthy` summarizes |
 | `GET /{id}/health` | the same for one vault |
 | `GET /vaults` | registered vaults visible to the token |
@@ -97,6 +98,8 @@ token, giving the token as the password when the app asks (any user name). A fee
 feed and nothing else, and only a feed token is accepted in the URL or as a password, so a leaked
 subscription URL exposes your task list but cannot read notes or write. Revoke it with
 `vulcan vault token revoke <token-id>`.
+
+`GET /{id}/agenda.ics` takes the same token and window and adds the events written in daily notes, the events of the vault's calendar sources, and birthdays from its contact sources (yearly events), so one subscription shows the whole day. Calendar and contact sources appear only when the registration's permission profile names them in its `sources` scope; their data is as fresh as the last `vulcan calendar refresh` on the device that serves the feed.
 
 The daemon listens on loopback only. For a calendar on another device, put an HTTPS reverse proxy
 in front of the daemon that forwards only `/<id>/tasks.ics`; the token in the URL is then

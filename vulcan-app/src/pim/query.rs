@@ -406,6 +406,43 @@ pub fn item_exists(paths: &VaultPaths, name: &str, contacts: bool, uid: &str) ->
     }))
 }
 
+/// A readable contact with a birthday that has a month and day.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BirthdayContact {
+    pub source: String,
+    pub name: String,
+    pub uid: Option<String>,
+    pub year: Option<i16>,
+    pub month: i8,
+    pub day: i8,
+}
+
+/// Every contact with a birthday in the enabled contact sources `guard`
+/// may read.
+pub fn birthday_contacts(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    guard: &impl PermissionGuard,
+) -> Result<Vec<BirthdayContact>, AppError> {
+    Ok(contacts_of(paths, config, guard, None)?
+        .into_iter()
+        .filter_map(|row| {
+            let birthday = row.contact.birthday?;
+            Some(BirthdayContact {
+                name: row
+                    .contact
+                    .display_name()
+                    .unwrap_or_else(|| "(unnamed contact)".to_string()),
+                uid: row.contact.uid.clone(),
+                year: birthday.year,
+                month: birthday.month?,
+                day: birthday.day?,
+                source: row.source,
+            })
+        })
+        .collect())
+}
+
 /// A contact whose birthday falls on the asked-for day.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SourceBirthday {

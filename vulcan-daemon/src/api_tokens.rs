@@ -51,7 +51,8 @@ pub enum ApiTokenScope {
     /// The vault's REST routes, under its permission profile.
     #[default]
     Vault,
-    /// Only `GET /{id}/tasks.ics`, the vault's task calendar feed.
+    /// Only the vault's calendar feeds: `GET /{id}/tasks.ics` and
+    /// `GET /{id}/agenda.ics`.
     Feed,
 }
 

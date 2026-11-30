@@ -90,10 +90,15 @@ pub const REST_VAULT_SEGMENTS: &[&str] = &[
     "scan",
     "metabind",
     TASK_FEED_SEGMENT,
+    AGENDA_FEED_SEGMENT,
 ];
 
 /// The route segment of the task calendar feed, `GET /{id}/tasks.ics`.
 pub const TASK_FEED_SEGMENT: &str = "tasks.ics";
+
+/// The route segment of the agenda feed, `GET /{id}/agenda.ics`: the task
+/// feed plus daily-note events, calendar sources, and birthdays.
+pub const AGENDA_FEED_SEGMENT: &str = "agenda.ics";
 
 /// The wiki ID of a task calendar feed request, if `method path` is one.
 /// Calendar clients cannot send the protocol header or a bearer token, so
@@ -104,7 +109,7 @@ pub fn task_feed_wiki<'a>(method: &Method, path: &'a str) -> Option<&'a str> {
         return None;
     }
     let (id, route) = path.strip_prefix('/')?.split_once('/')?;
-    (route == TASK_FEED_SEGMENT && !id.is_empty()).then_some(id)
+    ((route == TASK_FEED_SEGMENT || route == AGENDA_FEED_SEGMENT) && !id.is_empty()).then_some(id)
 }
 
 /// The REST surface this module serves, for `GET /capabilities`.
@@ -191,6 +196,7 @@ pub(crate) fn routes() -> Router<CompanionHttpState> {
         .route("/{id}/backlinks/{*path}", get(backlinks))
         .route("/{id}/graph/{report}", get(graph))
         .route("/{id}/tasks.ics", get(task_feed))
+        .route("/{id}/agenda.ics", get(agenda_feed))
         .route("/{id}/history", get(history))
         .route("/{id}/history/{*path}", get(file_history))
         .route("/{id}/diff", get(diff))
@@ -339,6 +345,45 @@ async fn task_feed(
         let _ =
             vulcan_app::mdbase::recover_interrupted_mdbase_write_with_guard(&vault.paths, &guard);
         vulcan_app::tasks::build_task_ics_export_with_guard(&vault.paths, &request, Some(&guard))
+            .map_err(|error| RestError::from_message(error.to_string()))
+    })
+    .await
+    .map_err(|error| RestError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))??;
+    Ok((
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "text/calendar; charset=utf-8",
+            ),
+            (axum::http::header::CACHE_CONTROL, "no-store"),
+        ],
+        export.content,
+    )
+        .into_response())
+}
+
+/// `GET /{id}/agenda.ics`: the task feed plus daily-note events, events of
+/// the calendar sources, and birthdays, all as the registration's profile
+/// may read them (calendar and contact sources need its `sources` scope).
+async fn agenda_feed(
+    State(state): State<CompanionHttpState>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<String>,
+    uri: Uri,
+) -> Result<Response, RestError> {
+    let pairs = query_pairs(&uri);
+    let first = |key: &str| pairs.get(key).and_then(|values| values.first()).cloned();
+    let request = vulcan_app::tasks::TaskIcsRequest {
+        from: first("from"),
+        to: first("to"),
+        calendar_name: first("name").or_else(|| Some(format!("{id} agenda"))),
+    };
+    let vault = served_vault(&state, &principal, &id)?;
+    let export = tokio::task::spawn_blocking(move || {
+        let guard = vault.rest_read_guard()?;
+        let _ =
+            vulcan_app::mdbase::recover_interrupted_mdbase_write_with_guard(&vault.paths, &guard);
+        vulcan_app::pim::feed::build_agenda_ics_with_guard(&vault.paths, &request, &guard)
             .map_err(|error| RestError::from_message(error.to_string()))
     })
     .await
@@ -2371,6 +2416,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    #[allow(clippy::too_many_lines)] // One token walked through every feed and refusal.
     async fn feed_tokens_read_only_the_task_calendar_under_the_profile() {
         use base64::Engine as _;
         let served = served();
@@ -2437,6 +2483,22 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert!(body.contains("X-WR-CALNAME:Errands\r\n"), "{body}");
 
+        // The agenda feed takes the same feed token and carries the tasks.
+        let (status, headers, body) = raw_get(
+            &served,
+            &format!("/projects/agenda.ics?{window}&token={feed}"),
+            &[],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            headers[axum::http::header::CONTENT_TYPE],
+            "text/calendar; charset=utf-8"
+        );
+        assert!(body.contains("SUMMARY:Renew passport\r\n"), "{body}");
+        assert!(body.contains("X-WR-CALNAME:projects agenda\r\n"), "{body}");
+        assert!(!body.contains("Secret errand"), "{body}");
+
         // A vault token or the bearer header reaches the feed as usual.
         let (status, _, _) = raw_get(
             &served,
@@ -2485,6 +2547,10 @@ mod tests {
             Some("notes")
         );
         assert_eq!(task_feed_wiki(&Method::POST, "/notes/tasks.ics"), None);
+        assert_eq!(
+            task_feed_wiki(&Method::GET, "/notes/agenda.ics"),
+            Some("notes")
+        );
         for path in [
             "/tasks.ics",
             "//tasks.ics",

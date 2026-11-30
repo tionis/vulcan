@@ -33,7 +33,7 @@ A bearer credential resolves to exactly one principal:
 | --- | --- | --- | --- |
 | Companion credential (`vulcan daemon companion`) | Device | Every route and every registered vault | The registration's `permissions_profile` (default `unrestricted`) |
 | API token (`vulcan vault token create`) | Vault | The REST routes of its own vault, `GET /capabilities`, `GET /health`, and `GET /vaults` (listing only its vault) | The registration's `permissions_profile` |
-| Feed token (`vulcan vault token create --feed`) | Feed | Only `GET /{id}/tasks.ics` of its own vault | The registration's `permissions_profile` |
+| Feed token (`vulcan vault token create --feed`) | Feed | Only `GET /{id}/tasks.ics` and `GET /{id}/agenda.ics` of its own vault | The registration's `permissions_profile` |
 
 The registration's `permissions_profile` is the device's limit for the vault, so it resolves from
 built-in profiles and the vault's `config.local.toml` only (`resolve_device_permission_profile`).
@@ -47,7 +47,7 @@ plans), jobs, events, routed `ops`, or shutdown. Those stay device-only. A vault
 names another vault's ID gets 404, so a token cannot probe other registrations. A feed principal
 gets 404 for every route but its vault's calendar feed.
 
-Calendar applications cannot send headers, so `GET /{id}/tasks.ics` alone needs no protocol header
+Calendar applications cannot send headers, so the feeds `GET /{id}/tasks.ics` and `GET /{id}/agenda.ics` alone need no protocol header
 and also accepts a credential as `?token=` or as the HTTP Basic password (the user name is
 ignored); a 401 there carries a `WWW-Authenticate: Basic` challenge. Only a feed token is accepted
 in those two places. A vault token or the companion credential still works as a bearer header, but
@@ -140,6 +140,7 @@ indexed, under the registration's profile. Their responses are the CLI's JSON re
   report names every note it flags, so a profile that does not read every note, or that has a policy
   hook, is refused with 403.
 
+- `GET /{id}/agenda.ics?from=...&to=...&name=...`: the task feed plus daily-note events, events of the calendar sources, and yearly birthday events from the contact sources, all as the profile may read them (sources need its `sources` scope). Read-only, with stable UIDs.
 - `GET /{id}/tasks.ics?from=...&to=...&name=...`: the open TaskNotes tasks the profile can read, as
   `vulcan tasks export-ics` writes them (`text/calendar`, `Cache-Control: no-store`): one event per
   open occurrence from `from` (default today) to `to` (default 60 days later), reminders as alarms.

@@ -8,6 +8,7 @@
 
 #[cfg(feature = "web")]
 mod dav;
+pub mod feed;
 pub mod full_calendar;
 pub mod meeting;
 pub mod query;
