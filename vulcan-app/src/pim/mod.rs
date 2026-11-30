@@ -6,11 +6,13 @@
 //! `carddav` connector. Nothing here writes to the vault, and nothing outbound
 //! selects from a replica.
 
+pub mod query;
 pub mod replica;
 pub mod sources;
 #[cfg(feature = "web")]
 mod webcal;
 
+pub use query::{source_agenda, SourceAgenda, SourceOccurrence};
 pub use sources::{
     list_sources, reference_routes, refresh_route, refresh_source, resolve_endpoint,
     RefreshOutcome, RefreshReport, SourceStatus,

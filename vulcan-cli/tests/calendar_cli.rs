@@ -316,3 +316,82 @@ fn failed_refreshes_never_print_the_feed_url() {
     let output = String::from_utf8_lossy(&missing.get_output().stderr).into_owned();
     assert!(output.contains("`TEAM_FEED_URL`"), "{output}");
 }
+
+#[test]
+fn agenda_reads_refreshed_sources_in_a_window() {
+    let base = serve(vec![format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{FEED}",
+        FEED.len()
+    )]);
+    let vault = source_vault();
+    let root = vault.path().to_str().expect("utf-8 path");
+    let url = format!("{base}/team.ics");
+    let run = |args: &[&str]| {
+        let mut command = vulcan();
+        command
+            .env("TEAM_FEED_URL", &url)
+            .args(["--vault", root, "--output", "json"])
+            .args(args);
+        command.assert()
+    };
+
+    let before = json(
+        &run(&[
+            "calendar",
+            "agenda",
+            "--from",
+            "2026-12-01",
+            "--zone",
+            "Europe/Berlin",
+        ])
+        .success(),
+    );
+    assert_eq!(before["sources"][0]["refreshed_unix_seconds"], Value::Null);
+    assert_eq!(before["occurrences"], serde_json::json!([]));
+
+    run(&["calendar", "refresh"]).success();
+    let agenda = json(
+        &run(&[
+            "calendar",
+            "agenda",
+            "--from",
+            "2026-12-01",
+            "--to",
+            "2026-12-31",
+            "--zone",
+            "Europe/Berlin",
+        ])
+        .success(),
+    );
+    assert_eq!(agenda["reproducible"], false);
+    let rows: Vec<(String, String)> = agenda["occurrences"]
+        .as_array()
+        .expect("occurrences")
+        .iter()
+        .map(|row| {
+            (
+                row["source"].as_str().unwrap_or_default().to_string(),
+                row["summary"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("team".to_string(), "Standup".to_string()),
+            ("team".to_string(), "Standup (moved)".to_string()),
+            ("team".to_string(), "Standup".to_string()),
+            ("team".to_string(), "Holidays".to_string()),
+        ]
+    );
+
+    let unknown = vulcan()
+        .args(["--vault", root, "calendar", "agenda", "--source", "nope"])
+        .assert()
+        .failure();
+    let output = String::from_utf8_lossy(&unknown.get_output().stderr).into_owned();
+    assert!(
+        output.contains("no calendar source named `nope`"),
+        "{output}"
+    );
+}

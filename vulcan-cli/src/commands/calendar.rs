@@ -15,7 +15,9 @@ use vulcan_core::pim::tz::ZoneSource;
 
 use serde_json::json;
 use vulcan_app::integrations::{ensure_route_owner, route_applies_on_this_device};
-use vulcan_app::pim::{list_sources, reference_routes, refresh_route, RefreshOutcome};
+use vulcan_app::pim::{
+    list_sources, reference_routes, refresh_route, source_agenda, RefreshOutcome, SourceAgenda,
+};
 use vulcan_core::{load_vault_config, VaultConfig, VaultPaths};
 
 use crate::output::print_json;
@@ -25,6 +27,8 @@ use crate::{CalendarCommand, Cli, CliError, OutputFormat};
 const MAX_CALENDAR_BYTES: u64 = 32 * 1024 * 1024;
 /// The default window length after `--from`.
 const DEFAULT_WINDOW_DAYS: i64 = 30;
+/// The default window length of `calendar agenda`.
+const DEFAULT_AGENDA_DAYS: i64 = 7;
 
 pub(crate) fn handle_calendar_command(
     cli: &Cli,
@@ -62,6 +66,27 @@ pub(crate) fn handle_calendar_command(
             let config = load_config(paths)?;
             refresh_sources(cli, paths, &config, sources)
         }
+        CalendarCommand::Agenda {
+            from,
+            to,
+            zone,
+            sources,
+            series_limit,
+        } => {
+            // Calendar sources are not yet covered by permission profiles
+            // (roadmap 15.11.2), so a restricted caller sees none of them.
+            if crate::selected_read_permission_filter(cli, paths)?.is_some() {
+                return Err(CliError::operation(
+                    "calendar sources are not readable under a restricted permission profile yet",
+                ));
+            }
+            let zone = resolve_zone(zone.as_deref())?;
+            let (from, to) = window(from.as_deref(), to.as_deref(), &zone, DEFAULT_AGENDA_DAYS)?;
+            let config = load_config(paths)?;
+            let agenda = source_agenda(paths, &config, sources, from, to, &zone, *series_limit)
+                .map_err(CliError::operation)?;
+            print_agenda(cli.output, &agenda, &zone)
+        }
         CalendarCommand::Inspect { file } => {
             let text = read_calendar(file)?;
             print_inspection(cli.output, &inspect_calendar(&text))
@@ -73,32 +98,74 @@ pub(crate) fn handle_calendar_command(
             zone,
             series_limit,
         } => {
-            let zone = match zone {
-                Some(name) => TimeZone::get(name).map_err(|error| {
-                    CliError::operation(format!("unknown zone `{name}`: {error}"))
-                })?,
-                None => TimeZone::system(),
-            };
-            let from = match from {
-                Some(text) => parse_bound(text, &zone)?,
-                None => start_of_today(&zone)?,
-            };
-            let to = match to {
-                Some(text) => parse_bound(text, &zone)?,
-                None => from
-                    .to_zoned(zone.clone())
-                    .checked_add(Span::new().days(DEFAULT_WINDOW_DAYS))
-                    .map_err(CliError::operation)?
-                    .timestamp(),
-            };
-            if to <= from {
-                return Err(CliError::operation("--to must be after --from"));
-            }
+            let zone = resolve_zone(zone.as_deref())?;
+            let (from, to) = window(from.as_deref(), to.as_deref(), &zone, DEFAULT_WINDOW_DAYS)?;
             let text = read_calendar(file)?;
             let expansion = expand_calendar(&text, from, to, &zone, (*series_limit).max(1));
             print_expansion(cli.output, &expansion, &zone)
         }
     }
+}
+
+fn resolve_zone(name: Option<&str>) -> Result<TimeZone, CliError> {
+    match name {
+        Some(name) => TimeZone::get(name)
+            .map_err(|error| CliError::operation(format!("unknown zone `{name}`: {error}"))),
+        None => Ok(TimeZone::system()),
+    }
+}
+
+/// The `[--from, --to)` window, defaulting to today plus `default_days`.
+fn window(
+    from: Option<&str>,
+    to: Option<&str>,
+    zone: &TimeZone,
+    default_days: i64,
+) -> Result<(Timestamp, Timestamp), CliError> {
+    let from = match from {
+        Some(text) => parse_bound(text, zone)?,
+        None => start_of_today(zone)?,
+    };
+    let to = match to {
+        Some(text) => parse_bound(text, zone)?,
+        None => from
+            .to_zoned(zone.clone())
+            .checked_add(Span::new().days(default_days))
+            .map_err(CliError::operation)?
+            .timestamp(),
+    };
+    if to <= from {
+        return Err(CliError::operation("--to must be after --from"));
+    }
+    Ok((from, to))
+}
+
+fn print_agenda(
+    output: OutputFormat,
+    agenda: &SourceAgenda,
+    zone: &TimeZone,
+) -> Result<(), CliError> {
+    if output == OutputFormat::Json {
+        return print_json(agenda);
+    }
+    for source in &agenda.sources {
+        if source.refreshed_unix_seconds.is_none() {
+            eprintln!(
+                "note: source `{}` has not been refreshed on this device; run `vulcan calendar refresh {}`",
+                source.source, source.source
+            );
+        }
+    }
+    if agenda.occurrences.is_empty() {
+        println!("No events between {} and {}.", agenda.from, agenda.to);
+    }
+    for row in &agenda.occurrences {
+        println!("{}\t[{}]", human_line(&row.occurrence, zone), row.source);
+    }
+    for diagnostic in &agenda.diagnostics {
+        eprintln!("warning: {}: {}", diagnostic.source, diagnostic.message);
+    }
+    Ok(())
 }
 
 fn read_calendar(path: &Path) -> Result<String, CliError> {

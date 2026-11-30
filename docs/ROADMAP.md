@@ -7160,7 +7160,8 @@ Done (2026-11-30):
   - a periodic full href/ETag reconcile for tombstones the server failed to report;
   - one pinned vCard version per address book.
 - [ ] Configure sources through `[integrations.profiles]` and `[integrations.routes.<name>]` with `authority = "remote"` (15.3; the configuration and its validation are done). Endpoint overrides and credential references go in device-local config, and credentials in the environment or `vulcan-secrets`. Add `calendar list|refresh` and scheduled refresh through vault schedules; no connector-specific timer.
-- [ ] Extend `VaultAgenda` (`vulcan-app/src/agenda.rs`) with calendar events and vCard birthdays. Expose `calendar agenda`, `event show` and `contact search|show` on the CLI and MCP, and calendar and contact sources for DQL and Bases.
+- [ ] Extend `VaultAgenda` (`vulcan-app/src/agenda.rs`) with calendar events and vCard birthdays.
+  - Partly done (2026-11-30): `vulcan_app::pim::query::source_agenda` merges the occurrences of every calendar source in a window, with disambiguated UIDs, per-source refresh times and `reproducible: false`, exposed as `vulcan calendar agenda`. `VaultAgenda` (read by chat digests for remote principals) waits for the permission scopes below, and restricted CLI profiles are refused until then. Expose `calendar agenda`, `event show` and `contact search|show` on the CLI and MCP, and calendar and contact sources for DQL and Bases.
 - [ ] Add per-collection read/write scopes to permission profiles. Remote principals (MCP remotes, REST tokens) are denied calendar and contact collections unless named.
 - [ ] Test discovery, tokens, truncation, missing tombstones, replica deletion and refetch, and independence from `cache.db`. Also test permission denial and publication exclusion, in CI against Stalwart and Radicale.
 

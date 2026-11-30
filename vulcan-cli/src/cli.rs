@@ -7480,15 +7480,18 @@ Examples:
 
   vulcan calendar list
   vulcan calendar refresh team-calendar
+  vulcan calendar agenda --from 2026-12-01 --to 2026-12-08
 
 `inspect` and `expand` read one file (or `-` for stdin) and use no vault, cache,
 or configuration. `expand` applies RRULE, RDATE, EXDATE, and overrides; floating
 times and all-day dates are placed in `--zone`, which defaults to the system zone.
 
-`list` and `refresh` work on the vault's calendar sources: `[integrations.routes]`
+`list`, `refresh`, and `agenda` work on the vault's calendar sources: `[integrations.routes]`
 with a `webcal` connector, read into a device-local replica under `.vulcan/pim/`
 and never written into the vault. `refresh` without names refreshes every enabled
-source; `vulcan integration run --scheduled` refreshes the ones that are due.";
+source; `vulcan integration run --scheduled` refreshes the ones that are due.
+`agenda` reads the replicas only: its results depend on when each source was
+last refreshed on this device.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum CalendarCommand {
@@ -7529,6 +7532,32 @@ pub enum CalendarCommand {
     Refresh {
         #[arg(help = "Source (route) names; default every enabled source")]
         sources: Vec<String>,
+    },
+    #[command(about = "List the events of the vault's calendar sources in a time window")]
+    Agenda {
+        #[arg(
+            long,
+            help = "Window start: a date (YYYY-MM-DD), a local date-time, or an RFC 3339 instant; default today"
+        )]
+        from: Option<String>,
+        #[arg(
+            long,
+            help = "Window end (exclusive), in the same forms; default 7 days after --from"
+        )]
+        to: Option<String>,
+        #[arg(
+            long,
+            help = "IANA zone for dates, local times, and floating events; default the system zone"
+        )]
+        zone: Option<String>,
+        #[arg(long = "source", help = "Only this source; repeatable")]
+        sources: Vec<String>,
+        #[arg(
+            long,
+            default_value_t = 100_000,
+            help = "Occurrences generated per recurring event before it is cut short"
+        )]
+        series_limit: usize,
     },
 }
 
