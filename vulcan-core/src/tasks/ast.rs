@@ -43,6 +43,11 @@ pub enum TasksFilter {
         field: TasksDateField,
         value: bool,
     },
+    /// `<field> date is invalid`: the task has the date, but it names no
+    /// real day (`📅 2022-02-30`).
+    DateInvalid {
+        field: TasksDateField,
+    },
     TextIncludes {
         field: TasksTextField,
         value: String,
@@ -88,17 +93,29 @@ pub enum TasksFilter {
 pub enum TasksDateField {
     Due,
     Created,
+    /// `starts` (or `start`): tasks without a start date match its date
+    /// filters, as in the Tasks plugin.
     Start,
     Scheduled,
     Done,
+    Cancelled,
+    /// Any of the start, scheduled, and due dates.
+    Happens,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TasksDateRelation {
+    /// Before the date, or before a range's first day.
     Before,
+    /// After the date, or after a range's last day.
     After,
+    /// On the date, or `in` the range (also the relation when omitted).
     On,
+    /// `on or before` / `in or before`.
+    OnOrBefore,
+    /// `on or after` / `in or after`.
+    OnOrAfter,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

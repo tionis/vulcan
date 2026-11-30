@@ -5,8 +5,8 @@ use std::hash::BuildHasher;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use super::dates::{iso_day, TasksDateExpr};
 use crate::expression::eval::compare_values;
-use crate::expression::functions::parse_date_like_string;
 use crate::file_metadata::FileMetadataResolver;
 use crate::paths::VaultPaths;
 use crate::permissions::PermissionFilter;
@@ -130,7 +130,13 @@ pub(crate) fn evaluate_parsed_tasks_query_with_note_index(
 pub fn shape_tasks_query_result(tasks: Vec<Value>, query: &TasksQuery) -> TasksQueryResult {
     let rows = task_rows_from_values(tasks);
     let completion_by_id = task_completion_by_id(&rows);
-    build_tasks_query_result(rows.iter().collect(), &completion_by_id, query, false)
+    build_tasks_query_result(
+        rows.iter().collect(),
+        &completion_by_id,
+        query,
+        false,
+        &local_today,
+    )
 }
 
 /// A vault's task rows, built once from its note index so that a host can
@@ -176,6 +182,7 @@ impl TaskRowIndex {
             &self.completion_by_id,
             query,
             true,
+            &local_today,
         )
     }
 }
@@ -247,6 +254,7 @@ fn build_tasks_query_result(
     completion_by_id: &HashMap<String, bool>,
     query: &TasksQuery,
     apply_filters: bool,
+    today: &dyn Fn() -> i64,
 ) -> TasksQueryResult {
     let mut hidden_fields = Vec::new();
     let mut shown_fields = Vec::new();
@@ -255,10 +263,18 @@ fn build_tasks_query_result(
     let mut limit_groups = None;
     let mut explain = false;
 
+    let context = FilterContext {
+        completion_by_id,
+        dates: if apply_filters {
+            resolve_filter_dates(query, today)
+        } else {
+            HashMap::new()
+        },
+    };
     for command in &query.commands {
         match command {
             TasksQueryCommand::Filter { filter } if apply_filters => {
-                rows.retain(|row| task_matches_filter(row, filter, completion_by_id));
+                rows.retain(|row| task_matches_filter(row, filter, &context));
             }
             TasksQueryCommand::Filter { .. } => {}
             TasksQueryCommand::Sort { field, reverse } => {
@@ -302,11 +318,120 @@ fn task_completion_by_id(rows: &[TaskRow]) -> HashMap<String, bool> {
     completion_by_id
 }
 
-fn task_matches_filter(
+/// What filters need besides the row: task completion by ID for `is
+/// blocked`, and each date filter's value resolved to an inclusive day range.
+struct FilterContext<'a> {
+    completion_by_id: &'a HashMap<String, bool>,
+    dates: HashMap<String, (i64, i64)>,
+}
+
+/// The day ranges of the query's date filters, resolved against today once
+/// per query; today is read only when a filter has a date.
+fn resolve_filter_dates(
+    query: &TasksQuery,
+    today: &dyn Fn() -> i64,
+) -> HashMap<String, (i64, i64)> {
+    fn collect<'a>(filter: &'a TasksFilter, values: &mut Vec<&'a str>) {
+        match filter {
+            TasksFilter::Date { value, .. } => values.push(value),
+            TasksFilter::Not { filter } => collect(filter, values),
+            TasksFilter::And { filters } | TasksFilter::Or { filters } => {
+                for filter in filters {
+                    collect(filter, values);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut values = Vec::new();
+    for command in &query.commands {
+        if let TasksQueryCommand::Filter { filter } = command {
+            collect(filter, &mut values);
+        }
+    }
+    if values.is_empty() {
+        return HashMap::new();
+    }
+    let today = today();
+    values
+        .into_iter()
+        .filter_map(|value| {
+            // The parser accepted every value, so none fails here.
+            let range = TasksDateExpr::parse(value).ok()?.resolve(today);
+            Some((value.to_string(), range))
+        })
+        .collect()
+}
+
+/// Today on the device's local calendar, in days since 1970-01-01, as the
+/// Tasks plugin counts relative dates from the local day.
+fn local_today() -> i64 {
+    crate::expression::value::DataviewTimeZone::System
+        .localize_utc_ms(crate::current_utc_timestamp_ms())
+        .div_euclid(86_400_000)
+}
+
+/// A task's date for one field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TaskDate {
+    Missing,
+    /// Present but naming no real day (`📅 2022-02-30`).
+    Invalid,
+    /// Days since 1970-01-01.
+    Day(i64),
+}
+
+impl TaskDate {
+    fn day(self) -> Option<i64> {
+        match self {
+            Self::Day(day) => Some(day),
+            Self::Missing | Self::Invalid => None,
+        }
+    }
+}
+
+fn task_day(row: &TaskRow, name: &str) -> TaskDate {
+    let value = row.field(name);
+    let Some(text) = non_empty_string(&value) else {
+        return TaskDate::Missing;
+    };
+    // A date may carry a time after it, never other text.
+    let separated = matches!(text.as_bytes().get(10), None | Some(b'T' | b' '));
+    match text.get(..10).and_then(iso_day) {
+        Some(day) if separated => TaskDate::Day(day),
+        _ => TaskDate::Invalid,
+    }
+}
+
+fn date_matches(
     row: &TaskRow,
-    filter: &TasksFilter,
-    completion_by_id: &HashMap<String, bool>,
+    field: super::TasksDateField,
+    relation: TasksDateRelation,
+    (start, end): (i64, i64),
 ) -> bool {
+    let in_relation = |day: i64| match relation {
+        TasksDateRelation::Before => day < start,
+        TasksDateRelation::After => day > end,
+        TasksDateRelation::On => (start..=end).contains(&day),
+        TasksDateRelation::OnOrBefore => day <= end,
+        TasksDateRelation::OnOrAfter => day >= start,
+    };
+    match field {
+        // Tasks without a start date match start date filters.
+        super::TasksDateField::Start => match task_day(row, "start") {
+            TaskDate::Missing => true,
+            date => date.day().is_some_and(in_relation),
+        },
+        // For `happens`, any one of the dates may match; invalid dates never
+        // match.
+        _ => date_field_names(field)
+            .iter()
+            .any(|name| task_day(row, name).day().is_some_and(in_relation)),
+    }
+}
+
+fn task_matches_filter(row: &TaskRow, filter: &TasksFilter, context: &FilterContext<'_>) -> bool {
+    let completion_by_id = context.completion_by_id;
     match filter {
         TasksFilter::Done { value } => bool_field(&row.field("completed")) == *value,
         TasksFilter::StatusIs { value } => task_status_matches(row, value),
@@ -321,27 +446,19 @@ fn task_matches_filter(
             field,
             relation,
             value,
-        } => {
-            let task_date_value = row.field(date_field_name(*field));
-            let Some(task_date) = task_date_value.as_str() else {
-                return false;
-            };
-            let Some(task_ms) = parse_date_like_string(task_date) else {
-                return false;
-            };
-            let Some(query_ms) = parse_date_like_string(value) else {
-                return false;
-            };
-            match relation {
-                TasksDateRelation::Before => task_ms < query_ms,
-                TasksDateRelation::After => task_ms > query_ms,
-                TasksDateRelation::On => task_ms == query_ms,
-            }
-        }
+        } => context
+            .dates
+            .get(value)
+            .is_some_and(|range| date_matches(row, *field, *relation, *range)),
         TasksFilter::HasDate { field, value } => {
-            let has_value = non_empty_string(&row.field(date_field_name(*field))).is_some();
+            let has_value = date_field_names(*field)
+                .iter()
+                .any(|name| non_empty_string(&row.field(name)).is_some());
             has_value == *value
         }
+        TasksFilter::DateInvalid { field } => date_field_names(*field)
+            .iter()
+            .any(|name| task_day(row, name) == TaskDate::Invalid),
         TasksFilter::TextIncludes { field, value } => {
             string_contains(&row.field(text_field_name(*field)), value)
         }
@@ -372,13 +489,13 @@ fn task_matches_filter(
         }
         TasksFilter::Blocked { value } => task_is_blocked(row, completion_by_id) == *value,
         TasksFilter::HasId => non_empty_string(&row.field("id")).is_some(),
-        TasksFilter::Not { filter } => !task_matches_filter(row, filter, completion_by_id),
+        TasksFilter::Not { filter } => !task_matches_filter(row, filter, context),
         TasksFilter::And { filters } => filters
             .iter()
-            .all(|filter| task_matches_filter(row, filter, completion_by_id)),
+            .all(|filter| task_matches_filter(row, filter, context)),
         TasksFilter::Or { filters } => filters
             .iter()
-            .any(|filter| task_matches_filter(row, filter, completion_by_id)),
+            .any(|filter| task_matches_filter(row, filter, context)),
     }
 }
 
@@ -454,13 +571,17 @@ fn build_groups(
         .collect()
 }
 
-fn date_field_name(field: super::TasksDateField) -> &'static str {
+/// The task fields a date filter reads: one, or for `happens` the start,
+/// scheduled, and due dates.
+fn date_field_names(field: super::TasksDateField) -> &'static [&'static str] {
     match field {
-        super::TasksDateField::Due => "due",
-        super::TasksDateField::Created => "created",
-        super::TasksDateField::Start => "start",
-        super::TasksDateField::Scheduled => "scheduled",
-        super::TasksDateField::Done => "done",
+        super::TasksDateField::Due => &["due"],
+        super::TasksDateField::Created => &["created"],
+        super::TasksDateField::Start => &["start"],
+        super::TasksDateField::Scheduled => &["scheduled"],
+        super::TasksDateField::Done => &["done"],
+        super::TasksDateField::Cancelled => &["cancelled"],
+        super::TasksDateField::Happens => &["start", "scheduled", "due"],
     }
 }
 
@@ -674,6 +795,106 @@ mod tests {
             task_texts(&has_id),
             vec!["Alpha task #work 🗓️ 2026-04-02 ➕ 2026-04-01 🔼 🆔 ALPHA-1".to_string()]
         );
+    }
+
+    /// Date filters as the Tasks plugin documents them, with today fixed
+    /// to Wednesday 2024-03-13.
+    #[test]
+    fn date_filters_follow_the_tasks_plugin() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
+        fs::write(
+            vault_root.join("Dates.md"),
+            concat!(
+                "- [ ] Due monday 📅 2024-03-11\n",
+                "- [ ] Due today 📅 2024-03-13 ⏳ 2024-03-20\n",
+                "- [ ] Due next month 📅 2024-04-02\n",
+                "- [ ] Starts tomorrow 🛫 2024-03-14\n",
+                "- [ ] No dates\n",
+                "- [-] Cancelled ❌ 2024-03-12\n",
+                "- [ ] Bad date 📅 2024-02-30\n",
+            ),
+        )
+        .expect("note should be written");
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let index = TaskRowIndex::from_note_index(&load_note_index(&paths).expect("index"));
+        let today = iso_day("2024-03-13").expect("day");
+        let run = |source: &str| {
+            let query =
+                parse_tasks_query(source).unwrap_or_else(|error| panic!("{source}: {error}"));
+            let result = build_tasks_query_result(
+                index.rows.iter().collect(),
+                &index.completion_by_id,
+                &query,
+                true,
+                &|| today,
+            );
+            task_texts(&result)
+                .into_iter()
+                .map(|text| {
+                    let end = text.find(['📅', '⏳', '🛫', '❌']).unwrap_or(text.len());
+                    text[..end].trim().to_string()
+                })
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(run("due before today"), ["Due monday"]);
+        assert_eq!(run("due today"), ["Due today"]);
+        assert_eq!(run("due on today"), ["Due today"]);
+        assert_eq!(run("due this week"), ["Due monday", "Due today"]);
+        assert_eq!(run("due in this week"), ["Due monday", "Due today"]);
+        assert_eq!(
+            run("due on or before 2024-03-13"),
+            ["Due monday", "Due today"]
+        );
+        assert_eq!(run("due in or after next month"), ["Due next month"]);
+        assert_eq!(run("due after this week"), ["Due next month"]);
+        assert_eq!(run("due 2024-03-12 2024-03-31"), ["Due today"]);
+        assert_eq!(run("due 2024-W11"), ["Due monday", "Due today"]);
+        assert_eq!(run("due in two weeks"), Vec::<String>::new());
+        assert_eq!(run("due 2 days ago"), ["Due monday"]);
+        // Tasks without a start date match start date filters.
+        assert_eq!(
+            run("starts before tomorrow"),
+            [
+                "Due monday",
+                "Due today",
+                "Due next month",
+                "No dates",
+                "Cancelled",
+                "Bad date"
+            ]
+        );
+        assert_eq!(
+            run("(starts before tomorrow) AND (has start date)"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            run("(starts tomorrow) AND (has start date)"),
+            ["Starts tomorrow"]
+        );
+        assert_eq!(run("starts tomorrow").len(), 7);
+        // `happens` matches any of the start, scheduled, and due dates.
+        assert_eq!(run("happens on 2024-03-20"), ["Due today"]);
+        assert_eq!(
+            run("happens in this week"),
+            ["Due monday", "Due today", "Starts tomorrow"]
+        );
+        assert_eq!(run("no happens date"), ["No dates", "Cancelled"]);
+        assert_eq!(run("cancelled yesterday"), ["Cancelled"]);
+        assert_eq!(run("has cancelled date"), ["Cancelled"]);
+        assert_eq!(run("due date is invalid"), ["Bad date"]);
+        assert_eq!(run("done"), Vec::<String>::new());
+
+        for unsupported in [
+            "due before next monday",
+            "due on 14 October",
+            "happens date is invalid",
+        ] {
+            assert!(parse_tasks_query(unsupported).is_err(), "{unsupported}");
+        }
     }
 
     #[test]

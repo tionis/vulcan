@@ -1,6 +1,7 @@
 use super::ast::{
     TasksDateField, TasksDateRelation, TasksFilter, TasksQuery, TasksQueryCommand, TasksTextField,
 };
+use super::dates::TasksDateExpr;
 use crate::resource_limits::ensure_query_input;
 
 pub fn parse_tasks_query(source: &str) -> Result<TasksQuery, String> {
@@ -271,6 +272,11 @@ impl FilterParser {
             match token {
                 FilterToken::RParen => break,
                 FilterToken::Word(word)
+                    if word.eq_ignore_ascii_case("or") && self.in_date_relation() =>
+                {
+                    self.pos += 1;
+                }
+                FilterToken::Word(word)
                     if word.eq_ignore_ascii_case("and") || word.eq_ignore_ascii_case("or") =>
                 {
                     break;
@@ -284,6 +290,19 @@ impl FilterParser {
             return Err("expected a filter".to_string());
         }
         parse_primitive_tokens(tokens)
+    }
+
+    /// Whether the `or` at the cursor belongs to a date relation (`on or
+    /// before`, `in or after`) rather than joining two filters.
+    fn in_date_relation(&self) -> bool {
+        let word_at = |index: usize| match self.tokens.get(index) {
+            Some(FilterToken::Word(word)) => Some(word.to_ascii_lowercase()),
+            _ => None,
+        };
+        let before = self.pos.checked_sub(1).and_then(word_at);
+        let after = word_at(self.pos + 1);
+        matches!(before.as_deref(), Some("on" | "in"))
+            && matches!(after.as_deref(), Some("before" | "after"))
     }
 
     fn consume_word_ci(&mut self, expected: &str) -> bool {
@@ -377,15 +396,30 @@ fn parse_primitive_tokens(tokens: &[FilterToken]) -> Result<TasksFilter, String>
             value: normalize_status_type(&join_value(&words[2..], "status.type is")?),
         });
     }
-    if lower.len() >= 3 {
-        if let Some(field) = parse_date_field(&lower[0]) {
-            if let Some(relation) = parse_date_relation(&lower[1]) {
-                return Ok(TasksFilter::Date {
-                    field,
-                    relation,
-                    value: join_value(&words[2..], "date filter")?,
-                });
+    if let Some(field) = lower.first().and_then(|word| parse_date_field(word)) {
+        if lower.len() == 4 && lower[1] == "date" && lower[2] == "is" && lower[3] == "invalid" {
+            if field == TasksDateField::Happens {
+                return Err("`happens date is invalid` is not a tasks filter".to_string());
             }
+            return Ok(TasksFilter::DateInvalid { field });
+        }
+        // `done` alone is a status filter; any date after it is a date filter.
+        if lower.len() >= 2 {
+            let (mut relation, consumed) = parse_date_relation(&lower[1..]);
+            let mut value = join_value(&words[1 + consumed..], "date filter")?;
+            if let Err(error) = TasksDateExpr::parse(&value) {
+                // `due in two weeks` is a relative date, not `in` a range.
+                let whole = join_value(&words[1..], "date filter")?;
+                if lower[1] != "in" || consumed != 1 || TasksDateExpr::parse(&whole).is_err() {
+                    return Err(error);
+                }
+                (relation, value) = (TasksDateRelation::On, whole);
+            }
+            return Ok(TasksFilter::Date {
+                field,
+                relation,
+                value,
+            });
         }
     }
     if lower.len() == 3 && lower[0] == "has" && lower[2] == "date" {
@@ -451,19 +485,26 @@ fn parse_date_field(value: &str) -> Option<TasksDateField> {
     match value {
         "due" => Some(TasksDateField::Due),
         "created" => Some(TasksDateField::Created),
-        "start" => Some(TasksDateField::Start),
+        "start" | "starts" => Some(TasksDateField::Start),
         "scheduled" => Some(TasksDateField::Scheduled),
         "done" => Some(TasksDateField::Done),
+        "cancelled" => Some(TasksDateField::Cancelled),
+        "happens" => Some(TasksDateField::Happens),
         _ => None,
     }
 }
 
-fn parse_date_relation(value: &str) -> Option<TasksDateRelation> {
-    match value {
-        "before" => Some(TasksDateRelation::Before),
-        "after" => Some(TasksDateRelation::After),
-        "on" => Some(TasksDateRelation::On),
-        _ => None,
+/// The relation at the start of `words` and how many words it takes;
+/// without one, the date is matched `on` (or `in`) as Tasks does.
+fn parse_date_relation(words: &[String]) -> (TasksDateRelation, usize) {
+    let word = |index: usize| words.get(index).map(String::as_str);
+    match (word(0), word(1), word(2)) {
+        (Some("on" | "in"), Some("or"), Some("before")) => (TasksDateRelation::OnOrBefore, 3),
+        (Some("on" | "in"), Some("or"), Some("after")) => (TasksDateRelation::OnOrAfter, 3),
+        (Some("before"), ..) => (TasksDateRelation::Before, 1),
+        (Some("after"), ..) => (TasksDateRelation::After, 1),
+        (Some("on" | "in"), ..) => (TasksDateRelation::On, 1),
+        _ => (TasksDateRelation::On, 0),
     }
 }
 

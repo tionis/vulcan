@@ -1651,6 +1651,8 @@ These require the sandboxed JS runtime and are only available when `--features j
 - [x] Tasks DSL parser: line-based filter language (each line is a filter or instruction)
   - [x] Status filters: `not done`, `done`, `status.name includes <text>`, `status.type is <type>`
   - [x] Date filters: `due before <date>`, `due after <date>`, `due on <date>`, `has due date`, `no due date` — and same for `created`, `start`, `scheduled`, `done` dates
+  - [x] Date filters as the Tasks plugin documents them (2026-11-30): relative dates (`today`, `tomorrow`, `yesterday`, `in N weeks`, `N days ago`), ranges (two dates, `YYYY-Www`, `YYYY-MM`, `YYYY-Qq`, `YYYY`, `last|this|next week|month|quarter|year`), the relations `on or before`, `on or after`, `in`, `in or before`, `in or after` and an omitted relation, the `starts` (matching tasks without a start date), `cancelled`, and `happens` fields, and `<field> date is invalid`. Before, any date but `YYYY-MM-DD` matched nothing without an error, so `due before today` and the bundled skill's own `due before tomorrow` example returned no tasks; unsupported dates are now parse errors. Tests: every form against a fixed today, `or` inside a relation, and the rejected forms.
+  - [ ] Free-text dates the plugin reads with chrono (`next monday`, `last friday`, `14 October`, `May`, `25th May 2023`) are rejected with an error; supporting them needs chrono's exact rules for weekdays and month names checked against the plugin, not guessed.
   - [x] Property filters: `description includes <text>`, `path includes <text>`, `heading includes <text>`, `tag includes <tag>`, `priority is <level>`
   - [x] Recurrence filters: `is recurring`, `is not recurring`
   - [x] Dependency filters: `is blocked`, `is not blocked`, `has id`
