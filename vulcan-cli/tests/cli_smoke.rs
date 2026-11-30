@@ -1383,9 +1383,54 @@ struct HttpResponse {
 }
 
 impl HttpResponse {
+    /// The JSON-RPC response, whether the server answered with plain JSON or,
+    /// as it does for a modern call that runs past its one-second departure
+    /// probe (for example on a loaded test machine), with an event stream of
+    /// keepalives and the response as its last `data:` event.
     fn json_body(&self) -> Value {
-        serde_json::from_slice(&self.body).expect("HTTP response body should contain valid JSON")
+        let event_stream = self
+            .headers
+            .get("content-type")
+            .is_some_and(|value| value.starts_with("text/event-stream"));
+        if !event_stream {
+            return serde_json::from_slice(&self.body)
+                .expect("HTTP response body should contain valid JSON");
+        }
+        let body = if self
+            .headers
+            .get("transfer-encoding")
+            .is_some_and(|value| value.eq_ignore_ascii_case("chunked"))
+        {
+            dechunk_http_body(&self.body)
+        } else {
+            self.body.clone()
+        };
+        let text = String::from_utf8(body).expect("event stream should be utf-8");
+        let data = text
+            .lines()
+            .rev()
+            .find_map(|line| line.strip_prefix("data: "))
+            .expect("event stream should carry the response as a data event");
+        serde_json::from_str(data).expect("event stream data should contain valid JSON")
     }
+}
+
+/// The payload of a `Transfer-Encoding: chunked` body.
+fn dechunk_http_body(mut body: &[u8]) -> Vec<u8> {
+    let mut decoded = Vec::new();
+    while let Some(line_end) = find_subslice(body, b"\r\n") {
+        let size = std::str::from_utf8(&body[..line_end])
+            .ok()
+            .and_then(|line| usize::from_str_radix(line.split(';').next()?.trim(), 16).ok())
+            .expect("chunk size should be hexadecimal");
+        if size == 0 {
+            break;
+        }
+        let start = line_end + 2;
+        decoded.extend_from_slice(&body[start..start + size]);
+        body = &body[(start + size + 2).min(body.len())..];
+    }
+    decoded
 }
 
 fn wait_for_http_server_ready(child: &mut Child, bind_addr: &str) {
@@ -33033,6 +33078,20 @@ fn mcp_http_transport_watcher_indexes_new_notes_while_serving() {
         None,
     );
     assert_eq!(initialize.status_line, "HTTP/1.1 200 OK");
+}
+
+#[test]
+fn http_test_responses_decode_slow_calls_answered_as_event_streams() {
+    let stream = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\nd\r\n: keepalive\n\n\r\n29\r\nid: 1\nevent: message\ndata: {\"result\":7}\n\n\r\n0\r\n\r\n";
+    assert_eq!(
+        parse_http_response_bytes(stream).json_body(),
+        serde_json::json!({"result": 7})
+    );
+    let plain = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"result\":7}";
+    assert_eq!(
+        parse_http_response_bytes(plain).json_body(),
+        serde_json::json!({"result": 7})
+    );
 }
 
 #[test]
