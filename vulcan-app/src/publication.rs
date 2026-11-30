@@ -208,6 +208,22 @@ pub fn redact_unreadable_links(
     audience: &PublicationAudience,
     redaction: &LinkRedaction,
 ) -> Result<String, AppError> {
+    let replacements = unreadable_link_replacements(content, links, audience, redaction)?;
+    Ok(apply_link_replacements(content, replacements))
+}
+
+/// The replacements [`redact_unreadable_links`] makes, as byte ranges of
+/// `content`, so a caller can combine them with its own.
+///
+/// # Errors
+///
+/// When a link is no longer where the index recorded it.
+pub fn unreadable_link_replacements(
+    content: &str,
+    links: &[&ExportLinkRecord],
+    audience: &PublicationAudience,
+    redaction: &LinkRedaction,
+) -> Result<Vec<LinkReplacement>, AppError> {
     let mut replacements = Vec::new();
     for link in links {
         let Some(target) = link.resolved_target_path.as_deref() else {
@@ -216,22 +232,50 @@ pub fn redact_unreadable_links(
         if !is_markdown_path(target) || audience.can_read(target) {
             continue;
         }
-        let start = usize::try_from(link.byte_offset).map_err(AppError::operation)?;
-        let end = start.saturating_add(link.raw_text.len());
-        if content.get(start..end) != Some(link.raw_text.as_str()) {
-            return Err(AppError::operation(format!(
-                "cannot redact a link in `{}` at byte {start}: the note changed since it was indexed; run `vulcan scan` and publish again",
-                link.source_document_path
-            )));
-        }
-        replacements.push((start, end, redaction.replacement(link, str::to_string)));
+        let (start, end) = link_span(content, link)?;
+        replacements.push(LinkReplacement {
+            start,
+            end,
+            text: redaction.replacement(link, str::to_string),
+        });
     }
-    replacements.sort_by_key(|(start, _, _)| std::cmp::Reverse(*start));
-    let mut redacted = content.to_string();
-    for (start, end, replacement) in replacements {
-        redacted.replace_range(start..end, &replacement);
+    Ok(replacements)
+}
+
+/// One link's byte range in its note and the text that takes its place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkReplacement {
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+}
+
+/// The byte range `link` occupies in `content`.
+///
+/// # Errors
+///
+/// When the note changed since it was indexed.
+pub fn link_span(content: &str, link: &ExportLinkRecord) -> Result<(usize, usize), AppError> {
+    let start = usize::try_from(link.byte_offset).map_err(AppError::operation)?;
+    let end = start.saturating_add(link.raw_text.len());
+    if content.get(start..end) != Some(link.raw_text.as_str()) {
+        return Err(AppError::operation(format!(
+            "cannot rewrite a link in `{}` at byte {start}: the note changed since it was indexed; run `vulcan scan` and publish again",
+            link.source_document_path
+        )));
     }
-    Ok(redacted)
+    Ok((start, end))
+}
+
+/// `content` with each replacement applied; ranges must not overlap.
+#[must_use]
+pub fn apply_link_replacements(content: &str, mut replacements: Vec<LinkReplacement>) -> String {
+    replacements.sort_by_key(|replacement| std::cmp::Reverse(replacement.start));
+    let mut rewritten = content.to_string();
+    for replacement in replacements {
+        rewritten.replace_range(replacement.start..replacement.end, &replacement.text);
+    }
+    rewritten
 }
 
 fn is_markdown_path(path: &str) -> bool {

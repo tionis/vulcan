@@ -26,8 +26,8 @@ use crate::pull::outline::{
 };
 use crate::silverbullet::{
     collect_push_sources, pull_space, push_space, HttpSpaceClient, PushSelection, SpaceApi,
-    SpaceClientOptions, SpaceKind, SpaceMissingPolicy, SpacePullAuthority, SpacePullReport,
-    SpacePullRequest, SpacePushReport, SpacePushRequest,
+    SpaceClientOptions, SpaceKind, SpaceLinks, SpaceMissingPolicy, SpacePullAuthority,
+    SpacePullReport, SpacePullRequest, SpacePushReport, SpacePushRequest,
 };
 use crate::AppError;
 use serde::Serialize;
@@ -1393,6 +1393,14 @@ fn run_folder_push(
                 bound_permissions: route.permissions.as_deref().or(remote.permissions),
                 selected_permissions: request.permissions,
                 all_files: mirror,
+                // Mirror pages must come back as written, and Git wikis
+                // resolve links by title, so only SilverBullet push routes
+                // pin links to space paths.
+                space_links: (!mirror && remote.space.kind() == SpaceKind::SilverBullet).then_some(
+                    SpaceLinks {
+                        remote_root: remote.remote_root,
+                    },
+                ),
                 dry_run,
             },
         )

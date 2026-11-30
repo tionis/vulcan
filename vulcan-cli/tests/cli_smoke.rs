@@ -42255,9 +42255,10 @@ fn silverbullet_push_routes_publish_only_what_their_audience_may_read() {
     fs::create_dir_all(vault_root.join("Campaign/GM")).unwrap();
     fs::write(
         vault_root.join("Campaign/Town.md"),
-        "# Town\n\nThe mayor hides [[Secret Plot]].\n",
+        "# Town\n\nThe mayor hides [[Secret Plot]] by the [[Harbor]].\n",
     )
     .unwrap();
+    fs::write(vault_root.join("Campaign/Harbor.md"), "# Harbor\n").unwrap();
     fs::write(
         vault_root.join("Campaign/GM/Secret Plot.md"),
         "# Secret Plot\n",
@@ -42321,6 +42322,9 @@ permissions = "players"
     );
     let town = String::from_utf8_lossy(&files["Campaign/Town.md"].1).to_string();
     assert!(!town.contains("Secret Plot"), "{town}");
+    // The link to a published note is pinned to its space path, beside the
+    // redacted one.
+    assert!(town.contains("[[Campaign/Harbor|Harbor]]"), "{town}");
 }
 
 #[test]

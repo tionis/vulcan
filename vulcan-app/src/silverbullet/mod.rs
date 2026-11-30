@@ -24,8 +24,8 @@ pub use pull::{
     SpacePullReport, SpacePullRequest,
 };
 pub use push::{
-    collect_push_sources, push_space, CollectedSources, PushSelection, PushSource, SpacePushAction,
-    SpacePushActionKind, SpacePushReport, SpacePushRequest,
+    collect_push_sources, push_space, CollectedSources, PushSelection, PushSource, SpaceLinks,
+    SpacePushAction, SpacePushActionKind, SpacePushReport, SpacePushRequest,
 };
 pub use state::pulled_file_count;
 

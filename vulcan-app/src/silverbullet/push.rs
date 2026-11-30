@@ -22,8 +22,9 @@ use super::{
     WriteCondition,
 };
 use crate::publication::{
-    gate_publication_selection, redact_unreadable_links, GateOptions, PublicationAudience,
-    PublicationAudienceSummary, PublicationGateReport, PublicationSource,
+    apply_link_replacements, gate_publication_selection, link_span, unreadable_link_replacements,
+    GateOptions, LinkReplacement, PublicationAudience, PublicationAudienceSummary,
+    PublicationGateReport, PublicationSource,
 };
 use crate::AppError;
 use serde::Serialize;
@@ -153,7 +154,17 @@ pub struct PushSelection<'a> {
     /// attachments selected notes embed (mirror routes, whose space folder
     /// holds everything the vault folder does).
     pub all_files: bool,
+    /// Rewrite wiki links between published notes to full space paths
+    /// under this remote root (see [`space_link_replacements`]); `None`
+    /// leaves links as written, as mirror routes and Git wikis need.
+    pub space_links: Option<SpaceLinks<'a>>,
     pub dry_run: bool,
+}
+
+/// Where a push route's pages land, for [`PushSelection::space_links`].
+#[derive(Debug, Clone, Copy)]
+pub struct SpaceLinks<'a> {
+    pub remote_root: Option<&'a str>,
 }
 
 /// What [`collect_push_sources`] selected.
@@ -232,6 +243,11 @@ pub fn collect_push_sources(
     let mut sources = Vec::new();
     let mut diagnostics = Vec::new();
     let mut attachments = BTreeSet::new();
+    let published = notes
+        .iter()
+        .map(|note| note.note.document_path.as_str())
+        .filter(|path| under_root(path, selection.local_root).is_some())
+        .collect::<BTreeSet<_>>();
     for note in &notes {
         let path = &note.note.document_path;
         if under_root(path, selection.local_root).is_none() {
@@ -244,12 +260,22 @@ pub fn collect_push_sources(
             continue;
         }
         let note_links = grouped.get(path).cloned().unwrap_or_default();
-        let content = match &audience {
+        let mut replacements = match &audience {
             Some(audience) => {
-                redact_unreadable_links(&note.content, &note_links, audience, &redaction)?
+                unreadable_link_replacements(&note.content, &note_links, audience, &redaction)?
             }
-            None => note.content.clone(),
+            None => Vec::new(),
         };
+        if let Some(space) = selection.space_links {
+            replacements.extend(space_link_replacements(
+                &note.content,
+                &note_links,
+                selection.local_root,
+                space.remote_root,
+                &published,
+            )?);
+        }
+        let content = apply_link_replacements(&note.content, replacements);
         for link in &note_links {
             let Some(target) = link.resolved_target_path.as_deref() else {
                 continue;
@@ -308,6 +334,78 @@ pub fn collect_push_sources(
         permissions: audience.as_ref().map(PublicationAudience::summary),
         gate,
     })
+}
+
+/// Rewrites each wiki link or embed to a note `published` alongside it to
+/// the full space path of that note's page, keeping the written target as
+/// the link's alias: SilverBullet resolves an exact path from the space
+/// root before any name lookup, so the link reaches the same page however
+/// the rest of the space is named. Headings stay; links already written as
+/// the space path, links with escaped pipes (inside tables), and links to
+/// anything else are left alone.
+///
+/// # Errors
+///
+/// When a link is no longer where the index recorded it.
+pub fn space_link_replacements(
+    content: &str,
+    links: &[&crate::export::ExportLinkRecord],
+    local_root: &str,
+    remote_root: Option<&str>,
+    published: &BTreeSet<&str>,
+) -> Result<Vec<LinkReplacement>, AppError> {
+    let mut replacements = Vec::new();
+    for link in links {
+        let Some(target) = link.resolved_target_path.as_deref() else {
+            continue;
+        };
+        if !published.contains(target) {
+            continue;
+        }
+        let raw = link.raw_text.as_str();
+        let (embed, inner) = if let Some(rest) = raw.strip_prefix("![[") {
+            (true, rest)
+        } else if let Some(rest) = raw.strip_prefix("[[") {
+            (false, rest)
+        } else {
+            continue;
+        };
+        let Some(inner) = inner.strip_suffix("]]") else {
+            continue;
+        };
+        if inner.contains("\\|") {
+            continue;
+        }
+        let (destination, alias) = match inner.split_once('|') {
+            Some((destination, alias)) => (destination, Some(alias)),
+            None => (inner, None),
+        };
+        let (page, fragment) = match destination.split_once('#') {
+            Some((page, fragment)) => (page, Some(fragment)),
+            None => (destination, None),
+        };
+        let Some(relative) = under_root(target, local_root) else {
+            continue;
+        };
+        let remote = remote_path_for(remote_root, relative);
+        let space_page = remote.strip_suffix(".md").unwrap_or(&remote);
+        if page == space_page {
+            continue;
+        }
+        let fragment = fragment.map_or_else(String::new, |fragment| format!("#{fragment}"));
+        let text = if embed {
+            let alias = alias.map_or_else(String::new, |alias| format!("|{alias}"));
+            format!("![[{space_page}{fragment}{alias}]]")
+        } else {
+            format!(
+                "[[{space_page}{fragment}|{}]]",
+                alias.unwrap_or(destination)
+            )
+        };
+        let (start, end) = link_span(content, link)?;
+        replacements.push(LinkReplacement { start, end, text });
+    }
+    Ok(replacements)
 }
 
 /// Every non-Markdown file under `folder`, skipping hidden entries.
@@ -936,6 +1034,63 @@ mod tests {
     }
 
     #[test]
+    fn links_between_published_notes_become_space_paths() {
+        let content = "[[Roses]] [[Roses#Thorns]] [[Roses|the roses]] ![[Roses]] \
+                       [[Garden/Roses]] [[Elsewhere]] [[Roses\\|t]] [x](Roses.md)";
+        let link = |raw: &str, target: &str| crate::export::ExportLinkRecord {
+            source_document_path: "Publish/Garden/Index.md".into(),
+            raw_text: raw.into(),
+            link_kind: "wikilink".into(),
+            display_text: None,
+            target_path_candidate: None,
+            target_heading: None,
+            target_block: None,
+            resolved_target_path: Some(target.into()),
+            origin_context: "body".into(),
+            byte_offset: i64::try_from(content.find(raw).expect("raw in content")).unwrap(),
+            resolved_target_extension: Some("md".into()),
+        };
+        let records = [
+            link("[[Roses]]", "Publish/Garden/Roses.md"),
+            link("[[Roses#Thorns]]", "Publish/Garden/Roses.md"),
+            link("[[Roses|the roses]]", "Publish/Garden/Roses.md"),
+            link("![[Roses]]", "Publish/Garden/Roses.md"),
+            link("[[Garden/Roses]]", "Publish/Garden/Roses.md"),
+            link("[[Elsewhere]]", "Elsewhere.md"),
+            link("[[Roses\\|t]]", "Publish/Garden/Roses.md"),
+            link("[x](Roses.md)", "Publish/Garden/Roses.md"),
+        ];
+        let links = records.iter().collect::<Vec<_>>();
+        let published = BTreeSet::from(["Publish/Garden/Roses.md"]);
+        let replacements = space_link_replacements(
+            content,
+            &links,
+            "Publish/Garden",
+            Some("Garden"),
+            &published,
+        )
+        .unwrap();
+        assert_eq!(
+            apply_link_replacements(content, replacements),
+            "[[Garden/Roses|Roses]] [[Garden/Roses#Thorns|Roses#Thorns]] \
+             [[Garden/Roses|the roses]] ![[Garden/Roses]] [[Garden/Roses]] [[Elsewhere]] \
+             [[Roses\\|t]] [x](Roses.md)"
+        );
+
+        // A link the index placed elsewhere is refused, not guessed at.
+        let mut moved = link("[[Roses]]", "Publish/Garden/Roses.md");
+        moved.byte_offset += 1;
+        assert!(space_link_replacements(
+            content,
+            &[&moved],
+            "Publish/Garden",
+            Some("Garden"),
+            &published
+        )
+        .is_err());
+    }
+
+    #[test]
     fn first_push_creates_pages_and_repeats_are_unchanged() {
         let (_dir, paths) = vault();
         let space = MemorySpace::default();
@@ -1218,6 +1373,7 @@ mod tests {
                 bound_permissions: None,
                 selected_permissions: None,
                 all_files: true,
+                space_links: None,
                 dry_run: false,
             },
         )
