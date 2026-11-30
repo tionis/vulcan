@@ -9671,10 +9671,10 @@ The SilverBullet connector of 15.8. It reuses Outline's route surfaces: `[integr
 
 ##### SB.5.4 Reviewed two-way subtree routes
 
-- [ ] After SB.5.2 and SB.5.3 are stable, add a `mirror` route direction with authority `review` for one local subtree and one remote folder. This is the first connector where this is safe, because both sides are the same Markdown and diff3 loses nothing. Each run is a pull phase followed by a push phase over a single shared base snapshot. Overlapping edits enter the conflict lifecycle; nothing is resolved automatically by timestamp.
-- [ ] Run SB.3's transforms on push and their inverses on pull. Only round-trip-stable transforms are allowed in mirror routes, and planning fails when a projection does not reparse to the same source.
-- [ ] Prevent feedback loops with operation IDs and desired projection hashes. A write made by the route never schedules the route again (15.7).
-- [ ] Test concurrent edits on both sides, round-trip stability of every transform, deletes on either side, interruption between the two phases, and repeat-run stability.
+- [x] After SB.5.2 and SB.5.3 are stable, add a `mirror` route direction with authority `review` for one local subtree and one remote folder. This is the first connector where this is safe, because both sides are the same Markdown and diff3 loses nothing. Each run is a pull phase followed by a push phase over a single shared base snapshot. Overlapping edits enter the conflict lifecycle; nothing is resolved automatically by timestamp. (2026-11-30: mirror routes require `missing_policy = "archive"`, push every file under `local_root`, and never pull back their own remote archive; a page edited in the space between the phases is a push conflict through `If-Match`.)
+- [x] Run SB.3's transforms on push and their inverses on pull. Only round-trip-stable transforms are allowed in mirror routes, and planning fails when a projection does not reparse to the same source. (2026-11-30: the admonition and callout transforms; a page that would not come back unchanged fails the plan with `silverbullet_unstable_projection`.)
+- [x] Prevent feedback loops with operation IDs and desired projection hashes. A write made by the route never schedules the route again (15.7). (2026-11-30: SilverBullet has no webhooks, so routes run on schedules; the revisions and local hashes recorded after each write make the route's own writes read as unchanged on the next run.)
+- [ ] Test concurrent edits on both sides, round-trip stability of every transform, deletes on either side, interruption between the two phases, and repeat-run stability. (2026-11-30: all but interruption, which each phase's saved state should make resumable, through `silverbullet::push` tests and a CLI smoke test.)
 
 ##### SB.5.5 Optional full-space mirror backend (Phase 12.10)
 

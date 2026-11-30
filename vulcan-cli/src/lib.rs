@@ -1739,6 +1739,7 @@ impl vulcan_app::integrations::run::OutlineRunHooks for CliOutlineHooks {
     fn route_step(
         &mut self,
         route: &str,
+        remote: &str,
         step: vulcan_app::integrations::run::RouteStep,
         dry_run: bool,
     ) {
@@ -1753,7 +1754,7 @@ impl vulcan_app::integrations::run::OutlineRunHooks for CliOutlineHooks {
             "{}",
             AnsiPalette::new(resolve_use_color(self.color, io::stderr().is_terminal())).cyan(
                 &format!(
-                    "Route `{route}`: {action} Outline{}",
+                    "Route `{route}`: {action} {remote}{}",
                     if dry_run { " (dry run)" } else { "" }
                 )
             )

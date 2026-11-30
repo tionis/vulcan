@@ -42116,12 +42116,12 @@ local_root = "Imported/Garden"
         "one\nlocal\n"
     );
 
-    // Mirror routes are not implemented for SilverBullet yet and say so.
+    // A mirror route must archive what the space deletes.
     fs::write(vault_root.join(".vulcan/config.toml"), config("mirror")).unwrap();
     let invalid = vulcan(&["integration", "validate"]);
     assert!(!invalid.status.success());
     assert!(
-        String::from_utf8_lossy(&invalid.stdout).contains("SilverBullet routes support"),
+        String::from_utf8_lossy(&invalid.stdout).contains("missing_policy = \\\"archive\\\""),
         "{}",
         String::from_utf8_lossy(&invalid.stdout)
     );
@@ -42321,4 +42321,105 @@ permissions = "players"
     );
     let town = String::from_utf8_lossy(&files["Campaign/Town.md"].1).to_string();
     assert!(!town.contains("Secret Plot"), "{town}");
+}
+
+#[test]
+fn silverbullet_mirror_routes_pull_then_push_and_settle() {
+    let temp = TempDir::new().unwrap();
+    let vault_root = temp.path();
+    fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+    fs::create_dir_all(vault_root.join("Garden")).unwrap();
+    fs::write(vault_root.join("Garden/Local.md"), "# Local\n").unwrap();
+    let files: SpaceFiles = std::sync::Arc::default();
+    files.lock().unwrap().insert(
+        "Garden/Remote.md".to_string(),
+        (
+            5,
+            b"> **note** From SilverBullet\none\ntwo\nthree\n".to_vec(),
+        ),
+    );
+    let space_url = spawn_silverbullet_space(std::sync::Arc::clone(&files));
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        format!(
+            r#"
+[integrations.silverbullet.profiles.garden]
+space_url = "{space_url}"
+token_env = "VULCAN_TEST_SB_TOKEN"
+remote_root = "Garden"
+max_retries = 0
+
+[integrations.routes.garden]
+connector = "silverbullet"
+profile = "garden"
+direction = "mirror"
+authority = "review"
+local_root = "Garden"
+missing_policy = "archive"
+missing_archive = "Archive/Garden"
+"#
+        ),
+    )
+    .unwrap();
+    let root = vault_root.to_str().unwrap();
+    let run = || {
+        let output = Command::cargo_bin("vulcan")
+            .unwrap()
+            .env("VULCAN_TEST_SB_TOKEN", "sb-test-token")
+            .args(["--vault", root, "integration", "run", "garden"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).to_string()
+    };
+    let remote = |path: &str| {
+        files
+            .lock()
+            .unwrap()
+            .get(path)
+            .map(|(_, bytes)| String::from_utf8_lossy(bytes).to_string())
+    };
+
+    let first = run();
+    assert!(first.contains("created\tGarden/Remote.md"), "{first}");
+    assert_eq!(
+        fs::read_to_string(vault_root.join("Garden/Remote.md")).unwrap(),
+        "> [!note] From SilverBullet\none\ntwo\nthree\n"
+    );
+    assert_eq!(remote("Garden/Local.md").unwrap(), "# Local\n");
+
+    // Separate edits on both sides end up on both sides.
+    files.lock().unwrap().insert(
+        "Garden/Remote.md".to_string(),
+        (
+            6,
+            b"> **note** From SilverBullet\none\ntwo\nTHREE\n".to_vec(),
+        ),
+    );
+    fs::write(
+        vault_root.join("Garden/Remote.md"),
+        "> [!note] From SilverBullet\nONE\ntwo\nthree\n",
+    )
+    .unwrap();
+    run();
+    assert_eq!(
+        fs::read_to_string(vault_root.join("Garden/Remote.md")).unwrap(),
+        "> [!note] From SilverBullet\nONE\ntwo\nTHREE\n"
+    );
+    assert_eq!(
+        remote("Garden/Remote.md").unwrap(),
+        "> **note** From SilverBullet\nONE\ntwo\nTHREE\n"
+    );
+
+    // A repeat changes nothing.
+    let settled = run();
+    assert!(
+        settled.contains("0 created, 0 updated, 0 merged"),
+        "{settled}"
+    );
 }

@@ -18,8 +18,8 @@ This document describes both the implemented baseline and the planned architectu
 | Multi-vault daemon lifecycle, registry, Git sync supervisor, direct Git sync, and companion protocol | Implemented |
 | Per-vault daemon REST API with API tokens and routed CLI reads | Implemented; non-Git sync backends remain planned (Phase 12) |
 | Named, authority-aware Outline routes, exact document bindings, route validation/status/history, interval-driven direct CLI execution, route dependencies, run budgets, daemon schedules, REST endpoints, and signed webhooks with loop prevention (15.7) | Implemented |
-| SilverBullet 3.0 pull and push routes over the HTTP file API: diff3 merges and rename detection inbound; audience-gated, precondition-guarded publication with remote archiving outbound | Implemented |
-| Connector-neutral frontmatter bindings, HedgeDoc routes, Git-wiki routes, and reviewed two-way SilverBullet subtree routes | Planned first connector wave |
+| SilverBullet 3.0 pull, push, and reviewed two-way mirror routes over the HTTP file API: diff3 merges and rename detection inbound; audience-gated, precondition-guarded publication with remote archiving outbound | Implemented |
+| Connector-neutral frontmatter bindings, HedgeDoc routes, and Git-wiki routes | Planned first connector wave |
 | Full-space SilverBullet mirror, SilverBullet plug, and optional runtime adapter | Planned optional capabilities; the SilverBullet server peer is deferred |
 
 The focused Outline publisher remains strictly one-way, and the focused pull command remains an explicit inbound operation. Named Outline routes safely compose those primitives through declared direction and authority; they do not introduce implicit last-writer-wins behavior.
@@ -283,7 +283,22 @@ What a push does:
 - A page whose projection already matches the revision last agreed is skipped. New pages are created with `If-None-Match: *` and never replace a page the route does not manage (an identical one is adopted). Updates carry `If-Match` with the last agreed revision, so a page edited in SilverBullet since the last run is reported as a conflict and left alone, while the rest of the run proceeds. If the note itself has not changed, remote edits are only reported.
 - Pages whose notes left the selection move to `remote_archive` (copied, then deleted under `If-Match`), unless they were edited in the space.
 
-Pull and push share one route state: the mapping from space paths to vault paths, the revisions last agreed, and diff3 bases. It lives in the vault's operational state under `integrations/silverbullet/`, bound to the space URL. Reviewed two-way subtree routes, full-space mirroring, SilverBullet-specific Markdown (SB.2), the runtime, and the first-party plug are later work.
+Pull and push share one route state: the mapping from space paths to vault paths, the revisions last agreed, and diff3 bases. It lives in the vault's operational state under `integrations/silverbullet/`, bound to the space URL.
+
+A mirror route keeps one vault folder and one space folder in step, for collaborators who edit in SilverBullet while you edit in Obsidian:
+
+```toml
+[integrations.routes.garden]
+connector = "silverbullet"
+profile = "garden"
+direction = "mirror"
+authority = "review"
+local_root = "Garden"
+missing_policy = "archive"
+missing_archive = "Archive/Garden"
+```
+
+Each run pulls, then pushes, over the shared state. Edits on separate lines of the same page on both sides merge; overlapping ones stop the run as conflicts for you to resolve, and nothing is decided by timestamp. A page deleted in the space moves its note to `missing_archive`; a note deleted in the vault moves its page to the remote archive, which the route never pulls back. Mirror routes push every file under `local_root` and refuse a run in which a page would not come back unchanged, such as a note whose quote literally starts with `> **note**`. Full-space mirroring, SilverBullet-specific Markdown (SB.2), the runtime, and the first-party plug are later work.
 
 ## Safety invariants
 

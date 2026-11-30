@@ -43,7 +43,9 @@ use vulcan_core::{PermissionGuard, ProfilePermissionGuard, VaultConfig, VaultPat
 /// nothing or declines, which is what an unattended run wants.
 pub trait OutlineRunHooks {
     /// A route starts a step.
-    fn route_step(&mut self, _route: &str, _step: RouteStep, _dry_run: bool) {}
+    /// A route step begins; `remote` names the connector's system, such as
+    /// `Outline` or `SilverBullet`.
+    fn route_step(&mut self, _route: &str, _remote: &str, _step: RouteStep, _dry_run: bool) {}
     fn pull_progress(&mut self, _event: &OutlinePullProgress) {}
     /// A publish starts selecting its notes.
     fn publish_selecting(&mut self) {}
@@ -945,6 +947,12 @@ fn run_route_steps(
     is_cancelled: &dyn Fn() -> bool,
     report: &mut RouteRunReport,
 ) -> Result<(), AppError> {
+    if route.connector.is_reference_source() {
+        return Err(AppError::operation(format!(
+            "integration route `{name}` is a read-only `{}` reference source; refresh it instead of running it",
+            route.connector.as_str()
+        )));
+    }
     let review = request.review && route.authority == IntegrationRouteAuthorityConfig::Review;
     let steps = match (route.direction, route.authority) {
         (IntegrationRouteDirectionConfig::Mirror, IntegrationRouteAuthorityConfig::Local) => {
@@ -959,7 +967,14 @@ fn run_route_steps(
             report.stopped = Some("cancelled".to_string());
             return Ok(());
         }
-        hooks.route_step(name, step, request.dry_run);
+        let remote = match route.connector {
+            IntegrationConnectorConfig::SilverBullet => "SilverBullet",
+            IntegrationConnectorConfig::Outline => "Outline",
+            IntegrationConnectorConfig::Webcal
+            | IntegrationConnectorConfig::Caldav
+            | IntegrationConnectorConfig::Carddav => route.connector.as_str(),
+        };
+        hooks.route_step(name, remote, step, request.dry_run);
         report.steps.push(step);
         match step {
             RouteStep::Pull if route.connector == IntegrationConnectorConfig::SilverBullet => {
@@ -1109,12 +1124,17 @@ fn run_silverbullet_pull(
         }
         _ => SpaceMissingPolicy::Retain,
     };
+    // A route that also pushes never pulls back its own archive.
+    let mut excluded = route.excluded_documents.clone();
+    if route.direction.pushes() {
+        excluded.extend(silverbullet_remote_archive(profile));
+    }
     let pull_request = SpacePullRequest {
         route: name,
         space_url: client.space_url(),
         remote_root: profile.remote_root.as_deref(),
         local_root: &local_root,
-        excluded: &route.excluded_documents,
+        excluded: &excluded,
         authority: if route.authority == IntegrationRouteAuthorityConfig::Remote {
             SpacePullAuthority::Remote
         } else {
@@ -1165,6 +1185,30 @@ fn run_silverbullet_pull(
     Ok(report)
 }
 
+/// The space folder a profile's push routes archive into:
+/// `<remote_root>/_archive` unless `remote_archive` names another, or is
+/// empty to leave removed pages in place.
+fn silverbullet_remote_archive(
+    profile: &vulcan_core::config::SilverBulletProfileConfig,
+) -> Option<String> {
+    match profile
+        .remote_archive
+        .as_deref()
+        .map(|archive| archive.trim_matches('/'))
+    {
+        Some("") => None,
+        Some(archive) => Some(archive.to_string()),
+        None => Some(
+            profile
+                .remote_root
+                .as_deref()
+                .map(|root| root.trim_matches('/'))
+                .filter(|root| !root.is_empty())
+                .map_or_else(|| "_archive".to_string(), |root| format!("{root}/_archive")),
+        ),
+    }
+}
+
 /// A SilverBullet route's push: notes selected and gated as the route's
 /// audience, planned first, then, unless it is a dry run or over its change
 /// budget, written under preconditions. Pages edited in the space are
@@ -1189,17 +1233,8 @@ fn run_silverbullet_push(
         .as_deref()
         .map(|root| root.trim_matches('/'))
         .filter(|root| !root.is_empty());
-    let default_archive =
-        remote_root.map_or_else(|| "_archive".to_string(), |root| format!("{root}/_archive"));
-    let remote_archive = match profile
-        .remote_archive
-        .as_deref()
-        .map(|archive| archive.trim_matches('/'))
-    {
-        Some("") => None,
-        Some(archive) => Some(archive.to_string()),
-        None => Some(default_archive),
-    };
+    let remote_archive = silverbullet_remote_archive(profile);
+    let mirror = route.direction == IntegrationRouteDirectionConfig::Mirror;
     let collect = |dry_run: bool| {
         collect_push_sources(
             paths,
@@ -1213,6 +1248,7 @@ fn run_silverbullet_push(
                     .as_deref()
                     .or(profile.permissions.as_deref()),
                 selected_permissions: request.permissions,
+                all_files: mirror,
                 dry_run,
             },
         )
@@ -1226,6 +1262,7 @@ fn run_silverbullet_push(
         overwrite_conflicts: false,
         max_files: route.max_documents.unwrap_or(10_000),
         max_content_bytes: route.max_content_bytes.unwrap_or(268_435_456) as u64,
+        require_round_trip: mirror,
         dry_run: true,
     };
     let plan = push_space(paths, &client, &push_request, collect(true)?)?;

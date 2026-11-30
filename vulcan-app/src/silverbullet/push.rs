@@ -62,6 +62,9 @@ pub struct SpacePushRequest<'a> {
     pub overwrite_conflicts: bool,
     pub max_files: usize,
     pub max_content_bytes: u64,
+    /// Refuse the run when a page's projection would not come back from the
+    /// space unchanged (mirror routes).
+    pub require_round_trip: bool,
     pub dry_run: bool,
 }
 
@@ -143,6 +146,10 @@ pub struct PushSelection<'a> {
     pub bound_permissions: Option<&'a str>,
     /// The permission profile the caller selected (`--permissions`).
     pub selected_permissions: Option<&'a str>,
+    /// Publish every non-Markdown file under `local_root`, not only the
+    /// attachments selected notes embed (mirror routes, whose space folder
+    /// holds everything the vault folder does).
+    pub all_files: bool,
     pub dry_run: bool,
 }
 
@@ -270,6 +277,16 @@ pub fn collect_push_sources(
             page: true,
         });
     }
+    if selection.all_files {
+        collect_files(
+            paths,
+            selection.local_root.trim_matches('/'),
+            &mut attachments,
+        )?;
+        if let Some(audience) = &audience {
+            attachments.retain(|path| audience.can_read(path));
+        }
+    }
     for path in attachments {
         let bytes = secure_read(paths.vault_root(), Path::new(&path))
             .map_err(|error| AppError::operation(format!("failed to read `{path}`: {error}")))?;
@@ -288,6 +305,39 @@ pub fn collect_push_sources(
         permissions: audience.as_ref().map(PublicationAudience::summary),
         gate,
     })
+}
+
+/// Every non-Markdown file under `folder`, skipping hidden entries.
+fn collect_files(
+    paths: &VaultPaths,
+    folder: &str,
+    files: &mut BTreeSet<String>,
+) -> Result<(), AppError> {
+    let directory = paths.vault_root().join(folder);
+    let entries = match std::fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(AppError::operation(error)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(AppError::operation)?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = if folder.is_empty() {
+            name
+        } else {
+            format!("{folder}/{name}")
+        };
+        let kind = entry.file_type().map_err(AppError::operation)?;
+        if kind.is_dir() {
+            collect_files(paths, &path, files)?;
+        } else if kind.is_file() && !super::state::is_page(&path) {
+            files.insert(path);
+        }
+    }
+    Ok(())
 }
 
 fn remote_path_for(remote_root: Option<&str>, relative: &str) -> String {
@@ -459,6 +509,7 @@ pub fn push_space(
     };
     let mut plan = Vec::new();
     let mut published = BTreeSet::new();
+    let mut unstable = Vec::new();
     let mut total_bytes = 0_u64;
     for source in sources {
         let relative = under_root(&source.local_path, request.local_root)
@@ -476,10 +527,16 @@ pub fn push_space(
         published.insert(remote_path.clone());
         let (projection, base_text) = if source.page {
             match String::from_utf8(source.content.clone()) {
-                Ok(text) => (
-                    transform_outbound(&source.local_path, &text, &mut diagnostics).into_bytes(),
-                    Some(text),
-                ),
+                Ok(text) => {
+                    let page = transform_outbound(&source.local_path, &text, &mut diagnostics);
+                    if request.require_round_trip
+                        && super::transform::transform_inbound(&remote_path, &page, &mut Vec::new())
+                            != text
+                    {
+                        unstable.push(source.local_path.clone());
+                    }
+                    (page.into_bytes(), Some(text))
+                }
                 Err(_) => (source.content.clone(), None),
             }
         } else {
@@ -675,6 +732,15 @@ pub fn push_space(
             }
         }
     }
+    if !unstable.is_empty() {
+        return Err(AppError::operation_with_code(
+            "silverbullet_unstable_projection",
+            format!(
+                "a mirror route needs pages that come back from SilverBullet unchanged, but these would not: {}; a literal `> **note**` quote opener is the usual cause",
+                unstable.join(", ")
+            ),
+        ));
+    }
     report.diagnostics = diagnostics;
     if request.dry_run {
         return Ok(report);
@@ -830,6 +896,7 @@ mod tests {
             overwrite_conflicts: false,
             max_files: 100,
             max_content_bytes: 1_000_000,
+            require_round_trip: false,
             dry_run: false,
         }
     }
@@ -1104,5 +1171,154 @@ mod tests {
             std::fs::read_to_string(paths.vault_root().join("Publish/Garden/Roses.md")).unwrap(),
             text
         );
+    }
+
+    /// One mirror run, as the route runner composes it: pull, then push of
+    /// every file under the local root.
+    fn mirror(
+        paths: &VaultPaths,
+        space: &MemorySpace,
+    ) -> (crate::silverbullet::SpacePullReport, SpacePushReport) {
+        let excluded = vec!["Garden/_archive".to_string()];
+        let pulled = crate::silverbullet::pull_space(
+            paths,
+            space,
+            &crate::silverbullet::SpacePullRequest {
+                route: "garden",
+                space_url: "https://sb.example/notes/",
+                remote_root: Some("Garden"),
+                local_root: "Publish/Garden",
+                excluded: &excluded,
+                authority: crate::silverbullet::SpacePullAuthority::Review,
+                missing: crate::silverbullet::SpaceMissingPolicy::Archive("Archive/Garden".into()),
+                apply_remote_moves: true,
+                max_files: 100,
+                max_content_bytes: 1_000_000,
+                dry_run: false,
+            },
+            &|_| Ok(()),
+        )
+        .expect("pull phase");
+        vulcan_core::scan_vault(paths, vulcan_core::ScanMode::Incremental).expect("scan");
+        let collected = collect_push_sources(
+            paths,
+            &PushSelection {
+                route: "garden",
+                space_url: "https://sb.example/notes/",
+                local_root: "Publish/Garden",
+                query: None,
+                bound_permissions: None,
+                selected_permissions: None,
+                all_files: true,
+                dry_run: false,
+            },
+        )
+        .expect("sources");
+        let pushed = push_space(
+            paths,
+            space,
+            &SpacePushRequest {
+                require_round_trip: true,
+                ..request()
+            },
+            collected,
+        )
+        .expect("push phase");
+        (pulled, pushed)
+    }
+
+    fn write_local(paths: &VaultPaths, path: &str, text: &str) {
+        let path = paths.vault_root().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn read_local(paths: &VaultPaths, path: &str) -> Option<String> {
+        std::fs::read_to_string(paths.vault_root().join(path)).ok()
+    }
+
+    #[test]
+    fn mirror_runs_merge_both_sides_and_settle() {
+        let (_dir, paths) = vault();
+        let space = MemorySpace::default();
+        space.put("Garden/A.md", "> **note** Hi\none\ntwo\nthree\n");
+        space.put("Garden/pic.png", vec![9_u8, 9]);
+        write_local(&paths, "Publish/Garden/Local.md", "# Local\n");
+
+        let (pulled, pushed) = mirror(&paths, &space);
+        assert_eq!((pulled.created, pushed.created), (2, 1));
+        assert_eq!(remote(&space, "Garden/Local.md").unwrap(), "# Local\n");
+        assert_eq!(
+            read_local(&paths, "Publish/Garden/A.md").unwrap(),
+            "> [!note] Hi\none\ntwo\nthree\n"
+        );
+        // The unembedded attachment the pull brought in is not archived.
+        assert_eq!(pushed.archived, 0, "{pushed:?}");
+
+        // Separate edits on both sides merge locally, then go out.
+        space.put("Garden/A.md", "> **note** Hi\none\ntwo\nTHREE\n");
+        write_local(
+            &paths,
+            "Publish/Garden/A.md",
+            "> [!note] Hi\nONE\ntwo\nthree\n",
+        );
+        let (pulled, pushed) = mirror(&paths, &space);
+        assert_eq!((pulled.merged, pushed.updated), (1, 1));
+        assert_eq!(
+            remote(&space, "Garden/A.md").unwrap(),
+            "> **note** Hi\nONE\ntwo\nTHREE\n"
+        );
+
+        // Nothing changes on a repeat.
+        let (pulled, pushed) = mirror(&paths, &space);
+        assert_eq!(pulled.changes() + pulled.conflicts, 0, "{pulled:?}");
+        assert_eq!(pushed.changes() + pushed.conflicts, 0, "{pushed:?}");
+    }
+
+    #[test]
+    fn mirror_runs_follow_deletes_on_either_side() {
+        let (_dir, paths) = vault();
+        let space = MemorySpace::default();
+        space.put("Garden/Theirs.md", "theirs\n");
+        write_local(&paths, "Publish/Garden/Mine.md", "mine\n");
+        mirror(&paths, &space);
+
+        space.remove("Garden/Theirs.md");
+        std::fs::remove_file(paths.vault_root().join("Publish/Garden/Mine.md")).unwrap();
+        let (pulled, pushed) = mirror(&paths, &space);
+        assert_eq!((pulled.archived, pushed.archived), (1, 1));
+        assert!(read_local(&paths, "Publish/Garden/Theirs.md").is_none());
+        assert_eq!(
+            read_local(&paths, "Archive/Garden/Theirs.md").unwrap(),
+            "theirs\n"
+        );
+        assert!(space.get("Garden/Mine.md").is_none());
+        assert_eq!(remote(&space, "Garden/_archive/Mine.md").unwrap(), "mine\n");
+
+        // The archive is never pulled back.
+        let (pulled, pushed) = mirror(&paths, &space);
+        assert_eq!(pulled.changes() + pushed.changes(), 0);
+        assert!(read_local(&paths, "Publish/Garden/_archive/Mine.md").is_none());
+    }
+
+    #[test]
+    fn mirror_pushes_refuse_pages_that_would_not_come_back_unchanged() {
+        let (_dir, paths) = vault();
+        let space = MemorySpace::default();
+        let unstable = page("Publish/Garden/Bold.md", "> **note** literally bold\n");
+        let error = push_space(
+            &paths,
+            &space,
+            &SpacePushRequest {
+                require_round_trip: true,
+                ..request()
+            },
+            sources(vec![unstable.clone()]),
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), Some("silverbullet_unstable_projection"));
+        assert!(space.paths().is_empty());
+        // A plain push route publishes it as an admonition.
+        assert_eq!(push(&paths, &space, vec![unstable]).created, 1);
     }
 }

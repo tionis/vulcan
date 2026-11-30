@@ -1020,11 +1020,21 @@ fn validate_silverbullet_route(
         }
     }
     match (route.direction, route.authority) {
+        (IntegrationRouteDirectionConfig::Mirror, IntegrationRouteAuthorityConfig::Review) => {
+            if route.missing_policy != IntegrationMissingPolicyConfig::Archive {
+                error(
+                    diagnostics,
+                    name,
+                    "missing_policy",
+                    "a SilverBullet mirror route needs `missing_policy = \"archive\"`, or a page deleted in the space would be published again from the retained note",
+                );
+            }
+        }
         (IntegrationRouteDirectionConfig::Mirror, _) => error(
             diagnostics,
             name,
-            "direction",
-            "SilverBullet routes support `direction = \"pull\"` and `\"push\"` so far; mirror routes are not implemented yet",
+            "authority",
+            "a SilverBullet mirror route takes `authority = \"review\"`: overlapping edits stop for review instead of either side winning",
         ),
         (IntegrationRouteDirectionConfig::Pull, IntegrationRouteAuthorityConfig::Local) => error(
             diagnostics,
@@ -1881,7 +1891,7 @@ mod tests {
                 "profile.space_url",
                 "profile.token_env",
                 "profile.remote_root",
-                "direction",
+                "authority",
                 "remote_roots",
                 "excluded_documents",
             ]
@@ -1918,6 +1928,16 @@ mod tests {
             .unwrap()
             .authority = IntegrationRouteAuthorityConfig::Local;
         assert!(validate_routes(&push).valid);
+
+        // Mirror routes review conflicts and archive what the space deletes.
+        let route = push.integrations.routes.get_mut("garden").unwrap();
+        route.direction = IntegrationRouteDirectionConfig::Mirror;
+        route.authority = IntegrationRouteAuthorityConfig::Review;
+        assert_eq!(fields(&validate_routes(&push)), ["missing_policy"]);
+        let route = push.integrations.routes.get_mut("garden").unwrap();
+        route.missing_policy = IntegrationMissingPolicyConfig::Archive;
+        route.missing_archive = Some("Archive/Garden".into());
+        assert!(validate_routes(&push).valid, "{:?}", validate_routes(&push));
     }
 
     #[test]
