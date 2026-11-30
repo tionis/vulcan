@@ -1151,6 +1151,8 @@ fn print_config_list_report(
                         "  default: {}",
                         serde_json::to_string(default_value).map_err(CliError::operation)?
                     );
+                } else if let Some(example_display) = &entry.example_display {
+                    println!("  unset by default; example: {example_display}");
                 }
                 if !entry.enum_values.is_empty() {
                     println!("  values: {}", entry.enum_values.join(", "));

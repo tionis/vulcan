@@ -751,6 +751,8 @@ pub(crate) fn render_config_reference_markdown(include_title: bool) -> String {
             ];
             if let Some(default_display) = descriptor.default_display.as_deref() {
                 meta.push(format!("default: `{default_display}`"));
+            } else if let Some(example_display) = descriptor.example_display.as_deref() {
+                meta.push(format!("unset by default; example: `{example_display}`"));
             }
             if !descriptor.enum_values.is_empty() {
                 meta.push(format!("values: `{}`", descriptor.enum_values.join("`, `")));

@@ -168,43 +168,43 @@ Top-level vault configuration not covered by a more specific section.
 - `chunking.target_size` — type: `integer`; target: `shared|local|device`; default: `4000`
   Edit `chunking.target_size` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set chunking.target_size <value>`
-- `embedding.api_key_env` — type: `string`; target: `shared|local|device`; default: `OPENAI_API_KEY`
+- `embedding.api_key_env` — type: `string`; target: `shared|local|device`; unset by default; example: `OPENAI_API_KEY`
   Edit `embedding.api_key_env` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set embedding.api_key_env <value>`
-- `embedding.base_url` — type: `string`; target: `shared|local|device`; default: `http://localhost:11434/v1`
+- `embedding.base_url` — type: `string`; target: `shared|local|device`; unset by default; example: `http://localhost:11434/v1`
   Edit `embedding.base_url` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set embedding.base_url <value>`
-- `embedding.cache_key` — type: `string`; target: `shared|local|device`; default: `openai-compatible:text-embedding-3-small`
+- `embedding.cache_key` — type: `string`; target: `shared|local|device`; unset by default; example: `openai-compatible:text-embedding-3-small`
   Edit `embedding.cache_key` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set embedding.cache_key <value>`
-- `embedding.max_batch_size` — type: `integer`; target: `shared|local|device`; default: `32`
+- `embedding.max_batch_size` — type: `integer`; target: `shared|local|device`; unset by default; example: `32`
   Edit `embedding.max_batch_size` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set embedding.max_batch_size <value>`
-- `embedding.max_concurrency` — type: `integer`; target: `shared|local|device`; default: `4`
+- `embedding.max_concurrency` — type: `integer`; target: `shared|local|device`; unset by default; example: `4`
   Edit `embedding.max_concurrency` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set embedding.max_concurrency <value>`
-- `embedding.max_input_tokens` — type: `integer`; target: `shared|local|device`; default: `8192`
+- `embedding.max_input_tokens` — type: `integer`; target: `shared|local|device`; unset by default; example: `8192`
   Edit `embedding.max_input_tokens` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set embedding.max_input_tokens <value>`
-- `embedding.model` — type: `string`; target: `shared|local|device`; default: `text-embedding-3-small`
+- `embedding.model` — type: `string`; target: `shared|local|device`; unset by default; example: `text-embedding-3-small`
   Edit `embedding.model` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set embedding.model <value>`
-- `embedding.normalized` — type: `boolean`; target: `shared|local|device`; default: `true`
+- `embedding.normalized` — type: `boolean`; target: `shared|local|device`; unset by default; example: `true`
   Edit `embedding.normalized` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set embedding.normalized <value>`
-- `embedding.provider` — type: `string`; target: `shared|local|device`; default: `openai-compatible`
+- `embedding.provider` — type: `string`; target: `shared|local|device`; unset by default; example: `openai-compatible`
   Edit `embedding.provider` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set embedding.provider <value>`
-- `extraction.args` — type: `array`; target: `shared|local|device`; default: `[5 items]`
+- `extraction.args` — type: `array`; target: `shared|local|device`; unset by default; example: `[5 items]`
   Edit `extraction.args` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set extraction.args <value>`
-- `extraction.command` — type: `string`; target: `shared|local|device`; default: `sh`
+- `extraction.command` — type: `string`; target: `shared|local|device`; unset by default; example: `sh`
   Edit `extraction.command` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set extraction.command <value>`
-- `extraction.extensions` — type: `array`; target: `shared|local|device`; default: `[5 items]`
+- `extraction.extensions` — type: `array`; target: `shared|local|device`; unset by default; example: `[5 items]`
   Edit `extraction.extensions` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set extraction.extensions <value>`
-- `extraction.max_output_bytes` — type: `integer`; target: `shared|local|device`; default: `262144`
+- `extraction.max_output_bytes` — type: `integer`; target: `shared|local|device`; unset by default; example: `262144`
   Edit `extraction.max_output_bytes` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set extraction.max_output_bytes <value>`
 - `git.auto_commit` — type: `boolean`; target: `shared|local|device`; default: `false`
@@ -234,7 +234,7 @@ Top-level vault configuration not covered by a more specific section.
 - `inbox.format` — type: `string`; target: `shared|local|device`; default: `- {text}`
   Edit `inbox.format` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set inbox.format <value>`
-- `inbox.heading` — type: `string`; target: `shared|local|device`; default: `## Inbox`
+- `inbox.heading` — type: `string`; target: `shared|local|device`; unset by default; example: `## Inbox`
   Edit `inbox.heading` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set inbox.heading <value>`
 - `inbox.path` — type: `string`; target: `shared|local|device`; default: `Inbox.md`
@@ -246,13 +246,13 @@ Top-level vault configuration not covered by a more specific section.
 - `quickadd.capture_choices` — type: `array`; target: `shared|local|device`; default: `[0 items]`
   Edit `quickadd.capture_choices` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set quickadd.capture_choices <value>`
-- `quickadd.global_variables` — type: `object`; target: `shared|local|device`; default: `{2 keys}`
+- `quickadd.global_variables` — type: `object`; target: `shared|local|device`; unset by default; example: `{2 keys}`
   Edit `quickadd.global_variables` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set quickadd.global_variables <value>`
 - `quickadd.template_choices` — type: `array`; target: `shared|local|device`; default: `[0 items]`
   Edit `quickadd.template_choices` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set quickadd.template_choices <value>`
-- `quickadd.template_folder` — type: `string`; target: `shared|local|device`; default: `QuickAdd/Templates`
+- `quickadd.template_folder` — type: `string`; target: `shared|local|device`; unset by default; example: `QuickAdd/Templates`
   Edit `quickadd.template_folder` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set quickadd.template_folder <value>`
 - `scan.browse_mode` — type: `enum`; target: `shared|local|device`; default: `background`; values: `off`, `blocking`, `background`
@@ -324,10 +324,10 @@ Template folders, triggers, and Templater-compatible defaults.
 - `templates.intellisense_render` — type: `integer`; target: `shared|local|device`; default: `1`
   Template discovery, file triggers, folder mappings, and shell integration.
   Example: `vulcan config set templates.intellisense_render <value>`
-- `templates.obsidian_folder` — type: `string`; target: `shared|local|device`; default: `Shared Templates`
+- `templates.obsidian_folder` — type: `string`; target: `shared|local|device`; unset by default; example: `Shared Templates`
   Template discovery, file triggers, folder mappings, and shell integration.
   Example: `vulcan config set templates.obsidian_folder <value>`
-- `templates.shell_path` — type: `string`; target: `shared|local|device`; default: `/bin/bash`
+- `templates.shell_path` — type: `string`; target: `shared|local|device`; unset by default; example: `/bin/bash`
   Template discovery, file triggers, folder mappings, and shell integration.
   Example: `vulcan config set templates.shell_path <value>`
 - `templates.startup_templates` — type: `array`; target: `shared|local|device`; default: `[0 items]`
@@ -339,7 +339,7 @@ Template folders, triggers, and Templater-compatible defaults.
 - `templates.syntax_highlighting_mobile` — type: `boolean`; target: `shared|local|device`; default: `false`
   Template discovery, file triggers, folder mappings, and shell integration.
   Example: `vulcan config set templates.syntax_highlighting_mobile <value>`
-- `templates.templater_folder` — type: `string`; target: `shared|local|device`; default: `Templates`
+- `templates.templater_folder` — type: `string`; target: `shared|local|device`; unset by default; example: `Templates`
   Template discovery, file triggers, folder mappings, and shell integration.
   Example: `vulcan config set templates.templater_folder <value>`
 - `templates.templates_pairs` — type: `array`; target: `shared|local|device`; default: `[0 items]`
@@ -351,10 +351,10 @@ Template folders, triggers, and Templater-compatible defaults.
 - `templates.trigger_on_file_creation` — type: `boolean`; target: `shared|local|device`; default: `false`
   Template discovery, file triggers, folder mappings, and shell integration.
   Example: `vulcan config set templates.trigger_on_file_creation <value>`
-- `templates.trigger_on_file_creation_mode` — type: `enum`; target: `shared|local|device`; default: `none`; values: `none`, `folder`, `regex`
+- `templates.trigger_on_file_creation_mode` — type: `enum`; target: `shared|local|device`; unset by default; example: `none`; values: `none`, `folder`, `regex`
   Template discovery, file triggers, folder mappings, and shell integration.
   Example: `vulcan config set templates.trigger_on_file_creation_mode <value>`
-- `templates.user_scripts_folder` — type: `string`; target: `shared|local|device`; default: `Scripts`
+- `templates.user_scripts_folder` — type: `string`; target: `shared|local|device`; unset by default; example: `Scripts`
   Template discovery, file triggers, folder mappings, and shell integration.
   Example: `vulcan config set templates.user_scripts_folder <value>`
 - `templates.web_allowlist` — type: `array`; target: `shared|local|device`; default: `[0 items]`
@@ -377,7 +377,7 @@ Daily, weekly, monthly, quarterly, and yearly note generation settings.
 - `periodic.daily.interval` — type: `integer`; target: `shared|local|device`; default: `1`
   Periodic note folder, filename format, template, cadence, and schedule heading.
   Example: `vulcan config set periodic.daily.interval <value>`
-- `periodic.daily.schedule_heading` — type: `string`; target: `shared|local|device`; default: `Schedule`
+- `periodic.daily.schedule_heading` — type: `string`; target: `shared|local|device`; unset by default; example: `Schedule`
   Periodic note folder, filename format, template, cadence, and schedule heading.
   Example: `vulcan config set periodic.daily.schedule_heading <value>`
 - `periodic.daily.start_of_week` — type: `string`; target: `shared|local|device`; default: `monday`
@@ -431,25 +431,25 @@ Daily, weekly, monthly, quarterly, and yearly note generation settings.
 - `periodic.quarterly.unit` — type: `string`; target: `shared|local|device`; default: `quarters`
   Periodic note folder, filename format, template, cadence, and schedule heading.
   Example: `vulcan config set periodic.quarterly.unit <value>`
-- `periodic.sprint.anchor_date` — type: `string`; target: `shared|local|device`; default: `2026-01-05`
+- `periodic.sprint.anchor_date` — type: `string`; target: `shared|local|device`; unset by default; example: `2026-01-05`
   Periodic note folder, filename format, template, cadence, and schedule heading.
   Example: `vulcan config set periodic.sprint.anchor_date <value>`
-- `periodic.sprint.enabled` — type: `boolean`; target: `shared|local|device`; default: `true`
+- `periodic.sprint.enabled` — type: `boolean`; target: `shared|local|device`; unset by default; example: `true`
   Periodic note folder, filename format, template, cadence, and schedule heading.
   Example: `vulcan config set periodic.sprint.enabled <value>`
-- `periodic.sprint.folder` — type: `string`; target: `shared|local|device`; default: `Journal/Sprints`
+- `periodic.sprint.folder` — type: `string`; target: `shared|local|device`; unset by default; example: `Journal/Sprints`
   Periodic note folder, filename format, template, cadence, and schedule heading.
   Example: `vulcan config set periodic.sprint.folder <value>`
-- `periodic.sprint.format` — type: `string`; target: `shared|local|device`; default: `YYYY-[Sprint]-MM-DD`
+- `periodic.sprint.format` — type: `string`; target: `shared|local|device`; unset by default; example: `YYYY-[Sprint]-MM-DD`
   Periodic note folder, filename format, template, cadence, and schedule heading.
   Example: `vulcan config set periodic.sprint.format <value>`
-- `periodic.sprint.interval` — type: `integer`; target: `shared|local|device`; default: `2`
+- `periodic.sprint.interval` — type: `integer`; target: `shared|local|device`; unset by default; example: `2`
   Periodic note folder, filename format, template, cadence, and schedule heading.
   Example: `vulcan config set periodic.sprint.interval <value>`
-- `periodic.sprint.template` — type: `string`; target: `shared|local|device`; default: `sprint`
+- `periodic.sprint.template` — type: `string`; target: `shared|local|device`; unset by default; example: `sprint`
   Periodic note folder, filename format, template, cadence, and schedule heading.
   Example: `vulcan config set periodic.sprint.template <value>`
-- `periodic.sprint.unit` — type: `string`; target: `shared|local|device`; default: `weeks`
+- `periodic.sprint.unit` — type: `string`; target: `shared|local|device`; unset by default; example: `weeks`
   Periodic note folder, filename format, template, cadence, and schedule heading.
   Example: `vulcan config set periodic.sprint.unit <value>`
 - `periodic.weekly.enabled` — type: `boolean`; target: `shared|local|device`; default: `true`
@@ -502,13 +502,13 @@ Task query defaults, statuses, and recurrence behavior.
 - `tasks.default_source` — type: `enum`; target: `shared|local|device`; default: `all`; values: `tasknotes`, `inline`, `all`
   Task query defaults, status sets, created-date behavior, and recurrence settings.
   Example: `vulcan config set tasks.default_source <value>`
-- `tasks.global_filter` — type: `string`; target: `shared|local|device`; default: `#task`
+- `tasks.global_filter` — type: `string`; target: `shared|local|device`; unset by default; example: `#task`
   Task query defaults, status sets, created-date behavior, and recurrence settings.
   Example: `vulcan config set tasks.global_filter <value>`
-- `tasks.global_query` — type: `string`; target: `shared|local|device`; default: `not done`
+- `tasks.global_query` — type: `string`; target: `shared|local|device`; unset by default; example: `not done`
   Task query defaults, status sets, created-date behavior, and recurrence settings.
   Example: `vulcan config set tasks.global_query <value>`
-- `tasks.recurrence_on_completion` — type: `enum`; target: `shared|local|device`; default: `next-line`; values: `same-line`, `next-line`
+- `tasks.recurrence_on_completion` — type: `enum`; target: `shared|local|device`; unset by default; example: `next-line`; values: `same-line`, `next-line`
   Task query defaults, status sets, created-date behavior, and recurrence settings.
   Example: `vulcan config set tasks.recurrence_on_completion <value>`
 - `tasks.reminders.default_time` — type: `string`; target: `shared|local|device`; default: `09:00`
@@ -520,7 +520,7 @@ Task query defaults, statuses, and recurrence behavior.
 - `tasks.reminders.inline` — type: `boolean`; target: `shared|local|device`; default: `true`
   Task query defaults, status sets, created-date behavior, and recurrence settings.
   Example: `vulcan config set tasks.reminders.inline <value>`
-- `tasks.reminders.timezone` — type: `string`; target: `shared|local|device`; default: `Europe/Berlin`
+- `tasks.reminders.timezone` — type: `string`; target: `shared|local|device`; unset by default; example: `Europe/Berlin`
   Task query defaults, status sets, created-date behavior, and recurrence settings.
   Example: `vulcan config set tasks.reminders.timezone <value>`
 - `tasks.remove_global_filter` — type: `boolean`; target: `shared|local|device`; default: `false`
@@ -707,7 +707,7 @@ Kanban board formatting, archiving, and display preferences.
 - `kanban.archive_date_format` — type: `string`; target: `shared|local|device`; default: `YYYY-MM-DD HH:mm`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.archive_date_format <value>`
-- `kanban.archive_date_separator` — type: `string`; target: `shared|local|device`; default: ``
+- `kanban.archive_date_separator` — type: `string`; target: `shared|local|device`; unset by default; example: ``
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.archive_date_separator <value>`
 - `kanban.archive_with_date` — type: `boolean`; target: `shared|local|device`; default: `false`
@@ -716,22 +716,22 @@ Kanban board formatting, archiving, and display preferences.
 - `kanban.date_colors` — type: `array`; target: `shared|local|device`; default: `[0 items]`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.date_colors <value>`
-- `kanban.date_display_format` — type: `string`; target: `shared|local|device`; default: `YYYY-MM-DD`
+- `kanban.date_display_format` — type: `string`; target: `shared|local|device`; unset by default; example: `YYYY-MM-DD`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.date_display_format <value>`
 - `kanban.date_format` — type: `string`; target: `shared|local|device`; default: `YYYY-MM-DD`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.date_format <value>`
-- `kanban.date_picker_week_start` — type: `integer`; target: `shared|local|device`; default: `1`
+- `kanban.date_picker_week_start` — type: `integer`; target: `shared|local|device`; unset by default; example: `1`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.date_picker_week_start <value>`
-- `kanban.date_time_display_format` — type: `string`; target: `shared|local|device`; default: `YYYY-MM-DD HH:mm`
+- `kanban.date_time_display_format` — type: `string`; target: `shared|local|device`; unset by default; example: `YYYY-MM-DD HH:mm`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.date_time_display_format <value>`
 - `kanban.date_trigger` — type: `string`; target: `shared|local|device`; default: `@`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.date_trigger <value>`
-- `kanban.full_list_lane_width` — type: `boolean`; target: `shared|local|device`; default: `false`
+- `kanban.full_list_lane_width` — type: `boolean`; target: `shared|local|device`; unset by default; example: `false`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.full_list_lane_width <value>`
 - `kanban.hide_card_count` — type: `boolean`; target: `shared|local|device`; default: `false`
@@ -743,10 +743,10 @@ Kanban board formatting, archiving, and display preferences.
 - `kanban.hide_tags_in_title` — type: `boolean`; target: `shared|local|device`; default: `false`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.hide_tags_in_title <value>`
-- `kanban.inline_metadata_position` — type: `enum`; target: `shared|local|device`; default: `body`; values: `body`, `footer`, `metadata-table`
+- `kanban.inline_metadata_position` — type: `enum`; target: `shared|local|device`; unset by default; example: `body`; values: `body`, `footer`, `metadata-table`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.inline_metadata_position <value>`
-- `kanban.lane_width` — type: `integer`; target: `shared|local|device`; default: `272`
+- `kanban.lane_width` — type: `integer`; target: `shared|local|device`; unset by default; example: `272`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.lane_width <value>`
 - `kanban.link_date_to_daily_note` — type: `boolean`; target: `shared|local|device`; default: `false`
@@ -755,61 +755,61 @@ Kanban board formatting, archiving, and display preferences.
 - `kanban.list_collapse` — type: `array`; target: `shared|local|device`; default: `[0 items]`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.list_collapse <value>`
-- `kanban.max_archive_size` — type: `integer`; target: `shared|local|device`; default: `100`
+- `kanban.max_archive_size` — type: `integer`; target: `shared|local|device`; unset by default; example: `100`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.max_archive_size <value>`
 - `kanban.metadata_keys` — type: `array`; target: `shared|local|device`; default: `[0 items]`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.metadata_keys <value>`
-- `kanban.move_dates` — type: `boolean`; target: `shared|local|device`; default: `true`
+- `kanban.move_dates` — type: `boolean`; target: `shared|local|device`; unset by default; example: `true`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.move_dates <value>`
-- `kanban.move_tags` — type: `boolean`; target: `shared|local|device`; default: `true`
+- `kanban.move_tags` — type: `boolean`; target: `shared|local|device`; unset by default; example: `true`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.move_tags <value>`
-- `kanban.move_task_metadata` — type: `boolean`; target: `shared|local|device`; default: `true`
+- `kanban.move_task_metadata` — type: `boolean`; target: `shared|local|device`; unset by default; example: `true`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.move_task_metadata <value>`
 - `kanban.new_card_insertion_method` — type: `enum`; target: `shared|local|device`; default: `append`; values: `prepend`, `prepend-compact`, `append`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.new_card_insertion_method <value>`
-- `kanban.new_line_trigger` — type: `enum`; target: `shared|local|device`; default: `shift-enter`; values: `enter`, `shift-enter`
+- `kanban.new_line_trigger` — type: `enum`; target: `shared|local|device`; unset by default; example: `shift-enter`; values: `enter`, `shift-enter`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.new_line_trigger <value>`
-- `kanban.new_note_folder` — type: `string`; target: `shared|local|device`; default: `Cards`
+- `kanban.new_note_folder` — type: `string`; target: `shared|local|device`; unset by default; example: `Cards`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.new_note_folder <value>`
-- `kanban.new_note_template` — type: `string`; target: `shared|local|device`; default: `Kanban Card`
+- `kanban.new_note_template` — type: `string`; target: `shared|local|device`; unset by default; example: `Kanban Card`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.new_note_template <value>`
-- `kanban.show_add_list` — type: `boolean`; target: `shared|local|device`; default: `true`
+- `kanban.show_add_list` — type: `boolean`; target: `shared|local|device`; unset by default; example: `true`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.show_add_list <value>`
-- `kanban.show_archive_all` — type: `boolean`; target: `shared|local|device`; default: `true`
+- `kanban.show_archive_all` — type: `boolean`; target: `shared|local|device`; unset by default; example: `true`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.show_archive_all <value>`
-- `kanban.show_board_settings` — type: `boolean`; target: `shared|local|device`; default: `true`
+- `kanban.show_board_settings` — type: `boolean`; target: `shared|local|device`; unset by default; example: `true`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.show_board_settings <value>`
 - `kanban.show_checkboxes` — type: `boolean`; target: `shared|local|device`; default: `false`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.show_checkboxes <value>`
-- `kanban.show_relative_date` — type: `boolean`; target: `shared|local|device`; default: `true`
+- `kanban.show_relative_date` — type: `boolean`; target: `shared|local|device`; unset by default; example: `true`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.show_relative_date <value>`
-- `kanban.show_search` — type: `boolean`; target: `shared|local|device`; default: `true`
+- `kanban.show_search` — type: `boolean`; target: `shared|local|device`; unset by default; example: `true`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.show_search <value>`
-- `kanban.show_set_view` — type: `boolean`; target: `shared|local|device`; default: `true`
+- `kanban.show_set_view` — type: `boolean`; target: `shared|local|device`; unset by default; example: `true`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.show_set_view <value>`
-- `kanban.show_view_as_markdown` — type: `boolean`; target: `shared|local|device`; default: `true`
+- `kanban.show_view_as_markdown` — type: `boolean`; target: `shared|local|device`; unset by default; example: `true`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.show_view_as_markdown <value>`
-- `kanban.table_sizing` — type: `object`; target: `shared|local|device`; default: `{2 keys}`
+- `kanban.table_sizing` — type: `object`; target: `shared|local|device`; unset by default; example: `{2 keys}`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.table_sizing <value>`
-- `kanban.tag_action` — type: `enum`; target: `shared|local|device`; default: `obsidian`; values: `kanban`, `obsidian`
+- `kanban.tag_action` — type: `enum`; target: `shared|local|device`; unset by default; example: `obsidian`; values: `kanban`, `obsidian`
   Kanban board metadata keys, archiving, layout, and card creation settings.
   Example: `vulcan config set kanban.tag_action <value>`
 - `kanban.tag_colors` — type: `array`; target: `shared|local|device`; default: `[0 items]`
@@ -871,7 +871,7 @@ Dataview compatibility flags, rendering behavior, and JS limits.
 - `dataview.recursive_subtask_completion` — type: `boolean`; target: `shared|local|device`; default: `false`
   Dataview rendering compatibility, inline query prefixes, and JS execution limits.
   Example: `vulcan config set dataview.recursive_subtask_completion <value>`
-- `dataview.render_dataview_js` — type: `string`; target: `shared|local|device`; default: `off`
+- `dataview.render_dataview_js` — type: `string`; target: `shared|local|device`; unset by default; example: `off`
   DataviewJS policy for `render`, `note get`, `daily show`, browse previews, editors, MCP `note_get`, and evaluated exports when no explicit `--dataviewjs` is given: `off` leaves a notice, `static` runs blocks in the strict sandbox (deterministic, without wall-clock time, only for static sites and evaluated exports), `on` uses the configured sandbox tier but only in a vault trusted with `vulcan trust` (else `static`). Unset: `on` in trusted vaults, `static` elsewhere. Rendering never writes.
   Example: `vulcan config set dataview.render_dataview_js <value>`
 - `dataview.task_completion_text` — type: `string`; target: `shared|local|device`; default: `completion`
@@ -883,7 +883,7 @@ Dataview compatibility flags, rendering behavior, and JS limits.
 - `dataview.task_completion_use_emoji_shorthand` — type: `boolean`; target: `shared|local|device`; default: `false`
   Dataview rendering compatibility, inline query prefixes, and JS execution limits.
   Example: `vulcan config set dataview.task_completion_use_emoji_shorthand <value>`
-- `dataview.timezone` — type: `string`; target: `shared|local|device`; default: `+02:00`
+- `dataview.timezone` — type: `string`; target: `shared|local|device`; unset by default; example: `+02:00`
   Dataview rendering compatibility, inline query prefixes, and JS execution limits.
   Example: `vulcan config set dataview.timezone <value>`
 
@@ -1108,7 +1108,7 @@ Where a chat bot's captures and tasks go in this vault.
 - `bot.daily_format` — type: `string`; target: `shared|local|device`; default: `{text}`
   Edit `bot.daily_format` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set bot.daily_format <value>`
-- `bot.daily_heading` — type: `string`; target: `shared|local|device`; default: `## Notes`
+- `bot.daily_heading` — type: `string`; target: `shared|local|device`; unset by default; example: `## Notes`
   Edit `bot.daily_heading` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set bot.daily_heading <value>`
 - `bot.default_capture` — type: `enum`; target: `shared|local|device`; default: `inbox`; values: `inbox`, `daily`
@@ -1123,7 +1123,7 @@ Where a chat bot's captures and tasks go in this vault.
 - `bot.reminders.privacy` — type: `enum`; target: `shared|local|device`; default: `full`; values: `full`, `title_only`
   What reminder messages show: `full` (task title and note path) or `title_only`.
   Example: `vulcan config set bot.reminders.privacy <value>`
-- `bot.reminders.privacy_overrides` — type: `array`; target: `shared|local|device`; default: `[0 items]`
+- `bot.reminders.privacy_overrides` — type: `array`; target: `shared|local|device`; unset by default; example: `[0 items]`
   Per-path reminder privacy: `{ glob, privacy }` entries, first match wins.
   Example: `vulcan config set bot.reminders.privacy_overrides <value>`
 - `bot.reminders.snooze_options` — type: `array`; target: `shared|local|device`; default: `[2 items]`
@@ -1307,87 +1307,87 @@ Named external-content topology, authority, conflict, limit, and scheduling poli
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players '{ profile = "wiki", direction = "mirror", authority = "review", local_root = "Players/Wiki" }'`
-- `integrations.routes.players.apply_remote_moves` — type: `boolean`; target: `shared|local|device`; default: `true`
+- `integrations.routes.players.apply_remote_moves` — type: `boolean`; target: `shared|local|device`; unset by default; example: `true`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players.apply_remote_moves <value>`
-- `integrations.routes.players.authority` — type: `enum`; target: `shared|local|device`; default: `review`; values: `local`, `remote`, `review`
+- `integrations.routes.players.authority` — type: `enum`; target: `shared|local|device`; unset by default; example: `review`; values: `local`, `remote`, `review`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players.authority <value>`
-- `integrations.routes.players.connector` — type: `string`; target: `shared|local|device`; default: `outline`
+- `integrations.routes.players.connector` — type: `string`; target: `shared|local|device`; unset by default; example: `outline`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players.connector <value>`
-- `integrations.routes.players.direction` — type: `enum`; target: `shared|local|device`; default: `mirror`; values: `pull`, `push`, `mirror`
+- `integrations.routes.players.direction` — type: `enum`; target: `shared|local|device`; unset by default; example: `mirror`; values: `pull`, `push`, `mirror`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players.direction <value>`
-- `integrations.routes.players.document_bindings` — type: `object`; target: `shared|local|device`; default: `{1 key}`
+- `integrations.routes.players.document_bindings` — type: `object`; target: `shared|local|device`; unset by default; example: `{1 key}`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players.document_bindings <value>`
-- `integrations.routes.players.enabled` — type: `boolean`; target: `shared|local|device`; default: `true`
+- `integrations.routes.players.enabled` — type: `boolean`; target: `shared|local|device`; unset by default; example: `true`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players.enabled <value>`
-- `integrations.routes.players.excluded_documents` — type: `array`; target: `shared|local|device`; default: `[0 items]`
+- `integrations.routes.players.excluded_documents` — type: `array`; target: `shared|local|device`; unset by default; example: `[0 items]`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players.excluded_documents <value>`
-- `integrations.routes.players.local_root` — type: `string`; target: `shared|local|device`; default: `Players/Campaign`
+- `integrations.routes.players.local_root` — type: `string`; target: `shared|local|device`; unset by default; example: `Players/Campaign`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players.local_root <value>`
-- `integrations.routes.players.max_attachment_bytes` — type: `integer`; target: `shared|local|device`; default: `26214400`
+- `integrations.routes.players.max_attachment_bytes` — type: `integer`; target: `shared|local|device`; unset by default; example: `26214400`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players.max_attachment_bytes <value>`
-- `integrations.routes.players.max_attachments` — type: `integer`; target: `shared|local|device`; default: `10000`
+- `integrations.routes.players.max_attachments` — type: `integer`; target: `shared|local|device`; unset by default; example: `10000`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players.max_attachments <value>`
-- `integrations.routes.players.max_content_bytes` — type: `integer`; target: `shared|local|device`; default: `268435456`
+- `integrations.routes.players.max_content_bytes` — type: `integer`; target: `shared|local|device`; unset by default; example: `268435456`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players.max_content_bytes <value>`
-- `integrations.routes.players.max_depth` — type: `integer`; target: `shared|local|device`; default: `3`
+- `integrations.routes.players.max_depth` — type: `integer`; target: `shared|local|device`; unset by default; example: `3`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players.max_depth <value>`
-- `integrations.routes.players.max_documents` — type: `integer`; target: `shared|local|device`; default: `10000`
+- `integrations.routes.players.max_documents` — type: `integer`; target: `shared|local|device`; unset by default; example: `10000`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players.max_documents <value>`
-- `integrations.routes.players.max_total_attachment_bytes` — type: `integer`; target: `shared|local|device`; default: `1073741824`
+- `integrations.routes.players.max_total_attachment_bytes` — type: `integer`; target: `shared|local|device`; unset by default; example: `1073741824`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players.max_total_attachment_bytes <value>`
-- `integrations.routes.players.missing_archive` — type: `string`; target: `shared|local|device`; default: `Archive/Outline`
+- `integrations.routes.players.missing_archive` — type: `string`; target: `shared|local|device`; unset by default; example: `Archive/Outline`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players.missing_archive <value>`
-- `integrations.routes.players.missing_policy` — type: `enum`; target: `shared|local|device`; default: `archive`; values: `retain`, `archive`
+- `integrations.routes.players.missing_policy` — type: `enum`; target: `shared|local|device`; unset by default; example: `archive`; values: `retain`, `archive`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players.missing_policy <value>`
-- `integrations.routes.players.profile` — type: `string`; target: `shared|local|device`; default: `wiki`
+- `integrations.routes.players.profile` — type: `string`; target: `shared|local|device`; unset by default; example: `wiki`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players.profile <value>`
-- `integrations.routes.players.remote_roots` — type: `array`; target: `shared|local|device`; default: `[1 item]`
+- `integrations.routes.players.remote_roots` — type: `array`; target: `shared|local|device`; unset by default; example: `[1 item]`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players.remote_roots <value>`
-- `integrations.routes.players.schedule` — type: `enum`; target: `shared|local|device`; default: `every 15m`; values: `@hourly`, `@daily`, `@weekly`, `every Nm/Nh/Nd`
+- `integrations.routes.players.schedule` — type: `enum`; target: `shared|local|device`; unset by default; example: `every 15m`; values: `@hourly`, `@daily`, `@weekly`, `every Nm/Nh/Nd`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players.schedule <value>`
-- `integrations.routes.players.stale_attachment_archive` — type: `string`; target: `shared|local|device`; default: `Archive/Outline Assets`
+- `integrations.routes.players.stale_attachment_archive` — type: `string`; target: `shared|local|device`; unset by default; example: `Archive/Outline Assets`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players.stale_attachment_archive <value>`
-- `integrations.routes.players.stale_attachment_policy` — type: `enum`; target: `shared|local|device`; default: `retain`; values: `retain`, `archive`
+- `integrations.routes.players.stale_attachment_policy` — type: `enum`; target: `shared|local|device`; unset by default; example: `retain`; values: `retain`, `archive`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players.stale_attachment_policy <value>`
@@ -1404,19 +1404,19 @@ How Vulcan's MCP server treats this vault's connections.
 
 The named MCP remote this vault describes; devices opt in to serve it from daemon.toml.
 
-- `mcp_remote.ceiling_profile` — type: `string`; target: `shared|local|device`; default: `readonly`
+- `mcp_remote.ceiling_profile` — type: `string`; target: `shared|local|device`; unset by default; example: `readonly`
   Maximum permission profile for remote connections; must be a built-in (such as `writer`) or defined on the device, so a push cannot widen it. `readonly` when unset.
   Example: `vulcan config set mcp_remote.ceiling_profile <value>`
-- `mcp_remote.default_profile` — type: `string`; target: `shared|local|device`; default: `readonly`
+- `mcp_remote.default_profile` — type: `string`; target: `shared|local|device`; unset by default; example: `readonly`
   Profile preselected on the remote's consent page, within the ceiling. `readonly` when unset.
   Example: `vulcan config set mcp_remote.default_profile <value>`
-- `mcp_remote.identity` — type: `string`; target: `shared|local|device`; default: `https://me.example.com/`
+- `mcp_remote.identity` — type: `string`; target: `shared|local|device`; unset by default; example: `https://me.example.com/`
   IndieAuth identity URL allowed to approve connections. Each device records the identity it accepted; a changed one waits for `vulcan daemon apply --accept-remote <vault>` there.
   Example: `vulcan config set mcp_remote.identity <value>`
-- `mcp_remote.public_url` — type: `string`; target: `shared|local|device`; default: `https://notes.example.com/mcp`
+- `mcp_remote.public_url` — type: `string`; target: `shared|local|device`; unset by default; example: `https://notes.example.com/mcp`
   Public HTTPS URL of this vault's MCP remote. Devices that opt in serve it; a change applies at their next `vulcan daemon apply`.
   Example: `vulcan config set mcp_remote.public_url <value>`
-- `mcp_remote.redirect_hosts` — type: `array`; target: `shared|local|device`; default: `[0 items]`
+- `mcp_remote.redirect_hosts` — type: `array`; target: `shared|local|device`; unset by default; example: `[0 items]`
   Hosts OAuth clients may send the authorization to (HTTPS on the host or its subdomains). Empty, the default, allows any valid redirect: HTTPS, loopback http for desktop and command-line clients, or an app scheme; the consent page shows the destination.
   Example: `vulcan config set mcp_remote.redirect_hosts <value>`
 
@@ -1723,21 +1723,21 @@ Static-site publication profiles, filters, route policies, and theme assets.
 
 How Git sync integrates and publishes the checked-out branch, the device backup, and daemon polling.
 
-- `sync.branch_pull` — type: `enum`; target: `shared|local|device`; default: `git`; values: `git: follow each device's pull.rebase/pull.ff`, `ff-only`, `merge`, `rebase`, `guarded-rebase: rebase only commits nothing else builds on`
+- `sync.branch_pull` — type: `enum`; target: `shared|local|device`; unset by default; example: `git`; values: `git: follow each device's pull.rebase/pull.ff`, `ff-only`, `merge`, `rebase`, `guarded-rebase: rebase only commits nothing else builds on`
   How sync reconciles the checked-out branch with its upstream: `git` (default) follows each device's `pull.rebase`/`pull.ff` settings; `ff-only`, `merge`, or `rebase` fixes the strategy for every device, and `guarded-rebase` rebases only when the replayed commits are on no other branch, tag, remote-tracking ref, or worktree and include no merges, pausing otherwise. Set it in the shared config so it travels with the repository.
   Example: `vulcan config set sync.branch_pull <value>`
-- `sync.branch_push` — type: `boolean`; target: `shared|local|device`; default: `true`
+- `sync.branch_push` — type: `boolean`; target: `shared|local|device`; unset by default; example: `true`
   Edit `sync.branch_push` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set sync.branch_push <value>`
-- `sync.mirrors` — type: `array`; target: `shared|local|device`; default: `[0 items]`
+- `sync.mirrors` — type: `array`; target: `shared|local|device`; unset by default; example: `[0 items]`
   Git remotes of this clone (`git remote add <name> <url>`) that receive the branch tip the primary remote has after each healthy cycle: fast-forward only, never forced, and never commits the primary lacks. A failing mirror is reported without failing the cycle. Set it in the local config, since remote names belong to each clone.
   Example: `vulcan config set sync.mirrors <value>`
-- `sync.poll_max_seconds` — type: `integer`; target: `shared|local|device`; default: `900`
+- `sync.poll_max_seconds` — type: `integer`; target: `shared|local|device`; unset by default; example: `900`
   Longest interval, in seconds, between the daemon's remote checks of an idle wiki (default 900). Each quiet check doubles the interval up to this ceiling.
   Example: `vulcan config set sync.poll_max_seconds <value>`
-- `sync.poll_min_seconds` — type: `integer`; target: `shared|local|device`; default: `15`
+- `sync.poll_min_seconds` — type: `integer`; target: `shared|local|device`; unset by default; example: `15`
   Shortest interval, in seconds, between the daemon's remote checks of an active wiki (default 15, never below 5). Activity resets polling to this interval.
   Example: `vulcan config set sync.poll_min_seconds <value>`
-- `sync.publish_device_backup` — type: `boolean`; target: `shared|local|device`; default: `false`
+- `sync.publish_device_backup` — type: `boolean`; target: `shared|local|device`; unset by default; example: `false`
   Also push this device's safety snapshot of uncommitted edits to its private remote branch. Off by default, so uncommitted text never leaves the device.
   Example: `vulcan config set sync.publish_device_backup <value>`

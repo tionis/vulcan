@@ -265,6 +265,9 @@ fn draw_detail(frame: &mut Frame<'_>, state: &ConfigTuiState, area: Rect) {
     if let Some(default_value) = entry.default_value.as_ref() {
         lines.push(Line::from(""));
         lines.extend(render_value_block("Default value", Some(default_value)));
+    } else if let Some(example_value) = entry.example_value.as_ref() {
+        lines.push(Line::from(""));
+        lines.extend(render_value_block("Example value", Some(example_value)));
     }
 
     if let Some(command) = entry.preferred_command.as_deref() {
@@ -416,6 +419,8 @@ struct ConfigEntry {
     value_source: crate::app_config::ConfigValueSource,
     default_value: Option<TomlValue>,
     default_display: Option<String>,
+    /// The template's sample for a key without a default.
+    example_value: Option<TomlValue>,
     examples: Vec<String>,
     preferred_command: Option<String>,
 }
@@ -1056,7 +1061,8 @@ impl ConfigTuiState {
             .target_value(&entry)
             .cloned()
             .or_else(|| self.effective_value(&entry))
-            .or_else(|| entry.default_value.clone());
+            .or_else(|| entry.default_value.clone())
+            .or_else(|| entry.example_value.clone());
         let editor =
             editor_mode_for_entry(&entry, current.as_ref(), self.folder_suggestions.clone());
         let buffer = editor_buffer(&editor, current.as_ref());
@@ -1086,7 +1092,11 @@ impl ConfigTuiState {
             );
             return;
         }
-        let mut value = entry.default_value.as_ref().map_or_default(toml_literal);
+        let mut value = entry
+            .default_value
+            .as_ref()
+            .or(entry.example_value.as_ref())
+            .map_or_default(toml_literal);
         if value.is_empty() {
             value = match entry.kind {
                 crate::app_config::ConfigValueKind::Object => "{}".to_string(),
@@ -1973,6 +1983,10 @@ fn build_categories(entries: &[crate::app_config::ConfigListEntry]) -> Vec<Confi
             .default_value
             .as_ref()
             .and_then(|value: &serde_json::Value| TomlValue::try_from(value.clone()).ok());
+        let example_value = entry
+            .example_value
+            .as_ref()
+            .and_then(|value: &serde_json::Value| TomlValue::try_from(value.clone()).ok());
         let category = grouped
             .entry(entry.section.clone())
             .or_insert_with(|| ConfigCategory {
@@ -1995,6 +2009,7 @@ fn build_categories(entries: &[crate::app_config::ConfigListEntry]) -> Vec<Confi
             value_source: entry.value_source,
             default_value,
             default_display: entry.default_display.clone(),
+            example_value,
             examples: entry.examples.clone(),
             preferred_command: entry.preferred_command.clone(),
         });

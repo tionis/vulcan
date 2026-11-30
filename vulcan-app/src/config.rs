@@ -165,6 +165,13 @@ pub struct ConfigDescriptor {
     pub default_value: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_display: Option<String>,
+    /// The sample value the configuration template shows for a key without
+    /// a default: an illustration of the value's form, not what an unset
+    /// key does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub example_value: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub example_display: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub examples: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -190,6 +197,13 @@ pub struct ConfigListEntry {
     pub default_value: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_display: Option<String>,
+    /// The sample value the configuration template shows for a key without
+    /// a default: an illustration of the value's form, not what an unset
+    /// key does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub example_value: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub example_display: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub examples: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -892,18 +906,22 @@ pub fn config_descriptor_catalog() -> Vec<ConfigDescriptor> {
         let display_segments = storage_path_to_display_path(&seed.storage_segments);
         let key = display_segments.join(".");
         descriptors.entry(key.clone()).or_insert_with(|| {
-            let default_value = default_values
-                .get(&key)
-                .cloned()
-                .or_else(|| seed.sample_value.clone());
+            // Only the configuration's own defaults are defaults; the
+            // template's sample for an unset key is an example.
+            let default_value = default_values.get(&key).cloned();
             let kind = if seed.enum_values.is_empty() {
                 default_value
                     .as_ref()
+                    .or(seed.sample_value.as_ref())
                     .map_or_else(|| seed.kind.clone(), config_value_kind_from_toml)
             } else {
                 ConfigValueKind::Enum
             };
-            build_descriptor(
+            let example = default_value
+                .is_none()
+                .then(|| seed.sample_value.clone())
+                .flatten();
+            let mut descriptor = build_descriptor(
                 &key,
                 &seed.storage_segments.join("."),
                 kind,
@@ -911,7 +929,10 @@ pub fn config_descriptor_catalog() -> Vec<ConfigDescriptor> {
                 config_target_support_for_key(&key),
                 true,
                 default_value,
-            )
+            );
+            descriptor.example_display = example.as_ref().map(render_toml_summary);
+            descriptor.example_value = example.and_then(|value| serde_json::to_value(value).ok());
+            descriptor
         });
     }
 
@@ -966,6 +987,8 @@ fn build_descriptor(
         creatable_when_absent,
         default_value: default_json,
         default_display,
+        example_value: None,
+        example_display: None,
         examples: config_path_examples(key),
         preferred_command: preferred_command_for_key(key),
     }
@@ -2625,6 +2648,8 @@ fn build_config_list_entry(
         preferred_command: descriptor.preferred_command.clone(),
         default_value: descriptor.default_value.clone(),
         default_display: descriptor.default_display.clone(),
+        example_value: descriptor.example_value.clone(),
+        example_display: descriptor.example_display.clone(),
         examples: descriptor.examples.clone(),
         effective_value: effective_json,
         value_source,
@@ -3709,6 +3734,27 @@ read = { allow = ["folder:Projects/**"] }
             placeholder.preferred_command.as_deref(),
             Some("vulcan plugin set --sandbox")
         );
+    }
+
+    #[test]
+    fn template_samples_are_examples_not_defaults() {
+        let catalog = config_descriptor_catalog();
+        let descriptor = |key: &str| {
+            catalog
+                .iter()
+                .find(|descriptor| descriptor.key == key)
+                .unwrap_or_else(|| panic!("{key} should be described"))
+        };
+        // Unset by default: the template's `#task` only shows the form.
+        let filter = descriptor("tasks.global_filter");
+        assert_eq!(filter.default_value, None);
+        assert_eq!(filter.default_display, None);
+        assert_eq!(filter.example_display.as_deref(), Some("#task"));
+        assert_eq!(filter.kind, ConfigValueKind::String);
+        // A real default stays a default, with no example beside it.
+        let source = descriptor("tasks.default_source");
+        assert_eq!(source.default_display.as_deref(), Some("all"));
+        assert_eq!(source.example_display, None);
     }
 
     #[test]
