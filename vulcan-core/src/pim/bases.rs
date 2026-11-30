@@ -419,6 +419,36 @@ mod tests {
     }
 
     #[test]
+    fn reproducible_renders_leave_sources_out_unless_named() {
+        use crate::{render_evaluated_markdown, EvaluatedMarkdownOptions};
+        let (_dir, paths) = vault();
+        let render = |deterministic: bool, guard: Option<&ProfilePermissionGuard>| {
+            render_evaluated_markdown(
+                &paths,
+                "![[events.base]]\n",
+                &EvaluatedMarkdownOptions {
+                    source_path: Some("Note.md"),
+                    guard: guard.map(|guard| guard as &dyn crate::PermissionGuard),
+                    deterministic,
+                    ..EvaluatedMarkdownOptions::default()
+                },
+            )
+            .markdown
+        };
+        assert!(render(false, None).contains("Standup"));
+        let published = render(true, None);
+        assert!(!published.contains("Standup"), "{published}");
+        assert!(
+            published.contains("reproducible output leaves out"),
+            "{published}"
+        );
+        let all = guard(&paths, "unrestricted");
+        assert!(!render(true, Some(&all)).contains("Standup"));
+        let team = guard(&paths, "team-reader");
+        assert!(render(true, Some(&team)).contains("Standup"));
+    }
+
+    #[test]
     fn bases_sources_follow_the_guard_source_scope() {
         let (_dir, paths) = vault();
         let readonly = guard(&paths, "readonly");

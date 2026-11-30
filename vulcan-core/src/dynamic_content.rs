@@ -803,6 +803,17 @@ fn evaluate_tasks_block(ctx: &DynamicContentContext<'_>, source: &str) -> Dynami
     )
 }
 
+/// Whether the caller's profile names calendar or contact sources
+/// explicitly. Publication and other reproducible output include source
+/// rows only then (spec: reference sources, condition 4); `"all"` is not
+/// naming them.
+fn names_sources(ctx: &DynamicContentContext<'_>) -> bool {
+    ctx.guard.is_some_and(|guard| {
+        let scope = &guard.grant().sources_read;
+        !scope.all && !scope.names.is_empty()
+    })
+}
+
 fn evaluate_base_embed(
     ctx: &DynamicContentContext<'_>,
     source_path: Option<&str>,
@@ -816,6 +827,14 @@ fn evaluate_base_embed(
         None => evaluate_base_file(ctx.paths, &resolved_path),
     };
     match report {
+        Ok(report) if ctx.deterministic && report.non_reproducible && !names_sources(ctx) => {
+            DynamicOutcome::Disabled {
+                title: "Calendar and contact sources:".to_string(),
+                message: format!(
+                    "{resolved_path} reads device-local calendar or contact sources, which reproducible output leaves out unless the profile's `sources` scope names them"
+                ),
+            }
+        }
         Ok(mut report) => {
             if let Some(view_name) = view_name.map(str::trim).filter(|value| !value.is_empty()) {
                 let Some(view) = report
