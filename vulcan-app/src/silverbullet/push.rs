@@ -1329,4 +1329,161 @@ mod tests {
         // A plain push route publishes it as an admonition.
         assert_eq!(push(&paths, &space, vec![unstable]).created, 1);
     }
+
+    /// A space whose transport fails after `writes` more writes, as a
+    /// connection that drops mid-run would.
+    struct DroppingSpace<'a> {
+        inner: &'a MemorySpace,
+        writes: std::cell::Cell<usize>,
+    }
+
+    impl SpaceApi for DroppingSpace<'_> {
+        fn server_version(&self) -> Result<String, SpaceError> {
+            self.inner.server_version()
+        }
+
+        fn list(&self) -> Result<Vec<crate::silverbullet::SpaceFileMeta>, SpaceError> {
+            self.inner.list()
+        }
+
+        fn read(&self, path: &str) -> Result<crate::silverbullet::SpaceFile, SpaceError> {
+            self.inner.read(path)
+        }
+
+        fn write(
+            &self,
+            path: &str,
+            bytes: &[u8],
+            condition: &crate::silverbullet::WriteCondition,
+        ) -> Result<String, SpaceError> {
+            let left = self.writes.get();
+            if left == 0 {
+                return Err(SpaceError::Transport("connection reset".into()));
+            }
+            self.writes.set(left - 1);
+            self.inner.write(path, bytes, condition)
+        }
+
+        fn delete(&self, path: &str, revision: &str) -> Result<(), SpaceError> {
+            self.inner.delete(path, revision)
+        }
+    }
+
+    #[test]
+    fn a_push_cut_off_mid_run_resumes_without_duplicates_or_conflicts() {
+        let (_dir, paths) = vault();
+        let space = MemorySpace::default();
+        let notes = || {
+            vec![
+                page("Publish/Garden/A.md", "a\n"),
+                page("Publish/Garden/B.md", "b\n"),
+                page("Publish/Garden/C.md", "c\n"),
+            ]
+        };
+        let dropping = DroppingSpace {
+            inner: &space,
+            writes: std::cell::Cell::new(1),
+        };
+        let cut = push_space(&paths, &dropping, &request(), sources(notes()));
+        let written = space.paths();
+        assert_eq!(written.len(), 1, "one write got through: {cut:?}");
+
+        let retry = push(&paths, &space, notes());
+        assert_eq!(retry.conflicts, 0, "{retry:?}");
+        assert_eq!(
+            retry.created + retry.unchanged + retry.adopted,
+            3,
+            "{retry:?}"
+        );
+        assert_eq!(space.paths(), ["Garden/A.md", "Garden/B.md", "Garden/C.md"]);
+        let settled = push(&paths, &space, notes());
+        assert_eq!((settled.changes(), settled.conflicts), (0, 0));
+    }
+
+    #[test]
+    fn a_mirror_run_stopped_between_its_phases_resumes_cleanly() {
+        let (_dir, paths) = vault();
+        let space = MemorySpace::default();
+        space.put("Garden/A.md", "one\ntwo\nthree\n");
+        mirror(&paths, &space);
+
+        // The space changes, the next run pulls it and stops before pushing.
+        space.put("Garden/A.md", "one\ntwo\nTHREE\n");
+        write_local(&paths, "Publish/Garden/New.md", "new\n");
+        let excluded = vec!["Garden/_archive".to_string()];
+        let pulled = crate::silverbullet::pull_space(
+            &paths,
+            &space,
+            &crate::silverbullet::SpacePullRequest {
+                route: "garden",
+                space_url: "https://sb.example/notes/",
+                remote_root: Some("Garden"),
+                local_root: "Publish/Garden",
+                excluded: &excluded,
+                authority: crate::silverbullet::SpacePullAuthority::Review,
+                missing: crate::silverbullet::SpaceMissingPolicy::Archive("Archive/Garden".into()),
+                apply_remote_moves: true,
+                max_files: 100,
+                max_content_bytes: 1_000_000,
+                dry_run: false,
+            },
+            &|_| Ok(()),
+        )
+        .expect("pull phase");
+        assert_eq!(pulled.updated, 1);
+
+        // Before the next run, the vault edits the page the pull brought in.
+        write_local(&paths, "Publish/Garden/A.md", "ONE\ntwo\nTHREE\n");
+        let (pulled, pushed) = mirror(&paths, &space);
+        assert_eq!(pulled.changes() + pulled.conflicts, 0, "{pulled:?}");
+        assert_eq!(
+            (pushed.updated, pushed.created, pushed.conflicts),
+            (1, 1, 0),
+            "{pushed:?}"
+        );
+        assert_eq!(remote(&space, "Garden/A.md").unwrap(), "ONE\ntwo\nTHREE\n");
+        assert_eq!(remote(&space, "Garden/New.md").unwrap(), "new\n");
+        let (pulled, pushed) = mirror(&paths, &space);
+        assert_eq!(pulled.changes() + pushed.changes(), 0);
+    }
+
+    /// The starter pages `silverbullet setup` writes (SilverBullet 3.0.1,
+    /// MIT; see `fixtures/starter/PROVENANCE.md`).
+    const STARTER: [(&str, &[u8]); 3] = [
+        ("index.md", include_bytes!("fixtures/starter/index.md")),
+        (
+            "Journal/2026-11-19.md",
+            include_bytes!("fixtures/starter/Journal/2026-11-19.md"),
+        ),
+        (
+            "Library/Config.md",
+            include_bytes!("fixtures/starter/Library/Config.md"),
+        ),
+    ];
+
+    #[test]
+    fn upstream_starter_pages_mirror_byte_for_byte() {
+        let (_dir, paths) = vault();
+        let space = MemorySpace::default();
+        for (path, bytes) in STARTER {
+            space.put(&format!("Garden/{path}"), bytes);
+        }
+        let (pulled, pushed) = mirror(&paths, &space);
+        // `Library/` is SilverBullet's configuration and code, even below
+        // the route's folder.
+        assert_eq!(pulled.created, 2, "{pulled:?}");
+        assert!(read_local(&paths, "Publish/Garden/Library/Config.md").is_none());
+        for (path, bytes) in &STARTER[..2] {
+            assert_eq!(
+                std::fs::read(paths.vault_root().join("Publish/Garden").join(path)).unwrap(),
+                *bytes,
+                "{path} comes in unchanged"
+            );
+        }
+        // The projections round-trip, so the push phase has nothing to do.
+        assert_eq!(pushed.changes() + pushed.conflicts, 0, "{pushed:?}");
+        for (path, bytes) in STARTER {
+            assert_eq!(space.get(&format!("Garden/{path}")).unwrap(), bytes);
+        }
+    }
 }

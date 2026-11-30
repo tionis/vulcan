@@ -42324,6 +42324,77 @@ permissions = "players"
 }
 
 #[test]
+fn silverbullet_push_routes_stop_whole_when_the_audience_gate_refuses_a_note() {
+    let temp = TempDir::new().unwrap();
+    let vault_root = temp.path();
+    fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+    fs::create_dir_all(vault_root.join("Campaign")).unwrap();
+    fs::write(vault_root.join("Campaign/Town.md"), "# Town\n").unwrap();
+    fs::write(
+        vault_root.join("Campaign/Ambush.md"),
+        "---\ntags: [audience/gm]\n---\n# Ambush\n",
+    )
+    .unwrap();
+    let files: SpaceFiles = std::sync::Arc::default();
+    let space_url = spawn_silverbullet_space(std::sync::Arc::clone(&files));
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        format!(
+            r#"
+[permissions.profiles.players]
+read = {{ allow = ["folder:Campaign/**"] }}
+write = "all"
+
+[permissions.profiles.players.publication]
+forbid_tags = ["audience/gm"]
+
+[integrations.silverbullet.profiles.players]
+space_url = "{space_url}"
+token_env = "VULCAN_TEST_SB_TOKEN"
+remote_root = "Campaign"
+max_retries = 0
+
+[integrations.routes.players]
+connector = "silverbullet"
+profile = "players"
+direction = "push"
+authority = "local"
+local_root = "Campaign"
+permissions = "players"
+"#
+        ),
+    )
+    .unwrap();
+    pin_profiles(vault_root);
+    run_scan(vault_root);
+    let output = Command::cargo_bin("vulcan")
+        .unwrap()
+        .env("VULCAN_TEST_SB_TOKEN", "sb-test-token")
+        .args([
+            "--vault",
+            vault_root.to_str().unwrap(),
+            "integration",
+            "run",
+            "players",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("publication gate for permission profile `players` refused 1 note(s)"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("Campaign/Ambush.md"), "{stderr}");
+    // The gate refuses the whole run: the note it allows is not sent either.
+    assert!(
+        files.lock().unwrap().is_empty(),
+        "{:?}",
+        files.lock().unwrap().keys()
+    );
+}
+
+#[test]
 fn silverbullet_mirror_routes_pull_then_push_and_settle() {
     let temp = TempDir::new().unwrap();
     let vault_root = temp.path();
