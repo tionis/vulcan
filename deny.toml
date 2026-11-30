@@ -6,6 +6,7 @@ ignore = [
     { id = "RUSTSEC-2023-0071", reason = "jsonwebtoken uses rsa only for external JWT public-key verification; Vulcan performs no RSA private-key signing or decryption, and local tokens use HS256" },
     { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 reaches Vulcan only through jsonwebtoken's p256/p384, used solely to verify external ES256/ES384 JWTs against public JWKs; Vulcan holds no EC private keys, local tokens use HS256, and jsonwebtoken 11.1 still depends on crypto-bigint 0.5" },
     { id = "RUSTSEC-2026-0543", reason = "chrono is flagged unmaintained, not vulnerable, with no successor release; it is pervasive in Vulcan and also arrives through cel and rs-trafilatura. Replacing it (for example with jiff) is tracked as separate work" },
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 reaches Vulcan only through jsonwebtoken's ed25519-dalek 2.x, used to verify external EdDSA JWTs; the flaw is in the AVX-512 backend, which 4.x enables only with --cfg curve25519_dalek_backend=\"unstable_avx512\" on nightly, and Vulcan builds on stable without it. No patched 4.x exists and ed25519-dalek 2.x pins ^4; drop this when jsonwebtoken moves to curve25519-dalek 5" },
     { id = "RUSTSEC-2026-0555", reason = "chrono-tz is flagged unmaintained alongside chrono (same announcement), not vulnerable; it supplies the IANA zones for reminders and cel and leaves with the chrono migration" },
 ]
 
