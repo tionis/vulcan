@@ -437,24 +437,25 @@ pub use cli::{
     ExportEvaluateArgs, ExportFormat, ExportProfileCommand, ExportProfileFormatArg,
     ExportProfileRuleCommand, ExportQueryArgs, ExportTransformArgs, FolderNotePlacementArg,
     GitChangesetCommand, GitCommand, GraphCommand, GraphExportFormat, IndexCommand, InitArgs,
-    IntegrationCommand, KanbanCommand, LoginModeArg, McpCommand, McpConnectionsCommand,
-    McpRemoteCommand, McpTransportArg, MdbaseCommand, MdbaseWriteRepairCommand, MetabindCommand,
-    NoteAppendPeriodicArg, NoteCheckboxState, NoteCommand, NoteGetMode, NumeralsCommand,
-    OrdinaryWriteRepairCommand, OutlineBlockReferencePolicyArg, OutlineCollectionPermissionArg,
-    OutlineCollectionsCommand, OutlineCommand, OutlineExcludedTargetPolicyArg,
-    OutlinePullConflictOperationArg, OutputFormat, PeriodicOpenArgs, PeriodicSubcommand,
-    PinTargetArg, PluginCommand, PluginEventArg, PluginSandboxArg, PropertySortArg, PublishCommand,
-    PullCommand, QueryEngineArg, QueryFormatArg, RefactorCommand, RefreshMode, RenderArgs,
-    RenderMode, RepairCommand, SavedCommand, SavedCreateCommand, ScheduleCommand, SearchBackendArg,
-    SearchMode, SearchSortArg, SiteCommand, SkillCommand, SuggestCommand, SuggestLinkStatusArg,
-    SyncCommand, SyncDeviceCommand, SyncForgeCommand, SyncScheduleCommand, SyncSelectionArgs,
-    SyncTargetArgs, SyncTransportCommand, TagSortArg, TasksCommand, TasksListSourceArg,
-    TasksPomodoroCommand, TasksReminderCommand, TasksTrackCommand, TasksTrackSummaryPeriodArg,
-    TasksViewCommand, TemplateEngineArg, TemplateRenderArgs, TemplateSubcommand, TermuxNetworkArg,
-    TextBundleCommand, ToolCommand, ToolInitTemplateArg, TransportPolicyArg, TrustCommand,
-    UpdateChannelArg, UpdateChannelArgs, UpdateCommand, UpdateNetworkArg, UpdatePolicyArgs,
-    UpdateScheduleCommand, VaultCommand, VectorQueueCommand, VectorsCommand, WebCommand,
-    WebFetchMode, WikiPackageCommand, WikiSourceLocatorsArg,
+    IntegrationBindingCommand, IntegrationCommand, KanbanCommand, LoginModeArg, McpCommand,
+    McpConnectionsCommand, McpRemoteCommand, McpTransportArg, MdbaseCommand,
+    MdbaseWriteRepairCommand, MetabindCommand, NoteAppendPeriodicArg, NoteCheckboxState,
+    NoteCommand, NoteGetMode, NumeralsCommand, OrdinaryWriteRepairCommand,
+    OutlineBlockReferencePolicyArg, OutlineCollectionPermissionArg, OutlineCollectionsCommand,
+    OutlineCommand, OutlineExcludedTargetPolicyArg, OutlinePullConflictOperationArg, OutputFormat,
+    PeriodicOpenArgs, PeriodicSubcommand, PinTargetArg, PluginCommand, PluginEventArg,
+    PluginSandboxArg, PropertySortArg, PublishCommand, PullCommand, QueryEngineArg, QueryFormatArg,
+    RefactorCommand, RefreshMode, RenderArgs, RenderMode, RepairCommand, SavedCommand,
+    SavedCreateCommand, ScheduleCommand, SearchBackendArg, SearchMode, SearchSortArg, SiteCommand,
+    SkillCommand, SuggestCommand, SuggestLinkStatusArg, SyncCommand, SyncDeviceCommand,
+    SyncForgeCommand, SyncScheduleCommand, SyncSelectionArgs, SyncTargetArgs, SyncTransportCommand,
+    TagSortArg, TasksCommand, TasksListSourceArg, TasksPomodoroCommand, TasksReminderCommand,
+    TasksTrackCommand, TasksTrackSummaryPeriodArg, TasksViewCommand, TemplateEngineArg,
+    TemplateRenderArgs, TemplateSubcommand, TermuxNetworkArg, TextBundleCommand, ToolCommand,
+    ToolInitTemplateArg, TransportPolicyArg, TrustCommand, UpdateChannelArg, UpdateChannelArgs,
+    UpdateCommand, UpdateNetworkArg, UpdatePolicyArgs, UpdateScheduleCommand, VaultCommand,
+    VectorQueueCommand, VectorsCommand, WebCommand, WebFetchMode, WikiPackageCommand,
+    WikiSourceLocatorsArg,
 };
 use vulcan_core::Verbosity;
 
@@ -2218,6 +2219,9 @@ fn run_integration_command(
         ));
     }
     match command {
+        IntegrationCommand::Binding { command } => {
+            commands::bindings::handle_binding_command(cli, paths, &loaded.config, command)
+        }
         IntegrationCommand::List => {
             let routes = list_integration_routes(&loaded.config);
             match cli.output {

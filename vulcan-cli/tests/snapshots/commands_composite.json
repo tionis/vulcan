@@ -7368,6 +7368,234 @@
             "subcommands": []
           },
           {
+            "about": "Frontmatter bindings (`vulcan.bindings`) between notes and remote objects",
+            "name": "binding",
+            "options": [],
+            "subcommands": [
+              {
+                "about": "List the bindings in readable notes",
+                "name": "list",
+                "options": [
+                  {
+                    "help": "Only bindings on this route",
+                    "id": "route_name",
+                    "long": null,
+                    "possible_values": [],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "ROUTE"
+                    ]
+                  },
+                  {
+                    "help": "Only this note (vault-relative path)",
+                    "id": "note",
+                    "long": "note",
+                    "possible_values": [],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "NOTE"
+                    ]
+                  }
+                ],
+                "subcommands": []
+              },
+              {
+                "about": "Check bindings: malformed entries, unknown routes, conflicting claims, vanished items",
+                "name": "validate",
+                "options": [],
+                "subcommands": []
+              },
+              {
+                "about": "Add a binding to a note's frontmatter",
+                "name": "add",
+                "options": [
+                  {
+                    "help": "Note to bind",
+                    "id": "note",
+                    "long": null,
+                    "possible_values": [],
+                    "required": true,
+                    "short": null,
+                    "value_names": [
+                      "NOTE"
+                    ]
+                  },
+                  {
+                    "help": "Configured route name",
+                    "id": "route_name",
+                    "long": null,
+                    "possible_values": [],
+                    "required": true,
+                    "short": null,
+                    "value_names": [
+                      "ROUTE"
+                    ]
+                  },
+                  {
+                    "help": "Immutable remote object ID (an event or contact UID for sources)",
+                    "id": "remote_id",
+                    "long": null,
+                    "possible_values": [],
+                    "required": true,
+                    "short": null,
+                    "value_names": [
+                      "REMOTE_ID"
+                    ]
+                  },
+                  {
+                    "help": "How the note relates to the remote object",
+                    "id": "relation",
+                    "long": "relation",
+                    "possible_values": [
+                      "reference",
+                      "publication",
+                      "import",
+                      "mirror",
+                      "proxy"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "RELATION"
+                    ]
+                  },
+                  {
+                    "help": "Remote object type, such as event, contact, or document",
+                    "id": "remote_type",
+                    "long": "remote-type",
+                    "possible_values": [],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "REMOTE_TYPE"
+                    ]
+                  },
+                  {
+                    "help": "One occurrence of a recurring event (its RECURRENCE-ID)",
+                    "id": "recurrence_id",
+                    "long": "recurrence-id",
+                    "possible_values": [],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "RECURRENCE_ID"
+                    ]
+                  },
+                  {
+                    "help": "Show the change without writing it",
+                    "id": "dry_run",
+                    "long": "dry-run",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "DRY_RUN"
+                    ]
+                  },
+                  {
+                    "help": "Suppress auto-commit for this invocation",
+                    "id": "no_commit",
+                    "long": "no-commit",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "NO_COMMIT"
+                    ]
+                  }
+                ],
+                "subcommands": []
+              },
+              {
+                "about": "Remove a note's bindings to a remote object",
+                "name": "remove",
+                "options": [
+                  {
+                    "help": "Note to change",
+                    "id": "note",
+                    "long": null,
+                    "possible_values": [],
+                    "required": true,
+                    "short": null,
+                    "value_names": [
+                      "NOTE"
+                    ]
+                  },
+                  {
+                    "help": "Configured route name",
+                    "id": "route_name",
+                    "long": null,
+                    "possible_values": [],
+                    "required": true,
+                    "short": null,
+                    "value_names": [
+                      "ROUTE"
+                    ]
+                  },
+                  {
+                    "help": "Remote object ID",
+                    "id": "remote_id",
+                    "long": null,
+                    "possible_values": [],
+                    "required": true,
+                    "short": null,
+                    "value_names": [
+                      "REMOTE_ID"
+                    ]
+                  },
+                  {
+                    "help": "Only the binding for this occurrence",
+                    "id": "recurrence_id",
+                    "long": "recurrence-id",
+                    "possible_values": [],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "RECURRENCE_ID"
+                    ]
+                  },
+                  {
+                    "help": "Show the change without writing it",
+                    "id": "dry_run",
+                    "long": "dry-run",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "DRY_RUN"
+                    ]
+                  },
+                  {
+                    "help": "Suppress auto-commit for this invocation",
+                    "id": "no_commit",
+                    "long": "no-commit",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "NO_COMMIT"
+                    ]
+                  }
+                ],
+                "subcommands": []
+              }
+            ]
+          },
+          {
             "about": "Show one configured route and its effective policy",
             "name": "show",
             "options": [

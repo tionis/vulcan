@@ -465,6 +465,51 @@ fn prepare_set_note_property(
     Ok(vec![plan])
 }
 
+/// Set frontmatter property `key` of one note to what `update` derives from
+/// the note's current frontmatter (as JSON): `Some(value)` sets it (`null`
+/// removes it), `None` leaves the note alone. The read and the write happen
+/// under the vault write lock, so a concurrent edit cannot be overwritten
+/// with a value computed from stale frontmatter.
+pub fn plan_update_note_property(
+    paths: &VaultPaths,
+    note_identifier: &str,
+    key: &str,
+    update: &dyn Fn(&serde_json::Value) -> Option<serde_json::Value>,
+) -> Result<RefactorWritePlan, RefactorError> {
+    let _lock = acquire_write_lock(paths)?;
+    ensure_no_pending_ordinary_write_batch(paths)?;
+    let note = resolve_note_reference(paths, note_identifier)?;
+    let path = note.path;
+    let source = fs::read_to_string(paths.vault_root().join(&path))?;
+    let frontmatter = find_frontmatter_block(&source)
+        .and_then(|block| {
+            yaml_serde::from_str::<serde_json::Value>(&source[block.yaml_start..block.yaml_end])
+                .ok()
+        })
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
+    let plans = match update(&frontmatter) {
+        None => Vec::new(),
+        Some(value) => {
+            let desired =
+                if value.is_null() {
+                    None
+                } else {
+                    Some(yaml_serde::to_value(&value).map_err(|error| {
+                        RefactorError::Io(std::io::Error::other(error.to_string()))
+                    })?)
+                };
+            match plan_set_note_property_replacement(&source, &path, key, desired.as_ref())? {
+                Some((edit, changes)) => build_file_plan(&path, &source, &[edit], changes)
+                    .into_iter()
+                    .collect(),
+                None => Vec::new(),
+            }
+        }
+    };
+    write_plan(paths, "update_note_property", plans)
+}
+
 /// Apply a property set or unset to all notes that match the given query filters.
 ///
 /// - `key`: the frontmatter property key to write

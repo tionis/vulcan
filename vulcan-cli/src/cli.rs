@@ -3111,6 +3111,11 @@ pub enum PullCommand {
 pub enum IntegrationCommand {
     #[command(about = "List configured external-content routes")]
     List,
+    #[command(about = "Frontmatter bindings (`vulcan.bindings`) between notes and remote objects")]
+    Binding {
+        #[command(subcommand)]
+        command: IntegrationBindingCommand,
+    },
     #[command(about = "Show one configured route and its effective policy")]
     Show {
         #[arg(help = "Route name under [integrations.routes.<name>]")]
@@ -7522,6 +7527,60 @@ pub enum ContactCommand {
         uid: String,
         #[arg(long, help = "Only this contact source")]
         source: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum IntegrationBindingCommand {
+    #[command(about = "List the bindings in readable notes")]
+    List {
+        #[arg(value_name = "ROUTE", help = "Only bindings on this route")]
+        route_name: Option<String>,
+        #[arg(long, help = "Only this note (vault-relative path)")]
+        note: Option<String>,
+    },
+    #[command(
+        about = "Check bindings: malformed entries, unknown routes, conflicting claims, vanished items"
+    )]
+    Validate,
+    #[command(about = "Add a binding to a note's frontmatter")]
+    Add {
+        #[arg(help = "Note to bind")]
+        note: String,
+        #[arg(value_name = "ROUTE", help = "Configured route name")]
+        route_name: String,
+        #[arg(help = "Immutable remote object ID (an event or contact UID for sources)")]
+        remote_id: String,
+        #[arg(
+            long,
+            default_value = "reference",
+            value_parser = ["reference", "publication", "import", "mirror", "proxy"],
+            help = "How the note relates to the remote object"
+        )]
+        relation: String,
+        #[arg(long, help = "Remote object type, such as event, contact, or document")]
+        remote_type: Option<String>,
+        #[arg(long, help = "One occurrence of a recurring event (its RECURRENCE-ID)")]
+        recurrence_id: Option<String>,
+        #[arg(long, help = "Show the change without writing it")]
+        dry_run: bool,
+        #[arg(long, help = "Suppress auto-commit for this invocation")]
+        no_commit: bool,
+    },
+    #[command(about = "Remove a note's bindings to a remote object")]
+    Remove {
+        #[arg(help = "Note to change")]
+        note: String,
+        #[arg(value_name = "ROUTE", help = "Configured route name")]
+        route_name: String,
+        #[arg(help = "Remote object ID")]
+        remote_id: String,
+        #[arg(long, help = "Only the binding for this occurrence")]
+        recurrence_id: Option<String>,
+        #[arg(long, help = "Show the change without writing it")]
+        dry_run: bool,
+        #[arg(long, help = "Suppress auto-commit for this invocation")]
+        no_commit: bool,
     },
 }
 

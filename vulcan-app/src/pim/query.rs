@@ -145,6 +145,10 @@ pub struct SourceEvent {
     pub source: String,
     #[serde(flatten)]
     pub event: vulcan_core::pim::ical::Event,
+    /// Readable notes with a `reference` binding to this event (or this
+    /// occurrence, for an override).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub linked_notes: Vec<String>,
 }
 
 /// One contact of a contact source.
@@ -153,6 +157,9 @@ pub struct SourceContact {
     pub source: String,
     #[serde(flatten)]
     pub contact: vulcan_core::pim::vcard::Contact,
+    /// Readable notes with a `reference` binding to this contact.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub linked_notes: Vec<String>,
 }
 
 /// The sources of `kind` (calendars or contacts) to read: `source` alone
@@ -218,11 +225,45 @@ pub fn find_events(
                     .map(|event| SourceEvent {
                         source: name.clone(),
                         event,
+                        linked_notes: Vec::new(),
                     }),
             );
         }
     }
+    let notes = readable_bindings(paths, guard);
+    for row in &mut found {
+        let recurrence = row
+            .event
+            .recurrence_id
+            .as_ref()
+            .map(|value| value.civil().to_string());
+        row.linked_notes = linked_notes(&notes, &row.source, uid, recurrence.as_deref());
+    }
     Ok(found)
+}
+
+/// The readable notes' bindings; none when the cache cannot be read.
+fn readable_bindings(
+    paths: &VaultPaths,
+    guard: &impl PermissionGuard,
+) -> Vec<vulcan_core::bindings::NoteBindings> {
+    vulcan_core::bindings::load_vault_bindings(paths, Some(&guard.read_filter()))
+        .unwrap_or_default()
+}
+
+fn linked_notes(
+    notes: &[vulcan_core::bindings::NoteBindings],
+    source: &str,
+    uid: &str,
+    recurrence_id: Option<&str>,
+) -> Vec<String> {
+    let mut paths: Vec<String> =
+        vulcan_core::bindings::notes_bound_to(notes, source, uid, recurrence_id)
+            .into_iter()
+            .map(|(path, _)| path.to_string())
+            .collect();
+    paths.dedup();
+    paths
 }
 
 fn contacts_of(
@@ -241,6 +282,7 @@ fn contacts_of(
                     .map(|contact| SourceContact {
                         source: name.clone(),
                         contact,
+                        linked_notes: Vec::new(),
                     }),
             );
         }
@@ -304,10 +346,45 @@ pub fn find_contact(
     uid: &str,
     source: Option<&str>,
 ) -> Result<Vec<SourceContact>, AppError> {
+    let notes = readable_bindings(paths, guard);
     Ok(contacts_of(paths, config, guard, source)?
         .into_iter()
         .filter(|row| row.contact.uid.as_deref() == Some(uid))
+        .map(|mut row| {
+            row.linked_notes = linked_notes(&notes, &row.source, uid, None);
+            row
+        })
         .collect())
+}
+
+/// Whether source `name`'s replica holds an event (by UID as the agenda
+/// reports it) or, for contact sources, a contact with `uid`; `None` when
+/// the source has no replica on this device.
+#[must_use]
+pub fn item_exists(paths: &VaultPaths, name: &str, contacts: bool, uid: &str) -> Option<bool> {
+    let replica = Replica::open_read_only(&replica_path(paths, name))?;
+    let texts: Vec<String> = replica
+        .resources()
+        .ok()?
+        .into_iter()
+        .filter_map(|resource| String::from_utf8(resource.body).ok())
+        .collect();
+    Some(texts.iter().any(|text| {
+        let document = Document::parse(text);
+        if contacts {
+            vulcan_core::pim::vcard::project(&document)
+                .contacts
+                .iter()
+                .any(|contact| contact.uid.as_deref() == Some(uid))
+        } else {
+            let (mut calendar, _) = project(&document);
+            disambiguate_uids(&mut calendar);
+            calendar
+                .events
+                .iter()
+                .any(|event| event.uid.as_deref() == Some(uid))
+        }
+    }))
 }
 
 /// A contact whose birthday falls on the asked-for day.

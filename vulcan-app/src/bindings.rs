@@ -1,0 +1,292 @@
+//! Workflows over frontmatter bindings (`vulcan.bindings`, roadmap 15.2):
+//! list, validate (including items a reference source no longer has), add
+//! and remove, with locked YAML-preserving edits.
+
+use serde::Serialize;
+use vulcan_core::bindings::{
+    load_vault_bindings, validate_vault_bindings, with_binding_added, with_binding_removed,
+    BindingDiagnostic, BindingRelation, BindingSeverity, ExternalBinding, NoteBindings,
+};
+use vulcan_core::config::{IntegrationConnectorConfig, VaultConfig};
+use vulcan_core::permissions::PermissionFilter;
+use vulcan_core::refactor::RefactorReport;
+use vulcan_core::VaultPaths;
+
+use crate::AppError;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BindingsValidation {
+    pub valid: bool,
+    pub note_count: usize,
+    pub binding_count: usize,
+    pub diagnostics: Vec<BindingDiagnostic>,
+}
+
+/// The readable notes' bindings, optionally only those on `route` or in
+/// `note` (a vault-relative path).
+pub fn list_bindings(
+    paths: &VaultPaths,
+    filter: Option<&PermissionFilter>,
+    route: Option<&str>,
+    note: Option<&str>,
+) -> Result<Vec<NoteBindings>, AppError> {
+    let mut notes = load_vault_bindings(paths, filter).map_err(AppError::operation)?;
+    if let Some(note) = note {
+        notes.retain(|bindings| bindings.path == note);
+    }
+    if let Some(route) = route {
+        for bindings in &mut notes {
+            bindings.bindings.retain(|binding| binding.route == route);
+        }
+        notes.retain(|bindings| !bindings.bindings.is_empty());
+    }
+    Ok(notes)
+}
+
+/// Every problem with the readable notes' bindings: malformed entries,
+/// unknown routes, relations a route cannot take, exclusive claims by
+/// several notes, and references to calendar or contact items that a
+/// refreshed source no longer has.
+pub fn validate_bindings(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    filter: Option<&PermissionFilter>,
+) -> Result<BindingsValidation, AppError> {
+    let notes = load_vault_bindings(paths, filter).map_err(AppError::operation)?;
+    let mut diagnostics: Vec<BindingDiagnostic> = notes
+        .iter()
+        .flat_map(|note| note.diagnostics.iter().cloned())
+        .collect();
+    diagnostics.extend(validate_vault_bindings(config, &notes));
+    for note in &notes {
+        for (index, binding) in note.bindings.iter().enumerate() {
+            if let Some(message) = vanished_item(paths, config, binding) {
+                diagnostics.push(BindingDiagnostic {
+                    severity: BindingSeverity::Warning,
+                    path: note.path.clone(),
+                    index: Some(index),
+                    message,
+                });
+            }
+        }
+    }
+    Ok(BindingsValidation {
+        valid: diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.severity != BindingSeverity::Error),
+        note_count: notes.len(),
+        binding_count: notes.iter().map(|note| note.bindings.len()).sum(),
+        diagnostics,
+    })
+}
+
+/// A diagnostic when `binding` refers to a calendar or contact item its
+/// source's replica does not have. Nothing when there is no replica yet.
+fn vanished_item(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    binding: &ExternalBinding,
+) -> Option<String> {
+    let route = config.integrations.routes.get(&binding.route)?;
+    if !route.connector.is_reference_source() {
+        return None;
+    }
+    let contacts = route.connector == IntegrationConnectorConfig::Carddav;
+    match crate::pim::query::item_exists(paths, &binding.route, contacts, &binding.remote_id) {
+        Some(false) => Some(format!(
+            "`{}` is no longer in source `{}` (as of its last refresh)",
+            binding.remote_id, binding.route
+        )),
+        _ => None,
+    }
+}
+
+/// Adds `binding` to `note`'s frontmatter. The route must exist and accept
+/// the relation; a reference to a calendar or contact source must name an
+/// item its replica has.
+pub fn add_binding(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    note: &str,
+    binding: &ExternalBinding,
+    dry_run: bool,
+    permission_profile: Option<&str>,
+) -> Result<RefactorReport, AppError> {
+    let probe = vulcan_core::bindings::parse_note_bindings(
+        note,
+        &serde_json::json!({ "vulcan": { "bindings": [binding.to_json()] } }),
+    );
+    if let Some(diagnostic) = probe.diagnostics.first() {
+        return Err(AppError::operation(diagnostic.message.clone()));
+    }
+    if let Some(diagnostic) = validate_vault_bindings(config, &[probe])
+        .into_iter()
+        .find(|diagnostic| diagnostic.severity == BindingSeverity::Error)
+    {
+        return Err(AppError::operation(diagnostic.message));
+    }
+    if let Some(message) = vanished_item(paths, config, binding) {
+        return Err(AppError::operation(message));
+    }
+    if binding.relation.is_exclusive() {
+        let claimed = load_vault_bindings(paths, None)
+            .map_err(AppError::operation)?
+            .into_iter()
+            .find(|other| {
+                other.path != note
+                    && other.bindings.iter().any(|existing| {
+                        existing.relation.is_exclusive()
+                            && existing.route == binding.route
+                            && existing.remote_id == binding.remote_id
+                    })
+            });
+        if let Some(other) = claimed {
+            return Err(AppError::operation(format!(
+                "`{}` on route `{}` already belongs to {}",
+                binding.remote_id, binding.route, other.path
+            )));
+        }
+    }
+    let binding = binding.clone();
+    crate::refactor::update_note_property(
+        paths,
+        note,
+        "vulcan",
+        &move |frontmatter| with_binding_added(frontmatter, &binding),
+        dry_run,
+        permission_profile,
+    )
+}
+
+/// Removes `note`'s bindings to `remote_id` on `route` (only the one for
+/// `recurrence_id`, when given).
+pub fn remove_binding(
+    paths: &VaultPaths,
+    note: &str,
+    route: &str,
+    remote_id: &str,
+    recurrence_id: Option<&str>,
+    dry_run: bool,
+    permission_profile: Option<&str>,
+) -> Result<RefactorReport, AppError> {
+    crate::refactor::update_note_property(
+        paths,
+        note,
+        "vulcan",
+        &|frontmatter| with_binding_removed(frontmatter, route, remote_id, recurrence_id),
+        dry_run,
+        permission_profile,
+    )
+}
+
+/// A `reference` binding to a calendar or contact item.
+#[must_use]
+pub fn reference_binding(
+    route: &str,
+    uid: &str,
+    contacts: bool,
+    recurrence_id: Option<&str>,
+) -> ExternalBinding {
+    ExternalBinding {
+        route: route.to_string(),
+        remote_id: uid.to_string(),
+        remote_type: Some(if contacts { "contact" } else { "event" }.to_string()),
+        relation: BindingRelation::Reference,
+        recurrence_id: recurrence_id.map(str::to_string),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::pim::replica::{replica_path, Replica, Resource};
+    use vulcan_core::{scan_vault, ScanMode};
+
+    fn vault() -> (tempfile::TempDir, VaultPaths, VaultConfig) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path());
+        vulcan_core::initialize_vulcan_dir(&paths).unwrap();
+        fs::write(
+            paths.config_file(),
+            "[integrations.routes.team]\nconnector = \"webcal\"\nprofile = \"team\"\ndirection = \"pull\"\nauthority = \"remote\"\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("Standup.md"),
+            "---\ntitle: Standup\n---\nNotes.\n",
+        )
+        .unwrap();
+        Replica::open(&replica_path(&paths, "team"))
+            .unwrap()
+            .replace_all(
+                &[Resource {
+                    href: "feed".into(),
+                    etag: None,
+                    body: b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:standup\r\nDTSTART:20261201T090000Z\r\nSUMMARY:Standup\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n".to_vec(),
+                }],
+                &[],
+            )
+            .unwrap();
+        scan_vault(&paths, ScanMode::Full).unwrap();
+        let config = vulcan_core::load_vault_config(&paths).config;
+        (dir, paths, config)
+    }
+
+    #[test]
+    fn bindings_are_added_listed_validated_and_removed() {
+        let (dir, paths, config) = vault();
+        let binding = reference_binding("team", "standup", false, None);
+
+        let preview = add_binding(&paths, &config, "Standup.md", &binding, true, None).unwrap();
+        assert!(preview.dry_run);
+        assert!(!fs::read_to_string(dir.path().join("Standup.md"))
+            .unwrap()
+            .contains("bindings"));
+
+        add_binding(&paths, &config, "Standup.md", &binding, false, None).unwrap();
+        let text = fs::read_to_string(dir.path().join("Standup.md")).unwrap();
+        assert!(text.starts_with("---\ntitle: Standup\nvulcan:\n"), "{text}");
+        assert!(text.contains("remote_id: standup"), "{text}");
+        scan_vault(&paths, ScanMode::Incremental).unwrap();
+        let listed = list_bindings(&paths, None, Some("team"), None).unwrap();
+        assert_eq!(listed[0].path, "Standup.md");
+        assert!(validate_bindings(&paths, &config, None).unwrap().valid);
+
+        let missing = reference_binding("team", "gone", false, None);
+        assert!(
+            add_binding(&paths, &config, "Standup.md", &missing, false, None)
+                .unwrap_err()
+                .to_string()
+                .contains("no longer in source")
+        );
+        let wrong = ExternalBinding {
+            relation: BindingRelation::Import,
+            ..binding.clone()
+        };
+        assert!(add_binding(&paths, &config, "Standup.md", &wrong, false, None).is_err());
+
+        // The event vanishes from the source: validation warns, not errors.
+        Replica::open(&replica_path(&paths, "team"))
+            .unwrap()
+            .replace_all(
+                &[Resource {
+                    href: "feed".into(),
+                    etag: None,
+                    body: b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n".to_vec(),
+                }],
+                &[],
+            )
+            .unwrap();
+        let report = validate_bindings(&paths, &config, None).unwrap();
+        assert!(report.valid);
+        assert!(report.diagnostics[0]
+            .message
+            .contains("no longer in source"));
+
+        remove_binding(&paths, "Standup.md", "team", "standup", None, false, None).unwrap();
+        let text = fs::read_to_string(dir.path().join("Standup.md")).unwrap();
+        assert_eq!(text, "---\ntitle: Standup\n---\nNotes.\n");
+    }
+}

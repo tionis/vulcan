@@ -625,6 +625,9 @@ pub(crate) fn handle_contact_command(
         if let Some(note) = &contact.note {
             println!("  note: {note}");
         }
+        for note in &row.linked_notes {
+            println!("  linked note: {note}");
+        }
     }
     Ok(())
 }
@@ -667,6 +670,9 @@ fn print_events(events: &[vulcan_app::pim::SourceEvent]) {
                 "  attendee: {}",
                 attendee.name.as_deref().unwrap_or(&attendee.address)
             );
+        }
+        for note in &row.linked_notes {
+            println!("  linked note: {note}");
         }
         if let Some(description) = &event.description {
             println!("  {}", description.replace('\n', "\n  "));

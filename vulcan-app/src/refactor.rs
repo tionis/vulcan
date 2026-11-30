@@ -117,6 +117,20 @@ pub fn set_note_property(
     apply_refactor_plan(paths, plan, dry_run, permission_profile)
 }
 
+/// [`vulcan_core::refactor::plan_update_note_property`] on one note.
+pub fn update_note_property(
+    paths: &VaultPaths,
+    note: &str,
+    key: &str,
+    update: &dyn Fn(&serde_json::Value) -> Option<serde_json::Value>,
+    dry_run: bool,
+    permission_profile: Option<&str>,
+) -> Result<RefactorReport, AppError> {
+    let plan = vulcan_core::refactor::plan_update_note_property(paths, note, key, update)
+        .map_err(AppError::operation)?;
+    apply_refactor_plan(paths, plan, dry_run, permission_profile)
+}
+
 /// [`vulcan_core::link_mentions`] in one note, or the whole vault.
 pub fn link_mentions(
     paths: &VaultPaths,

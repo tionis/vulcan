@@ -559,3 +559,86 @@ fn replicas_survive_cache_rebuilds_and_refetch_after_deletion() {
     run(&["calendar", "refresh"]).success();
     assert_eq!(agenda(), before);
 }
+
+#[test]
+fn notes_bind_to_source_events_and_show_as_backlinks() {
+    let base = serve(vec![format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{FEED}",
+        FEED.len()
+    )]);
+    let vault = source_vault();
+    std::fs::write(
+        vault.path().join("Standup.md"),
+        "---\ntitle: Standup\n---\nNotes.\n",
+    )
+    .expect("note");
+    let root = vault.path().to_str().expect("utf-8 path");
+    let url = format!("{base}/team.ics");
+    let run = |args: &[&str]| {
+        let mut command = vulcan();
+        command
+            .env("TEAM_FEED_URL", &url)
+            .args(["--vault", root, "--output", "json"])
+            .args(args);
+        command.assert()
+    };
+    run(&["calendar", "refresh"]).success();
+    run(&["index", "scan"]).success();
+
+    let add = [
+        "integration",
+        "binding",
+        "add",
+        "Standup.md",
+        "team",
+        "standup@example.com",
+        "--no-commit",
+    ];
+    let mut preview = add.to_vec();
+    preview.push("--dry-run");
+    run(&preview).success();
+    assert!(!std::fs::read_to_string(vault.path().join("Standup.md"))
+        .expect("note")
+        .contains("bindings"));
+    run(&add).success();
+    let text = std::fs::read_to_string(vault.path().join("Standup.md")).expect("note");
+    assert!(text.contains("remote_type: event"), "{text}");
+
+    let listed = json(&run(&["integration", "binding", "list", "team"]).success());
+    assert_eq!(listed[0]["path"], "Standup.md");
+    assert_eq!(listed[0]["bindings"][0]["relation"], "reference");
+    let validated = json(&run(&["integration", "binding", "validate"]).success());
+    assert_eq!(validated["valid"], true);
+    let event = json(&run(&["calendar", "event", "standup@example.com"]).success());
+    assert_eq!(event[0]["linked_notes"], serde_json::json!(["Standup.md"]));
+
+    let unknown = vulcan()
+        .args([
+            "--vault",
+            root,
+            "integration",
+            "binding",
+            "add",
+            "Standup.md",
+        ])
+        .args(["team", "nope", "--no-commit"])
+        .assert()
+        .failure();
+    let output = String::from_utf8_lossy(&unknown.get_output().stderr).into_owned();
+    assert!(output.contains("no longer in source"), "{output}");
+
+    run(&[
+        "integration",
+        "binding",
+        "remove",
+        "Standup.md",
+        "team",
+        "standup@example.com",
+        "--no-commit",
+    ])
+    .success();
+    assert_eq!(
+        std::fs::read_to_string(vault.path().join("Standup.md")).expect("note"),
+        "---\ntitle: Standup\n---\nNotes.\n"
+    );
+}

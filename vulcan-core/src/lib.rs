@@ -51,6 +51,7 @@
 pub mod artifact;
 pub mod assistant;
 pub mod bases;
+pub mod bindings;
 pub mod cache;
 pub mod chunking;
 pub mod config;

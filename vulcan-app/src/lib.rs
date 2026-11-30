@@ -42,6 +42,7 @@ pub mod artifact;
 pub mod background_policy;
 pub mod bases;
 pub mod batch_commit;
+pub mod bindings;
 pub mod branch_replay;
 pub mod browse;
 pub mod bundled_skills;

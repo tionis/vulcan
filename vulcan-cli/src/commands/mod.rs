@@ -1,6 +1,7 @@
 pub(crate) mod agent;
 pub(crate) mod artifact;
 pub(crate) mod bases;
+pub(crate) mod bindings;
 pub(crate) mod browse;
 pub(crate) mod cache;
 pub(crate) mod calendar;
