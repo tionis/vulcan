@@ -6,6 +6,7 @@
 
 pub mod contentline;
 pub mod ical;
+pub mod occurrences;
 pub mod recurrence;
 pub mod tz;
 pub mod vcard;
