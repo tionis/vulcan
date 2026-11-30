@@ -4,6 +4,8 @@
 //! layer here works on civil date-times; mapping them to instants, including
 //! DST gaps and repeated hours, is the job of the set layer.
 
+pub mod expand;
 pub mod rule;
 
+pub use expand::{expand, Bounds, Expansion, Truncation};
 pub use rule::{Frequency, Rule, WeekdayNum};
