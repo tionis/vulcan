@@ -1424,14 +1424,6 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
         None,
         &[],
     );
-    push(
-        "integrations.routes.<name>.connector",
-        ConfigValueKind::Enum,
-        ConfigTargetSupport::SharedOnly,
-        Some("vulcan config set"),
-        Some(TomlValue::String("outline".to_string())),
-        &["outline", "webcal", "caldav", "carddav"],
-    );
     for (key, default) in [
         ("integrations.routes.<name>.profile", None::<&str>),
         ("integrations.routes.<name>.local_root", None),
@@ -1454,7 +1446,14 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
         (
             "integrations.routes.<name>.connector",
             "outline",
-            &["outline", "silverbullet", "gitwiki"][..],
+            &[
+                "outline",
+                "silverbullet",
+                "gitwiki",
+                "webcal",
+                "caldav",
+                "carddav",
+            ][..],
         ),
         (
             "integrations.routes.<name>.direction",
@@ -3693,6 +3692,40 @@ read = { allow = ["folder:Projects/**"] }
         let error = plan_config_document_save(&paths, "links = [")
             .expect_err("invalid config should be rejected");
         assert!(error.to_string().contains("parse"));
+    }
+
+    #[test]
+    fn config_descriptor_keys_are_unique_and_list_every_connector() {
+        let catalog = config_descriptor_catalog();
+        let mut seen = BTreeSet::new();
+        for descriptor in &catalog {
+            assert!(
+                seen.insert(descriptor.key.clone()),
+                "config key `{}` is described twice",
+                descriptor.key
+            );
+        }
+        let connector = catalog
+            .iter()
+            .find(|descriptor| descriptor.key == "integrations.routes.<name>.connector")
+            .expect("connector descriptor");
+        for connector_name in [
+            "outline",
+            "silverbullet",
+            "gitwiki",
+            "webcal",
+            "caldav",
+            "carddav",
+        ] {
+            assert!(
+                connector
+                    .enum_values
+                    .iter()
+                    .any(|value| value == connector_name),
+                "{connector_name}: {:?}",
+                connector.enum_values
+            );
+        }
     }
 
     #[test]
