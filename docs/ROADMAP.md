@@ -7114,22 +7114,35 @@ Use this subphase only when an entire SilverBullet space should behave as a file
 
 #### 15.11.1 Network-free core
 
-- [ ] Add a lossless iCalendar/vCard content-line layer in `vulcan-core`. It unfolds lines while keeping their byte spans, parses properties, parameters and vCard groups (including unknown ones), and edits by rewriting only touched lines and re-folding at 75 octets on UTF-8 boundaries. Untouched items must round-trip byte for byte.
-- [ ] Derive a typed projection from those lines: events, overrides and alarms; contacts with emails, phones, addresses, birthday and organization. Support vCard 3.0 and 4.0. Never index or rewrite `PHOTO`.
-- [ ] Add a jiff-native recurrence engine:
+- [x] Add a lossless iCalendar/vCard content-line layer in `vulcan-core`. It unfolds lines while keeping their byte spans, parses properties, parameters and vCard groups (including unknown ones), and edits by rewriting only touched lines and re-folding at 75 octets on UTF-8 boundaries. Untouched items must round-trip byte for byte.
+- [x] Derive a typed projection from those lines: events, overrides and alarms; contacts with emails, phones, addresses, birthday and organization. Support vCard 3.0 and 4.0. Never index or rewrite `PHOTO`.
+- [x] Add a jiff-native recurrence engine:
   - full RFC 5545 RRULE: the BYxxx expand/limit table, BYSETPOS, WKST, COUNT and UNTIL;
   - RDATE, EXDATE, RECURRENCE-ID overrides and RANGE=THISANDFUTURE, expanded in a bounded window;
   - TZID resolution through IANA names, a Windows-zone table and VTIMEZONE evaluation;
   - floating and all-day events as their own kinds.
 
   No run-time dependency on `calcard`, `rrule` or `icalendar`; at most dev-dependency oracles.
-- [ ] Build the conformance corpus:
-  - the RFC 5545 §3.8.5.3 examples, and offline goldens from python-dateutil and ical4j;
-  - real Stalwart, Google, Apple and Outlook exports;
+- [x] Build the conformance corpus:
+  - the RFC 5545 §3.8.5.3 examples, with offline goldens from python-dateutil (`scripts/generate_rrule_corpus.py`);
+  - synthetic fixtures modelled on Google, Apple, Outlook and CalDAV-server exports (`vulcan-core/src/pim/testdata/vendors/`);
   - DST gaps and overlaps, UTC versus local UNTIL;
   - overrides crossing the window, cancelled overrides;
   - Windows TZIDs, unmatched VTIMEZONEs, and limits on unbounded rules.
-- [ ] Add stateless `vulcan calendar inspect|expand <file.ics> [--from] [--to]` with JSON output: no source, cache or config.
+- [ ] Extend the corpus with ical4j goldens and with real Stalwart, Google, Apple and Outlook exports, contributed with consent and scrubbed of personal data.
+- [x] Add stateless `vulcan calendar inspect|expand <file.ics> [--from] [--to]` with JSON output: no source, cache or config.
+
+Done (2026-11-30):
+- **Code:** the core is `vulcan_core::pim`:
+  - `contentline`, `ical` and `vcard` for the content lines and projections;
+  - `recurrence` for RRULE parsing and expansion;
+  - `tz` for TZID resolution;
+  - `occurrences` for recurrence sets in a window;
+  - `report` for the CLI reports.
+- **Tests:** 60 RRULE corpus cases and the vendor-style fixtures pass.
+- **RFC erratum:** the corpus keeps the correct result for the RFC's "every 3 hours" example, whose UNTIL is 13:00 EDT although the RFC lists 15:00.
+- **Recurrence timing:** HOURLY, MINUTELY and SECONDLY rules step in wall-clock time.
+- **Leaner than planned:** the task recurrence code is unchanged, and no `calcard` or `rrule` oracle was needed beyond dateutil.
 
 #### 15.11.2 Read-only reference sources and the agenda
 

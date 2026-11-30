@@ -1,7 +1,9 @@
 # Calendars and contacts
 
-Status: design contract for Roadmap 15.11, agreed 2026-11-30 after review. Nothing is implemented
-yet. The open questions at the end do not block 15.11.1, the network-free core.
+Status: design contract for Roadmap 15.11, agreed 2026-11-30 after review. 15.11.1, the
+network-free core, is implemented in `vulcan_core::pim` together with `vulcan calendar
+inspect|expand`. Sources, replicas, linking, views, writes and publication (15.11.2 onwards) are
+not built yet. The open questions at the end do not block 15.11.2.
 
 ## Goal and scope
 
