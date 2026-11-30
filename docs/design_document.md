@@ -26,7 +26,7 @@ User-facing CLI usage, filter syntax, and examples are documented separately in 
 - **Property model:** Hybrid JSON + relational projections — Preserves loose Obsidian semantics without making query performance or typing unmanageable.
 - **Correctness model:** Watcher + periodic reconciliation — File watchers improve freshness but should not be treated as a sufficient source of truth.
 - **Remote change discovery:** The daemon polls each Git wiki's remote adaptively, from `sync.poll_min_seconds` after activity back to `sync.poll_max_seconds` when idle; an unchanged poll is one remote round trip. The earlier HTTPS long-poll wake-up advertisement (`refs/vulcan/notifications`) was retired because it needed per-repository forge webhooks and a relay and fought forge permissions; Git remains the only source of state.
-- **Information-hub model:** The materialized Markdown vault is the canonical interchange point. Device sync replicates that working tree; external document bindings and content routes import or publish logical documents through connector adapters. External systems never synchronize through SQLite or relay directly through Vulcan without an inspectable local state.
+- **Information-hub model:** The materialized Markdown vault is the canonical interchange point. Device sync replicates that working tree; external document bindings and content routes import or publish logical documents through connector adapters. External systems never synchronize through SQLite or relay directly through Vulcan without an inspectable local state. Read-only *reference sources*, such as remote calendars, address books and feeds, may be queried from a derived device-local replica without materializing notes. Nothing outbound ever selects from them (§4.2; calendars and contacts in [the calendars and contacts contract](specs/calendars-and-contacts.md)).
 - **Managed-directory direction (planned, Roadmap 10.9 and 12.20):** Keep knowledge bases central while reusing directory management and file synchronization for document/media collections and other repositories. Markdown indexing is an optional capability. Separate the logical canonical file tree from each device's selected materialization; absence outside that selection is never a deletion. Keep this in the existing project until concrete reuse justifies extraction.
 - **Vulcan App storage model:** Apps declare bounded logical stores rather than receiving paths or generic SQLite authority. Engine, authority, scope, replication, visibility, retention, schema, limits, canonical representation, and local materialization remain independent. mdbase is preferred for wiki-native structured knowledge; private SQLite serves substantial local/cache workloads; canonical SQLite remains an explicit conflict-reviewed vault artifact; immutable event sets serve audit, history, and reducer-shaped domains; replicated database change sets serve multi-writer relational domains; and Automerge documents serve bounded document-shaped application state. The latter three remain experimental behind Vulcan-owned format, adapter, merge, and conformance contracts.
 - **Capability and compatibility model:** Design stable CLI, config, API, and domain boundaries around native Vulcan capabilities. Obsidian plugins and other tools contribute optional persisted-format adapters, settings importers, migration aliases, providers, and conformance profiles; they do not define Vulcan's product taxonomy or cap what a native workflow may do.
@@ -267,12 +267,13 @@ Static publication surfaces should also share one page/render contract. The site
 
 ### 4.2 Local information hub and external knowledge routes
 
-Vulcan's integration architecture has four deliberately separate concepts:
+Vulcan's integration architecture has five deliberately separate concepts:
 
 1. A **sync backend** replicates the canonical materialized working tree between devices or storage services. It does not translate or select logical documents.
 2. An **external document binding** relates one local Markdown note to one remote object. User-authored binding intent may live in versioned frontmatter; query-managed bulk publications may keep mappings solely in durable integration state.
 3. A **content route** selects inbound or outbound objects, defines authority and transformation policy, and journals a pull, push, or explicitly reviewed mirror operation through the local vault.
 4. A **connector** implements one external system's capabilities: listing, reading, creating, updating, hierarchy, attachments, revisions, archival, link translation, and any version-specific behavior.
+5. A **reference source** is a read-only remote collection that is queried, not materialized: a calendar, an address book, or a feed. Its items live only in a derived, device-local replica (§4.6's derived cache profile), never in canonical files.
 
 The required flow is hub-and-spoke:
 
@@ -298,6 +299,15 @@ The final schema must be versioned and round-trip safely. Connector-native field
 Bindings are canonical only as authored relationship intent. Operational facts such as last pulled revision, last published projection hash, three-way base hash, attachment IDs, cursors, tombstones, and interruption journals live in locked, atomically written `.vulcan/integrations/` state on desktop and equivalent per-vault private state on Android, outside `cache.db`. The cache may project bindings and remote objects into typed graph edges for query and diagnostics, but those rows remain rebuildable from files plus durable integration state.
 
 Publisher-owned remote identities are scoped to the configured publication profile and target container. Selecting the same canonical note through another profile or into another collection allocates a distinct remote identity; reuse across that boundary requires explicit adoption or binding with connector-side ownership validation. A pending create is durable before mutation and becomes an established mapping only after the connector response and target-container readback agree. Proven foreign-container or deleted-ID collisions may rotate an uncommitted identity automatically, while an established mapping whose remote object simply disappears remains a fail-closed conflict.
+
+Reference sources exist because materializing every item of a remote calendar or feed as a note would bury the vault in churn and noise. Querying a remote collection without materializing anything is allowed only under four conditions:
+
+- **Nothing outbound selects from a reference source.** Push routes, publications, exports and site builds select only from vault files, so remote data still never moves remote to remote through Vulcan.
+- **Nothing canonical depends on its identity.** A note refers to an item only through a `reference` binding, which names the source and the item's immutable identifier. A vanished item is a diagnostic, not data loss.
+- **Materialization is explicit and happens once.** A note comes from an item only when someone acts on it; after that it is ordinary vault content.
+- **Results are marked non-reproducible.** They depend on the device and the time of the last refresh. Reindex-idempotency guarantees do not cover them, and snapshot tests, evaluated exports and publication exclude them by default.
+
+Deleting the replica is always safe: the next refresh refetches. Durable facts such as write journals and publication mappings stay in `.vulcan/integrations/` like any other route state. Writes to a remote-authority collection are journaled route actions with conditional requests, not edits of the replica. [The calendars and contacts contract](specs/calendars-and-contacts.md) is the first specialization.
 
 Authority is explicit per route:
 
