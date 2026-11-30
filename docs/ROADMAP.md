@@ -7176,8 +7176,10 @@ Done (2026-11-30):
 
 #### 15.11.3 Linking, materialization and vault-native records
 
-- [ ] Use 15.2 `reference` bindings (source + UID, plus RECURRENCE-ID for one occurrence) to link notes to remote items. A vanished item yields a diagnostic. Match contacts by email address, then name, with ambiguity diagnostics, and show backlinks in both directions.
-- [ ] Add "meeting note from event": an explicit, import-once note with the binding, the time, and attendees resolved to `[[Person]]` links. Expose it on the CLI, MCP and the chat bot.
+- [x] Use 15.2 `reference` bindings (source + UID, plus RECURRENCE-ID for one occurrence) to link notes to remote items. A vanished item yields a diagnostic. Match contacts by email address, then name, with ambiguity diagnostics, and show backlinks in both directions.
+  - Done (2026-11-30): `integration binding add <note> <source> <uid> [--recurrence-id]`; `integration binding validate` warns when a bound item vanished from its source. `pim::meeting::person_notes` matches contacts and attendees by email, then name, reporting ambiguity; `calendar event` and `contact show` (CLI and MCP) list bound notes, and contacts their person notes.
+- [x] Add "meeting note from event": an explicit, import-once note with the binding, the time, and attendees resolved to `[[Person]]` links. Expose it on the CLI, MCP and the chat bot.
+  - Done (2026-11-30): `vulcan calendar meeting-note`, MCP `meeting_note_create`, and the chat bot's `/meetings` buttons (`vulcan-app/src/pim/meeting.rs`). A recurring event needs the occurrence; a second note for the same event or occurrence is refused.
 - [ ] Define mdbase-typed native event and person schemas with plain keys. Vault-owned events are single or use a simple RRULE without overrides.
 - [ ] Add a Full Calendar Remastered adapter for its local event notes (flat and `rrule` shapes, child override notes, filename identity). Also add a settings importer that brings over source URLs and names, never credentials, and warns when a published collection would show twice.
 - [ ] Connect OBS.5's VCF Contacts adapter to the person schema and to contact linking.

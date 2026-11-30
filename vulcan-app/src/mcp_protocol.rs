@@ -79,7 +79,7 @@ const INSTRUCTION_FAMILIES: &[(&[&str], &str)] = &[
     ),
     (
         &["calendar_agenda", "contact_search"],
-        "Calendars and contacts: calendar_agenda lists events from the vault's subscribed calendars and event_show shows one; contact_search and contact_show look up people. They read device-local copies that may be stale, and are never notes.",
+        "Calendars and contacts: calendar_agenda lists events from the vault's subscribed calendars and event_show shows one; contact_search and contact_show look up people; meeting_note_create makes an event's note once. They read device-local copies that may be stale, and are never notes.",
     ),
     (
         &["config_get", "config_set", "index_scan"],

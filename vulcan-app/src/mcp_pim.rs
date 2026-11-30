@@ -62,6 +62,40 @@ pub struct McpContactShowArgs {
     pub source: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpMeetingNoteArgs {
+    pub uid: String,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub occurrence: Option<String>,
+    #[serde(default)]
+    pub folder: Option<String>,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub no_commit: bool,
+}
+
+#[must_use]
+pub fn meeting_note_create_input_schema() -> Value {
+    schema_object(
+        vec![
+            ("uid", schema_string("The event UID, as `calendar_agenda` reports it.")),
+            ("source", schema_string("Only this calendar source.")),
+            (
+                "occurrence",
+                schema_string("For a recurring event, the occurrence's `recurrence_id` from `calendar_agenda`."),
+            ),
+            ("folder", schema_string("Folder for the note; default `Meetings`.")),
+            ("dry_run", crate::mcp_schemas::schema_boolean("Plan the note without creating it.")),
+            ("no_commit", crate::mcp_schemas::schema_boolean("Suppress auto-commit.")),
+        ],
+        &["uid"],
+    )
+}
+
 #[must_use]
 pub fn calendar_agenda_input_schema() -> Value {
     schema_object(
@@ -263,6 +297,42 @@ pub fn contact_show(
     Ok(json!({ "contacts": contacts, "reproducible": false }))
 }
 
+/// Creates the meeting note for an event once: bound to it, attendees as
+/// `[[Person]]` links where one person note matches.
+pub fn meeting_note_create(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    profile_name: &str,
+    args: &McpMeetingNoteArgs,
+) -> Result<Value, McpMethodError> {
+    let plan = crate::pim::meeting::plan_meeting_note(
+        paths,
+        &config(paths),
+        guard,
+        &args.uid,
+        args.source.as_deref(),
+        args.occurrence.as_deref(),
+        args.folder.as_deref(),
+    )
+    .map_err(tool_error)?;
+    if !args.dry_run {
+        vulcan_core::PermissionGuard::check_write_path(guard, &plan.path).map_err(tool_error)?;
+        let report = crate::pim::meeting::create_meeting_note(paths, &plan, Some(profile_name))
+            .map_err(tool_error)?;
+        crate::scan::refresh_cache_for_paths(paths, &report.changed_paths).map_err(tool_error)?;
+        crate::commit::AutoCommitPolicy::for_mutation(paths, args.no_commit)
+            .commit(
+                paths,
+                "meeting-note",
+                &report.changed_paths,
+                Some(profile_name),
+                vulcan_core::Verbosity::Quiet,
+            )
+            .map_err(tool_error)?;
+    }
+    Ok(json!({ "dry_run": args.dry_run, "plan": plan }))
+}
+
 /// An RFC 3339 instant, a local date-time, or a date (midnight) in `zone`.
 fn parse_bound(text: &str, zone: &TimeZone) -> Result<Timestamp, McpMethodError> {
     let text = text.trim();
@@ -404,6 +474,30 @@ mod tests {
             },
         )
         .is_err());
+    }
+
+    #[test]
+    fn meeting_notes_are_planned_and_created_once() {
+        let (_dir, paths) = vault();
+        vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Full).unwrap();
+        let all = guard(&paths, "unrestricted");
+        let args = |dry_run: bool| McpMeetingNoteArgs {
+            uid: "review".into(),
+            source: None,
+            occurrence: None,
+            folder: Some("Notes".into()),
+            dry_run,
+            no_commit: true,
+        };
+        let planned = meeting_note_create(&paths, &all, "unrestricted", &args(true)).unwrap();
+        assert_eq!(planned["plan"]["path"], "Notes/2026-12-01 Design review.md");
+        assert!(!paths.vault_root().join("Notes").exists());
+        meeting_note_create(&paths, &all, "unrestricted", &args(false)).unwrap();
+        assert!(paths
+            .vault_root()
+            .join("Notes/2026-12-01 Design review.md")
+            .is_file());
+        assert!(meeting_note_create(&paths, &all, "unrestricted", &args(false)).is_err());
     }
 
     #[test]

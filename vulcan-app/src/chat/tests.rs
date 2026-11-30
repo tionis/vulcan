@@ -1031,6 +1031,45 @@ fn digests_include_readable_calendar_and_contact_sources() {
 }
 
 #[test]
+fn meetings_list_todays_events_and_create_their_notes() {
+    use crate::pim::replica::{replica_path, Replica, Resource};
+    let compact = utc_day(0).strftime("%Y%m%d").to_string();
+    let fixture = Fixture::new(
+        "[tasks.reminders]\ntimezone = \"UTC\"\n\
+         [integrations.routes.team]\nconnector = \"webcal\"\nprofile = \"team\"\ndirection = \"pull\"\nauthority = \"remote\"\n",
+        &[("Notes.md", "body\n")],
+    );
+    Replica::open(&replica_path(&fixture.paths, "team"))
+        .unwrap()
+        .replace_all(
+            &[Resource {
+                href: "feed".into(),
+                etag: None,
+                body: format!(
+                    "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:review\r\nDTSTART:{compact}T120000Z\r\nDTEND:{compact}T130000Z\r\nSUMMARY:Design review\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+                )
+                .into_bytes(),
+            }],
+            &[],
+        )
+        .unwrap();
+    let guard = fixture.guard("unrestricted");
+    let vault = vault_for(&fixture, &guard, "unrestricted");
+    let reply = run_chat_command(&vault, &parse_chat_message("/meetings")).unwrap();
+    assert!(
+        reply.text.contains("• 12:00 Design review"),
+        "{}",
+        reply.text
+    );
+    let action = reply.buttons[0].action.clone();
+    let created = run_chat_action(&vault, &action).unwrap();
+    let path = format!("Meetings/{} Design review.md", utc_day(0));
+    assert!(fixture.paths.vault_root().join(&path).is_file());
+    assert_eq!(created.changed_paths, [path]);
+    assert!(run_chat_action(&vault, &action).is_err(), "created once");
+}
+
+#[test]
 fn digests_merge_vaults_into_one_message() {
     use crate::agenda::{AgendaTask, VaultAgenda};
     let today = utc_day(0).to_string();

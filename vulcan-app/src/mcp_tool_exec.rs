@@ -429,6 +429,18 @@ impl McpToolExecution<'_> {
                     crate::mcp_pim::contact_show(self.paths, self.guard, &args)?,
                 )
             }
+            McpToolId::MeetingNoteCreate => {
+                let args: crate::mcp_pim::McpMeetingNoteArgs = parse(arguments)?;
+                self.value(
+                    tool.name,
+                    crate::mcp_pim::meeting_note_create(
+                        self.paths,
+                        self.guard,
+                        self.profile_name,
+                        &args,
+                    )?,
+                )
+            }
             McpToolId::OperationGet => {
                 let args: mcp_protocol::McpOperationGetArgs = parse(arguments)?;
                 let Some(lookup) = self.operations else {

@@ -160,6 +160,10 @@ pub struct SourceContact {
     /// Readable notes with a `reference` binding to this contact.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub linked_notes: Vec<String>,
+    /// Readable person notes matching the contact by email, then name.
+    /// Several are ambiguous.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub person_notes: Vec<super::meeting::PersonMatch>,
 }
 
 /// The sources of `kind` (calendars or contacts) to read: `source` alone
@@ -283,6 +287,7 @@ fn contacts_of(
                         source: name.clone(),
                         contact,
                         linked_notes: Vec::new(),
+                        person_notes: Vec::new(),
                     }),
             );
         }
@@ -347,11 +352,25 @@ pub fn find_contact(
     source: Option<&str>,
 ) -> Result<Vec<SourceContact>, AppError> {
     let notes = readable_bindings(paths, guard);
+    let index =
+        vulcan_core::properties::load_note_index_with_filter(paths, Some(&guard.read_filter()))
+            .unwrap_or_default();
     Ok(contacts_of(paths, config, guard, source)?
         .into_iter()
         .filter(|row| row.contact.uid.as_deref() == Some(uid))
         .map(|mut row| {
             row.linked_notes = linked_notes(&notes, &row.source, uid, None);
+            let emails: Vec<String> = row
+                .contact
+                .emails
+                .iter()
+                .map(|email| email.value.clone())
+                .collect();
+            row.person_notes = super::meeting::person_notes(
+                &index,
+                &emails,
+                row.contact.display_name().as_deref(),
+            );
             row
         })
         .collect())

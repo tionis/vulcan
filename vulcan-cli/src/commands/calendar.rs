@@ -37,37 +37,7 @@ pub(crate) fn handle_calendar_command(
     command: &CalendarCommand,
 ) -> Result<(), CliError> {
     match command {
-        CalendarCommand::List => {
-            let config = load_config(paths)?;
-            let guard = crate::selected_permission_guard(cli, paths)?;
-            let sources = list_sources(paths, &config, &guard).map_err(CliError::operation)?;
-            if cli.output == OutputFormat::Json {
-                return print_json(&sources);
-            }
-            if sources.is_empty() {
-                println!("No calendar sources configured.");
-            }
-            for source in sources {
-                let refreshed = source
-                    .refreshed_unix_seconds
-                    .map_or_else(|| "never refreshed".to_string(), describe_time);
-                let state = if source.enabled { "" } else { " (disabled)" };
-                let items = if source.connector == IntegrationConnectorConfig::Carddav {
-                    format!("{} contacts", source.contacts)
-                } else {
-                    format!("{} events", source.events)
-                };
-                println!(
-                    "{}\t{}\t{items}\t{refreshed}{state}",
-                    source.name,
-                    source.connector.as_str(),
-                );
-                if let Some(error) = source.last_error {
-                    println!("  last refresh failed: {error}");
-                }
-            }
-            Ok(())
-        }
+        CalendarCommand::List => list_sources_command(cli, paths),
         CalendarCommand::Refresh { sources } => {
             let config = load_config(paths)?;
             refresh_sources(cli, paths, &config, sources)
@@ -89,6 +59,23 @@ pub(crate) fn handle_calendar_command(
             print_events(&events);
             Ok(())
         }
+        CalendarCommand::MeetingNote {
+            uid,
+            source,
+            occurrence,
+            folder,
+            dry_run,
+            no_commit,
+        } => meeting_note(
+            cli,
+            paths,
+            uid,
+            source.as_deref(),
+            occurrence.as_deref(),
+            folder.as_deref(),
+            *dry_run,
+            *no_commit,
+        ),
         CalendarCommand::Agenda {
             from,
             to,
@@ -628,6 +615,9 @@ pub(crate) fn handle_contact_command(
         for note in &row.linked_notes {
             println!("  linked note: {note}");
         }
+        for person in &row.person_notes {
+            println!("  person note: {} (by {})", person.path, person.matched_by);
+        }
     }
     Ok(())
 }
@@ -678,4 +668,81 @@ fn print_events(events: &[vulcan_app::pim::SourceEvent]) {
             println!("  {}", description.replace('\n', "\n  "));
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn meeting_note(
+    cli: &Cli,
+    paths: &VaultPaths,
+    uid: &str,
+    source: Option<&str>,
+    occurrence: Option<&str>,
+    folder: Option<&str>,
+    dry_run: bool,
+    no_commit: bool,
+) -> Result<(), CliError> {
+    let guard = crate::selected_permission_guard(cli, paths)?;
+    let config = load_config(paths)?;
+    let plan = vulcan_app::pim::meeting::plan_meeting_note(
+        paths, &config, &guard, uid, source, occurrence, folder,
+    )
+    .map_err(CliError::operation)?;
+    if !dry_run {
+        let auto_commit = crate::AutoCommitPolicy::for_mutation(paths, no_commit);
+        let report =
+            vulcan_app::pim::meeting::create_meeting_note(paths, &plan, cli.permissions.as_deref())
+                .map_err(CliError::operation)?;
+        vulcan_app::scan::refresh_cache_for_paths(paths, &report.changed_paths)
+            .map_err(CliError::operation)?;
+        auto_commit
+            .commit(
+                paths,
+                "meeting-note",
+                &report.changed_paths,
+                cli.permissions.as_deref(),
+                cli.verbosity(),
+            )
+            .map_err(CliError::operation)?;
+    }
+    if cli.output == OutputFormat::Json {
+        return print_json(&serde_json::json!({ "dry_run": dry_run, "plan": plan }));
+    }
+    let verb = if dry_run { "Would create" } else { "Created" };
+    println!("{verb} {}", plan.path);
+    for name in &plan.ambiguous {
+        eprintln!("note: `{name}` matches several person notes; written as plain text");
+    }
+    Ok(())
+}
+
+fn list_sources_command(cli: &Cli, paths: &VaultPaths) -> Result<(), CliError> {
+    let config = load_config(paths)?;
+    let guard = crate::selected_permission_guard(cli, paths)?;
+    let sources = list_sources(paths, &config, &guard).map_err(CliError::operation)?;
+    if cli.output == OutputFormat::Json {
+        return print_json(&sources);
+    }
+    if sources.is_empty() {
+        println!("No calendar sources configured.");
+    }
+    for source in sources {
+        let refreshed = source
+            .refreshed_unix_seconds
+            .map_or_else(|| "never refreshed".to_string(), describe_time);
+        let state = if source.enabled { "" } else { " (disabled)" };
+        let items = if source.connector == IntegrationConnectorConfig::Carddav {
+            format!("{} contacts", source.contacts)
+        } else {
+            format!("{} events", source.events)
+        };
+        println!(
+            "{}\t{}\t{items}\t{refreshed}{state}",
+            source.name,
+            source.connector.as_str(),
+        );
+        if let Some(error) = source.last_error {
+            println!("  last refresh failed: {error}");
+        }
+    }
+    Ok(())
 }

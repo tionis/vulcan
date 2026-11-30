@@ -2495,6 +2495,50 @@
     {
       "annotations": {
         "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Create the note for a calendar event (one occurrence of a recurring one) once: it is bound to the event and lists attendees as [[Person]] links where exactly one person note matches. Refuses when the event already has its note.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "dry_run": {
+            "description": "Plan the note without creating it.",
+            "type": "boolean"
+          },
+          "folder": {
+            "description": "Folder for the note; default `Meetings`.",
+            "type": "string"
+          },
+          "no_commit": {
+            "description": "Suppress auto-commit.",
+            "type": "boolean"
+          },
+          "occurrence": {
+            "description": "For a recurring event, the occurrence's `recurrence_id` from `calendar_agenda`.",
+            "type": "string"
+          },
+          "source": {
+            "description": "Only this calendar source.",
+            "type": "string"
+          },
+          "uid": {
+            "description": "The event UID, as `calendar_agenda` reports it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "uid"
+        ],
+        "type": "object"
+      },
+      "name": "meeting_note_create",
+      "title": "Create A Meeting Note From An Event"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true

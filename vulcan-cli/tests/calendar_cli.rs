@@ -642,3 +642,61 @@ fn notes_bind_to_source_events_and_show_as_backlinks() {
         "---\ntitle: Standup\n---\nNotes.\n"
     );
 }
+
+#[test]
+fn meeting_notes_are_created_once_from_source_events() {
+    let base = serve(vec![format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{FEED}",
+        FEED.len()
+    )]);
+    let vault = source_vault();
+    let root = vault.path().to_str().expect("utf-8 path");
+    let url = format!("{base}/team.ics");
+    let run = |args: &[&str]| {
+        let mut command = vulcan();
+        command
+            .env("TEAM_FEED_URL", &url)
+            .args(["--vault", root, "--output", "json"])
+            .args(args);
+        command.assert()
+    };
+    run(&["calendar", "refresh"]).success();
+    run(&["index", "scan"]).success();
+
+    let repeats = vulcan()
+        .args([
+            "--vault",
+            root,
+            "calendar",
+            "meeting-note",
+            "standup@example.com",
+        ])
+        .assert()
+        .failure();
+    let output = String::from_utf8_lossy(&repeats.get_output().stderr).into_owned();
+    assert!(output.contains("repeats"), "{output}");
+
+    let note = [
+        "calendar",
+        "meeting-note",
+        "standup@example.com",
+        "--occurrence",
+        "2026-12-08T09:00:00",
+        "--no-commit",
+    ];
+    let mut preview = note.to_vec();
+    preview.push("--dry-run");
+    let planned = json(&run(&preview).success());
+    let path = planned["plan"]["path"].as_str().expect("path").to_string();
+    assert_eq!(path, "Meetings/2026-12-08 Standup (moved).md");
+    assert!(!vault.path().join(&path).exists());
+
+    run(&note).success();
+    let text = std::fs::read_to_string(vault.path().join(&path)).expect("note");
+    assert!(
+        text.contains("recurrence_id: 2026-12-08T09:00:00"),
+        "{text}"
+    );
+    assert!(text.contains("start: 2026-12-08T13:00:00"), "{text}");
+    run(&note).failure();
+}

@@ -241,7 +241,8 @@ skill command tools is listed with the first 64 by name and a diagnostic.
 | `calendar_agenda` | a source in `sources.read` | ro, idem | Events of the readable calendar sources in a window (default 7 days, at most 366); `reproducible: false` and per-source refresh times |
 | `event_show` | a source in `sources.read` | ro, idem | One event by UID: master and overrides |
 | `contact_search` | a source in `sources.read` | ro, idem | Contacts by name, nickname, organization, email, or phone digits; `limit` up to 200 |
-| `contact_show` | a source in `sources.read` | ro, idem | One contact by UID |
+| `contact_show` | a source in `sources.read` | ro, idem | One contact by UID, with linked and person notes |
+| `meeting_note_create` | a source in `sources.read` + write | – | The note for an event or occurrence, created once; `dry_run` |
 | `operation_get` | none (caller-bound) | ro, idem | Status and outcome of an operation id from an indeterminate or task-backed call; the legacy-era counterpart of `tasks/get` |
 | `skill_<skill>_<command>` | per command | from sandbox tier | Description from the command, not the skill; `outputSchema` omitted unless declared |
 

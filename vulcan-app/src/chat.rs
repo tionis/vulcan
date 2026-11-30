@@ -49,6 +49,10 @@ pub const CHAT_COMMANDS: &[(&str, &str)] = &[
     ("reminders", "Upcoming reminders, e.g. /reminders 2d"),
     ("find", "Search the vault"),
     ("note", "Show a note by path or title"),
+    (
+        "meetings",
+        "Today's calendar events, with buttons that create their meeting notes",
+    ),
     ("vault", "Show or switch the active vault"),
     ("undo", "Revert the last capture from this chat"),
     ("help", "List commands"),
@@ -85,6 +89,8 @@ pub enum ChatCommand {
     Note {
         reference: String,
     },
+    /// Today's events from the readable calendar sources.
+    Meetings,
     /// Handled by the adapter, which owns the chat's active vault.
     Vault {
         name: Option<String>,
@@ -169,6 +175,7 @@ pub fn parse_chat_message(text: &str) -> ChatCommand {
         },
         "find" | "search" | "f" => required("find", |query| ChatCommand::Find { query }),
         "note" | "n" => required("note", |reference| ChatCommand::Note { reference }),
+        "meetings" | "meeting" | "events" => ChatCommand::Meetings,
         "undo" => ChatCommand::Undo,
         "vault" | "v" => ChatCommand::Vault {
             name: (!args.is_empty()).then(|| args.to_string()),
@@ -210,6 +217,13 @@ pub enum ChatAction {
     CompleteTask { task: String, title: String },
     /// Send a note.
     ShowNote { path: String },
+    /// Create the meeting note for an event (one occurrence when set).
+    MeetingNote {
+        source: String,
+        uid: String,
+        occurrence: Option<String>,
+        title: String,
+    },
     /// Revert the capture whose undo record has this [`chat_undo_id`], if it
     /// is still the chat's latest. Handled by the adapter, which keeps the
     /// undo record.
@@ -383,6 +397,7 @@ pub fn run_chat_command(
         ChatCommand::Reminders { window } => reminders(vault, window),
         ChatCommand::Find { query } => find(vault, query),
         ChatCommand::Note { reference } => show_note(vault, reference),
+        ChatCommand::Meetings => meetings(vault),
         ChatCommand::Help => Ok(ChatReply::text(chat_help_text())),
         ChatCommand::Usage { command } => Ok(ChatReply::text(chat_usage_text(command))),
         ChatCommand::Vault { .. }
@@ -666,6 +681,43 @@ pub fn run_chat_action(vault: &ChatVault<'_>, action: &ChatAction) -> Result<Cha
             Ok(reply)
         }
         ChatAction::ShowNote { path } => show_note(vault, path),
+        ChatAction::MeetingNote {
+            source,
+            uid,
+            occurrence,
+            title,
+        } => {
+            let path = with_write(vault, || {
+                let config = load_vault_config(vault.paths).config;
+                let plan = crate::pim::meeting::plan_meeting_note(
+                    vault.paths,
+                    &config,
+                    vault.guard,
+                    uid,
+                    Some(source),
+                    occurrence.as_deref(),
+                    None,
+                )?;
+                vault
+                    .guard
+                    .check_write_path(&plan.path)
+                    .map_err(AppError::operation)?;
+                let report = crate::pim::meeting::create_meeting_note(
+                    vault.paths,
+                    &plan,
+                    Some(vault.profile),
+                )?;
+                finish_write(vault, "meeting-note", &report.changed_paths)?;
+                Ok(plan.path)
+            })?;
+            let mut reply = ChatReply::text(format!("Created the note for {title}: {path}"));
+            reply.changed_paths = vec![path.clone()];
+            reply.buttons.push(ChatButton {
+                label: "Open".to_string(),
+                action: ChatAction::ShowNote { path },
+            });
+            Ok(reply)
+        }
         ChatAction::UndoCapture { .. } => Err(AppError::operation(
             "undo buttons are handled by the chat adapter",
         )),
@@ -1027,6 +1079,67 @@ fn create_task(vault: &ChatVault<'_>, text: &str) -> Result<ChatReply, AppError>
 
 /// Open tasks due or scheduled up to `days` days from today (inclusive),
 /// from inline tasks and `TaskNotes` alike.
+/// Today's events from the calendar sources the chat user may read, each
+/// with a button that creates its meeting note.
+fn meetings(vault: &ChatVault<'_>) -> Result<ChatReply, AppError> {
+    let config = load_vault_config(vault.paths).config;
+    let zone = ReminderTimezone::from_config(&config.tasks.reminders)?;
+    let zone = zone.time_zone();
+    let bound = |day: Date| {
+        zone.to_ambiguous_timestamp(day.to_datetime(jiff::civil::Time::midnight()))
+            .compatible()
+            .map_err(AppError::operation)
+    };
+    let from = bound(vault.today)?;
+    let to = bound(vault.today.tomorrow().unwrap_or(vault.today))?;
+    let agenda = crate::pim::source_agenda(
+        vault.paths,
+        &config,
+        vault.guard,
+        &[],
+        from,
+        to,
+        zone,
+        vulcan_core::pim::occurrences::DEFAULT_SERIES_LIMIT,
+    )?;
+    if agenda.occurrences.is_empty() {
+        return Ok(ChatReply::text("No calendar events today."));
+    }
+    let mut lines = vec!["Today's events:".to_string()];
+    let mut buttons = Vec::new();
+    for row in agenda.occurrences.iter().take(CHAT_LIST_LIMIT) {
+        let occurrence = &row.occurrence;
+        let title = occurrence
+            .summary
+            .clone()
+            .unwrap_or_else(|| "(untitled event)".to_string());
+        let time = match &occurrence.start {
+            vulcan_core::pim::occurrences::OccurrenceTime::Instant { at, .. } => {
+                at.to_zoned(zone.clone()).strftime("%H:%M ").to_string()
+            }
+            vulcan_core::pim::occurrences::OccurrenceTime::Floating(local) => {
+                local.strftime("%H:%M ").to_string()
+            }
+            vulcan_core::pim::occurrences::OccurrenceTime::Date(_) => String::new(),
+        };
+        lines.push(format!("• {time}{title}"));
+        if let Some(uid) = &occurrence.uid {
+            buttons.push(ChatButton {
+                label: format!("Note: {}", truncate(&title, 40)),
+                action: ChatAction::MeetingNote {
+                    source: row.source.clone(),
+                    uid: uid.clone(),
+                    occurrence: occurrence.recurrence_id.clone(),
+                    title,
+                },
+            });
+        }
+    }
+    let mut reply = ChatReply::text(lines.join("\n"));
+    reply.buttons = buttons;
+    Ok(reply)
+}
+
 fn due_tasks(vault: &ChatVault<'_>, days: u32) -> Result<ChatReply, AppError> {
     ensure_fresh(vault)?;
     let bound = vault

@@ -20873,6 +20873,85 @@
             "subcommands": []
           },
           {
+            "about": "Create a meeting note from an event: bound to it, with attendees as [[Person]] links",
+            "name": "meeting-note",
+            "options": [
+              {
+                "help": "The event's UID, as `calendar agenda` reports it",
+                "id": "uid",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "UID"
+                ]
+              },
+              {
+                "help": "Only this calendar source",
+                "id": "source",
+                "long": "source",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "SOURCE"
+                ]
+              },
+              {
+                "help": "One occurrence of a recurring event: its `recurrence_id` from `calendar agenda`",
+                "id": "occurrence",
+                "long": "occurrence",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "OCCURRENCE"
+                ]
+              },
+              {
+                "help": "Folder for the note (default: Meetings)",
+                "id": "folder",
+                "long": "folder",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "FOLDER"
+                ]
+              },
+              {
+                "help": "Show the planned note without creating it",
+                "id": "dry_run",
+                "long": "dry-run",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DRY_RUN"
+                ]
+              },
+              {
+                "help": "Suppress auto-commit for this invocation",
+                "id": "no_commit",
+                "long": "no-commit",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NO_COMMIT"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
             "about": "List the events of the vault's calendar sources in a time window",
             "name": "agenda",
             "options": [

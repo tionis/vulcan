@@ -7631,6 +7631,26 @@ pub enum CalendarCommand {
         #[arg(long, help = "Only this calendar source")]
         source: Option<String>,
     },
+    #[command(
+        about = "Create a meeting note from an event: bound to it, with attendees as [[Person]] links"
+    )]
+    MeetingNote {
+        #[arg(help = "The event's UID, as `calendar agenda` reports it")]
+        uid: String,
+        #[arg(long, help = "Only this calendar source")]
+        source: Option<String>,
+        #[arg(
+            long,
+            help = "One occurrence of a recurring event: its `recurrence_id` from `calendar agenda`"
+        )]
+        occurrence: Option<String>,
+        #[arg(long, help = "Folder for the note (default: Meetings)")]
+        folder: Option<String>,
+        #[arg(long, help = "Show the planned note without creating it")]
+        dry_run: bool,
+        #[arg(long, help = "Suppress auto-commit for this invocation")]
+        no_commit: bool,
+    },
     #[command(about = "List the events of the vault's calendar sources in a time window")]
     Agenda {
         #[arg(

@@ -93,6 +93,7 @@ pub enum McpToolId {
     EventShow,
     ContactSearch,
     ContactShow,
+    MeetingNoteCreate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +111,8 @@ pub enum McpVisibilityRequirement {
     Refactor,
     /// A `sources.read` scope naming at least one calendar or contact source.
     SourcesRead,
+    /// [`Self::SourcesRead`] plus write access to notes.
+    SourcesReadAndWrite,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -736,6 +739,18 @@ pub const MCP_TOOL_CATALOG: &[McpToolCatalogEntry] = &[
         output_schema: None,
         examples: &["contact_show {\"uid\":\"kim\"}"],
     },
+    McpToolCatalogEntry {
+        id: McpToolId::MeetingNoteCreate,
+        name: "meeting_note_create",
+        title: "Create A Meeting Note From An Event",
+        description: "Create the note for a calendar event (one occurrence of a recurring one) once: it is bound to the event and lists attendees as [[Person]] links where exactly one person note matches. Refuses when the event already has its note.",
+        visibility: McpVisibilityRequirement::SourcesReadAndWrite,
+        destructive: false,
+        annotations: mcp_annotations(false, false, false, false),
+        input_schema: crate::mcp_pim::meeting_note_create_input_schema,
+        output_schema: None,
+        examples: &["meeting_note_create {\"uid\":\"review@example.com\"}"],
+    },
 ];
 
 /// Tools that take an optional `changeset` argument and then run in that
@@ -826,6 +841,15 @@ pub fn authorize_builtin_tool_call(
     Ok(Some(tool))
 }
 
+fn reads_sources(profile: &PermissionProfile) -> bool {
+    match &profile.sources.read {
+        vulcan_core::config::SourceScopeConfig::Keyword(keyword) => {
+            *keyword == vulcan_core::config::PathPermissionKeyword::All
+        }
+        vulcan_core::config::SourceScopeConfig::Names(names) => !names.is_empty(),
+    }
+}
+
 fn visibility_requirement_name(requirement: McpVisibilityRequirement) -> &'static str {
     match requirement {
         McpVisibilityRequirement::None => "no access",
@@ -839,6 +863,9 @@ fn visibility_requirement_name(requirement: McpVisibilityRequirement) -> &'stati
         McpVisibilityRequirement::GitCommit => "Git access and full-vault read and write access",
         McpVisibilityRequirement::Refactor => "refactor access",
         McpVisibilityRequirement::SourcesRead => "a calendar or contact source in `sources.read`",
+        McpVisibilityRequirement::SourcesReadAndWrite => {
+            "a calendar source in `sources.read` and write access"
+        }
     }
 }
 
@@ -903,12 +930,10 @@ pub fn requirement_met(
                 && profile.write.is_all()
         }
         McpVisibilityRequirement::Refactor => !profile.refactor.is_none(),
-        McpVisibilityRequirement::SourcesRead => match &profile.sources.read {
-            vulcan_core::config::SourceScopeConfig::Keyword(keyword) => {
-                *keyword == vulcan_core::config::PathPermissionKeyword::All
-            }
-            vulcan_core::config::SourceScopeConfig::Names(names) => !names.is_empty(),
-        },
+        McpVisibilityRequirement::SourcesRead => reads_sources(profile),
+        McpVisibilityRequirement::SourcesReadAndWrite => {
+            reads_sources(profile) && !profile.write.is_none()
+        }
     }
 }
 
@@ -945,6 +970,20 @@ mod tests {
             ..PermissionProfile::readonly()
         };
         assert!(has_all(&named));
+        let visible = |profile: &PermissionProfile| {
+            active_tool_names(profile)
+                .iter()
+                .any(|name| name == "meeting_note_create")
+        };
+        assert!(!visible(&named), "a read-only profile cannot create notes");
+        assert!(visible(&PermissionProfile::unrestricted()));
+        assert!(visible(&PermissionProfile {
+            sources: SourcePermissionConfig {
+                read: SourceScopeConfig::Names(vec!["team".into()]),
+                ..SourcePermissionConfig::default()
+            },
+            ..PermissionProfile::writer()
+        }));
         let empty = PermissionProfile {
             sources: SourcePermissionConfig {
                 read: SourceScopeConfig::Names(Vec::new()),
