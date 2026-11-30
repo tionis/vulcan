@@ -20506,8 +20506,8 @@
         ]
       },
       {
-        "about": "Inspect and expand iCalendar files",
-        "after_help": "Examples:\n  vulcan calendar inspect holidays.ics\n  vulcan calendar expand work.ics --from 2026-12-01 --to 2027-01-01\n  curl -s https://example.org/feed.ics | vulcan --output json calendar expand - --zone Europe/Berlin\n\n  vulcan calendar list\n  vulcan calendar refresh team-calendar\n  vulcan calendar agenda --from 2026-12-01 --to 2026-12-08\n\n`inspect` and `expand` read one file (or `-` for stdin) and use no vault, cache,\nor configuration. `expand` applies RRULE, RDATE, EXDATE, and overrides; floating\ntimes and all-day dates are placed in `--zone`, which defaults to the system zone.\n\n`list`, `refresh`, and `agenda` work on the vault's calendar sources: `[integrations.routes]`\nwith a `webcal`, `caldav`, or `carddav` connector, read into a device-local replica under `.vulcan/pim/`\nand never written into the vault. `refresh` without names refreshes every enabled\nsource; `vulcan integration run --scheduled` refreshes the ones that are due.\n`agenda` reads the replicas only: its results depend on when each source was\nlast refreshed on this device.",
+        "about": "Inspect and expand iCalendar files, and read the vault's calendar sources",
+        "after_help": "Examples:\n  vulcan calendar inspect holidays.ics\n  vulcan calendar expand work.ics --from 2026-12-01 --to 2027-01-01\n  curl -s https://example.org/feed.ics | vulcan --output json calendar expand - --zone Europe/Berlin\n\n  vulcan calendar list\n  vulcan calendar refresh team-calendar\n  vulcan calendar agenda --from 2026-12-01 --to 2026-12-08\n  vulcan calendar event standup@example.com\n\n`inspect` and `expand` read one file (or `-` for stdin) and use no vault, cache,\nor configuration. `expand` applies RRULE, RDATE, EXDATE, and overrides; floating\ntimes and all-day dates are placed in `--zone`, which defaults to the system zone.\n\n`list`, `refresh`, `agenda`, and `event` work on the vault's calendar sources: `[integrations.routes]`\nwith a `webcal`, `caldav`, or `carddav` connector, read into a device-local replica under `.vulcan/pim/`\nand never written into the vault. `refresh` without names refreshes every enabled\nsource; `vulcan integration run --scheduled` refreshes the ones that are due.\n`agenda` reads the replicas only: its results depend on when each source was\nlast refreshed on this device.",
         "name": "calendar",
         "options": [],
         "subcommands": [
@@ -20616,6 +20616,35 @@
             "subcommands": []
           },
           {
+            "about": "Show one event of a calendar source, with its overrides",
+            "name": "event",
+            "options": [
+              {
+                "help": "The event's UID, as `calendar agenda` reports it",
+                "id": "uid",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "UID"
+                ]
+              },
+              {
+                "help": "Only this calendar source",
+                "id": "source",
+                "long": "source",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "SOURCE"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
             "about": "List the events of the vault's calendar sources in a time window",
             "name": "agenda",
             "options": [
@@ -20672,6 +20701,83 @@
                 "short": null,
                 "value_names": [
                   "SERIES_LIMIT"
+                ]
+              }
+            ],
+            "subcommands": []
+          }
+        ]
+      },
+      {
+        "about": "Search and show contacts from the vault's contact sources",
+        "after_help": "Examples:\n  vulcan contact search kim\n  vulcan contact search 030123 --source family\n  vulcan contact show 5F2A3B1C-0D4E-4F5A-9B8C-7D6E5F4A3B2C\n\nContacts come from the vault's contact sources (`[integrations.routes]` with a\n`carddav` connector), read from their device-local replicas: run `vulcan calendar\nrefresh` first. Nothing is written to the vault. `search` matches names,\nnicknames, organizations, and email addresses, and phone numbers by digits.",
+        "name": "contact",
+        "options": [],
+        "subcommands": [
+          {
+            "about": "Find contacts by name, organization, email, or phone",
+            "name": "search",
+            "options": [
+              {
+                "help": "Text to look for; empty lists every contact",
+                "id": "query",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "QUERY"
+                ]
+              },
+              {
+                "help": "Only this contact source",
+                "id": "source",
+                "long": "source",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "SOURCE"
+                ]
+              },
+              {
+                "help": "Most contacts to return",
+                "id": "limit",
+                "long": "limit",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "LIMIT"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "Show one contact by UID",
+            "name": "show",
+            "options": [
+              {
+                "help": "The contact's UID",
+                "id": "uid",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "UID"
+                ]
+              },
+              {
+                "help": "Only this contact source",
+                "id": "source",
+                "long": "source",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "SOURCE"
                 ]
               }
             ],

@@ -7481,17 +7481,49 @@ Examples:
   vulcan calendar list
   vulcan calendar refresh team-calendar
   vulcan calendar agenda --from 2026-12-01 --to 2026-12-08
+  vulcan calendar event standup@example.com
 
 `inspect` and `expand` read one file (or `-` for stdin) and use no vault, cache,
 or configuration. `expand` applies RRULE, RDATE, EXDATE, and overrides; floating
 times and all-day dates are placed in `--zone`, which defaults to the system zone.
 
-`list`, `refresh`, and `agenda` work on the vault's calendar sources: `[integrations.routes]`
+`list`, `refresh`, `agenda`, and `event` work on the vault's calendar sources: `[integrations.routes]`
 with a `webcal`, `caldav`, or `carddav` connector, read into a device-local replica under `.vulcan/pim/`
 and never written into the vault. `refresh` without names refreshes every enabled
 source; `vulcan integration run --scheduled` refreshes the ones that are due.
 `agenda` reads the replicas only: its results depend on when each source was
 last refreshed on this device.";
+
+pub(crate) const CONTACT_COMMAND_AFTER_HELP: &str = "\
+Examples:
+  vulcan contact search kim
+  vulcan contact search 030123 --source family
+  vulcan contact show 5F2A3B1C-0D4E-4F5A-9B8C-7D6E5F4A3B2C
+
+Contacts come from the vault's contact sources (`[integrations.routes]` with a
+`carddav` connector), read from their device-local replicas: run `vulcan calendar
+refresh` first. Nothing is written to the vault. `search` matches names,
+nicknames, organizations, and email addresses, and phone numbers by digits.";
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum ContactCommand {
+    #[command(about = "Find contacts by name, organization, email, or phone")]
+    Search {
+        #[arg(help = "Text to look for; empty lists every contact")]
+        query: String,
+        #[arg(long, help = "Only this contact source")]
+        source: Option<String>,
+        #[arg(long, default_value_t = 50, help = "Most contacts to return")]
+        limit: usize,
+    },
+    #[command(about = "Show one contact by UID")]
+    Show {
+        #[arg(help = "The contact's UID")]
+        uid: String,
+        #[arg(long, help = "Only this contact source")]
+        source: Option<String>,
+    },
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum CalendarCommand {
@@ -7532,6 +7564,13 @@ pub enum CalendarCommand {
     Refresh {
         #[arg(help = "Source (route) names; default every enabled source")]
         sources: Vec<String>,
+    },
+    #[command(about = "Show one event of a calendar source, with its overrides")]
+    Event {
+        #[arg(help = "The event's UID, as `calendar agenda` reports it")]
+        uid: String,
+        #[arg(long, help = "Only this calendar source")]
+        source: Option<String>,
     },
     #[command(about = "List the events of the vault's calendar sources in a time window")]
     Agenda {
@@ -9230,12 +9269,20 @@ Examples:
         command: ExchangeCommand,
     },
     #[command(
-        about = "Inspect and expand iCalendar files",
+        about = "Inspect and expand iCalendar files, and read the vault's calendar sources",
         after_help = CALENDAR_COMMAND_AFTER_HELP
     )]
     Calendar {
         #[command(subcommand)]
         command: CalendarCommand,
+    },
+    #[command(
+        about = "Search and show contacts from the vault's contact sources",
+        after_help = CONTACT_COMMAND_AFTER_HELP
+    )]
+    Contact {
+        #[command(subcommand)]
+        command: ContactCommand,
     },
     #[command(
         about = "Show integrated command and concept documentation",

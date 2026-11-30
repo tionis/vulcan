@@ -386,6 +386,16 @@ fn agenda_reads_refreshed_sources_in_a_window() {
         ]
     );
 
+    let event = json(&run(&["calendar", "event", "standup@example.com"]).success());
+    let summaries: Vec<&str> = event
+        .as_array()
+        .expect("events")
+        .iter()
+        .map(|row| row["summary"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(summaries, ["Standup", "Standup (moved)"]);
+    assert_eq!(event[0]["source"], "team");
+
     // A profile that names no sources sees none of them.
     let restricted = json(
         &vulcan()
@@ -427,4 +437,68 @@ fn agenda_reads_refreshed_sources_in_a_window() {
         output.contains("no calendar source named `nope`"),
         "{output}"
     );
+}
+
+#[test]
+fn contacts_are_searched_and_shown_from_contact_sources() {
+    use vulcan_app::pim::replica::{replica_path, Replica, Resource};
+    let vault = TempDir::new().expect("temp dir");
+    std::fs::create_dir_all(vault.path().join(".vulcan")).expect("vulcan dir");
+    std::fs::write(
+        vault.path().join(".vulcan/config.toml"),
+        "[integrations.routes.people]\nconnector = \"carddav\"\nprofile = \"people\"\ndirection = \"pull\"\nauthority = \"remote\"\n",
+    )
+    .expect("config");
+    let paths = vulcan_core::VaultPaths::new(vault.path());
+    let mut replica = Replica::open(&replica_path(&paths, "people")).expect("replica");
+    replica
+        .replace_all(
+            &[Resource {
+                href: "/ab/kim.vcf".into(),
+                etag: None,
+                body: b"BEGIN:VCARD\r\nVERSION:4.0\r\nUID:kim\r\nFN:Kim Lee\r\nEMAIL;TYPE=work:kim@example.invalid\r\nTEL:+49 30 1234567\r\nBDAY:--0301\r\nEND:VCARD\r\n".to_vec(),
+            }],
+            &[],
+        )
+        .expect("store");
+    let root = vault.path().to_str().expect("utf-8 path");
+
+    let found = json(
+        &vulcan()
+            .args([
+                "--vault", root, "--output", "json", "contact", "search", "lee",
+            ])
+            .assert()
+            .success(),
+    );
+    assert_eq!(found[0]["uid"], "kim");
+    assert_eq!(found[0]["source"], "people");
+    vulcan()
+        .args(["--vault", root, "contact", "show", "kim"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "email (work): kim@example.invalid",
+        ))
+        .stdout(predicate::str::contains("birthday: --03-01"));
+    let hidden = json(
+        &vulcan()
+            .args([
+                "--vault",
+                root,
+                "--output",
+                "json",
+                "--permissions",
+                "readonly",
+            ])
+            .args(["contact", "search", ""])
+            .assert()
+            .success(),
+    );
+    assert_eq!(hidden, serde_json::json!([]));
+    vulcan()
+        .args(["--vault", root, "contact", "show", "nobody"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("no contact with UID `nobody`"));
 }

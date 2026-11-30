@@ -349,6 +349,12 @@ For `caldav` and `carddav`, the profile URL may be the collection itself, a prin
 - `vulcan calendar refresh [<source>...]`: fetch sources (default every enabled one that applies on this device) with a conditional GET (`ETag`, `Last-Modified`). `webcal://` is fetched as HTTPS, bodies are capped by the route's `max_content_bytes` (default 20 MiB), redirects are bounded by `max_redirects` and never downgrade HTTPS to HTTP, and transient failures are retried `max_retries` times. A response that is not an iCalendar object keeps the previous replica. Errors never include the feed URL or credentials. `vulcan integration run <source>` does the same as a route run, and `integration run --scheduled` refreshes sources whose `schedule` is due; `integration status <source>` shows the replica and run history.
 - `vulcan calendar agenda [--from <when>] [--to <when>] [--zone <iana>] [--source <name>]...`: list the events of every enabled calendar source (or the named ones) that overlap the window, default today plus 7 days, merged in time order and tagged with their source. It reads the replicas only and never contacts a server. JSON reports `reproducible: false` and each source's last refresh time, since results depend on this device's last refresh; a source never refreshed here is reported with no time and contributes no events. Feeds that reuse one UID for unrelated events get stable per-event UIDs (`<uid>#<digest>`). Sources follow the permission profile's `sources` scopes: a profile that does not name a source does not see it, and naming one explicitly is refused (see [the sandbox guide](guide/sandbox.md)).
 
+- `vulcan calendar event <uid> [--source <name>]`: show one event of a calendar source (the master and its overrides, with times, recurrence rules, location, status, organizer, attendees, and description), by the UID `calendar agenda` reports.
+- `vulcan contact search <query> [--source <name>] [--limit <n>]`: find contacts in the contact sources whose name, nickname, organization, or email contains `query` (case-insensitive), or whose phone number contains its digits; an empty query lists every contact. JSON returns the parsed contacts with their source.
+- `vulcan contact show <uid> [--source <name>]`: show one contact's emails, phones, URLs, organization, title, birthday, and note.
+
+Both read the replicas only, follow the profile's `sources` scopes, and never write to the vault.
+
 ### Git commands
 
 - `vulcan git status`: show staged, unstaged, and untracked vault files while filtering out `.vulcan/` internals.

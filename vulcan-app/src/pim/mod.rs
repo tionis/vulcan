@@ -14,7 +14,10 @@ pub mod sources;
 #[cfg(feature = "web")]
 mod webcal;
 
-pub use query::{birthdays_on, source_agenda, SourceAgenda, SourceBirthday, SourceOccurrence};
+pub use query::{
+    birthdays_on, find_contact, find_events, search_contacts, source_agenda, SourceAgenda,
+    SourceBirthday, SourceContact, SourceEvent, SourceOccurrence,
+};
 pub use sources::{
     list_sources, reference_routes, refresh_route, refresh_source, resolve_endpoint,
     RefreshOutcome, RefreshReport, SourceStatus,

@@ -139,6 +139,177 @@ pub fn source_agenda(
     Ok(agenda)
 }
 
+/// One `VEVENT` of a calendar source: a series master or one override.
+#[derive(Debug, Clone, Serialize)]
+pub struct SourceEvent {
+    pub source: String,
+    #[serde(flatten)]
+    pub event: vulcan_core::pim::ical::Event,
+}
+
+/// One contact of a contact source.
+#[derive(Debug, Clone, Serialize)]
+pub struct SourceContact {
+    pub source: String,
+    #[serde(flatten)]
+    pub contact: vulcan_core::pim::vcard::Contact,
+}
+
+/// The sources of `kind` (calendars or contacts) to read: `source` alone
+/// (an error if it is unknown, of the other kind, or not readable), else
+/// every enabled one `guard` may read.
+fn readable_sources<'a>(
+    config: &'a VaultConfig,
+    guard: &impl PermissionGuard,
+    contacts: bool,
+    source: Option<&str>,
+) -> Result<Vec<&'a String>, AppError> {
+    let of_kind = |connector: IntegrationConnectorConfig| {
+        (connector == IntegrationConnectorConfig::Carddav) == contacts
+    };
+    let noun = if contacts { "contact" } else { "calendar" };
+    if let Some(source) = source {
+        let (name, _) = reference_routes(config)
+            .find(|(name, route)| name.as_str() == source && of_kind(route.connector))
+            .ok_or_else(|| AppError::operation(format!("no {noun} source named `{source}`")))?;
+        guard.check_source_read(name).map_err(AppError::operation)?;
+        return Ok(vec![name]);
+    }
+    Ok(reference_routes(config)
+        .filter(|(name, route)| {
+            route.enabled && of_kind(route.connector) && guard.check_source_read(name).is_ok()
+        })
+        .map(|(name, _)| name)
+        .collect())
+}
+
+/// Each UTF-8 resource text of source `name`'s replica.
+fn resource_texts(paths: &VaultPaths, name: &str) -> Result<Vec<String>, AppError> {
+    let Some(replica) = Replica::open_read_only(&replica_path(paths, name)) else {
+        return Ok(Vec::new());
+    };
+    Ok(replica
+        .resources()?
+        .into_iter()
+        .filter_map(|resource| String::from_utf8(resource.body).ok())
+        .collect())
+}
+
+/// The events (master and overrides) with UID `uid`, as the agenda reports
+/// it (so a disambiguated `<uid>#<digest>` works), in the readable calendar
+/// sources.
+pub fn find_events(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    guard: &impl PermissionGuard,
+    uid: &str,
+    source: Option<&str>,
+) -> Result<Vec<SourceEvent>, AppError> {
+    let mut found = Vec::new();
+    for name in readable_sources(config, guard, false, source)? {
+        for text in resource_texts(paths, name)? {
+            let (mut calendar, _) = project(&Document::parse(&text));
+            disambiguate_uids(&mut calendar);
+            found.extend(
+                calendar
+                    .events
+                    .into_iter()
+                    .filter(|event| event.uid.as_deref() == Some(uid))
+                    .map(|event| SourceEvent {
+                        source: name.clone(),
+                        event,
+                    }),
+            );
+        }
+    }
+    Ok(found)
+}
+
+fn contacts_of(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    guard: &impl PermissionGuard,
+    source: Option<&str>,
+) -> Result<Vec<SourceContact>, AppError> {
+    let mut contacts = Vec::new();
+    for name in readable_sources(config, guard, true, source)? {
+        for text in resource_texts(paths, name)? {
+            contacts.extend(
+                vulcan_core::pim::vcard::project(&Document::parse(&text))
+                    .contacts
+                    .into_iter()
+                    .map(|contact| SourceContact {
+                        source: name.clone(),
+                        contact,
+                    }),
+            );
+        }
+    }
+    Ok(contacts)
+}
+
+/// Contacts whose name, nickname, organization, email or phone contains
+/// `query` (case-insensitive; phone digits match ignoring punctuation), by
+/// display name, at most `limit`.
+pub fn search_contacts(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    guard: &impl PermissionGuard,
+    query: &str,
+    source: Option<&str>,
+    limit: usize,
+) -> Result<Vec<SourceContact>, AppError> {
+    let needle = query.trim().to_lowercase();
+    let digits: String = needle.chars().filter(char::is_ascii_digit).collect();
+    let mut matches: Vec<SourceContact> = contacts_of(paths, config, guard, source)?
+        .into_iter()
+        .filter(|row| {
+            let contact = &row.contact;
+            let texts = contact
+                .display_name()
+                .into_iter()
+                .chain(contact.nicknames.iter().cloned())
+                .chain(contact.organization.iter().cloned())
+                .chain(contact.emails.iter().map(|email| email.value.clone()));
+            let text_match = texts
+                .map(|text| text.to_lowercase())
+                .any(|text| needle.is_empty() || text.contains(&needle));
+            let phone_match = digits.len() >= 3
+                && contact.phones.iter().any(|phone| {
+                    phone
+                        .value
+                        .chars()
+                        .filter(char::is_ascii_digit)
+                        .collect::<String>()
+                        .contains(&digits)
+                });
+            text_match || phone_match
+        })
+        .collect();
+    matches.sort_by_key(|row| {
+        row.contact
+            .display_name()
+            .unwrap_or_default()
+            .to_lowercase()
+    });
+    matches.truncate(limit);
+    Ok(matches)
+}
+
+/// The contacts with UID `uid` in the readable contact sources.
+pub fn find_contact(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    guard: &impl PermissionGuard,
+    uid: &str,
+    source: Option<&str>,
+) -> Result<Vec<SourceContact>, AppError> {
+    Ok(contacts_of(paths, config, guard, source)?
+        .into_iter()
+        .filter(|row| row.contact.uid.as_deref() == Some(uid))
+        .collect())
+}
+
 /// A contact whose birthday falls on the asked-for day.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SourceBirthday {
@@ -296,6 +467,55 @@ mod tests {
             1000,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn events_and_contacts_are_found_in_readable_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path());
+        let mut config = VaultConfig::default();
+        config.integrations.routes.insert(
+            "talks".into(),
+            route(IntegrationConnectorConfig::Webcal, true),
+        );
+        config.integrations.routes.insert(
+            "people".into(),
+            route(IntegrationConnectorConfig::Carddav, true),
+        );
+        store(&paths, "talks", FEED);
+        store(
+            &paths,
+            "people",
+            "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:kim\r\nFN:Kim Lee\r\nORG:Example Co\r\nEMAIL:kim@example.invalid\r\nTEL:+49 (30) 1234-567\r\nEND:VCARD\r\nBEGIN:VCARD\r\nVERSION:4.0\r\nUID:ada\r\nFN:Ada\r\nEND:VCARD\r\n",
+        );
+        let all = guard(&paths, "unrestricted");
+
+        let agenda = agenda(&paths, &config, &[]);
+        let uid = agenda.occurrences[0].occurrence.uid.clone().unwrap();
+        let events = find_events(&paths, &config, &all, &uid, None).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].event.summary.as_deref(), Some("Lunch talk"));
+        assert!(find_events(&paths, &config, &all, &uid, Some("people")).is_err());
+
+        let names = |rows: Vec<SourceContact>| {
+            rows.into_iter()
+                .map(|row| row.contact.display_name().unwrap_or_default())
+                .collect::<Vec<_>>()
+        };
+        let search = |query: &str| search_contacts(&paths, &config, &all, query, None, 10).unwrap();
+        assert_eq!(names(search("example co")), ["Kim Lee"]);
+        assert_eq!(names(search("KIM@")), ["Kim Lee"]);
+        assert_eq!(names(search("301234")), ["Kim Lee"]);
+        assert_eq!(names(search("")), ["Ada", "Kim Lee"]);
+        assert_eq!(
+            names(find_contact(&paths, &config, &all, "ada", None).unwrap()),
+            ["Ada"]
+        );
+        let readonly = guard(&paths, "readonly");
+        assert!(search_contacts(&paths, &config, &readonly, "", None, 10)
+            .unwrap()
+            .is_empty());
+        assert!(find_contact(&paths, &config, &readonly, "ada", Some("people")).is_err());
     }
 
     #[test]

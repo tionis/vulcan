@@ -22,7 +22,7 @@ use vulcan_core::config::IntegrationConnectorConfig;
 use vulcan_core::{load_vault_config, PermissionGuard, VaultConfig, VaultPaths};
 
 use crate::output::print_json;
-use crate::{CalendarCommand, Cli, CliError, OutputFormat};
+use crate::{CalendarCommand, Cli, CliError, ContactCommand, OutputFormat};
 
 /// Calendar files larger than this are refused.
 const MAX_CALENDAR_BYTES: u64 = 32 * 1024 * 1024;
@@ -71,6 +71,23 @@ pub(crate) fn handle_calendar_command(
         CalendarCommand::Refresh { sources } => {
             let config = load_config(paths)?;
             refresh_sources(cli, paths, &config, sources)
+        }
+        CalendarCommand::Event { uid, source } => {
+            let guard = crate::selected_permission_guard(cli, paths)?;
+            let config = load_config(paths)?;
+            let events =
+                vulcan_app::pim::find_events(paths, &config, &guard, uid, source.as_deref())
+                    .map_err(CliError::operation)?;
+            if events.is_empty() {
+                return Err(CliError::operation(format!(
+                    "no event with UID `{uid}` in the readable calendar sources"
+                )));
+            }
+            if cli.output == OutputFormat::Json {
+                return print_json(&events);
+            }
+            print_events(&events);
+            Ok(())
         }
         CalendarCommand::Agenda {
             from,
@@ -498,4 +515,161 @@ fn describe_time(unix_seconds: u64) -> String {
             || unix_seconds.to_string(),
             |timestamp| format!("refreshed {}", timestamp.strftime("%Y-%m-%d %H:%M:%S UTC")),
         )
+}
+
+fn describe_date_value(value: &vulcan_core::pim::ical::DateValue) -> String {
+    use vulcan_core::pim::ical::DateValue;
+    match value {
+        DateValue::Date(date) => format!("{date} (all day)"),
+        DateValue::Floating(datetime) => format!("{datetime} (floating)"),
+        DateValue::Utc(instant) => instant.to_string(),
+        DateValue::Zoned { datetime, tzid } => format!("{datetime} {tzid}"),
+    }
+}
+
+/// `vulcan contact`: contacts from the vault's contact sources.
+pub(crate) fn handle_contact_command(
+    cli: &Cli,
+    paths: &VaultPaths,
+    command: &ContactCommand,
+) -> Result<(), CliError> {
+    let guard = crate::selected_permission_guard(cli, paths)?;
+    let config = load_config(paths)?;
+    let contacts = match command {
+        ContactCommand::Search {
+            query,
+            source,
+            limit,
+        } => vulcan_app::pim::search_contacts(
+            paths,
+            &config,
+            &guard,
+            query,
+            source.as_deref(),
+            (*limit).max(1),
+        )
+        .map_err(CliError::operation)?,
+        ContactCommand::Show { uid, source } => {
+            let found =
+                vulcan_app::pim::find_contact(paths, &config, &guard, uid, source.as_deref())
+                    .map_err(CliError::operation)?;
+            if found.is_empty() {
+                return Err(CliError::operation(format!(
+                    "no contact with UID `{uid}` in the readable contact sources"
+                )));
+            }
+            found
+        }
+    };
+    if cli.output == OutputFormat::Json {
+        return print_json(&contacts);
+    }
+    if contacts.is_empty() {
+        println!("No matching contacts.");
+    }
+    let detailed = matches!(command, ContactCommand::Show { .. });
+    for row in &contacts {
+        let contact = &row.contact;
+        let name = contact
+            .display_name()
+            .unwrap_or_else(|| "(unnamed)".to_string());
+        let email = contact
+            .emails
+            .first()
+            .map_or("", |email| email.value.as_str());
+        let phone = contact
+            .phones
+            .first()
+            .map_or("", |phone| phone.value.as_str());
+        if !detailed {
+            println!("{name}\t{email}\t{phone}\t[{}]", row.source);
+            continue;
+        }
+        println!("{name} [{}]", row.source);
+        if let Some(uid) = &contact.uid {
+            println!("  uid: {uid}");
+        }
+        if !contact.organization.is_empty() {
+            println!("  organization: {}", contact.organization.join(", "));
+        }
+        if let Some(title) = &contact.title {
+            println!("  title: {title}");
+        }
+        for (label, values) in [
+            ("email", &contact.emails),
+            ("phone", &contact.phones),
+            ("url", &contact.urls),
+        ] {
+            for value in values {
+                let kind = value
+                    .label
+                    .clone()
+                    .or_else(|| (!value.types.is_empty()).then(|| value.types.join(",")));
+                match kind {
+                    Some(kind) => println!("  {label} ({kind}): {}", value.value),
+                    None => println!("  {label}: {}", value.value),
+                }
+            }
+        }
+        if let Some(birthday) = &contact.birthday {
+            let month_day = format!(
+                "{:02}-{:02}",
+                birthday.month.unwrap_or(0),
+                birthday.day.unwrap_or(0)
+            );
+            match birthday.year {
+                Some(year) => println!("  birthday: {year}-{month_day}"),
+                None => println!("  birthday: --{month_day}"),
+            }
+        }
+        if let Some(note) = &contact.note {
+            println!("  note: {note}");
+        }
+    }
+    Ok(())
+}
+
+fn print_events(events: &[vulcan_app::pim::SourceEvent]) {
+    for row in events {
+        let event = &row.event;
+        let kind = if event.recurrence_id.is_some() {
+            "override"
+        } else if event.is_recurring() {
+            "series"
+        } else {
+            "event"
+        };
+        println!(
+            "{} [{}] ({kind})",
+            event.summary.as_deref().unwrap_or("(untitled)"),
+            row.source
+        );
+        if let Some(start) = &event.start {
+            println!("  start: {}", describe_date_value(start));
+        }
+        if let Some(end) = &event.end {
+            println!("  end: {}", describe_date_value(end));
+        }
+        for rule in &event.rrule {
+            println!("  repeats: {rule}");
+        }
+        if let Some(location) = &event.location {
+            println!("  location: {location}");
+        }
+        if let Some(status) = &event.status {
+            println!("  status: {status}");
+        }
+        if let Some(organizer) = &event.organizer {
+            println!("  organizer: {organizer}");
+        }
+        for attendee in &event.attendees {
+            println!(
+                "  attendee: {}",
+                attendee.name.as_deref().unwrap_or(&attendee.address)
+            );
+        }
+        if let Some(description) = &event.description {
+            println!("  {}", description.replace('\n', "\n  "));
+        }
+    }
 }
