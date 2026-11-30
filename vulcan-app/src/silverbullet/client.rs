@@ -91,6 +91,53 @@ impl HttpSpaceClient {
         })
     }
 
+    /// The space root above `space_url`: the longest path prefix whose
+    /// `/.ping` answers with `X-Server-Version`, as upstream
+    /// `sbShare.findSpaceRoot` probes. A `200` without the header fails
+    /// closed; `None` when no prefix answers.
+    ///
+    /// # Errors
+    ///
+    /// On transport or auth failures, or a prefix that answers like a server
+    /// that is not SilverBullet.
+    pub fn locate_space_root(&self) -> Result<Option<String>, SpaceError> {
+        let Some(path_start) = self.space_url.find("://").and_then(|scheme| {
+            self.space_url[scheme + 3..]
+                .find('/')
+                .map(|slash| scheme + 3 + slash)
+        }) else {
+            return Ok(None);
+        };
+        let origin = &self.space_url[..path_start];
+        let segments = self.space_url[path_start..]
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+            .collect::<Vec<_>>();
+        for length in (0..segments.len()).rev() {
+            let prefix = segments[..length]
+                .iter()
+                .fold(format!("{origin}/"), |prefix, segment| {
+                    format!("{prefix}{segment}/")
+                });
+            let url = format!("{prefix}.ping");
+            let response = self.send("ping", || self.request(Method::GET, &url))?;
+            match response.status() {
+                StatusCode::NOT_FOUND => {}
+                status if status.is_success() => {
+                    return if response.headers().contains_key("x-server-version") {
+                        Ok(Some(prefix))
+                    } else {
+                        Err(SpaceError::Protocol(format!(
+                            "`{prefix}` answered /.ping without `X-Server-Version`; it is not a SilverBullet 3 space root"
+                        )))
+                    };
+                }
+                _ => return Err(status_error("ping", &response)),
+            }
+        }
+        Ok(None)
+    }
+
     /// The normalized space URL, which identifies the space in route state.
     #[must_use]
     pub fn space_url(&self) -> &str {
@@ -212,6 +259,16 @@ impl SpaceApi for HttpSpaceClient {
     fn server_version(&self) -> Result<String, SpaceError> {
         let url = format!("{}.ping", self.space_url);
         let response = self.send("ping", || self.request(Method::GET, &url))?;
+        if response.status() == StatusCode::NOT_FOUND {
+            // Probably a page or folder URL: name the space root, but never
+            // switch to it, since route state is bound to `space_url`.
+            return Err(match self.locate_space_root()? {
+                Some(root) => SpaceError::Protocol(format!(
+                    "`space_url` is not a SilverBullet space root; the space is at `{root}` (set `space_url` to it and choose the folder with `remote_root`)"
+                )),
+                None => SpaceError::NotFound,
+            });
+        }
         if !response.status().is_success() {
             return Err(status_error("ping", &response));
         }
@@ -447,6 +504,37 @@ mod tests {
             .to_ascii_lowercase()
             .contains("authorization: bearer sb-token"));
         assert!(first.to_ascii_lowercase().contains("x-sync-mode: true"));
+    }
+
+    #[test]
+    fn a_page_url_names_the_space_root_above_it() {
+        let not_found = || response("404 Not Found", &[], b"");
+        let (url, requests) = serve(vec![
+            not_found(),
+            not_found(),
+            response("200 OK", &[("X-Server-Version", "3.0.0".into())], b"OK"),
+        ]);
+        let page = client(&format!("{url}/Garden/Roses"));
+        let Err(SpaceError::Protocol(message)) = page.server_version() else {
+            panic!("expected a hint");
+        };
+        assert!(
+            message.contains(&format!("the space is at `{url}/`")),
+            "{message}"
+        );
+        let requests = requests.lock().unwrap();
+        assert!(requests[0].starts_with("GET /notes/Garden/Roses/.ping "));
+        assert!(requests[1].starts_with("GET /notes/Garden/.ping "));
+        assert!(requests[2].starts_with("GET /notes/.ping "));
+        drop(requests);
+
+        // A prefix answering without the version header fails closed.
+        let (url, _) = serve(vec![not_found(), response("200 OK", &[], b"OK")]);
+        let folder = client(&format!("{url}/Garden"));
+        assert!(matches!(
+            folder.locate_space_root(),
+            Err(SpaceError::Protocol(_))
+        ));
     }
 
     #[test]

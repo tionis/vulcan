@@ -256,4 +256,16 @@ mod tests {
         let back = transform_inbound("n.md", &page, &mut Vec::new());
         assert_eq!(back, note);
     }
+
+    #[test]
+    fn share_frontmatter_passes_through_both_directions_untouched() {
+        // SilverBullet's sharing keys (and `share.hash`, which 3.0.0 still
+        // writes despite its changelog) are its own; Vulcan neither edits nor
+        // reads them.
+        let frontmatter = "---\nshare.uri: https://example.org/page.md\nshare.mode: push\nshare.hash: 7a1c\nshare:\n  transform: none\n---\n";
+        let remote = format!("{frontmatter}> **note** Hi\n");
+        let local = transform_inbound("A.md", &remote, &mut Vec::new());
+        assert!(local.starts_with(frontmatter), "{local}");
+        assert_eq!(transform_outbound("A.md", &local, &mut Vec::new()), remote);
+    }
 }

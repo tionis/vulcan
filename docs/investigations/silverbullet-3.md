@@ -34,6 +34,21 @@ SilverBullet-owned metadata it preserves byte-for-byte. Vulcan must not use thes
 bindings, because the repository constraints forbid sync markers in frontmatter. This point needs
 rechecking at the next pinned release.
 
+## The pinned HTTP file API, as the connector uses it
+
+Recorded 2026-11-30 against 3.0.0 (`0f9b90bb`, MIT); `vulcan-app/src/silverbullet/` implements exactly this and tests it against mock servers.
+
+- **Space URL.** A space lives at a URL prefix such as `https://host/notes/`. The connector normalizes it (`http` or `https`; no query, fragment, or credentials; a trailing `/`) and binds route state to it. `/.ping` and `/.fs` join under that prefix. When `/.ping` answers `404`, the connector probes each shorter prefix, longest first, as `sbShare.findSpaceRoot` does, and names the root it finds in the error instead of switching to it. A `200` without `X-Server-Version` fails closed.
+- **Auth.** `Authorization: Bearer <API token>` on every request, plus `X-Sync-Mode: true`. Tokens come from the environment variable a profile names and never appear in messages or debug output. Redirects are not followed.
+- **Version.** `GET /.ping` returns `X-Server-Version`; only patch releases of a reviewed series (`3.0.x`) are accepted (`silverbullet_incompatible` otherwise).
+- **Listing.** `GET /.fs` returns a JSON array of `{name, created, lastModified, contentType, size, perm}`, with `lastModified` in milliseconds. The connector bounds the body and refuses names that are absolute, contain `..`, `.`, empty segments, backslashes, or control characters.
+- **Paths.** Each path segment is percent-encoded with every non-alphanumeric byte escaped (so `.` becomes `%2E`); `/` separates segments.
+- **Files.** `GET /.fs/<path>` returns the bytes with `X-SilverBullet-Revision` or `ETag` (`"sha256:<hex>"`), `X-Content-Type`, and `X-Last-Modified`; the connector verifies the body hashes to the revision. `PUT` with `If-None-Match: *` creates only; `PUT` or `DELETE` with `If-Match: "sha256:<hex>"` replaces or removes only that revision.
+- **Statuses.** `401` refused token, `403` no write permission, `404` no such file, `412` precondition failed (the current revision may be reported), `3xx` refused, and `429` or `5xx` retried with `Retry-After` or jittered backoff up to the profile's `max_retries`.
+- **Conflict copies.** The server writes `<page>.conflicted-<sha8>.md` when it merges with conflicts; routes never select them.
+- **`Library/`.** `Library/Config`, `Library/Repository/Std`, `Library/Space Tree Outline`, and the rest of `Library/` hold configuration, bundled code, and scripts; routes leave the whole folder alone, as they do hidden files.
+- **`share.*` frontmatter.** SilverBullet's sharing keys (`share.uri`, `share.mode`, `share.transform`, and `share.hash`, see above) pass through every Vulcan transform byte for byte and are never read as Vulcan bindings; route state lives in Vulcan's operational state instead. Recheck the `share.hash` discrepancy at every re-pin.
+
 ## Integration options, ranked by value per effort
 
 ### A. Shared Git remote (recommended first; nearly no new code)
