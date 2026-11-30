@@ -675,6 +675,10 @@ if (__vulcanDeterministicStatic) {
       return typeof value === "function" ? value.bind(target) : value;
     }
   });
+  // A published page must come out the same on every build.
+  Math.random = () => {
+    throw new Error("DataviewJS static mode does not allow randomness via Math.random(); derive values from the notes instead.");
+  };
 }
 
 // A small DOM for scripts that build their output from elements, as
@@ -14109,6 +14113,7 @@ cpu_limit_ms = 25
                     "vault.events()".to_string(),
                     "wall-clock time via vault.events()",
                 ),
+                ("Math.random()".to_string(), "randomness via Math.random()"),
                 (
                     format!("host.exec({exec_argv})"),
                     "host execution via host.exec()",
