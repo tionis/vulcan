@@ -20506,6 +20506,94 @@
         ]
       },
       {
+        "about": "Inspect and expand iCalendar files",
+        "after_help": "Examples:\n  vulcan calendar inspect holidays.ics\n  vulcan calendar expand work.ics --from 2026-12-01 --to 2027-01-01\n  curl -s https://example.org/feed.ics | vulcan --output json calendar expand - --zone Europe/Berlin\n\nBoth commands read one file (or `-` for stdin) and use no vault, cache, or\nconfiguration. `expand` applies RRULE, RDATE, EXDATE, and overrides; floating\ntimes and all-day dates are placed in `--zone`, which defaults to the system zone.",
+        "name": "calendar",
+        "options": [],
+        "subcommands": [
+          {
+            "about": "Show the events, zones, and problems of an iCalendar file",
+            "name": "inspect",
+            "options": [
+              {
+                "help": "iCalendar (.ics) file, or `-` for stdin",
+                "id": "file",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "FILE"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "List the occurrences of an iCalendar file in a time window",
+            "name": "expand",
+            "options": [
+              {
+                "help": "iCalendar (.ics) file, or `-` for stdin",
+                "id": "file",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "FILE"
+                ]
+              },
+              {
+                "help": "Window start: a date (YYYY-MM-DD), a local date-time, or an RFC 3339 instant; default today",
+                "id": "from",
+                "long": "from",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "FROM"
+                ]
+              },
+              {
+                "help": "Window end (exclusive), in the same forms; default 30 days after --from",
+                "id": "to",
+                "long": "to",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "TO"
+                ]
+              },
+              {
+                "help": "IANA zone for dates, local times, and floating events; default the system zone",
+                "id": "zone",
+                "long": "zone",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "ZONE"
+                ]
+              },
+              {
+                "help": "Occurrences generated per recurring event before it is cut short",
+                "id": "series_limit",
+                "long": "series-limit",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "SERIES_LIMIT"
+                ]
+              }
+            ],
+            "subcommands": []
+          }
+        ]
+      },
+      {
         "about": "Show integrated command and concept documentation",
         "after_help": "Topics:\n  Commands: help query, help note get, help refactor\n  Concepts: help filters, help query-dsl, help mdbase, help getting-started, help examples\n\nExamples:\n  vulcan help\n  vulcan help query\n  vulcan help note get --output json\n  vulcan help --search graph",
         "name": "help",
