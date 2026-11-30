@@ -263,6 +263,7 @@ fn run_route_job(
     if context.cancellation.is_cancelled() {
         return Err("cancelled while waiting for the vault".to_string());
     }
+    let secrets = vulcan_app::integrations::run::route_secrets(&loaded.config, route_config);
     let report = run_outline_route(
         context.paths,
         &loaded.config,
@@ -275,7 +276,9 @@ fn run_route_job(
         &mut UnattendedRun,
         &|| context.cancellation.is_cancelled(),
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| {
+        vulcan_app::integrations::run::sanitize_route_message(error.message(), &secrets)
+    })?;
     let mut summary = format!("route `{route}`");
     if let Some(pull) = &report.pull {
         let _ = write!(
@@ -294,7 +297,10 @@ fn run_route_job(
         );
     }
     match report.stopped {
-        Some(reason) => Err(format!("{summary}; stopped: {reason}")),
+        Some(reason) => Err(format!(
+            "{summary}; stopped: {}",
+            vulcan_app::integrations::run::sanitize_route_message(&reason, &secrets)
+        )),
         None => Ok(summary),
     }
 }

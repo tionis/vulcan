@@ -58,6 +58,21 @@ pub struct RouteRunRecord {
     pub dry_run: bool,
     pub outcome: String,
     pub message: Option<String>,
+    /// What the run changed; absent for runs recorded before counts were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts: Option<RouteRunCounts>,
+}
+
+/// The changes one route run made, kept in its history instead of any
+/// remote content.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteRunCounts {
+    /// Notes and attachments the pull wrote, moved, archived, or deleted.
+    pub pull_changes: usize,
+    /// Documents and attachments the publish created, updated, moved,
+    /// uploaded, or archived.
+    pub publish_changes: usize,
+    pub conflicts: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,7 +92,17 @@ pub struct RouteRunLock {
 }
 
 impl RouteRunLock {
-    pub fn finish(mut self, outcome: &str, message: Option<String>) -> Result<(), AppError> {
+    pub fn finish(self, outcome: &str, message: Option<String>) -> Result<(), AppError> {
+        self.finish_with_counts(outcome, message, None)
+    }
+
+    /// Records the run's outcome with what it changed.
+    pub fn finish_with_counts(
+        mut self,
+        outcome: &str,
+        message: Option<String>,
+        counts: Option<RouteRunCounts>,
+    ) -> Result<(), AppError> {
         let now = unix_seconds()?;
         let completed_record = {
             let record = self.state.last_run.as_mut().ok_or_else(|| {
@@ -86,6 +111,7 @@ impl RouteRunLock {
             record.completed_unix_seconds = Some(now);
             record.outcome = outcome.to_string();
             record.message = message;
+            record.counts = counts;
             record.clone()
         };
         if outcome == "completed" {
@@ -244,6 +270,7 @@ pub fn begin_route_run(
         dry_run,
         outcome: "running".to_string(),
         message: None,
+        counts: None,
     });
     save_route_state(&state_path, &state)?;
     Ok(RouteRunLock {
@@ -521,6 +548,13 @@ fn validate_route(
         (
             "max_total_attachment_bytes",
             route.max_total_attachment_bytes,
+        ),
+        ("max_changes", route.max_changes),
+        (
+            "max_runtime_seconds",
+            route
+                .max_runtime_seconds
+                .map(|seconds| usize::try_from(seconds).unwrap_or(usize::MAX)),
         ),
     ] {
         if limit == Some(0) {

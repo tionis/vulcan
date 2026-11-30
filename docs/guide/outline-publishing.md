@@ -29,6 +29,8 @@ missing_policy = "archive" # retain | archive
 missing_archive = "Archive/Outline"
 stale_attachment_policy = "retain"
 max_documents = 5000
+max_runtime_seconds = 900 # stop before the next change after this long
+max_changes = 200 # refuse a live run that would change more than this
 schedule = "every 15m" # also @hourly, @daily, @weekly, every Nh, every Nd
 ```
 

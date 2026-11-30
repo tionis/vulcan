@@ -1676,8 +1676,10 @@ fn run_publish_command(
             permissions: cli.permissions.as_deref(),
             adoption_profile: None,
             route_permissions: None,
+            max_changes: None,
         },
         &mut hooks,
+        &|| false,
     )
     .map_err(CliError::operation)?;
     print_outline_publish_report(cli.output, &report, cli.verbosity(), cli.color)
@@ -3158,6 +3160,7 @@ fn run_pull_command(
             no_commit: *no_commit,
             permissions: cli.permissions.as_deref(),
             verbosity: cli.verbosity(),
+            max_changes: None,
         },
         &mut hooks,
         &|| false,

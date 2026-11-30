@@ -1499,6 +1499,8 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
         "integrations.routes.<name>.max_attachments",
         "integrations.routes.<name>.max_attachment_bytes",
         "integrations.routes.<name>.max_total_attachment_bytes",
+        "integrations.routes.<name>.max_runtime_seconds",
+        "integrations.routes.<name>.max_changes",
     ] {
         push(
             key,

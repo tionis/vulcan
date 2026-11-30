@@ -24469,6 +24469,104 @@ owner_device = "ci"
 }
 
 #[test]
+fn integration_run_stops_before_changes_beyond_the_route_budget() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    fs::create_dir_all(vault_root.join("Wiki")).expect("wiki folder");
+    fs::write(vault_root.join("Wiki/One.md"), "# One\n").expect("note");
+    fs::write(vault_root.join("Wiki/Two.md"), "# Two\n").expect("note");
+    run_scan(&vault_root);
+    // An empty collection: every selected note would be a create.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("mock Outline listener");
+    let address = listener.local_addr().expect("mock Outline address");
+    let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = std::sync::Arc::clone(&requests);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut request = [0_u8; 8192];
+            let read = stream.read(&mut request).unwrap_or(0);
+            let request = String::from_utf8_lossy(&request[..read]).to_string();
+            seen.lock()
+                .expect("requests")
+                .push(request.lines().next().unwrap_or("").to_string());
+            let body = r#"{"data":[],"pagination":{"total":0}}"#;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+        }
+    });
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        format!(
+            r#"
+[publish.outline.profiles.wiki]
+base_url = "http://{address}"
+collection_id = "collection"
+query = 'from notes where file.path starts_with "Wiki/"'
+token_env = "VULCAN_TEST_OUTLINE_TOKEN"
+max_retries = 0
+
+[integrations.routes.wiki]
+profile = "wiki"
+direction = "push"
+authority = "local"
+max_changes = 1
+"#
+        ),
+    )
+    .expect("Outline config");
+    let root = vault_root.to_str().expect("vault path should be utf-8");
+
+    let output = Command::cargo_bin("vulcan")
+        .expect("binary should build")
+        .env("VULCAN_TEST_OUTLINE_TOKEN", "test-outline-token")
+        .env_remove("VULCAN_RUNNER")
+        .args(["--vault", root, "integration", "run", "wiki"])
+        .assert()
+        .failure()
+        .get_output()
+        .clone();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("changes, more than"), "{stderr}");
+    assert!(stderr.contains("`max_changes = 1`"), "{stderr}");
+    assert!(
+        !requests
+            .lock()
+            .expect("requests")
+            .iter()
+            .any(|line| line.contains("documents.create")),
+        "nothing was published: {:?}",
+        requests.lock().expect("requests")
+    );
+
+    let status = Command::cargo_bin("vulcan")
+        .expect("binary should build")
+        .args([
+            "--vault",
+            root,
+            "--output",
+            "json",
+            "integration",
+            "status",
+            "wiki",
+        ])
+        .assert()
+        .success();
+    let status = parse_stdout_json(&status);
+    let last = &status["runtime"]["last_run"];
+    assert_eq!(last["outcome"], "failed", "{status}");
+    assert!(last["message"]
+        .as_str()
+        .expect("message")
+        .contains("max_changes"));
+    assert_eq!(last["counts"]["publish_changes"], 0, "{status}");
+}
+
+#[test]
 fn publish_outline_dry_run_reports_creates_without_remote_or_state_mutation() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
     let vault_root = temp_dir.path().join("vault");

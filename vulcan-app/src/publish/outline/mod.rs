@@ -21,9 +21,9 @@ pub use planner::{
     OutlineConflictSideState, OutlinePublishAction, OutlinePublishActionKind, OutlinePublishPlan,
 };
 pub use publisher::{
-    publish_outline, publish_outline_with_options_and_progress, publish_outline_with_progress,
-    OutlineAdoptedDocument, OutlinePublishOptions, OutlinePublishPhase, OutlinePublishProgress,
-    OutlinePublishProjection, OutlinePublishReport,
+    publish_outline, publish_outline_with_cancellation, publish_outline_with_options_and_progress,
+    publish_outline_with_progress, OutlineAdoptedDocument, OutlinePublishOptions,
+    OutlinePublishPhase, OutlinePublishProgress, OutlinePublishProjection, OutlinePublishReport,
 };
 pub use shared_bindings::{outline_shared_bindings_relative_path, OutlineSharedBindingsReport};
 pub use state::{

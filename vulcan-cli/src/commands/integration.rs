@@ -5,7 +5,7 @@ use crate::output::{render_table_for, Cell};
 use crate::{AnsiPalette, OutputFormat};
 use std::fmt::Write as _;
 use vulcan_app::integrations::{
-    IntegrationRouteView, RouteDiagnostic, RouteDiagnosticSeverity, RouteRunRecord,
+    IntegrationRouteView, RouteDiagnostic, RouteDiagnosticSeverity, RouteRunCounts, RouteRunRecord,
     RouteRuntimeState,
 };
 use vulcan_core::config::{
@@ -68,6 +68,23 @@ fn run_label(run: &RouteRunRecord) -> String {
     );
     if run.dry_run {
         label.push_str(" (dry run)");
+    }
+    if let Some(counts) = run
+        .counts
+        .filter(|counts| *counts != RouteRunCounts::default())
+    {
+        let mut parts = Vec::new();
+        if counts.pull_changes > 0 {
+            parts.push(format!("{} pulled", counts.pull_changes));
+        }
+        if counts.publish_changes > 0 {
+            parts.push(format!("{} published", counts.publish_changes));
+        }
+        if counts.conflicts > 0 {
+            parts.push(format!("{} conflict(s)", counts.conflicts));
+        }
+        label.push_str(", ");
+        label.push_str(&parts.join(", "));
     }
     label
 }
@@ -424,6 +441,7 @@ mod tests {
             dry_run,
             outcome: outcome.to_string(),
             message: (outcome == "failed").then(|| "Outline refused the token".to_string()),
+            counts: None,
         };
         RouteRuntimeState {
             version: 1,
@@ -432,6 +450,22 @@ mod tests {
             last_successful_unix_seconds: Some(now - 90_000),
             history: Vec::new(),
         }
+    }
+
+    #[test]
+    fn run_labels_say_what_the_run_changed() {
+        let mut state = runtime("completed", false);
+        let run = state.last_run.as_mut().expect("run");
+        run.counts = Some(RouteRunCounts {
+            pull_changes: 3,
+            publish_changes: 1,
+            conflicts: 0,
+        });
+        let label = run_label(run);
+        assert!(label.starts_with("completed "), "{label}");
+        assert!(label.ends_with(", 3 pulled, 1 published"), "{label}");
+        run.counts = Some(RouteRunCounts::default());
+        assert!(!run_label(run).contains(','));
     }
 
     fn plain() -> AnsiPalette {

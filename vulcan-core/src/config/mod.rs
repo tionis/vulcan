@@ -2870,6 +2870,15 @@ pub struct IntegrationRouteConfig {
     pub max_attachments: Option<usize>,
     pub max_attachment_bytes: Option<usize>,
     pub max_total_attachment_bytes: Option<usize>,
+    /// Wall-clock limit for one live or dry run of the route; a run that
+    /// exceeds it stops before its next change, and the next run continues.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_runtime_seconds: Option<u64>,
+    /// Total-work budget: a live run whose pull would write, or whose publish
+    /// would change, more than this many notes, documents, or attachments
+    /// stops before applying, so a mass change waits for a deliberate run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_changes: Option<usize>,
     #[serde(default = "default_true")]
     pub enabled: bool,
     pub schedule: Option<String>,
@@ -2916,6 +2925,8 @@ impl Default for IntegrationRouteConfig {
             max_attachments: None,
             max_attachment_bytes: None,
             max_total_attachment_bytes: None,
+            max_runtime_seconds: None,
+            max_changes: None,
             enabled: true,
             schedule: None,
             owner_device: None,

@@ -11,9 +11,9 @@ use super::publication::{
 use super::{begin_route_run, ensure_publish_profile_owner, ensure_route_owner, validate_routes};
 use crate::commit::AutoCommitPolicy;
 use crate::publish::outline::{
-    provision_outline_profile_collection, publish_outline_with_options_and_progress,
-    HttpOutlineClient, OutlineCollectionCreate, OutlineCollectionProvisionReport,
-    OutlineConflictPolicy, OutlinePublishOptions, OutlinePublishProgress, OutlinePublishReport,
+    provision_outline_profile_collection, publish_outline_with_cancellation, HttpOutlineClient,
+    OutlineCollectionCreate, OutlineCollectionProvisionReport, OutlineConflictPolicy,
+    OutlinePublishOptions, OutlinePublishProgress, OutlinePublishReport,
 };
 use crate::pull::outline::{
     load_outline_pulled_bindings, parse_outline_adoption_map,
@@ -27,7 +27,7 @@ use crate::AppError;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use vulcan_core::config::{
     IntegrationMissingPolicyConfig, IntegrationRouteAuthorityConfig, IntegrationRouteConfig,
     IntegrationRouteDirectionConfig, OutlinePublishProfileConfig,
@@ -159,6 +159,9 @@ pub struct OutlinePullRequest<'a> {
     /// The permission profile the caller selected.
     pub permissions: Option<&'a str>,
     pub verbosity: Verbosity,
+    /// Refuse a live pull that would write more than this many notes and
+    /// attachments; see [`work_budget_error`].
+    pub max_changes: Option<usize>,
 }
 
 /// Runs an Outline pull. A live pull that meets conflicts nobody decided
@@ -182,6 +185,7 @@ pub fn run_outline_pull(
         no_commit,
         permissions,
         verbosity,
+        max_changes,
     } = request;
     let profile_config = outline_profile(config, profile)?;
     let collection_id = required_profile_field(
@@ -223,6 +227,16 @@ pub fn run_outline_pull(
         );
     }
     let plan = pull(true, &conflict_policy, &options, &|_| Ok(()), &mut |_| {})?;
+    if let Some(error) = work_budget_error(
+        "pull",
+        plan.actions
+            .iter()
+            .filter(|action| writes(action.kind))
+            .count(),
+        max_changes,
+    ) {
+        return Err(error);
+    }
     if plan.conflicts > 0 {
         if !review {
             return Ok(plan);
@@ -295,6 +309,53 @@ fn authorize_planned_writes(
     Ok(())
 }
 
+/// The refusal of a live step that would make more changes than the
+/// route's `max_changes` allows.
+#[must_use]
+pub fn work_budget_error(step: &str, changes: usize, max: Option<usize>) -> Option<AppError> {
+    let max = max?;
+    (changes > max).then(|| {
+        AppError::operation_with_code(
+            "work_budget_exceeded",
+            format!(
+                "the {step} would make {changes} changes, more than the route's `max_changes = {max}`; review them with `vulcan integration plan`, then raise `max_changes` or run the step by hand"
+            ),
+        )
+    })
+}
+
+/// How many remote changes a publish plan makes.
+#[must_use]
+pub fn publish_changes(report: &OutlinePublishReport) -> usize {
+    use crate::publish::outline::OutlinePublishActionKind as Kind;
+    report
+        .plan
+        .actions
+        .iter()
+        .filter(|action| {
+            matches!(
+                action.kind,
+                Kind::Create
+                    | Kind::Update
+                    | Kind::Move
+                    | Kind::UpdateAndMove
+                    | Kind::UploadAttachment
+                    | Kind::Archive
+            )
+        })
+        .count()
+}
+
+/// How many local writes a pull plan or report makes.
+#[must_use]
+pub fn pull_changes(report: &OutlinePullReport) -> usize {
+    report
+        .actions
+        .iter()
+        .filter(|action| writes(action.kind))
+        .count()
+}
+
 fn writes(kind: OutlinePullActionKind) -> bool {
     matches!(
         kind,
@@ -365,6 +426,8 @@ pub struct OutlinePublishRequest<'a> {
     pub adoption_profile: Option<&'a str>,
     /// The integration route's own `permissions`.
     pub route_permissions: Option<&'a str>,
+    /// Refuse a live publish that would make more remote changes than this.
+    pub max_changes: Option<usize>,
 }
 
 /// Runs an Outline publish. A publish that meets conflicts nobody chose to
@@ -375,6 +438,7 @@ pub fn run_outline_publish(
     config: &VaultConfig,
     request: &OutlinePublishRequest<'_>,
     hooks: &mut dyn OutlineRunHooks,
+    is_cancelled: &dyn Fn() -> bool,
 ) -> Result<OutlinePublishReport, AppError> {
     let profile = request.profile;
     let profile_config = outline_profile(config, profile)?;
@@ -501,7 +565,7 @@ pub fn run_outline_publish(
     };
     let publish =
         |dry_run: bool, policy: &OutlineConflictPolicy, hooks: &mut dyn OutlineRunHooks| {
-            publish_outline_with_options_and_progress(
+            publish_outline_with_cancellation(
                 paths,
                 &client,
                 profile,
@@ -511,8 +575,19 @@ pub fn run_outline_publish(
                 policy,
                 &publish_options,
                 |event| hooks.publish_progress(event),
+                is_cancelled,
             )
         };
+    if !request.dry_run && request.max_changes.is_some() {
+        let planned = publish(true, &conflict_policy, &mut UnattendedRun)?;
+        if let Some(error) = work_budget_error(
+            "publication",
+            publish_changes(&planned),
+            request.max_changes,
+        ) {
+            return Err(error);
+        }
+    }
     let mut report = publish(request.dry_run, &conflict_policy, hooks)?;
     if request.review && report.conflicts > 0 {
         if let Some(paths_to_overwrite) = hooks.review_publish_conflicts(&report)? {
@@ -610,6 +685,19 @@ pub struct RouteRunReport {
     pub steps: Vec<RouteStep>,
 }
 
+impl RouteRunReport {
+    /// What the run changed, for the route's history.
+    #[must_use]
+    pub fn counts(&self) -> super::RouteRunCounts {
+        super::RouteRunCounts {
+            pull_changes: self.pull.as_ref().map_or(0, pull_changes),
+            publish_changes: self.publish.as_ref().map_or(0, publish_changes),
+            conflicts: self.pull.as_ref().map_or(0, |pull| pull.conflicts)
+                + self.publish.as_ref().map_or(0, |publish| publish.conflicts),
+        }
+    }
+}
+
 /// The route and the pieces of its configuration a run needs.
 pub struct ConfiguredOutlineRoute<'a> {
     pub route: &'a IntegrationRouteConfig,
@@ -681,7 +769,12 @@ pub fn run_outline_route(
         stopped: None,
         steps: Vec::new(),
     };
-    let result = run_route_steps(
+    let deadline = route
+        .max_runtime_seconds
+        .map(|seconds| Instant::now() + Duration::from_secs(seconds));
+    let past_deadline = || deadline.is_some_and(|deadline| Instant::now() >= deadline);
+    let stop = || is_cancelled() || past_deadline();
+    let mut result = run_route_steps(
         paths,
         config,
         name,
@@ -689,18 +782,94 @@ pub fn run_outline_route(
         destination,
         request,
         hooks,
-        is_cancelled,
+        &stop,
         &mut report,
     );
+    if past_deadline() {
+        let limit = route.max_runtime_seconds.unwrap_or_default();
+        let message = format!(
+            "the run exceeded the route's `max_runtime_seconds = {limit}` and stopped; finished changes are recorded and the next run continues"
+        );
+        match &mut result {
+            Err(_) => result = Err(AppError::operation_with_code("timed_out", message)),
+            Ok(()) if report.stopped.is_some() => report.stopped = Some(message),
+            Ok(()) => {}
+        }
+    }
     if let Some(run_lock) = run_lock {
+        let secrets = route_secrets(config, route);
         let (outcome, message) = match (&result, &report.stopped) {
             (Err(error), _) => ("failed", Some(error.message().to_string())),
             (Ok(()), Some(stopped)) => ("failed", Some(stopped.clone())),
             (Ok(()), None) => ("completed", None),
         };
-        run_lock.finish(outcome, message)?;
+        run_lock.finish_with_counts(
+            outcome,
+            message.map(|message| sanitize_route_message(&message, &secrets)),
+            Some(report.counts()),
+        )?;
     }
     result.map(|()| report)
+}
+
+/// The secret values a route's messages must never contain: the token its
+/// Outline profile reads from the environment.
+#[must_use]
+pub fn route_secrets(config: &VaultConfig, route: &IntegrationRouteConfig) -> Vec<String> {
+    config
+        .publish
+        .outline
+        .profiles
+        .get(&route.profile)
+        .and_then(|profile| profile.token_env.as_deref())
+        .and_then(|name| std::env::var(name).ok())
+        .filter(|token| !token.trim().is_empty())
+        .into_iter()
+        .collect()
+}
+
+const MAX_ROUTE_MESSAGE_CHARS: usize = 600;
+
+/// A route message safe to keep in run history and schedule ledgers: known
+/// secrets and bearer credentials are redacted, query strings (which carry
+/// signed attachment URLs) are dropped, and the text is cut to a bounded
+/// length so a remote body quoted in an error cannot fill the history.
+#[must_use]
+pub fn sanitize_route_message(message: &str, secrets: &[String]) -> String {
+    let mut text = message.to_string();
+    for secret in secrets.iter().filter(|secret| secret.len() >= 4) {
+        text = text.replace(secret.as_str(), "[redacted]");
+    }
+    let mut sanitized = String::with_capacity(text.len());
+    let mut words = text.split_inclusive(char::is_whitespace).peekable();
+    while let Some(word) = words.next() {
+        let bare = word.trim_end();
+        if bare.eq_ignore_ascii_case("bearer") {
+            sanitized.push_str(word);
+            if let Some(next) = words.next() {
+                sanitized.push_str("[redacted]");
+                sanitized.push_str(&next[next.trim_end().len()..]);
+            }
+            continue;
+        }
+        match (bare.contains("://"), bare.find('?')) {
+            (true, Some(query)) => {
+                sanitized.push_str(&bare[..query]);
+                sanitized.push_str("?[redacted]");
+                sanitized.push_str(&word[bare.len()..]);
+            }
+            _ => sanitized.push_str(word),
+        }
+    }
+    if sanitized.chars().count() > MAX_ROUTE_MESSAGE_CHARS {
+        let cut = sanitized
+            .char_indices()
+            .nth(MAX_ROUTE_MESSAGE_CHARS)
+            .map_or(sanitized.len(), |(index, _)| index);
+        sanitized.truncate(cut);
+        sanitized.push('…');
+    }
+    sanitized
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -748,6 +917,7 @@ fn run_route_steps(
                         no_commit: request.no_commit,
                         permissions: request.permissions,
                         verbosity: request.verbosity,
+                        max_changes: route.max_changes,
                     },
                     hooks,
                     is_cancelled,
@@ -775,9 +945,11 @@ fn run_route_steps(
                         permissions: request.permissions,
                         adoption_profile: Some(name),
                         route_permissions: route.permissions.as_deref(),
+                        max_changes: route.max_changes,
                         ..OutlinePublishRequest::default()
                     },
                     hooks,
+                    is_cancelled,
                 )?;
                 let conflicts = publish.conflicts;
                 report.publish = Some(publish);
@@ -791,4 +963,39 @@ fn run_route_steps(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn route_messages_lose_secrets_signed_urls_and_length() {
+        let secrets = vec!["ol_api_SECRET123".to_string()];
+        let message = sanitize_route_message(
+            "Outline API returned 401 for token ol_api_SECRET123 with Authorization: Bearer abc.def at https://outline.example/api/attachments.redirect?id=1&signature=xyz now",
+            &secrets,
+        );
+        assert!(!message.contains("SECRET123"), "{message}");
+        assert!(!message.contains("abc.def"), "{message}");
+        assert!(!message.contains("signature=xyz"), "{message}");
+        assert!(message.contains("Bearer [redacted] at"), "{message}");
+        assert!(
+            message.contains("https://outline.example/api/attachments.redirect?[redacted] now"),
+            "{message}"
+        );
+
+        let long = sanitize_route_message(&"remote body ".repeat(200), &[]);
+        assert_eq!(long.chars().count(), MAX_ROUTE_MESSAGE_CHARS + 1);
+        assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn work_budgets_refuse_only_runs_over_the_limit() {
+        assert!(work_budget_error("pull", 50, None).is_none());
+        assert!(work_budget_error("pull", 5, Some(5)).is_none());
+        let error = work_budget_error("publication", 6, Some(5)).expect("over budget");
+        assert_eq!(error.code(), Some("work_budget_exceeded"));
+        assert!(error.message().contains("would make 6 changes"));
+    }
 }

@@ -148,7 +148,7 @@ where
     )
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
 pub fn publish_outline_with_options_and_progress<F>(
     paths: &VaultPaths,
     api: &dyn OutlineApi,
@@ -158,7 +158,41 @@ pub fn publish_outline_with_options_and_progress<F>(
     dry_run: bool,
     conflict_policy: &OutlineConflictPolicy,
     options: &OutlinePublishOptions,
+    on_progress: F,
+) -> Result<OutlinePublishReport, AppError>
+where
+    F: FnMut(&OutlinePublishProgress),
+{
+    publish_outline_with_cancellation(
+        paths,
+        api,
+        profile,
+        collection_id,
+        publication,
+        dry_run,
+        conflict_policy,
+        options,
+        on_progress,
+        &|| false,
+    )
+}
+
+/// [`publish_outline_with_options_and_progress`] that stops before its next
+/// remote change once `is_cancelled` returns true. Every finished change is
+/// already recorded in the profile's state, so the next run continues where
+/// this one stopped.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub fn publish_outline_with_cancellation<F>(
+    paths: &VaultPaths,
+    api: &dyn OutlineApi,
+    profile: &str,
+    collection_id: &str,
+    publication: &OutlinePublicationPlan,
+    dry_run: bool,
+    conflict_policy: &OutlineConflictPolicy,
+    options: &OutlinePublishOptions,
     mut on_progress: F,
+    is_cancelled: &dyn Fn() -> bool,
 ) -> Result<OutlinePublishReport, AppError>
 where
     F: FnMut(&OutlinePublishProgress),
@@ -293,6 +327,7 @@ where
         );
     }
     for (index, document) in publication.documents.iter().enumerate() {
+        ensure_publish_not_cancelled(is_cancelled)?;
         emit_progress(
             &mut on_progress,
             OutlinePublishPhase::ReconcilingDocuments,
@@ -474,6 +509,7 @@ where
         );
     }
     for (index, attachment) in publication.attachments.iter().enumerate() {
+        ensure_publish_not_cancelled(is_cancelled)?;
         emit_progress(
             &mut on_progress,
             OutlinePublishPhase::UploadingAttachments,
@@ -626,6 +662,7 @@ where
         );
     }
     for (index, document) in publication.documents.iter().enumerate() {
+        ensure_publish_not_cancelled(is_cancelled)?;
         emit_progress(
             &mut on_progress,
             OutlinePublishPhase::UpdatingDocuments,
@@ -729,6 +766,7 @@ where
         );
     }
     for (index, (source_identity, remote_id, source_path)) in archives.into_iter().enumerate() {
+        ensure_publish_not_cancelled(is_cancelled)?;
         emit_progress(
             &mut on_progress,
             OutlinePublishPhase::ArchivingDocuments,
@@ -1098,6 +1136,16 @@ fn resolve_adoption_remote(
             candidate.local_path, candidate.remote_document_id
         ))),
     }
+}
+
+fn ensure_publish_not_cancelled(is_cancelled: &dyn Fn() -> bool) -> Result<(), AppError> {
+    if is_cancelled() {
+        return Err(AppError::operation_with_code(
+            "cancelled",
+            "Outline publication was cancelled; the changes it finished are recorded, and the next run continues from there",
+        ));
+    }
+    Ok(())
 }
 
 fn emit_progress(

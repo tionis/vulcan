@@ -132,7 +132,11 @@ missing_policy = "archive"
 missing_archive = "Archive/Outline"
 schedule = "every 15m"
 owner_device = "<device id from `vulcan device show`>"
+max_runtime_seconds = 900   # stop a run before its next change after 15 minutes
+max_changes = 200           # refuse a live run that would change more than this
 ```
+
+Each live run is bounded. `max_runtime_seconds` stops a run (direct or scheduled) before its next note write or remote change once the time is up; every finished change is already recorded, so the next run continues. `max_changes` is a total-work budget: a live pull that would write, or a publish that would create, update, move, upload, or archive more than that many notes, documents, or attachments stops before applying anything, so a mass change waits for someone to look at `vulcan integration plan` and raise the budget. Outline requests retry with jittered exponential backoff, honor `Retry-After` up to 60 seconds, and give up after the profile's `max_retries`. Route history (`vulcan integration status`) records each run's outcome and how many changes it made, never remote content: messages drop the profile's token, bearer credentials, and URL query strings, and are cut to 600 characters. Only one run of a route happens at a time.
 
 Shared configuration contains non-secret topology and policy. Device-local endpoint overrides, executable paths, and credential environment-variable names may live in ignored local or daemon configuration. Credential values stay in environment variables or a device secret store and must never be logged.
 
