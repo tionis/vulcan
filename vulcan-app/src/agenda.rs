@@ -231,24 +231,7 @@ pub fn build_vault_agenda_for(
             .collect();
     }
 
-    let today_text = today.to_string();
-    agenda.events = vulcan_core::list_daily_note_events(paths, &today_text, &today_text)
-        .map_err(AppError::operation)?
-        .into_iter()
-        .filter(|note| guard.check_read_path(&note.path).is_ok())
-        .flat_map(|note| note.events)
-        .map(|event| AgendaEvent {
-            time: (event.start_time != "all-day").then_some(event.start_time),
-            title: event.title,
-            source: None,
-        })
-        .collect();
-    agenda
-        .events
-        .extend(source_events(paths, &config, guard, today, &settings));
-    agenda
-        .events
-        .sort_by(|left, right| left.time.cmp(&right.time));
+    agenda.events = day_events(paths, &config, guard, today, &settings)?;
     // Contact sources are device-local replicas; an unreadable one only
     // leaves birthdays out.
     agenda.birthdays = crate::pim::birthdays_on(paths, &config, guard, today).unwrap_or_default();
@@ -260,6 +243,33 @@ pub fn build_vault_agenda_for(
         .and_then(|path| std::fs::read_to_string(paths.vault_root().join(path)).ok())
         .map(|text| crate::inbox::count_inbox_entries(&text, config.inbox.heading.as_deref()));
     Ok(agenda)
+}
+
+/// Events written in `day`'s daily note, then `day`'s events from the
+/// calendar sources `guard` may read, in time order.
+fn day_events(
+    paths: &VaultPaths,
+    config: &vulcan_core::VaultConfig,
+    guard: &ProfilePermissionGuard,
+    day: Date,
+    settings: &ReminderSettings,
+) -> Result<Vec<AgendaEvent>, AppError> {
+    let day_text = day.to_string();
+    let mut events: Vec<AgendaEvent> =
+        vulcan_core::list_daily_note_events(paths, &day_text, &day_text)
+            .map_err(AppError::operation)?
+            .into_iter()
+            .filter(|note| guard.check_read_path(&note.path).is_ok())
+            .flat_map(|note| note.events)
+            .map(|event| AgendaEvent {
+                time: (event.start_time != "all-day").then_some(event.start_time),
+                title: event.title,
+                source: None,
+            })
+            .collect();
+    events.extend(source_events(paths, config, guard, day, settings));
+    events.sort_by(|left, right| left.time.cmp(&right.time));
+    Ok(events)
 }
 
 /// Today's events from the calendar sources `guard` may read. A source that

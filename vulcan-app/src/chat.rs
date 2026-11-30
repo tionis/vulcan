@@ -1343,6 +1343,28 @@ fn day_phrase(day: Date, today: Date, relative: &str, on: &str) -> String {
 }
 
 /// The sections of one vault's agenda, each after a blank line.
+/// One agenda task as a bullet: its title, date, and slipping marks.
+fn agenda_task_line(task: &crate::agenda::AgendaTask, today: Date) -> String {
+    let when = if task.date.is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", friendly_task_date(&task.date, today))
+    };
+    let mut notes = Vec::new();
+    if task.days_late >= crate::agenda::SLIPPING_AFTER_DAYS {
+        notes.push(format!("{} days late", task.days_late));
+    }
+    if task.postponed >= crate::agenda::POSTPONED_MARK {
+        notes.push(format!("postponed {}×", task.postponed));
+    }
+    let notes = if notes.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", notes.join(", "))
+    };
+    format!("• {}{when}{notes}", task.title)
+}
+
 fn push_agenda_sections(
     lines: &mut Vec<String>,
     agenda: &crate::agenda::VaultAgenda,
@@ -1350,26 +1372,7 @@ fn push_agenda_sections(
     today: Date,
 ) {
     let when = day_phrase(day, today, "", "on");
-    let task_line = |task: &crate::agenda::AgendaTask| {
-        let when = if task.date.is_empty() {
-            String::new()
-        } else {
-            format!(" · {}", friendly_task_date(&task.date, today))
-        };
-        let mut notes = Vec::new();
-        if task.days_late >= crate::agenda::SLIPPING_AFTER_DAYS {
-            notes.push(format!("{} days late", task.days_late));
-        }
-        if task.postponed >= crate::agenda::POSTPONED_MARK {
-            notes.push(format!("postponed {}×", task.postponed));
-        }
-        let notes = if notes.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", notes.join(", "))
-        };
-        format!("• {}{when}{notes}", task.title)
-    };
+    let task_line = |task: &crate::agenda::AgendaTask| agenda_task_line(task, today);
     let mut section = |title: String, items: Vec<String>| {
         if !items.is_empty() {
             lines.push(String::new());
