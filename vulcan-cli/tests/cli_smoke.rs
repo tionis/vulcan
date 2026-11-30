@@ -11364,6 +11364,39 @@ fn dataview_query_json_output_evaluates_dql_strings() {
 }
 
 #[test]
+fn dataview_query_reads_now_and_today_from_the_fixed_clock() {
+    // DQL and Bases expressions read the same clock as the rest of Vulcan,
+    // so VULCAN_FIXED_NOW pins `now`, `today`, and `date(today)` too.
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    copy_fixture_vault("dataview", &vault_root);
+    run_scan(&vault_root);
+
+    let assert = Command::cargo_bin("vulcan")
+        .expect("binary should build")
+        .env("VULCAN_FIXED_NOW", "2001-02-03T04:05:00Z")
+        .env("TZ", "UTC")
+        .args([
+            "--vault",
+            vault_root
+                .to_str()
+                .expect("vault path should be valid utf-8"),
+            "--output",
+            "json",
+            "dataview",
+            "query",
+            r#"TABLE WITHOUT ID dateformat(now(), "yyyy-MM-dd HH:mm") AS now, dateformat(today(), "yyyy-MM-dd") AS today, dateformat(date(today), "yyyy-MM-dd") AS shortcut FROM "Projects" LIMIT 1"#,
+        ])
+        .assert()
+        .success();
+    let json = parse_stdout_json(&assert);
+
+    assert_eq!(json["rows"][0]["now"], "2001-02-03 04:05", "{json}");
+    assert_eq!(json["rows"][0]["today"], "2001-02-03", "{json}");
+    assert_eq!(json["rows"][0]["shortcut"], "2001-02-03", "{json}");
+}
+
+#[test]
 fn dataview_query_json_output_surfaces_unsupported_dql_diagnostics() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
     let vault_root = temp_dir.path().join("vault");

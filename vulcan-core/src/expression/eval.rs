@@ -57,7 +57,7 @@ impl<'a> EvalContext<'a> {
         Self {
             note,
             formulas,
-            now_ms: now_millis(),
+            now_ms: crate::current_utc_timestamp_ms(),
             time_zone: DataviewTimeZone::default(),
             locals: BTreeMap::new(),
             note_lookup: None,
@@ -928,13 +928,6 @@ pub fn number_to_value(n: f64) -> Value {
         return Value::Number(serde_json::Number::from(n as i64));
     }
     serde_json::Number::from_f64(n).map_or(Value::Null, Value::Number)
-}
-
-#[allow(clippy::cast_possible_truncation)]
-fn now_millis() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
 }
 
 #[cfg(test)]
