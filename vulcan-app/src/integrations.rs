@@ -1397,7 +1397,9 @@ fn validate_route_owner_devices(config: &VaultConfig, diagnostics: &mut Vec<Rout
             .values()
             .any(|profile| profile.owner_device.is_some());
     for (name, route) in &config.integrations.routes {
-        if !route.enabled || route.owner_device.is_some() {
+        // Reference sources refresh a per-device replica and publish nothing,
+        // so every device running them is intended.
+        if !route.enabled || route.owner_device.is_some() || route.connector.is_reference_source() {
             continue;
         }
         let reason = if route.schedule.is_some() {
