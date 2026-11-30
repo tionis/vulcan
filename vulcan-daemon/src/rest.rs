@@ -2927,6 +2927,7 @@ profile = "wiki"
 direction = "push"
 authority = "local"
 webhook_secret_env = "{secret_variable}"
+webhook_debounce_seconds = 1
 "#
                 ),
             )
@@ -2950,20 +2951,18 @@ webhook_secret_env = "{secret_variable}"
         let (status, _) = get(&served, &served.token, "/notes/integrations/routes").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
 
-        let webhook = |signature: Option<String>, id: &str| {
+        let body = br#"{"event":"documents.update"}"#;
+        let webhook_with = |signature: Option<String>, id: &str, body: &'static [u8]| {
             let mut request = HttpRequest::builder()
                 .method(Method::POST)
                 .uri(format!("/{id}/integrations/routes/wiki/webhook"));
             if let Some(signature) = signature {
                 request = request.header("Outline-Signature", signature);
             }
-            crate::http::companion_router(served.state.clone()).oneshot(
-                request
-                    .body(Body::from(r#"{"event":"documents.update"}"#))
-                    .unwrap(),
-            )
+            crate::http::companion_router(served.state.clone())
+                .oneshot(request.body(Body::from(body)).unwrap())
         };
-        let body = br#"{"event":"documents.update"}"#;
+        let webhook = |signature: Option<String>, id: &str| webhook_with(signature, id, body);
         // Without a signature, with the wrong secret, or for a vault that
         // does not exist, the refusal is the same.
         for (signature, id) in [
@@ -2974,6 +2973,26 @@ webhook_secret_env = "{secret_variable}"
             let response = webhook(signature, id).await.unwrap();
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         }
+        assert!(!served.state.route_triggers.is_running("notes", "wiki"));
+
+        // Loop prevention: an Outline event that cannot need a run, here
+        // one for another collection, is accepted and starts nothing.
+        let elsewhere: &'static [u8] = br#"{"event":"documents.update","payload":{"id":"d","model":{"id":"d","collectionId":"other","text":"x"}}}"#;
+        let response = webhook_with(
+            Some(webhook_signature(b"hook-secret", elsewhere)),
+            "notes",
+            elsewhere,
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let ignored: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ignored["run"], "ignored", "{ignored}");
         assert!(!served.state.route_triggers.is_running("notes", "wiki"));
 
         // A signed webhook needs no bearer token or protocol header.
@@ -2988,6 +3007,12 @@ webhook_secret_env = "{secret_variable}"
         )
         .unwrap();
         assert_eq!(accepted["route"], "wiki");
+        // A second webhook during the one-second quiet period joins the
+        // same run instead of queueing another.
+        let response = webhook(Some(webhook_signature(b"hook-secret", body)), "notes")
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
         // The run fails at once (the profile's token is unset) and its
         // outcome lands in the route's history.
         let mut last_run = Value::Null;
@@ -3002,6 +3027,16 @@ webhook_secret_env = "{secret_variable}"
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         assert_eq!(last_run["outcome"], "failed", "{last_run}");
+        assert_eq!(last_run["origin"], "webhook", "{last_run}");
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let (_, route) = get(&served, &device, "/notes/integrations/routes/wiki").await;
+        let webhook_runs = route["runtime"]["history"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|run| run["origin"] == "webhook")
+            .count();
+        assert_eq!(webhook_runs, 1, "{route}");
         assert!(
             last_run["message"]
                 .as_str()

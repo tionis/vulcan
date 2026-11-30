@@ -2310,9 +2310,16 @@ fn run_integration_command(
                 Err(CliError::issues("integration route validation failed"))
             }
         }
-        IntegrationCommand::Plan { name } => {
-            run_configured_integration_route(cli, paths, &loaded.config, name, true, false, true)
-        }
+        IntegrationCommand::Plan { name } => run_configured_integration_route(
+            cli,
+            paths,
+            &loaded.config,
+            name,
+            true,
+            false,
+            true,
+            "cli",
+        ),
         IntegrationCommand::Run {
             name,
             all,
@@ -2397,6 +2404,7 @@ fn run_integration_command(
                 }
                 return Err(CliError::operation("no enabled integration routes to run"));
             }
+            let origin = if *scheduled { "timer" } else { "cli" };
             if names.len() == 1 {
                 return run_configured_integration_route(
                     cli,
@@ -2406,6 +2414,7 @@ fn run_integration_command(
                     *dry_run,
                     *interactive,
                     *no_commit,
+                    origin,
                 );
             }
             run_integration_route_batch(
@@ -2416,6 +2425,7 @@ fn run_integration_command(
                 *dry_run,
                 *interactive,
                 *no_commit,
+                origin,
             )
         }
         IntegrationCommand::Status { name }
@@ -2760,6 +2770,7 @@ fn run_configured_outline_bind(
 /// batch: routes that depend on a failed one (and block on it) are skipped,
 /// the others still run, and the batch fails at the end naming both, so a
 /// partial batch can be inspected with `integration status` and retried.
+#[allow(clippy::too_many_arguments)]
 fn run_integration_route_batch(
     cli: &Cli,
     paths: &VaultPaths,
@@ -2768,6 +2779,7 @@ fn run_integration_route_batch(
     dry_run: bool,
     interactive: bool,
     no_commit: bool,
+    origin: &str,
 ) -> Result<(), CliError> {
     let routes = &config.integrations.routes;
     let ordered = vulcan_app::integrations::order_routes(routes, names).map_err(|cycle| {
@@ -2800,6 +2812,7 @@ fn run_integration_route_batch(
             dry_run,
             interactive,
             no_commit,
+            origin,
         ) {
             if !error.message.is_empty() {
                 eprintln!("Route `{name}`: {}", error.message);
@@ -2823,6 +2836,7 @@ fn run_integration_route_batch(
 }
 
 #[cfg(feature = "web")]
+#[allow(clippy::too_many_arguments)]
 fn run_configured_integration_route(
     cli: &Cli,
     paths: &VaultPaths,
@@ -2831,6 +2845,7 @@ fn run_configured_integration_route(
     dry_run: bool,
     interactive: bool,
     no_commit: bool,
+    origin: &str,
 ) -> Result<(), CliError> {
     use vulcan_app::integrations::run::{run_outline_route, RouteRunRequest, RouteStep};
     use vulcan_core::config::IntegrationRouteAuthorityConfig as Authority;
@@ -2865,6 +2880,7 @@ fn run_configured_integration_route(
             no_commit,
             permissions: cli.permissions.as_deref(),
             verbosity: cli.verbosity(),
+            origin: Some(origin),
         },
         &mut hooks,
         &|| false,
@@ -2897,6 +2913,7 @@ fn run_configured_integration_route(
     dry_run: bool,
     _interactive: bool,
     _no_commit: bool,
+    _origin: &str,
 ) -> Result<(), CliError> {
     if config
         .integrations

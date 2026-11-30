@@ -2914,6 +2914,10 @@ pub struct IntegrationRouteConfig {
     /// Unset, the route takes no webhooks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webhook_secret_env: Option<String>,
+    /// Seconds a webhook waits for more webhooks before its run starts, so
+    /// a burst of events costs one run; 0 starts at once. 10 by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_debounce_seconds: Option<u64>,
     #[serde(default = "default_true")]
     pub enabled: bool,
     pub schedule: Option<String>,
@@ -2965,6 +2969,7 @@ impl Default for IntegrationRouteConfig {
             depends_on: Vec::new(),
             on_dependency_failure: IntegrationDependencyPolicyConfig::Block,
             webhook_secret_env: None,
+            webhook_debounce_seconds: None,
             enabled: true,
             schedule: None,
             owner_device: None,

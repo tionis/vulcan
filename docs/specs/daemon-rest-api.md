@@ -231,7 +231,12 @@ route maps). Responses match `vulcan integration ... --output json`.
   `t=<unix seconds or milliseconds>,s=<hex HMAC-SHA256 of "<t>.<body>">`; a timestamp more than
   five minutes from the daemon's clock is refused. It needs no bearer credential or protocol
   header, and every refusal (no such vault, route, or secret; a missing, stale, or wrong
-  signature) is the same `401`. The companion listener is loopback-only, so a remote sender
+  signature) is the same `401`. A verified event that cannot need a run (an Outline event about
+  something other than a document, about another collection, or reporting exactly the document
+  state the route's publish mapping or pull bindings recorded) answers `200 {route, run:
+  "ignored", reason}`. Other events start the run after `webhook_debounce_seconds` (10 by
+  default) without further webhooks, at most five such periods after the first, and record
+  `origin: "webhook"` in route history (REST runs record `rest`). The companion listener is loopback-only, so a remote sender
   reaches it through a reverse proxy that forwards only this path.
 
 ## Delivery

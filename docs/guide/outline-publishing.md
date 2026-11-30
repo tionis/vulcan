@@ -33,6 +33,7 @@ max_runtime_seconds = 900 # stop before the next change after this long
 max_changes = 200 # refuse a live run that would change more than this
 depends_on = [] # routes that must run first, e.g. ["pull-logs"]
 # webhook_secret_env = "OUTLINE_WEBHOOK_SECRET" # daemon starts the route on signed webhooks
+# webhook_debounce_seconds = 10 # wait for quiet before a webhook-triggered run
 schedule = "every 15m" # also @hourly, @daily, @weekly, every Nh, every Nd
 ```
 

@@ -8,7 +8,7 @@ use super::publication::{
     doubly_owned_outline_refusal, prepare_outline_profile_publication,
     route_pulled_outline_documents, OutlineProfileGate, OutlineProfilePublication,
 };
-use super::{begin_route_run, ensure_publish_profile_owner, ensure_route_owner, validate_routes};
+use super::{ensure_publish_profile_owner, ensure_route_owner, validate_routes};
 use crate::commit::AutoCommitPolicy;
 use crate::publish::outline::{
     provision_outline_profile_collection, publish_outline_with_cancellation, HttpOutlineClient,
@@ -667,6 +667,8 @@ pub struct RouteRunRequest<'a> {
     /// The permission profile the caller selected.
     pub permissions: Option<&'a str>,
     pub verbosity: Verbosity,
+    /// What started the run, recorded in the route's history.
+    pub origin: Option<&'a str>,
 }
 
 /// What a route run did, step by step.
@@ -765,7 +767,7 @@ pub fn run_outline_route(
         }
     }
     let run_lock = (!request.dry_run)
-        .then(|| begin_route_run(paths, name, false))
+        .then(|| super::begin_route_run_from(paths, name, false, request.origin))
         .transpose()?;
     let mut report = RouteRunReport {
         route: name.to_string(),

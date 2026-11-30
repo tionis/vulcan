@@ -3,6 +3,7 @@
 pub mod publication;
 #[cfg(feature = "web")]
 pub mod run;
+pub mod webhook;
 
 use crate::{device_state, AppError};
 use fs2::FileExt;
@@ -61,6 +62,10 @@ pub struct RouteRunRecord {
     /// What the run changed; absent for runs recorded before counts were.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counts: Option<RouteRunCounts>,
+    /// What started the run: `cli`, `timer` (`integration run --scheduled`),
+    /// `schedule` (a daemon job), `rest`, or `webhook`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 /// The changes one route run made, kept in its history instead of any
@@ -229,6 +234,16 @@ pub fn begin_route_run(
     route: &str,
     dry_run: bool,
 ) -> Result<RouteRunLock, AppError> {
+    begin_route_run_from(paths, route, dry_run, None)
+}
+
+/// [`begin_route_run`] recording what started the run.
+pub fn begin_route_run_from(
+    paths: &VaultPaths,
+    route: &str,
+    dry_run: bool,
+    origin: Option<&str>,
+) -> Result<RouteRunLock, AppError> {
     validate_state_route_name(route)?;
     let state_path = route_state_path(paths, route)?;
     let directory = state_path.parent().expect("route state has a parent");
@@ -271,6 +286,7 @@ pub fn begin_route_run(
         outcome: "running".to_string(),
         message: None,
         counts: None,
+        origin: origin.map(str::to_string),
     });
     save_route_state(&state_path, &state)?;
     Ok(RouteRunLock {

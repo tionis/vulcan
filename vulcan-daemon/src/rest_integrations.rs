@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 use vulcan_core::VaultPaths;
 
@@ -55,6 +56,58 @@ pub struct RouteTriggers {
 struct TriggeredRun {
     cancelled: AtomicBool,
     follow_up: AtomicBool,
+    /// What asked for the next run, recorded in route history.
+    origin: Mutex<&'static str>,
+    wait: Mutex<Debounce>,
+}
+
+/// When a debounced run may start: a quiet period after the last trigger,
+/// but no later than five quiet periods after the first, so a steady
+/// stream of webhooks cannot hold a run off forever.
+#[derive(Default)]
+struct Debounce {
+    until: Option<Instant>,
+    cap: Option<Instant>,
+}
+
+impl TriggeredRun {
+    fn delay(&self, now: Instant, quiet: Duration) {
+        let mut wait = self.wait.lock().unwrap_or_else(PoisonError::into_inner);
+        let cap = *wait.cap.get_or_insert(now + quiet * 5);
+        let wanted = wait
+            .until
+            .map_or(now + quiet, |until| until.max(now + quiet));
+        wait.until = Some(wanted.min(cap));
+    }
+
+    /// Waits out the debounce, if any, unless the run is cancelled.
+    fn wait_out(&self, shutdown: &dyn Fn() -> bool) {
+        loop {
+            let until = {
+                let mut wait = self.wait.lock().unwrap_or_else(PoisonError::into_inner);
+                match wait.until {
+                    Some(until) if Instant::now() < until => until,
+                    _ => {
+                        *wait = Debounce::default();
+                        return;
+                    }
+                }
+            };
+            if self.cancelled.load(Ordering::SeqCst) || shutdown() {
+                return;
+            }
+            std::thread::sleep(
+                until
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(100)),
+            );
+        }
+    }
+
+    #[cfg_attr(not(feature = "web"), allow(dead_code))]
+    fn origin(&self) -> &'static str {
+        *self.origin.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// What a trigger did.
@@ -75,13 +128,29 @@ impl Trigger {
 }
 
 impl RouteTriggers {
-    fn claim(&self, key: &(String, String)) -> Option<Arc<TriggeredRun>> {
+    fn claim(
+        &self,
+        key: &(String, String),
+        origin: &'static str,
+        debounce: Option<Duration>,
+    ) -> Option<Arc<TriggeredRun>> {
         let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
         if let Some(run) = runs.get(key) {
             run.follow_up.store(true, Ordering::SeqCst);
+            *run.origin.lock().unwrap_or_else(PoisonError::into_inner) = origin;
+            if let Some(quiet) = debounce {
+                run.delay(now, quiet);
+            }
             return None;
         }
-        let run = Arc::new(TriggeredRun::default());
+        let run = Arc::new(TriggeredRun {
+            origin: Mutex::new(origin),
+            ..TriggeredRun::default()
+        });
+        if let Some(quiet) = debounce {
+            run.delay(now, quiet);
+        }
         runs.insert(key.clone(), Arc::clone(&run));
         Some(run)
     }
@@ -291,7 +360,7 @@ pub(crate) async fn run(
     Path((id, name)): Path<(String, String)>,
 ) -> Response {
     match registration(&state, Some(&principal), &id) {
-        Ok(wiki) => start(&state, wiki, name).await,
+        Ok(wiki) => start(&state, wiki, name, "rest", None).await,
         Err(error) => error.into_response(),
     }
 }
@@ -348,10 +417,51 @@ pub(crate) async fn webhook(
     if verify_webhook_signature(&headers, &body, secret.as_bytes(), now).is_err() {
         return refused();
     }
-    start(&state, wiki, name).await
+    // Loop prevention: an event that cannot need a run, above all Outline
+    // reporting the route's own writes back, starts nothing.
+    let classified = {
+        let paths = paths.clone();
+        let name = name.clone();
+        tokio::task::spawn_blocking(move || {
+            let config = load_config(&paths)?;
+            let debounce = config
+                .integrations
+                .routes
+                .get(&name)
+                .and_then(|route| route.webhook_debounce_seconds)
+                .unwrap_or(vulcan_app::integrations::webhook::DEFAULT_WEBHOOK_DEBOUNCE_SECONDS);
+            let decision = vulcan_app::integrations::webhook::classify_route_webhook(
+                &paths, &config, &name, &body,
+            )
+            .map_err(|error| RestError::from_message(error.message().to_string()))?;
+            Ok::<_, RestError>((decision, debounce))
+        })
+        .await
+    };
+    match classified {
+        Ok(Ok((vulcan_app::integrations::webhook::WebhookDecision::Ignore { reason }, _))) => (
+            StatusCode::OK,
+            Json(json!({ "route": name, "run": "ignored", "reason": reason })),
+        )
+            .into_response(),
+        Ok(Ok((vulcan_app::integrations::webhook::WebhookDecision::Run, debounce))) => {
+            let debounce = (debounce > 0).then(|| Duration::from_secs(debounce));
+            start(&state, wiki, name, "webhook", debounce).await
+        }
+        Ok(Err(error)) => error.into_response(),
+        Err(error) => {
+            RestError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response()
+        }
+    }
 }
 
-async fn start(state: &CompanionHttpState, wiki: WikiRegistration, name: String) -> Response {
+async fn start(
+    state: &CompanionHttpState,
+    wiki: WikiRegistration,
+    name: String,
+    origin: &'static str,
+    debounce: Option<Duration>,
+) -> Response {
     let paths = VaultPaths::new(&wiki.path);
     let checked = {
         let name = name.clone();
@@ -380,11 +490,21 @@ async fn start(state: &CompanionHttpState, wiki: WikiRegistration, name: String)
         }
     }
     let key = (wiki.id.as_str().to_string(), name.clone());
-    let trigger = match state.route_triggers.claim(&key) {
+    let trigger = match state.route_triggers.claim(&key, origin, debounce) {
         Some(run) => {
             let state = state.clone();
             std::thread::spawn(move || loop {
-                run_triggered(&state, &wiki, &key.1, &run);
+                let shutdown = state.shutdown.clone();
+                run.wait_out(&|| {
+                    shutdown
+                        .as_ref()
+                        .is_some_and(|shutdown| shutdown.is_cancelled())
+                });
+                // Triggers until now are covered by this run.
+                run.follow_up.store(false, Ordering::SeqCst);
+                if !run.cancelled.load(Ordering::SeqCst) {
+                    run_triggered(&state, &wiki, &key.1, &run);
+                }
                 if !state.route_triggers.finish(&key, &run) {
                     break;
                 }
@@ -459,6 +579,7 @@ fn run_triggered(
             RouteRunRequest {
                 permissions: Some(&profile),
                 verbosity: vulcan_core::Verbosity::Quiet,
+                origin: Some(run.origin()),
                 ..RouteRunRequest::default()
             },
             &mut UnattendedRun,
@@ -720,17 +841,19 @@ mod tests {
     fn triggers_coalesce_into_one_follow_up_and_cancel() {
         let triggers = RouteTriggers::default();
         let key = ("notes".to_string(), "wiki".to_string());
-        let run = triggers.claim(&key).expect("first trigger starts");
+        let run = triggers
+            .claim(&key, "rest", None)
+            .expect("first trigger starts");
         assert!(triggers.is_running("notes", "wiki"));
-        assert!(triggers.claim(&key).is_none());
-        assert!(triggers.claim(&key).is_none());
+        assert!(triggers.claim(&key, "rest", None).is_none());
+        assert!(triggers.claim(&key, "rest", None).is_none());
         // Two triggers during the run ask for one more run, not two.
         assert!(triggers.finish(&key, &run));
         assert!(!triggers.finish(&key, &run));
         assert!(!triggers.is_running("notes", "wiki"));
 
-        let run = triggers.claim(&key).expect("starts again");
-        assert!(triggers.claim(&key).is_none());
+        let run = triggers.claim(&key, "rest", None).expect("starts again");
+        assert!(triggers.claim(&key, "rest", None).is_none());
         assert!(triggers.cancel(&key));
         assert!(!triggers.cancel(&key), "already cancelled");
         assert!(

@@ -69,6 +69,10 @@ fn run_label(run: &RouteRunRecord) -> String {
     if run.dry_run {
         label.push_str(" (dry run)");
     }
+    if let Some(origin) = run.origin.as_deref().filter(|origin| *origin != "cli") {
+        label.push_str(" via ");
+        label.push_str(origin);
+    }
     if let Some(counts) = run
         .counts
         .filter(|counts| *counts != RouteRunCounts::default())
@@ -449,6 +453,7 @@ mod tests {
             outcome: outcome.to_string(),
             message: (outcome == "failed").then(|| "Outline refused the token".to_string()),
             counts: None,
+            origin: None,
         };
         RouteRuntimeState {
             version: 1,
@@ -473,6 +478,14 @@ mod tests {
         assert!(label.ends_with(", 3 pulled, 1 published"), "{label}");
         run.counts = Some(RouteRunCounts::default());
         assert!(!run_label(run).contains(','));
+        run.origin = Some("webhook".to_string());
+        assert!(
+            run_label(run).contains(" via webhook"),
+            "{}",
+            run_label(run)
+        );
+        run.origin = Some("cli".to_string());
+        assert!(!run_label(run).contains(" via "));
     }
 
     fn plain() -> AnsiPalette {

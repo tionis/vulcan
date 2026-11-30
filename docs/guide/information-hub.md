@@ -16,8 +16,8 @@ This document describes both the implemented baseline and the planned architectu
 | Scoped Outline collection/subtree pull with durable three-way state, attachments, reviewed moves, and missing-document policies | Implemented |
 | mdbase v0.3 discovery, configuration validation, bundled schemas, and secure schema-reference validation | Partially implemented; later conformance profiles remain a candidate track |
 | Multi-vault daemon lifecycle, registry, Git sync supervisor, direct Git sync, and companion protocol | Implemented |
-| General daemon REST API/client mode and non-Git sync backends | Planned follow-on work in Phases 10 and 12 |
-| Named, authority-aware Outline routes, exact document bindings, route validation/status/history, and interval-driven direct CLI execution | Implemented |
+| Per-vault daemon REST API with API tokens and routed CLI reads | Implemented; non-Git sync backends remain planned (Phase 12) |
+| Named, authority-aware Outline routes, exact document bindings, route validation/status/history, interval-driven direct CLI execution, route dependencies, run budgets, daemon schedules, REST endpoints, and signed webhooks with loop prevention (15.7) | Implemented |
 | Connector-neutral frontmatter bindings, HedgeDoc routes, Git-wiki routes, and SilverBullet 3.0 pull, push, and reviewed two-way subtree routes | Planned first connector wave |
 | Full-space SilverBullet mirror, SilverBullet plug, and optional runtime adapter | Planned optional capabilities; the SilverBullet server peer is deferred |
 
@@ -141,7 +141,17 @@ Each live run is bounded. `max_runtime_seconds` stops a run (direct or scheduled
 
 `depends_on` names routes that must run first, such as a pull whose notes a publish links to. `vulcan integration validate` rejects unknown names and cycles. `integration run --all` and `--scheduled` run their routes in dependency order and keep going after a failure: a route whose predecessor failed in the batch is skipped, independent routes still run, and the batch then fails naming both, so `integration status` shows where it stopped and the next run retries. Outside a batch (a named run or a scheduled `integration-route` job), a live run refuses while a predecessor's last live run did not complete. A predecessor that never ran does not block. `on_dependency_failure = "continue"` lets a route run regardless.
 
-With the daemon running, its REST API lists routes, reports their status and history, plans them, and starts or cancels live runs (`/{id}/integrations/routes/...`, see `docs/specs/daemon-rest-api.md`). A route with `webhook_secret_env = "OUTLINE_WEBHOOK_SECRET"` also starts on a signed `POST /{id}/integrations/routes/<name>/webhook`, such as an Outline webhook subscription whose signing secret is in that variable in the daemon's environment. Outline's webhooks cover every change in the workspace, including those the route publishes itself; a run that finds nothing to change changes nothing, and a burst of webhooks during a run adds one follow-up run.
+With the daemon running, its REST API lists routes, reports their status and history, plans them, and starts or cancels live runs (`/{id}/integrations/routes/...`, see `docs/specs/daemon-rest-api.md`). A route with `webhook_secret_env = "OUTLINE_WEBHOOK_SECRET"` also starts on a signed `POST /{id}/integrations/routes/<name>/webhook`, such as an Outline webhook subscription whose signing secret is in that variable in the daemon's environment.
+
+Webhook-triggered routes cannot feed back into themselves:
+
+- An Outline event about something other than a document, or about a document in another collection, starts nothing.
+- An event reporting a document whose text, title, and parent are exactly what the route last published or pulled is the route's own write coming back, and starts nothing. The daemon answers such events with `200 {"run": "ignored", "reason": ...}`.
+- Other events wait `webhook_debounce_seconds` (10 by default, 0 for none) for more before the run starts, at most five quiet periods, so a burst costs one run; events during a run add one follow-up.
+- Local file changes never start a route, so the notes a pull writes cannot trigger anything, and the daemon's watcher only rescans and batch-commits them.
+- Even if an echo is not recognized (another sender, or an Outline version that reports text differently), the extra run finds nothing to change and writes nothing, so it triggers nothing further.
+
+Each run's history records what started it (`origin`: `cli`, `timer`, `schedule`, `rest`, or `webhook`) next to its operation ID, outcome, and counts.
 
 Shared configuration contains non-secret topology and policy. Device-local endpoint overrides, executable paths, and credential environment-variable names may live in ignored local or daemon configuration. Credential values stay in environment variables or a device secret store and must never be logged.
 

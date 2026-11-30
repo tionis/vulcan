@@ -271,6 +271,7 @@ fn run_route_job(
         RouteRunRequest {
             permissions: Some(authority),
             verbosity: Verbosity::Quiet,
+            origin: Some("schedule"),
             ..RouteRunRequest::default()
         },
         &mut UnattendedRun,
