@@ -414,6 +414,7 @@ where
         idempotency: Some(Arc::new(crate::rest_idempotency::IdempotencyStore::at(
             &context.state_root,
         ))),
+        route_triggers: Arc::default(),
     };
     let mut registrations = daemon_worker_registrations(
         context,

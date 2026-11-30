@@ -89,6 +89,7 @@ pub const REST_VAULT_SEGMENTS: &[&str] = &[
     "inbox",
     "scan",
     "metabind",
+    "integrations",
     TASK_FEED_SEGMENT,
     AGENDA_FEED_SEGMENT,
     "calendar",
@@ -192,6 +193,27 @@ pub(crate) fn routes() -> Router<CompanionHttpState> {
         .route(
             "/{id}/metabind/press/{*path}",
             axum::routing::post(crate::rest_metabind::press),
+        )
+        .route(
+            "/{id}/integrations/routes",
+            get(crate::rest_integrations::list),
+        )
+        .route(
+            "/{id}/integrations/routes/{name}",
+            get(crate::rest_integrations::status),
+        )
+        .route(
+            "/{id}/integrations/routes/{name}/plan",
+            axum::routing::post(crate::rest_integrations::plan),
+        )
+        .route(
+            "/{id}/integrations/routes/{name}/run",
+            axum::routing::post(crate::rest_integrations::run)
+                .delete(crate::rest_integrations::cancel),
+        )
+        .route(
+            "/{id}/integrations/routes/{name}/webhook",
+            axum::routing::post(crate::rest_integrations::webhook),
         )
         .route("/{id}/info/{*path}", get(note_info))
         .route("/{id}/links/{*path}", get(links))
@@ -1474,6 +1496,7 @@ pub fn openapi_document() -> Value {
         );
     }
     add_write_documents(&mut paths, &id_parameter);
+    add_integration_documents(&mut paths, &id_parameter);
     paths.insert(
         "/{id}/tasks.ics".to_string(),
         json!({ "get": {
@@ -1516,6 +1539,66 @@ pub fn openapi_document() -> Value {
         "security": [{ "bearer": [] }],
         "paths": paths,
     })
+}
+
+/// The integration route endpoints of [`crate::rest_integrations`].
+fn add_integration_documents(paths: &mut serde_json::Map<String, Value>, id_parameter: &Value) {
+    let name_parameter = json!({
+        "name": "name", "in": "path", "required": true,
+        "schema": { "type": "string" }, "description": "Configured integration route"
+    });
+    let both = json!([id_parameter, name_parameter]);
+    paths.insert(
+        "/{id}/integrations/routes".to_string(),
+        json!({ "get": {
+            "summary": "Configured integration routes, as `vulcan integration list --output json` reports them. Needs a registration profile that reads every note.",
+            "parameters": [id_parameter],
+            "responses": { "200": { "description": "The CLI's JSON report" } }
+        }}),
+    );
+    paths.insert(
+        "/{id}/integrations/routes/{name}".to_string(),
+        json!({ "get": {
+            "summary": "One route's status, run history (outcomes and counts, sanitized), bindings, and pull conflicts, as `vulcan integration status --output json` reports them",
+            "parameters": both,
+            "responses": { "200": { "description": "The CLI's JSON report" } }
+        }}),
+    );
+    paths.insert(
+        "/{id}/integrations/routes/{name}/plan".to_string(),
+        json!({ "post": {
+            "summary": "Plan the route without changing the vault, the remote, or route state, as `vulcan integration plan` does",
+            "parameters": both,
+            "responses": { "200": { "description": "The route run report of a dry run" } }
+        }}),
+    );
+    paths.insert(
+        "/{id}/integrations/routes/{name}/run".to_string(),
+        json!({
+            "post": {
+                "summary": "Start a live run in the background under the registration's profile and the vault's mutation permit. A route this daemon is already running runs once more afterwards. Follow it with the route's status.",
+                "parameters": both,
+                "responses": { "202": { "description": "`{route, run}`, where `run` is `started` or `queued`" } }
+            },
+            "delete": {
+                "summary": "Cancel the run this daemon started; it stops before its next change",
+                "parameters": both,
+                "responses": { "200": { "description": "`{route, cancelled}`" } }
+            }
+        }),
+    );
+    paths.insert(
+        "/{id}/integrations/routes/{name}/webhook".to_string(),
+        json!({ "post": {
+            "summary": "Start the route like `run` when the request is signed with the secret in the route's `webhook_secret_env`: an `Outline-Signature` or `Vulcan-Signature` header of `t=<unix seconds or milliseconds>,s=<hex HMAC-SHA256 of \"<t>.<body>\">`, within five minutes of the daemon's clock. Needs no bearer credential or protocol header; every refusal is the same 401.",
+            "security": [],
+            "parameters": both,
+            "responses": {
+                "202": { "description": "`{route, run}`" },
+                "401": { "description": "Missing, stale, or wrong signature, or no such webhook" }
+            }
+        }}),
+    );
 }
 
 /// Whether a vault principal for `wiki_id` may call `method path`. Sync
@@ -1654,6 +1737,7 @@ mod tests {
             idempotency: Some(Arc::new(crate::rest_idempotency::IdempotencyStore::at(
                 temporary.path().join("rest-state"),
             ))),
+            route_triggers: Arc::default(),
         };
         Served {
             temporary,
@@ -2800,5 +2884,171 @@ mod tests {
             vault.idempotency_scope("companion"),
             Principal::Device.idempotency_scope("companion")
         );
+    }
+
+    /// Signs `body` as a webhook sender would, for `now`.
+    #[cfg(feature = "web")]
+    fn webhook_signature(secret: &[u8], body: &[u8]) -> String {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let mut message = now.to_string().into_bytes();
+        message.push(b'.');
+        message.extend_from_slice(body);
+        let signature = crate::rest_integrations::hex_encode(
+            &crate::rest_integrations::hmac_sha256(secret, &message),
+        );
+        format!("t={now},s={signature}")
+    }
+
+    #[cfg(feature = "web")]
+    #[tokio::test(flavor = "multi_thread")]
+    #[allow(clippy::too_many_lines)]
+    async fn integration_routes_answer_over_rest_and_signed_webhooks_start_them() {
+        let served = served();
+        let device = device(&served);
+        let secret_variable = "VULCAN_TEST_REST_WEBHOOK_SECRET";
+        std::env::set_var(secret_variable, "hook-secret");
+        for id in ["notes", "projects"] {
+            std::fs::write(
+                served.temporary.path().join(id).join(".vulcan/config.toml"),
+                format!(
+                    r#"
+[publish.outline.profiles.wiki]
+base_url = "https://outline.invalid"
+collection_id = "collection"
+token_env = "VULCAN_TEST_UNSET_REST_ROUTE_TOKEN"
+query = 'from notes where file.path starts_with "Projects/"'
+
+[integrations.routes.wiki]
+profile = "wiki"
+direction = "push"
+authority = "local"
+webhook_secret_env = "{secret_variable}"
+"#
+                ),
+            )
+            .unwrap();
+        }
+
+        let (status, routes) = get(&served, &device, "/notes/integrations/routes").await;
+        assert_eq!(status, StatusCode::OK, "{routes}");
+        assert_eq!(routes[0]["name"], "wiki");
+        let (status, route) = get(&served, &device, "/notes/integrations/routes/wiki").await;
+        assert_eq!(status, StatusCode::OK, "{route}");
+        assert_eq!(route["route"], "wiki");
+        assert_eq!(route["binding_count"], 0);
+        let (status, _) = get(&served, &device, "/notes/integrations/routes/missing").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        // A registration whose profile reads only part of the vault cannot
+        // list routes that name notes it cannot see.
+        let (status, refused) = get(&served, &served.token, "/projects/integrations/routes").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+        // Nor can its token reach another vault's routes.
+        let (status, _) = get(&served, &served.token, "/notes/integrations/routes").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let webhook = |signature: Option<String>, id: &str| {
+            let mut request = HttpRequest::builder()
+                .method(Method::POST)
+                .uri(format!("/{id}/integrations/routes/wiki/webhook"));
+            if let Some(signature) = signature {
+                request = request.header("Outline-Signature", signature);
+            }
+            crate::http::companion_router(served.state.clone()).oneshot(
+                request
+                    .body(Body::from(r#"{"event":"documents.update"}"#))
+                    .unwrap(),
+            )
+        };
+        let body = br#"{"event":"documents.update"}"#;
+        // Without a signature, with the wrong secret, or for a vault that
+        // does not exist, the refusal is the same.
+        for (signature, id) in [
+            (None, "notes"),
+            (Some(webhook_signature(b"wrong", body)), "notes"),
+            (Some(webhook_signature(b"hook-secret", body)), "nowhere"),
+        ] {
+            let response = webhook(signature, id).await.unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+        assert!(!served.state.route_triggers.is_running("notes", "wiki"));
+
+        // A signed webhook needs no bearer token or protocol header.
+        let response = webhook(Some(webhook_signature(b"hook-secret", body)), "notes")
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        let accepted: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(accepted["route"], "wiki");
+        // The run fails at once (the profile's token is unset) and its
+        // outcome lands in the route's history.
+        let mut last_run = Value::Null;
+        for _ in 0..200 {
+            let (_, route) = get(&served, &device, "/notes/integrations/routes/wiki").await;
+            last_run = route["runtime"]["last_run"].clone();
+            if !served.state.route_triggers.is_running("notes", "wiki")
+                && last_run["outcome"].is_string()
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(last_run["outcome"], "failed", "{last_run}");
+        assert!(
+            last_run["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("VULCAN_TEST_UNSET_REST_ROUTE_TOKEN")),
+            "{last_run}"
+        );
+
+        // The authenticated run endpoint starts the same workflow, and
+        // cancelling with nothing running cancels nothing.
+        let (status, started) = send(
+            &served,
+            &device,
+            Method::POST,
+            "/notes/integrations/routes/wiki/run",
+            None,
+            json!({}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+        for _ in 0..200 {
+            if !served.state.route_triggers.is_running("notes", "wiki") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let (status, cancelled) = send(
+            &served,
+            &device,
+            Method::DELETE,
+            "/notes/integrations/routes/wiki/run",
+            None,
+            json!({}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{cancelled}");
+        assert_eq!(cancelled["cancelled"], false);
+
+        // A plan is a dry run that reports, here, why it cannot start.
+        let (status, plan) = send(
+            &served,
+            &device,
+            Method::POST,
+            "/notes/integrations/routes/wiki/plan",
+            None,
+            json!({}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{plan}");
+        std::env::remove_var(secret_variable);
     }
 }

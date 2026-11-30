@@ -206,6 +206,34 @@ its outcome for a later replay.
 
 Every body accepts `no_commit`. Route-given fields (`note`, `confirm`) are refused in the body.
 
+### Integration routes (15.7)
+
+`vulcan_daemon::rest_integrations` serves the routes of `[integrations.routes]` under the
+registration's profile, which must read every note (route reports name the notes and documents a
+route maps). Responses match `vulcan integration ... --output json`.
+
+- `GET /{id}/integrations/routes`: the configured routes.
+- `GET /{id}/integrations/routes/{name}`: status, run history (outcomes, counts, sanitized
+  messages), binding count, and pull conflicts.
+- `POST /{id}/integrations/routes/{name}/plan`: a dry run, answered with the route run report. It
+  reads the remote side within the 30-second request deadline.
+- `POST /{id}/integrations/routes/{name}/run`: checks that the route exists, is enabled, and applies
+  on this device, then starts a live run in the background and answers `202 {route, run}`. The run
+  takes the vault's mutation permit, the route's lock, its budgets and dependencies, and records its
+  outcome in route history, where the status route reports it. A trigger while the daemon runs the
+  route asks for one follow-up run (`run: "queued"`), so a burst costs at most two runs. No
+  idempotency key: repeating the request starts or queues the same run.
+- `DELETE /{id}/integrations/routes/{name}/run`: cancels the daemon's run before its next change
+  (`{route, cancelled}`); daemon shutdown cancels it the same way.
+- `POST /{id}/integrations/routes/{name}/webhook`: starts the route like `run` for a request signed
+  with the secret in the environment variable the route's `webhook_secret_env` names on the
+  daemon's device. The `Outline-Signature` or `Vulcan-Signature` header carries
+  `t=<unix seconds or milliseconds>,s=<hex HMAC-SHA256 of "<t>.<body>">`; a timestamp more than
+  five minutes from the daemon's clock is refused. It needs no bearer credential or protocol
+  header, and every refusal (no such vault, route, or secret; a missing, stale, or wrong
+  signature) is the same `401`. The companion listener is loopback-only, so a remote sender
+  reaches it through a reverse proxy that forwards only this path.
+
 ## Delivery
 
 1. Tokens and principals: the token store, `vault token` commands, and middleware that resolves

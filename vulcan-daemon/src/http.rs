@@ -62,6 +62,8 @@ pub struct CompanionHttpState {
     pub write_gate: Option<Arc<crate::worker_gate::HostedWorkerGate>>,
     /// Idempotency records for REST writes; `None` refuses REST writes.
     pub idempotency: Option<Arc<crate::rest_idempotency::IdempotencyStore>>,
+    /// Integration route runs started over REST or by webhooks.
+    pub route_triggers: Arc<crate::rest_integrations::RouteTriggers>,
 }
 
 impl CompanionHttpState {
@@ -229,11 +231,15 @@ async fn authorize_request_inner(
 
     let is_capabilities = request.uri().path() == "/capabilities";
     let is_events = request.uri().path() == "/events";
+    // Webhook senders cannot send the protocol header or a bearer token
+    // either: the handler checks the request's signature instead.
+    let is_webhook = crate::rest_integrations::is_webhook(request.method(), request.uri().path());
     // Calendar clients cannot send the protocol header or a bearer token.
     let feed_wiki =
         crate::rest::task_feed_wiki(request.method(), request.uri().path()).map(str::to_string);
     if !is_capabilities
         && !is_events
+        && !is_webhook
         && feed_wiki.is_none()
         && !has_protocol_version(request.headers())
     {
@@ -244,7 +250,7 @@ async fn authorize_request_inner(
         );
     }
 
-    if !is_events {
+    if !is_events && !is_webhook {
         let presented = match (bearer_token(request.headers()), &feed_wiki) {
             (Some(token), _) => Some(PresentedCredential::Bearer(token.to_string())),
             (None, Some(_)) => {
@@ -1040,6 +1046,7 @@ mod tests {
             ))),
             write_gate: None,
             idempotency: None,
+            route_triggers: Arc::default(),
         };
         (temporary, state)
     }

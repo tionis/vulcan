@@ -62,6 +62,7 @@ pub mod process;
 pub mod registry;
 pub mod rest;
 pub mod rest_idempotency;
+pub mod rest_integrations;
 pub mod rest_metabind;
 pub mod rest_writes;
 pub mod routed_reads;

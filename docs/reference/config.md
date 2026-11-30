@@ -1003,10 +1003,6 @@ Static permission profiles used by plugins, MCP, and scripted callers.
   Static permission profile rule used to restrict reads, writes, network, shell, or runtime limits.
   Preferred command: `vulcan config permissions profile set`
   Example: `vulcan config permissions profile set agent network '{ allow = true, domains = ["example.com"] }'`
-- `permissions.profiles.<name>.sources` — type: `object`; target: `shared|local|device`
-  Static permission profile rule used to restrict reads, writes, network, shell, or runtime limits.
-  Preferred command: `vulcan config permissions profile set`
-  Example: `vulcan config permissions profile set agent network '{ allow = true, domains = ["example.com"] }'`
 - `permissions.profiles.<name>.stack_limit_kb` — type: `integer`; target: `shared|local|device`; values: `unlimited`
   Static permission profile rule used to restrict reads, writes, network, shell, or runtime limits.
   Preferred command: `vulcan config permissions profile set`
@@ -1187,50 +1183,10 @@ Explicit folder-note placement and filename convention used across Vulcan.
   Preferred command: `vulcan refactor folder-notes`
   Example: `vulcan config set folder_notes.placement <value>`
 
-### Integrations
+### Integration Routes
 
-Named connector profiles and external-content routes: topology, authority, conflict, limit, and scheduling policy.
+Named external-content topology, authority, conflict, limit, and scheduling policy.
 
-- `integrations.profiles.<name>` — type: `object`; target: `shared|local|device`
-  Connector profile for webcal, CalDAV, and CardDAV reference sources: endpoint, user name, credential environment variables, and request limits. The shared config declares the profile; `config.local.toml` adds device-local endpoints and credential references.
-  Preferred command: `vulcan config set`
-  Example: `vulcan config set integrations.profiles.team '{ connector = "caldav", url = "https://dav.example.com/calendars/team/" }'`
-- `integrations.profiles.<name>.connector` — type: `enum`; target: `shared|local|device`; values: `webcal`, `caldav`, `carddav`
-  Connector profile for webcal, CalDAV, and CardDAV reference sources: endpoint, user name, credential environment variables, and request limits. The shared config declares the profile; `config.local.toml` adds device-local endpoints and credential references.
-  Preferred command: `vulcan config set`
-  Example: `vulcan config set integrations.profiles.team '{ connector = "caldav", url = "https://dav.example.com/calendars/team/" }'`
-- `integrations.profiles.<name>.max_redirects` — type: `integer`; target: `shared|local|device`
-  Connector profile for webcal, CalDAV, and CardDAV reference sources: endpoint, user name, credential environment variables, and request limits. The shared config declares the profile; `config.local.toml` adds device-local endpoints and credential references.
-  Preferred command: `vulcan config set`
-  Example: `vulcan config set integrations.profiles.team '{ connector = "caldav", url = "https://dav.example.com/calendars/team/" }'`
-- `integrations.profiles.<name>.max_retries` — type: `integer`; target: `shared|local|device`
-  Connector profile for webcal, CalDAV, and CardDAV reference sources: endpoint, user name, credential environment variables, and request limits. The shared config declares the profile; `config.local.toml` adds device-local endpoints and credential references.
-  Preferred command: `vulcan config set`
-  Example: `vulcan config set integrations.profiles.team '{ connector = "caldav", url = "https://dav.example.com/calendars/team/" }'`
-- `integrations.profiles.<name>.password_env` — type: `string`; target: `shared|local|device`
-  Name of an environment variable holding a secret for this profile. The value itself is never stored in config.
-  Preferred command: `vulcan config set`
-  Example: `vulcan config set integrations.profiles.team '{ connector = "caldav", url = "https://dav.example.com/calendars/team/" }'`
-- `integrations.profiles.<name>.timeout_seconds` — type: `integer`; target: `shared|local|device`
-  Connector profile for webcal, CalDAV, and CardDAV reference sources: endpoint, user name, credential environment variables, and request limits. The shared config declares the profile; `config.local.toml` adds device-local endpoints and credential references.
-  Preferred command: `vulcan config set`
-  Example: `vulcan config set integrations.profiles.team '{ connector = "caldav", url = "https://dav.example.com/calendars/team/" }'`
-- `integrations.profiles.<name>.token_env` — type: `string`; target: `shared|local|device`
-  Name of an environment variable holding a secret for this profile. The value itself is never stored in config.
-  Preferred command: `vulcan config set`
-  Example: `vulcan config set integrations.profiles.team '{ connector = "caldav", url = "https://dav.example.com/calendars/team/" }'`
-- `integrations.profiles.<name>.url` — type: `string`; target: `shared|local|device`
-  Endpoint URL: a feed URL (`https`, `http`, or `webcal`), or a CalDAV/CardDAV collection URL. A URL with credentials in it is ignored in the shared config; put a secret URL in `config.local.toml` or name an environment variable with `url_env`.
-  Preferred command: `vulcan config set`
-  Example: `vulcan config set integrations.profiles.team '{ connector = "caldav", url = "https://dav.example.com/calendars/team/" }'`
-- `integrations.profiles.<name>.url_env` — type: `string`; target: `shared|local|device`
-  Name of an environment variable holding a secret for this profile. The value itself is never stored in config.
-  Preferred command: `vulcan config set`
-  Example: `vulcan config set integrations.profiles.team '{ connector = "caldav", url = "https://dav.example.com/calendars/team/" }'`
-- `integrations.profiles.<name>.username` — type: `string`; target: `shared|local|device`
-  Connector profile for webcal, CalDAV, and CardDAV reference sources: endpoint, user name, credential environment variables, and request limits. The shared config declares the profile; `config.local.toml` adds device-local endpoints and credential references.
-  Preferred command: `vulcan config set`
-  Example: `vulcan config set integrations.profiles.team '{ connector = "caldav", url = "https://dav.example.com/calendars/team/" }'`
 - `integrations.routes.<name>` — type: `object`; target: `shared`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
@@ -1243,7 +1199,7 @@ Named connector profiles and external-content routes: topology, authority, confl
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players '{ profile = "wiki", direction = "mirror", authority = "review", local_root = "Players/Wiki" }'`
-- `integrations.routes.<name>.connector` — type: `enum`; target: `shared`; default: `outline`; values: `outline`, `webcal`, `caldav`, `carddav`
+- `integrations.routes.<name>.connector` — type: `string`; target: `shared`; default: `outline`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players '{ profile = "wiki", direction = "mirror", authority = "review", local_root = "Players/Wiki" }'`
@@ -1343,6 +1299,94 @@ Named connector profiles and external-content routes: topology, authority, confl
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players '{ profile = "wiki", direction = "mirror", authority = "review", local_root = "Players/Wiki" }'`
+- `integrations.routes.<name>.webhook_secret_env` — type: `string`; target: `shared`
+  Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.routes.players '{ profile = "wiki", direction = "mirror", authority = "review", local_root = "Players/Wiki" }'`
+- `integrations.routes.players.apply_remote_moves` — type: `boolean`; target: `shared|local|device`; default: `true`
+  Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.routes.players.apply_remote_moves <value>`
+- `integrations.routes.players.authority` — type: `enum`; target: `shared|local|device`; default: `review`; values: `local`, `remote`, `review`
+  Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.routes.players.authority <value>`
+- `integrations.routes.players.connector` — type: `string`; target: `shared|local|device`; default: `outline`
+  Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.routes.players.connector <value>`
+- `integrations.routes.players.direction` — type: `enum`; target: `shared|local|device`; default: `mirror`; values: `pull`, `push`, `mirror`
+  Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.routes.players.direction <value>`
+- `integrations.routes.players.document_bindings` — type: `object`; target: `shared|local|device`; default: `{1 key}`
+  Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.routes.players.document_bindings <value>`
+- `integrations.routes.players.enabled` — type: `boolean`; target: `shared|local|device`; default: `true`
+  Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.routes.players.enabled <value>`
+- `integrations.routes.players.excluded_documents` — type: `array`; target: `shared|local|device`; default: `[0 items]`
+  Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.routes.players.excluded_documents <value>`
+- `integrations.routes.players.local_root` — type: `string`; target: `shared|local|device`; default: `Players/Campaign`
+  Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.routes.players.local_root <value>`
+- `integrations.routes.players.max_attachment_bytes` — type: `integer`; target: `shared|local|device`; default: `26214400`
+  Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.routes.players.max_attachment_bytes <value>`
+- `integrations.routes.players.max_attachments` — type: `integer`; target: `shared|local|device`; default: `10000`
+  Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.routes.players.max_attachments <value>`
+- `integrations.routes.players.max_content_bytes` — type: `integer`; target: `shared|local|device`; default: `268435456`
+  Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.routes.players.max_content_bytes <value>`
+- `integrations.routes.players.max_depth` — type: `integer`; target: `shared|local|device`; default: `3`
+  Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.routes.players.max_depth <value>`
+- `integrations.routes.players.max_documents` — type: `integer`; target: `shared|local|device`; default: `10000`
+  Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.routes.players.max_documents <value>`
+- `integrations.routes.players.max_total_attachment_bytes` — type: `integer`; target: `shared|local|device`; default: `1073741824`
+  Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.routes.players.max_total_attachment_bytes <value>`
+- `integrations.routes.players.missing_archive` — type: `string`; target: `shared|local|device`; default: `Archive/Outline`
+  Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.routes.players.missing_archive <value>`
+- `integrations.routes.players.missing_policy` — type: `enum`; target: `shared|local|device`; default: `archive`; values: `retain`, `archive`
+  Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.routes.players.missing_policy <value>`
+- `integrations.routes.players.profile` — type: `string`; target: `shared|local|device`; default: `wiki`
+  Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.routes.players.profile <value>`
+- `integrations.routes.players.remote_roots` — type: `array`; target: `shared|local|device`; default: `[1 item]`
+  Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.routes.players.remote_roots <value>`
+- `integrations.routes.players.schedule` — type: `enum`; target: `shared|local|device`; default: `every 15m`; values: `@hourly`, `@daily`, `@weekly`, `every Nm/Nh/Nd`
+  Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.routes.players.schedule <value>`
+- `integrations.routes.players.stale_attachment_archive` — type: `string`; target: `shared|local|device`; default: `Archive/Outline Assets`
+  Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.routes.players.stale_attachment_archive <value>`
+- `integrations.routes.players.stale_attachment_policy` — type: `enum`; target: `shared|local|device`; default: `retain`; values: `retain`, `archive`
+  Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.routes.players.stale_attachment_policy <value>`
 
 ### MCP
 

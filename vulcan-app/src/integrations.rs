@@ -367,6 +367,70 @@ pub fn route(config: &VaultConfig, name: &str) -> Option<IntegrationRouteView> {
         })
 }
 
+/// What `integration status` reports for one route, from the CLI and the
+/// daemon alike: its policy, run history, bindings, and pull conflicts.
+#[derive(Debug, Clone, Serialize)]
+pub struct RouteStatusReport {
+    pub route: String,
+    pub enabled: bool,
+    pub direction: IntegrationRouteDirectionConfig,
+    pub authority: IntegrationRouteAuthorityConfig,
+    pub schedule: Option<String>,
+    pub runtime: Option<RouteRuntimeState>,
+    pub binding_count: usize,
+    pub conflicts: Option<crate::pull::outline::OutlinePullConflictStatusReport>,
+}
+
+/// The status of route `name`, which must be configured with an Outline
+/// profile that names its collection.
+pub fn route_status(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    name: &str,
+) -> Result<RouteStatusReport, AppError> {
+    let route = config
+        .integrations
+        .routes
+        .get(name)
+        .ok_or_else(|| AppError::operation(format!("unknown integration route `{name}`")))?;
+    let collection_id = config
+        .publish
+        .outline
+        .profiles
+        .get(&route.profile)
+        .ok_or_else(|| AppError::operation(format!("unknown Outline profile `{}`", route.profile)))?
+        .collection_id
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| AppError::operation("Outline route profile requires `collection_id`"))?;
+    let runtime = load_route_runtime_state(paths, name)?;
+    let binding_count =
+        crate::pull::outline::load_outline_pulled_bindings(paths, name, collection_id)?.len();
+    let conflicts = route
+        .local_root
+        .as_deref()
+        .and_then(Path::to_str)
+        .map(|destination| {
+            crate::pull::outline::outline_pull_conflict_status(
+                paths,
+                name,
+                collection_id,
+                destination,
+            )
+        })
+        .transpose()?;
+    Ok(RouteStatusReport {
+        route: name.to_string(),
+        enabled: route.enabled,
+        direction: route.direction,
+        authority: route.authority,
+        schedule: route.schedule.clone(),
+        runtime,
+        binding_count,
+        conflicts,
+    })
+}
+
 /// Integration routes refuse to run on configuration that failed to parse,
 /// or whose diagnostics concern the sections routes read (`integrations`,
 /// `publish`, `permissions`, `folder_notes`), since a dropped section could
@@ -524,6 +588,21 @@ fn validate_route(
                 name,
                 "schedule",
                 "use `@hourly`, `@daily`, `@weekly`, or `every <N>[m|h|d]`",
+            );
+        }
+    }
+    if let Some(variable) = route.webhook_secret_env.as_deref() {
+        let valid = !variable.is_empty()
+            && !variable.starts_with(|character: char| character.is_ascii_digit())
+            && variable
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || character == '_');
+        if !valid {
+            error(
+                diagnostics,
+                name,
+                "webhook_secret_env",
+                "name an environment variable such as `OUTLINE_WEBHOOK_SECRET`, not the secret itself",
             );
         }
     }
@@ -1380,6 +1459,31 @@ mod tests {
             message.contains("`owner_device` is `vdev1_server`"),
             "{message}"
         );
+    }
+
+    #[test]
+    fn webhook_secrets_are_named_by_environment_variable() {
+        let mut config = VaultConfig::default();
+        config
+            .publish
+            .outline
+            .profiles
+            .insert("players".into(), profile());
+        let mut webhook = route("Players");
+        webhook.webhook_secret_env = Some("OUTLINE_WEBHOOK_SECRET".to_string());
+        config
+            .integrations
+            .routes
+            .insert("good".into(), webhook.clone());
+        webhook.webhook_secret_env = Some("whsec-abc/123".to_string());
+        config.integrations.routes.insert("bad".into(), webhook);
+        let flagged = validate_routes(&config)
+            .diagnostics
+            .into_iter()
+            .filter(|diagnostic| diagnostic.field == "webhook_secret_env")
+            .map(|diagnostic| diagnostic.route)
+            .collect::<Vec<_>>();
+        assert_eq!(flagged, ["bad"]);
     }
 
     #[test]

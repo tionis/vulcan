@@ -545,15 +545,13 @@ use vulcan_app::publish::outline::{
 };
 #[cfg(feature = "web")]
 use vulcan_app::pull::outline::{
-    abort_outline_pull_conflicts, adopt_outline_document_binding, OutlinePullAction,
-    OutlinePullActionKind, OutlinePullConflictPolicy, OutlinePullConflictResolution,
-    OutlinePullConflictStatusReport, OutlinePullMissingPolicy, OutlinePullMissingResolution,
-    OutlinePullOptions, OutlinePullPhase, OutlinePullProgress, OutlinePullReport, OutlinePullScope,
-    OutlinePullStaleAttachmentPolicy,
+    abort_outline_pull_conflicts, adopt_outline_document_binding, outline_pull_conflict_status,
+    OutlinePullAction, OutlinePullActionKind, OutlinePullConflictPolicy,
+    OutlinePullConflictResolution, OutlinePullConflictStatusReport, OutlinePullMissingPolicy,
+    OutlinePullMissingResolution, OutlinePullOptions, OutlinePullPhase, OutlinePullProgress,
+    OutlinePullReport, OutlinePullScope, OutlinePullStaleAttachmentPolicy,
 };
-use vulcan_app::pull::outline::{
-    load_outline_pulled_bindings, outline_pull_conflict_status, remove_outline_document_binding,
-};
+use vulcan_app::pull::outline::{load_outline_pulled_bindings, remove_outline_document_binding};
 use vulcan_app::refactor::{
     bulk_replace, link_mentions, merge_tags, rename_alias, rename_block_ref, rename_heading,
     rename_property,
@@ -2468,27 +2466,9 @@ fn run_integration_command(
             }
         }
         IntegrationCommand::Status { name } => {
-            let (route, collection_id, destination) =
-                configured_outline_route(&loaded.config, name)?;
-            let runtime = load_route_runtime_state(paths, name).map_err(CliError::operation)?;
-            let bindings = load_outline_pulled_bindings(paths, name, collection_id)
+            let (route, _, _) = configured_outline_route(&loaded.config, name)?;
+            let report = vulcan_app::integrations::route_status(paths, &loaded.config, name)
                 .map_err(CliError::operation)?;
-            let conflicts = destination
-                .map(|destination| {
-                    outline_pull_conflict_status(paths, name, collection_id, destination)
-                })
-                .transpose()
-                .map_err(CliError::operation)?;
-            let report = json!({
-                "route": name,
-                "enabled": route.enabled,
-                "direction": route.direction,
-                "authority": route.authority,
-                "schedule": route.schedule.as_deref(),
-                "runtime": &runtime,
-                "binding_count": bindings.len(),
-                "conflicts": &conflicts,
-            });
             match cli.output {
                 OutputFormat::Json => print_json(&report),
                 OutputFormat::Human | OutputFormat::Markdown => {
@@ -2498,14 +2478,15 @@ fn run_integration_command(
                             &commands::integration::RouteStatus {
                                 name,
                                 config: route,
-                                runtime: runtime.as_ref(),
-                                binding_count: bindings.len(),
-                                conflict_files: conflicts
+                                runtime: report.runtime.as_ref(),
+                                binding_count: report.binding_count,
+                                conflict_files: report
+                                    .conflicts
                                     .as_ref()
                                     .map(|conflicts| conflicts.found_conflict_files),
-                                incomplete_operation: conflicts.as_ref().and_then(|conflicts| {
-                                    conflicts.incomplete_operation_id.as_deref()
-                                }),
+                                incomplete_operation: report.conflicts.as_ref().and_then(
+                                    |conflicts| { conflicts.incomplete_operation_id.as_deref() }
+                                ),
                             },
                             palette,
                         )

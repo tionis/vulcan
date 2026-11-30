@@ -2909,6 +2909,11 @@ pub struct IntegrationRouteConfig {
         skip_serializing_if = "IntegrationDependencyPolicyConfig::is_block"
     )]
     pub on_dependency_failure: IntegrationDependencyPolicyConfig,
+    /// The environment variable, on the device whose daemon receives them,
+    /// that holds the secret webhooks starting this route are signed with.
+    /// Unset, the route takes no webhooks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_secret_env: Option<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
     pub schedule: Option<String>,
@@ -2959,6 +2964,7 @@ impl Default for IntegrationRouteConfig {
             max_changes: None,
             depends_on: Vec::new(),
             on_dependency_failure: IntegrationDependencyPolicyConfig::Block,
+            webhook_secret_env: None,
             enabled: true,
             schedule: None,
             owner_device: None,
