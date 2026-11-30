@@ -18,7 +18,8 @@ This document describes both the implemented baseline and the planned architectu
 | Multi-vault daemon lifecycle, registry, Git sync supervisor, direct Git sync, and companion protocol | Implemented |
 | Per-vault daemon REST API with API tokens and routed CLI reads | Implemented; non-Git sync backends remain planned (Phase 12) |
 | Named, authority-aware Outline routes, exact document bindings, route validation/status/history, interval-driven direct CLI execution, route dependencies, run budgets, daemon schedules, REST endpoints, and signed webhooks with loop prevention (15.7) | Implemented |
-| Connector-neutral frontmatter bindings, HedgeDoc routes, Git-wiki routes, and SilverBullet 3.0 pull, push, and reviewed two-way subtree routes | Planned first connector wave |
+| SilverBullet 3.0 pull routes: a space folder into a vault folder over the HTTP file API, with diff3 merges, rename detection, and admonitions converted to callouts | Implemented |
+| Connector-neutral frontmatter bindings, HedgeDoc routes, Git-wiki routes, and SilverBullet push and reviewed two-way subtree routes | Planned first connector wave |
 | Full-space SilverBullet mirror, SilverBullet plug, and optional runtime adapter | Planned optional capabilities; the SilverBullet server peer is deferred |
 
 The focused Outline publisher remains strictly one-way, and the focused pull command remains an explicit inbound operation. Named Outline routes safely compose those primitives through declared direction and authority; they do not introduce implicit last-writer-wins behavior.
@@ -227,7 +228,36 @@ A Git-wiki connector works through a materialized worktree, maps a configured co
 
 ### SilverBullet
 
-Selective page import and publication use content routes. Full-Space filesystem protocol synchronization remains optional Phase 12 work. SilverBullet-specific Markdown, runtime evaluation, and the first-party plug are separate capabilities and do not need to land together.
+A SilverBullet route pulls one folder of a SilverBullet 3.0 space into one vault folder. The space is reached through its HTTP file API (`/.fs`) with an account API token; a dedicated SilverBullet account for Vulcan keeps upstream history clear about who changed what. The profile holds the connection, the route holds the topology:
+
+```toml
+[integrations.silverbullet.profiles.garden]
+space_url = "https://sb.example.com/notes/"   # the space root
+token_env = "SILVERBULLET_TOKEN"              # names the variable; never the token
+remote_root = "Garden"                        # optional; the whole space when unset
+
+[integrations.routes.garden]
+connector = "silverbullet"
+profile = "garden"
+direction = "pull"
+authority = "review"               # or "remote"
+local_root = "Imported/Garden"
+excluded_documents = ["Garden/Private"]   # space paths or folders left out
+missing_policy = "archive"                # or "retain" (default)
+missing_archive = "Archive/Garden"
+apply_remote_moves = true                 # follow remote renames with link-rewriting moves
+```
+
+`vulcan integration validate`, `run garden --dry-run`, `run garden`, and `status garden` work as for Outline routes, as do schedules, `owner_device`, `depends_on`, run budgets, and daemon REST runs. What a pull does:
+
+- It checks `/.ping`'s `X-Server-Version` and refuses servers outside the reviewed 3.0 series.
+- One `/.fs` listing plans the run. Only new files and files whose `lastModified` or size changed are fetched, and every body is checked against its SHA-256 revision. `Library/`, hidden files, and SilverBullet's `*.conflicted-<hash>` copies are never pulled.
+- Pages pass through the inbound transforms: admonitions (`> **note** Title`) become callouts (`> [!note] Title`). Space Lua, Space Style, `${…}` expressions, and baked sections are kept as text, never run, and reported.
+- A page edited on both sides is merged with diff3 against the version the route last wrote. Overlapping edits stop a `review` route before anything is written; a `remote` route replaces the local page. A local file the route never wrote that is in the way counts as a conflict too, unless it already matches.
+- A remote file with the same content as one that disappeared is a rename, followed by a link-rewriting move when `apply_remote_moves` is set. Other removals keep the local file (`retain`) or archive it, if it was not edited locally.
+- Before writing, a second listing must match the first and every local file must still be as planned, or the run stops without changes. Paths are NFC-normalized, and names that would collide on case-insensitive filesystems get a suffix derived from the remote path.
+
+Route state (the mapping from space paths to vault paths, revisions, and diff3 bases) lives in the vault's operational state under `integrations/silverbullet/`, bound to the space URL. Push routes, reviewed two-way subtree routes, full-space mirroring, SilverBullet-specific Markdown (SB.2), the runtime, and the first-party plug are later work.
 
 ## Safety invariants
 

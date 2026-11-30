@@ -139,6 +139,7 @@ pub mod sync_transport;
 pub mod sync_transport_all;
 pub mod tasks;
 pub mod templates;
+pub(crate) mod text_merge;
 pub mod textbundle;
 pub mod tool_grants;
 pub mod tools;

@@ -2733,6 +2733,52 @@ pub struct IntegrationsConfig {
     pub profiles: BTreeMap<String, IntegrationProfileConfig>,
     #[serde(default)]
     pub routes: BTreeMap<String, IntegrationRouteConfig>,
+    /// Connection profiles for SilverBullet routes.
+    #[serde(
+        default,
+        skip_serializing_if = "SilverBulletIntegrationConfig::is_empty"
+    )]
+    pub silverbullet: SilverBulletIntegrationConfig,
+}
+
+/// `[integrations.silverbullet]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SilverBulletIntegrationConfig {
+    #[serde(default)]
+    pub profiles: BTreeMap<String, SilverBulletProfileConfig>,
+}
+
+impl SilverBulletIntegrationConfig {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.profiles.is_empty()
+    }
+}
+
+/// `[integrations.silverbullet.profiles.<name>]`: one SilverBullet space
+/// and the account a route reaches it with. Non-secret: the API token stays
+/// in the environment variable `token_env` names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SilverBulletProfileConfig {
+    /// The space's URL, such as `https://sb.example.com/notes/`.
+    pub space_url: Option<String>,
+    /// The environment variable holding the account's API token.
+    pub token_env: Option<String>,
+    /// The folder of the space routes of this profile work in; the whole
+    /// space when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_root: Option<String>,
+    /// The notes a push route publishes, as a query; the route's
+    /// `local_root` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// Permission profile push routes publish as.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_retries: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -2746,6 +2792,10 @@ pub enum IntegrationConnectorConfig {
     Caldav,
     /// A `CardDAV` address book collection (RFC 6352).
     Carddav,
+    /// A SilverBullet 3.0 space, with a profile from
+    /// `[integrations.silverbullet.profiles]`.
+    #[serde(rename = "silverbullet")]
+    SilverBullet,
 }
 
 impl IntegrationConnectorConfig {
@@ -2764,6 +2814,7 @@ impl IntegrationConnectorConfig {
             Self::Webcal => "webcal",
             Self::Caldav => "caldav",
             Self::Carddav => "carddav",
+            Self::SilverBullet => "silverbullet",
         }
     }
 }
@@ -6239,6 +6290,18 @@ fn apply_vulcan_overrides(config: &mut VaultConfig, overrides: PartialVulcanConf
         if let Some(routes) = integrations.routes {
             for (name, route) in routes {
                 config.integrations.routes.insert(name, route);
+            }
+        }
+        if let Some(profiles) = integrations
+            .silverbullet
+            .and_then(|silverbullet| silverbullet.profiles)
+        {
+            for (name, profile) in profiles {
+                config
+                    .integrations
+                    .silverbullet
+                    .profiles
+                    .insert(name, profile);
             }
         }
     }

@@ -2476,7 +2476,12 @@ fn run_integration_command(
             }
         }
         IntegrationCommand::Status { name } => {
-            let (route, _, _) = configured_outline_route(&loaded.config, name)?;
+            let route = loaded
+                .config
+                .integrations
+                .routes
+                .get(name.as_str())
+                .ok_or_else(|| unknown_integration_route(&loaded.config, name))?;
             let report = vulcan_app::integrations::route_status(paths, &loaded.config, name)
                 .map_err(CliError::operation)?;
             match cli.output {
@@ -2675,6 +2680,11 @@ fn configured_outline_route<'a>(
             route.connector.as_str()
         )));
     }
+    if route.connector != vulcan_core::config::IntegrationConnectorConfig::Outline {
+        return Err(CliError::operation(format!(
+            "integration route `{name}` is not an Outline route; document bindings and pull-state adoption work on Outline routes only"
+        )));
+    }
     let profile = config
         .publish
         .outline
@@ -2864,8 +2874,14 @@ fn run_configured_integration_route(
     {
         return commands::calendar::run_reference_route(cli, paths, config, name, dry_run);
     }
-    let (route, _, _) = configured_outline_route(config, name)?;
-    let review = interactive && route.authority == Authority::Review;
+    let route = config
+        .integrations
+        .routes
+        .get(name)
+        .ok_or_else(|| unknown_integration_route(config, name))?;
+    let review = interactive
+        && route.authority == Authority::Review
+        && route.connector == vulcan_core::config::IntegrationConnectorConfig::Outline;
     if review {
         require_interactive_terminal(cli, "interactive Outline conflict handling")?;
     }
@@ -2891,6 +2907,9 @@ fn run_configured_integration_route(
             RouteStep::Pull => {
                 if let Some(pull) = report.pull.as_ref() {
                     print_outline_pull_report(cli, pull)?;
+                }
+                if let Some(pull) = report.silverbullet_pull.as_ref() {
+                    print_silverbullet_pull_report(cli, pull)?;
                 }
             }
             RouteStep::Publish => {
@@ -2925,7 +2944,7 @@ fn run_configured_integration_route(
         return commands::calendar::run_reference_route(cli, paths, config, name, dry_run);
     }
     Err(CliError::operation(
-        "Outline integration routes require the `web` feature",
+        "integration routes require the `web` feature",
     ))
 }
 
@@ -3460,6 +3479,37 @@ fn print_outline_pull_report(cli: &Cli, report: &OutlinePullReport) -> Result<()
         ),
     }
     outline_conflict_outcome(output, report.conflicts, "pull", "local/remote conflict(s)")
+}
+
+#[cfg(feature = "web")]
+fn print_silverbullet_pull_report(
+    cli: &Cli,
+    report: &vulcan_app::silverbullet::SpacePullReport,
+) -> Result<(), CliError> {
+    let output = cli.output;
+    match output {
+        OutputFormat::Json => print_json(report)?,
+        OutputFormat::Human | OutputFormat::Markdown => print!(
+            "{}",
+            commands::integration::render_silverbullet_pull(
+                report,
+                AnsiPalette::new(
+                    output == OutputFormat::Human
+                        && resolve_use_color(cli.color, io::stdout().is_terminal())
+                ),
+            )
+        ),
+    }
+    if report.conflicts == 0 {
+        Ok(())
+    } else if output == OutputFormat::Json {
+        Err(CliError::reported_failure())
+    } else {
+        Err(CliError::operation(format!(
+            "SilverBullet pull stopped with {} local/remote conflict(s); nothing was written",
+            report.conflicts
+        )))
+    }
 }
 
 #[cfg(feature = "web")]

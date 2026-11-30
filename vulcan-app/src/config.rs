@@ -1452,6 +1452,11 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
     }
     for (key, default, values) in [
         (
+            "integrations.routes.<name>.connector",
+            "outline",
+            &["outline", "silverbullet"][..],
+        ),
+        (
             "integrations.routes.<name>.direction",
             "mirror",
             &["pull", "push", "mirror"][..],
@@ -1537,6 +1542,43 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
             key,
             ConfigValueKind::Integer,
             ConfigTargetSupport::SharedOnly,
+            Some("vulcan config set"),
+            None,
+            &[],
+        );
+    }
+    push(
+        "integrations.silverbullet.profiles.<name>",
+        ConfigValueKind::Object,
+        ConfigTargetSupport::SharedAndLocal,
+        Some("vulcan config set"),
+        None,
+        &[],
+    );
+    for key in [
+        "integrations.silverbullet.profiles.<name>.space_url",
+        "integrations.silverbullet.profiles.<name>.token_env",
+        "integrations.silverbullet.profiles.<name>.remote_root",
+        "integrations.silverbullet.profiles.<name>.query",
+        "integrations.silverbullet.profiles.<name>.permissions",
+    ] {
+        push(
+            key,
+            ConfigValueKind::String,
+            ConfigTargetSupport::SharedAndLocal,
+            Some("vulcan config set"),
+            None,
+            &[],
+        );
+    }
+    for key in [
+        "integrations.silverbullet.profiles.<name>.timeout_seconds",
+        "integrations.silverbullet.profiles.<name>.max_retries",
+    ] {
+        push(
+            key,
+            ConfigValueKind::Integer,
+            ConfigTargetSupport::SharedAndLocal,
             Some("vulcan config set"),
             None,
             &[],

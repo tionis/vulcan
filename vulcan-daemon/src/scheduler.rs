@@ -289,6 +289,14 @@ fn run_route_job(
             if pull.applied { "" } else { " planned" }
         );
     }
+    if let Some(pull) = &report.silverbullet_pull {
+        let _ = write!(
+            summary,
+            ": pull {} change(s){}",
+            pull.changes(),
+            if pull.applied { "" } else { " planned" }
+        );
+    }
     if let Some(publish) = &report.publish {
         let _ = write!(
             summary,

@@ -21,11 +21,15 @@ pub(crate) fn direction_label(direction: IntegrationRouteDirectionConfig) -> &'s
     }
 }
 
-fn direction_meaning(direction: IntegrationRouteDirectionConfig) -> &'static str {
+fn direction_meaning(
+    connector: IntegrationConnectorConfig,
+    direction: IntegrationRouteDirectionConfig,
+) -> String {
+    let remote = connector_name(connector);
     match direction {
-        IntegrationRouteDirectionConfig::Pull => "Outline to the vault",
-        IntegrationRouteDirectionConfig::Push => "the vault to Outline",
-        IntegrationRouteDirectionConfig::Mirror => "both ways",
+        IntegrationRouteDirectionConfig::Pull => format!("{remote} to the vault"),
+        IntegrationRouteDirectionConfig::Push => format!("the vault to {remote}"),
+        IntegrationRouteDirectionConfig::Mirror => "both ways".to_string(),
     }
 }
 
@@ -37,16 +41,31 @@ pub(crate) fn authority_label(authority: IntegrationRouteAuthorityConfig) -> &'s
     }
 }
 
-fn authority_meaning(authority: IntegrationRouteAuthorityConfig) -> &'static str {
+fn authority_meaning(
+    connector: IntegrationConnectorConfig,
+    authority: IntegrationRouteAuthorityConfig,
+) -> String {
     match authority {
-        IntegrationRouteAuthorityConfig::Local => "the vault wins conflicts",
-        IntegrationRouteAuthorityConfig::Remote => "Outline wins conflicts",
-        IntegrationRouteAuthorityConfig::Review => "conflicts stop for review",
+        IntegrationRouteAuthorityConfig::Local => "the vault wins conflicts".to_string(),
+        IntegrationRouteAuthorityConfig::Remote => {
+            format!("{} wins conflicts", connector_name(connector))
+        }
+        IntegrationRouteAuthorityConfig::Review => "conflicts stop for review".to_string(),
     }
 }
 
 fn connector_label(connector: IntegrationConnectorConfig) -> &'static str {
     connector.as_str()
+}
+
+fn connector_name(connector: IntegrationConnectorConfig) -> &'static str {
+    match connector {
+        IntegrationConnectorConfig::Outline => "Outline",
+        IntegrationConnectorConfig::SilverBullet => "SilverBullet",
+        IntegrationConnectorConfig::Webcal => "webcal",
+        IntegrationConnectorConfig::Caldav => "CalDAV",
+        IntegrationConnectorConfig::Carddav => "CardDAV",
+    }
 }
 
 fn local_root(route: &IntegrationRouteConfig) -> String {
@@ -190,7 +209,7 @@ pub(crate) fn render_route_show(row: &RouteRow<'_>, palette: AnsiPalette) -> Str
             format!(
                 "{} ({})",
                 direction_label(config.direction),
-                direction_meaning(config.direction)
+                direction_meaning(config.connector, config.direction)
             ),
         ),
         (
@@ -198,7 +217,7 @@ pub(crate) fn render_route_show(row: &RouteRow<'_>, palette: AnsiPalette) -> Str
             format!(
                 "{} ({})",
                 authority_label(config.authority),
-                authority_meaning(config.authority)
+                authority_meaning(config.connector, config.authority)
             ),
         ),
         ("local root", local_root(config)),
@@ -335,6 +354,73 @@ pub(crate) fn render_route_status(status: &RouteStatus<'_>, palette: AnsiPalette
         ));
     }
     render_fields(&mut out, &fields, palette);
+    out
+}
+
+#[cfg(feature = "web")]
+/// A SilverBullet pull: one line per change, then a summary and what the
+/// inbound transforms converted or kept.
+pub(crate) fn render_silverbullet_pull(
+    report: &vulcan_app::silverbullet::SpacePullReport,
+    palette: AnsiPalette,
+) -> String {
+    use vulcan_app::silverbullet::SpacePullActionKind as Kind;
+    let mut out = String::new();
+    let planned = !report.applied;
+    for action in &report.actions {
+        let (verb, done) = match action.kind {
+            Kind::Create => ("create", "created"),
+            Kind::Update => ("update", "updated"),
+            Kind::Merge => ("merge", "merged"),
+            Kind::Adopt => ("adopt", "adopted"),
+            Kind::Move => ("move", "moved"),
+            Kind::Conflict => ("conflict", "conflict"),
+            Kind::Overwrite => ("overwrite", "overwrote"),
+            Kind::Retain => ("retain", "retained"),
+            Kind::Archive => ("archive", "archived"),
+        };
+        let label = if action.kind == Kind::Conflict {
+            palette.red(verb)
+        } else if planned {
+            format!("would {verb}")
+        } else {
+            done.to_string()
+        };
+        let target = match &action.from_local_path {
+            Some(from) => format!("{from} -> {}", action.local_path),
+            None => action.local_path.clone(),
+        };
+        let _ = write!(out, "{label}\t{}\t{target}", action.remote_path);
+        if let Some(reason) = &action.reason {
+            let _ = write!(out, "\t{reason}");
+        }
+        out.push('\n');
+    }
+    let _ = writeln!(
+        out,
+        "SilverBullet {} at {}: {} file(s), {} unchanged, {} created, {} updated, {} merged, {} moved, {} archived, {} retained, {} conflict(s){}",
+        report.server_version,
+        report.space_url,
+        report.remote_files,
+        report.unchanged,
+        report.created,
+        report.updated + report.overwritten,
+        report.merged,
+        report.moved,
+        report.archived,
+        report.retained,
+        report.conflicts,
+        if report.dry_run { " (dry run)" } else { "" },
+    );
+    for diagnostic in &report.diagnostics {
+        let _ = writeln!(
+            out,
+            "{}\t{}\t{}",
+            palette.dim(&diagnostic.kind),
+            diagnostic.remote_path,
+            diagnostic.message
+        );
+    }
     out
 }
 
@@ -611,6 +697,64 @@ mod tests {
             never.contains("incomplete pull  01INC; the next run resumes it"),
             "{never}"
         );
+    }
+
+    #[cfg(feature = "web")]
+    #[test]
+    fn silverbullet_pulls_list_changes_then_a_summary_and_diagnostics() {
+        use vulcan_app::silverbullet::{
+            SpacePullAction, SpacePullActionKind, SpacePullDiagnostic, SpacePullReport,
+        };
+        let action = |kind, remote: &str, local: &str, from: Option<&str>| SpacePullAction {
+            kind,
+            remote_path: remote.to_string(),
+            local_path: local.to_string(),
+            from_local_path: from.map(str::to_string),
+            reason: None,
+        };
+        let mut report = SpacePullReport {
+            route: "garden".into(),
+            space_url: "https://sb.example/notes/".into(),
+            server_version: "3.0.0".into(),
+            dry_run: true,
+            applied: false,
+            remote_files: 3,
+            unchanged: 1,
+            created: 1,
+            updated: 0,
+            merged: 0,
+            adopted: 0,
+            moved: 1,
+            conflicts: 0,
+            overwritten: 0,
+            retained: 0,
+            archived: 0,
+            actions: vec![
+                action(SpacePullActionKind::Create, "Garden/A.md", "In/A.md", None),
+                action(
+                    SpacePullActionKind::Move,
+                    "Garden/B.md",
+                    "In/C.md",
+                    Some("In/B.md"),
+                ),
+            ],
+            diagnostics: vec![SpacePullDiagnostic {
+                remote_path: "Garden/A.md".into(),
+                kind: "admonition".into(),
+                message: "converted 1 SilverBullet admonition(s) to callouts".into(),
+            }],
+        };
+        let out = render_silverbullet_pull(&report, plain());
+        assert_eq!(
+            out,
+            "would create\tGarden/A.md\tIn/A.md\n\
+             would move\tGarden/B.md\tIn/B.md -> In/C.md\n\
+             SilverBullet 3.0.0 at https://sb.example/notes/: 3 file(s), 1 unchanged, 1 created, 0 updated, 0 merged, 1 moved, 0 archived, 0 retained, 0 conflict(s) (dry run)\n\
+             admonition\tGarden/A.md\tconverted 1 SilverBullet admonition(s) to callouts\n"
+        );
+        report.applied = true;
+        report.dry_run = false;
+        assert!(render_silverbullet_pull(&report, plain()).starts_with("created\tGarden/A.md"));
     }
 
     #[test]

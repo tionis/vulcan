@@ -140,6 +140,12 @@ pub(super) struct PartialOutlinePublishConfig {
 pub(super) struct PartialIntegrationsConfig {
     pub(super) profiles: Option<BTreeMap<String, IntegrationProfileConfig>>,
     pub(super) routes: Option<BTreeMap<String, IntegrationRouteConfig>>,
+    pub(super) silverbullet: Option<PartialSilverBulletIntegrationConfig>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub(super) struct PartialSilverBulletIntegrationConfig {
+    pub(super) profiles: Option<BTreeMap<String, SilverBulletProfileConfig>>,
 }
 
 #[derive(Debug, Deserialize, Default)]

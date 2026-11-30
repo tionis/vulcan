@@ -41830,3 +41830,221 @@ fn note_set_and_delete_need_the_destructive_permission() {
         .success();
     assert!(!root.join("Note.md").exists());
 }
+
+/// A SilverBullet 3.0 space at `/notes/` serving `/.ping`, the `/.fs`
+/// listing, and file reads from a shared map, with bearer auth.
+type SpaceFiles =
+    std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, (i64, Vec<u8>)>>>;
+
+fn spawn_silverbullet_space(files: SpaceFiles) -> String {
+    use sha2::{Digest, Sha256};
+    fn decode(path: &str) -> String {
+        let bytes = path.as_bytes();
+        let mut out = Vec::new();
+        let mut index = 0;
+        while index < bytes.len() {
+            if bytes[index] == b'%' && index + 2 < bytes.len() {
+                let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).unwrap();
+                out.push(u8::from_str_radix(hex, 16).unwrap());
+                index += 3;
+            } else {
+                out.push(bytes[index]);
+                index += 1;
+            }
+        }
+        String::from_utf8(out).unwrap()
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").expect("mock SilverBullet listener");
+    let address = listener.local_addr().expect("mock SilverBullet address");
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut request = [0_u8; 8192];
+            let read = stream.read(&mut request).unwrap_or(0);
+            let request = String::from_utf8_lossy(&request[..read]).to_string();
+            let target = request.split_whitespace().nth(1).unwrap_or("").to_string();
+            let authorized = request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer sb-test-token");
+            let files = files.lock().expect("files");
+            let (status, headers, body): (&str, String, Vec<u8>) = if !authorized {
+                ("401 Unauthorized", String::new(), Vec::new())
+            } else if target == "/notes/.ping" {
+                (
+                    "200 OK",
+                    "X-Server-Version: 3.0.0\r\n".to_string(),
+                    b"OK".to_vec(),
+                )
+            } else if target == "/notes/.fs" {
+                let listing = files
+                    .iter()
+                    .map(|(name, (modified, bytes))| {
+                        serde_json::json!({
+                            "name": name,
+                            "created": 1,
+                            "lastModified": modified,
+                            "contentType": "text/markdown",
+                            "size": bytes.len(),
+                            "perm": "rw",
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                (
+                    "200 OK",
+                    "Content-Type: application/json\r\n".to_string(),
+                    serde_json::to_vec(&listing).unwrap(),
+                )
+            } else if let Some(path) = target.strip_prefix("/notes/.fs/") {
+                match files.get(&decode(path)) {
+                    Some((modified, bytes)) => {
+                        let hash =
+                            Sha256::digest(bytes)
+                                .iter()
+                                .fold(String::new(), |mut hex, byte| {
+                                    use std::fmt::Write as _;
+                                    let _ = write!(hex, "{byte:02x}");
+                                    hex
+                                });
+                        (
+                            "200 OK",
+                            format!(
+                                "ETag: \"sha256:{hash}\"\r\nX-Last-Modified: {modified}\r\nX-Content-Type: text/markdown\r\n"
+                            ),
+                            bytes.clone(),
+                        )
+                    }
+                    None => ("404 Not Found", String::new(), Vec::new()),
+                }
+            } else {
+                ("404 Not Found", String::new(), Vec::new())
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(&body);
+        }
+    });
+    format!("http://{address}/notes")
+}
+
+#[test]
+fn silverbullet_pull_routes_materialize_a_space_folder() {
+    let temp = TempDir::new().unwrap();
+    let vault_root = temp.path();
+    fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+    let files = std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
+    {
+        let mut files = files.lock().unwrap();
+        files.insert(
+            "Garden/Roses.md".to_string(),
+            (10, b"# Roses\n\n> **warning** Thorns\n".to_vec()),
+        );
+        files.insert(
+            "Garden/My Tulips.md".to_string(),
+            (11, b"one\ntwo\n".to_vec()),
+        );
+        files.insert(
+            "Library/Std/Config.md".to_string(),
+            (12, b"config".to_vec()),
+        );
+    }
+    let space_url = spawn_silverbullet_space(std::sync::Arc::clone(&files));
+    let config = |direction: &str| {
+        format!(
+            r#"
+[integrations.silverbullet.profiles.garden]
+space_url = "{space_url}"
+token_env = "VULCAN_TEST_SB_TOKEN"
+remote_root = "Garden"
+max_retries = 0
+
+[integrations.routes.garden]
+connector = "silverbullet"
+profile = "garden"
+direction = "{direction}"
+authority = "review"
+local_root = "Imported/Garden"
+"#
+        )
+    };
+    fs::write(vault_root.join(".vulcan/config.toml"), config("pull")).unwrap();
+    let root = vault_root.to_str().unwrap();
+    let vulcan = |args: &[&str]| {
+        let mut command = Command::cargo_bin("vulcan").unwrap();
+        command
+            .env("VULCAN_TEST_SB_TOKEN", "sb-test-token")
+            .args(["--vault", root, "--output", "json"])
+            .args(args);
+        command.output().unwrap()
+    };
+
+    let validated = vulcan(&["integration", "validate"]);
+    assert!(
+        validated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&validated.stdout)
+    );
+
+    let plan = vulcan(&["integration", "run", "garden", "--dry-run"]);
+    assert!(
+        plan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plan.stderr)
+    );
+    let plan: Value = serde_json::from_slice(&plan.stdout).unwrap();
+    assert_eq!(plan["created"], 2, "{plan}");
+    assert_eq!(plan["server_version"], "3.0.0");
+    assert!(!vault_root.join("Imported/Garden/Roses.md").exists());
+
+    let run = vulcan(&["integration", "run", "garden"]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(vault_root.join("Imported/Garden/Roses.md")).unwrap(),
+        "# Roses\n\n> [!warning] Thorns\n"
+    );
+    assert!(vault_root.join("Imported/Garden/My Tulips.md").exists());
+    assert!(!vault_root.join("Imported/Library").exists());
+
+    let status = vulcan(&["integration", "status", "garden"]);
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status["binding_count"], 2, "{status}");
+    assert_eq!(
+        status["runtime"]["last_run"]["outcome"], "completed",
+        "{status}"
+    );
+
+    // Overlapping edits on both sides stop a review route; nothing is written.
+    files.lock().unwrap().insert(
+        "Garden/My Tulips.md".to_string(),
+        (20, b"one\nremote\n".to_vec()),
+    );
+    fs::write(
+        vault_root.join("Imported/Garden/My Tulips.md"),
+        "one\nlocal\n",
+    )
+    .unwrap();
+    let conflicted = vulcan(&["integration", "run", "garden"]);
+    assert!(!conflicted.status.success());
+    let report: Value = serde_json::from_slice(&conflicted.stdout).unwrap();
+    assert_eq!(report["conflicts"], 1, "{report}");
+    assert_eq!(
+        fs::read_to_string(vault_root.join("Imported/Garden/My Tulips.md")).unwrap(),
+        "one\nlocal\n"
+    );
+
+    // Push routes are not implemented for SilverBullet yet and say so.
+    fs::write(vault_root.join(".vulcan/config.toml"), config("push")).unwrap();
+    let invalid = vulcan(&["integration", "validate"]);
+    assert!(!invalid.status.success());
+    assert!(
+        String::from_utf8_lossy(&invalid.stdout).contains("SilverBullet routes support"),
+        "{}",
+        String::from_utf8_lossy(&invalid.stdout)
+    );
+}

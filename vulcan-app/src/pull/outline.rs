@@ -12,9 +12,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 use std::sync::LazyLock;
 use unicode_normalization::UnicodeNormalization;
 use vulcan_core::paths::{secure_read, secure_read_to_string, secure_write};
@@ -1826,11 +1824,11 @@ fn plan_pull(
                 let base = mapping
                     .map(|mapping| mapping_base_content(paths, &state.profile, mapping))
                     .transpose()?;
-                three_way_merge(
+                crate::text_merge::three_way_merge(
                     &extract_local_from_diff3(local_content.as_deref().unwrap_or_default()),
                     base.as_deref().unwrap_or_default(),
                     &desired,
-                    &document.id,
+                    &format!("OUTLINE {}", document.id),
                 )
             })
             .transpose()?;
@@ -2742,67 +2740,6 @@ fn emit_pull_progress(
         current_path: current_path.map(str::to_string),
         operation_id: operation_id.map(str::to_string),
     });
-}
-
-struct ThreeWayMerge {
-    content: String,
-    has_conflicts: bool,
-}
-
-fn three_way_merge(
-    local: &str,
-    base: &str,
-    remote: &str,
-    remote_id: &str,
-) -> Result<ThreeWayMerge, AppError> {
-    let mut local_file = tempfile::NamedTempFile::new().map_err(AppError::operation)?;
-    let mut base_file = tempfile::NamedTempFile::new().map_err(AppError::operation)?;
-    let mut remote_file = tempfile::NamedTempFile::new().map_err(AppError::operation)?;
-    local_file
-        .write_all(local.as_bytes())
-        .map_err(AppError::operation)?;
-    base_file
-        .write_all(base.as_bytes())
-        .map_err(AppError::operation)?;
-    remote_file
-        .write_all(remote.as_bytes())
-        .map_err(AppError::operation)?;
-    let output = Command::new("git")
-        .arg("merge-file")
-        .arg("--stdout")
-        .arg("--diff3")
-        .arg("-L")
-        .arg("LOCAL")
-        .arg("-L")
-        .arg("BASE")
-        .arg("-L")
-        .arg(format!("OUTLINE {remote_id}"))
-        .arg(local_file.path())
-        .arg(base_file.path())
-        .arg(remote_file.path())
-        .output()
-        .map_err(|error| {
-            AppError::operation(format!(
-                "failed to run `git merge-file` for Outline conflict resolution: {error}"
-            ))
-        })?;
-    let has_conflicts = match output.status.code() {
-        Some(0) => false,
-        Some(1..=127) => true,
-        _ => {
-            let detail = String::from_utf8_lossy(&output.stderr);
-            return Err(AppError::operation(format!(
-                "`git merge-file` failed during Outline conflict resolution: {}",
-                detail.trim()
-            )));
-        }
-    };
-    let content = String::from_utf8(output.stdout)
-        .map_err(|_| AppError::operation("`git merge-file` returned non-UTF-8 Markdown"))?;
-    Ok(ThreeWayMerge {
-        content,
-        has_conflicts,
-    })
 }
 
 fn extract_local_from_diff3(content: &str) -> String {

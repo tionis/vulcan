@@ -11,10 +11,15 @@
 #[cfg(feature = "web")]
 mod client;
 mod memory;
+mod pull;
 
 #[cfg(feature = "web")]
 pub use client::{HttpSpaceClient, SpaceClientOptions};
 pub use memory::MemorySpace;
+pub use pull::{
+    pull_space, pulled_file_count, SpaceMissingPolicy, SpacePullAction, SpacePullActionKind,
+    SpacePullAuthority, SpacePullDiagnostic, SpacePullReport, SpacePullRequest,
+};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

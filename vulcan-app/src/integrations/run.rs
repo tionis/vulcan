@@ -23,14 +23,18 @@ use crate::pull::outline::{
     OutlinePullOptions, OutlinePullProgress, OutlinePullReport, OutlinePullScope,
     OutlinePullStaleAttachmentPolicy,
 };
+use crate::silverbullet::{
+    pull_space, HttpSpaceClient, SpaceClientOptions, SpaceMissingPolicy, SpacePullAuthority,
+    SpacePullReport, SpacePullRequest,
+};
 use crate::AppError;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use vulcan_core::config::{
-    IntegrationMissingPolicyConfig, IntegrationRouteAuthorityConfig, IntegrationRouteConfig,
-    IntegrationRouteDirectionConfig, OutlinePublishProfileConfig,
+    IntegrationConnectorConfig, IntegrationMissingPolicyConfig, IntegrationRouteAuthorityConfig,
+    IntegrationRouteConfig, IntegrationRouteDirectionConfig, OutlinePublishProfileConfig,
 };
 use vulcan_core::{PermissionGuard, ProfilePermissionGuard, VaultConfig, VaultPaths, Verbosity};
 
@@ -680,6 +684,9 @@ pub struct RouteRunReport {
     pub pull: Option<OutlinePullReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub publish: Option<OutlinePublishReport>,
+    /// A SilverBullet route's pull.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub silverbullet_pull: Option<SpacePullReport>,
     /// Why the route stopped early, such as conflicts nobody decided.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stopped: Option<String>,
@@ -692,10 +699,18 @@ impl RouteRunReport {
     #[must_use]
     pub fn counts(&self) -> super::RouteRunCounts {
         super::RouteRunCounts {
-            pull_changes: self.pull.as_ref().map_or(0, pull_changes),
+            pull_changes: self.pull.as_ref().map_or(0, pull_changes)
+                + self
+                    .silverbullet_pull
+                    .as_ref()
+                    .map_or(0, SpacePullReport::changes),
             publish_changes: self.publish.as_ref().map_or(0, publish_changes),
             conflicts: self.pull.as_ref().map_or(0, |pull| pull.conflicts)
-                + self.publish.as_ref().map_or(0, |publish| publish.conflicts),
+                + self.publish.as_ref().map_or(0, |publish| publish.conflicts)
+                + self
+                    .silverbullet_pull
+                    .as_ref()
+                    .map_or(0, |pull| pull.conflicts),
         }
     }
 }
@@ -749,9 +764,17 @@ pub fn run_outline_route(
             "integration route configuration is invalid; run `vulcan integration validate`",
         ));
     }
-    let ConfiguredOutlineRoute {
-        route, destination, ..
-    } = configured_outline_route(config, name)?;
+    let (route, destination) = match config.integrations.routes.get(name) {
+        Some(route) if route.connector == IntegrationConnectorConfig::SilverBullet => {
+            (route, route.local_root.as_deref().and_then(Path::to_str))
+        }
+        _ => {
+            let ConfiguredOutlineRoute {
+                route, destination, ..
+            } = configured_outline_route(config, name)?;
+            (route, destination)
+        }
+    };
     if !route.enabled {
         return Err(AppError::operation(format!(
             "integration route `{name}` is disabled"
@@ -774,6 +797,7 @@ pub fn run_outline_route(
         dry_run: request.dry_run,
         pull: None,
         publish: None,
+        silverbullet_pull: None,
         stopped: None,
         steps: Vec::new(),
     };
@@ -821,15 +845,31 @@ pub fn run_outline_route(
 }
 
 /// The secret values a route's messages must never contain: the token its
-/// Outline profile reads from the environment.
+/// Outline or SilverBullet profile reads from the environment.
 #[must_use]
 pub fn route_secrets(config: &VaultConfig, route: &IntegrationRouteConfig) -> Vec<String> {
-    config
-        .publish
-        .outline
-        .profiles
-        .get(&route.profile)
-        .and_then(|profile| profile.token_env.as_deref())
+    let token_env = match route.connector {
+        IntegrationConnectorConfig::Outline => config
+            .publish
+            .outline
+            .profiles
+            .get(&route.profile)
+            .and_then(|profile| profile.token_env.as_deref()),
+        IntegrationConnectorConfig::SilverBullet => config
+            .integrations
+            .silverbullet
+            .profiles
+            .get(&route.profile)
+            .and_then(|profile| profile.token_env.as_deref()),
+        IntegrationConnectorConfig::Webcal
+        | IntegrationConnectorConfig::Caldav
+        | IntegrationConnectorConfig::Carddav => config
+            .integrations
+            .profiles
+            .get(&route.profile)
+            .and_then(|profile| profile.token_env.as_deref()),
+    };
+    token_env
         .and_then(|name| std::env::var(name).ok())
         .filter(|token| !token.trim().is_empty())
         .into_iter()
@@ -909,6 +949,17 @@ fn run_route_steps(
         hooks.route_step(name, step, request.dry_run);
         report.steps.push(step);
         match step {
+            RouteStep::Pull if route.connector == IntegrationConnectorConfig::SilverBullet => {
+                let pull = run_silverbullet_pull(paths, config, name, route, request, hooks)?;
+                let conflicts = pull.conflicts;
+                report.silverbullet_pull = Some(pull);
+                if conflicts > 0 {
+                    report.stopped = Some(format!(
+                        "SilverBullet pull stopped with {conflicts} local/remote conflict(s)"
+                    ));
+                    return Ok(());
+                }
+            }
             RouteStep::Pull => {
                 let (conflict_policy, options) = route_pull_options(route)?;
                 let pull = run_outline_pull(
@@ -971,6 +1022,123 @@ fn run_route_steps(
         }
     }
     Ok(())
+}
+
+/// The client a SilverBullet profile configures, with the token from the
+/// environment variable it names.
+pub fn silverbullet_profile_client(
+    config: &VaultConfig,
+    profile: &str,
+) -> Result<HttpSpaceClient, AppError> {
+    let noun = "SilverBullet profile";
+    let profile_config = config
+        .integrations
+        .silverbullet
+        .profiles
+        .get(profile)
+        .ok_or_else(|| AppError::operation(format!("unknown SilverBullet profile `{profile}`")))?;
+    let space_url = required_profile_field(profile, noun, &profile_config.space_url, "space_url")?;
+    let token_env = required_profile_field(profile, noun, &profile_config.token_env, "token_env")?;
+    let token = std::env::var(&token_env)
+        .ok()
+        .filter(|token| !token.trim().is_empty())
+        .ok_or_else(|| {
+            AppError::operation(format!(
+                "SilverBullet token environment variable `{token_env}` is not set"
+            ))
+        })?;
+    Ok(HttpSpaceClient::new(
+        &space_url,
+        token,
+        SpaceClientOptions {
+            timeout: Duration::from_secs(
+                profile_config.timeout_seconds.unwrap_or(30).clamp(1, 300),
+            ),
+            max_retries: profile_config.max_retries.unwrap_or(3),
+            ..SpaceClientOptions::default()
+        },
+    )?)
+}
+
+/// A SilverBullet route's pull: planned first, then, unless it is a dry
+/// run, over its change budget, or stopped at conflicts under review,
+/// applied under the selected permission profile and auto-committed.
+fn run_silverbullet_pull(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    name: &str,
+    route: &IntegrationRouteConfig,
+    request: RouteRunRequest<'_>,
+    hooks: &mut dyn OutlineRunHooks,
+) -> Result<SpacePullReport, AppError> {
+    let client = silverbullet_profile_client(config, &route.profile)?;
+    let profile = &config.integrations.silverbullet.profiles[&route.profile];
+    let local_root = route
+        .local_root
+        .as_deref()
+        .and_then(Path::to_str)
+        .ok_or_else(|| AppError::operation("a SilverBullet pull route requires `local_root`"))?
+        .replace('\\', "/");
+    let missing = match (route.missing_policy, route.missing_archive.as_deref()) {
+        (IntegrationMissingPolicyConfig::Archive, Some(directory)) => {
+            SpaceMissingPolicy::Archive(directory.to_string_lossy().replace('\\', "/"))
+        }
+        _ => SpaceMissingPolicy::Retain,
+    };
+    let pull_request = SpacePullRequest {
+        route: name,
+        space_url: client.space_url(),
+        remote_root: profile.remote_root.as_deref(),
+        local_root: &local_root,
+        excluded: &route.excluded_documents,
+        authority: if route.authority == IntegrationRouteAuthorityConfig::Remote {
+            SpacePullAuthority::Remote
+        } else {
+            SpacePullAuthority::Review
+        },
+        missing,
+        apply_remote_moves: route.apply_remote_moves,
+        max_files: route.max_documents.unwrap_or(10_000),
+        max_content_bytes: route.max_content_bytes.unwrap_or(268_435_456) as u64,
+        dry_run: true,
+    };
+    let plan = pull_space(paths, &client, &pull_request, &|_| Ok(()))?;
+    if request.dry_run {
+        return Ok(plan);
+    }
+    if let Some(error) = work_budget_error("pull", plan.changes(), route.max_changes) {
+        return Err(error);
+    }
+    if plan.conflicts > 0 && pull_request.authority == SpacePullAuthority::Review {
+        return Ok(plan);
+    }
+    let guard = permission_guard(paths, request.permissions)?;
+    let auto_commit = AutoCommitPolicy::for_mutation(paths, request.no_commit);
+    if let Some(message) = auto_commit.warning() {
+        hooks.warning(&message);
+    }
+    let report = pull_space(
+        paths,
+        &client,
+        &SpacePullRequest {
+            dry_run: false,
+            ..pull_request
+        },
+        &|path| guard.check_write_path(path).map_err(AppError::operation),
+    )?;
+    let changed = report.changed_paths();
+    if report.applied && !changed.is_empty() {
+        auto_commit
+            .commit(
+                paths,
+                "pull-silverbullet",
+                &changed,
+                request.permissions,
+                request.verbosity,
+            )
+            .map_err(AppError::operation)?;
+    }
+    Ok(report)
 }
 
 #[cfg(test)]

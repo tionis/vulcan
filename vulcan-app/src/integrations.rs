@@ -409,6 +409,18 @@ pub fn route_status(
         .routes
         .get(name)
         .ok_or_else(|| AppError::operation(format!("unknown integration route `{name}`")))?;
+    if route.connector == IntegrationConnectorConfig::SilverBullet {
+        return Ok(RouteStatusReport {
+            route: name.to_string(),
+            enabled: route.enabled,
+            direction: route.direction,
+            authority: route.authority,
+            schedule: route.schedule.clone(),
+            runtime: load_route_runtime_state(paths, name)?,
+            binding_count: crate::silverbullet::pulled_file_count(paths, name)?,
+            conflicts: None,
+        });
+    }
     let collection_id = config
         .publish
         .outline
@@ -521,12 +533,20 @@ fn validate_route(
         validate_reference_route(config, name, route, diagnostics);
         return;
     }
+    let noun = match route.connector {
+        IntegrationConnectorConfig::Outline => "Outline",
+        IntegrationConnectorConfig::SilverBullet => "SilverBullet",
+        // Validated above by `validate_reference_route`.
+        IntegrationConnectorConfig::Webcal
+        | IntegrationConnectorConfig::Caldav
+        | IntegrationConnectorConfig::Carddav => return,
+    };
     if route.profile.trim().is_empty() {
         error(
             diagnostics,
             name,
             "profile",
-            "an Outline profile is required",
+            format!("a {noun} profile is required"),
         );
         return;
     }
@@ -539,19 +559,31 @@ fn validate_route(
             diagnostics,
             name,
             "profile",
-            "Outline profile names used by routes may contain only ASCII letters, digits, `_`, and `-`",
+            format!("{noun} profile names used by routes may contain only ASCII letters, digits, `_`, and `-`"),
         );
     }
-    let Some(profile) = config.publish.outline.profiles.get(&route.profile) else {
-        error(
-            diagnostics,
-            name,
-            "profile",
-            format!("Outline profile `{}` does not exist", route.profile),
-        );
-        return;
-    };
-    validate_profile(name, route.direction, profile, diagnostics);
+    match route.connector {
+        IntegrationConnectorConfig::Outline => {
+            let Some(profile) = config.publish.outline.profiles.get(&route.profile) else {
+                error(
+                    diagnostics,
+                    name,
+                    "profile",
+                    format!("Outline profile `{}` does not exist", route.profile),
+                );
+                return;
+            };
+            validate_profile(name, route.direction, profile, diagnostics);
+        }
+        IntegrationConnectorConfig::SilverBullet => {
+            if !validate_silverbullet_route(config, name, route, diagnostics) {
+                return;
+            }
+        }
+        IntegrationConnectorConfig::Webcal
+        | IntegrationConnectorConfig::Caldav
+        | IntegrationConnectorConfig::Carddav => return,
+    }
 
     if route.direction.pulls() {
         match route.local_root.as_deref() {
@@ -579,6 +611,13 @@ fn validate_route(
         );
     }
     validate_remote_ids(name, "remote_roots", &route.remote_roots, diagnostics);
+    validate_environment_name(
+        name,
+        "webhook_secret_env",
+        route.webhook_secret_env.as_deref(),
+        "OUTLINE_WEBHOOK_SECRET",
+        diagnostics,
+    );
     validate_remote_ids(
         name,
         "excluded_documents",
@@ -604,21 +643,6 @@ fn validate_route(
                 name,
                 "schedule",
                 "use `@hourly`, `@daily`, `@weekly`, or `every <N>[m|h|d]`",
-            );
-        }
-    }
-    if let Some(variable) = route.webhook_secret_env.as_deref() {
-        let valid = !variable.is_empty()
-            && !variable.starts_with(|character: char| character.is_ascii_digit())
-            && variable
-                .chars()
-                .all(|character| character.is_ascii_alphanumeric() || character == '_');
-        if !valid {
-            error(
-                diagnostics,
-                name,
-                "webhook_secret_env",
-                "name an environment variable such as `OUTLINE_WEBHOOK_SECRET`, not the secret itself",
             );
         }
     }
@@ -903,6 +927,138 @@ fn valid_env_name(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+fn validate_environment_name(
+    route: &str,
+    field: &str,
+    variable: Option<&str>,
+    example: &str,
+    diagnostics: &mut Vec<RouteDiagnostic>,
+) {
+    let Some(variable) = variable else {
+        return;
+    };
+    let valid = !variable.is_empty()
+        && !variable.starts_with(|character: char| character.is_ascii_digit())
+        && variable
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_');
+    if !valid {
+        error(
+            diagnostics,
+            route,
+            field,
+            format!("name an environment variable such as `{example}`, not the secret itself"),
+        );
+    }
+}
+
+/// The checks only a SilverBullet route needs; `false` when its profile is
+/// missing and nothing else can be checked.
+fn validate_silverbullet_route(
+    config: &VaultConfig,
+    name: &str,
+    route: &IntegrationRouteConfig,
+    diagnostics: &mut Vec<RouteDiagnostic>,
+) -> bool {
+    let Some(profile) = config
+        .integrations
+        .silverbullet
+        .profiles
+        .get(&route.profile)
+    else {
+        error(
+            diagnostics,
+            name,
+            "profile",
+            format!("SilverBullet profile `{}` does not exist", route.profile),
+        );
+        return false;
+    };
+    match profile.space_url.as_deref() {
+        None | Some("") => error(
+            diagnostics,
+            name,
+            "profile.space_url",
+            "SilverBullet route profile requires `space_url`",
+        ),
+        Some(url) => {
+            if let Err(problem) = crate::silverbullet::normalize_space_url(url) {
+                error(diagnostics, name, "profile.space_url", problem.to_string());
+            }
+        }
+    }
+    if profile.token_env.as_deref().is_none_or(str::is_empty) {
+        error(
+            diagnostics,
+            name,
+            "profile.token_env",
+            "SilverBullet route profile requires `token_env`",
+        );
+    }
+    validate_environment_name(
+        name,
+        "profile.token_env",
+        profile.token_env.as_deref(),
+        "SILVERBULLET_TOKEN",
+        diagnostics,
+    );
+    if let Some(root) = profile.remote_root.as_deref() {
+        let root = root.trim_matches('/');
+        if !root.is_empty()
+            && (!crate::silverbullet::is_safe_space_path(root)
+                || crate::silverbullet::is_space_control_path(root))
+        {
+            error(
+                diagnostics,
+                name,
+                "profile.remote_root",
+                "`remote_root` must be a relative space folder outside `Library/` and hidden folders",
+            );
+        }
+    }
+    if route.direction != IntegrationRouteDirectionConfig::Pull {
+        error(
+            diagnostics,
+            name,
+            "direction",
+            "SilverBullet routes support `direction = \"pull\"` so far; push and mirror routes are not implemented yet",
+        );
+    }
+    if route.authority == IntegrationRouteAuthorityConfig::Local {
+        error(
+            diagnostics,
+            name,
+            "authority",
+            "a SilverBullet pull route takes `authority = \"remote\"` or `\"review\"`",
+        );
+    }
+    for (field, unsupported) in [
+        ("remote_roots", !route.remote_roots.is_empty()),
+        ("max_depth", route.max_depth.is_some()),
+        ("document_bindings", !route.document_bindings.is_empty()),
+    ] {
+        if unsupported {
+            error(
+                diagnostics,
+                name,
+                field,
+                "SilverBullet routes select their folder with the profile's `remote_root` and `excluded_documents`",
+            );
+        }
+    }
+    for excluded in &route.excluded_documents {
+        if !crate::silverbullet::is_safe_space_path(excluded.trim_matches('/')) {
+            error(
+                diagnostics,
+                name,
+                "excluded_documents",
+                format!("`{excluded}` is not a relative space path"),
+            );
+        }
+    }
+    true
 }
 
 fn validate_archive_policy(
@@ -1256,7 +1412,10 @@ fn validate_route_ownership(
                     format!("overlaps enabled route `{left_name}`; a local subtree must have one pull owner"),
                 );
             }
-            if left.profile == right.profile && left.direction.pushes() && right.direction.pushes()
+            if left.connector == right.connector
+                && left.profile == right.profile
+                && left.direction.pushes()
+                && right.direction.pushes()
             {
                 error(
                     diagnostics,
@@ -1271,7 +1430,8 @@ fn validate_route_ownership(
                     format!("shares push profile state with enabled route `{left_name}`"),
                 );
             }
-            if left.profile == right.profile
+            if left.connector == right.connector
+                && left.profile == right.profile
                 && left.direction.pulls()
                 && right.direction.pulls()
                 && remote_selections_overlap(left, right)
@@ -1609,6 +1769,82 @@ mod tests {
         );
     }
 
+    fn silverbullet_config() -> VaultConfig {
+        let mut config = VaultConfig::default();
+        config.integrations.silverbullet.profiles.insert(
+            "garden".into(),
+            vulcan_core::config::SilverBulletProfileConfig {
+                space_url: Some("https://sb.example/notes".into()),
+                token_env: Some("SB_TOKEN".into()),
+                remote_root: Some("Garden".into()),
+                ..Default::default()
+            },
+        );
+        let mut route = route("Imported/Garden");
+        route.connector = IntegrationConnectorConfig::SilverBullet;
+        route.profile = "garden".into();
+        route.direction = IntegrationRouteDirectionConfig::Pull;
+        route.authority = IntegrationRouteAuthorityConfig::Remote;
+        route.remote_roots.clear();
+        config.integrations.routes.insert("garden".into(), route);
+        config
+    }
+
+    fn fields(report: &RouteValidationReport) -> Vec<&str> {
+        report
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == RouteDiagnosticSeverity::Error)
+            .map(|diagnostic| diagnostic.field.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn silverbullet_pull_routes_validate_against_their_own_profiles() {
+        let config = silverbullet_config();
+        let report = validate_routes(&config);
+        assert!(report.valid, "{report:?}");
+
+        // An Outline profile of the same name is not a SilverBullet profile,
+        // and an Outline route of the same profile name does not overlap.
+        let mut missing = silverbullet_config();
+        missing.integrations.silverbullet.profiles.clear();
+        missing
+            .publish
+            .outline
+            .profiles
+            .insert("garden".into(), profile());
+        assert_eq!(fields(&validate_routes(&missing)), ["profile"]);
+
+        let mut wrong = silverbullet_config();
+        let profile = wrong
+            .integrations
+            .silverbullet
+            .profiles
+            .get_mut("garden")
+            .unwrap();
+        profile.space_url = Some("https://user:secret@sb.example/".into());
+        profile.token_env = Some("sb-token-value!".into());
+        profile.remote_root = Some("Library/Std".into());
+        let route = wrong.integrations.routes.get_mut("garden").unwrap();
+        route.direction = IntegrationRouteDirectionConfig::Mirror;
+        route.authority = IntegrationRouteAuthorityConfig::Local;
+        route.remote_roots = vec!["Other".into()];
+        route.excluded_documents = vec!["../escape".into()];
+        assert_eq!(
+            fields(&validate_routes(&wrong)),
+            [
+                "profile.space_url",
+                "profile.token_env",
+                "profile.remote_root",
+                "direction",
+                "authority",
+                "remote_roots",
+                "excluded_documents",
+            ]
+        );
+    }
+
     #[test]
     fn validates_a_complete_outline_route() {
         let mut config = VaultConfig::default();
@@ -1819,7 +2055,7 @@ mod tests {
         }
     }
 
-    fn fields(report: &RouteValidationReport) -> Vec<&str> {
+    fn all_fields(report: &RouteValidationReport) -> Vec<&str> {
         report
             .diagnostics
             .iter()
@@ -1859,7 +2095,7 @@ mod tests {
         let report = validate_routes(&config);
         assert!(!report.valid);
         assert_eq!(
-            fields(&report),
+            all_fields(&report),
             ["direction", "authority", "local_root", "max_attachments"]
         );
     }
@@ -1884,7 +2120,7 @@ mod tests {
         );
         let report = validate_routes(&config);
         assert_eq!(
-            fields(&report),
+            all_fields(&report),
             [
                 "profile.connector",
                 "profile.url",
@@ -1896,7 +2132,7 @@ mod tests {
 
         config.integrations.profiles.clear();
         let report = validate_routes(&config);
-        assert_eq!(fields(&report), ["profile"]);
+        assert_eq!(all_fields(&report), ["profile"]);
     }
 
     #[test]

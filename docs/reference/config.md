@@ -1199,7 +1199,7 @@ Named external-content topology, authority, conflict, limit, and scheduling poli
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players '{ profile = "wiki", direction = "mirror", authority = "review", local_root = "Players/Wiki" }'`
-- `integrations.routes.<name>.connector` — type: `string`; target: `shared`; default: `outline`
+- `integrations.routes.<name>.connector` — type: `enum`; target: `shared`; default: `outline`; values: `outline`, `silverbullet`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players '{ profile = "wiki", direction = "mirror", authority = "review", local_root = "Players/Wiki" }'`
@@ -1391,6 +1391,38 @@ Named external-content topology, authority, conflict, limit, and scheduling poli
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players.stale_attachment_policy <value>`
+- `integrations.silverbullet.profiles.<name>` — type: `object`; target: `shared|local|device`
+  Edit `integrations.silverbullet.profiles.<name>` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.silverbullet.profiles.<name> <value>`
+- `integrations.silverbullet.profiles.<name>.max_retries` — type: `integer`; target: `shared|local|device`
+  Edit `integrations.silverbullet.profiles.<name>.max_retries` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.silverbullet.profiles.<name>.max_retries <value>`
+- `integrations.silverbullet.profiles.<name>.permissions` — type: `string`; target: `shared|local|device`
+  Edit `integrations.silverbullet.profiles.<name>.permissions` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.silverbullet.profiles.<name>.permissions <value>`
+- `integrations.silverbullet.profiles.<name>.query` — type: `string`; target: `shared|local|device`
+  Edit `integrations.silverbullet.profiles.<name>.query` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.silverbullet.profiles.<name>.query <value>`
+- `integrations.silverbullet.profiles.<name>.remote_root` — type: `string`; target: `shared|local|device`
+  Edit `integrations.silverbullet.profiles.<name>.remote_root` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.silverbullet.profiles.<name>.remote_root <value>`
+- `integrations.silverbullet.profiles.<name>.space_url` — type: `string`; target: `shared|local|device`
+  Edit `integrations.silverbullet.profiles.<name>.space_url` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.silverbullet.profiles.<name>.space_url <value>`
+- `integrations.silverbullet.profiles.<name>.timeout_seconds` — type: `integer`; target: `shared|local|device`
+  Edit `integrations.silverbullet.profiles.<name>.timeout_seconds` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.silverbullet.profiles.<name>.timeout_seconds <value>`
+- `integrations.silverbullet.profiles.<name>.token_env` — type: `string`; target: `shared|local|device`
+  Edit `integrations.silverbullet.profiles.<name>.token_env` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.silverbullet.profiles.<name>.token_env <value>`
 
 ### MCP
 
