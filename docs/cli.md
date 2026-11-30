@@ -332,6 +332,13 @@ Behavior:
 - Use `periodic weekly` and `periodic monthly` directly; Vulcan does not ship compatibility aliases for the old top-level forms.
 - These commands participate in auto-commit when they mutate note files and vault git auto-commit is enabled.
 
+### Calendar file commands
+
+These read one iCalendar file (or `-` for stdin) and use no vault, cache, or configuration.
+
+- `vulcan calendar inspect <file.ics>`: show the calendar name, events (recurring and overrides counted), every `TZID` the events use and how it resolved (IANA, a Windows zone name mapped through Unicode CLDR, or the file's own `VTIMEZONE`), other components, and problems such as unbalanced components, invalid dates, missing UIDs, or unknown zones. JSON adds the projected events and `valid`.
+- `vulcan calendar expand <file.ics> [--from <when>] [--to <when>] [--zone <iana>] [--series-limit <n>]`: list the occurrences that overlap `[--from, --to)`. `--from` and `--to` take a date (`YYYY-MM-DD`, midnight), a local date-time, or an RFC 3339 instant; the window defaults to today plus 30 days. Recurrences follow RFC 5545: RRULE (every `BYxxx` part, `BYSETPOS`, `WKST`), RDATE including periods, EXDATE, `RECURRENCE-ID` overrides including cancelled ones and `RANGE=THISANDFUTURE`. A recurring event keeps its wall-clock time in its own zone across DST changes; floating times and all-day dates are placed in `--zone`, which defaults to the system zone. JSON reports each occurrence's start and end with their local time and zone, its `recurrence_id`, and whether an override changed it.
+
 ### Git commands
 
 - `vulcan git status`: show staged, unstaged, and untracked vault files while filtering out `.vulcan/` internals.

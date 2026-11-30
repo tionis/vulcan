@@ -5206,6 +5206,7 @@ dependencies = [
  "csv",
  "fs2",
  "image",
+ "jiff",
  "predicates",
  "pulldown-cmark",
  "ratatui",

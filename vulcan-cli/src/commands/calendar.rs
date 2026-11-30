@@ -1,0 +1,236 @@
+//! `vulcan calendar`: stateless inspection and expansion of iCalendar files.
+
+use std::io::Read;
+use std::path::Path;
+
+use jiff::civil::{Date, DateTime};
+use jiff::tz::TimeZone;
+use jiff::{Span, Timestamp};
+use vulcan_core::pim::occurrences::{Occurrence, OccurrenceTime};
+use vulcan_core::pim::report::{
+    expand_calendar, inspect_calendar, CalendarExpansion, CalendarInspection,
+};
+use vulcan_core::pim::tz::ZoneSource;
+
+use crate::output::print_json;
+use crate::{CalendarCommand, Cli, CliError, OutputFormat};
+
+/// Calendar files larger than this are refused.
+const MAX_CALENDAR_BYTES: u64 = 32 * 1024 * 1024;
+/// The default window length after `--from`.
+const DEFAULT_WINDOW_DAYS: i64 = 30;
+
+pub(crate) fn handle_calendar_command(
+    cli: &Cli,
+    command: &CalendarCommand,
+) -> Result<(), CliError> {
+    match command {
+        CalendarCommand::Inspect { file } => {
+            let text = read_calendar(file)?;
+            print_inspection(cli.output, &inspect_calendar(&text))
+        }
+        CalendarCommand::Expand {
+            file,
+            from,
+            to,
+            zone,
+            series_limit,
+        } => {
+            let zone = match zone {
+                Some(name) => TimeZone::get(name).map_err(|error| {
+                    CliError::operation(format!("unknown zone `{name}`: {error}"))
+                })?,
+                None => TimeZone::system(),
+            };
+            let from = match from {
+                Some(text) => parse_bound(text, &zone)?,
+                None => start_of_today(&zone)?,
+            };
+            let to = match to {
+                Some(text) => parse_bound(text, &zone)?,
+                None => from
+                    .to_zoned(zone.clone())
+                    .checked_add(Span::new().days(DEFAULT_WINDOW_DAYS))
+                    .map_err(CliError::operation)?
+                    .timestamp(),
+            };
+            if to <= from {
+                return Err(CliError::operation("--to must be after --from"));
+            }
+            let text = read_calendar(file)?;
+            let expansion = expand_calendar(&text, from, to, &zone, (*series_limit).max(1));
+            print_expansion(cli.output, &expansion, &zone)
+        }
+    }
+}
+
+fn read_calendar(path: &Path) -> Result<String, CliError> {
+    let mut bytes = Vec::new();
+    if path.as_os_str() == "-" {
+        std::io::stdin()
+            .take(MAX_CALENDAR_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(CliError::operation)?;
+    } else {
+        std::fs::File::open(path)
+            .and_then(|file| file.take(MAX_CALENDAR_BYTES + 1).read_to_end(&mut bytes))
+            .map_err(|error| {
+                CliError::operation(format!("cannot read {}: {error}", path.display()))
+            })?;
+    }
+    if bytes.len() as u64 > MAX_CALENDAR_BYTES {
+        return Err(CliError::operation(format!(
+            "{} is larger than {} MiB",
+            path.display(),
+            MAX_CALENDAR_BYTES / 1024 / 1024
+        )));
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| CliError::operation(format!("{} is not UTF-8 text", path.display())))
+}
+
+/// Parse a window bound: an RFC 3339 instant, a local date-time, or a date
+/// (midnight), local values in `zone`.
+fn parse_bound(text: &str, zone: &TimeZone) -> Result<Timestamp, CliError> {
+    let text = text.trim();
+    if let Ok(instant) = text.parse::<Timestamp>() {
+        return Ok(instant);
+    }
+    let local = if let Ok(datetime) = text.parse::<DateTime>() {
+        datetime
+    } else if let Ok(date) = text.parse::<Date>() {
+        date.to_datetime(jiff::civil::Time::midnight())
+    } else {
+        return Err(CliError::operation(format!(
+            "`{text}` is not a date (YYYY-MM-DD), local date-time, or RFC 3339 instant"
+        )));
+    };
+    zone.to_ambiguous_timestamp(local)
+        .compatible()
+        .map_err(CliError::operation)
+}
+
+fn start_of_today(zone: &TimeZone) -> Result<Timestamp, CliError> {
+    let now = Timestamp::from_millisecond(vulcan_core::current_utc_timestamp_ms())
+        .map_err(CliError::operation)?;
+    let today = now.to_zoned(zone.clone()).date();
+    zone.to_ambiguous_timestamp(today.to_datetime(jiff::civil::Time::midnight()))
+        .compatible()
+        .map_err(CliError::operation)
+}
+
+fn print_inspection(output: OutputFormat, inspection: &CalendarInspection) -> Result<(), CliError> {
+    if output == OutputFormat::Json {
+        return print_json(inspection);
+    }
+    let calendar = &inspection.calendar;
+    println!("Calendar: {}", calendar.name.as_deref().unwrap_or("-"));
+    let recurring = calendar
+        .events
+        .iter()
+        .filter(|event| event.is_recurring())
+        .count();
+    let overrides = calendar
+        .events
+        .iter()
+        .filter(|event| event.recurrence_id.is_some())
+        .count();
+    println!(
+        "Events: {} ({recurring} recurring, {overrides} overrides)",
+        calendar.events.len()
+    );
+    for zone in &inspection.zones {
+        let source = match zone.source {
+            Some(ZoneSource::Iana) => "IANA",
+            Some(ZoneSource::Windows) => "Windows name",
+            Some(ZoneSource::Embedded) => "VTIMEZONE",
+            None => "unresolved",
+        };
+        match &zone.iana {
+            Some(iana) if iana != &zone.tzid => {
+                println!("Zone: {} -> {iana} ({source})", zone.tzid);
+            }
+            _ => println!("Zone: {} ({source})", zone.tzid),
+        }
+    }
+    for (name, count) in &calendar.other_components {
+        println!("Other: {count} {name}");
+    }
+    for diagnostic in &calendar.diagnostics {
+        if diagnostic.line == 0 {
+            println!("warning: {}", diagnostic.message);
+        } else {
+            println!("warning: line {}: {}", diagnostic.line, diagnostic.message);
+        }
+    }
+    Ok(())
+}
+
+fn print_expansion(
+    output: OutputFormat,
+    expansion: &CalendarExpansion,
+    zone: &TimeZone,
+) -> Result<(), CliError> {
+    if output == OutputFormat::Json {
+        return print_json(expansion);
+    }
+    if expansion.occurrences.is_empty() {
+        println!(
+            "No occurrences between {} and {}.",
+            expansion.window.from, expansion.window.to
+        );
+    }
+    for occurrence in &expansion.occurrences {
+        println!("{}", human_line(occurrence, zone));
+    }
+    for diagnostic in &expansion.diagnostics {
+        if diagnostic.line == 0 {
+            eprintln!("warning: {}", diagnostic.message);
+        } else {
+            eprintln!("warning: line {}: {}", diagnostic.line, diagnostic.message);
+        }
+    }
+    Ok(())
+}
+
+fn human_line(occurrence: &Occurrence, zone: &TimeZone) -> String {
+    let when = if let (OccurrenceTime::Date(start), OccurrenceTime::Date(end)) =
+        (&occurrence.start, &occurrence.end)
+    {
+        let last = end.yesterday().unwrap_or(*end);
+        if last <= *start {
+            format!("{start} (all day)")
+        } else {
+            format!("{start} to {last} (all day)")
+        }
+    } else {
+        let start = occurrence.span.0.to_zoned(zone.clone());
+        let end = occurrence.span.1.to_zoned(zone.clone());
+        if start.date() == end.date() {
+            format!(
+                "{} {}-{}",
+                start.date(),
+                start.strftime("%H:%M"),
+                end.strftime("%H:%M")
+            )
+        } else {
+            format!(
+                "{} to {}",
+                start.strftime("%Y-%m-%d %H:%M"),
+                end.strftime("%Y-%m-%d %H:%M")
+            )
+        }
+    };
+    let mut line = format!(
+        "{when}  {}",
+        occurrence.summary.as_deref().unwrap_or("(no title)")
+    );
+    if let Some(location) = &occurrence.location {
+        line.push_str(" @ ");
+        line.push_str(location);
+    }
+    if occurrence.overridden {
+        line.push_str(" [changed]");
+    }
+    line
+}

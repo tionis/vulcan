@@ -427,33 +427,34 @@ mod app_config {
 pub use cli::{
     AgentCommand, AgentImportArgs, AgentInstallArgs, AgentPrintConfigArgs, AgentRuntimeArg,
     ArtifactCommand, ArtifactHierarchyArg, AutomationCommand, BasesCommand, CacheCommand,
-    CheckpointCommand, Cli, ClonePlatformArg, ColorMode, Command, ConfigAliasCommand,
-    ConfigCommand, ConfigImportArgs, ConfigImportCommand, ConfigImportSelection,
-    ConfigLocalCommand, ConfigPermissionsCommand, ConfigPermissionsProfileCommand, ConfigTargetArg,
-    CustomJsCommand, DaemonAgentKindArg, DaemonCommand, DaemonCompanionCommand,
-    DaemonConfigCommand, DaemonWebhookFormatArg, DailyCommand, DataviewCommand, DataviewJsArg,
-    DescribeFormatArg, DeviceConfigCommand, EpubTocStyle, ExchangeCommand, ExportArgs,
-    ExportCommand, ExportEvaluateArgs, ExportFormat, ExportProfileCommand, ExportProfileFormatArg,
-    ExportProfileRuleCommand, ExportQueryArgs, ExportTransformArgs, FolderNotePlacementArg,
-    GitChangesetCommand, GitCommand, GraphCommand, GraphExportFormat, IndexCommand, InitArgs,
-    IntegrationCommand, KanbanCommand, LoginModeArg, McpCommand, McpConnectionsCommand,
-    McpRemoteCommand, McpTransportArg, MdbaseCommand, MdbaseWriteRepairCommand, MetabindCommand,
-    NoteAppendPeriodicArg, NoteCheckboxState, NoteCommand, NoteGetMode, NumeralsCommand,
-    OrdinaryWriteRepairCommand, OutlineBlockReferencePolicyArg, OutlineCollectionPermissionArg,
-    OutlineCollectionsCommand, OutlineCommand, OutlineExcludedTargetPolicyArg,
-    OutlinePullConflictOperationArg, OutputFormat, PeriodicOpenArgs, PeriodicSubcommand,
-    PinTargetArg, PluginCommand, PluginEventArg, PluginSandboxArg, PropertySortArg, PublishCommand,
-    PullCommand, QueryEngineArg, QueryFormatArg, RefactorCommand, RefreshMode, RenderArgs,
-    RenderMode, RepairCommand, SavedCommand, SavedCreateCommand, ScheduleCommand, SearchBackendArg,
-    SearchMode, SearchSortArg, SiteCommand, SkillCommand, SuggestCommand, SuggestLinkStatusArg,
-    SyncCommand, SyncDeviceCommand, SyncForgeCommand, SyncScheduleCommand, SyncSelectionArgs,
-    SyncTargetArgs, SyncTransportCommand, TagSortArg, TasksCommand, TasksListSourceArg,
-    TasksPomodoroCommand, TasksReminderCommand, TasksTrackCommand, TasksTrackSummaryPeriodArg,
-    TasksViewCommand, TemplateEngineArg, TemplateRenderArgs, TemplateSubcommand, TermuxNetworkArg,
-    TextBundleCommand, ToolCommand, ToolInitTemplateArg, TransportPolicyArg, TrustCommand,
-    UpdateChannelArg, UpdateChannelArgs, UpdateCommand, UpdateNetworkArg, UpdatePolicyArgs,
-    UpdateScheduleCommand, VaultCommand, VectorQueueCommand, VectorsCommand, WebCommand,
-    WebFetchMode, WikiPackageCommand, WikiSourceLocatorsArg,
+    CalendarCommand, CheckpointCommand, Cli, ClonePlatformArg, ColorMode, Command,
+    ConfigAliasCommand, ConfigCommand, ConfigImportArgs, ConfigImportCommand,
+    ConfigImportSelection, ConfigLocalCommand, ConfigPermissionsCommand,
+    ConfigPermissionsProfileCommand, ConfigTargetArg, CustomJsCommand, DaemonAgentKindArg,
+    DaemonCommand, DaemonCompanionCommand, DaemonConfigCommand, DaemonWebhookFormatArg,
+    DailyCommand, DataviewCommand, DataviewJsArg, DescribeFormatArg, DeviceConfigCommand,
+    EpubTocStyle, ExchangeCommand, ExportArgs, ExportCommand, ExportEvaluateArgs, ExportFormat,
+    ExportProfileCommand, ExportProfileFormatArg, ExportProfileRuleCommand, ExportQueryArgs,
+    ExportTransformArgs, FolderNotePlacementArg, GitChangesetCommand, GitCommand, GraphCommand,
+    GraphExportFormat, IndexCommand, InitArgs, IntegrationCommand, KanbanCommand, LoginModeArg,
+    McpCommand, McpConnectionsCommand, McpRemoteCommand, McpTransportArg, MdbaseCommand,
+    MdbaseWriteRepairCommand, MetabindCommand, NoteAppendPeriodicArg, NoteCheckboxState,
+    NoteCommand, NoteGetMode, NumeralsCommand, OrdinaryWriteRepairCommand,
+    OutlineBlockReferencePolicyArg, OutlineCollectionPermissionArg, OutlineCollectionsCommand,
+    OutlineCommand, OutlineExcludedTargetPolicyArg, OutlinePullConflictOperationArg, OutputFormat,
+    PeriodicOpenArgs, PeriodicSubcommand, PinTargetArg, PluginCommand, PluginEventArg,
+    PluginSandboxArg, PropertySortArg, PublishCommand, PullCommand, QueryEngineArg, QueryFormatArg,
+    RefactorCommand, RefreshMode, RenderArgs, RenderMode, RepairCommand, SavedCommand,
+    SavedCreateCommand, ScheduleCommand, SearchBackendArg, SearchMode, SearchSortArg, SiteCommand,
+    SkillCommand, SuggestCommand, SuggestLinkStatusArg, SyncCommand, SyncDeviceCommand,
+    SyncForgeCommand, SyncScheduleCommand, SyncSelectionArgs, SyncTargetArgs, SyncTransportCommand,
+    TagSortArg, TasksCommand, TasksListSourceArg, TasksPomodoroCommand, TasksReminderCommand,
+    TasksTrackCommand, TasksTrackSummaryPeriodArg, TasksViewCommand, TemplateEngineArg,
+    TemplateRenderArgs, TemplateSubcommand, TermuxNetworkArg, TextBundleCommand, ToolCommand,
+    ToolInitTemplateArg, TransportPolicyArg, TrustCommand, UpdateChannelArg, UpdateChannelArgs,
+    UpdateCommand, UpdateNetworkArg, UpdatePolicyArgs, UpdateScheduleCommand, VaultCommand,
+    VectorQueueCommand, VectorsCommand, WebCommand, WebFetchMode, WikiPackageCommand,
+    WikiSourceLocatorsArg,
 };
 use vulcan_core::Verbosity;
 
@@ -5755,6 +5756,9 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
         ),
         Command::Artifact { ref command } => {
             commands::artifact::handle_artifact_command(cli, &paths, command)
+        }
+        Command::Calendar { ref command } => {
+            commands::calendar::handle_calendar_command(cli, command)
         }
         Command::Exchange { ref command } => match command {
             ExchangeCommand::Textbundle { command } => {

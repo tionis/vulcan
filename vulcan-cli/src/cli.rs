@@ -7472,6 +7472,51 @@ pub enum ArtifactCommand {
     },
 }
 
+pub(crate) const CALENDAR_COMMAND_AFTER_HELP: &str = "\
+Examples:
+  vulcan calendar inspect holidays.ics
+  vulcan calendar expand work.ics --from 2026-12-01 --to 2027-01-01
+  curl -s https://example.org/feed.ics | vulcan --output json calendar expand - --zone Europe/Berlin
+
+Both commands read one file (or `-` for stdin) and use no vault, cache, or
+configuration. `expand` applies RRULE, RDATE, EXDATE, and overrides; floating
+times and all-day dates are placed in `--zone`, which defaults to the system zone.";
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum CalendarCommand {
+    #[command(about = "Show the events, zones, and problems of an iCalendar file")]
+    Inspect {
+        #[arg(help = "iCalendar (.ics) file, or `-` for stdin")]
+        file: PathBuf,
+    },
+    #[command(about = "List the occurrences of an iCalendar file in a time window")]
+    Expand {
+        #[arg(help = "iCalendar (.ics) file, or `-` for stdin")]
+        file: PathBuf,
+        #[arg(
+            long,
+            help = "Window start: a date (YYYY-MM-DD), a local date-time, or an RFC 3339 instant; default today"
+        )]
+        from: Option<String>,
+        #[arg(
+            long,
+            help = "Window end (exclusive), in the same forms; default 30 days after --from"
+        )]
+        to: Option<String>,
+        #[arg(
+            long,
+            help = "IANA zone for dates, local times, and floating events; default the system zone"
+        )]
+        zone: Option<String>,
+        #[arg(
+            long,
+            default_value_t = 100_000,
+            help = "Occurrences generated per recurring event before it is cut short"
+        )]
+        series_limit: usize,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum TextBundleCommand {
     #[command(about = "Inspect a TextBundle directory or TextPack ZIP")]
@@ -9139,6 +9184,14 @@ Examples:
     Exchange {
         #[command(subcommand)]
         command: ExchangeCommand,
+    },
+    #[command(
+        about = "Inspect and expand iCalendar files",
+        after_help = CALENDAR_COMMAND_AFTER_HELP
+    )]
+    Calendar {
+        #[command(subcommand)]
+        command: CalendarCommand,
     },
     #[command(
         about = "Show integrated command and concept documentation",

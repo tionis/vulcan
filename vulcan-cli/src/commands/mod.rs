@@ -3,6 +3,7 @@ pub(crate) mod artifact;
 pub(crate) mod bases;
 pub(crate) mod browse;
 pub(crate) mod cache;
+pub(crate) mod calendar;
 pub(crate) mod completions;
 pub(crate) mod config;
 pub(crate) mod daemon;
