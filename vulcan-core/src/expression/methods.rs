@@ -528,6 +528,7 @@ pub(crate) fn evaluate_callback(
 ) -> Result<Value, String> {
     let mut local_ctx = EvalContext {
         note: ctx.note,
+        properties: ctx.properties,
         formulas: ctx.formulas,
         now_ms: ctx.now_ms,
         time_zone: ctx.time_zone,

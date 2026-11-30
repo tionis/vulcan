@@ -979,9 +979,10 @@ enum RowKind {
 struct ExecutionRow {
     /// Shared with the note lookup and every other row of the note.
     note: Arc<NoteRecord>,
-    /// The row's fields; `None` while they are exactly the note's
-    /// properties, so page rows copy nothing until a command changes them.
-    fields: Option<Map<String, Value>>,
+    /// The row's fields, always an object; `None` while they are exactly
+    /// the note's properties, so page rows copy nothing until a command
+    /// changes them.
+    fields: Option<Value>,
     ordinal: i64,
     kind: RowKind,
 }
@@ -1000,7 +1001,7 @@ impl ExecutionRow {
         let ordinal = fields.get("line").and_then(Value::as_i64).unwrap_or(0);
         Self {
             note: Arc::clone(note),
-            fields: Some(fields),
+            fields: Some(Value::Object(fields)),
             ordinal,
             kind: RowKind::Task,
         }
@@ -1009,24 +1010,37 @@ impl ExecutionRow {
     fn group(fields: Map<String, Value>, ordinal: i64) -> Self {
         Self {
             note: Arc::new(synthetic_group_note(&fields)),
-            fields: Some(fields),
+            fields: Some(Value::Object(fields)),
             ordinal,
             kind: RowKind::Group,
         }
     }
 
     fn fields(&self) -> &Map<String, Value> {
-        static EMPTY: std::sync::LazyLock<Map<String, Value>> = std::sync::LazyLock::new(Map::new);
-        self.fields
-            .as_ref()
-            .or_else(|| self.note.properties.as_object())
-            .unwrap_or(&EMPTY)
+        self.fields_value()
+            .as_object()
+            .expect("row fields are an object")
+    }
+
+    /// [`Self::fields`] as the object value expressions read.
+    fn fields_value(&self) -> &Value {
+        static EMPTY: std::sync::LazyLock<Value> =
+            std::sync::LazyLock::new(|| Value::Object(Map::new()));
+        match &self.fields {
+            Some(fields) => fields,
+            None if self.note.properties.is_object() => &self.note.properties,
+            None => &EMPTY,
+        }
     }
 
     fn fields_mut(&mut self) -> &mut Map<String, Value> {
         let note = &self.note;
         self.fields
-            .get_or_insert_with(|| note.properties.as_object().cloned().unwrap_or_default())
+            .get_or_insert_with(|| {
+                Value::Object(note.properties.as_object().cloned().unwrap_or_default())
+            })
+            .as_object_mut()
+            .expect("row fields are an object")
     }
 
     fn evaluate(
@@ -1046,17 +1060,9 @@ impl ExecutionRow {
         source_note: Option<&NoteRecord>,
     ) -> Result<Value, String> {
         // Expressions read the row's fields as the note's properties.
-        let owned;
-        let note = if self.fields.is_none() && self.note.properties.is_object() {
-            &*self.note
-        } else {
-            let mut note = (*self.note).clone();
-            note.properties = Value::Object(self.fields().clone());
-            owned = note;
-            &owned
-        };
         let formulas = BTreeMap::new();
-        let mut ctx = EvalContext::new(note, &formulas)
+        let mut ctx = EvalContext::new(&self.note, &formulas)
+            .with_properties(self.fields_value())
             .with_note_lookup(note_lookup)
             .with_time_zone(env.time_zone)
             .with_external_functions(env.functions);
@@ -2931,6 +2937,47 @@ SORT due ASC"#,
         assert_eq!(
             result.rows[0]["path"],
             Value::String("Projects/Alpha.md".to_string())
+        );
+    }
+
+    #[test]
+    fn task_rows_read_their_own_fields_over_the_pages_and_file_as_the_page() {
+        let temp_dir = tempdir().expect("temp dir should be created");
+        let paths = VaultPaths::new(temp_dir.path());
+        std::fs::create_dir_all(temp_dir.path().join(".vulcan")).expect(".vulcan dir");
+        std::fs::write(
+            temp_dir.path().join("Page.md"),
+            "---\nowner: page\ndue: 2030-01-01\n---\n\
+             - [ ] Own due [due:: 2026-04-02]\n- [ ] Page due\n",
+        )
+        .expect("note should be written");
+        scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+        let texts = |query: &str| -> Vec<Value> {
+            evaluate_dql(&paths, query, None)
+                .expect("DQL should evaluate")
+                .rows
+                .iter()
+                .map(|row| row["text"].clone())
+                .collect()
+        };
+
+        // A task's own field shadows the page's; others are inherited.
+        assert_eq!(
+            texts("TASK WHERE due = date(2026-04-02)"),
+            vec![Value::String("Own due [due:: 2026-04-02]".to_string())]
+        );
+        assert_eq!(
+            texts("TASK WHERE due = date(2030-01-01) AND owner = \"page\""),
+            vec![Value::String("Page due".to_string())]
+        );
+        // `file` is the page's, whatever the task's fields.
+        assert_eq!(
+            texts(
+                "TASK WHERE string(file.properties.due) = \"2030-01-01\" \
+                 AND length(file.tasks) = 2 AND file.name = \"Page\""
+            )
+            .len(),
+            2
         );
     }
 

@@ -16,6 +16,10 @@ use crate::resource_limits::EvaluationBudget;
 /// Context for evaluating expressions against a single note row.
 pub struct EvalContext<'a> {
     pub note: &'a NoteRecord,
+    /// The fields expressions read as the row's properties: the note's own,
+    /// or a row's in its place, such as a Dataview task row's fields (its
+    /// own fields over the page's). `file.*` always describes the note.
+    pub properties: &'a Value,
     pub formulas: &'a BTreeMap<String, Value>,
     pub now_ms: i64,
     pub time_zone: DataviewTimeZone,
@@ -56,6 +60,7 @@ impl<'a> EvalContext<'a> {
     pub fn new(note: &'a NoteRecord, formulas: &'a BTreeMap<String, Value>) -> Self {
         Self {
             note,
+            properties: &note.properties,
             formulas,
             now_ms: crate::current_utc_timestamp_ms(),
             time_zone: DataviewTimeZone::default(),
@@ -66,6 +71,13 @@ impl<'a> EvalContext<'a> {
             external_functions: None,
             budget: Rc::new(EvaluationBudget::default()),
         }
+    }
+
+    /// Reads `properties` as the row's properties instead of the note's.
+    #[must_use]
+    pub fn with_properties(mut self, properties: &'a Value) -> Self {
+        self.properties = properties;
+        self
     }
 
     #[must_use]
@@ -148,7 +160,7 @@ pub fn evaluate(expr: &Expr, ctx: &EvalContext) -> Result<Value, String> {
                 if ctx.this_null_when_missing {
                     return Ok(Value::Null);
                 }
-                return Ok(note_to_page_object(ctx.note));
+                return Ok(page_object(ctx.note, ctx.properties));
             }
             // `file` standalone → basename string (usable as link target)
             if normalized_name == "file" {
@@ -156,7 +168,7 @@ pub fn evaluate(expr: &Expr, ctx: &EvalContext) -> Result<Value, String> {
             }
             // `note` standalone → properties object (so note.title accesses frontmatter)
             if normalized_name == "note" {
-                return Ok(ctx.note.properties.clone());
+                return Ok(ctx.properties.clone());
             }
             // Then check note properties
             Ok(resolve_property(ctx, name))
@@ -359,8 +371,12 @@ pub fn note_to_file_object(note: &NoteRecord) -> Value {
 
 #[must_use]
 pub fn note_to_page_object(note: &NoteRecord) -> Value {
-    let mut object = note
-        .properties
+    page_object(note, &note.properties)
+}
+
+/// `note`'s page object with `properties` as its fields.
+fn page_object(note: &NoteRecord, properties: &Value) -> Value {
+    let mut object = properties
         .as_object()
         .cloned()
         .unwrap_or_else(serde_json::Map::new);
@@ -435,7 +451,6 @@ fn call_file_method(
                 _ => return Ok(Value::Bool(false)),
             };
             let has = ctx
-                .note
                 .properties
                 .as_object()
                 .is_some_and(|m| m.contains_key(prop) && m.get(prop) != Some(&Value::Null));
@@ -470,7 +485,11 @@ fn call_file_method(
 }
 
 fn resolve_property(ctx: &EvalContext, name: &str) -> Value {
-    resolve_property_for_note(ctx.note, name)
+    ctx.properties
+        .as_object()
+        .and_then(|props| normalized_object_field(props, name))
+        .cloned()
+        .unwrap_or(Value::Null)
 }
 
 pub(crate) fn normalized_object_field<'a>(
