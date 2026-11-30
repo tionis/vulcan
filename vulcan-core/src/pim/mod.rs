@@ -6,4 +6,5 @@
 
 pub mod contentline;
 pub mod ical;
+pub mod recurrence;
 pub mod vcard;
