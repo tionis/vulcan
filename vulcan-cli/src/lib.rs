@@ -2399,18 +2399,26 @@ fn run_integration_command(
                 }
                 return Err(CliError::operation("no enabled integration routes to run"));
             }
-            for name in names {
-                run_configured_integration_route(
+            if names.len() == 1 {
+                return run_configured_integration_route(
                     cli,
                     paths,
                     &loaded.config,
-                    &name,
+                    &names[0],
                     *dry_run,
                     *interactive,
                     *no_commit,
-                )?;
+                );
             }
-            Ok(())
+            run_integration_route_batch(
+                cli,
+                paths,
+                &loaded.config,
+                names,
+                *dry_run,
+                *interactive,
+                *no_commit,
+            )
         }
         IntegrationCommand::Status { name }
             if loaded
@@ -2765,6 +2773,72 @@ fn run_configured_outline_bind(
     Err(CliError::operation(
         "Outline document binding requires the `web` feature",
     ))
+}
+
+/// Runs several routes in dependency order. A failure does not stop the
+/// batch: routes that depend on a failed one (and block on it) are skipped,
+/// the others still run, and the batch fails at the end naming both, so a
+/// partial batch can be inspected with `integration status` and retried.
+fn run_integration_route_batch(
+    cli: &Cli,
+    paths: &VaultPaths,
+    config: &vulcan_core::VaultConfig,
+    names: Vec<String>,
+    dry_run: bool,
+    interactive: bool,
+    no_commit: bool,
+) -> Result<(), CliError> {
+    let routes = &config.integrations.routes;
+    let ordered = vulcan_app::integrations::order_routes(routes, names).map_err(|cycle| {
+        CliError::issues(format!(
+            "integration route dependencies form a cycle: {}",
+            cycle.join(" -> ")
+        ))
+    })?;
+    let mut failed = Vec::<String>::new();
+    let mut blocked = Vec::<String>::new();
+    for name in ordered {
+        let route = &routes[&name];
+        let blocking = route
+            .depends_on
+            .iter()
+            .find(|dependency| failed.contains(dependency) || blocked.contains(dependency))
+            .filter(|_| route.on_dependency_failure.is_block());
+        if let Some(dependency) = blocking {
+            if !cli.verbosity().is_quiet() {
+                eprintln!("Route `{name}`: skipped because route `{dependency}` did not complete");
+            }
+            blocked.push(name);
+            continue;
+        }
+        if let Err(error) = run_configured_integration_route(
+            cli,
+            paths,
+            config,
+            &name,
+            dry_run,
+            interactive,
+            no_commit,
+        ) {
+            if !error.message.is_empty() {
+                eprintln!("Route `{name}`: {}", error.message);
+            }
+            failed.push(name);
+        }
+    }
+    if failed.is_empty() && blocked.is_empty() {
+        return Ok(());
+    }
+    let mut message = format!("{} route(s) failed", failed.len());
+    if !failed.is_empty() {
+        message.push_str(": ");
+        message.push_str(&failed.join(", "));
+    }
+    if !blocked.is_empty() {
+        message.push_str("; skipped after a failed dependency: ");
+        message.push_str(&blocked.join(", "));
+    }
+    Err(CliError::operation(message))
 }
 
 #[cfg(feature = "web")]

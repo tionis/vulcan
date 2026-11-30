@@ -217,6 +217,13 @@ pub(crate) fn render_route_show(row: &RouteRow<'_>, palette: AnsiPalette) -> Str
     if let Some(permissions) = &config.permissions {
         fields.push(("permissions", permissions.clone()));
     }
+    if !config.depends_on.is_empty() {
+        let mut after = config.depends_on.join(", ");
+        if !config.on_dependency_failure.is_block() {
+            after.push_str(" (runs even if they fail)");
+        }
+        fields.push(("runs after", after));
+    }
     fields.push((
         "schedule",
         config.schedule.clone().unwrap_or_else(|| "-".to_string()),

@@ -407,6 +407,7 @@ pub fn validate_routes(config: &VaultConfig) -> RouteValidationReport {
     }
     validate_route_ownership(&config.integrations.routes, &mut diagnostics);
     validate_route_owner_devices(config, &mut diagnostics);
+    validate_route_dependencies(&config.integrations.routes, &mut diagnostics);
     let valid = diagnostics
         .iter()
         .all(|diagnostic| diagnostic.severity != RouteDiagnosticSeverity::Error);
@@ -1005,6 +1006,132 @@ fn validate_route_owner_devices(config: &VaultConfig, diagnostics: &mut Vec<Rout
     }
 }
 
+/// Every `depends_on` entry names another configured route, and the
+/// dependencies form no cycle.
+fn validate_route_dependencies(
+    routes: &BTreeMap<String, IntegrationRouteConfig>,
+    diagnostics: &mut Vec<RouteDiagnostic>,
+) {
+    for (name, route) in routes {
+        for dependency in &route.depends_on {
+            if dependency == name {
+                error(
+                    diagnostics,
+                    name,
+                    "depends_on",
+                    "a route cannot depend on itself",
+                );
+            } else if !routes.contains_key(dependency) {
+                error(
+                    diagnostics,
+                    name,
+                    "depends_on",
+                    format!("names unknown route `{dependency}`"),
+                );
+            }
+        }
+    }
+    if let Err(cycle) = order_routes(routes, routes.keys().cloned()) {
+        let first = cycle.first().cloned().unwrap_or_default();
+        error(
+            diagnostics,
+            first,
+            "depends_on",
+            format!("dependencies form a cycle: {}", cycle.join(" -> ")),
+        );
+    }
+}
+
+/// Orders `names` so each route comes after the routes it depends on that
+/// are also in `names`; ties keep name order. A cycle is returned as the
+/// routes along it, ending where it started.
+pub fn order_routes(
+    routes: &BTreeMap<String, IntegrationRouteConfig>,
+    names: impl IntoIterator<Item = String>,
+) -> Result<Vec<String>, Vec<String>> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mark {
+        Visiting,
+        Done,
+    }
+    fn visit(
+        name: &str,
+        routes: &BTreeMap<String, IntegrationRouteConfig>,
+        selected: &BTreeSet<String>,
+        marks: &mut BTreeMap<String, Mark>,
+        path: &mut Vec<String>,
+        ordered: &mut Vec<String>,
+    ) -> Result<(), Vec<String>> {
+        match marks.get(name) {
+            Some(Mark::Done) => return Ok(()),
+            Some(Mark::Visiting) => {
+                let start = path.iter().position(|step| step == name).unwrap_or(0);
+                let mut cycle = path[start..].to_vec();
+                cycle.push(name.to_string());
+                return Err(cycle);
+            }
+            None => {}
+        }
+        marks.insert(name.to_string(), Mark::Visiting);
+        path.push(name.to_string());
+        if let Some(route) = routes.get(name) {
+            let mut dependencies = route.depends_on.iter().collect::<Vec<_>>();
+            dependencies.sort();
+            for dependency in dependencies {
+                if dependency != name && routes.contains_key(dependency) {
+                    visit(dependency, routes, selected, marks, path, ordered)?;
+                }
+            }
+        }
+        path.pop();
+        marks.insert(name.to_string(), Mark::Done);
+        if selected.contains(name) {
+            ordered.push(name.to_string());
+        }
+        Ok(())
+    }
+    let selected = names.into_iter().collect::<BTreeSet<_>>();
+    let mut marks = BTreeMap::new();
+    let mut ordered = Vec::with_capacity(selected.len());
+    for name in &selected {
+        visit(
+            name,
+            routes,
+            &selected,
+            &mut marks,
+            &mut Vec::new(),
+            &mut ordered,
+        )?;
+    }
+    Ok(ordered)
+}
+
+/// Why `route` may not run now: a predecessor it blocks on did not complete
+/// its last live run (it failed, was interrupted, or is still running).
+/// Predecessors that never ran do not block.
+pub fn route_blocked_by_dependencies(
+    paths: &VaultPaths,
+    route: &IntegrationRouteConfig,
+) -> Result<Option<String>, AppError> {
+    if !route.on_dependency_failure.is_block() {
+        return Ok(None);
+    }
+    for dependency in &route.depends_on {
+        let Some(last) =
+            load_route_runtime_state(paths, dependency)?.and_then(|state| state.last_run)
+        else {
+            continue;
+        };
+        if last.outcome != "completed" {
+            return Ok(Some(format!(
+                "route `{dependency}`, which this route depends on, did not complete its last run ({}); run it successfully first, or set `on_dependency_failure = \"continue\"`",
+                last.outcome
+            )));
+        }
+    }
+    Ok(None)
+}
+
 fn validate_route_ownership(
     routes: &BTreeMap<String, IntegrationRouteConfig>,
     diagnostics: &mut Vec<RouteDiagnostic>,
@@ -1252,6 +1379,113 @@ mod tests {
         assert!(
             message.contains("`owner_device` is `vdev1_server`"),
             "{message}"
+        );
+    }
+
+    #[test]
+    fn route_dependencies_order_batches_and_reject_cycles() {
+        let mut routes = BTreeMap::new();
+        let with = |depends_on: &[&str]| IntegrationRouteConfig {
+            depends_on: depends_on.iter().map(|name| (*name).to_string()).collect(),
+            ..route("Players")
+        };
+        routes.insert("publish".to_string(), with(&["pull-logs", "pull-wiki"]));
+        routes.insert("pull-logs".to_string(), with(&[]));
+        routes.insert("pull-wiki".to_string(), with(&["pull-logs"]));
+        routes.insert("other".to_string(), with(&[]));
+        let all = routes.keys().cloned().collect::<Vec<_>>();
+        assert_eq!(
+            order_routes(&routes, all.clone()).unwrap(),
+            vec!["other", "pull-logs", "pull-wiki", "publish"]
+        );
+        // A batch orders only what it selected, but still through
+        // predecessors it left out.
+        assert_eq!(
+            order_routes(&routes, ["publish".to_string(), "pull-logs".to_string()]).unwrap(),
+            vec!["pull-logs", "publish"]
+        );
+
+        routes.get_mut("pull-logs").unwrap().depends_on = vec!["publish".to_string()];
+        let cycle = order_routes(&routes, all).unwrap_err();
+        assert_eq!(cycle.first(), cycle.last(), "{cycle:?}");
+        assert!(cycle.len() >= 3, "{cycle:?}");
+
+        let mut config = VaultConfig::default();
+        config
+            .publish
+            .outline
+            .profiles
+            .insert("players".into(), profile());
+        config.integrations.routes = routes;
+        config
+            .integrations
+            .routes
+            .get_mut("other")
+            .unwrap()
+            .depends_on = vec!["other".to_string(), "missing".to_string()];
+        let messages = validate_routes(&config)
+            .diagnostics
+            .into_iter()
+            .filter(|diagnostic| diagnostic.field == "depends_on")
+            .map(|diagnostic| diagnostic.message)
+            .collect::<Vec<_>>();
+        assert!(
+            messages.iter().any(|message| message.contains("cycle")),
+            "{messages:?}"
+        );
+        assert!(
+            messages.iter().any(|message| message.contains("itself")),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("unknown route `missing`")),
+            "{messages:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_predecessor_blocks_dependents_unless_they_continue() {
+        let temp_dir = tempdir().unwrap();
+        let paths = VaultPaths::new(temp_dir.path());
+        initialize_vulcan_dir(&paths).unwrap();
+        let mut dependent = IntegrationRouteConfig {
+            depends_on: vec!["pull-logs".to_string()],
+            ..route("Players")
+        };
+        // A predecessor that never ran does not block.
+        assert_eq!(
+            route_blocked_by_dependencies(&paths, &dependent).unwrap(),
+            None
+        );
+
+        begin_route_run(&paths, "pull-logs", false)
+            .unwrap()
+            .finish("failed", Some("Outline refused".to_string()))
+            .unwrap();
+        let reason = route_blocked_by_dependencies(&paths, &dependent)
+            .unwrap()
+            .expect("blocked");
+        assert!(reason.contains("route `pull-logs`"), "{reason}");
+        assert!(reason.contains("(failed)"), "{reason}");
+
+        dependent.on_dependency_failure =
+            vulcan_core::config::IntegrationDependencyPolicyConfig::Continue;
+        assert_eq!(
+            route_blocked_by_dependencies(&paths, &dependent).unwrap(),
+            None
+        );
+
+        dependent.on_dependency_failure =
+            vulcan_core::config::IntegrationDependencyPolicyConfig::Block;
+        begin_route_run(&paths, "pull-logs", false)
+            .unwrap()
+            .finish("completed", None)
+            .unwrap();
+        assert_eq!(
+            route_blocked_by_dependencies(&paths, &dependent).unwrap(),
+            None
         );
     }
 

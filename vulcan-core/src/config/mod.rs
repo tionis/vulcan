@@ -2837,6 +2837,25 @@ pub enum IntegrationMissingPolicyConfig {
     Archive,
 }
 
+/// What a route does when a route it depends on did not complete its last
+/// live run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum IntegrationDependencyPolicyConfig {
+    /// Refuse to run until every predecessor's last live run completed.
+    #[default]
+    Block,
+    /// Run anyway.
+    Continue,
+}
+
+impl IntegrationDependencyPolicyConfig {
+    #[must_use]
+    pub fn is_block(&self) -> bool {
+        *self == Self::Block
+    }
+}
+
 /// Durable topology and reconciliation policy for one external content route.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2879,6 +2898,17 @@ pub struct IntegrationRouteConfig {
     /// stops before applying, so a mass change waits for a deliberate run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_changes: Option<usize>,
+    /// Routes that run before this one in a batch, such as a pull before
+    /// the publish that links to what it pulled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+    /// Whether a predecessor that did not complete its last live run blocks
+    /// this route (the default) or not.
+    #[serde(
+        default,
+        skip_serializing_if = "IntegrationDependencyPolicyConfig::is_block"
+    )]
+    pub on_dependency_failure: IntegrationDependencyPolicyConfig,
     #[serde(default = "default_true")]
     pub enabled: bool,
     pub schedule: Option<String>,
@@ -2927,6 +2957,8 @@ impl Default for IntegrationRouteConfig {
             max_total_attachment_bytes: None,
             max_runtime_seconds: None,
             max_changes: None,
+            depends_on: Vec::new(),
+            on_dependency_failure: IntegrationDependencyPolicyConfig::Block,
             enabled: true,
             schedule: None,
             owner_device: None,

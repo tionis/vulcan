@@ -30628,6 +30628,81 @@ owner_device = "not-a-real-device-id"
 }
 
 #[test]
+fn integration_batches_skip_routes_whose_predecessor_failed() {
+    let temp = TempDir::new().unwrap();
+    let vault_root = temp.path();
+    fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+    fs::create_dir_all(vault_root.join("Logs")).unwrap();
+    fs::create_dir_all(vault_root.join("Wiki")).unwrap();
+    // No token: every route that actually runs fails before the network.
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        r#"
+[publish.outline.profiles.logs]
+base_url = "https://outline.invalid"
+collection_id = "logs"
+token_env = "VULCAN_TEST_UNSET_BATCH_TOKEN"
+query = 'from notes where file.path starts_with "Logs/"'
+
+[publish.outline.profiles.wiki]
+base_url = "https://outline.invalid"
+collection_id = "wiki"
+token_env = "VULCAN_TEST_UNSET_BATCH_TOKEN"
+query = 'from notes where file.path starts_with "Wiki/"'
+
+[integrations.routes.publish]
+profile = "wiki"
+direction = "push"
+authority = "local"
+depends_on = ["pull-logs"]
+
+[integrations.routes.pull-logs]
+profile = "logs"
+direction = "pull"
+authority = "remote"
+local_root = "Logs"
+"#,
+    )
+    .unwrap();
+    let root = vault_root.to_str().unwrap();
+    let show = Command::cargo_bin("vulcan")
+        .unwrap()
+        .args(["--vault", root, "integration", "show", "publish"])
+        .assert()
+        .success();
+    assert!(String::from_utf8_lossy(&show.get_output().stdout).contains("pull-logs"));
+
+    let batch = Command::cargo_bin("vulcan")
+        .unwrap()
+        .env_remove("VULCAN_TEST_UNSET_BATCH_TOKEN")
+        .env_remove("VULCAN_RUNNER")
+        .args(["--vault", root, "integration", "run", "--all"])
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&batch.get_output().stderr).into_owned();
+    let pull = stderr.find("Route `pull-logs`").expect("the pull ran");
+    let skipped = stderr
+        .find("Route `publish`: skipped because route `pull-logs` did not complete")
+        .unwrap_or_else(|| panic!("{stderr}"));
+    assert!(pull < skipped, "the predecessor runs first: {stderr}");
+    assert!(
+        stderr.contains("1 route(s) failed: pull-logs; skipped after a failed dependency: publish"),
+        "{stderr}"
+    );
+
+    let mut config = fs::read_to_string(vault_root.join(".vulcan/config.toml")).unwrap();
+    config.push_str("\n[integrations.routes.loop]\nprofile = \"wiki\"\ndirection = \"push\"\ndepends_on = [\"loop2\"]\n\n[integrations.routes.loop2]\nprofile = \"logs\"\ndirection = \"push\"\ndepends_on = [\"loop\"]\n");
+    fs::write(vault_root.join(".vulcan/config.toml"), config).unwrap();
+    let validate = Command::cargo_bin("vulcan")
+        .unwrap()
+        .args(["--vault", root, "integration", "validate"])
+        .assert()
+        .failure();
+    let out = String::from_utf8_lossy(&validate.get_output().stdout).into_owned();
+    assert!(out.contains("cycle"), "{out}");
+}
+
+#[test]
 fn integration_validate_rejects_an_invalid_profile_query() {
     let temp = TempDir::new().unwrap();
     let vault_root = temp.path();

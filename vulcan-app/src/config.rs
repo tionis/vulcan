@@ -1447,6 +1447,11 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
             "retain",
             &["retain", "archive"][..],
         ),
+        (
+            "integrations.routes.<name>.on_dependency_failure",
+            "block",
+            &["block", "continue"][..],
+        ),
     ] {
         push(
             key,
@@ -1460,6 +1465,7 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
     for key in [
         "integrations.routes.<name>.remote_roots",
         "integrations.routes.<name>.excluded_documents",
+        "integrations.routes.<name>.depends_on",
     ] {
         push(
             key,

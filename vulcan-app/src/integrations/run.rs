@@ -757,6 +757,12 @@ pub fn run_outline_route(
     }
     if !request.dry_run {
         ensure_route_owner(name, route)?;
+        if let Some(reason) = super::route_blocked_by_dependencies(paths, route)? {
+            return Err(AppError::operation_with_code(
+                "blocked_by_dependency",
+                reason,
+            ));
+        }
     }
     let run_lock = (!request.dry_run)
         .then(|| begin_route_run(paths, name, false))

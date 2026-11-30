@@ -134,9 +134,12 @@ schedule = "every 15m"
 owner_device = "<device id from `vulcan device show`>"
 max_runtime_seconds = 900   # stop a run before its next change after 15 minutes
 max_changes = 200           # refuse a live run that would change more than this
+depends_on = ["pull-logs"]  # run after these routes; see below
 ```
 
 Each live run is bounded. `max_runtime_seconds` stops a run (direct or scheduled) before its next note write or remote change once the time is up; every finished change is already recorded, so the next run continues. `max_changes` is a total-work budget: a live pull that would write, or a publish that would create, update, move, upload, or archive more than that many notes, documents, or attachments stops before applying anything, so a mass change waits for someone to look at `vulcan integration plan` and raise the budget. Outline requests retry with jittered exponential backoff, honor `Retry-After` up to 60 seconds, and give up after the profile's `max_retries`. Route history (`vulcan integration status`) records each run's outcome and how many changes it made, never remote content: messages drop the profile's token, bearer credentials, and URL query strings, and are cut to 600 characters. Only one run of a route happens at a time.
+
+`depends_on` names routes that must run first, such as a pull whose notes a publish links to. `vulcan integration validate` rejects unknown names and cycles. `integration run --all` and `--scheduled` run their routes in dependency order and keep going after a failure: a route whose predecessor failed in the batch is skipped, independent routes still run, and the batch then fails naming both, so `integration status` shows where it stopped and the next run retries. Outside a batch (a named run or a scheduled `integration-route` job), a live run refuses while a predecessor's last live run did not complete. A predecessor that never ran does not block. `on_dependency_failure = "continue"` lets a route run regardless.
 
 Shared configuration contains non-secret topology and policy. Device-local endpoint overrides, executable paths, and credential environment-variable names may live in ignored local or daemon configuration. Credential values stay in environment variables or a device secret store and must never be logged.
 
