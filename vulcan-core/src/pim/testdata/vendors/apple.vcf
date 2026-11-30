@@ -1,0 +1,38 @@
+BEGIN:VCARD
+VERSION:3.0
+PRODID:-//Apple Inc.//iPhone OS 18.1//EN
+N:Example;Robin;;;
+FN:Robin Example
+ORG:Example Org;
+item1.EMAIL;type=INTERNET;type=pref:robin@example.invalid
+item1.X-ABLabel:_$!<Other>!$_
+EMAIL;type=INTERNET;type=HOME:robin.home@example.invalid
+TEL;type=CELL;type=VOICE;type=pref:+49 151 00000000
+item2.TEL:+49 30 0000000
+item2.X-ABLabel:Studio
+item3.ADR;type=HOME;type=pref:;;Example Street 1;Exampletown;;12345;Germany
+item3.X-ABADR:de
+item4.URL;type=pref:https://example.invalid
+item4.X-ABLabel:_$!<HomePage>!$_
+BDAY;VALUE=date:1990-02-28
+item5.X-ABDATE;type=pref:2015-06-20
+item5.X-ABLabel:_$!<Anniversary>!$_
+X-SOCIALPROFILE;type=mastodon;x-user=robin:https://social.example.invalid/@
+ robin
+PHOTO;ENCODING=b;TYPE=JPEG:/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJ
+ CQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/
+ 2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIy
+NOTE:Met at a conference.\nPrefers email.
+CATEGORIES:friends
+UID:2B3C4D5E-6F7A-4B8C-9D0E-1F2A3B4C5D6E
+X-ADDRESSBOOKSERVER-KIND:individual
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+PRODID:-//Apple Inc.//iPhone OS 18.1//EN
+N:;;;;
+FN:Book club
+X-ADDRESSBOOKSERVER-KIND:group
+X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:2B3C4D5E-6F7A-4B8C-9D0E-1F2A3B4C5D6E
+UID:7F8E9D0C-1B2A-4C3D-8E9F-0A1B2C3D4E5F
+END:VCARD

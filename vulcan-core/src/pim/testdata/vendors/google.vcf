@@ -1,0 +1,15 @@
+BEGIN:VCARD
+VERSION:3.0
+FN:Kim Sample
+N:Sample;Kim;;;
+NICKNAME:Kimmy
+EMAIL;TYPE=INTERNET;TYPE=WORK:kim@work.example.invalid
+TEL;TYPE=CELL:+1 555 0100
+ADR;TYPE=WORK:;;1 Work Way;Worktown;CA;94000;US
+ORG:Sample Inc.
+TITLE:Engineer
+BDAY:--0704
+URL:https\://kim.example.invalid
+NOTE:Synthetic Google-style export
+CATEGORIES:myContacts,starred
+END:VCARD

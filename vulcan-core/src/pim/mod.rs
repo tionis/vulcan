@@ -12,3 +12,6 @@ pub mod report;
 pub mod tz;
 pub mod vcard;
 mod windows_zones;
+
+#[cfg(test)]
+mod vendor_tests;

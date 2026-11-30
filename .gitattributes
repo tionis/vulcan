@@ -1,2 +1,6 @@
 # Ensure consistent line endings across all platforms.
 * text=auto eol=lf
+
+# iCalendar and vCard fixtures keep the CRLF line breaks of real exports.
+vulcan-core/src/pim/testdata/vendors/*.ics -text
+vulcan-core/src/pim/testdata/vendors/*.vcf -text
