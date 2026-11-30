@@ -63,20 +63,28 @@ VULCAN_DV_BENCH_VAULT=/tmp/dv-50y cargo test --release -p vulcan-app \
 
 At 50 years (enterprise, release, 2026-11-30; the first scan of the vault took 48 s):
 
-| Dashboard | Cold | Warm (retained universe) | Cached |
-|---|---|---|---|
-| Time report (`file.lists`) | 13.7 s | 12.4 s | 0.28 ms |
-| Open tasks (`file.tasks`) | 10.3 s | 9.2 s | 0.26 ms |
-| Projects (`dv.page()` per link) | 16.4 s | 16.1 s | 0.25 ms |
-| Moods | 15.4 s | 14.1 s | 0.26 ms |
-| Due, DataviewJS | 9.9 s | 8.6 s | 0.27 ms |
-| Due, DQL `TASK` | 4.9 s | 4.5 s | 0.28 ms |
-| Due, Tasks query | 2.6 s | 2.6 s | 0.25 ms |
+| Dashboard | Cold | Warm (retained universe and notes) | After an edit | Cached |
+|---|---|---|---|---|
+| Time report (`file.lists`) | 13.7 s | 12.4 s | 14.1 s | 0.25 ms |
+| Open tasks (`file.tasks`) | 10.3 s | 9.2 s | 11.1 s | 0.24 ms |
+| Projects (`dv.page()` per link) | 16.4 s | 16.1 s | 16.2 s | 0.24 ms |
+| Moods | 15.4 s | 14.1 s | 20.2 s | 0.25 ms |
+| Due, DataviewJS | 9.9 s | 8.6 s | 9.9 s | 0.24 ms |
+| Due, DQL `TASK` | 2.8 s | 1.1 s | 1.2 s | 0.25 ms |
+| Due, Tasks query | 2.5 s | 1.2 s | 1.3 s | 0.27 ms |
 
-Keeping the universe saves only about a tenth: the time goes into running the scripts over every
-page and list item, not into loading the index. The Rust query routes answer the same task
-question two to three times faster than DataviewJS but still take seconds at this size, since
-each reads every task in the journal.
+"After an edit" is the first render once the newest journal note gained a line and was scanned,
+as when someone writes in today's note with the dashboard open. The after-edit figures for the
+time report, projects, and moods come from a run with other load on the machine and may read up
+to a third high; the rest are from quiet runs.
+
+For DataviewJS, keeping the universe saves only about a tenth: the time goes into running the
+scripts over every page and list item, not into loading the index, and after an edit the universe
+loads again. The Rust query routes read through the host's note session
+(`NoteStoreSession`), which keeps hydrated notes across renders and, after a write, re-reads only
+the notes it changed, so their first render after an edit costs what a warm one does. They answer
+the task question seven to eight times faster than DataviewJS; what remains, about a second, is
+building and filtering a row for each of the journal's 92,000 tasks.
 
 Repeat views are what the render cache serves (`RenderCache` in `vulcan-app/src/routed/render.rs`,
 used by the daemon's REST and MCP `note_get`). A render records what it read besides the index
@@ -85,7 +93,9 @@ network, or host commands, and returns it while the store clock, configuration, 
 request, time zone, and the files it read (the note, embeds, `.base` files, views, `CustomJS`
 classes, `dv.io` reads) are unchanged, and, if it read today's date, on the same day. Checking a
 kept render costs a quarter of a millisecond. Any write to the index renders every kept note
-again on its next request, so the first view after a change still pays the full render.
+again on its next request, so the first view after a change pays the render in the table's
+"After an edit" column. Invalidating only renders whose notes changed would not help these
+dashboards: each reads the whole journal, so writing in today's note changes what it shows.
 
 Most of the remaining time is JavaScript reviving list items (about 11 µs each, every step of it
 for Dataview's object shapes) and parsing their JSON; Rust's share of reading every list item fell
