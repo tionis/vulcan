@@ -18,6 +18,7 @@ use vulcan_app::integrations::{ensure_route_owner, route_applies_on_this_device}
 use vulcan_app::pim::{
     list_sources, reference_routes, refresh_route, source_agenda, RefreshOutcome, SourceAgenda,
 };
+use vulcan_core::config::IntegrationConnectorConfig;
 use vulcan_core::{load_vault_config, VaultConfig, VaultPaths};
 
 use crate::output::print_json;
@@ -50,11 +51,15 @@ pub(crate) fn handle_calendar_command(
                     .refreshed_unix_seconds
                     .map_or_else(|| "never refreshed".to_string(), describe_time);
                 let state = if source.enabled { "" } else { " (disabled)" };
+                let items = if source.connector == IntegrationConnectorConfig::Carddav {
+                    format!("{} contacts", source.contacts)
+                } else {
+                    format!("{} events", source.events)
+                };
                 println!(
-                    "{}\t{}\t{} events\t{refreshed}{state}",
+                    "{}\t{}\t{items}\t{refreshed}{state}",
                     source.name,
                     source.connector.as_str(),
-                    source.events
                 );
                 if let Some(error) = source.last_error {
                     println!("  last refresh failed: {error}");

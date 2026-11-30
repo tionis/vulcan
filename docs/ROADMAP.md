@@ -7153,12 +7153,13 @@ Done (2026-11-30):
   - results marked non-reproducible and excluded from snapshots, evaluated exports and 9.41 publication unless a profile names them.
 - [x] Add a `webcal` source: conditional GET, a body cap, timeouts, bounded redirects, `webcal://` treated as HTTPS, and UID disambiguation inside the replica.
   - Done (2026-11-30): `vulcan_app::pim` holds the replica (`replica.rs`, one owner-only SQLite file per source under `VaultPaths::pim_replica_dir`, replaced rather than migrated), the sources (`sources.rs`) and the fetcher (`webcal.rs`, which also refuses HTTPS-to-HTTP redirects and keeps the previous replica when a response is not iCalendar). `vulcan_core::pim::identity::disambiguate_uids` gives reused UIDs stable replacements for the query surfaces over replicas (the agenda item below). `calendar list|refresh` and `integration run|status` cover sources.
-- [ ] Add read-only `caldav` and `carddav` sources using a blocking client in `vulcan-app`:
+- [x] Add read-only `caldav` and `carddav` sources using a blocking client in `vulcan-app`:
   - RFC 6764 discovery;
   - `sync-collection` with multiget, handling invalid tokens and 507 paging;
   - a CTag/ETag fallback;
   - a periodic full href/ETag reconcile for tombstones the server failed to report;
   - one pinned vCard version per address book.
+  - Done (2026-11-30): `vulcan_app::pim::dav` with `roxmltree` for multistatus parsing and hand-written request bodies. Redirects are followed by hand so `PROPFIND`/`REPORT` keep their method, and cross-host redirects are refused. Tested against a scripted mock server; CI against Stalwart and Radicale is still open (below).
 - [ ] Configure sources through `[integrations.profiles]` and `[integrations.routes.<name>]` with `authority = "remote"` (15.3; the configuration and its validation are done). Endpoint overrides and credential references go in device-local config, and credentials in the environment or `vulcan-secrets`. Add `calendar list|refresh` and scheduled refresh through vault schedules; no connector-specific timer.
 - [ ] Extend `VaultAgenda` (`vulcan-app/src/agenda.rs`) with calendar events and vCard birthdays.
   - Partly done (2026-11-30): `vulcan_app::pim::query::source_agenda` merges the occurrences of every calendar source in a window, with disambiguated UIDs, per-source refresh times and `reproducible: false`, exposed as `vulcan calendar agenda`. `VaultAgenda` (read by chat digests for remote principals) waits for the permission scopes below, and restricted CLI profiles are refused until then. Expose `calendar agenda`, `event show` and `contact search|show` on the CLI and MCP, and calendar and contact sources for DQL and Bases.

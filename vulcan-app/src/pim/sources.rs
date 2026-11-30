@@ -38,6 +38,7 @@ pub struct SourceStatus {
     pub last_error: Option<String>,
     pub resources: usize,
     pub events: usize,
+    pub contacts: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -56,6 +57,7 @@ pub struct RefreshReport {
     pub outcome: RefreshOutcome,
     pub resources: usize,
     pub events: usize,
+    pub contacts: usize,
     pub bytes: usize,
     pub refreshed_unix_seconds: u64,
 }
@@ -98,6 +100,7 @@ pub fn list_sources(
             last_error: None,
             resources: 0,
             events: 0,
+            contacts: 0,
         };
         if let Some(replica) = replica {
             status.refreshed_unix_seconds = seconds(replica.meta(meta::REFRESHED)?);
@@ -108,6 +111,10 @@ pub fn list_sources(
             status.events = resources
                 .iter()
                 .map(|resource| count_events(&resource.body))
+                .sum();
+            status.contacts = resources
+                .iter()
+                .map(|resource| count_contacts(&resource.body))
                 .sum();
         }
         sources.push(status);
@@ -212,9 +219,14 @@ fn refresh_into(
         IntegrationConnectorConfig::Webcal => Err(AppError::operation(
             "refreshing webcal sources requires the `web` feature",
         )),
+        #[cfg(feature = "web")]
+        IntegrationConnectorConfig::Caldav | IntegrationConnectorConfig::Carddav => {
+            super::dav::refresh(replica, route, profile, env, now)
+        }
+        #[cfg(not(feature = "web"))]
         IntegrationConnectorConfig::Caldav | IntegrationConnectorConfig::Carddav => {
             Err(AppError::operation(format!(
-                "refreshing `{}` sources is not implemented yet",
+                "refreshing `{}` sources requires the `web` feature",
                 route.connector.as_str()
             )))
         }
@@ -313,7 +325,15 @@ pub(crate) fn validate_calendar_body(body: &[u8]) -> Result<usize, AppError> {
     Ok(calendar.events.len())
 }
 
-fn count_events(body: &[u8]) -> usize {
+pub(crate) fn count_contacts(body: &[u8]) -> usize {
+    std::str::from_utf8(body).map_or(0, |text| {
+        vulcan_core::pim::vcard::project(&Document::parse(text))
+            .contacts
+            .len()
+    })
+}
+
+pub(crate) fn count_events(body: &[u8]) -> usize {
     std::str::from_utf8(body).map_or(0, |text| project(&Document::parse(text)).0.events.len())
 }
 

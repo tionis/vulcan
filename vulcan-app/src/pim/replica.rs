@@ -28,6 +28,12 @@ pub mod meta {
     pub const LAST_MODIFIED: &str = "last_modified";
     pub const SYNC_TOKEN: &str = "sync_token";
     pub const CTAG: &str = "ctag";
+    /// The DAV collection URL found by discovery.
+    pub const COLLECTION: &str = "collection";
+    /// Unix seconds of the last full href and `ETag` listing.
+    pub const RECONCILED: &str = "reconciled_unix_seconds";
+    /// The vCard version requested from an address book, pinned on first sync.
+    pub const VCARD_VERSION: &str = "vcard_version";
     /// Unix seconds of the last successful refresh.
     pub const REFRESHED: &str = "refreshed_unix_seconds";
     /// Unix seconds of the last refresh attempt, successful or not.
@@ -150,17 +156,45 @@ impl Replica {
         resources: &[Resource],
         meta: &[(&str, Option<&str>)],
     ) -> Result<(), AppError> {
+        self.write(true, resources, &[], meta)
+    }
+
+    /// Upserts and deletes resources and writes metadata in one transaction.
+    pub fn apply_changes(
+        &mut self,
+        upserts: &[Resource],
+        deletes: &[String],
+        meta: &[(&str, Option<&str>)],
+    ) -> Result<(), AppError> {
+        self.write(false, upserts, deletes, meta)
+    }
+
+    fn write(
+        &mut self,
+        clear: bool,
+        upserts: &[Resource],
+        deletes: &[String],
+        meta: &[(&str, Option<&str>)],
+    ) -> Result<(), AppError> {
         let transaction = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(AppError::operation)?;
-        transaction
-            .execute("DELETE FROM resources", [])
-            .map_err(AppError::operation)?;
-        for resource in resources {
+        if clear {
+            transaction
+                .execute("DELETE FROM resources", [])
+                .map_err(AppError::operation)?;
+        }
+        for href in deletes {
+            transaction
+                .execute("DELETE FROM resources WHERE href = ?1", [href])
+                .map_err(AppError::operation)?;
+        }
+        for resource in upserts {
             transaction
                 .execute(
-                    "INSERT INTO resources (href, etag, body) VALUES (?1, ?2, ?3)",
+                    "INSERT INTO resources (href, etag, body) VALUES (?1, ?2, ?3)
+                     ON CONFLICT (href) DO UPDATE SET etag = excluded.etag, body = excluded.body",
                     params![resource.href, resource.etag, resource.body],
                 )
                 .map_err(AppError::operation)?;
@@ -177,6 +211,18 @@ impl Replica {
             .map_err(AppError::operation)?;
         }
         transaction.commit().map_err(AppError::operation)
+    }
+
+    /// Every stored href with its `ETag`.
+    pub fn etags(&self) -> Result<std::collections::BTreeMap<String, Option<String>>, AppError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT href, etag FROM resources")
+            .map_err(AppError::operation)?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(AppError::operation)?;
+        rows.collect::<Result<_, _>>().map_err(AppError::operation)
     }
 
     pub fn resources(&self) -> Result<Vec<Resource>, AppError> {
@@ -252,6 +298,34 @@ mod tests {
         assert_eq!(reader.resources().unwrap(), [resource("c", "three")]);
         assert_eq!(reader.resource_count().unwrap(), 1);
         assert_eq!(reader.meta(meta::ETAG).unwrap(), None);
+    }
+
+    #[test]
+    fn apply_changes_upserts_and_deletes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut replica = Replica::open(&dir.path().join("team.sqlite")).unwrap();
+        replica
+            .replace_all(&[resource("a", "one"), resource("b", "two")], &[])
+            .unwrap();
+        replica
+            .apply_changes(
+                &[resource("b", "two v2"), resource("c", "three")],
+                &["a".to_string()],
+                &[(meta::SYNC_TOKEN, Some("t2"))],
+            )
+            .unwrap();
+        assert_eq!(
+            replica.resources().unwrap(),
+            [resource("b", "two v2"), resource("c", "three")]
+        );
+        assert_eq!(
+            replica.etags().unwrap().keys().collect::<Vec<_>>(),
+            ["b", "c"]
+        );
+        assert_eq!(
+            replica.meta(meta::SYNC_TOKEN).unwrap().as_deref(),
+            Some("t2")
+        );
     }
 
     #[test]

@@ -7487,7 +7487,7 @@ or configuration. `expand` applies RRULE, RDATE, EXDATE, and overrides; floating
 times and all-day dates are placed in `--zone`, which defaults to the system zone.
 
 `list`, `refresh`, and `agenda` work on the vault's calendar sources: `[integrations.routes]`
-with a `webcal` connector, read into a device-local replica under `.vulcan/pim/`
+with a `webcal`, `caldav`, or `carddav` connector, read into a device-local replica under `.vulcan/pim/`
 and never written into the vault. `refresh` without names refreshes every enabled
 source; `vulcan integration run --scheduled` refreshes the ones that are due.
 `agenda` reads the replicas only: its results depend on when each source was

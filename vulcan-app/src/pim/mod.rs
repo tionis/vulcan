@@ -6,6 +6,8 @@
 //! `carddav` connector. Nothing here writes to the vault, and nothing outbound
 //! selects from a replica.
 
+#[cfg(feature = "web")]
+mod dav;
 pub mod query;
 pub mod replica;
 pub mod sources;

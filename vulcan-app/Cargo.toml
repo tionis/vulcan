@@ -10,7 +10,7 @@ default = ["js_runtime", "oauth", "vectors", "web"]
 js_runtime = ["dep:rquickjs", "vulcan-core/js_runtime"]
 oauth = ["vulcan-core/oauth"]
 vectors = ["vulcan-core/vectors"]
-web = ["dep:reqwest", "vulcan-core/web"]
+web = ["dep:reqwest", "dep:roxmltree", "vulcan-core/web"]
 
 [dependencies]
 blake3.workspace = true
@@ -27,6 +27,7 @@ libc.workspace = true
 pulldown-cmark.workspace = true
 regex.workspace = true
 reqwest = { workspace = true, optional = true }
+roxmltree = { workspace = true, optional = true }
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true

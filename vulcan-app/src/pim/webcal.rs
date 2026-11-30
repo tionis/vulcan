@@ -94,6 +94,7 @@ pub(super) fn refresh(
                 outcome: RefreshOutcome::NotModified,
                 resources: resources.len(),
                 events,
+                contacts: 0,
                 bytes: 0,
                 refreshed_unix_seconds: now,
             })
@@ -130,6 +131,7 @@ pub(super) fn refresh(
                 outcome: RefreshOutcome::Updated,
                 resources: 1,
                 events,
+                contacts: 0,
                 bytes: size,
                 refreshed_unix_seconds: now,
             })
@@ -244,16 +246,16 @@ fn header(headers: &HeaderMap, name: reqwest::header::HeaderName) -> Option<Stri
         .map(str::to_string)
 }
 
-fn status_message(status: StatusCode) -> String {
+pub(super) fn status_message(status: StatusCode) -> String {
     match status.as_u16() {
         401 | 403 => format!("the server refused access (HTTP {})", status.as_u16()),
-        404 | 410 => format!("the feed was not found (HTTP {})", status.as_u16()),
+        404 | 410 => format!("the resource was not found (HTTP {})", status.as_u16()),
         code => format!("the server answered HTTP {code}"),
     }
 }
 
 /// Describes a transport error without its URL.
-fn describe(error: &reqwest::Error) -> String {
+pub(super) fn describe(error: &reqwest::Error) -> String {
     if error.is_timeout() {
         "the request timed out".to_string()
     } else if error.is_redirect() {
