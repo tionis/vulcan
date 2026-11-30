@@ -259,8 +259,15 @@ impl MarkdownTarget {
         self.vault_relative_path.is_some()
     }
 
+    /// The note's text, recorded as read for a host that may reuse a
+    /// render of it (`vulcan_core::render_inputs`).
     pub fn read_source(&self) -> Result<String, AppError> {
-        fs::read_to_string(&self.absolute_path).map_err(AppError::operation)
+        let source = fs::read_to_string(&self.absolute_path);
+        vulcan_core::render_inputs::record_file(
+            &self.absolute_path,
+            source.as_ref().ok().map(String::as_bytes),
+        );
+        source.map_err(AppError::operation)
     }
 }
 

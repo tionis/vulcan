@@ -112,8 +112,11 @@ impl McpToolExecution<'_> {
                 let universe = self
                     .renders
                     .and_then(|renders| renders.js_universe(self.paths, self.guard));
-                let report = mcp_read_tools::note_get_with_universe(
-                    self.paths, self.guard, &args, universe,
+                let cache = self
+                    .renders
+                    .and_then(|renders| renders.render_cache(self.paths));
+                let report = mcp_read_tools::note_get_cached(
+                    self.paths, self.guard, &args, universe, cache,
                 )?;
                 let mut value = serde_json::to_value(report)
                     .map_err(|error| McpMethodError::internal(error.to_string()))?;

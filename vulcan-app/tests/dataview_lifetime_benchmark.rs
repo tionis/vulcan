@@ -15,7 +15,9 @@
 //! default 5), `VULCAN_DV_BENCH_ONLY` (a comma-separated subset of dashboard
 //! names, such as `Due DQL,Due Tasks`), and `VULCAN_DV_BENCH_REPORT` (a path
 //! for the JSON report). For each dashboard it reports a cold render (a new
-//! host loads the universe) and the warm median and maximum.
+//! host loads the universe), the warm median and maximum, and the median
+//! answer from the host's render cache once the dashboard is kept there
+//! (`-` when the dashboard reads the time of day and is never kept).
 //!
 //! The vault's "Due" dashboards ask one task question through `DataviewJS`,
 //! DQL, and a Tasks query; the run fails unless they list the same tasks, so
@@ -26,7 +28,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use vulcan_app::notes::{read_note_with_universe, NoteGetOptions, NoteReadMode};
-use vulcan_app::routed::render::RetainedJsUniverses;
+use vulcan_app::routed::render::{RenderCache, RetainedJsUniverses};
 use vulcan_core::note_session::NoteStoreSession;
 use vulcan_core::{
     resolve_permission_profile, scan_vault, DataviewJsRenderPolicy, PermissionGuard,
@@ -70,6 +72,79 @@ fn dashboard_names(root: &Path) -> Vec<String> {
     names
 }
 
+/// A long-lived host rendering the vault's dashboards.
+struct Host<'a> {
+    paths: &'a VaultPaths,
+    session: NoteStoreSession,
+    guard: &'a ProfilePermissionGuard,
+}
+
+impl Host<'_> {
+    fn options<'n>(&'n self, note: &'n str) -> NoteGetOptions<'n> {
+        NoteGetOptions {
+            note,
+            mode: NoteReadMode::Markdown,
+            section_id: None,
+            heading: None,
+            block_ref: None,
+            lines: None,
+            match_pattern: None,
+            context: 0,
+            no_frontmatter: false,
+            raw: false,
+            evaluate: true,
+            dataview_js: DataviewJsRenderPolicy::Static,
+            guard: Some(self.guard),
+        }
+    }
+
+    /// One render with `retained`'s universe: its time and Markdown.
+    fn render(&self, name: &str, retained: &RetainedJsUniverses) -> (Duration, String) {
+        let note = format!("Dashboards/{name}.md");
+        let universe =
+            retained.universe(&self.session, self.paths, Some(self.guard.profile_name()));
+        let started = Instant::now();
+        let content = read_note_with_universe(self.paths, self.options(&note), universe)
+            .expect("render")
+            .content;
+        (started.elapsed(), content)
+    }
+
+    /// The median answer from a render cache, as the daemon's `note_get`
+    /// gives it, once the first request has rendered; `None` when the
+    /// dashboard is never kept.
+    fn cached_median(
+        &self,
+        name: &str,
+        retained: &RetainedJsUniverses,
+        samples: usize,
+    ) -> Option<Duration> {
+        let note = format!("Dashboards/{name}.md");
+        let cache = RenderCache::default();
+        let request = || {
+            let rendered = std::cell::Cell::new(false);
+            let started = Instant::now();
+            cache
+                .render(&self.session, self.paths, self.guard, note.clone(), || {
+                    rendered.set(true);
+                    let universe = retained.universe(
+                        &self.session,
+                        self.paths,
+                        Some(self.guard.profile_name()),
+                    );
+                    read_note_with_universe(self.paths, self.options(&note), universe)
+                })
+                .expect("render");
+            (started.elapsed(), rendered.get())
+        };
+        assert!(request().1, "the first request renders");
+        let mut hits: Vec<(Duration, bool)> = (0..samples).map(|_| request()).collect();
+        let kept = hits.iter().all(|(_, rendered)| !rendered);
+        hits.sort();
+        kept.then(|| hits[hits.len() / 2].0)
+    }
+}
+
 #[test]
 #[ignore = "lifetime-scale diagnostic; run alone in release with VULCAN_DV_BENCH_VAULT"]
 fn dataview_dashboard_benchmark() {
@@ -97,30 +172,10 @@ fn dataview_dashboard_benchmark() {
         &paths,
         resolve_permission_profile(&paths, None).expect("profile"),
     );
-    let session = NoteStoreSession::new(paths.clone());
-    let render = |name: &str, retained: &RetainedJsUniverses| {
-        let note = format!("Dashboards/{name}.md");
-        let universe = retained.universe(&session, &paths, Some(guard.profile_name()));
-        let options = NoteGetOptions {
-            note: &note,
-            mode: NoteReadMode::Markdown,
-            section_id: None,
-            heading: None,
-            block_ref: None,
-            lines: None,
-            match_pattern: None,
-            context: 0,
-            no_frontmatter: false,
-            raw: false,
-            evaluate: true,
-            dataview_js: DataviewJsRenderPolicy::Static,
-            guard: Some(&guard),
-        };
-        let started = Instant::now();
-        let content = read_note_with_universe(&paths, options, universe)
-            .expect("render")
-            .content;
-        (started.elapsed(), content)
+    let host = Host {
+        session: NoteStoreSession::new(paths.clone()),
+        paths: &paths,
+        guard: &guard,
     };
 
     let mut rows = Vec::new();
@@ -130,20 +185,24 @@ fn dataview_dashboard_benchmark() {
             continue;
         }
         // Cold: a new host, so the render loads the universe.
-        let (cold, content) = render(&name, &RetainedJsUniverses::default());
+        let (cold, content) = host.render(&name, &RetainedJsUniverses::default());
         for failure in ["DataviewJS threw", "Exception generated", "timed out"] {
             assert!(!content.contains(failure), "{name} failed:\n{content}");
         }
         let retained = RetainedJsUniverses::default();
-        render(&name, &retained);
-        let mut warm: Vec<Duration> = (0..samples).map(|_| render(&name, &retained).0).collect();
+        host.render(&name, &retained);
+        let mut warm: Vec<Duration> = (0..samples)
+            .map(|_| host.render(&name, &retained).0)
+            .collect();
         warm.sort();
         let (warm_median, warm_max) = (warm[warm.len() / 2], warm[warm.len() - 1]);
+        let cached_median = host.cached_median(&name, &retained, samples);
         eprintln!(
-            "BENCH {name:<12} cold {:>9.1} ms   warm median {:>9.1} ms   max {:>9.1} ms",
+            "BENCH {name:<12} cold {:>9.1} ms   warm median {:>9.1} ms   max {:>9.1} ms   cached {}",
             millis(cold),
             millis(warm_median),
             millis(warm_max),
+            cached_median.map_or_else(|| "-".to_string(), |hit| format!("{:.2} ms", millis(hit))),
         );
         if name.starts_with("Due ") {
             due_answers.push((name.clone(), open_tasks(&content)));
@@ -153,6 +212,7 @@ fn dataview_dashboard_benchmark() {
             "cold_ms": millis(cold),
             "warm_median_ms": millis(warm_median),
             "warm_max_ms": millis(warm_max),
+            "cached_median_ms": cached_median.map(millis),
         }));
     }
 

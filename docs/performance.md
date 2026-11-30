@@ -50,7 +50,8 @@ memory is the whole process's):
 
 A long-lived host (the daemon's REST and MCP `note_get`) keeps the page universe between
 renders. `vulcan-app/tests/dataview_lifetime_benchmark.rs` times that path in process over a
-generated vault: a cold render (a new host) and the warm median with a retained universe. The
+generated vault: a cold render (a new host), the warm median with a retained universe, and the
+median answer from the host's render cache once a first request has rendered the note. The
 generator's three "Due" dashboards ask one question, open tasks due on one day, through
 DataviewJS, DQL `TASK`, and a Tasks query, and the run fails unless all three list the same tasks:
 
@@ -62,21 +63,29 @@ VULCAN_DV_BENCH_VAULT=/tmp/dv-50y cargo test --release -p vulcan-app \
 
 At 50 years (enterprise, release, 2026-11-30; the first scan of the vault took 48 s):
 
-| Dashboard | Cold | Warm (retained universe) |
-|---|---|---|
-| Time report (`file.lists`) | 13.7 s | 12.4 s |
-| Open tasks (`file.tasks`) | 10.3 s | 9.2 s |
-| Projects (`dv.page()` per link) | 16.4 s | 16.1 s |
-| Moods | 15.4 s | 14.1 s |
-| Due, DataviewJS | 9.9 s | 8.6 s |
-| Due, DQL `TASK` | 4.9 s | 4.5 s |
-| Due, Tasks query | 2.6 s | 2.6 s |
+| Dashboard | Cold | Warm (retained universe) | Cached |
+|---|---|---|---|
+| Time report (`file.lists`) | 13.7 s | 12.4 s | 0.28 ms |
+| Open tasks (`file.tasks`) | 10.3 s | 9.2 s | 0.26 ms |
+| Projects (`dv.page()` per link) | 16.4 s | 16.1 s | 0.25 ms |
+| Moods | 15.4 s | 14.1 s | 0.26 ms |
+| Due, DataviewJS | 9.9 s | 8.6 s | 0.27 ms |
+| Due, DQL `TASK` | 4.9 s | 4.5 s | 0.28 ms |
+| Due, Tasks query | 2.6 s | 2.6 s | 0.25 ms |
 
 Keeping the universe saves only about a tenth: the time goes into running the scripts over every
 page and list item, not into loading the index. The Rust query routes answer the same task
 question two to three times faster than DataviewJS but still take seconds at this size, since
-each reads every task in the journal. Repeat views of lifetime-scale dashboards need their
-rendered output cached; see QRY.10 in the roadmap.
+each reads every task in the journal.
+
+Repeat views are what the render cache serves (`RenderCache` in `vulcan-app/src/routed/render.rs`,
+used by the daemon's REST and MCP `note_get`). A render records what it read besides the index
+(`vulcan_core::render_inputs`); the host keeps it unless it read the time of day, randomness, the
+network, or host commands, and returns it while the store clock, configuration, permission profile,
+request, time zone, and the files it read (the note, embeds, `.base` files, views, `CustomJS`
+classes, `dv.io` reads) are unchanged, and, if it read today's date, on the same day. Checking a
+kept render costs a quarter of a millisecond. Any write to the index renders every kept note
+again on its next request, so the first view after a change still pays the full render.
 
 Most of the remaining time is JavaScript reviving list items (about 11 µs each, every step of it
 for Dataview's object shapes) and parsing their JSON; Rust's share of reading every list item fell

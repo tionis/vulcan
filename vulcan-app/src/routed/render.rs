@@ -10,9 +10,21 @@
 //! are unchanged: any cache write, by this host or another process,
 //! advances the clock, so the next render loads a fresh universe and a
 //! render never sees an older cache state than a direct one would.
+//!
+//! [`RenderCache`] goes further and keeps whole rendered notes. A render
+//! records what it read besides the cache ([`vulcan_core::render_inputs`]);
+//! one that read the time of day, randomness, the network, or host
+//! commands is never kept, and a kept one is returned only while the store
+//! clock, configuration, permission profile, request, time zone, and every
+//! file it read are unchanged, and, when it read today's date, on the same
+//! local day.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+
+use vulcan_core::render_inputs::{capture, local_days, ClockRead, RenderInputs};
+
+use crate::notes::NoteGetReport;
 
 use vulcan_core::note_session::NoteStoreSession;
 use vulcan_core::{
@@ -91,13 +103,194 @@ impl RetainedJsUniverses {
     }
 }
 
+/// How many rendered notes a [`RenderCache`] keeps, least recently used
+/// first out: enough for every dashboard a person keeps open.
+const RENDER_CACHE_CAPACITY: usize = 128;
+
+/// Everything outside a render's recorded inputs that its output follows
+/// from.
+#[derive(Clone, PartialEq)]
+struct RenderScope {
+    state: (String, i64),
+    config: VaultConfig,
+    profile: Option<ResolvedPermissionProfile>,
+    /// `TZ` and `VULCAN_FIXED_NOW`, which set the zone and clock.
+    environment: [Option<String>; 2],
+    /// `.obsidian/bookmarks.json`'s size and modification time: bookmarks
+    /// are read with the note index, not recorded per render.
+    bookmarks: Option<(u64, std::time::SystemTime)>,
+}
+
+struct CachedRender {
+    scope: RenderScope,
+    inputs: RenderInputs,
+    /// The local days ([`local_days`]) when the render began.
+    days: [i64; 2],
+    report: NoteGetReport,
+    used: u64,
+}
+
+/// Rendered notes a long-lived host reuses while nothing they read has
+/// changed (see the module documentation).
+#[derive(Default)]
+pub struct RenderCache {
+    entries: Mutex<RenderEntries>,
+}
+
+#[derive(Default)]
+struct RenderEntries {
+    by_request: HashMap<(String, String), CachedRender>,
+    clock: u64,
+}
+
+impl RenderCache {
+    /// The kept render of `request` (a description of everything the
+    /// request asks for) under `guard`, or the result of `render`, kept
+    /// when it may be. Profiles with a policy hook, whose decisions can
+    /// change without the cache changing, are never cached.
+    pub fn render<E>(
+        &self,
+        session: &NoteStoreSession,
+        paths: &VaultPaths,
+        guard: &ProfilePermissionGuard,
+        request: String,
+        render: impl FnOnce() -> Result<NoteGetReport, E>,
+    ) -> Result<NoteGetReport, E> {
+        let Some(scope) = render_scope(session, paths, guard) else {
+            return render();
+        };
+        let key = (guard.profile_name().to_owned(), request);
+        let days = local_days(&scope.config);
+        if let Some(report) = self.lookup(&key, &scope, days, paths) {
+            return Ok(report);
+        }
+        let (result, inputs) = capture(render);
+        let report = result?;
+        if inputs.reusable() {
+            let mut entries = self.lock();
+            entries.clock += 1;
+            let used = entries.clock;
+            if entries.by_request.len() >= RENDER_CACHE_CAPACITY
+                && !entries.by_request.contains_key(&key)
+            {
+                if let Some(oldest) = entries
+                    .by_request
+                    .iter()
+                    .min_by_key(|(_, cached)| cached.used)
+                    .map(|(key, _)| key.clone())
+                {
+                    entries.by_request.remove(&oldest);
+                }
+            }
+            entries.by_request.insert(
+                key,
+                CachedRender {
+                    scope,
+                    inputs,
+                    days,
+                    report: report.clone(),
+                    used,
+                },
+            );
+        }
+        Ok(report)
+    }
+
+    /// How many rendered notes are kept.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.lock().by_request.len()
+    }
+
+    /// Whether no rendered note is kept.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The kept report for `key`, if it is still what a render would give.
+    fn lookup(
+        &self,
+        key: &(String, String),
+        scope: &RenderScope,
+        days: [i64; 2],
+        paths: &VaultPaths,
+    ) -> Option<NoteGetReport> {
+        let (inputs, report) = {
+            let mut entries = self.lock();
+            entries.clock += 1;
+            let used = entries.clock;
+            let cached = entries.by_request.get_mut(key)?;
+            let fresh = cached.scope == *scope
+                && (cached.inputs.clock != Some(ClockRead::Date) || cached.days == days);
+            if !fresh {
+                entries.by_request.remove(key);
+                return None;
+            }
+            cached.used = used;
+            (cached.inputs.clone(), cached.report.clone())
+        };
+        // Files are re-read outside the lock, so other requests don't wait.
+        if inputs
+            .dependencies()
+            .all(|dependency| dependency.is_current(paths.vault_root()))
+        {
+            Some(report)
+        } else {
+            self.lock().by_request.remove(key);
+            None
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, RenderEntries> {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl std::fmt::Debug for RenderCache {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RenderCache")
+            .field("entries", &self.len())
+            .finish()
+    }
+}
+
+/// The scope a render under `guard` runs in, or `None` when its renders may
+/// not be kept: no store snapshot, or a profile with a policy hook.
+fn render_scope(
+    session: &NoteStoreSession,
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+) -> Option<RenderScope> {
+    if guard.has_policy_hook() {
+        return None;
+    }
+    let state = session.snapshot()?.state_key();
+    let profile = resolve_permission_profile(paths, Some(guard.profile_name())).ok();
+    let bookmarks = std::fs::metadata(paths.vault_root().join(".obsidian/bookmarks.json"))
+        .ok()
+        .and_then(|metadata| Some((metadata.len(), metadata.modified().ok()?)));
+    Some(RenderScope {
+        state,
+        config: load_vault_config(paths).config,
+        profile,
+        environment: ["TZ", "VULCAN_FIXED_NOW"].map(|name| std::env::var(name).ok()),
+        bookmarks,
+    })
+}
+
 /// What a long-lived host without other retained state keeps for
-/// rendering one vault: a note-store session for the store clock and the
-/// universes it keys. An MCP server shares one between its sessions.
+/// rendering one vault: a note-store session for the store clock, the
+/// universes it keys, and rendered notes. An MCP server shares one between
+/// its sessions.
 pub struct RetainedRenders {
     paths: VaultPaths,
     session: NoteStoreSession,
     universes: RetainedJsUniverses,
+    cache: RenderCache,
 }
 
 impl RetainedRenders {
@@ -107,7 +300,15 @@ impl RetainedRenders {
             paths: paths.clone(),
             session: NoteStoreSession::new(paths.clone()),
             universes: RetainedJsUniverses::default(),
+            cache: RenderCache::default(),
         }
+    }
+
+    /// The rendered-note cache and the session whose clock keys it, for
+    /// renders of `paths`; `None` for any tree but this vault's.
+    #[must_use]
+    pub fn render_cache(&self, paths: &VaultPaths) -> Option<(&RenderCache, &NoteStoreSession)> {
+        (paths == &self.paths).then_some((&self.cache, &self.session))
     }
 
     /// The universe a render of `paths` under `guard` shares, as
@@ -353,5 +554,103 @@ mod tests {
         let unscanned = VaultPaths::new(empty.path());
         let session = NoteStoreSession::new(unscanned.clone());
         assert!(retained.universe(&session, &unscanned, None).is_none());
+    }
+
+    /// A kept render is returned while nothing it read changed, and
+    /// rendered again after a cache write, an edit to the note or a file it
+    /// embeds; renders that read the time of day are never kept.
+    #[test]
+    fn rendered_notes_are_reused_until_something_they_read_changes() {
+        let (_temp, paths) = vault();
+        let root = paths.vault_root().to_path_buf();
+        std::fs::write(root.join("Embedded.md"), "Embedded text\n").unwrap();
+        std::fs::write(
+            root.join("Today.md"),
+            "```dataview\nTABLE WITHOUT ID date(today) FROM \"Notes\"\n```\n\n![[Embedded]]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Clock.md"),
+            "```dataviewjs\ndv.paragraph(Date.now() > 0)\n```\n",
+        )
+        .unwrap();
+        scan_vault(&paths, ScanMode::Incremental).unwrap();
+        let session = NoteStoreSession::new(paths.clone());
+        let cache = RenderCache::default();
+        let guard =
+            ProfilePermissionGuard::new(&paths, resolve_permission_profile(&paths, None).unwrap());
+        let renders = std::cell::Cell::new(0);
+        let render = |note: &str| {
+            cache
+                .render(&session, &paths, &guard, note.to_string(), || {
+                    renders.set(renders.get() + 1);
+                    read_note(
+                        &paths,
+                        NoteGetOptions {
+                            note,
+                            ..options(&guard, NoteReadMode::Markdown)
+                        },
+                    )
+                })
+                .unwrap()
+        };
+        let rendered_again = |note: &str| {
+            let before = renders.get();
+            let report = render(note);
+            (report, renders.get() > before)
+        };
+
+        let (first, rendered) = rendered_again("Dashboard.md");
+        assert!(rendered);
+        assert!(
+            first.content.contains("Alpha: #work open"),
+            "{}",
+            first.content
+        );
+        let (second, rendered) = rendered_again("Dashboard.md");
+        assert!(!rendered, "an unchanged dashboard is reused");
+        assert_eq!(second, first);
+
+        std::fs::write(
+            root.join("Notes/Beta.md"),
+            "---\nstatus: done\n---\n#home\n",
+        )
+        .unwrap();
+        scan_vault(&paths, ScanMode::Incremental).unwrap();
+        let (changed, rendered) = rendered_again("Dashboard.md");
+        assert!(rendered, "a cache write renders again");
+        assert!(
+            changed.content.contains("Beta: #home done"),
+            "{}",
+            changed.content
+        );
+        assert!(!rendered_again("Dashboard.md").1);
+
+        // An edit the index has not seen yet still shows.
+        std::fs::write(root.join("Dashboard.md"), format!("{DASHBOARD}\nEdited\n")).unwrap();
+        let (edited, rendered) = rendered_again("Dashboard.md");
+        assert!(rendered && edited.content.contains("Edited"));
+
+        // Today's date is kept for the day; the embed is checked each time.
+        let (today, rendered) = rendered_again("Today.md");
+        assert!(
+            rendered && today.content.contains("Embedded text"),
+            "{}",
+            today.content
+        );
+        assert!(
+            !rendered_again("Today.md").1,
+            "a render that read the date is kept"
+        );
+        std::fs::write(root.join("Embedded.md"), "Changed text\n").unwrap();
+        let (embedded, rendered) = rendered_again("Today.md");
+        assert!(rendered && embedded.content.contains("Changed text"));
+
+        assert!(rendered_again("Clock.md").1);
+        assert!(
+            rendered_again("Clock.md").1,
+            "a render that read the time is not kept"
+        );
+        assert_eq!(cache.len(), 2);
     }
 }

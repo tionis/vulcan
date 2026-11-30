@@ -346,27 +346,58 @@ pub fn note_get_with_universe(
     args: &McpNoteGetArgs,
     js_universe: Option<vulcan_core::DataviewJsUniverse>,
 ) -> Result<NoteGetReport, McpMethodError> {
+    note_get_cached(paths, guard, args, js_universe, None)
+}
+
+/// [`note_get_with_universe`] that also reuses an evaluated render kept in
+/// `cache` while nothing it read has changed
+/// ([`crate::routed::render::RenderCache`]).
+pub fn note_get_cached(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    args: &McpNoteGetArgs,
+    js_universe: Option<vulcan_core::DataviewJsUniverse>,
+    cache: Option<(
+        &crate::routed::render::RenderCache,
+        &vulcan_core::note_session::NoteStoreSession,
+    )>,
+) -> Result<NoteGetReport, McpMethodError> {
     check_read_markdown_source_access(paths, guard, &args.note)?;
-    read_note_with_universe(
-        paths,
-        NoteGetOptions {
-            note: &args.note,
-            mode: parse_note_get_mode(args.mode.as_deref())?,
-            section_id: args.section_id.as_deref(),
-            heading: args.heading.as_deref(),
-            block_ref: args.block_ref.as_deref(),
-            lines: args.lines.as_deref(),
-            match_pattern: args.match_pattern.as_deref(),
-            context: args.context,
-            no_frontmatter: args.no_frontmatter,
-            raw: args.raw,
-            evaluate: args.evaluate,
-            dataview_js: parse_dataview_js_policy(paths, args.dataview_js.as_deref())?,
-            guard: Some(guard),
-        },
-        js_universe,
-    )
-    .map_err(|error| McpMethodError::tool(error.to_string()))
+    let mode = parse_note_get_mode(args.mode.as_deref())?;
+    let dataview_js = parse_dataview_js_policy(paths, args.dataview_js.as_deref())?;
+    let render = || {
+        read_note_with_universe(
+            paths,
+            NoteGetOptions {
+                note: &args.note,
+                mode,
+                section_id: args.section_id.as_deref(),
+                heading: args.heading.as_deref(),
+                block_ref: args.block_ref.as_deref(),
+                lines: args.lines.as_deref(),
+                match_pattern: args.match_pattern.as_deref(),
+                context: args.context,
+                no_frontmatter: args.no_frontmatter,
+                raw: args.raw,
+                evaluate: args.evaluate,
+                dataview_js,
+                guard: Some(guard),
+            },
+            js_universe,
+        )
+        .map_err(|error| McpMethodError::tool(error.to_string()))
+    };
+    // A read that evaluates nothing costs no more than the cache check.
+    let evaluates = args.evaluate || mode == NoteReadMode::Html;
+    match cache {
+        Some((cache, session)) if evaluates => {
+            // The resolved policy, which follows `vulcan trust`, is part of
+            // the request.
+            let request = format!("{args:?} {dataview_js:?}");
+            cache.render(session, paths, guard, request, render)
+        }
+        _ => render(),
+    }
 }
 
 /// Outline a Markdown note only after the same scoped source check.

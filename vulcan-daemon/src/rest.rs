@@ -665,7 +665,7 @@ async fn note_get(
         query.map_err(|error| RestError::new(StatusCode::BAD_REQUEST, error.body_text()))?;
     let note = vault_relative(&path)?;
     read_vault(&state, &principal, &id, move |vault, guard| {
-        vulcan_app::mcp_read_tools::note_get_with_universe(
+        vulcan_app::mcp_read_tools::note_get_cached(
             &vault.paths,
             guard,
             &vulcan_app::mcp_protocol::McpNoteGetArgs {
@@ -683,6 +683,7 @@ async fn note_get(
                 dataview_js: query.dataview_js,
             },
             vault.js_universe(guard),
+            Some(vault.render_cache()),
         )
         .map_err(mcp_error)
     })
