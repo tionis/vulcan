@@ -142,6 +142,12 @@ pub(super) struct PartialIntegrationsConfig {
     pub(super) routes: Option<BTreeMap<String, IntegrationRouteConfig>>,
     pub(super) silverbullet: Option<PartialSilverBulletIntegrationConfig>,
     pub(super) gitwiki: Option<PartialGitWikiIntegrationConfig>,
+    pub(super) hedgedoc: Option<PartialHedgeDocIntegrationConfig>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub(super) struct PartialHedgeDocIntegrationConfig {
+    pub(super) profiles: Option<BTreeMap<String, HedgeDocProfileConfig>>,
 }
 
 #[derive(Debug, Deserialize, Default)]

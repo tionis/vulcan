@@ -237,7 +237,8 @@ fn refresh_into(
         }
         IntegrationConnectorConfig::Outline
         | IntegrationConnectorConfig::SilverBullet
-        | IntegrationConnectorConfig::GitWiki => Err(AppError::operation(format!(
+        | IntegrationConnectorConfig::GitWiki
+        | IntegrationConnectorConfig::HedgeDoc => Err(AppError::operation(format!(
             "`{}` routes are not reference sources",
             route.connector.as_str()
         ))),

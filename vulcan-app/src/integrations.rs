@@ -397,7 +397,14 @@ pub fn route_status(
         .routes
         .get(name)
         .ok_or_else(|| AppError::operation(format!("unknown integration route `{name}`")))?;
-    if let Some(kind) = space_kind(route.connector) {
+    let folder_count = match space_kind(route.connector) {
+        Some(kind) => Some(crate::silverbullet::pulled_file_count(paths, kind, name)?),
+        None if route.connector == IntegrationConnectorConfig::HedgeDoc => {
+            Some(crate::hedgedoc::bound_note_count(paths, name)?)
+        }
+        None => None,
+    };
+    if let Some(binding_count) = folder_count {
         return Ok(RouteStatusReport {
             route: name.to_string(),
             enabled: route.enabled,
@@ -405,7 +412,7 @@ pub fn route_status(
             authority: route.authority,
             schedule: route.schedule.clone(),
             runtime: load_route_runtime_state(paths, name)?,
-            binding_count: crate::silverbullet::pulled_file_count(paths, kind, name)?,
+            binding_count,
             conflicts: None,
         });
     }
@@ -572,9 +579,16 @@ fn validate_route(
                 return;
             }
         }
+        IntegrationConnectorConfig::HedgeDoc => {
+            if !validate_hedgedoc_route(config, name, route, diagnostics) {
+                return;
+            }
+        }
     }
 
-    if route.direction.pulls() {
+    // HedgeDoc routes work on bound notes wherever they are; `local_root`
+    // only narrows them.
+    if route.direction.pulls() && route.connector != IntegrationConnectorConfig::HedgeDoc {
         match route.local_root.as_deref() {
             Some(path) if valid_local_root(path) => {}
             Some(_) => error(
@@ -1107,6 +1121,83 @@ fn validate_gitwiki_route(
     true
 }
 
+fn validate_hedgedoc_route(
+    config: &VaultConfig,
+    name: &str,
+    route: &IntegrationRouteConfig,
+    diagnostics: &mut Vec<RouteDiagnostic>,
+) -> bool {
+    let Some(profile) = config.integrations.hedgedoc.profiles.get(&route.profile) else {
+        error(
+            diagnostics,
+            name,
+            "profile",
+            format!("HedgeDoc profile `{}` does not exist", route.profile),
+        );
+        return false;
+    };
+    match profile.server_url.as_deref() {
+        None | Some("") => error(
+            diagnostics,
+            name,
+            "profile.server_url",
+            "HedgeDoc route profile requires `server_url`",
+        ),
+        Some(server) => {
+            if let Err(problem) = crate::hedgedoc::profile_server_url(server) {
+                error(
+                    diagnostics,
+                    name,
+                    "profile.server_url",
+                    format!("invalid HedgeDoc server URL: {problem}"),
+                );
+            }
+        }
+    }
+    validate_environment_name(
+        name,
+        "profile.cookie_env",
+        profile.cookie_env.as_deref(),
+        "HEDGEDOC_COOKIE",
+        diagnostics,
+    );
+    if profile
+        .property
+        .as_deref()
+        .is_some_and(|property| property.trim().is_empty())
+    {
+        error(
+            diagnostics,
+            name,
+            "profile.property",
+            "`property` must name a frontmatter property",
+        );
+    }
+    if let Some(query) = profile.query.as_deref() {
+        if let Err(message) = QueryAst::from_dsl(query) {
+            error(
+                diagnostics,
+                name,
+                "profile.query",
+                format!("invalid note query: {message}"),
+            );
+        }
+    }
+    if route
+        .local_root
+        .as_deref()
+        .is_some_and(|root| !valid_local_root(root))
+    {
+        error(
+            diagnostics,
+            name,
+            "local_root",
+            "`local_root` must be a non-internal relative vault directory",
+        );
+    }
+    true
+}
+
 /// What a folder route's profile chooses, whichever connector it is for.
 struct SpaceRouteFields<'a> {
     remote_root: Option<&'a str>,
@@ -1198,12 +1289,14 @@ fn validate_space_route(
     }
 }
 
-/// The folder engine behind a connector; `None` for Outline, whose routes
-/// bind documents rather than files, and for read-only reference sources.
+/// The folder engine behind a connector; `None` for Outline and HedgeDoc,
+/// whose routes bind documents rather than files, and for read-only
+/// reference sources.
 #[must_use]
 pub fn space_kind(connector: IntegrationConnectorConfig) -> Option<SpaceKind> {
     match connector {
         IntegrationConnectorConfig::Outline
+        | IntegrationConnectorConfig::HedgeDoc
         | IntegrationConnectorConfig::Webcal
         | IntegrationConnectorConfig::Caldav
         | IntegrationConnectorConfig::Carddav => None,
@@ -2002,6 +2095,69 @@ mod tests {
         assert_eq!(
             fields(&validate_routes(&config)),
             ["authority", "max_depth", "profile"]
+        );
+    }
+
+    #[test]
+    fn hedgedoc_routes_validate_their_server_and_need_no_local_root() {
+        let mut config = VaultConfig::default();
+        config.integrations.hedgedoc.profiles.insert(
+            "pad".into(),
+            vulcan_core::config::HedgeDocProfileConfig {
+                server_url: Some("https://md.example/".into()),
+                cookie_env: Some("HEDGEDOC_COOKIE".into()),
+                ..Default::default()
+            },
+        );
+        let mut route = route("Wiki");
+        route.connector = IntegrationConnectorConfig::HedgeDoc;
+        route.profile = "pad".into();
+        route.direction = IntegrationRouteDirectionConfig::Pull;
+        route.authority = IntegrationRouteAuthorityConfig::Review;
+        route.remote_roots.clear();
+        route.local_root = None;
+        config.integrations.routes.insert("pad".into(), route);
+        assert!(
+            validate_routes(&config).valid,
+            "{:?}",
+            validate_routes(&config)
+        );
+        let dir = tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path());
+        initialize_vulcan_dir(&paths).unwrap();
+        assert_eq!(
+            super::route_status(&paths, &config, "pad")
+                .map(|status| status.binding_count)
+                .ok(),
+            Some(0)
+        );
+
+        let profile = config
+            .integrations
+            .hedgedoc
+            .profiles
+            .get_mut("pad")
+            .unwrap();
+        profile.server_url = Some("ftp://md.example".into());
+        profile.cookie_env = Some("not a variable".into());
+        profile.property = Some(" ".into());
+        profile.query = Some("from nowhere".into());
+        let route = config.integrations.routes.get_mut("pad").unwrap();
+        route.direction = IntegrationRouteDirectionConfig::Mirror;
+        route.authority = IntegrationRouteAuthorityConfig::Local;
+        route.local_root = Some(PathBuf::from(".vulcan"));
+        route.max_removals = Some(3);
+        assert_eq!(
+            fields(&validate_routes(&config)),
+            [
+                "authority",
+                "max_removals",
+                "profile.server_url",
+                "profile.cookie_env",
+                "profile.property",
+                "profile.query",
+                "local_root",
+            ]
         );
     }
 

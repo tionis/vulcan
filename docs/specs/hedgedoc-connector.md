@@ -132,6 +132,16 @@ realtime session for one bound note:
   conflict under review authority, like Git and the Outline pull's diff3 conflicts: two edits
   sharing a line conflict, edits on adjacent lines merge. Live sessions merge at character level.
 
+## Implemented (2026-12-01)
+
+Bound-note routes, pinned to `hedgesync-core` a848222 (`vulcan-app/src/hedgedoc/`): the
+connector descriptor, `[integrations.hedgedoc.profiles]` (`server_url`, `cookie_env`,
+`cookie_store`, `property`, `query`, `permissions`, `timeout_seconds`), and pull, push, and
+reviewed mirror routes as described under "Connector", with the route state in
+`integrations/hedgedoc/<route>.json` recording per HedgeDoc note URL the vault path, the note's
+identity (published name and creation time), and the agreed base. Remaining: pulling unbound notes
+in from the history, `create`/`open`, live sessions, and binding `show`/`migrate`.
+
 ## Open questions
 
 - Whether live sessions start automatically for notes with a configured property, or only on

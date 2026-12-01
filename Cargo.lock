@@ -1592,6 +1592,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
+name = "hedgesync-core"
+version = "0.1.0"
+source = "git+https://github.com/tionis/hedgesync?rev=a848222f77ef2a60ab4432b8a7a2b6926251395e#a848222f77ef2a60ab4432b8a7a2b6926251395e"
+dependencies = [
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
+ "tungstenite",
+ "url",
+ "webpki-roots",
+]
+
+[[package]]
+name = "hedgesync-testserver"
+version = "0.1.0"
+source = "git+https://github.com/tionis/hedgesync?rev=a848222f77ef2a60ab4432b8a7a2b6926251395e#a848222f77ef2a60ab4432b8a7a2b6926251395e"
+dependencies = [
+ "hedgesync-core",
+ "httparse",
+ "serde_json",
+ "tungstenite",
+]
+
+[[package]]
 name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3927,6 +3954,7 @@ version = "0.23.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
+ "log",
  "once_cell",
  "ring",
  "rustls-pki-types",
@@ -4924,7 +4952,19 @@ checksum = "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100"
 dependencies = [
  "log",
  "pin-project-lite",
+ "tracing-attributes",
  "tracing-core",
+]
+
+[[package]]
+name = "tracing-attributes"
+version = "0.1.31"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7490cfa5ec963746568740651ac6781f701c9c5ea257c58e057f3ba8cf69e8da"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -4954,6 +4994,8 @@ dependencies = [
  "httparse",
  "log",
  "rand 0.9.4",
+ "rustls",
+ "rustls-pki-types",
  "sha1",
  "thiserror 2.0.21",
 ]
@@ -5158,6 +5200,8 @@ dependencies = [
  "fs2",
  "getrandom 0.3.4",
  "globset",
+ "hedgesync-core",
+ "hedgesync-testserver",
  "jiff",
  "jsonschema",
  "libc",
@@ -5202,6 +5246,7 @@ dependencies = [
  "crossterm 0.28.1",
  "csv",
  "fs2",
+ "hedgesync-testserver",
  "image",
  "jiff",
  "predicates",

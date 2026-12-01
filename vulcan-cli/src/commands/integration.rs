@@ -66,6 +66,7 @@ fn connector_name(connector: IntegrationConnectorConfig) -> &'static str {
         IntegrationConnectorConfig::Caldav => "CalDAV",
         IntegrationConnectorConfig::Carddav => "CardDAV",
         IntegrationConnectorConfig::GitWiki => "the Git wiki",
+        IntegrationConnectorConfig::HedgeDoc => "HedgeDoc",
     }
 }
 
@@ -490,6 +491,61 @@ pub(crate) fn render_silverbullet_push(
             diagnostic.message
         );
     }
+    out
+}
+
+#[cfg(feature = "web")]
+/// A HedgeDoc route run: one line per bound note that changed or needs
+/// attention, then a summary.
+pub(crate) fn render_hedgedoc_route(
+    report: &vulcan_app::hedgedoc::HedgeDocRouteReport,
+    palette: AnsiPalette,
+) -> String {
+    use vulcan_app::hedgedoc::HedgeDocActionKind as Kind;
+    let mut out = String::new();
+    let planned = !report.applied;
+    for action in &report.actions {
+        let (verb, done) = match action.kind {
+            Kind::Unchanged => continue,
+            Kind::Adopt => ("adopt", "adopted"),
+            Kind::Pull => ("pull", "pulled"),
+            Kind::Push => ("push", "pushed"),
+            Kind::Merge => ("merge", "merged"),
+            Kind::Conflict => ("conflict", "conflict"),
+            Kind::Unavailable => ("unavailable", "unavailable"),
+            Kind::Skipped => ("skip", "skipped"),
+            Kind::Forget => ("forget", "forgot"),
+        };
+        let label = match action.kind {
+            Kind::Conflict | Kind::Unavailable => palette.red(verb),
+            Kind::Skipped => palette.yellow(verb),
+            _ if planned => format!("would {verb}"),
+            _ => done.to_string(),
+        };
+        let _ = write!(
+            out,
+            "{label}\t{}\t{}",
+            action.path,
+            action.note_url.as_deref().unwrap_or("-")
+        );
+        if let Some(message) = &action.message {
+            let _ = write!(out, "\t{message}");
+        }
+        out.push('\n');
+    }
+    let _ = writeln!(
+        out,
+        "HedgeDoc at {}: {} bound note(s), {} pulled, {} pushed, {} merged, {} conflict(s), {} unavailable, {} skipped{}",
+        report.server_url,
+        report.bound,
+        report.pulled,
+        report.pushed,
+        report.merged,
+        report.conflicts,
+        report.unavailable,
+        report.skipped,
+        if report.dry_run { " (dry run)" } else { "" }
+    );
     out
 }
 

@@ -1231,6 +1231,38 @@ Named connector profiles and external-content routes: topology, authority, confl
   Edit `integrations.gitwiki.profiles.<name>.repository` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.gitwiki.profiles.<name>.repository <value>`
+- `integrations.hedgedoc.profiles.<name>` — type: `object`; target: `shared|local|device`
+  Edit `integrations.hedgedoc.profiles.<name>` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.hedgedoc.profiles.<name> <value>`
+- `integrations.hedgedoc.profiles.<name>.cookie_env` — type: `string`; target: `shared|local|device`
+  Edit `integrations.hedgedoc.profiles.<name>.cookie_env` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.hedgedoc.profiles.<name>.cookie_env <value>`
+- `integrations.hedgedoc.profiles.<name>.cookie_store` — type: `boolean`; target: `shared|local|device`; default: `true`
+  Edit `integrations.hedgedoc.profiles.<name>.cookie_store` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.hedgedoc.profiles.<name>.cookie_store <value>`
+- `integrations.hedgedoc.profiles.<name>.permissions` — type: `string`; target: `shared|local|device`
+  Edit `integrations.hedgedoc.profiles.<name>.permissions` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.hedgedoc.profiles.<name>.permissions <value>`
+- `integrations.hedgedoc.profiles.<name>.property` — type: `string`; target: `shared|local|device`; default: `hedgedoc`
+  Edit `integrations.hedgedoc.profiles.<name>.property` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.hedgedoc.profiles.<name>.property <value>`
+- `integrations.hedgedoc.profiles.<name>.query` — type: `string`; target: `shared|local|device`
+  Edit `integrations.hedgedoc.profiles.<name>.query` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.hedgedoc.profiles.<name>.query <value>`
+- `integrations.hedgedoc.profiles.<name>.server_url` — type: `string`; target: `shared|local|device`
+  Edit `integrations.hedgedoc.profiles.<name>.server_url` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.hedgedoc.profiles.<name>.server_url <value>`
+- `integrations.hedgedoc.profiles.<name>.timeout_seconds` — type: `integer`; target: `shared|local|device`; default: `30`
+  Edit `integrations.hedgedoc.profiles.<name>.timeout_seconds` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.hedgedoc.profiles.<name>.timeout_seconds <value>`
 - `integrations.profiles.<name>` — type: `object`; target: `shared|local|device`
   Connector profile for webcal, CalDAV, and CardDAV reference sources: endpoint, user name, credential environment variables, and request limits. The shared config declares the profile; `config.local.toml` adds device-local endpoints and credential references.
   Preferred command: `vulcan config set`
@@ -1283,7 +1315,7 @@ Named connector profiles and external-content routes: topology, authority, confl
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players '{ profile = "wiki", direction = "mirror", authority = "review", local_root = "Players/Wiki" }'`
-- `integrations.routes.<name>.connector` — type: `enum`; target: `shared`; default: `outline`; values: `outline`, `silverbullet`, `gitwiki`, `webcal`, `caldav`, `carddav`
+- `integrations.routes.<name>.connector` — type: `enum`; target: `shared`; default: `outline`; values: `outline`, `silverbullet`, `gitwiki`, `hedgedoc`, `webcal`, `caldav`, `carddav`
   Named external-content route topology, authority, conflict policy, bounds, and schedule interval.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.routes.players '{ profile = "wiki", direction = "mirror", authority = "review", local_root = "Players/Wiki" }'`

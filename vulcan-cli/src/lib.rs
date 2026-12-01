@@ -2935,6 +2935,9 @@ fn run_configured_integration_route(
         &mut hooks,
         &|| false,
     )?;
+    if let Some(hedgedoc) = report.hedgedoc.as_ref() {
+        return print_hedgedoc_route_report(cli, hedgedoc);
+    }
     for step in &report.steps {
         match step {
             RouteStep::Pull => {
@@ -3545,6 +3548,42 @@ fn print_silverbullet_pull_report(
             "{} pull stopped with {} local/remote conflict(s); nothing was written",
             report.system.label(),
             report.conflicts
+        )))
+    }
+}
+
+#[cfg(feature = "web")]
+fn print_hedgedoc_route_report(
+    cli: &Cli,
+    report: &vulcan_app::hedgedoc::HedgeDocRouteReport,
+) -> Result<(), CliError> {
+    let output = cli.output;
+    match output {
+        OutputFormat::Json => print_json(report)?,
+        OutputFormat::Human | OutputFormat::Markdown => print!(
+            "{}",
+            commands::integration::render_hedgedoc_route(
+                report,
+                AnsiPalette::new(
+                    output == OutputFormat::Human
+                        && resolve_use_color(cli.color, io::stdout().is_terminal())
+                ),
+            )
+        ),
+    }
+    if report.conflicts == 0 && report.unavailable == 0 {
+        Ok(())
+    } else if output == OutputFormat::Json {
+        Err(CliError::reported_failure())
+    } else if report.conflicts > 0 {
+        Err(CliError::operation(format!(
+            "HedgeDoc route stopped with {} conflict(s); nothing was written",
+            report.conflicts
+        )))
+    } else {
+        Err(CliError::operation(format!(
+            "{} bound HedgeDoc note(s) could not be read; the others were synced",
+            report.unavailable
         )))
     }
 }

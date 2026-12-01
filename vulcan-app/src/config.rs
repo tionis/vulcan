@@ -1450,6 +1450,7 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
                 "outline",
                 "silverbullet",
                 "gitwiki",
+                "hedgedoc",
                 "webcal",
                 "caldav",
                 "carddav",
@@ -1626,6 +1627,53 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
         Some("vulcan config set"),
         Some(TomlValue::String("verbatim".to_string())),
         &["verbatim", "hyphenated"],
+    );
+    push(
+        "integrations.hedgedoc.profiles.<name>",
+        ConfigValueKind::Object,
+        ConfigTargetSupport::SharedAndLocal,
+        Some("vulcan config set"),
+        None,
+        &[],
+    );
+    for key in [
+        "integrations.hedgedoc.profiles.<name>.server_url",
+        "integrations.hedgedoc.profiles.<name>.cookie_env",
+        "integrations.hedgedoc.profiles.<name>.query",
+        "integrations.hedgedoc.profiles.<name>.permissions",
+    ] {
+        push(
+            key,
+            ConfigValueKind::String,
+            ConfigTargetSupport::SharedAndLocal,
+            Some("vulcan config set"),
+            None,
+            &[],
+        );
+    }
+    push(
+        "integrations.hedgedoc.profiles.<name>.property",
+        ConfigValueKind::String,
+        ConfigTargetSupport::SharedAndLocal,
+        Some("vulcan config set"),
+        Some(TomlValue::String("hedgedoc".to_string())),
+        &[],
+    );
+    push(
+        "integrations.hedgedoc.profiles.<name>.cookie_store",
+        ConfigValueKind::Boolean,
+        ConfigTargetSupport::SharedAndLocal,
+        Some("vulcan config set"),
+        Some(TomlValue::Boolean(true)),
+        &[],
+    );
+    push(
+        "integrations.hedgedoc.profiles.<name>.timeout_seconds",
+        ConfigValueKind::Integer,
+        ConfigTargetSupport::SharedAndLocal,
+        Some("vulcan config set"),
+        Some(TomlValue::Integer(30)),
+        &[],
     );
     push(
         "site.profiles.<name>",

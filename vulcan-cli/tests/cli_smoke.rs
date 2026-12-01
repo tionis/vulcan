@@ -42994,3 +42994,96 @@ missing_archive = "Archive/Wiki"
     assert!(published("docs/Local.md").is_none());
     assert_eq!(published("docs/_archive/Local.md").unwrap(), "# Local\n");
 }
+
+#[test]
+fn hedgedoc_routes_sync_bound_note_bodies_and_keep_frontmatter_local() {
+    let server = hedgesync_testserver::TestServer::start();
+    server.add_note("plan", "# Plan\n\nfrom HedgeDoc\n");
+    let temp = TempDir::new().unwrap();
+    let vault_root = temp.path().join("vault");
+    fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+    fs::create_dir_all(vault_root.join("Pads")).unwrap();
+    let url = server.url().trim_end_matches('/').to_string();
+    let note = |body: &str| format!("---\ntags: [kept]\nhedgedoc: {url}/plan\n---\n{body}");
+    fs::write(vault_root.join("Pads/Plan.md"), note("")).unwrap();
+    fs::write(vault_root.join("Unbound.md"), "no binding\n").unwrap();
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        format!(
+            r#"
+[integrations.hedgedoc.profiles.pad]
+server_url = '{url}'
+cookie_store = false
+
+[integrations.routes.pad]
+connector = "hedgedoc"
+profile = "pad"
+direction = "mirror"
+authority = "review"
+local_root = "Pads"
+"#
+        ),
+    )
+    .unwrap();
+    let root = vault_root.to_str().unwrap();
+    let vulcan = |args: &[&str]| {
+        Command::cargo_bin("vulcan")
+            .unwrap()
+            .args(["--root", root, "--output", "json"])
+            .args(args)
+            .env("XDG_CONFIG_HOME", temp.path().join("config-home"))
+            .output()
+            .unwrap()
+    };
+    let validated = vulcan(&["integration", "validate"]);
+    assert!(validated.status.success(), "{validated:?}");
+
+    let planned = vulcan(&["integration", "run", "pad", "--dry-run"]);
+    assert!(planned.status.success(), "{planned:?}");
+    let plan: serde_json::Value = serde_json::from_slice(&planned.stdout).unwrap();
+    assert_eq!(plan["actions"][0]["kind"], "pull", "{plan}");
+    assert_eq!(plan["bound"], 1, "{plan}");
+    assert_eq!(
+        fs::read_to_string(vault_root.join("Pads/Plan.md")).unwrap(),
+        note("")
+    );
+
+    let pulled = vulcan(&["integration", "run", "pad"]);
+    assert!(pulled.status.success(), "{pulled:?}");
+    assert_eq!(
+        fs::read_to_string(vault_root.join("Pads/Plan.md")).unwrap(),
+        note("# Plan\n\nfrom HedgeDoc\n")
+    );
+
+    fs::write(
+        vault_root.join("Pads/Plan.md"),
+        note("# Plan\n\nfrom the vault\n"),
+    )
+    .unwrap();
+    let pushed = vulcan(&["integration", "run", "pad"]);
+    assert!(pushed.status.success(), "{pushed:?}");
+    let report: serde_json::Value = serde_json::from_slice(&pushed.stdout).unwrap();
+    assert_eq!(report["actions"][0]["kind"], "push", "{report}");
+    assert_eq!(
+        server.text("plan").unwrap(),
+        "# Plan\n\nfrom the vault\n",
+        "only the body is published"
+    );
+
+    // Both sides change the same line: the route stops and writes nothing.
+    server.edit("plan", "# Plan\n\nremote edit\n");
+    fs::write(
+        vault_root.join("Pads/Plan.md"),
+        note("# Plan\n\nlocal edit\n"),
+    )
+    .unwrap();
+    let stopped = vulcan(&["integration", "run", "pad"]);
+    assert!(!stopped.status.success(), "{stopped:?}");
+    let report: serde_json::Value = serde_json::from_slice(&stopped.stdout).unwrap();
+    assert_eq!(report["conflicts"], 1, "{report}");
+    assert_eq!(server.text("plan").unwrap(), "# Plan\n\nremote edit\n");
+    assert_eq!(
+        fs::read_to_string(vault_root.join("Pads/Plan.md")).unwrap(),
+        note("# Plan\n\nlocal edit\n")
+    );
+}

@@ -2742,6 +2742,59 @@ pub struct IntegrationsConfig {
     /// Connection profiles for Git-backed wiki routes.
     #[serde(default, skip_serializing_if = "GitWikiIntegrationConfig::is_empty")]
     pub gitwiki: GitWikiIntegrationConfig,
+    /// Connection profiles for HedgeDoc routes.
+    #[serde(default, skip_serializing_if = "HedgeDocIntegrationConfig::is_empty")]
+    pub hedgedoc: HedgeDocIntegrationConfig,
+}
+
+/// `[integrations.hedgedoc]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct HedgeDocIntegrationConfig {
+    #[serde(default)]
+    pub profiles: BTreeMap<String, HedgeDocProfileConfig>,
+}
+
+impl HedgeDocIntegrationConfig {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.profiles.is_empty()
+    }
+}
+
+/// `[integrations.hedgedoc.profiles.<name>]`: one HedgeDoc 1 server (1.10.4
+/// or newer) and the session a route reaches it with. Notes are bound to
+/// HedgeDoc notes one by one through a frontmatter property, in the format
+/// of the HedgeSync Obsidian plugin. Non-secret: the session cookie comes
+/// from the environment variable `cookie_env` names, or from the `hedgesync`
+/// CLI's cookie store, and is never written to the vault.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct HedgeDocProfileConfig {
+    /// The server's URL, such as `https://md.example.com`. Bindings that name
+    /// only a note ID use it, and routes of this profile sync only notes
+    /// bound to it.
+    pub server_url: Option<String>,
+    /// The environment variable holding the `Cookie` header of a signed-in
+    /// session (such as `connect.sid=...`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cookie_env: Option<String>,
+    /// Whether to read the session from the `hedgesync` CLI's cookie store
+    /// (`hedgesync login --save`) when `cookie_env` is unset or empty.
+    /// Defaults to `true`; without either, routes work anonymously.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cookie_store: Option<bool>,
+    /// The frontmatter property holding a note's binding; `hedgedoc` when
+    /// unset, as in the HedgeSync plugin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub property: Option<String>,
+    /// The notes routes consider, as a query; the route's `local_root`, or
+    /// the whole vault, when unset. Only notes with a binding sync.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// Permission profile routes read and write notes as.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<u64>,
 }
 
 /// `[integrations.gitwiki]`.
@@ -2877,6 +2930,10 @@ pub enum IntegrationConnectorConfig {
     /// `[integrations.gitwiki.profiles]`.
     #[serde(rename = "gitwiki")]
     GitWiki,
+    /// A HedgeDoc 1 server whose notes are bound to vault notes one by one,
+    /// with a profile from `[integrations.hedgedoc.profiles]`.
+    #[serde(rename = "hedgedoc")]
+    HedgeDoc,
 }
 
 impl IntegrationConnectorConfig {
@@ -2897,6 +2954,7 @@ impl IntegrationConnectorConfig {
             Self::Carddav => "carddav",
             Self::SilverBullet => "silverbullet",
             Self::GitWiki => "gitwiki",
+            Self::HedgeDoc => "hedgedoc",
         }
     }
 }
@@ -6395,6 +6453,11 @@ fn apply_vulcan_overrides(config: &mut VaultConfig, overrides: PartialVulcanConf
         if let Some(profiles) = integrations.gitwiki.and_then(|gitwiki| gitwiki.profiles) {
             for (name, profile) in profiles {
                 config.integrations.gitwiki.profiles.insert(name, profile);
+            }
+        }
+        if let Some(profiles) = integrations.hedgedoc.and_then(|hedgedoc| hedgedoc.profiles) {
+            for (name, profile) in profiles {
+                config.integrations.hedgedoc.profiles.insert(name, profile);
             }
         }
     }

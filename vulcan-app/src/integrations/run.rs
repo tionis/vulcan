@@ -11,6 +11,7 @@ use super::publication::{
 use super::{ensure_publish_profile_owner, ensure_route_owner, validate_routes};
 use crate::commit::AutoCommitPolicy;
 use crate::gitwiki::{GitWikiClone, GitWikiFinish};
+use crate::hedgedoc::HedgeDocRouteReport;
 use crate::publish::outline::{
     provision_outline_profile_collection, publish_outline_with_cancellation, HttpOutlineClient,
     OutlineCollectionCreate, OutlineCollectionProvisionReport, OutlineConflictPolicy,
@@ -802,6 +803,9 @@ pub struct RouteRunReport {
     /// What a Git wiki route committed and pushed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gitwiki: Option<GitWikiFinish>,
+    /// A HedgeDoc route's per-note sync.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hedgedoc: Option<HedgeDocRouteReport>,
     /// Why the route stopped early, such as conflicts nobody decided.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stopped: Option<String>,
@@ -818,16 +822,28 @@ impl RouteRunReport {
                 + self
                     .folder_pull
                     .as_ref()
-                    .map_or(0, SpacePullReport::changes),
+                    .map_or(0, SpacePullReport::changes)
+                + self
+                    .hedgedoc
+                    .as_ref()
+                    .map_or(0, HedgeDocRouteReport::local_changes),
             publish_changes: self.publish.as_ref().map_or(0, publish_changes)
                 + self
                     .folder_push
                     .as_ref()
-                    .map_or(0, SpacePushReport::changes),
+                    .map_or(0, SpacePushReport::changes)
+                + self
+                    .hedgedoc
+                    .as_ref()
+                    .map_or(0, HedgeDocRouteReport::remote_changes),
             conflicts: self.pull.as_ref().map_or(0, |pull| pull.conflicts)
                 + self.publish.as_ref().map_or(0, |publish| publish.conflicts)
                 + self.folder_pull.as_ref().map_or(0, |pull| pull.conflicts)
-                + self.folder_push.as_ref().map_or(0, |push| push.conflicts),
+                + self.folder_push.as_ref().map_or(0, |push| push.conflicts)
+                + self
+                    .hedgedoc
+                    .as_ref()
+                    .map_or(0, |hedgedoc| hedgedoc.conflicts),
         }
     }
 }
@@ -882,7 +898,10 @@ pub fn run_outline_route(
         ));
     }
     let (route, destination) = match config.integrations.routes.get(name) {
-        Some(route) if super::space_kind(route.connector).is_some() => {
+        Some(route)
+            if super::space_kind(route.connector).is_some()
+                || route.connector == IntegrationConnectorConfig::HedgeDoc =>
+        {
             (route, route.local_root.as_deref().and_then(Path::to_str))
         }
         _ => {
@@ -917,6 +936,7 @@ pub fn run_outline_route(
         folder_pull: None,
         folder_push: None,
         gitwiki: None,
+        hedgedoc: None,
         stopped: None,
         steps: Vec::new(),
     };
@@ -989,6 +1009,12 @@ pub fn route_secrets(config: &VaultConfig, route: &IntegrationRouteConfig) -> Ve
             .and_then(|profile| profile.token_env.as_deref()),
         // Git keeps a wiki's credentials; Vulcan never sees them.
         IntegrationConnectorConfig::GitWiki => None,
+        IntegrationConnectorConfig::HedgeDoc => config
+            .integrations
+            .hedgedoc
+            .profiles
+            .get(&route.profile)
+            .and_then(|profile| profile.cookie_env.as_deref()),
     };
     token_env
         .and_then(|name| std::env::var(name).ok())
@@ -1060,6 +1086,9 @@ fn run_route_steps(
             "integration route `{name}` is a read-only `{}` reference source; refresh it instead of running it",
             route.connector.as_str()
         )));
+    }
+    if route.connector == IntegrationConnectorConfig::HedgeDoc {
+        return run_hedgedoc_route(paths, config, name, route, request, hooks, report);
     }
     let folder = FolderClient::open(paths, config, name, route)?;
     run_route_step_list(
@@ -1208,6 +1237,184 @@ fn run_route_step_list(
         }
     }
     Ok(())
+}
+
+/// A HedgeDoc route: one pass over its bound notes, pulling, pushing, or
+/// both, then an auto-commit of the notes it wrote.
+#[allow(clippy::too_many_lines)]
+fn run_hedgedoc_route(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    name: &str,
+    route: &IntegrationRouteConfig,
+    request: RouteRunRequest<'_>,
+    hooks: &mut dyn OutlineRunHooks,
+    report: &mut RouteRunReport,
+) -> Result<(), AppError> {
+    let profile = config
+        .integrations
+        .hedgedoc
+        .profiles
+        .get(&route.profile)
+        .ok_or_else(|| {
+            AppError::operation(format!(
+                "HedgeDoc profile `{}` does not exist",
+                route.profile
+            ))
+        })?;
+    let server_url = profile
+        .server_url
+        .as_deref()
+        .ok_or_else(|| AppError::operation("HedgeDoc route profile requires `server_url`"))
+        .and_then(|server| {
+            crate::hedgedoc::profile_server_url(server).map_err(|error| {
+                AppError::operation(format!("invalid HedgeDoc `server_url`: {error}"))
+            })
+        })?;
+    let property = profile
+        .property
+        .as_deref()
+        .unwrap_or(crate::hedgedoc::DEFAULT_PROPERTY);
+    let permissions = request
+        .permissions
+        .or(route.permissions.as_deref())
+        .or(profile.permissions.as_deref());
+    let guard = permission_guard(paths, permissions)?;
+    let candidates = hedgedoc_candidates(paths, route, profile.query.as_deref(), property, &guard)?;
+    let max_content_bytes = route.max_content_bytes.unwrap_or(16_777_216);
+    let client = crate::hedgedoc::HedgeDocClient::for_profile(
+        &server_url,
+        profile,
+        Some(max_content_bytes),
+    )?;
+    for step in [
+        (route.direction.pulls(), RouteStep::Pull),
+        (route.direction.pushes(), RouteStep::Publish),
+    ]
+    .into_iter()
+    .filter_map(|(runs, step)| runs.then_some(step))
+    {
+        hooks.route_step(name, "HedgeDoc", step, request.dry_run);
+        report.steps.push(step);
+    }
+    let auto_commit =
+        (!request.dry_run).then(|| AutoCommitPolicy::for_mutation(paths, request.no_commit));
+    if let Some(message) = auto_commit.as_ref().and_then(AutoCommitPolicy::warning) {
+        hooks.warning(&message);
+    }
+    let hedgedoc = crate::hedgedoc::run_route(
+        paths,
+        &client,
+        &crate::hedgedoc::HedgeDocRouteRequest {
+            route: name,
+            server_url: &server_url,
+            property,
+            direction: match route.direction {
+                IntegrationRouteDirectionConfig::Pull => crate::hedgedoc::HedgeDocDirection::Pull,
+                IntegrationRouteDirectionConfig::Push => crate::hedgedoc::HedgeDocDirection::Push,
+                IntegrationRouteDirectionConfig::Mirror => {
+                    crate::hedgedoc::HedgeDocDirection::Mirror
+                }
+            },
+            authority: match route.authority {
+                IntegrationRouteAuthorityConfig::Local => crate::hedgedoc::HedgeDocAuthority::Local,
+                IntegrationRouteAuthorityConfig::Remote => {
+                    crate::hedgedoc::HedgeDocAuthority::Remote
+                }
+                IntegrationRouteAuthorityConfig::Review => {
+                    crate::hedgedoc::HedgeDocAuthority::Review
+                }
+            },
+            candidates: &candidates,
+            max_notes: route.max_documents.unwrap_or(10_000),
+            max_content_bytes: max_content_bytes as u64,
+            max_changes: route.max_changes,
+            dry_run: request.dry_run,
+        },
+        &|path| guard.check_write_path(path).map_err(AppError::operation),
+    )?;
+    let changed = hedgedoc.changed_paths();
+    if let Some(auto_commit) = auto_commit.filter(|_| !changed.is_empty()) {
+        auto_commit
+            .commit(
+                paths,
+                "pull-hedgedoc",
+                &changed,
+                request.permissions,
+                request.verbosity,
+            )
+            .map_err(AppError::operation)?;
+    }
+    if hedgedoc.conflicts > 0 {
+        report.stopped = Some(format!(
+            "HedgeDoc route stopped with {} conflict(s); nothing was written",
+            hedgedoc.conflicts
+        ));
+    } else if hedgedoc.unavailable > 0 {
+        report.stopped = Some(format!(
+            "{} bound HedgeDoc note(s) could not be read; the others were synced",
+            hedgedoc.unavailable
+        ));
+    }
+    report.hedgedoc = Some(hedgedoc);
+    Ok(())
+}
+
+/// The vault notes a HedgeDoc route considers: the profile's query, or the
+/// notes under `local_root` (the whole vault without one) that set the
+/// binding property, as the permission profile may read them.
+fn hedgedoc_candidates(
+    paths: &VaultPaths,
+    route: &IntegrationRouteConfig,
+    query: Option<&str>,
+    property: &str,
+    guard: &ProfilePermissionGuard,
+) -> Result<Vec<String>, AppError> {
+    vulcan_core::scan_vault(paths, vulcan_core::ScanMode::Incremental)
+        .map_err(AppError::operation)?;
+    let root = route
+        .local_root
+        .as_deref()
+        .and_then(Path::to_str)
+        .map(|root| root.replace('\\', "/").trim_matches('/').to_string())
+        .filter(|root| !root.is_empty() && root != ".");
+    let default_query = {
+        let mut predicates = Vec::new();
+        if property
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        {
+            predicates.push(format!("{property} != null"));
+        }
+        if let Some(root) = &root {
+            predicates.push(format!(
+                "file.path starts_with \"{}/\"",
+                root.replace('"', "\\\"")
+            ));
+        }
+        if predicates.is_empty() {
+            "from notes".to_string()
+        } else {
+            format!("from notes where {}", predicates.join(" and "))
+        }
+    };
+    let filter = guard.read_filter();
+    let report = crate::export::execute_export_selection(
+        paths,
+        Some(query.unwrap_or(&default_query)),
+        None,
+        None,
+        Some(&filter),
+    )?;
+    Ok(report
+        .notes
+        .into_iter()
+        .map(|note| note.document_path)
+        .filter(|path| {
+            root.as_ref()
+                .is_none_or(|root| path.starts_with(&format!("{root}/")))
+        })
+        .collect())
 }
 
 /// The client a SilverBullet profile configures, with the token from the
@@ -1395,7 +1602,8 @@ impl FolderClient {
             IntegrationConnectorConfig::Outline
             | IntegrationConnectorConfig::Webcal
             | IntegrationConnectorConfig::Caldav
-            | IntegrationConnectorConfig::Carddav => None,
+            | IntegrationConnectorConfig::Carddav
+            | IntegrationConnectorConfig::HedgeDoc => None,
             IntegrationConnectorConfig::SilverBullet => Some(Self::SilverBullet(
                 silverbullet_profile_client(config, &route.profile)?,
             )),

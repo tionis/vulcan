@@ -5924,3 +5924,57 @@ fn inbox_timestamps_go_after_the_list_marker() {
     assert_eq!(stamped(true, "-dash"), "2026-11-28 10:00 -dash");
     assert_eq!(stamped(false, "- idea"), "- idea");
 }
+
+#[test]
+fn hedgedoc_profiles_parse_and_local_profiles_replace_shared_ones() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path();
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir should exist");
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        r#"
+[integrations.hedgedoc.profiles.pad]
+server_url = "https://md.example.invalid"
+
+[integrations.hedgedoc.profiles.team]
+server_url = "https://md.example.invalid"
+property = "pad"
+cookie_store = false
+timeout_seconds = 5
+
+[integrations.routes.pad]
+connector = "hedgedoc"
+profile = "pad"
+direction = "pull"
+authority = "review"
+"#,
+    )
+    .expect("config should be written");
+    fs::write(
+        vault_root.join(".vulcan/config.local.toml"),
+        r#"
+[integrations.hedgedoc.profiles.pad]
+server_url = "https://md.example.invalid"
+cookie_env = "HEDGEDOC_COOKIE"
+"#,
+    )
+    .expect("local config should be written");
+
+    let loaded = load_vault_config(&VaultPaths::new(vault_root));
+    assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+    let pad = &loaded.config.integrations.hedgedoc.profiles["pad"];
+    assert_eq!(pad.cookie_env.as_deref(), Some("HEDGEDOC_COOKIE"));
+    assert_eq!(pad.property, None, "the default binding property applies");
+    assert_eq!(
+        pad.cookie_store, None,
+        "the cookie store is read by default"
+    );
+    let team = &loaded.config.integrations.hedgedoc.profiles["team"];
+    assert_eq!(team.property.as_deref(), Some("pad"));
+    assert_eq!(team.cookie_store, Some(false));
+    assert_eq!(team.timeout_seconds, Some(5));
+    let route = &loaded.config.integrations.routes["pad"];
+    assert_eq!(route.connector, IntegrationConnectorConfig::HedgeDoc);
+    assert!(!route.connector.is_reference_source());
+    assert!(VaultConfig::default().integrations.hedgedoc.is_empty());
+}

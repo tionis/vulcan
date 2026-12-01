@@ -20,7 +20,8 @@ This document describes both the implemented baseline and the planned architectu
 | Named, authority-aware Outline routes, exact document bindings, route validation/status/history, interval-driven direct CLI execution, route dependencies, run budgets, daemon schedules, REST endpoints, and signed webhooks with loop prevention (15.7) | Implemented |
 | SilverBullet 3.0 pull, push, and reviewed two-way mirror routes over the HTTP file API: diff3 merges and rename detection inbound; audience-gated, precondition-guarded publication with remote archiving outbound | Implemented |
 | Git-backed wiki pull, push, and reviewed mirror routes through a private clone, with fetch-and-rebase before each run and commit-and-push after | Implemented |
-| Connector-neutral frontmatter bindings and HedgeDoc routes | Planned first connector wave |
+| HedgeDoc 1.10.4+ pull, push, and reviewed mirror routes over notes bound with HedgeSync's `hedgedoc` property, with line-level merges and conditional remote writes | Implemented; pulling unbound notes in and live sessions are planned |
+| Connector-neutral frontmatter bindings | Planned first connector wave |
 | Full-space SilverBullet mirror, SilverBullet plug, and optional runtime adapter | Planned optional capabilities; the SilverBullet server peer is deferred |
 
 The focused Outline publisher remains strictly one-way, and the focused pull command remains an explicit inbound operation. Named Outline routes safely compose those primitives through declared direction and authority; they do not introduce implicit last-writer-wins behavior.
@@ -110,7 +111,7 @@ Important rules:
 - Query-managed bulk publications may keep mappings entirely in durable route state; Vulcan does not insert hidden markers merely to synchronize them.
 - Binding edits use YAML-preserving, dry-run-capable vault mutation workflows.
 
-Connector-native fields remain useful compatibility surfaces. [HedgeSync](https://community.obsidian.md/plugins/hedgesync), for example, maps a note to one HedgeDoc document through a configurable frontmatter property whose value can be a URL, note ID, or object. Vulcan plans to read and preserve that convention and offer an explicit migration to generic bindings rather than silently rewriting it.
+Connector-native fields remain useful compatibility surfaces. [HedgeSync](https://community.obsidian.md/plugins/hedgesync), for example, maps a note to one HedgeDoc document through a configurable frontmatter property whose value can be a URL, note ID, or object. HedgeDoc routes read that convention and never rewrite it; an explicit migration to generic bindings is planned.
 
 ## Implemented Outline route configuration
 
@@ -245,7 +246,34 @@ The ZIP exporter and one-way API publisher are the outbound baseline. Outline ro
 
 ### HedgeDoc
 
-Planned (contract in `docs/specs/hedgedoc-connector.md`): publishing notes to HedgeDoc 1.10.4 or newer, pulling HedgeDoc notes in, two-way sync of single notes bound through HedgeSync's `hedgedoc` frontmatter property, and live editing sessions run by the daemon. Only the text below the frontmatter syncs. It waits on the Rust rewrite of `hedgesync`, whose protocol core Vulcan will use; until then, use `hedgesync` itself and rescan afterwards.
+HedgeDoc routes sync notes bound to HedgeDoc 1.10.4 or newer notes one by one, through the [HedgeSync](https://community.obsidian.md/plugins/hedgesync) plugin's frontmatter property (contract in `docs/specs/hedgedoc-connector.md`). A binding is a full note URL (`https://md.example.com/abc`, also `/s/abc` and action links such as `/abc/publish`), a note ID on the profile's server, or an object with `url` or `noteId` plus `server`. Only the body below the frontmatter syncs; the frontmatter stays local, and HedgeDoc's own YAML block is part of the body.
+
+```toml
+[integrations.hedgedoc.profiles.pad]
+server_url = "https://md.example.com"
+cookie_env = "HEDGEDOC_COOKIE"   # the Cookie header of a signed-in session, e.g. connect.sid=...
+# cookie_store = false           # otherwise `hedgesync login --save`'s session for this server is used
+# property = "hedgedoc"          # the binding property, as in HedgeSync
+# query = "from notes where hedgedoc != null and tags contains shared"
+# permissions = "players"
+
+[integrations.routes.pad]
+connector = "hedgedoc"
+profile = "pad"
+direction = "mirror"             # pull: remote|review, push: local|review, mirror: review
+authority = "review"
+local_root = "Shared"            # optional: only bound notes under this folder
+```
+
+Each run downloads the bound notes of the route's server and decides per note from the text both sides last agreed on, kept in the route's state under `.vulcan/integrations/hedgedoc/`:
+
+- one side changed: the change moves to the other side if the route's direction allows it;
+- both changed on different lines: a mirror writes the merge to both sides; a pull writes it to the note;
+- both changed the same lines, or a first run finds two different texts: a conflict, unless the authority decides (`remote` for pulls, `local` for pushes). A first run with an empty body or an empty HedgeDoc note just fills it.
+
+Writes to HedgeDoc are conditional: a note edited in HedgeDoc while the run was planned is not overwritten, and the run reports a conflict. Any conflict stops the run before anything is written. A note that cannot be read (deleted, private, or larger than `max_content_bytes`) is reported as `unavailable` while the others sync. A HedgeDoc note deleted and recreated under the same alias is a different note, and the route refuses to sync it until the binding is redone. Removing a binding makes the route forget the note; neither side is deleted. Lookups never create notes, but HedgeDoc creates its bundled pages (`features`, `release-notes`, `slide-example`, `yaml-metadata`, `privacy`) whenever they are looked up, so bindings to those names are skipped.
+
+Pulling HedgeDoc notes that no note binds yet (from the account's history) and live editing sessions run by the daemon are planned.
 
 ### Simple Git-backed wikis
 

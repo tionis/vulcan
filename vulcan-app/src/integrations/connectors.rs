@@ -387,6 +387,38 @@ pub const CONNECTORS: &[ConnectorDescriptor] = &[
         versions: None,
     },
     ConnectorDescriptor {
+        connector: Connector::HedgeDoc,
+        label: "HedgeDoc",
+        family: ConnectorFamily::Documents,
+        profile_table: "integrations.hedgedoc.profiles",
+        modes: FOLDER_MODES,
+        fields: &[
+            RouteField::LocalRoot,
+            RouteField::MaxDocuments,
+            RouteField::MaxContentBytes,
+            RouteField::Permissions,
+        ],
+        capabilities: ConnectorCapabilities {
+            enumerate: false,
+            get: true,
+            create: false,
+            update: true,
+            move_objects: false,
+            archive: false,
+            delete: false,
+            hierarchy: false,
+            attachments: false,
+            stable_ids: true,
+            revisions: RevisionFidelity::Content,
+            incremental: false,
+            link_translation: false,
+            server_search: false,
+            native_webhooks: false,
+        },
+        formats: &["Markdown (HedgeDoc), the note body below the frontmatter"],
+        versions: Some("1.10.4+"),
+    },
+    ConnectorDescriptor {
         connector: Connector::Webcal,
         label: "webcal",
         family: ConnectorFamily::ReferenceSource,
@@ -601,6 +633,7 @@ mod tests {
             Connector::Carddav,
             Connector::SilverBullet,
             Connector::GitWiki,
+            Connector::HedgeDoc,
         ];
         // An exhaustive match keeps `every` complete when a connector is added.
         for connector in every {
@@ -610,7 +643,8 @@ mod tests {
                 | Connector::Caldav
                 | Connector::Carddav
                 | Connector::SilverBullet
-                | Connector::GitWiki => {}
+                | Connector::GitWiki
+                | Connector::HedgeDoc => {}
             }
             let count = CONNECTORS
                 .iter()
