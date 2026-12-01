@@ -1,9 +1,8 @@
 use crate::keyed_state::{KeyedStateStore, TrackedMap};
 use crate::{device_state, AppError};
-use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, OpenOptions};
+use std::fs;
 use std::path::{Path, PathBuf};
 use vulcan_core::VaultPaths;
 
@@ -148,7 +147,7 @@ pub struct OutlineAttachmentMapping {
 }
 
 pub struct OutlineStateLock {
-    file: File,
+    _lock: crate::state_lock::StateLock,
     state_path: PathBuf,
     store: KeyedStateStore,
 }
@@ -186,12 +185,6 @@ fn write_state(store: &mut KeyedStateStore, state: &OutlinePublishState) -> Resu
         )?;
         writer.mark_initialized()
     })
-}
-
-impl Drop for OutlineStateLock {
-    fn drop(&mut self) {
-        let _ = FileExt::unlock(&self.file);
-    }
 }
 
 /// Reads the mapping state without locking or migrating anything.
@@ -265,18 +258,8 @@ pub fn lock_outline_state(paths: &VaultPaths, profile: &str) -> Result<OutlineSt
         .parent()
         .ok_or_else(|| AppError::operation("Outline state path has no parent"))?;
     fs::create_dir_all(parent).map_err(AppError::operation)?;
-    let lock_path = state_path.with_extension("lock");
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(&lock_path)
-        .map_err(AppError::operation)?;
-    file.try_lock_exclusive().map_err(|error| {
-        AppError::operation(format!(
-            "Outline publisher state is locked by another process: {error}"
-        ))
+    let lock = crate::state_lock::StateLock::acquire(&state_path.with_extension("lock"), || {
+        "Outline publisher state is locked by another process".to_string()
     })?;
     let mut store = KeyedStateStore::open(&state_path)?;
     if !store.is_initialized()? {
@@ -284,7 +267,7 @@ pub fn lock_outline_state(paths: &VaultPaths, profile: &str) -> Result<OutlineSt
         migrate_legacy_state(paths, profile, &mut store)?;
     }
     Ok(OutlineStateLock {
-        file,
+        _lock: lock,
         state_path,
         store,
     })

@@ -6,12 +6,11 @@ use crate::outline_markdown::{
 use crate::publish::outline::shared_bindings::OutlineSharedBindingsReport;
 use crate::publish::outline::{OutlineApi, OutlineRemoteDocument};
 use crate::AppError;
-use fs2::FileExt;
 use pulldown_cmark::{Event, Options as MarkdownOptions, Parser, Tag, TagEnd};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, OpenOptions};
+use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 use unicode_normalization::UnicodeNormalization;
@@ -3350,7 +3349,7 @@ pub fn load_outline_pulled_bindings(
 }
 
 struct StateLock {
-    file: File,
+    _lock: crate::state_lock::StateLock,
     state_path: PathBuf,
     store: KeyedStateStore,
 }
@@ -3360,16 +3359,10 @@ impl StateLock {
         let state_path = state_path(paths, profile)?;
         let directory = state_path.parent().expect("state path has a parent");
         fs::create_dir_all(directory).map_err(AppError::operation)?;
-        let lock_path = directory.join(format!("{profile}.lock"));
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(lock_path)
-            .map_err(AppError::operation)?;
-        file.try_lock_exclusive()
-            .map_err(|_| AppError::operation("Outline pull state is locked by another process"))?;
+        let lock = crate::state_lock::StateLock::acquire(
+            &directory.join(format!("{profile}.lock")),
+            || "Outline pull state is locked by another process".to_string(),
+        )?;
         let mut store = KeyedStateStore::open(&state_path)?;
         if !store.is_initialized()? {
             crate::device_state::migrate_flat_directory(
@@ -3385,7 +3378,7 @@ impl StateLock {
             )?;
         }
         Ok(Self {
-            file,
+            _lock: lock,
             state_path,
             store,
         })
@@ -3566,12 +3559,6 @@ fn write_content_snapshot(directory: &Path, hash: &str, content: &str) -> Result
         }
     }
     Ok(())
-}
-
-impl Drop for StateLock {
-    fn drop(&mut self) {
-        let _ = FileExt::unlock(&self.file);
-    }
 }
 
 #[cfg(test)]

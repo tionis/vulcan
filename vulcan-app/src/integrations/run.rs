@@ -973,6 +973,7 @@ fn run_route_steps(
         clone,
         push,
         message,
+        ..
     }) = &folder
     {
         if !request.dry_run {
@@ -1260,6 +1261,10 @@ enum FolderClient {
         clone: GitWikiClone,
         push: bool,
         message: String,
+        /// Held from before the fetch until the run is done, dry runs
+        /// included, so two runs never fetch, rebase, or commit in the same
+        /// clone at once.
+        _lock: crate::state_lock::StateLock,
     },
 }
 
@@ -1298,8 +1303,10 @@ impl FolderClient {
                 let clone =
                     GitWikiClone::for_route(paths, name, repository, profile.branch.as_deref())?
                         .with_page_names(profile.page_names.unwrap_or_default());
+                let lock = clone.lock()?;
                 clone.prepare()?;
                 Some(Self::GitWiki {
+                    _lock: lock,
                     clone,
                     push: profile.push.unwrap_or(true),
                     message: profile

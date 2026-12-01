@@ -8,10 +8,9 @@ pub mod webhook;
 
 use crate::silverbullet::SpaceKind;
 use crate::{device_state, AppError};
-use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, OpenOptions};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use unicode_normalization::UnicodeNormalization;
@@ -93,7 +92,7 @@ pub struct RouteRuntimeState {
 }
 
 pub struct RouteRunLock {
-    file: File,
+    _lock: crate::state_lock::StateLock,
     state_path: PathBuf,
     state: RouteRuntimeState,
 }
@@ -127,12 +126,6 @@ impl RouteRunLock {
         self.state.history.push(completed_record);
         trim_route_history(&mut self.state.history);
         save_route_state(&self.state_path, &self.state)
-    }
-}
-
-impl Drop for RouteRunLock {
-    fn drop(&mut self) {
-        let _ = FileExt::unlock(&self.file);
     }
 }
 
@@ -249,17 +242,10 @@ pub fn begin_route_run_from(
     validate_state_route_name(route)?;
     let state_path = route_state_path(paths, route)?;
     let directory = state_path.parent().expect("route state has a parent");
-    fs::create_dir_all(directory).map_err(AppError::operation)?;
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(directory.join(format!("{route}.lock")))
-        .map_err(AppError::operation)?;
-    file.try_lock_exclusive().map_err(|_| {
-        AppError::operation(format!("integration route `{route}` is already running"))
-    })?;
+    let lock =
+        crate::state_lock::StateLock::acquire(&directory.join(format!("{route}.lock")), || {
+            format!("integration route `{route}` is already running")
+        })?;
     device_state::migrate_file(paths, &route_relative_path(route))?;
     let mut state = load_route_runtime_state(paths, route)?.unwrap_or(RouteRuntimeState {
         version: ROUTE_STATE_VERSION,
@@ -292,7 +278,7 @@ pub fn begin_route_run_from(
     });
     save_route_state(&state_path, &state)?;
     Ok(RouteRunLock {
-        file,
+        _lock: lock,
         state_path,
         state,
     })

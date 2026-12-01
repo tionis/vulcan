@@ -234,7 +234,7 @@ Operational Outline route state lives under `.vulcan/integrations/`, outside `.v
 - last agreed base hash
 - attachment mappings, cursors, tombstones, and incomplete operation journal entries
 
-Writes are locked and atomic. Malformed state stops reconciliation without mutation. Cache document ULIDs may be hints but are not durable external identity. Deleting `cache.db` and rebuilding it must not destroy bindings or change conflict decisions.
+Writes are locked and atomic. Each route run, each Outline publication or pull state, and each Git wiki clone has a `.lock` file beside it: a second run of the same route (or a dry run while a live run is fetching into the same Git wiki clone) fails at once with `state_locked` instead of waiting or interleaving. The OS releases the lock when a run exits, even after a crash. Malformed state stops reconciliation without mutation. Cache document ULIDs may be hints but are not durable external identity. Deleting `cache.db` and rebuilding it must not destroy bindings or change conflict decisions.
 
 ## First connector wave
 

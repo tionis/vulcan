@@ -128,6 +128,7 @@ pub mod schedules;
 pub mod serve;
 pub mod silverbullet;
 pub mod site;
+pub mod state_lock;
 pub mod sync;
 pub mod sync_conflicts;
 pub mod sync_device_files;

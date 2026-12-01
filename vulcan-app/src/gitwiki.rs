@@ -132,6 +132,7 @@ pub struct GitWikiClone {
     /// The names that `page_names` cannot derive: wiki file name to vault
     /// name, kept beside the clone so it outlives a fresh clone.
     names_path: PathBuf,
+    lock_path: PathBuf,
 }
 
 impl GitWikiClone {
@@ -159,6 +160,8 @@ impl GitWikiClone {
         let root = crate::device_state::path(paths, &folder.join(format!("{route}.clone")))?;
         let names_path =
             crate::device_state::path(paths, &folder.join(format!("{route}.names.json")))?;
+        let lock_path =
+            crate::device_state::path(paths, &folder.join(format!("{route}.clone.lock")))?;
         Ok(Self {
             root,
             repository: repository.to_string(),
@@ -166,6 +169,7 @@ impl GitWikiClone {
             binding: format!("{repository}#{branch}"),
             page_names: GitWikiPageNamesConfig::Verbatim,
             names_path,
+            lock_path,
         })
     }
 
@@ -284,6 +288,22 @@ impl GitWikiClone {
             .args(args)
             .output()
             .is_ok_and(|output| output.status.success())
+    }
+
+    /// Locks the clone for one run. Hold the lock across [`Self::prepare`],
+    /// the run, and [`Self::finish`]; dry runs fetch and rebase too, so they
+    /// take it as well.
+    ///
+    /// # Errors
+    ///
+    /// `state_locked` when another run holds it.
+    pub fn lock(&self) -> Result<crate::state_lock::StateLock, AppError> {
+        crate::state_lock::StateLock::acquire(&self.lock_path, || {
+            format!(
+                "the Git wiki clone at {} is in use by another run",
+                self.root.display()
+            )
+        })
     }
 
     /// Clones the repository on first use, records any writes an interrupted
@@ -916,6 +936,24 @@ mod tests {
             GitWikiFinish::default()
         );
         assert!(remote_file(&work, "Pages/Deep/New.md").is_none());
+    }
+
+    #[test]
+    fn one_run_at_a_time_holds_a_clone() {
+        let (dir, bare, _work) = wiki();
+        let paths = vault(dir.path());
+        let clone = GitWikiClone::for_route(&paths, "wiki", bare.to_str().unwrap(), None).unwrap();
+        let held = clone.lock().unwrap();
+        let other = GitWikiClone::for_route(&paths, "wiki", bare.to_str().unwrap(), None).unwrap();
+        let refused = other.lock().unwrap_err();
+        assert_eq!(refused.code(), Some(crate::state_lock::STATE_LOCKED));
+        // Another route's clone is independent.
+        GitWikiClone::for_route(&paths, "other", bare.to_str().unwrap(), None)
+            .unwrap()
+            .lock()
+            .unwrap();
+        drop(held);
+        other.lock().unwrap();
     }
 
     #[test]
