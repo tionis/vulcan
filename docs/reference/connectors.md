@@ -50,6 +50,7 @@ Revisions: `server` means a server-issued revision or `ETag` conditions writes o
 | `pull_properties` | yes | - | - | - | - | - |
 | `shared_bindings` | yes | - | - | - | - | - |
 | `permissions` | yes | yes | yes | - | - | - |
+| `max_removals` | yes | yes | yes | - | - | - |
 
 A route that sets a field its connector does not take is invalid. `connector`, `profile`, `direction`, `authority`, `enabled`, `schedule`, `depends_on`, `on_dependency_failure`, `owner_device`, `max_changes`, `max_runtime_seconds`, and the webhook fields apply to every connector.
 

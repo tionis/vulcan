@@ -119,6 +119,7 @@ pub enum RouteField {
     PullProperties,
     SharedBindings,
     Permissions,
+    MaxRemovals,
 }
 
 impl RouteField {
@@ -141,6 +142,7 @@ impl RouteField {
         Self::PullProperties,
         Self::SharedBindings,
         Self::Permissions,
+        Self::MaxRemovals,
     ];
 
     #[must_use]
@@ -164,6 +166,7 @@ impl RouteField {
             Self::PullProperties => "pull_properties",
             Self::SharedBindings => "shared_bindings",
             Self::Permissions => "permissions",
+            Self::MaxRemovals => "max_removals",
         }
     }
 
@@ -191,6 +194,7 @@ impl RouteField {
             Self::PullProperties => !route.pull_properties.is_empty(),
             Self::SharedBindings => route.shared_bindings,
             Self::Permissions => route.permissions.is_some(),
+            Self::MaxRemovals => route.max_removals.is_some(),
         }
     }
 }
@@ -251,6 +255,7 @@ const FOLDER_FIELDS: &[RouteField] = &[
     RouteField::MaxDocuments,
     RouteField::MaxContentBytes,
     RouteField::Permissions,
+    RouteField::MaxRemovals,
 ];
 
 const REFERENCE_FIELDS: &[RouteField] = &[RouteField::MaxDocuments, RouteField::MaxContentBytes];
@@ -676,6 +681,7 @@ mod tests {
             max_total_attachment_bytes = 1
             shared_bindings = true
             permissions = "players"
+            max_removals = 3
             [document_bindings]
             id = "Note.md"
             [pull_properties]

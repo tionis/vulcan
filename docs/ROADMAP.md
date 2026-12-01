@@ -7051,6 +7051,7 @@ Use this subphase only when an entire SilverBullet space should behave as a file
 - [ ] Define conflict behavior by authority: `local` rejects unexpected remote drift, `remote` rejects unexpected local drift, and `review` preserves both versions and emits an actionable reconciliation artifact. A future true bidirectional mode requires a durable three-way base and never means last-writer-wins.
 - [ ] Make retries interruption-safe by persisting progress after each idempotent remote/local action, adopting already-created desired objects where provable, and assigning stable operation IDs. Do not pretend a multi-system route is transactional; expose partial success and resume points honestly.
 - [ ] Leave unmanaged remote objects untouched. Archive rather than permanently delete by default; quarantine or move inbound removals to a recoverable local area before considering deletion. Require explicit opt-in and mass-deletion confirmation thresholds for destructive policies.
+  - Mass-removal threshold done (2026-12-01): every writing route has `max_removals` (default 25, `0` allows none); a live Outline pull or publish, or folder pull or push, that would archive or delete more stops with `removal_limit_exceeded` before applying, and dry runs warn. Archive stays the default everywhere, and permanent deletion stays limited to interactively confirmed Outline pulls.
 
 ### 15.5 Pull and import into the canonical vault
 

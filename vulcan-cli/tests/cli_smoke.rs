@@ -42538,6 +42538,115 @@ missing_archive = "Archive/Garden"
 }
 
 #[test]
+fn route_runs_stop_before_archiving_more_than_max_removals() {
+    let temp = TempDir::new().unwrap();
+    let git = |directory: &Path, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(directory)
+            .args([
+                "-c",
+                "user.name=Tester",
+                "-c",
+                "user.email=tester@example.invalid",
+            ])
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let bare = temp.path().join("wiki.git");
+    fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "--quiet", "--bare", "-b", "main"]);
+
+    let vault_root = temp.path().join("vault");
+    fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+    fs::create_dir_all(vault_root.join("Wiki")).unwrap();
+    for page in ["One", "Two", "Three"] {
+        fs::write(
+            vault_root.join(format!("Wiki/{page}.md")),
+            format!("{page}\n"),
+        )
+        .unwrap();
+    }
+    let config = |max_removals: usize| {
+        fs::write(
+            vault_root.join(".vulcan/config.toml"),
+            format!(
+                r#"
+[integrations.gitwiki.profiles.team]
+repository = "{}"
+
+[integrations.routes.team]
+connector = "gitwiki"
+profile = "team"
+direction = "push"
+authority = "local"
+local_root = "Wiki"
+max_removals = {max_removals}
+"#,
+                bare.display()
+            ),
+        )
+        .unwrap();
+    };
+    config(2);
+    let root = vault_root.to_str().unwrap();
+    let run = |extra: &[&str]| {
+        Command::cargo_bin("vulcan")
+            .unwrap()
+            .args(["--vault", root, "integration", "run", "team"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let published = run(&[]);
+    assert!(published.status.success(), "{published:?}");
+
+    // Every note leaves the route's folder: the push would archive all three
+    // pages, one more than the route allows.
+    for page in ["One", "Two", "Three"] {
+        fs::remove_file(vault_root.join(format!("Wiki/{page}.md"))).unwrap();
+    }
+    let planned = run(&["--dry-run"]);
+    assert!(planned.status.success(), "{planned:?}");
+    assert!(
+        String::from_utf8_lossy(&planned.stderr).contains("a live run would stop here"),
+        "{planned:?}"
+    );
+    let refused = run(&[]);
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("archive or delete 3 items") && stderr.contains("max_removals = 2"),
+        "{stderr}"
+    );
+    git(
+        temp.path(),
+        &["clone", "--quiet", bare.to_str().unwrap(), "check"],
+    );
+    for page in ["One", "Two", "Three"] {
+        assert!(temp.path().join(format!("check/{page}.md")).exists());
+    }
+
+    config(3);
+    let archived = run(&[]);
+    assert!(archived.status.success(), "{archived:?}");
+    git(
+        &temp.path().join("check"),
+        &["pull", "--quiet", "origin", "main"],
+    );
+    for page in ["One", "Two", "Three"] {
+        assert!(!temp.path().join(format!("check/{page}.md")).exists());
+    }
+}
+
+#[test]
 fn gitwiki_routes_with_hyphenated_page_names_pull_titles_and_publish_files() {
     let temp = TempDir::new().unwrap();
     let git = |directory: &Path, args: &[&str]| {

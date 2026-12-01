@@ -3031,6 +3031,11 @@ pub struct IntegrationRouteConfig {
     /// stops before applying, so a mass change waits for a deliberate run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_changes: Option<usize>,
+    /// Mass-removal guard: a live run that would archive or delete more than
+    /// this many notes, documents, pages, or attachments stops before
+    /// applying. Unset means 25; `0` allows no removals at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_removals: Option<usize>,
     /// Routes that run before this one in a batch, such as a pull before
     /// the publish that links to what it pulled.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3099,6 +3104,7 @@ impl Default for IntegrationRouteConfig {
             max_total_attachment_bytes: None,
             max_runtime_seconds: None,
             max_changes: None,
+            max_removals: None,
             depends_on: Vec::new(),
             on_dependency_failure: IntegrationDependencyPolicyConfig::Block,
             webhook_secret_env: None,

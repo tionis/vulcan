@@ -170,6 +170,9 @@ pub struct OutlinePullRequest<'a> {
     /// Refuse a live pull that would write more than this many notes and
     /// attachments; see [`work_budget_error`].
     pub max_changes: Option<usize>,
+    /// Refuse a live pull that would archive or delete more than this many
+    /// notes and attachments; see [`check_removals`].
+    pub max_removals: Option<usize>,
 }
 
 /// Runs an Outline pull. A live pull that meets conflicts nobody decided
@@ -194,6 +197,7 @@ pub fn run_outline_pull(
         permissions,
         verbosity,
         max_changes,
+        max_removals,
     } = request;
     let profile_config = outline_profile(config, profile)?;
     let collection_id = required_profile_field(
@@ -224,7 +228,7 @@ pub fn run_outline_pull(
         )
     };
     if dry_run {
-        return pull(
+        let plan = pull(
             true,
             &conflict_policy,
             &options,
@@ -232,9 +236,17 @@ pub fn run_outline_pull(
             &mut |event| {
                 hooks.pull_progress(event);
             },
-        );
+        )?;
+        if !review {
+            check_removals("pull", pull_removals(&plan), max_removals, true, hooks)?;
+        }
+        return Ok(plan);
     }
     let plan = pull(true, &conflict_policy, &options, &|_| Ok(()), &mut |_| {})?;
+    if !review {
+        // A reviewed run asks a person about every removal instead.
+        check_removals("pull", pull_removals(&plan), max_removals, false, hooks)?;
+    }
     if let Some(error) = work_budget_error(
         "pull",
         plan.actions
@@ -330,6 +342,80 @@ pub fn work_budget_error(step: &str, changes: usize, max: Option<usize>) -> Opti
             ),
         )
     })
+}
+
+/// How many removals a route allows when it sets no `max_removals`.
+pub const DEFAULT_MAX_REMOVALS: usize = 25;
+
+/// The route's removal limit.
+#[must_use]
+pub fn route_removal_limit(route: &IntegrationRouteConfig) -> usize {
+    route.max_removals.unwrap_or(DEFAULT_MAX_REMOVALS)
+}
+
+/// The mass-removal guard: a live step that would archive or delete more
+/// than `max` objects is refused before it applies anything; a dry run only
+/// warns. `None` (a focused command outside any route) checks nothing.
+///
+/// # Errors
+///
+/// `removal_limit_exceeded` for a live step over the limit.
+pub fn check_removals(
+    step: &str,
+    removals: usize,
+    max: Option<usize>,
+    dry_run: bool,
+    hooks: &mut dyn OutlineRunHooks,
+) -> Result<(), AppError> {
+    let Some(max) = max else {
+        return Ok(());
+    };
+    if removals <= max {
+        return Ok(());
+    }
+    let message = format!(
+        "the {step} would archive or delete {removals} items, more than the route's `max_removals = {max}`; check the selection and remote scope with `vulcan integration plan`, then raise `max_removals` if the removals are intended"
+    );
+    if dry_run {
+        hooks.warning(&format!("{message} (a live run would stop here)"));
+        Ok(())
+    } else {
+        Err(AppError::operation_with_code(
+            "removal_limit_exceeded",
+            message,
+        ))
+    }
+}
+
+/// How many local notes and attachments a pull plan archives or deletes.
+#[must_use]
+pub fn pull_removals(report: &OutlinePullReport) -> usize {
+    use crate::pull::outline::OutlinePullActionKind as Kind;
+    report
+        .actions
+        .iter()
+        .filter(|action| {
+            matches!(
+                action.kind,
+                Kind::ArchiveMissing
+                    | Kind::DeleteMissing
+                    | Kind::ArchiveStaleAttachment
+                    | Kind::DeleteStaleAttachment
+            )
+        })
+        .count()
+}
+
+/// How many remote documents a publish plan archives.
+#[must_use]
+pub fn publish_removals(report: &OutlinePublishReport) -> usize {
+    use crate::publish::outline::OutlinePublishActionKind as Kind;
+    report
+        .plan
+        .actions
+        .iter()
+        .filter(|action| action.kind == Kind::Archive)
+        .count()
 }
 
 /// How many remote changes a publish plan makes.
@@ -436,6 +522,9 @@ pub struct OutlinePublishRequest<'a> {
     pub route_permissions: Option<&'a str>,
     /// Refuse a live publish that would make more remote changes than this.
     pub max_changes: Option<usize>,
+    /// Refuse a live publish that would archive more remote documents than
+    /// this; see [`check_removals`].
+    pub max_removals: Option<usize>,
 }
 
 /// Runs an Outline publish. A publish that meets conflicts nobody chose to
@@ -586,8 +675,15 @@ pub fn run_outline_publish(
                 is_cancelled,
             )
         };
-    if !request.dry_run && request.max_changes.is_some() {
+    if !request.dry_run && (request.max_changes.is_some() || request.max_removals.is_some()) {
         let planned = publish(true, &conflict_policy, &mut UnattendedRun)?;
+        check_removals(
+            "publication",
+            publish_removals(&planned),
+            request.max_removals,
+            false,
+            hooks,
+        )?;
         if let Some(error) = work_budget_error(
             "publication",
             publish_changes(&planned),
@@ -597,6 +693,15 @@ pub fn run_outline_publish(
         }
     }
     let mut report = publish(request.dry_run, &conflict_policy, hooks)?;
+    if request.dry_run {
+        check_removals(
+            "publication",
+            publish_removals(&report),
+            request.max_removals,
+            true,
+            hooks,
+        )?;
+    }
     if request.review && report.conflicts > 0 {
         if let Some(paths_to_overwrite) = hooks.review_publish_conflicts(&report)? {
             let reviewed = OutlineConflictPolicy::overwrite_paths(paths_to_overwrite)
@@ -1029,7 +1134,7 @@ fn run_route_step_list(
                 }
             }
             (RouteStep::Publish, Some(remote)) => {
-                let push = run_folder_push(paths, remote, name, route, request)?;
+                let push = run_folder_push(paths, remote, name, route, request, hooks)?;
                 let conflicts = push.conflicts;
                 report.folder_push = Some(push);
                 if conflicts > 0 {
@@ -1056,6 +1161,7 @@ fn run_route_step_list(
                         permissions: request.permissions,
                         verbosity: request.verbosity,
                         max_changes: route.max_changes,
+                        max_removals: Some(route_removal_limit(route)),
                     },
                     hooks,
                     is_cancelled,
@@ -1084,6 +1190,7 @@ fn run_route_step_list(
                         adoption_profile: Some(name),
                         route_permissions: route.permissions.as_deref(),
                         max_changes: route.max_changes,
+                        max_removals: Some(route_removal_limit(route)),
                         ..OutlinePublishRequest::default()
                     },
                     hooks,
@@ -1186,6 +1293,13 @@ fn run_folder_pull(
         dry_run: true,
     };
     let plan = pull_space(paths, remote.space, &pull_request, &|_| Ok(()))?;
+    check_removals(
+        "pull",
+        plan.archived,
+        Some(route_removal_limit(route)),
+        request.dry_run,
+        hooks,
+    )?;
     if request.dry_run {
         return Ok(plan);
     }
@@ -1381,6 +1495,7 @@ fn run_folder_push(
     name: &str,
     route: &IntegrationRouteConfig,
     request: RouteRunRequest<'_>,
+    hooks: &mut dyn OutlineRunHooks,
 ) -> Result<SpacePushReport, AppError> {
     let local_root = route
         .local_root
@@ -1425,6 +1540,13 @@ fn run_folder_push(
         dry_run: true,
     };
     let plan = push_space(paths, remote.space, &push_request, collect(true)?)?;
+    check_removals(
+        "publication",
+        plan.archived,
+        Some(route_removal_limit(route)),
+        request.dry_run,
+        hooks,
+    )?;
     if request.dry_run {
         return Ok(plan);
     }
@@ -1445,6 +1567,31 @@ fn run_folder_push(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_removal_guard_warns_on_dry_runs_and_refuses_live_ones() {
+        #[derive(Default)]
+        struct Warnings(Vec<String>);
+        impl OutlineRunHooks for Warnings {
+            fn warning(&mut self, message: &str) {
+                self.0.push(message.to_string());
+            }
+        }
+        let mut hooks = Warnings::default();
+        check_removals("pull", 3, Some(3), false, &mut hooks).unwrap();
+        check_removals("pull", 99, None, false, &mut hooks).unwrap();
+        check_removals("pull", 4, Some(3), true, &mut hooks).unwrap();
+        assert_eq!(hooks.0.len(), 1);
+        assert!(hooks.0[0].contains("a live run would stop here"));
+        let refused = check_removals("pull", 1, Some(0), false, &mut hooks).unwrap_err();
+        assert_eq!(refused.code(), Some("removal_limit_exceeded"));
+        assert!(refused.message().contains("`max_removals = 0`"));
+
+        let mut route = IntegrationRouteConfig::default();
+        assert_eq!(route_removal_limit(&route), DEFAULT_MAX_REMOVALS);
+        route.max_removals = Some(0);
+        assert_eq!(route_removal_limit(&route), 0);
+    }
 
     #[test]
     fn route_messages_lose_secrets_signed_urls_and_length() {
