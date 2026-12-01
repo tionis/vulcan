@@ -25,7 +25,7 @@ This document describes both the implemented baseline and the planned architectu
 
 The focused Outline publisher remains strictly one-way, and the focused pull command remains an explicit inbound operation. Named Outline routes safely compose those primitives through declared direction and authority; they do not introduce implicit last-writer-wins behavior.
 
-## Four different integration concepts
+## Five different integration concepts
 
 These terms solve different problems and should not be used interchangeably.
 
@@ -53,7 +53,11 @@ A route defines an operation over one or more bindings or selected documents: pu
 
 A connector implements one system's actual capabilities: enumerate, read, create, update, move, archive, attachments, hierarchy, revisions, link translation, authentication, and version checks.
 
-Connectors advertise capabilities. A route that requires unsupported behavior fails during planning instead of silently approximating it.
+Connectors advertise capabilities. A route that requires unsupported behavior fails during validation or planning instead of silently approximating it. `vulcan integration connectors` lists every connector with the direction and authority pairs its routes take; `--output markdown` prints the full compatibility matrix (capabilities, route fields, formats), which is also kept as [`docs/reference/connectors.md`](../reference/connectors.md), and `--output json` prints the descriptors. A route that sets a field its connector does not use, such as an attachment limit on a SilverBullet route, is invalid rather than silently ignored.
+
+### Reference source
+
+A reference source is a read-only remote collection, such as a calendar feed, a `CalDAV` calendar, or a `CardDAV` address book. Vulcan queries it from a derived device-local replica; it is never written into the vault as a side effect of reading and never selected by outbound routes. Notes refer to its items through `reference` bindings.
 
 ## Hub-and-spoke flow
 

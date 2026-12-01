@@ -1,0 +1,65 @@
+# Connector compatibility
+
+Generated from the connector descriptors in `vulcan-app/src/integrations/connectors.rs` by `vulcan integration connectors --output markdown`; do not edit by hand. A capability marked `-` is not implemented, and a route that needs it fails during validation or planning instead of being approximated.
+
+## Routes
+
+| Connector | Family | Pull | Push | Mirror | Profiles | Versions |
+|---|---|---|---|---|---|---|
+| `outline` | documents | local, remote, review | local, remote, review | local, remote, review | `publish.outline.profiles` | any |
+| `silverbullet` | folder | remote, review | local, review | review | `integrations.silverbullet.profiles` | 3.0 |
+| `gitwiki` | folder | remote, review | local, review | review | `integrations.gitwiki.profiles` | any |
+| `webcal` | reference-source | remote | - | - | `integrations.profiles` | any |
+| `caldav` | reference-source | remote | - | - | `integrations.profiles` | any |
+| `carddav` | reference-source | remote | - | - | `integrations.profiles` | any |
+
+The Pull, Push, and Mirror columns list the `authority` values a route in that direction may take.
+
+## Capabilities
+
+| Connector | Enumerate | Get | Create | Update | Move | Archive | Delete | Hierarchy | Attachments | Stable IDs | Revisions | Incremental | Link translation | Server search | Native webhooks |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `outline` | yes | yes | yes | yes | yes | yes | - | yes | yes | yes | content | - | yes | - | yes |
+| `silverbullet` | yes | yes | yes | yes | - | yes | - | yes | yes | - | server | - | yes | - | - |
+| `gitwiki` | yes | yes | yes | yes | - | yes | - | yes | yes | - | content | - | - | - | - |
+| `webcal` | yes | - | - | - | - | - | - | - | - | yes | server | - | - | - | - |
+| `caldav` | yes | yes | - | - | - | - | - | - | - | yes | server | yes | - | - | - |
+| `carddav` | yes | yes | - | - | - | - | - | - | - | yes | server | yes | - | - | - |
+
+Revisions: `server` means a server-issued revision or `ETag` conditions writes or fetches; `content` means drift is found by comparing content with what the route last agreed.
+
+## Route fields
+
+| Field | `outline` | `silverbullet` | `gitwiki` | `webcal` | `caldav` | `carddav` |
+|---|---|---|---|---|---|---|
+| `local_root` | yes | yes | yes | - | - | - |
+| `remote_roots` | yes | - | - | - | - | - |
+| `max_depth` | yes | - | - | - | - | - |
+| `excluded_documents` | yes | yes | yes | - | - | - |
+| `document_bindings` | yes | - | - | - | - | - |
+| `apply_remote_moves` | yes | yes | yes | - | - | - |
+| `missing_policy` | yes | yes | yes | - | - | - |
+| `missing_archive` | yes | yes | yes | - | - | - |
+| `stale_attachment_policy` | yes | - | - | - | - | - |
+| `stale_attachment_archive` | yes | - | - | - | - | - |
+| `max_documents` | yes | yes | yes | yes | yes | yes |
+| `max_content_bytes` | yes | yes | yes | yes | yes | yes |
+| `max_attachments` | yes | - | - | - | - | - |
+| `max_attachment_bytes` | yes | - | - | - | - | - |
+| `max_total_attachment_bytes` | yes | - | - | - | - | - |
+| `pull_properties` | yes | - | - | - | - | - |
+| `shared_bindings` | yes | - | - | - | - | - |
+| `permissions` | yes | yes | yes | - | - | - |
+
+A route that sets a field its connector does not take is invalid. `connector`, `profile`, `direction`, `authority`, `enabled`, `schedule`, `depends_on`, `on_dependency_failure`, `owner_device`, `max_changes`, `max_runtime_seconds`, and the webhook fields apply to every connector.
+
+## Formats
+
+| Connector | Formats |
+|---|---|
+| `outline` | Markdown (Outline) |
+| `silverbullet` | Markdown (SilverBullet); any file, byte for byte |
+| `gitwiki` | Markdown; any file, byte for byte |
+| `webcal` | iCalendar |
+| `caldav` | iCalendar |
+| `carddav` | vCard |

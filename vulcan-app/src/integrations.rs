@@ -1,5 +1,6 @@
 //! Named external-content routes and topology validation.
 
+pub mod connectors;
 pub mod publication;
 #[cfg(feature = "web")]
 pub mod run;
@@ -530,19 +531,14 @@ fn validate_route(
             "route names may contain only ASCII letters, digits, `_`, and `-`",
         );
     }
+    let descriptor = connectors::descriptor(route.connector);
+    validate_route_mode(descriptor, name, route, diagnostics);
+    validate_route_fields(descriptor, name, route, diagnostics);
     if route.connector.is_reference_source() {
         validate_reference_route(config, name, route, diagnostics);
         return;
     }
-    let noun = match route.connector {
-        IntegrationConnectorConfig::Outline => "Outline",
-        IntegrationConnectorConfig::SilverBullet => "SilverBullet",
-        // Validated above by `validate_reference_route`.
-        IntegrationConnectorConfig::Webcal
-        | IntegrationConnectorConfig::Caldav
-        | IntegrationConnectorConfig::Carddav => return,
-        IntegrationConnectorConfig::GitWiki => "Git wiki",
-    };
+    let noun = descriptor.label;
     if route.profile.trim().is_empty() {
         error(
             diagnostics,
@@ -698,6 +694,103 @@ fn validate_route(
     }
 }
 
+/// Checks the route's direction and authority against what its connector
+/// supports.
+fn validate_route_mode(
+    descriptor: &connectors::ConnectorDescriptor,
+    name: &str,
+    route: &IntegrationRouteConfig,
+    diagnostics: &mut Vec<RouteDiagnostic>,
+) {
+    let label = descriptor.label;
+    let direction = connectors::direction_name(route.direction);
+    let authorities = descriptor.authorities(route.direction);
+    if authorities.is_empty() {
+        let message = if descriptor.family == connectors::ConnectorFamily::ReferenceSource {
+            format!(
+                "`{}` routes are read-only reference sources: use `direction = \"pull\"`",
+                descriptor.connector.as_str()
+            )
+        } else {
+            let supported = descriptor
+                .modes
+                .iter()
+                .map(|mode| format!("`{}`", connectors::direction_name(mode.direction)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{label} routes do not {direction}; use one of {supported}")
+        };
+        error(diagnostics, name, "direction", message);
+    }
+    let allowed = if authorities.is_empty() {
+        descriptor
+            .modes
+            .iter()
+            .any(|mode| mode.authorities.contains(&route.authority))
+    } else {
+        authorities.contains(&route.authority)
+    };
+    if allowed {
+        return;
+    }
+    let message = if descriptor.family == connectors::ConnectorFamily::ReferenceSource {
+        format!(
+            "`{}` routes read a remote-authority collection: use `authority = \"remote\"`",
+            descriptor.connector.as_str()
+        )
+    } else {
+        let allowed = authorities
+            .iter()
+            .map(|authority| format!("`\"{}\"`", connectors::authority_name(*authority)))
+            .collect::<Vec<_>>()
+            .join(" or ");
+        let note = match route.direction {
+            IntegrationRouteDirectionConfig::Mirror => {
+                ": overlapping edits stop for review instead of either side winning"
+            }
+            IntegrationRouteDirectionConfig::Push => "; it never overwrites pages edited remotely",
+            IntegrationRouteDirectionConfig::Pull => "",
+        };
+        format!("a {label} {direction} route takes `authority` {allowed}{note}")
+    };
+    error(diagnostics, name, "authority", message);
+}
+
+/// Refuses optional route fields the route's connector does not take, so a
+/// setting is never accepted and then silently ignored.
+fn validate_route_fields(
+    descriptor: &connectors::ConnectorDescriptor,
+    name: &str,
+    route: &IntegrationRouteConfig,
+    diagnostics: &mut Vec<RouteDiagnostic>,
+) {
+    use connectors::{ConnectorFamily, RouteField};
+    for field in connectors::RouteField::ALL {
+        if descriptor.accepts(*field) || !field.is_set(route) {
+            continue;
+        }
+        let field_name = field.as_str();
+        let message = match (descriptor.family, field) {
+            (ConnectorFamily::ReferenceSource, _) => format!(
+                "`{field_name}` does not apply to `{}` reference sources, which are never written into the vault",
+                descriptor.connector.as_str()
+            ),
+            (
+                ConnectorFamily::Folder,
+                RouteField::RemoteRoots | RouteField::MaxDepth | RouteField::DocumentBindings,
+            ) => format!(
+                "{} routes select their folder with the profile's `remote_root` and `excluded_documents`",
+                descriptor.label
+            ),
+            _ => format!(
+                "`{field_name}` does not apply to {} routes (see `vulcan integration connectors`)",
+                descriptor.label
+            ),
+        };
+        error(diagnostics, name, field_name, message);
+    }
+}
+
 /// Validates a read-only reference-source route (webcal, `CalDAV`, `CardDAV`): it pulls into a
 /// device-local replica, never into the vault, so only the profile, limits and schedule
 /// apply.
@@ -707,61 +800,6 @@ fn validate_reference_route(
     route: &IntegrationRouteConfig,
     diagnostics: &mut Vec<RouteDiagnostic>,
 ) {
-    let connector = route.connector.as_str();
-    if route.direction != IntegrationRouteDirectionConfig::Pull {
-        error(
-            diagnostics,
-            name,
-            "direction",
-            format!(
-                "`{connector}` routes are read-only reference sources: use `direction = \"pull\"`"
-            ),
-        );
-    }
-    if route.authority != IntegrationRouteAuthorityConfig::Remote {
-        error(
-            diagnostics,
-            name,
-            "authority",
-            format!("`{connector}` routes read a remote-authority collection: use `authority = \"remote\"`"),
-        );
-    }
-    for (field, set) in [
-        ("local_root", route.local_root.is_some()),
-        ("remote_roots", !route.remote_roots.is_empty()),
-        ("max_depth", route.max_depth.is_some()),
-        ("excluded_documents", !route.excluded_documents.is_empty()),
-        ("document_bindings", !route.document_bindings.is_empty()),
-        ("apply_remote_moves", route.apply_remote_moves),
-        (
-            "missing_policy",
-            route.missing_policy != IntegrationMissingPolicyConfig::Retain,
-        ),
-        ("missing_archive", route.missing_archive.is_some()),
-        (
-            "stale_attachment_policy",
-            route.stale_attachment_policy != IntegrationMissingPolicyConfig::Retain,
-        ),
-        (
-            "stale_attachment_archive",
-            route.stale_attachment_archive.is_some(),
-        ),
-        ("max_attachments", route.max_attachments.is_some()),
-        ("max_attachment_bytes", route.max_attachment_bytes.is_some()),
-        (
-            "max_total_attachment_bytes",
-            route.max_total_attachment_bytes.is_some(),
-        ),
-    ] {
-        if set {
-            error(
-                diagnostics,
-                name,
-                field,
-                format!("`{field}` does not apply to `{connector}` reference sources, which are never written into the vault"),
-            );
-        }
-    }
     for (field, limit) in [
         ("max_documents", route.max_documents),
         ("max_content_bytes", route.max_content_bytes),
@@ -1119,36 +1157,16 @@ fn validate_space_route(
             format!("`remote_root` must be {folder_rule}"),
         );
     }
-    match (route.direction, route.authority) {
-        (IntegrationRouteDirectionConfig::Mirror, IntegrationRouteAuthorityConfig::Review) => {
-            if route.missing_policy != IntegrationMissingPolicyConfig::Archive {
-                error(
-                    diagnostics,
-                    name,
-                    "missing_policy",
-                    format!("a {label} mirror route needs `missing_policy = \"archive\"`, or a page deleted remotely would be published again from the retained note"),
-                );
-            }
-        }
-        (IntegrationRouteDirectionConfig::Mirror, _) => error(
+    if route.direction == IntegrationRouteDirectionConfig::Mirror
+        && route.authority == IntegrationRouteAuthorityConfig::Review
+        && route.missing_policy != IntegrationMissingPolicyConfig::Archive
+    {
+        error(
             diagnostics,
             name,
-            "authority",
-            format!("a {label} mirror route takes `authority = \"review\"`: overlapping edits stop for review instead of either side winning"),
-        ),
-        (IntegrationRouteDirectionConfig::Pull, IntegrationRouteAuthorityConfig::Local) => error(
-            diagnostics,
-            name,
-            "authority",
-            format!("a {label} pull route takes `authority = \"remote\"` or `\"review\"`"),
-        ),
-        (IntegrationRouteDirectionConfig::Push, IntegrationRouteAuthorityConfig::Remote) => error(
-            diagnostics,
-            name,
-            "authority",
-            format!("a {label} push route takes `authority = \"local\"` or `\"review\"`; it never overwrites pages edited remotely"),
-        ),
-        _ => {}
+            "missing_policy",
+            format!("a {label} mirror route needs `missing_policy = \"archive\"`, or a page deleted remotely would be published again from the retained note"),
+        );
     }
     if route.direction.pushes() {
         if route
@@ -1181,20 +1199,6 @@ fn validate_space_route(
             "profile.remote_archive",
             format!("`remote_archive` must be {folder_rule}"),
         );
-    }
-    for (field, unsupported) in [
-        ("remote_roots", !route.remote_roots.is_empty()),
-        ("max_depth", route.max_depth.is_some()),
-        ("document_bindings", !route.document_bindings.is_empty()),
-    ] {
-        if unsupported {
-            error(
-                diagnostics,
-                name,
-                field,
-                format!("{label} routes select their folder with the profile's `remote_root` and `excluded_documents`"),
-            );
-        }
     }
     for excluded in &route.excluded_documents {
         if !crate::silverbullet::is_safe_space_path(excluded.trim_matches('/')) {
@@ -2001,15 +2005,68 @@ mod tests {
         assert_eq!(
             fields(&validate_routes(&config)),
             [
+                "authority",
+                "max_depth",
                 "profile.repository",
                 "profile.branch",
                 "profile.remote_root",
-                "authority",
-                "max_depth"
             ]
         );
         config.integrations.gitwiki.profiles.clear();
-        assert_eq!(fields(&validate_routes(&config)), ["profile"]);
+        assert_eq!(
+            fields(&validate_routes(&config)),
+            ["authority", "max_depth", "profile"]
+        );
+    }
+
+    #[test]
+    fn folder_routes_refuse_fields_their_connector_would_ignore() {
+        let mut config = silverbullet_config();
+        let route = config.integrations.routes.get_mut("garden").unwrap();
+        route.max_attachments = Some(10);
+        route.stale_attachment_policy = IntegrationMissingPolicyConfig::Archive;
+        route.stale_attachment_archive = Some(PathBuf::from("Old"));
+        route.shared_bindings = true;
+        route
+            .pull_properties
+            .insert("kind".into(), serde_json::json!("page"));
+        let report = validate_routes(&config);
+        assert_eq!(
+            fields(&report),
+            [
+                "stale_attachment_policy",
+                "stale_attachment_archive",
+                "max_attachments",
+                "pull_properties",
+                "shared_bindings",
+            ]
+        );
+        assert!(report.diagnostics[0]
+            .message
+            .contains("does not apply to SilverBullet routes"));
+    }
+
+    #[test]
+    fn outline_routes_take_every_direction_and_authority() {
+        for direction in [
+            IntegrationRouteDirectionConfig::Pull,
+            IntegrationRouteDirectionConfig::Push,
+            IntegrationRouteDirectionConfig::Mirror,
+        ] {
+            for authority in [
+                IntegrationRouteAuthorityConfig::Local,
+                IntegrationRouteAuthorityConfig::Remote,
+                IntegrationRouteAuthorityConfig::Review,
+            ] {
+                let descriptor = connectors::descriptor(IntegrationConnectorConfig::Outline);
+                let mut route = route("Worlds/Logs");
+                route.direction = direction;
+                route.authority = authority;
+                let mut diagnostics = Vec::new();
+                validate_route_mode(descriptor, "logs", &route, &mut diagnostics);
+                assert!(diagnostics.is_empty(), "{direction:?} {authority:?}");
+            }
+        }
     }
 
     fn fields(report: &RouteValidationReport) -> Vec<&str> {
@@ -2056,11 +2113,11 @@ mod tests {
         assert_eq!(
             fields(&validate_routes(&wrong)),
             [
+                "authority",
+                "remote_roots",
                 "profile.space_url",
                 "profile.token_env",
                 "profile.remote_root",
-                "authority",
-                "remote_roots",
                 "excluded_documents",
             ]
         );

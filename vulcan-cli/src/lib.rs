@@ -2213,6 +2213,9 @@ fn run_integration_command(
     paths: &VaultPaths,
     command: &IntegrationCommand,
 ) -> Result<(), CliError> {
+    if matches!(command, IntegrationCommand::Connectors) {
+        return commands::integration::print_connectors(cli.output);
+    }
     let loaded = load_vault_config(paths);
     if let Some(message) = integration_config_refusal(&loaded.diagnostics) {
         return Err(CliError::operation(message));
@@ -2225,6 +2228,7 @@ fn run_integration_command(
         IntegrationCommand::Binding { command } => {
             commands::bindings::handle_binding_command(cli, paths, &loaded.config, command)
         }
+        IntegrationCommand::Connectors => commands::integration::print_connectors(cli.output),
         IntegrationCommand::List => {
             let routes = list_integration_routes(&loaded.config);
             match cli.output {

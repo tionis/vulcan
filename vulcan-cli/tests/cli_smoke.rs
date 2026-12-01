@@ -4209,6 +4209,44 @@ fn help_config_markdown_matches_reference_doc() {
 }
 
 #[test]
+fn integration_connectors_markdown_matches_reference_doc() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    initialize_vulcan_dir(&vault_root);
+    let assert = Command::cargo_bin("vulcan")
+        .expect("binary should build")
+        .current_dir(&vault_root)
+        .args(["integration", "connectors", "--output", "markdown"])
+        .assert()
+        .success();
+    let actual = String::from_utf8(assert.get_output().stdout.clone())
+        .expect("output should be valid utf-8")
+        .replace("\r\n", "\n");
+    let expected = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/reference/connectors.md"),
+    )
+    .expect("reference doc should be readable")
+    .replace("\r\n", "\n");
+    assert_eq!(actual, expected);
+
+    let json = Command::cargo_bin("vulcan")
+        .expect("binary should build")
+        .current_dir(&vault_root)
+        .args(["integration", "connectors", "--output", "json"])
+        .assert()
+        .success();
+    let descriptors = parse_stdout_json(&json);
+    let silverbullet = descriptors
+        .as_array()
+        .expect("descriptors should be an array")
+        .iter()
+        .find(|descriptor| descriptor["connector"] == "silverbullet")
+        .expect("silverbullet should be listed");
+    assert_eq!(silverbullet["family"], "folder");
+    assert_eq!(silverbullet["capabilities"]["link_translation"], true);
+}
+
+#[test]
 fn config_set_target_local_creates_absent_sections_and_unset_prunes_them() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
     let vault_root = temp_dir.path().join("vault");

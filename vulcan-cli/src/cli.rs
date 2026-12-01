@@ -3143,6 +3143,11 @@ pub enum PullCommand {
 pub enum IntegrationCommand {
     #[command(about = "List configured external-content routes")]
     List,
+    #[command(
+        about = "Show what each connector supports: route modes, route fields, and capabilities",
+        after_help = "`--output markdown` prints the compatibility matrix kept in docs/reference/connectors.md; `--output json` prints the descriptors."
+    )]
+    Connectors,
     #[command(about = "Frontmatter bindings (`vulcan.bindings`) between notes and remote objects")]
     Binding {
         #[command(subcommand)]

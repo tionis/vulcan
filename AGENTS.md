@@ -120,6 +120,7 @@ See `docs/ROADMAP.md` for the full dependency graph and detailed task lists.
 - `vulcan-core/src/mdbase.rs` — mdbase discovery and typed schema validation foundations.
 - `vulcan-app/src/export/` — Reusable publication and export planning, including Outline ZIP layout.
 - `vulcan-app/src/publish/outline/` — Outline API client, planning, durable mappings, and one-way reconciliation.
+- `vulcan-app/src/integrations/connectors.rs` — One descriptor per connector (family, route modes, applicable route fields, capabilities); route validation and the `docs/reference/connectors.md` matrix read it. Add a descriptor before wiring a new connector.
 - `vulcan-app/src/silverbullet/` — SilverBullet 3.0 client plus the folder pull, push, and mirror engines behind the `SpaceApi` trait.
 - `vulcan-app/src/gitwiki.rs` — Git-backed wiki connector: a private per-route clone implementing `SpaceApi`, fetched and rebased before runs and committed and pushed after.
 - `vulcan-cli/src/commands/` — Command handler modules (one per command group).

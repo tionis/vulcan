@@ -5,8 +5,8 @@ use crate::output::{render_table_for, Cell};
 use crate::{AnsiPalette, OutputFormat};
 use std::fmt::Write as _;
 use vulcan_app::integrations::{
-    IntegrationRouteView, RouteDiagnostic, RouteDiagnosticSeverity, RouteRunCounts, RouteRunRecord,
-    RouteRuntimeState,
+    connectors, IntegrationRouteView, RouteDiagnostic, RouteDiagnosticSeverity, RouteRunCounts,
+    RouteRunRecord, RouteRuntimeState,
 };
 use vulcan_core::config::{
     IntegrationConnectorConfig, IntegrationRouteAuthorityConfig, IntegrationRouteConfig,
@@ -179,6 +179,62 @@ pub(crate) fn render_route_list(
         "\n{} route{}. Preview a run with `vulcan integration plan <route>`.",
         rows.len(),
         if rows.len() == 1 { "" } else { "s" }
+    );
+    out
+}
+
+/// `vulcan integration connectors`: the descriptors as JSON, the
+/// compatibility matrix as Markdown, or a summary table.
+pub(crate) fn print_connectors(output: OutputFormat) -> Result<(), crate::CliError> {
+    match output {
+        OutputFormat::Json => crate::output::print_json(&connectors::CONNECTORS),
+        OutputFormat::Markdown => {
+            print!("{}", connectors::render_matrix_markdown());
+            Ok(())
+        }
+        OutputFormat::Human => {
+            print!("{}", render_connector_summary());
+            Ok(())
+        }
+    }
+}
+
+fn render_connector_summary() -> String {
+    let headers = ["CONNECTOR", "FAMILY", "PULL", "PUSH", "MIRROR", "FORMATS"];
+    let cells = connectors::CONNECTORS
+        .iter()
+        .map(|descriptor| {
+            let authorities = |direction| {
+                let list = descriptor.authorities(direction);
+                if list.is_empty() {
+                    "-".to_string()
+                } else {
+                    list.iter()
+                        .map(|authority| connectors::authority_name(*authority))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                }
+            };
+            vec![
+                Cell::plain(descriptor.connector.as_str()),
+                Cell::plain(descriptor.family.as_str()),
+                Cell::plain(authorities(IntegrationRouteDirectionConfig::Pull)),
+                Cell::plain(authorities(IntegrationRouteDirectionConfig::Push)),
+                Cell::plain(authorities(IntegrationRouteDirectionConfig::Mirror)),
+                Cell::plain(descriptor.formats.join("; ")),
+            ]
+        })
+        .collect::<Vec<_>>();
+    let mut out = String::new();
+    render_table_for(
+        OutputFormat::Human,
+        &mut out,
+        &headers,
+        &cells,
+        AnsiPalette::new(false),
+    );
+    out.push_str(
+        "\nDirections list the authorities a route may take. Capabilities and route fields: `vulcan integration connectors --output markdown`.\n",
     );
     out
 }

@@ -64,7 +64,7 @@ pub const COMPATIBILITY: &[Compatibility] = &[Compatibility {
     series: "3.0",
     pinned_version: PINNED_VERSION,
     pinned_commit: PINNED_COMMIT,
-    routes: &[],
+    routes: &["pull", "push", "mirror"],
     features: &[
         "fs-listing",
         "fs-read",
