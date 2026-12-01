@@ -588,6 +588,7 @@ fn daemon_worker_registrations(
     let sync_state_store = Arc::clone(state_store);
     let sync_alert_sender = Arc::clone(&alert_sender);
     let verbosity = context.verbosity;
+    let failure_log = vulcan_app::sync_failures::SyncFailureLog::in_state_root(&context.state_root);
     registrations.push(ServiceRegistration::new(sync_definition, move |service| {
         service.ready()?;
         run_job_worker(
@@ -597,6 +598,7 @@ fn daemon_worker_registrations(
             service.stop(),
             verbosity,
             &sync_alert_sender,
+            &failure_log,
         )
         .map_err(|error| error.to_string())
     }));
@@ -985,6 +987,7 @@ fn run_job_worker(
     stop: &ShutdownSignal,
     verbosity: Verbosity,
     alert_sender: &Mutex<Option<AlertDeliverySender>>,
+    failure_log: &vulcan_app::sync_failures::SyncFailureLog,
 ) -> Result<(), DaemonProcessError> {
     let engine = vulcan_sync::GitCliEngine::default();
     let mut last_branch_diagnostics = BTreeMap::<String, String>::new();
@@ -1004,6 +1007,18 @@ fn run_job_worker(
                 }
                 if enqueue_busy_recovery(supervisor, &execution)? {
                     continue;
+                }
+                // Every job needing attention is logged with its error text,
+                // including repeats the alert tracker does not report again.
+                if crate::alerts::SyncAlert::from_execution(&execution).is_some() {
+                    if let Err(error) =
+                        failure_log.record(&crate::alerts::failure_record(&execution.job.job))
+                    {
+                        eprintln!(
+                            "level=warning event=sync_failure_log_failed path={}; {error}",
+                            failure_log.path().display()
+                        );
+                    }
                 }
                 let reported = alerts.observe(&execution);
                 if let Some(alert) = &reported {

@@ -2002,6 +2002,70 @@ fn vault_selection_flags_pick_registered_vaults_roots_and_directories() {
 }
 
 #[test]
+fn failed_direct_sync_runs_are_logged_for_sync_failures() {
+    let temp = TempDir::new().expect("temporary directory");
+    let vault = temp.path().join("notes");
+    fs::create_dir_all(&vault).expect("vault");
+    let vulcan = || {
+        let mut command = vulcan_in(temp.path());
+        command
+            .env("XDG_CONFIG_HOME", temp.path().join("config"))
+            .env("XDG_STATE_HOME", temp.path().join("state"))
+            .env("XDG_DATA_HOME", temp.path().join("data"));
+        command
+    };
+    vulcan()
+        .args(["sync", "failures"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("No recorded sync failures."));
+
+    // Not a Git repository, so the run fails and leaves a record.
+    vulcan()
+        .arg("--root")
+        .arg(&vault)
+        .args(["sync", "run"])
+        .assert()
+        .failure();
+    assert!(temp
+        .path()
+        .join("state/vulcan/sync/failures.jsonl")
+        .is_file());
+
+    let report = parse_stdout_json(
+        &vulcan()
+            .args(["--output", "json", "sync", "failures"])
+            .assert()
+            .success(),
+    );
+    let failures = report["failures"].as_array().expect("failures");
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0]["origin"], "direct");
+    assert_eq!(failures[0]["outcome"], "failed");
+    assert_eq!(
+        fs::canonicalize(failures[0]["vault"].as_str().expect("vault")).expect("vault"),
+        fs::canonicalize(&vault).expect("vault")
+    );
+    let summary = failures[0]["summary"]
+        .as_str()
+        .expect("summary")
+        .to_string();
+    assert!(!summary.is_empty());
+    assert!(!summary.contains('\n'));
+
+    vulcan()
+        .args(["sync", "failures", "--limit", "1", "--summary"])
+        .assert()
+        .success()
+        .stdout(format!("{summary}\n"));
+    vulcan()
+        .args(["sync", "failures", "other-wiki"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("No recorded sync failures."));
+}
+
+#[test]
 fn global_options_without_a_subcommand_show_root_help() {
     let temp = TempDir::new().expect("temporary directory");
     for args in [

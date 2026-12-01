@@ -323,8 +323,23 @@ If a finite cycle is interrupted or the network is unavailable, rerun `vulcan sy
 
 The daemon always writes one structured warning or error record when a registered wiki first
 enters a paused or failed sync state. Repeated automatic attempts in the same state do
-not flood the service log; a successful cycle resets the notification. Full error detail remains in
-`vulcan sync status <wiki>` rather than logs or desktop messages.
+not flood the service log; a successful cycle resets the notification.
+
+Every alert and log record carries `detail`: one line of the error, with credentials redacted
+(URL user info and query strings, well-known token formats, `token=` and `Bearer` values), the
+vault path shortened, and at most 240 characters. The whole error goes to a device-local failure
+log in the Vulcan state directory (`~/.local/state/vulcan/sync/failures.jsonl`, the newest 500
+entries, credentials redacted). The daemon records every failed, conflicted, or paused job there,
+including repeats it does not alert on again, and so do direct `vulcan sync run` and the Termux
+jobs that call it. Read it with:
+
+```sh
+vulcan sync failures            # newest first, every wiki
+vulcan sync failures saga       # one wiki
+vulcan sync failures --job <id> # the job an alert names
+```
+
+Unlike retained job status, which the daemon keeps in memory, the log survives restarts.
 
 A paused branch is announced too: when local commits could not be combined with the upstream, the
 alert carries `reason: "branch_paused"` and `branch_pause`, which says why:

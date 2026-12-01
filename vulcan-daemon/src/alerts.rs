@@ -46,6 +46,11 @@ pub struct SyncAlert {
     /// For `branch_paused`: what stopped the branch, which decides the fix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch_pause: Option<vulcan_sync::GitBranchPause>,
+    /// One line of what went wrong: the error text with credentials
+    /// redacted, the vault path shortened, and the length bounded. The full
+    /// text is in the failure log (`vulcan sync failures`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// A secret-free reason code; delivery turns it into guidance.
@@ -120,6 +125,7 @@ impl SyncAlert {
                 retryable: false,
                 reason: Some(SyncAlertReason::BranchPaused),
                 branch_pause: None,
+                detail: None,
             }),
             None => None,
         }
@@ -167,6 +173,7 @@ impl SyncAlert {
                 }))
             .then_some(SyncAlertReason::BranchPaused),
             branch_pause: None,
+            detail: job_detail(job),
         })
     }
 
@@ -175,14 +182,19 @@ impl SyncAlert {
         let category = self.category.map_or("none".to_string(), |category| {
             format!("{category:?}").to_ascii_lowercase()
         });
+        let detail = self
+            .detail
+            .as_deref()
+            .map_or(String::new(), |detail| format!("{detail}; "));
         format!(
-            "level={} event={} wiki={} job={} category={} retryable={}; inspect retained synchronization status for details",
+            "level={} event={} wiki={} job={} category={} retryable={}; {detail}details: vulcan sync failures {}",
             self.severity.as_str(),
             self.event,
             self.wiki_id,
             self.job_id,
             category,
             self.retryable,
+            self.wiki_id,
         )
     }
 
@@ -268,15 +280,72 @@ impl SyncAlert {
                 minutes = BRANCH_DEFERRAL_ALERT.as_secs() / 60
             );
         }
+        let what = match self.state {
+            SyncJobState::Failed => "sync failed",
+            SyncJobState::Conflicted => "sync needs conflict resolution",
+            SyncJobState::Paused => "sync paused",
+            _ => "needs attention",
+        };
         let reason = self.category.map_or(String::new(), |category| {
             format!(" ({})", format!("{category:?}").to_ascii_lowercase())
         });
-        let retry = if self.retryable { " Retryable." } else { "" };
+        let detail = self.detail.as_deref().map_or(String::new(), |detail| {
+            format!(": {}", detail.trim_end_matches('.'))
+        });
+        let retry = if self.retryable {
+            " It will be retried."
+        } else {
+            ""
+        };
         format!(
-            "Wiki `{}` needs attention{}.{retry} Job `{}`. Run `vulcan sync status {}` for details.",
-            self.wiki_id, reason, self.job_id, self.wiki_id
+            "Wiki `{wiki}` {what}{reason}{detail}.{retry} Details: `vulcan sync failures {wiki}`.",
+            wiki = self.wiki_id
         )
     }
+}
+
+/// The one-line detail of a job that needs attention: its error, or for a
+/// pause the status detail saying why.
+fn job_detail(job: &vulcan_sync::SyncJob) -> Option<String> {
+    let text = job
+        .error
+        .as_ref()
+        .map(|error| error.message.as_str())
+        .or_else(|| {
+            job.status
+                .as_ref()
+                .and_then(|status| status.detail.as_deref())
+        })?;
+    let summary = vulcan_app::sync_failures::summarize_error(text, Some(&job.vault));
+    (!summary.is_empty()).then_some(summary)
+}
+
+/// The failure log record of a job that needs attention.
+#[must_use]
+pub fn failure_record(job: &vulcan_sync::SyncJob) -> vulcan_app::sync_failures::SyncFailureRecord {
+    let outcome = format!("{:?}", job.state).to_ascii_lowercase();
+    let message = job
+        .error
+        .as_ref()
+        .map(|error| error.message.as_str())
+        .or_else(|| {
+            job.status
+                .as_ref()
+                .and_then(|status| status.detail.as_deref())
+        })
+        .unwrap_or("no error text was reported");
+    vulcan_app::sync_failures::SyncFailureRecord::new(
+        vulcan_app::sync_failures::SyncFailureOrigin::Daemon,
+        outcome,
+        &job.vault,
+        message,
+    )
+    .with_wiki(job.wiki_id.as_deref())
+    .with_job(Some(&job.id))
+    .with_category(
+        job.error.as_ref().map(|error| error.category),
+        job.error.as_ref().is_some_and(|error| error.retryable),
+    )
 }
 
 #[derive(Debug, Default)]
@@ -420,6 +489,7 @@ impl SyncAlertTracker {
             retryable: true,
             reason: Some(SyncAlertReason::MirrorBehind),
             branch_pause: None,
+            detail: None,
         })
     }
 
@@ -450,6 +520,7 @@ impl SyncAlertTracker {
             retryable: false,
             reason: Some(SyncAlertReason::SharedDeviceIdentity),
             branch_pause: None,
+            detail: None,
         })
     }
 
@@ -486,6 +557,7 @@ impl SyncAlertTracker {
             retryable: true,
             reason: Some(SyncAlertReason::BranchDeferred),
             branch_pause: None,
+            detail: None,
         })
     }
 }
@@ -811,6 +883,39 @@ mod tests {
             },
             report: None,
         }
+    }
+
+    #[test]
+    fn failure_alerts_carry_a_redacted_one_line_detail() {
+        let failed = execution(
+            SyncJobState::Failed,
+            Some(SyncError::new(
+                SyncErrorCategory::Configuration,
+                "cannot synchronize with malformed configuration at /vault/.vulcan/config.toml: \
+                 TOML parse error at line 3, column 1\n  |\n3 | shared = true\n  | ^^^^^^\nunknown field `shared`",
+                false,
+            )),
+        );
+        let alert = SyncAlert::from_execution(&failed).expect("alert");
+        let detail = "cannot synchronize with malformed configuration at .vulcan/config.toml: TOML parse error at line 3, column 1 unknown field `shared`";
+        assert_eq!(alert.detail.as_deref(), Some(detail));
+        assert_eq!(
+            alert.desktop_body(),
+            format!("Wiki `alpha` sync failed (configuration): {detail}. Details: `vulcan sync failures alpha`.")
+        );
+        assert!(alert.log_line().contains(detail));
+        assert!(alert
+            .log_line()
+            .ends_with("details: vulcan sync failures alpha"));
+        let json = serde_json::to_value(&alert).expect("json");
+        assert_eq!(json["detail"], detail);
+
+        let record = failure_record(&failed.job.job);
+        assert_eq!(record.wiki_id.as_deref(), Some("alpha"));
+        assert_eq!(record.job_id.as_deref(), Some("job-1"));
+        assert_eq!(record.outcome, "failed");
+        assert_eq!(record.category, Some(SyncErrorCategory::Configuration));
+        assert!(record.message.contains("unknown field `shared`"));
     }
 
     #[test]
@@ -1154,7 +1259,7 @@ mod tests {
                 "--title",
                 "Vulcan sync failed",
                 "--content",
-                "Wiki `alpha` needs attention (network). Retryable. Job `job-1`. Run `vulcan sync status alpha` for details.",
+                "Wiki `alpha` sync failed (network): offline. It will be retried. Details: `vulcan sync failures alpha`.",
                 "--group",
                 "vulcan-sync",
                 "--priority",

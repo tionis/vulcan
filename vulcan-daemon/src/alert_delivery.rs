@@ -1525,6 +1525,7 @@ mod tests {
             retryable: true,
             reason: None,
             branch_pause: None,
+            detail: None,
         }
     }
 
@@ -1978,7 +1979,7 @@ mod tests {
         assert!(lower.contains("priority: high"));
         assert!(lower.contains("tags: warning,vulcan"));
         assert!(lower.contains("x-sequence-id: vulcan-job-1"));
-        assert!(request.contains("Wiki `alpha` needs attention"));
+        assert!(request.contains("Wiki `alpha` sync failed (network)"));
         assert!(!request.contains("\"job_id\""));
     }
 

@@ -449,8 +449,10 @@ it with the repository. Never hand-edit a pointer to name a directory outside th
   installed service reads `VULCAN_VERBOSITY=<level>` from `daemon.env` instead) for operational stderr
   lines: one per completed sync job with wiki, triggers, state/outcome, watch-trigger detail,
   and branch-lane action. At the default quiet level, failed jobs
-  print one secret-minimal line per wiki/category state with retryability and a direction to inspect
-  retained status; error text remains on the authenticated status surface. Paused
+  print one line per wiki/category state with retryability, a redacted one-line error `detail`,
+  and a pointer to `vulcan sync failures <wiki>`, which shows the full error text from the
+  device-local failure log (also written by direct `sync run` and Termux jobs, and kept across
+  daemon restarts). Paused
   jobs emit warning records, failed jobs emit error records, and branch pull-strategy and push
   failures also keep their specific diagnostic. Attention states deduplicate per wiki until recovery,
   so installed services make persistent trouble visible without flooding their logs. To add native

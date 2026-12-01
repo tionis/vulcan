@@ -5423,6 +5423,21 @@ pub enum SyncCommand {
         #[arg(long, help = "Report the cancellation without changing Android")]
         dry_run: bool,
     },
+    #[command(
+        about = "Show recent sync failures with their error text",
+        after_help = "Notes:\n  The daemon and `vulcan sync run` (including Termux jobs) record every failed,\n  conflicted, or paused sync in a device-local log under the Vulcan state\n  directory: the newest 500, with credentials redacted. Notifications show one\n  line of it; this shows the whole error, newest first. --limit caps the count\n  (default 10).\n\nExamples:\n  vulcan sync failures\n  vulcan sync failures saga\n  vulcan sync failures --job 01m8ksem1k7vpnhrf1ygzv7saa\n  vulcan sync failures saga --limit 1 --summary"
+    )]
+    Failures {
+        #[arg(help = "Registered wiki ID; omit for every wiki")]
+        wiki: Option<String>,
+        #[arg(long, value_name = "ID", help = "Only the failure of this sync job")]
+        job: Option<String>,
+        #[arg(
+            long,
+            help = "Print one redacted summary line per failure, as notifications show it"
+        )]
+        summary: bool,
+    },
     #[command(about = "List actionable sync conflicts or inspect one retained record")]
     Conflicts {
         #[arg(help = "Immutable conflict ID; omit to list conflicts")]
