@@ -1054,20 +1054,20 @@ mod tests {
         assert!(!helper(&bare, &["rev-parse", "refs/heads/pages"]).is_empty());
 
         // A link committed to the wiki is checked out as a plain file.
-        let work = dir.path().join("work");
-        helper(
-            dir.path(),
-            &[
-                "clone",
-                "--quiet",
-                "-b",
-                "pages",
-                bare.to_str().unwrap(),
-                "work",
-            ],
-        );
         #[cfg(unix)]
         {
+            let work = dir.path().join("work");
+            helper(
+                dir.path(),
+                &[
+                    "clone",
+                    "--quiet",
+                    "-b",
+                    "pages",
+                    bare.to_str().unwrap(),
+                    "work",
+                ],
+            );
             std::os::unix::fs::symlink("/etc/hostname", work.join("Link.md")).unwrap();
             helper(&work, &["add", "--all"]);
             helper(&work, &["commit", "--quiet", "-m", "link"]);
