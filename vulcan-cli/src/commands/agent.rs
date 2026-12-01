@@ -114,6 +114,8 @@ pub(crate) struct InitReport {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct AgentInstallReport {
+    /// Where the files went: the vault root, or `--target`.
+    root: PathBuf,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     dry_run: bool,
     support_files: Vec<SupportFileReport>,
@@ -187,10 +189,26 @@ pub(crate) fn run_agent_install_command(
     paths: &VaultPaths,
     args: &AgentInstallArgs,
 ) -> Result<AgentInstallReport, CliError> {
+    // A target directory is its own install root: its own `.vulcan/`
+    // assistant settings when it has them, the default layout otherwise.
+    let install_paths = match &args.target {
+        Some(target) => {
+            let target = std::path::absolute(target).map_err(|error| CliError::io(&error))?;
+            if !target.is_dir() {
+                return Err(CliError::operation(format!(
+                    "--target `{}` is not a directory",
+                    target.display()
+                )));
+            }
+            VaultPaths::new(target)
+        }
+        None => paths.clone(),
+    };
     Ok(AgentInstallReport {
+        root: install_paths.vault_root().to_path_buf(),
         dry_run: args.dry_run,
         support_files: write_bundled_support_files(
-            paths,
+            &install_paths,
             args.overwrite,
             &args.reset,
             args.dry_run,
@@ -281,7 +299,6 @@ pub(crate) fn print_init_summary(
 
 pub(crate) fn print_agent_install_summary(
     output: OutputFormat,
-    paths: &VaultPaths,
     report: &AgentInstallReport,
 ) -> Result<(), CliError> {
     match output {
@@ -293,7 +310,7 @@ pub(crate) fn print_agent_install_summary(
                 } else {
                     "Installed"
                 },
-                paths.vault_root().display()
+                report.root.display()
             );
             print_support_file_reports(&report.support_files);
             print_layout_hints(&report.layout_hints);
@@ -829,7 +846,7 @@ pub(crate) fn handle_agent_command(
                 guard.check_write_path(&path).map_err(CliError::operation)?;
             }
             let report = run_agent_install_command(paths, args)?;
-            print_agent_install_summary(cli.output, paths, &report)
+            print_agent_install_summary(cli.output, &report)
         }
         AgentCommand::PrintConfig(args) => {
             let report = build_agent_print_config_report(cli, paths, args.runtime)?;

@@ -9350,7 +9350,7 @@
       },
       {
         "about": "Install bundled files for external agent harnesses",
-        "after_help": "Notes:\n  `agent install` writes the bundled `AGENTS.md` template and the default Vulcan skills.\n  `agent print-config` emits runtime-oriented wrapper snippets, command examples, and folder paths.\n  `agent import` previews or applies imports from common external harness layouts such as `CLAUDE.md`,\n  `.claude/commands/`, `.codex/prompts/`, and `.gemini/skills/`.\n  Skills are installed in the harness-friendly layout `.agents/skills/<name>/SKILL.md`.\n  Bundled skills marked with `metadata.vulcan.managed: true` are refreshed automatically.\n  Same-name skills without that marker are preserved as user-owned packages; use `--reset <skill>` to replace and enroll one explicitly.\n  Remove the marker before customizing a bundled skill to opt out of future refreshes.\n  AGENTS.md is a create-only scaffold.\n  `--overwrite` force-refreshes all bundled skill names and should only be used after reviewing collisions.\n\nExamples:\n  vulcan agent install --dry-run\n  vulcan agent install\n  vulcan agent install --reset publishing-and-export\n  vulcan agent print-config --runtime pi\n  vulcan agent print-config --runtime codex\n  vulcan agent import\n  vulcan agent import --apply\n  vulcan agent import --apply --symlink\n  vulcan init --agent-files",
+        "after_help": "Notes:\n  `agent install` writes the bundled `AGENTS.md` template and the default Vulcan skills.\n  `agent print-config` emits runtime-oriented wrapper snippets, command examples, and folder paths.\n  `agent import` previews or applies imports from common external harness layouts such as `CLAUDE.md`,\n  `.claude/commands/`, `.codex/prompts/`, and `.gemini/skills/`.\n  Skills are installed in the harness-friendly layout `.agents/skills/<name>/SKILL.md`.\n  Bundled skills marked with `metadata.vulcan.managed: true` are refreshed automatically.\n  Same-name skills without that marker are preserved as user-owned packages; use `--reset <skill>` to replace and enroll one explicitly.\n  Remove the marker before customizing a bundled skill to opt out of future refreshes.\n  AGENTS.md is a create-only scaffold.\n  `--overwrite` force-refreshes all bundled skill names and should only be used after reviewing collisions.\n\nExamples:\n  vulcan agent install --dry-run\n  vulcan --root wiki agent install --target .\n  vulcan agent install\n  vulcan agent install --reset publishing-and-export\n  vulcan agent print-config --runtime pi\n  vulcan agent print-config --runtime codex\n  vulcan agent import\n  vulcan agent import --apply\n  vulcan agent import --apply --symlink\n  vulcan init --agent-files",
         "name": "agent",
         "options": [],
         "subcommands": [
@@ -9395,6 +9395,17 @@
                 "short": null,
                 "value_names": [
                   "DRY_RUN"
+                ]
+              },
+              {
+                "help": "Install into DIR instead of the vault root, such as the repository root agents start in when the vault is a subdirectory",
+                "id": "target",
+                "long": "target",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DIR"
                 ]
               }
             ],

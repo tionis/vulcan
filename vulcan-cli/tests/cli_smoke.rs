@@ -2115,6 +2115,37 @@ fn agent_install_dry_run_reports_without_writing() {
 }
 
 #[test]
+fn agent_install_target_writes_beside_a_nested_vault() {
+    let temp = TempDir::new().expect("temporary directory");
+    let repository = temp.path().join("thesis");
+    fs::create_dir_all(repository.join("wiki/.vulcan")).expect("nested vault");
+    let report = parse_stdout_json(
+        &vulcan_in(&repository)
+            .env("XDG_CONFIG_HOME", temp.path().join("config"))
+            .args([
+                "--root", "wiki", "--output", "json", "agent", "install", "--target", ".",
+            ])
+            .assert()
+            .success(),
+    );
+    assert_eq!(
+        fs::canonicalize(report["root"].as_str().expect("root")).expect("root"),
+        fs::canonicalize(&repository).expect("repository")
+    );
+    assert!(repository
+        .join(".agents/skills/note-operations/SKILL.md")
+        .is_file());
+    assert!(repository.join("AGENTS.md").is_file());
+    assert!(!repository.join("wiki/.agents").exists());
+
+    vulcan_in(&repository)
+        .args(["--root", "wiki", "agent", "install", "--target", "missing"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("is not a directory"));
+}
+
+#[test]
 fn global_options_without_a_subcommand_show_root_help() {
     let temp = TempDir::new().expect("temporary directory");
     for args in [

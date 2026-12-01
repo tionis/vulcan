@@ -4130,6 +4130,7 @@ fn parses_agent_install_overwrite_flag() {
                 overwrite: true,
                 reset: Vec::new(),
                 dry_run: false,
+                target: None,
             })
         }
     );
@@ -4155,6 +4156,7 @@ fn parses_agent_install_reset_flags() {
                 overwrite: false,
                 reset: vec!["note-operations".to_string(), "vault-query".to_string()],
                 dry_run: false,
+                target: None,
             })
         }
     );

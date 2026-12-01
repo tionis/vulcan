@@ -65,6 +65,7 @@ Notes:
 
 Examples:
   vulcan agent install --dry-run
+  vulcan --root wiki agent install --target .
   vulcan agent install
   vulcan agent install --reset publishing-and-export
   vulcan agent print-config --runtime pi
@@ -4120,6 +4121,12 @@ pub struct AgentInstallArgs {
     pub reset: Vec<String>,
     #[arg(long, help = "Report what would be created or updated without writing")]
     pub dry_run: bool,
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "Install into DIR instead of the vault root, such as the repository root agents start in when the vault is a subdirectory"
+    )]
+    pub target: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
