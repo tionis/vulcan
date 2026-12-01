@@ -401,8 +401,9 @@ vulcan daemon config set-notification-command nats \
 Use an equivalent absolute, locally reviewed adapter for an email gateway. Vulcan never invokes a
 shell, command arguments must not contain credentials, and each command delivery requires the
 wiki profile's execute permission. After applying any sink change, restart the daemon. Inspect
-configured sink names, pending jobs, attempt counts, and next retry times without exposing endpoint,
-program, or token details:
+configured sink names, pending jobs, attempt counts, and next retry times, and the ten most recent
+alerts with their text and what each sink did with them (delivered, queued, or retrying with the
+last failure), without exposing endpoint, program, or token details:
 
 ```sh
 vulcan daemon alert-status
