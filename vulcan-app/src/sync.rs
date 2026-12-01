@@ -1974,10 +1974,16 @@ fn load_sync_config(paths: &VaultPaths) -> Result<VaultConfig, AppError> {
         .iter()
         .find(|diagnostic| diagnostic.kind == vulcan_core::ConfigDiagnosticKind::ParseFailure)
     {
-        return Err(AppError::operation(format!(
-            "cannot synchronize with malformed configuration at {}: {}",
-            diagnostic.path.display(),
-            diagnostic.message
+        // A configuration error: retrying cannot fix it, so it is not
+        // reported as recoverable.
+        return Err(AppError::sync(vulcan_sync::SyncError::new(
+            vulcan_sync::SyncErrorCategory::Configuration,
+            format!(
+                "cannot synchronize with malformed configuration at {}: {}",
+                diagnostic.path.display(),
+                diagnostic.message
+            ),
+            false,
         )));
     }
     Ok(loaded.config)
@@ -2631,6 +2637,12 @@ mod tests {
         assert!(error
             .to_string()
             .contains("cannot synchronize with malformed configuration"));
+        let sync_error = error.sync_error().expect("categorized sync error");
+        assert_eq!(
+            sync_error.category,
+            vulcan_sync::SyncErrorCategory::Configuration
+        );
+        assert!(!sync_error.retryable);
 
         fs::write(temporary.path().join(".vulcan/config.toml"), "[sync]\n")
             .expect("valid shared config");
