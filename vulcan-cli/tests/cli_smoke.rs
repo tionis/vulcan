@@ -2066,6 +2066,55 @@ fn failed_direct_sync_runs_are_logged_for_sync_failures() {
 }
 
 #[test]
+fn agent_install_dry_run_reports_without_writing() {
+    let temp = TempDir::new().expect("temporary directory");
+    let vault = temp.path().join("vault");
+    fs::create_dir_all(vault.join(".vulcan")).expect("vault");
+    let install = |dry_run: bool| {
+        let mut command = vulcan_in(temp.path());
+        command
+            .env("XDG_CONFIG_HOME", temp.path().join("config"))
+            .arg("--root")
+            .arg(&vault)
+            .args(["--output", "json", "agent", "install"]);
+        if dry_run {
+            command.arg("--dry-run");
+        }
+        parse_stdout_json(&command.assert().success())
+    };
+
+    let preview = install(true);
+    assert_eq!(preview["dry_run"], true);
+    let files = preview["support_files"].as_array().expect("files");
+    assert!(files
+        .iter()
+        .any(|file| file["path"] == "AGENTS.md" && file["status"] == "created"));
+    assert!(files.iter().any(
+        |file| file["path"] == ".agents/skills/note-operations/SKILL.md"
+            && file["status"] == "created"
+    ));
+    assert!(!vault.join("AGENTS.md").exists());
+    assert!(!vault.join(".agents").exists());
+
+    install(false);
+    let skill = vault.join(".agents/skills/note-operations/SKILL.md");
+    let installed = fs::read_to_string(&skill).expect("skill");
+    fs::write(&skill, installed.replace("# Note Operations", "# Stale")).expect("stale");
+    let preview = install(true);
+    assert!(preview["support_files"]
+        .as_array()
+        .expect("files")
+        .iter()
+        .any(
+            |file| file["path"] == ".agents/skills/note-operations/SKILL.md"
+                && file["status"] == "updated"
+        ));
+    assert!(fs::read_to_string(&skill)
+        .expect("skill")
+        .contains("# Stale"));
+}
+
+#[test]
 fn global_options_without_a_subcommand_show_root_help() {
     let temp = TempDir::new().expect("temporary directory");
     for args in [

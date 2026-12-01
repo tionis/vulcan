@@ -64,6 +64,7 @@ Notes:
   `--overwrite` force-refreshes all bundled skill names and should only be used after reviewing collisions.
 
 Examples:
+  vulcan agent install --dry-run
   vulcan agent install
   vulcan agent install --reset publishing-and-export
   vulcan agent print-config --runtime pi
@@ -4117,6 +4118,8 @@ pub struct AgentInstallArgs {
         help = "Replace and mark one same-name skill as Vulcan-managed; repeatable"
     )]
     pub reset: Vec<String>,
+    #[arg(long, help = "Report what would be created or updated without writing")]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

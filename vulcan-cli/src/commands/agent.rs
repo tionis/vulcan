@@ -114,6 +114,8 @@ pub(crate) struct InitReport {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct AgentInstallReport {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    dry_run: bool,
     support_files: Vec<SupportFileReport>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     layout_hints: Vec<String>,
@@ -132,7 +134,7 @@ pub(crate) fn run_init_command(
         .transpose()
         .map_err(CliError::operation)?;
     let support_files = if args.agent_files {
-        write_bundled_support_files(paths, false, &[])?
+        write_bundled_support_files(paths, false, &[], false)?
     } else {
         Vec::new()
     };
@@ -186,7 +188,13 @@ pub(crate) fn run_agent_install_command(
     args: &AgentInstallArgs,
 ) -> Result<AgentInstallReport, CliError> {
     Ok(AgentInstallReport {
-        support_files: write_bundled_support_files(paths, args.overwrite, &args.reset)?,
+        dry_run: args.dry_run,
+        support_files: write_bundled_support_files(
+            paths,
+            args.overwrite,
+            &args.reset,
+            args.dry_run,
+        )?,
         layout_hints: inspect_vault_layout(paths).hints,
     })
 }
@@ -279,7 +287,12 @@ pub(crate) fn print_agent_install_summary(
     match output {
         OutputFormat::Human | OutputFormat::Markdown => {
             println!(
-                "Installed bundled agent support files for {}",
+                "{} bundled agent support files for {}",
+                if report.dry_run {
+                    "Would install"
+                } else {
+                    "Installed"
+                },
                 paths.vault_root().display()
             );
             print_support_file_reports(&report.support_files);
@@ -346,6 +359,7 @@ fn write_bundled_support_files(
     paths: &VaultPaths,
     overwrite: bool,
     reset_skills: &[String],
+    dry_run: bool,
 ) -> Result<Vec<SupportFileReport>, CliError> {
     validate_reset_skills(&BUNDLED_SKILL_FILES, reset_skills)?;
     let mut reports = Vec::new();
@@ -354,12 +368,14 @@ fn write_bundled_support_files(
         paths,
         &BUNDLED_AGENT_TEMPLATE,
         false,
+        dry_run,
     )?);
     reports.extend(write_bundled_skill_packages(
         paths,
         &BUNDLED_SKILL_FILES,
         overwrite,
         reset_skills,
+        dry_run,
     )?);
     Ok(reports)
 }
@@ -369,6 +385,7 @@ fn write_bundled_skill_packages(
     files: &[BundledTextFile],
     overwrite: bool,
     reset_skills: &[String],
+    dry_run: bool,
 ) -> Result<Vec<SupportFileReport>, CliError> {
     let packages = bundled_skill_packages(files)?;
     let resets = reset_skills.iter().cloned().collect::<BTreeSet<_>>();
@@ -389,6 +406,7 @@ fn write_bundled_skill_packages(
                 paths,
                 file,
                 package_exists || force,
+                dry_run,
             )?);
         }
     }
@@ -540,6 +558,7 @@ fn write_bundled_text_file(
     paths: &VaultPaths,
     file: &BundledTextFile,
     overwrite: bool,
+    dry_run: bool,
 ) -> Result<SupportFileReport, CliError> {
     let destination = bundled_text_file_destination(paths, file);
     // Installed skills are read by agents with a shell: the CLI rendering.
@@ -553,9 +572,10 @@ fn write_bundled_text_file(
     } else {
         std::borrow::Cow::Borrowed(file.contents)
     };
-    let status = write_bundled_text_contents(&destination, &contents, overwrite)?;
+    let status = write_bundled_text_contents(&destination, &contents, overwrite, dry_run)?;
     #[cfg(unix)]
-    if bundled_text_file_should_be_executable(file, cfg!(target_os = "android"))
+    if !dry_run
+        && bundled_text_file_should_be_executable(file, cfg!(target_os = "android"))
         && destination.exists()
     {
         set_executable_permissions(&destination)?;
@@ -602,6 +622,7 @@ fn write_bundled_text_contents(
     path: &Path,
     contents: &str,
     overwrite: bool,
+    dry_run: bool,
 ) -> Result<SupportFileStatus, CliError> {
     let rendered = if contents.ends_with('\n') {
         contents.as_bytes().to_vec()
@@ -648,6 +669,13 @@ fn write_bundled_text_contents(
             )));
         }
     };
+    if dry_run {
+        return Ok(if existed_before {
+            SupportFileStatus::Updated
+        } else {
+            SupportFileStatus::Created
+        });
+    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| {
             CliError::operation(format!(

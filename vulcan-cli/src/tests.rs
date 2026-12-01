@@ -4129,6 +4129,7 @@ fn parses_agent_install_overwrite_flag() {
             command: AgentCommand::Install(AgentInstallArgs {
                 overwrite: true,
                 reset: Vec::new(),
+                dry_run: false,
             })
         }
     );
@@ -4153,6 +4154,7 @@ fn parses_agent_install_reset_flags() {
             command: AgentCommand::Install(AgentInstallArgs {
                 overwrite: false,
                 reset: vec!["note-operations".to_string(), "vault-query".to_string()],
+                dry_run: false,
             })
         }
     );
