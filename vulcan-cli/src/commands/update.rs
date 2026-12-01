@@ -831,6 +831,11 @@ fn print_check(output: OutputFormat, report: &UpdateCheckReport) -> Result<(), C
             "Vulcan {} is available on `{}` (installed: {}, target: {}).",
             report.available_version, report.channel, report.current_version, report.target
         );
+    } else if report.installed_ahead {
+        println!(
+            "Vulcan {} is newer than `{}`'s {}, as a local build is; it stays until the channel publishes a newer build, which then replaces it.",
+            report.current_version, report.channel, report.available_version
+        );
     } else {
         println!(
             "Vulcan {} is up to date for `{}` (channel version: {}).",
