@@ -408,9 +408,15 @@ impl GitWikiClone {
             std::fs::remove_dir_all(&self.root).map_err(AppError::operation)?;
         }
         let mut command = git_command(parent);
+        // Set before the checkout, not only afterwards: a machine-wide
+        // `core.autocrlf=true` (Git for Windows' default) would otherwise
+        // write the first checkout with CRLF line endings, and pulled notes
+        // would differ from the wiki's bytes.
         command.args([
             "-c",
             "core.symlinks=false",
+            "-c",
+            "core.autocrlf=false",
             "clone",
             "--quiet",
             "--no-tags",
@@ -802,7 +808,13 @@ mod tests {
             "ssh://git@forge.example/team/wiki.git",
             "git@forge.example:team/wiki.git",
             "file:///srv/wiki.git",
-            "/srv/wiki.git",
+            // An absolute path on this platform: `/srv/wiki.git` is relative
+            // to the current drive on Windows.
+            if cfg!(windows) {
+                r"C:\srv\wiki.git"
+            } else {
+                "/srv/wiki.git"
+            },
             "https://user@forge.example/wiki.git",
         ] {
             assert_eq!(validate_repository(good), Ok(()), "{good}");
@@ -829,11 +841,15 @@ mod tests {
     /// `git` for the test's own helper clones, with an identity.
     fn helper(directory: &Path, args: &[&str]) -> String {
         let mut command = git_command(directory);
+        // The helper clone stands for the wiki's own checkout; keep its
+        // bytes exact whatever the machine's `core.autocrlf` says.
         command.args([
             "-c",
             "user.name=Tester",
             "-c",
             "user.email=tester@example.invalid",
+            "-c",
+            "core.autocrlf=false",
         ]);
         run_git(command, "run a test command", args).expect("helper git")
     }

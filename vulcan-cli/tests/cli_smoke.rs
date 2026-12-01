@@ -42620,6 +42620,8 @@ fn route_runs_stop_before_archiving_more_than_max_removals() {
                 "user.name=Tester",
                 "-c",
                 "user.email=tester@example.invalid",
+                "-c",
+                "core.autocrlf=false",
             ])
             .args(args)
             .env_remove("GIT_DIR")
@@ -42652,7 +42654,7 @@ fn route_runs_stop_before_archiving_more_than_max_removals() {
             format!(
                 r#"
 [integrations.gitwiki.profiles.team]
-repository = "{}"
+repository = '{}'
 
 [integrations.routes.team]
 connector = "gitwiki"
@@ -42744,6 +42746,8 @@ fn gitwiki_routes_with_hyphenated_page_names_pull_titles_and_publish_files() {
                 "user.name=Tester",
                 "-c",
                 "user.email=tester@example.invalid",
+                "-c",
+                "core.autocrlf=false",
             ])
             .args(args)
             .env_remove("GIT_DIR")
@@ -42785,7 +42789,7 @@ fn gitwiki_routes_with_hyphenated_page_names_pull_titles_and_publish_files() {
         format!(
             r#"
 [integrations.gitwiki.profiles.team]
-repository = "{}"
+repository = '{}'
 page_names = "hyphenated"
 
 [integrations.routes.team]
@@ -42856,6 +42860,8 @@ fn gitwiki_routes_mirror_a_vault_folder_with_a_wiki_repository() {
                 "user.name=Tester",
                 "-c",
                 "user.email=tester@example.invalid",
+                "-c",
+                "core.autocrlf=false",
             ])
             .args(args)
             .env_remove("GIT_DIR")
@@ -42893,7 +42899,7 @@ fn gitwiki_routes_mirror_a_vault_folder_with_a_wiki_repository() {
         format!(
             r#"
 [integrations.gitwiki.profiles.team]
-repository = "{}"
+repository = '{}'
 remote_root = "docs"
 commit_message = "Sync from the vault"
 
