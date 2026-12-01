@@ -113,9 +113,21 @@ realtime session for one bound note:
 - a dropped connection reconnects and catches up; a session that cannot (permission revoked, note
   deleted) stops and reports.
 
+## Decided with the rewrite (2026-12-01)
+
+- The core crate is `hedgesync-core`, in a Cargo workspace in the hedgesync repository with the
+  CLI and a test-server crate. The core is to be MIT OR Apache-2.0 (Eric owns both projects).
+- The leading design is a sans-IO core (protocol state machine, OT, conditional merge, URL
+  identity) with a blocking reqwest/tungstenite layer for Rust and a WASM build for the Obsidian
+  plugin. Vulcan asked for: no clocks or randomness in the core (the caller passes time in),
+  conditional merge as a pure function, a blocking `next_event(deadline)` session API with a
+  cancel handle, and an in-process test server that can inject concurrent edits, dropped acks,
+  and disconnects.
+- The rewrite will send its public types (session, write result, error enum) for review before
+  committing to them.
+
 ## Open questions
 
-- The core crate's name and repository layout (workspace in the hedgesync repository, or its own).
 - Whether live sessions start automatically for notes with a configured property, or only on
   request.
 - How a route picks up notes bound in Obsidian with HedgeSync whose server is not configured in a
