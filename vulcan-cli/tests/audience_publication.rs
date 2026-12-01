@@ -55,7 +55,7 @@ fn vulcan(vault: &Path) -> Command {
     command
         .env("XDG_CONFIG_HOME", vault.join("../config-home"))
         .env("VULCAN_TEST_OUTLINE_TOKEN", "test-outline-token")
-        .args(["--vault", vault.to_str().expect("utf-8 vault path")]);
+        .args(["--root", vault.to_str().expect("utf-8 vault path")]);
     command
 }
 

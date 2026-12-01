@@ -11450,7 +11450,7 @@ fn dataview_query_reads_now_and_today_from_the_fixed_clock() {
         .env("VULCAN_FIXED_NOW", "2001-02-03T04:05:00Z")
         .env("TZ", "UTC")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -18139,7 +18139,7 @@ fn template_run_startup_applies_side_effects_and_discards_output() {
         Command::cargo_bin("vulcan")
             .unwrap()
             .args([
-                "--vault",
+                "--root",
                 root,
                 "--output",
                 "json",
@@ -18170,7 +18170,7 @@ fn template_run_startup_applies_side_effects_and_discards_output() {
 
     Command::cargo_bin("vulcan")
         .unwrap()
-        .args(["--vault", root, "trust", "add"])
+        .args(["--root", root, "trust", "add"])
         .assert()
         .success();
     let ran = run(&["--no-commit"]);
@@ -24615,7 +24615,7 @@ owner_device = "ci"
             .env("VULCAN_TEST_OUTLINE_TOKEN", "token")
             .env_remove("VULCAN_RUNNER")
             .args([
-                "--vault",
+                "--root",
                 vault_root.to_str().expect("vault path should be utf-8"),
                 "publish",
                 "outline",
@@ -24703,7 +24703,7 @@ max_changes = 1
         .expect("binary should build")
         .env("VULCAN_TEST_OUTLINE_TOKEN", "test-outline-token")
         .env_remove("VULCAN_RUNNER")
-        .args(["--vault", root, "integration", "run", "wiki"])
+        .args(["--root", root, "integration", "run", "wiki"])
         .assert()
         .failure()
         .get_output()
@@ -24724,7 +24724,7 @@ max_changes = 1
     let status = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             root,
             "--output",
             "json",
@@ -30712,7 +30712,7 @@ schedule = "every 15m"
     let human = |args: &[&str]| {
         let output = Command::cargo_bin("vulcan")
             .unwrap()
-            .args(["--vault", root])
+            .args(["--root", root])
             .args(args)
             .output()
             .unwrap();
@@ -30845,7 +30845,7 @@ local_root = "Logs"
     let root = vault_root.to_str().unwrap();
     let show = Command::cargo_bin("vulcan")
         .unwrap()
-        .args(["--vault", root, "integration", "show", "publish"])
+        .args(["--root", root, "integration", "show", "publish"])
         .assert()
         .success();
     assert!(String::from_utf8_lossy(&show.get_output().stdout).contains("pull-logs"));
@@ -30854,7 +30854,7 @@ local_root = "Logs"
         .unwrap()
         .env_remove("VULCAN_TEST_UNSET_BATCH_TOKEN")
         .env_remove("VULCAN_RUNNER")
-        .args(["--vault", root, "integration", "run", "--all"])
+        .args(["--root", root, "integration", "run", "--all"])
         .assert()
         .failure();
     let stderr = String::from_utf8_lossy(&batch.get_output().stderr).into_owned();
@@ -30873,7 +30873,7 @@ local_root = "Logs"
     fs::write(vault_root.join(".vulcan/config.toml"), config).unwrap();
     let validate = Command::cargo_bin("vulcan")
         .unwrap()
-        .args(["--vault", root, "integration", "validate"])
+        .args(["--root", root, "integration", "validate"])
         .assert()
         .failure();
     let out = String::from_utf8_lossy(&validate.get_output().stdout).into_owned();
@@ -42163,7 +42163,7 @@ local_root = "Imported/Garden"
         let mut command = Command::cargo_bin("vulcan").unwrap();
         command
             .env("VULCAN_TEST_SB_TOKEN", "sb-test-token")
-            .args(["--vault", root, "--output", "json"])
+            .args(["--root", root, "--output", "json"])
             .args(args);
         command.output().unwrap()
     };
@@ -42281,7 +42281,7 @@ local_root = "Publish/Garden"
         let mut command = Command::cargo_bin("vulcan").unwrap();
         command
             .env("VULCAN_TEST_SB_TOKEN", "sb-test-token")
-            .args(["--vault", root, "--output", "json"])
+            .args(["--root", root, "--output", "json"])
             .args(args);
         command.output().unwrap()
     };
@@ -42407,7 +42407,7 @@ permissions = "players"
         .unwrap()
         .env("VULCAN_TEST_SB_TOKEN", "sb-test-token")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().unwrap(),
             "--output",
             "json",
@@ -42485,7 +42485,7 @@ permissions = "players"
         .unwrap()
         .env("VULCAN_TEST_SB_TOKEN", "sb-test-token")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().unwrap(),
             "integration",
             "run",
@@ -42551,7 +42551,7 @@ missing_archive = "Archive/Garden"
         let output = Command::cargo_bin("vulcan")
             .unwrap()
             .env("VULCAN_TEST_SB_TOKEN", "sb-test-token")
-            .args(["--vault", root, "integration", "run", "garden"])
+            .args(["--root", root, "integration", "run", "garden"])
             .output()
             .unwrap();
         assert!(
@@ -42672,7 +42672,7 @@ max_removals = {max_removals}
     let run = |extra: &[&str]| {
         Command::cargo_bin("vulcan")
             .unwrap()
-            .args(["--vault", root, "integration", "run", "team"])
+            .args(["--root", root, "integration", "run", "team"])
             .args(extra)
             .output()
             .unwrap()
@@ -42701,7 +42701,7 @@ max_removals = {max_removals}
     let json = Command::cargo_bin("vulcan")
         .unwrap()
         .args([
-            "--vault",
+            "--root",
             root,
             "--output",
             "json",
@@ -42805,7 +42805,7 @@ missing_archive = "Archive/Wiki"
     let run = || {
         let output = Command::cargo_bin("vulcan")
             .unwrap()
-            .args(["--vault", root, "integration", "run", "team"])
+            .args(["--root", root, "integration", "run", "team"])
             .output()
             .unwrap();
         assert!(
@@ -42914,7 +42914,7 @@ missing_archive = "Archive/Wiki"
     let vulcan = |args: &[&str]| {
         Command::cargo_bin("vulcan")
             .unwrap()
-            .args(["--vault", root])
+            .args(["--root", root])
             .args(args)
             .output()
             .unwrap()

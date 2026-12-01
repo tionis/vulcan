@@ -37,7 +37,7 @@ print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024)' "$@"
 }
 
 render() {
-  "$1" --vault "$2" note get "$3" --evaluate --dataviewjs on
+  "$1" --root "$2" note get "$3" --evaluate --dataviewjs on
 }
 
 mkdir -p "$WORK"
@@ -47,7 +47,7 @@ for days in $DAYS; do
   prepare() {
     rm -rf "$vault-$1"
     cp -a "$vault" "$vault-$1"
-    "$2" --vault "$vault-$1" scan --full >/dev/null 2>&1
+    "$2" --root "$vault-$1" scan --full >/dev/null 2>&1
   }
   prepare test "$BIN"
   [[ -n "$BASE_BIN" ]] && prepare base "$BASE_BIN"
@@ -57,11 +57,11 @@ for days in $DAYS; do
     note="Dashboards/$(basename "$dashboard")"
     commands=("$BIN --vault $vault-test note get '$note' --evaluate --dataviewjs on")
     names=(test)
-    memory="test $(peak_mb "$BIN" --vault "$vault-test" note get "$note" --evaluate --dataviewjs on) MB"
+    memory="test $(peak_mb "$BIN" --root "$vault-test" note get "$note" --evaluate --dataviewjs on) MB"
     if [[ -n "$BASE_BIN" ]]; then
       commands+=("$BASE_BIN --vault $vault-base note get '$note' --evaluate --dataviewjs on")
       names+=(base)
-      memory+=", base $(peak_mb "$BASE_BIN" --vault "$vault-base" note get "$note" --evaluate --dataviewjs on) MB"
+      memory+=", base $(peak_mb "$BASE_BIN" --root "$vault-base" note get "$note" --evaluate --dataviewjs on) MB"
       # The rendered output must not change between the binaries.
       if ! cmp -s <(render "$BIN" "$vault-test" "$note") <(render "$BASE_BIN" "$vault-base" "$note"); then
         echo "warning: $note renders differently in the two binaries" >&2

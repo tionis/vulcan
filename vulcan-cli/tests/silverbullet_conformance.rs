@@ -158,7 +158,7 @@ fn run(vault: &Path, token: &str, route: &str) -> String {
         .unwrap()
         .env("VULCAN_CONFORMANCE_SB_TOKEN", token)
         .args([
-            "--vault",
+            "--root",
             vault.to_str().unwrap(),
             "integration",
             "run",
