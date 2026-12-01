@@ -245,7 +245,7 @@ The ZIP exporter and one-way API publisher are the outbound baseline. Outline ro
 
 ### HedgeDoc
 
-The first goal is document-focused binding: push, pull, create, and open one HedgeDoc document associated with one Markdown note. Vulcan should prefer a supervised maintained HedgeSync/CLI boundary where practical and should not reimplement live operational-transform sessions without a stable protocol and concrete need.
+Planned (contract in `docs/specs/hedgedoc-connector.md`): publishing notes to HedgeDoc 1.10.4 or newer, pulling HedgeDoc notes in, two-way sync of single notes bound through HedgeSync's `hedgedoc` frontmatter property, and live editing sessions run by the daemon. Only the text below the frontmatter syncs. It waits on the Rust rewrite of `hedgesync`, whose protocol core Vulcan will use; until then, use `hedgesync` itself and rescan afterwards.
 
 ### Simple Git-backed wikis
 
