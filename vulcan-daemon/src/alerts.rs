@@ -16,6 +16,8 @@ const MAX_STREAK_JOB_IDS: usize = 512;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AlertSeverity {
+    /// Good news, such as a wiki syncing again after a reported failure.
+    Info,
     Warning,
     Error,
 }
@@ -23,6 +25,7 @@ pub enum AlertSeverity {
 impl AlertSeverity {
     const fn as_str(self) -> &'static str {
         match self {
+            Self::Info => "info",
             Self::Warning => "warning",
             Self::Error => "error",
         }
@@ -71,6 +74,9 @@ pub enum SyncAlertReason {
     /// than [`MIRROR_BEHIND_ALERT`].
     MirrorBehind,
 }
+
+/// The event of a wiki syncing again after a reported failure.
+pub const SYNC_RECOVERED: &str = "sync_recovered";
 
 /// How long a mirror remote may keep failing or refusing the branch tip
 /// before the wiki needs someone; a mirror another device just moved ahead
@@ -177,8 +183,35 @@ impl SyncAlert {
         })
     }
 
+    /// The notice that `job` succeeded for a wiki whose failure was reported.
+    #[must_use]
+    pub fn recovered(job: &vulcan_sync::SyncJob) -> Self {
+        Self {
+            version: 1,
+            event: SYNC_RECOVERED.to_string(),
+            severity: AlertSeverity::Info,
+            job_id: job.id.clone(),
+            wiki_id: job
+                .wiki_id
+                .clone()
+                .unwrap_or_else(|| "<unregistered>".to_string()),
+            state: job.state,
+            category: None,
+            retryable: false,
+            reason: None,
+            branch_pause: None,
+            detail: None,
+        }
+    }
+
     #[must_use]
     pub fn log_line(&self) -> String {
+        if self.event == SYNC_RECOVERED {
+            return format!(
+                "level=info event={SYNC_RECOVERED} wiki={} job={}; syncs again",
+                self.wiki_id, self.job_id
+            );
+        }
         let category = self.category.map_or("none".to_string(), |category| {
             format!("{category:?}").to_ascii_lowercase()
         });
@@ -206,6 +239,9 @@ impl SyncAlert {
     }
 
     pub(crate) fn desktop_title(&self) -> &'static str {
+        if self.event == SYNC_RECOVERED {
+            return "Vulcan sync recovered";
+        }
         if self.reason == Some(SyncAlertReason::BranchPaused) {
             return "Vulcan sync: branch needs you";
         }
@@ -227,6 +263,9 @@ impl SyncAlert {
     }
 
     pub(crate) fn desktop_body(&self) -> String {
+        if self.event == SYNC_RECOVERED {
+            return format!("Wiki `{}` syncs again.", self.wiki_id);
+        }
         if self.reason == Some(SyncAlertReason::BranchPaused) {
             use vulcan_sync::GitBranchPause as Pause;
             let (why, fix) = match self.branch_pause {
@@ -410,7 +449,14 @@ impl SyncAlertTracker {
             .unwrap_or("<unregistered>")
             .to_string();
         let Some(alert) = SyncAlert::from_execution(execution) else {
-            self.last_by_wiki.remove(&wiki);
+            // Only a success shows that sync works again, and is news after a
+            // reported failure; a cancelled or held-back job keeps the
+            // reported state, so the same trouble is not announced twice.
+            if execution.job.job.state == SyncJobState::Succeeded
+                && self.last_by_wiki.remove(&wiki).is_some()
+            {
+                return deferred.or_else(|| Some(SyncAlert::recovered(&execution.job.job)));
+            }
             return deferred;
         };
         let fingerprint = alert.fingerprint();
@@ -1090,10 +1136,32 @@ mod tests {
         );
         let healthy = execution(SyncJobState::Succeeded, None);
         let mut tracker = SyncAlertTracker::default();
+        assert!(
+            tracker.observe(&healthy).is_none(),
+            "nothing to recover from"
+        );
         assert!(tracker.observe(&failed).is_some());
         assert!(tracker.observe(&failed).is_none());
-        assert!(tracker.observe(&healthy).is_none());
+        let recovered = tracker.observe(&healthy).expect("recovery notice");
+        assert_eq!(recovered.event, SYNC_RECOVERED);
+        assert_eq!(recovered.severity, AlertSeverity::Info);
+        assert_eq!(recovered.desktop_title(), "Vulcan sync recovered");
+        assert_eq!(recovered.desktop_body(), "Wiki `alpha` syncs again.");
+        assert!(recovered
+            .log_line()
+            .starts_with("level=info event=sync_recovered"));
+        assert!(tracker.observe(&healthy).is_none(), "announced once");
         assert!(tracker.observe(&failed).is_some());
+        let cancelled = execution(SyncJobState::Cancelled, None);
+        assert!(
+            tracker.observe(&cancelled).is_none(),
+            "a cancelled job does not show that sync works"
+        );
+        assert!(
+            tracker.observe(&failed).is_none(),
+            "the same failure after a cancelled job is not news"
+        );
+        assert!(tracker.observe(&healthy).is_some());
 
         let primed = SyncAlertTracker::from_retained_jobs(std::slice::from_ref(&failed.job));
         let mut primed = primed;

@@ -966,7 +966,12 @@ pub(crate) fn deliver_telegram(
         crate::telegram_bot::telegram_bot_token(telegram).ok_or("credential_unavailable")?;
     let client = crate::telegram_api::TelegramClient::new(telegram.api_base.as_deref(), token)
         .map_err(|_| "http_client_unavailable")?;
-    let text = format!("⚠️ {}\n{}", alert.desktop_title(), alert.desktop_body());
+    let icon = if alert.severity == crate::alerts::AlertSeverity::Info {
+        "✅"
+    } else {
+        "⚠️"
+    };
+    let text = format!("{icon} {}\n{}", alert.desktop_title(), alert.desktop_body());
     for chat_id in recipients {
         match client.send_message(chat_id, &text, &[]) {
             // A user who blocked the bot must not hold back everyone else.
@@ -1006,6 +1011,11 @@ fn deliver_webhook(
             let tags = match event {
                 DeliveryEvent::Route(route)
                     if route.kind() == NotificationEvent::IntegrationRouteCompleted =>
+                {
+                    "white_check_mark,vulcan"
+                }
+                DeliveryEvent::Sync(alert)
+                    if alert.severity == crate::alerts::AlertSeverity::Info =>
                 {
                     "white_check_mark,vulcan"
                 }
@@ -1467,7 +1477,9 @@ fn validate_ledger_state(
                     | "sync_device_identity_shared"
                     | "sync_branch_deferred"
             ) && alert.severity == crate::alerts::AlertSeverity::Warning
-        );
+        ) || (alert.event == crate::alerts::SYNC_RECOVERED
+            && alert.state == vulcan_sync::SyncJobState::Succeeded
+            && alert.severity == crate::alerts::AlertSeverity::Info);
         let valid_wiki =
             alert.wiki_id == "<unregistered>" || WikiId::parse(alert.wiki_id.clone()).is_ok();
         if alert.version != 1
@@ -1991,6 +2003,14 @@ mod tests {
                 ..alert(&format!("job-{index}"))
             });
         }
+        alerts.push(SyncAlert {
+            event: crate::alerts::SYNC_RECOVERED.to_string(),
+            severity: crate::alerts::AlertSeverity::Info,
+            state: SyncJobState::Succeeded,
+            category: None,
+            retryable: false,
+            ..alert("job-recovered")
+        });
         for alert in alerts {
             ledger
                 .record(DeliveryEvent::Sync(alert), &["webhook:phone".to_string()])

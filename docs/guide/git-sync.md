@@ -323,7 +323,9 @@ If a finite cycle is interrupted or the network is unavailable, rerun `vulcan sy
 
 The daemon always writes one structured warning or error record when a registered wiki first
 enters a paused or failed sync state. Repeated automatic attempts in the same state do
-not flood the service log; a successful cycle resets the notification.
+not flood the service log. The first successful cycle afterwards sends `sync_recovered` ("Wiki
+`saga` syncs again.", severity `info`) to the same sinks and resets the notification; a cancelled
+or held-back cycle does neither.
 
 Every alert and log record carries `detail`: one line of the error, with credentials redacted
 (URL user info and query strings, well-known token formats, `token=` and `Bearer` values), the

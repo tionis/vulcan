@@ -47,7 +47,9 @@ Part of the [Git synchronization and daemon architecture](../git-sync-architectu
   source-snippet lines dropped, and at most 240 characters. Every attention job, including
   repeats the deduplication suppresses, is appended with its full redacted error text to the
   device-local failure log `<state>/vulcan/sync/failures.jsonl` (newest 500 records, owner-only),
-  which direct `vulcan sync run` also writes and `vulcan sync failures` reads. Native desktop delivery is an opt-in consumer
+  which direct `vulcan sync run` also writes and `vulcan sync failures` reads. The first successful
+  job after a reported attention state emits `sync_recovered` (severity `info`) through the same
+  sinks; cancelled and held-back jobs neither announce recovery nor clear the reported state. Native desktop delivery is an opt-in consumer
   of the same attention event. A device-local policy can ignore network failures or delay a single
   native alert until a failed-job count or observed duration; operational logs and remote sinks
   retain their independent event policy. Native notices identify the wiki, category, retryability,

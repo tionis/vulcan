@@ -452,7 +452,9 @@ it with the repository. Never hand-edit a pointer to name a directory outside th
   print one line per wiki/category state with retryability, a redacted one-line error `detail`,
   and a pointer to `vulcan sync failures <wiki>`, which shows the full error text from the
   device-local failure log (also written by direct `sync run` and Termux jobs, and kept across
-  daemon restarts). Paused
+  daemon restarts). A `sync_recovered` notice ("syncs again") follows the first success after a
+  reported failure, so a wiki whose last notice was a failure and that sent no recovery is
+  still failing. Paused
   jobs emit warning records, failed jobs emit error records, and branch pull-strategy and push
   failures also keep their specific diagnostic. Attention states deduplicate per wiki until recovery,
   so installed services make persistent trouble visible without flooding their logs. To add native
