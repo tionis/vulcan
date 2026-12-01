@@ -49,8 +49,8 @@ image = { version = "0.25.6", default-features = false, features = ["bmp", "gif"
 ratatui-image = { version = "10.0.8", default-features = false }
 ratatui = { version = "0.30.0", default-features = false, features = ["crossterm_0_28", "underline-color", "all-widgets", "macros", "layout-cache"] }
 reqwest = { version = "0.12.24", default-features = false, features = ["blocking", "http2", "json", "multipart", "rustls-tls"] }
-hedgesync-core = { git = "https://github.com/tionis/hedgesync", rev = "a848222f77ef2a60ab4432b8a7a2b6926251395e", default-features = false }
-hedgesync-testserver = { git = "https://github.com/tionis/hedgesync", rev = "a848222f77ef2a60ab4432b8a7a2b6926251395e" }
+hedgesync-core = { version = "0.1.0", git = "https://github.com/tionis/hedgesync", rev = "a848222f77ef2a60ab4432b8a7a2b6926251395e", default-features = false }
+hedgesync-testserver = { version = "0.1.0", git = "https://github.com/tionis/hedgesync", rev = "a848222f77ef2a60ab4432b8a7a2b6926251395e" }
 roxmltree = "0.21.2"
 rquickjs = "0.14.0"
 rayon = "1.11.0"
