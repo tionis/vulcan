@@ -1572,7 +1572,7 @@ These require the sandboxed JS runtime and are only available when `--features j
 **tp.config:**
 - [x] `tp.config.template_file` — TFile object (or Vulcan equivalent) for the template being processed
 - [x] `tp.config.target_file` — TFile object for the note the template is being inserted into
-- [x] `tp.config.run_mode` — numeric run mode indicator (0=create, 1=append, 5=dynamic; map to Vulcan equivalents)
+- [x] `tp.config.run_mode` — numeric run mode indicator (Templater's `RunMode`: 0=create, 1=append, 4=dynamic, 5=startup; 2026-12-01: dynamic was wrongly 5)
 - [x] `tp.config.active_file` — currently active file (alias for target in CLI context)
 
 **tp.obsidian (Vulcan equivalents):**

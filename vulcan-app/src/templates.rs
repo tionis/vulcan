@@ -456,11 +456,14 @@ pub enum TemplateRunMode {
 }
 
 impl TemplateRunMode {
+    /// Templater's `RunMode` value for `tp.config.run_mode`: its enum is
+    /// `CreateNewFromTemplate, AppendActiveFile, OverwriteFile,
+    /// OverwriteActiveFile, DynamicProcessor, StartupTemplate`.
     fn config_code(self) -> i64 {
         match self {
             Self::Create => 0,
             Self::Append => 1,
-            Self::Dynamic => 5,
+            Self::Dynamic => 4,
         }
     }
 }

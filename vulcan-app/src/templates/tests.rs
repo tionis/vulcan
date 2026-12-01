@@ -2477,3 +2477,10 @@ fn template_offsets_render_like_moment_and_rfc_3339() {
         .datetime
         .ends_with('Z'));
 }
+
+#[test]
+fn run_modes_match_templaters_enum() {
+    assert_eq!(TemplateRunMode::Create.config_code(), 0);
+    assert_eq!(TemplateRunMode::Append.config_code(), 1);
+    assert_eq!(TemplateRunMode::Dynamic.config_code(), 4);
+}
