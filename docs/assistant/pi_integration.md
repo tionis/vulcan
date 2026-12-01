@@ -114,7 +114,7 @@ The wrapper must not inspect SQLite directly or rewrite notes itself.
 Every invocation should include an explicit permission profile:
 
 ```text
-vulcan --vault /path/to/vault --permissions agent --output json <command...>
+vulcan --root /path/to/vault --permissions agent --output json <command...>
 ```
 
 Recommended defaults:

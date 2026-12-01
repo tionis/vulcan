@@ -47,16 +47,16 @@ trap cleanup EXIT HUP INT TERM
 vault="$temporary/vault"
 mkdir -p "$vault"
 
-"$binary" --vault "$vault" --quiet init --no-import >/dev/null
-"$binary" --vault "$vault" --quiet scan >/dev/null
-quickjs=$("$binary" --vault "$vault" run --no-startup -e '1 + 1')
+"$binary" --root "$vault" --quiet init --no-import >/dev/null
+"$binary" --root "$vault" --quiet scan >/dev/null
+quickjs=$("$binary" --root "$vault" run --no-startup -e '1 + 1')
 if [ "$quickjs" != 2 ]; then
     printf 'QuickJS smoke returned %s instead of 2.\n' "$quickjs" >&2
     exit 1
 fi
-"$binary" --vault "$vault" --output json vectors models >/dev/null
+"$binary" --root "$vault" --output json vectors models >/dev/null
 git -C "$vault" init -q
-"$binary" --vault "$vault" --output json sync doctor >/dev/null
+"$binary" --root "$vault" --output json sync doctor >/dev/null
 
 printf 'Android runtime smoke passed: %s; QuickJS, vectors, and sync doctor are available.\n' \
     "$reported"

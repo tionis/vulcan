@@ -55,7 +55,7 @@ def Write(path: string, lines: list<string>)
 enddef
 
 def Run(args: list<string>)
-  var output = system(([BINARY, '--vault', vault] + args)->map((_, arg) => shellescape(arg))->join(' '))
+  var output = system(([BINARY, '--root', vault] + args)->map((_, arg) => shellescape(arg))->join(' '))
   if v:shell_error != 0
     throw $'{args->join(" ")}: {output}'
   endif

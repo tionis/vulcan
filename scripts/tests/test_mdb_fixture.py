@@ -22,7 +22,7 @@ class MdbFixtureTests(unittest.TestCase):
             fixture.generate(root, 120)
 
             def run(*arguments):
-                result = subprocess.run([os.environ["VULCAN_TEST_BINARY"], "--vault",
+                result = subprocess.run([os.environ["VULCAN_TEST_BINARY"], "--root",
                                          str(root / "collection"), "--output", "json",
                                          "mdbase", *arguments], capture_output=True, text=True,
                                         check=True, timeout=60)

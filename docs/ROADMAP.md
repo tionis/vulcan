@@ -8757,6 +8757,7 @@ No skill changes required. Confidence tagging is internal metadata that enriches
 - [x] Keep `vulcan git status/diff/log/blame/commit` and auto-commit vault-scoped with vault-relative paths, with regression coverage for code changes outside the vault.
 - [x] Read sync configuration and take the write lock from the nested vault, key journal/conflict/proposal state on the repository root for every sync workflow, and refresh the nested vault cache after applied changes.
 - [x] Update bundled `git-workflow` and `sync-workflow` skills and the vault `AGENTS.md` template for nested layouts.
+- [x] Split vault selection (breaking, 2026-12-01): global `--vault <id>` / `VULCAN_VAULT` selects a registered vault by ID from any directory, `--root <dir>` / `VULCAN_ROOT` takes over the former directory-valued `--vault`, and `-C, --directory <dir>` runs as if started in that directory like `git -C`; the shipped editor plugins, shell completions, and generated agent configuration use `--root`.
 - [ ] Decide whether to offer an opt-in vault-scoped sync lane (vault-relative trees on a dedicated live-ref namespace, deterministic seed ancestry from `HEAD:<prefix>`, and apply limited to the vault prefix).
 - [ ] Consider MkDocs `nav` awareness for navigation-oriented commands and publication, and a diagnostic for links to repository files that MkDocs will not publish.
 

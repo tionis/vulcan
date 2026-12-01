@@ -16,17 +16,17 @@ if [[ ! -x "$BIN" ]]; then
 fi
 
 commands=(
-  "$BIN --vault \"$VAULT_PATH\" vectors queue status"
-  "$BIN --vault \"$VAULT_PATH\" vectors index --dry-run"
-  "$BIN --vault \"$VAULT_PATH\" vectors repair --dry-run"
-  "$BIN --vault \"$VAULT_PATH\" vectors rebuild --dry-run"
+  "$BIN --root \"$VAULT_PATH\" vectors queue status"
+  "$BIN --root \"$VAULT_PATH\" vectors index --dry-run"
+  "$BIN --root \"$VAULT_PATH\" vectors repair --dry-run"
+  "$BIN --root \"$VAULT_PATH\" vectors rebuild --dry-run"
 )
 
 if [[ "$RUN_MUTATING" == "1" ]]; then
   commands+=(
-    "$BIN --vault \"$VAULT_PATH\" vectors index"
-    "$BIN --vault \"$VAULT_PATH\" vectors repair"
-    "$BIN --vault \"$VAULT_PATH\" vectors rebuild"
+    "$BIN --root \"$VAULT_PATH\" vectors index"
+    "$BIN --root \"$VAULT_PATH\" vectors repair"
+    "$BIN --root \"$VAULT_PATH\" vectors rebuild"
   )
 fi
 

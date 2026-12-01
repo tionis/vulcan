@@ -21,13 +21,13 @@ function M.decode(text)
   return values
 end
 
---- Run `vulcan --vault <root> --output json <args...>`.
+--- Run `vulcan --root <root> --output json <args...>`.
 --- @param args string[]
 --- @param callback fun(values: any[]?, err: string?)
 --- @param root? string Vault root; the current buffer's vault by default.
 function M.json(args, callback, root)
   local vulcan = require('vulcan')
-  local cmd = { vulcan.config.binary, '--vault', root or vulcan.vault_root(), '--output', 'json' }
+  local cmd = { vulcan.config.binary, '--root', root or vulcan.vault_root(), '--output', 'json' }
   vim.list_extend(cmd, args)
   vim.system(cmd, { text = true }, function(result)
     vim.schedule(function()

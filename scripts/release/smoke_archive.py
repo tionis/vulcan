@@ -246,7 +246,7 @@ def smoke(directory: pathlib.Path, target: str, version: str) -> None:
         doctor = json.loads(
             run(
                 binary,
-                "--vault",
+                "--root",
                 str(vault),
                 "--output",
                 "json",

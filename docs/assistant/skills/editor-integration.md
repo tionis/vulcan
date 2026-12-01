@@ -49,7 +49,7 @@ and wants vault-aware features, or when editor diagnostics need explaining.
    and `space v` keybindings into `~/.config/helix/` without overwriting the user's settings (run
    it with `--dry-run` first and show the diff; `--force` replaces bindings the user set, so only
    pass it when they ask), and `print-config` prints them for merging by hand; `docs/guide/editors.md` covers Vim,
-   Helix, and Emacs. Other clients take the same command. Pass `--vault <dir>` only when the editor's workspace
+   Helix, and Emacs. Other clients take the same command. Pass `--root <dir>` only when the editor's workspace
    folder is not inside the vault; otherwise the server discovers it like any other command.
 3. Explain what the server offers: go-to-definition on links, embeds, `#heading`, and `#^block`
    subpaths; references (backlinks); hover previews; completion after `[[`, `#`, and in

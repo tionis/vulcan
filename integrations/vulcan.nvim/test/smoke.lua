@@ -54,7 +54,7 @@ write('Stale.md', { 'Points at [[Nowhere]].' })
 write('Sections.md', { '# Sections', '', '## Part', '', 'Inside' })
 write('.vulcan/config.toml', { '[periodic.daily]', 'folder = "Journal"', 'format = "YYYY-MM-DD"' })
 local function run(args)
-  local result = vim.system(vim.list_extend({ binary, '--vault', vault }, args), { text = true }):wait()
+  local result = vim.system(vim.list_extend({ binary, '--root', vault }, args), { text = true }):wait()
   assert(result.code == 0, table.concat(args, ' ') .. ': ' .. (result.stderr or ''))
 end
 run({ 'index', 'init', '--no-import' })

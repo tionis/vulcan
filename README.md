@@ -70,40 +70,40 @@ export PATH="$PWD/target/release:$PATH"
 Initialize an existing Markdown directory and build its local index:
 
 ```sh
-vulcan --vault ~/notes index init
-vulcan --vault ~/notes index scan
+vulcan --root ~/notes index init
+vulcan --root ~/notes index scan
 ```
 
 Search, query, and inspect it:
 
 ```sh
 # Search note contents.
-vulcan --vault ~/notes search 'meeting notes'
+vulcan --root ~/notes search 'meeting notes'
 
 # Select records by metadata and return JSON for a script.
-vulcan --vault ~/notes query \
+vulcan --root ~/notes query \
   'from notes where status = "open" order by file.path asc limit 20' \
   --output json
 
 # Browse interactively, or inspect indexing and link diagnostics.
-vulcan --vault ~/notes browse
-vulcan --vault ~/notes doctor
+vulcan --root ~/notes browse
+vulcan --root ~/notes doctor
 ```
 
 For an existing note, use its vault-relative path to read or preview an edit:
 
 ```sh
-vulcan --vault ~/notes note get 'Projects/Alpha.md' --output json
-vulcan --vault ~/notes note patch 'Projects/Alpha.md' \
+vulcan --root ~/notes note get 'Projects/Alpha.md' --output json
+vulcan --root ~/notes note patch 'Projects/Alpha.md' \
   --find 'TODO' --replace 'DONE' --dry-run
 ```
 
 For an external agent runtime or MCP client:
 
 ```sh
-vulcan --vault ~/notes agent install
-vulcan --vault ~/notes describe --format mcp
-vulcan --vault ~/notes --permissions readonly mcp --transport stdio
+vulcan --root ~/notes agent install
+vulcan --root ~/notes describe --format mcp
+vulcan --root ~/notes --permissions readonly mcp --transport stdio
 ```
 
 Explore commands with `vulcan --help` and topic guides with `vulcan help`. The [getting-started guide](docs/guide/getting-started.md) and [CLI reference](docs/cli.md) cover additional workflows and configuration prerequisites.

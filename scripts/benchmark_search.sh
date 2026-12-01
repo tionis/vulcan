@@ -17,10 +17,10 @@ fi
 if command -v hyperfine >/dev/null 2>&1; then
   hyperfine \
     --warmup 2 \
-    "$BIN --vault \"$VAULT_PATH\" search \"$QUERY\"" \
-    "$BIN --vault \"$VAULT_PATH\" search \"$QUERY\" --mode hybrid"
+    "$BIN --root \"$VAULT_PATH\" search \"$QUERY\"" \
+    "$BIN --root \"$VAULT_PATH\" search \"$QUERY\" --mode hybrid"
 else
   echo "hyperfine not found; falling back to time(1)" >&2
-  time "$BIN" --vault "$VAULT_PATH" search "$QUERY"
-  time "$BIN" --vault "$VAULT_PATH" search "$QUERY" --mode hybrid
+  time "$BIN" --root "$VAULT_PATH" search "$QUERY"
+  time "$BIN" --root "$VAULT_PATH" search "$QUERY" --mode hybrid
 fi

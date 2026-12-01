@@ -159,7 +159,7 @@ fn assert_offline_inventory(root: &Path, vault: &Path, named_id: &str) {
         .env("XDG_DATA_HOME", &data)
         .env("GIT_TRACE", &trace)
         .args([
-            "--vault",
+            "--root",
             vault.to_str().unwrap(),
             "--output",
             "json",
@@ -402,14 +402,7 @@ fn transport_binding_roundtrip_is_dry_run_safe_and_owns_only_its_git_config() {
     }
     let vault_arg = vault.to_str().expect("utf-8 vault path");
     let transport = |extra: &[&str]| {
-        let mut args = vec![
-            "--vault",
-            vault_arg,
-            "--output",
-            "json",
-            "sync",
-            "transport",
-        ];
+        let mut args = vec!["--root", vault_arg, "--output", "json", "sync", "transport"];
         args.extend_from_slice(extra);
         run(root, &args)
     };
@@ -581,7 +574,7 @@ fn placeholder_is_claimed_by_the_device_and_revocation_sticks() {
     .expect("key file");
 
     let devices = |vault: &str, extra: &[&str]| {
-        let mut args = vec!["--vault", vault, "--output", "json", "sync", "devices"];
+        let mut args = vec!["--root", vault, "--output", "json", "sync", "devices"];
         args.extend_from_slice(extra);
         run(
             if vault == admin_vault_arg {
@@ -629,7 +622,7 @@ fn placeholder_is_claimed_by_the_device_and_revocation_sticks() {
     let sync = json_output(&run(
         &device,
         &[
-            "--vault",
+            "--root",
             device_vault_arg,
             "--output",
             "json",

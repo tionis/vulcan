@@ -3,14 +3,14 @@
 A small, valid collection for trying the `vulcan mdbase` commands and the scripts beside it:
 
 ```sh
-vulcan --vault docs/examples/mdbase/collection mdbase validate
-vulcan --vault docs/examples/mdbase/collection mdbase schema task
-vulcan --vault docs/examples/mdbase/collection mdbase views
-vulcan --vault docs/examples/mdbase/collection mdbase view task.views by-priority
-vulcan --vault docs/examples/mdbase/collection mdbase view task.views for-project --context projects/docs.md
-vulcan --vault docs/examples/mdbase/collection init   # once, for Bases evaluation,
-vulcan --vault docs/examples/mdbase/collection scan   # which reads the note index
-vulcan --vault docs/examples/mdbase/collection mdbase view views/tasks.base all-tasks
+vulcan --root docs/examples/mdbase/collection mdbase validate
+vulcan --root docs/examples/mdbase/collection mdbase schema task
+vulcan --root docs/examples/mdbase/collection mdbase views
+vulcan --root docs/examples/mdbase/collection mdbase view task.views by-priority
+vulcan --root docs/examples/mdbase/collection mdbase view task.views for-project --context projects/docs.md
+vulcan --root docs/examples/mdbase/collection init   # once, for Bases evaluation,
+vulcan --root docs/examples/mdbase/collection scan   # which reads the note index
+vulcan --root docs/examples/mdbase/collection mdbase view views/tasks.base all-tasks
 docs/examples/mdbase/task-list.sh docs/examples/mdbase/collection open
 python3 docs/examples/mdbase/collection.py docs/examples/mdbase/collection
 ```

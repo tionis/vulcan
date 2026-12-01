@@ -15,7 +15,7 @@ vulcan daemon companion install personal --dry-run
 vulcan daemon companion install personal
 ```
 
-Omit `personal` to infer the registration from global `--vault`. The command embeds and writes
+Omit `personal` to infer the registration from the selected vault (`--vault`, `--root`, or the current directory). The command embeds and writes
 `manifest.json`, bundled `main.js`, and `styles.css` into:
 
 ```text

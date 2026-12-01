@@ -14,6 +14,11 @@ Quick start:
   vulcan plugin list                                   Inspect registered JS plugins
   vulcan run                                           Start the JS REPL
 
+Choosing a vault (default: discovered from the current directory):
+  vulcan --vault personal today                        A registered vault, by ID
+  vulcan --root ~/notes today                          A vault root directory
+  vulcan -C ~/notes/Projects today                     Run from a directory, like git -C
+
 Command groups (run `vulcan help` for the full grouped reference):
   Notes:       note, inbox, template
   Query:       query, search, ls, backlinks, links
@@ -563,12 +568,13 @@ Examples:
   vulcan sync devices prune-backup <device-id> --wiki personal --dry-run
   vulcan sync pause personal
   vulcan sync resume personal
-  vulcan --vault ./wiki sync run --remote origin";
+  vulcan --root ./wiki sync run --remote origin";
 
 const VAULT_COMMAND_AFTER_HELP: &str = "\
 Notes:
   Registry state is device-local under the XDG Vulcan config directory.
-  Registration is optional: ordinary `--vault <path>` commands continue to work directly.
+  Registration is optional: `--root <path>` and `-C <dir>` work on unregistered vaults.
+  `--vault <id>` selects a registered vault by ID from any directory.
 
 Examples:
   vulcan vault clone https://git.example/wiki.git ~/vaults/wiki --id personal
@@ -595,8 +601,8 @@ Notes:
 const VAULT_ADD_AFTER_HELP: &str = "\
 Notes:
   Registration tells Vulcan this vault exists on this device. `vulcan sync <wiki>`
-  and the daemon operate on registered wikis; plain `--vault <path>` commands
-  keep working without registration.
+  and the daemon operate on registered wikis, and `--vault <id>` selects one by
+  ID; plain `--root <path>` commands keep working without registration.
   IDs are at most 64 characters: lowercase letters, digits, `-`, and `_`.
   The path must already exist; Git sync additionally needs a Git repository
   with the live remote configured. --git-init creates the repository first
@@ -1250,7 +1256,7 @@ Protocol:
   LSP clients. Start it from your editor, not interactively.
 
 Vault:
-  --vault wins; otherwise the server discovers the vault from the client's workspace folder,
+  --root or --vault wins; otherwise the server discovers the vault from the client's workspace folder,
   like other commands do from the current directory. Workspace folders in several vaults get one
   server per vault. It never initializes a vault: without .vulcan/ it serves buffer-local
   features and warns once.
@@ -1285,7 +1291,7 @@ Supported methods:
   completion/complete      Return prompt-argument and resource-template completions
 
 Notes:
-  Start with `--vault <path>` so all tool calls operate on the correct vault.
+  Start with `--vault <id>` or `--root <path>` so all tool calls operate on the correct vault.
   `--permissions <profile>` filters the exposed tool set before requests are handled.
   `--transport stdio|http` selects local subprocess stdio or networked Streamable HTTP.
   `--bind`, `--auth-token`, and `--oauth-*` flags are only used for HTTP transport.
@@ -1303,10 +1309,10 @@ Notes:
   Input problems come back as tool errors with a stable `error.code` and the argument at fault, so the model can correct them.
 
 Examples:
-  vulcan mcp --vault ~/notes
-  vulcan mcp --vault ~/notes --permissions readonly
-  vulcan mcp --vault ~/notes --permissions daily-wiki-agent
-  vulcan mcp --vault ~/notes --request-timeout 30s
+  vulcan mcp --vault personal
+  vulcan mcp --root ~/notes --permissions readonly
+  vulcan mcp --root ~/notes --permissions daily-wiki-agent
+  vulcan mcp --root ~/notes --request-timeout 30s
   vulcan mcp --transport http --bind 127.0.0.1:8765
   vulcan mcp remote init personal-chatgpt --public-url https://wiki.example.com/mcp --identity https://example.com/ --dry-run
   vulcan mcp remote set personal-chatgpt --add-wiki team --dry-run
@@ -5585,7 +5591,7 @@ pub enum DaemonCommand {
 pub enum DaemonCompanionCommand {
     #[command(about = "Install or update the bundled Obsidian companion in a registered vault")]
     Install {
-        #[arg(help = "Registered wiki ID; inferred from --vault when omitted")]
+        #[arg(help = "Registered wiki ID; inferred from the selected vault when omitted")]
         wiki: Option<String>,
         #[arg(long, help = "Report files that would change without writing them")]
         dry_run: bool,
@@ -9771,16 +9777,41 @@ pub struct Cli {
     #[arg(
         long,
         global = true,
-        env = "VULCAN_VAULT",
-        help = "Vault root directory [default: discovered from the current directory]",
-        long_help = "Vault root directory. A named directory holding a `.vulcan.toml` pointer \
-(`vault = \"docs\"`) resolves to the vault it names. When omitted, Vulcan walks up from the \
-current directory (without leaving the Git work tree or climbing into your home directory) to \
-the first `.vulcan.toml` pointer or `.vulcan/` directory, then tries the `docs_dir` of an \
-enclosing MkDocs project, then the current directory. `vulcan init` does not adopt an \
-ancestor `.vulcan/` vault."
+        value_name = "NAME",
+        conflicts_with = "root",
+        help = "Registered vault to operate on, by ID (`vulcan vault list`) [env: VULCAN_VAULT]",
+        long_help = "Registered vault to operate on, by its ID in this device's registry (`vulcan vault \
+list`). Falls back to the VULCAN_VAULT environment variable. Use --root for a directory that is \
+not registered, or -C to run from a directory and let discovery find its vault."
     )]
-    pub vault: Option<PathBuf>,
+    pub vault: Option<String>,
+
+    #[arg(
+        long,
+        global = true,
+        value_name = "DIR",
+        help = "Vault root directory, used as named [env: VULCAN_ROOT]",
+        long_help = "Vault root directory, used as named without discovery. A directory holding a \
+`.vulcan.toml` pointer (`vault = \"docs\"`) resolves to the vault it names. Falls back to the \
+VULCAN_ROOT environment variable. Without --root, --vault, or either variable, Vulcan walks up \
+from the current directory (without leaving the Git work tree or climbing into your home \
+directory) to the first `.vulcan.toml` pointer or `.vulcan/` directory, then tries the \
+`docs_dir` of an enclosing MkDocs project, then the current directory. `vulcan init` does not \
+adopt an ancestor `.vulcan/` vault."
+    )]
+    pub root: Option<PathBuf>,
+
+    #[arg(
+        short = 'C',
+        long = "directory",
+        global = true,
+        value_name = "DIR",
+        help = "Run as if Vulcan was started in DIR",
+        long_help = "Run as if Vulcan was started in DIR, like `git -C`: relative paths resolve \
+from DIR and, without --root or --vault, the vault is discovered from DIR. An explicit -C \
+ignores VULCAN_ROOT and VULCAN_VAULT. Repeated -C options each apply relative to the previous one."
+    )]
+    pub directory: Vec<PathBuf>,
 
     #[arg(
         long,

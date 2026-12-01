@@ -16,10 +16,10 @@ fi
 if command -v hyperfine >/dev/null 2>&1; then
   hyperfine \
     --warmup 1 \
-    "$BIN --vault \"$VAULT_PATH\" scan --full" \
-    "$BIN --vault \"$VAULT_PATH\" scan"
+    "$BIN --root \"$VAULT_PATH\" scan --full" \
+    "$BIN --root \"$VAULT_PATH\" scan"
 else
   echo "hyperfine not found; falling back to time(1)" >&2
-  time "$BIN" --vault "$VAULT_PATH" scan --full
-  time "$BIN" --vault "$VAULT_PATH" scan
+  time "$BIN" --root "$VAULT_PATH" scan --full
+  time "$BIN" --root "$VAULT_PATH" scan
 fi

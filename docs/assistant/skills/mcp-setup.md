@@ -88,6 +88,6 @@ debugging, and which tools a connection sees (its permission profile).
 ## Example Moves
 
 - Initialize `personal-chatgpt`, run it, inspect the resulting connection, and revoke it without touching the vault.
-- Add Vulcan to Claude Code over stdio with `claude mcp add vulcan -- vulcan --vault <path> mcp --permissions <profile>`, or to claude.ai as a custom connector at the named remote's public MCP URL.
+- Add Vulcan to Claude Code over stdio with `claude mcp add vulcan -- vulcan --root <path> mcp --permissions <profile>`, or to claude.ai as a custom connector at the named remote's public MCP URL.
 - Debug why `tools/list` does not include a skill command under the selected profile.
 - Compare `vulcan --permissions <profile> describe --format mcp` output against the live MCP registry.

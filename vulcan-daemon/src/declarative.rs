@@ -457,7 +457,7 @@ fn remote_items(
             }
             if local_profile_defined(&paths, &exposed.ceiling_profile) {
                 notes.push(format!(
-                    "ceiling `{0}` is defined in {1}'s config.local.toml; `vulcan --vault {2} config permissions profile move {0}` moves it to daemon.toml",
+                    "ceiling `{0}` is defined in {1}'s config.local.toml; `vulcan --root {2} config permissions profile move {0}` moves it to daemon.toml",
                     exposed.ceiling_profile,
                     wiki.id,
                     wiki.path.display()

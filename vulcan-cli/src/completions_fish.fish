@@ -24,21 +24,22 @@ function __fish_vulcan_completion_prefix_args
     while test $i -le (count $words)
         set -l word $words[$i]
         switch $word
-            case '--vault' '--output' '--refresh' '--fields' '--provider' '--permissions' '--limit' '--offset' '--color'
+            case '--vault' '--root' '-C' '--directory' '--output' '--refresh' '--fields' '--provider' '--permissions' '--limit' '--offset' '--color'
                 set -l next (math $i + 1)
                 if test $next -le (count $words)
                     set args $args $word
-                    if test "$word" = "--vault"
+                    if contains -- $word --root -C --directory
                         set args $args (__fish_vulcan_expand_leading_tilde $words[$next])
                     else
                         set args $args $words[$next]
                     end
                 end
                 set i (math $i + 2)
-            case '--vault=*' '--output=*' '--refresh=*' '--fields=*' '--provider=*' '--permissions=*' '--limit=*' '--offset=*' '--color=*'
-                if string match -q -- '--vault=*' "$word"
-                    set -l value (string replace -r '^--vault=' '' -- "$word")
-                    set args $args --vault=(__fish_vulcan_expand_leading_tilde $value)
+            case '--vault=*' '--root=*' '--directory=*' '-C?*' '--output=*' '--refresh=*' '--fields=*' '--provider=*' '--permissions=*' '--limit=*' '--offset=*' '--color=*'
+                if string match -qr -- '^(--root=|--directory=|-C)' "$word"
+                    set -l flag (string match -r -- '^(--root=|--directory=|-C)' "$word")[1]
+                    set -l value (string replace -r '^(--root=|--directory=|-C)' '' -- "$word")
+                    set args $args $flag(__fish_vulcan_expand_leading_tilde $value)
                 else
                     set args $args $word
                 end
@@ -154,7 +155,7 @@ function __fish_vulcan_named_completion_context
         printf '%s\n' plugin
     else if string match -q '* saved *' "$joined"; and contains -- $previous show delete run
         printf '%s\n' saved-report
-    else if string match -q '* automation run *' "$joined"; and not string match -q -- '-*' (commandline -ct); and not contains -- $previous --vault --output --refresh --fields --provider --permissions --limit --offset --color
+    else if string match -q '* automation run *' "$joined"; and not string match -q -- '-*' (commandline -ct); and not contains -- $previous --vault --root -C --directory --output --refresh --fields --provider --permissions --limit --offset --color
         printf '%s\n' saved-report
     else if string match -q '* template *' "$joined"; and contains -- $previous show insert preview
         printf '%s\n' template

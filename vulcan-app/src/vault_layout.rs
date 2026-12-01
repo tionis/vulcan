@@ -98,7 +98,7 @@ fn mkdocs_hints(
             .display()
             .to_string();
         hints.push(format!(
-            "this vault is the MkDocs project root, but MkDocs only builds `{docs_dir}/`; use `--vault {docs_dir}` or run Vulcan from inside `{docs_dir}/` to scope indexing to the site content"
+            "this vault is the MkDocs project root, but MkDocs only builds `{docs_dir}/`; use `--root {docs_dir}` or run Vulcan from inside `{docs_dir}/` to scope indexing to the site content"
         ));
     }
     hints
@@ -278,7 +278,7 @@ mod tests {
         let mkdocs = report.mkdocs.expect("mkdocs layout");
         assert!(!mkdocs.vault_is_docs_dir);
         assert_eq!(report.hints.len(), 1);
-        assert!(report.hints[0].contains("--vault content"));
+        assert!(report.hints[0].contains("--root content"));
     }
 
     #[test]

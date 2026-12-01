@@ -7,14 +7,14 @@ _vulcan_completion_prefix_args() {
     while (( i <= ${#words} )); do
         word="${words[i]}"
         case "$word" in
-            --vault|--output|--refresh|--fields|--provider|--permissions|--limit|--offset|--color)
+            --vault|--root|-C|--directory|--output|--refresh|--fields|--provider|--permissions|--limit|--offset|--color)
                 args+=("$word")
                 if (( i + 1 <= ${#words} )); then
                     args+=("${words[i+1]}")
                 fi
                 (( i += 2 ))
                 ;;
-            --vault=*|--output=*|--refresh=*|--fields=*|--provider=*|--permissions=*|--limit=*|--offset=*|--color=*)
+            --vault=*|--root=*|--directory=*|-C?*|--output=*|--refresh=*|--fields=*|--provider=*|--permissions=*|--limit=*|--offset=*|--color=*)
                 args+=("$word")
                 (( i += 1 ))
                 ;;

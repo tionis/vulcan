@@ -3,8 +3,8 @@
 Vulcan works against an Obsidian vault or any plain Markdown directory. Start by initializing `.vulcan/` state, then scan the vault into the rebuildable SQLite cache:
 
 ```sh
-vulcan --vault ~/notes index init
-vulcan --vault ~/notes index scan
+vulcan --root ~/notes index init
+vulcan --root ~/notes index scan
 ```
 
 Core workflows:

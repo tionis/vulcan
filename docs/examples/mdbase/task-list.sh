@@ -14,7 +14,7 @@ case $status in
         exit 2
         ;;
 esac
-exec "$vulcan" --vault "$vault" mdbase query "types: [task]
+exec "$vulcan" --root "$vault" mdbase query "types: [task]
 where: 'status == \"$status\"'
 order_by: [{field: title}]
 select: [title]"

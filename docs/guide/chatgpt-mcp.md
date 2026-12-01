@@ -15,13 +15,13 @@ Recommended setup:
 
    ```sh
    vulcan vault add personal /path/to/vault
-   vulcan --vault /path/to/vault mcp remote init personal-chatgpt \
+   vulcan --root /path/to/vault mcp remote init personal-chatgpt \
      --public-url https://wiki.example.com/mcp \
      --identity https://example.com/ \
      --ceiling-profile daily-wiki-agent \
      --default-profile daily-wiki-agent \
      --dry-run
-   vulcan --vault /path/to/vault mcp remote init personal-chatgpt \
+   vulcan --root /path/to/vault mcp remote init personal-chatgpt \
      --public-url https://wiki.example.com/mcp \
      --identity https://example.com/ \
      --ceiling-profile daily-wiki-agent \

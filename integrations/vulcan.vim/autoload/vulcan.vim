@@ -430,7 +430,7 @@ enddef
 def Terminal(args: list<string>)
   var width = float2nr(&columns * config.popup.width)
   var height = float2nr(&lines * config.popup.height)
-  var command = [config.binary, '--vault', VaultRoot()] + args
+  var command = [config.binary, '--root', VaultRoot()] + args
   var buffer = term_start(command, {hidden: true, term_finish: 'close', term_cols: width, term_rows: height})
   popup_create(buffer, {minwidth: width, minheight: height, border: []})
 enddef

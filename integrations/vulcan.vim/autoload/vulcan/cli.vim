@@ -21,11 +21,11 @@ export def Decode(text: string): list<any>
   return values
 enddef
 
-# Run `vulcan --vault <root> --output json <args...>`; `Callback` gets the
+# Run `vulcan --root <root> --output json <args...>`; `Callback` gets the
 # decoded values and an error message (empty on success).
 export def Json(args: list<string>, Callback: func(list<any>, string), root: string = '')
   var vault = root->empty() ? vulcan.VaultRoot() : root
-  var command = [vulcan.config.binary, '--vault', vault, '--output', 'json'] + args
+  var command = [vulcan.config.binary, '--root', vault, '--output', 'json'] + args
   var state = {out: [], err: [], code: -1, closed: false, done: false}
   var Finish = () => {
     if !state.closed || state.code < 0 || state.done

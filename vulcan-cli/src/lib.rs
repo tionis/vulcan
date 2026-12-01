@@ -4677,18 +4677,7 @@ fn command_index_for_alias_expansion(args: &[OsString]) -> Option<usize> {
     let mut index = 1;
     while index < args.len() {
         let rendered = args[index].to_string_lossy();
-        let takes_value = matches!(
-            rendered.as_ref(),
-            "--vault"
-                | "--output"
-                | "--refresh"
-                | "--fields"
-                | "--provider"
-                | "--permissions"
-                | "--limit"
-                | "--offset"
-                | "--color"
-        );
+        let takes_value = takes_global_value(&rendered);
         let is_global_flag = takes_value
             || matches!(
                 rendered.as_ref(),
@@ -4699,7 +4688,10 @@ fn command_index_for_alias_expansion(args: &[OsString]) -> Option<usize> {
             index += 2;
             continue;
         }
-        if rendered.starts_with("--vault=")
+        if (rendered.starts_with("-C") && rendered.len() > 2)
+            || rendered.starts_with("--vault=")
+            || rendered.starts_with("--root=")
+            || rendered.starts_with("--directory=")
             || rendered.starts_with("--output=")
             || rendered.starts_with("--refresh=")
             || rendered.starts_with("--fields=")
@@ -4721,28 +4713,94 @@ fn command_index_for_alias_expansion(args: &[OsString]) -> Option<usize> {
     None
 }
 
+/// Best-effort vault root for alias expansion, which runs before clap parses
+/// the arguments; it mirrors `Cli::vault_selection` and `-C` handling.
 fn extract_vault_root_from_args(args: &[OsString]) -> PathBuf {
+    let mut current = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut changed_directory = false;
+    let mut selection = None;
     let mut index = 1;
     while index < args.len() {
         let rendered = args[index].to_string_lossy();
-        if rendered == "--vault" {
-            if let Some(path) = args.get(index + 1) {
-                return named_vault_root(PathBuf::from(path));
+        let (flag, inline) = match rendered.split_once('=') {
+            Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_string())),
+            _ => (rendered.as_ref(), None),
+        };
+        let attached_directory = flag
+            .strip_prefix("-C")
+            .filter(|value| !value.is_empty() && !flag.starts_with("--"));
+        let value = || {
+            inline.clone().or_else(|| {
+                args.get(index + 1)
+                    .map(|v| v.to_string_lossy().into_owned())
+            })
+        };
+        match (flag, attached_directory) {
+            (_, Some(directory)) => {
+                current = join_directory(&current, Path::new(directory));
+                changed_directory = true;
             }
-            break;
+            ("-C" | "--directory", None) => {
+                if let Some(directory) = value() {
+                    current = join_directory(&current, Path::new(&directory));
+                    changed_directory = true;
+                }
+            }
+            ("--root", None) => {
+                selection = value().map(|root| VaultSelection::Root(PathBuf::from(root)));
+            }
+            ("--vault", None) => selection = value().map(VaultSelection::Registered),
+            _ => {}
         }
-        if let Some(path) = rendered.strip_prefix("--vault=") {
-            return named_vault_root(PathBuf::from(path));
+        if inline.is_none() && attached_directory.is_none() && takes_global_value(flag) {
+            index += 1;
         }
         index += 1;
     }
-    if let Some(path) = std::env::var_os("VULCAN_VAULT").filter(|path| !path.is_empty()) {
-        return named_vault_root(PathBuf::from(path));
+    if selection.is_none() && !changed_directory {
+        selection = vault_selection_from_env(
+            std::env::var_os("VULCAN_ROOT"),
+            std::env::var_os("VULCAN_VAULT"),
+        )
+        .ok()
+        .flatten();
     }
-    let current = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    // Alias expansion is best-effort; an invalid pointer is reported later by
-    // regular vault resolution.
-    discover_vault_root(&current).map_or(current, |discovery| discovery.root)
+    match selection {
+        Some(VaultSelection::Root(root)) => {
+            let root = expand_home_path(&root).unwrap_or(root);
+            named_vault_root(join_directory(&current, &root))
+        }
+        Some(VaultSelection::Registered(name)) => {
+            registered_vault_root(&name).map_or_else(|_| current.clone(), named_vault_root)
+        }
+        // Alias expansion is best-effort; an invalid pointer is reported later
+        // by regular vault resolution.
+        None => discover_vault_root(&current).map_or(current, |discovery| discovery.root),
+    }
+}
+
+fn join_directory(current: &Path, directory: &Path) -> PathBuf {
+    let directory = expand_home_path(directory).unwrap_or_else(|| directory.to_path_buf());
+    current.join(directory)
+}
+
+/// Global options that take a separate value argument.
+fn takes_global_value(flag: &str) -> bool {
+    matches!(
+        flag,
+        "--vault"
+            | "--root"
+            | "-C"
+            | "--directory"
+            | "--output"
+            | "--refresh"
+            | "--fields"
+            | "--provider"
+            | "--permissions"
+            | "--limit"
+            | "--offset"
+            | "--color"
+    )
 }
 
 /// Best-effort pointer resolution for an explicitly named vault during alias
@@ -4867,6 +4925,7 @@ where
         return Ok(());
     }
     let cli = Cli::from_arg_matches(&matches).map_err(|error| CliError::clap(&error))?;
+    change_directories(&cli.directory)?;
     vulcan_app::daemon_config_file::allow_managed_edits(cli.force_local_edit);
     let result = if command_allows_template_prompts(&cli.command)
         && template_prompt::interactive_prompts_available()
@@ -5030,7 +5089,7 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
     // The language server owns stdout and finds its vault from the client's
     // workspace unless one is named, so it skips the shared auto-refresh.
     if let Command::Lsp = cli.command {
-        let vault = cli.vault.as_deref().map(resolve_vault_root).transpose()?;
+        let vault = cli.explicit_vault_root()?;
         return vulcan_lsp::run_stdio(&vulcan_lsp::LspOptions {
             vault,
             permissions: cli.permissions.clone(),
@@ -10233,11 +10292,36 @@ fn print_automation_run_report(
 }
 
 impl Cli {
-    /// Resolves the vault root for this invocation: the explicit `--vault` /
-    /// `VULCAN_VAULT` value, otherwise discovery from the current directory.
+    /// How this invocation names its vault: `--root`, then `--vault`, then
+    /// (unless `-C` was given) `VULCAN_ROOT` or `VULCAN_VAULT`.
+    pub(crate) fn vault_selection(&self) -> Result<Option<VaultSelection>, CliError> {
+        if let Some(root) = &self.root {
+            return Ok(Some(VaultSelection::Root(root.clone())));
+        }
+        if let Some(name) = &self.vault {
+            return Ok(Some(VaultSelection::Registered(name.clone())));
+        }
+        if !self.directory.is_empty() {
+            return Ok(None);
+        }
+        vault_selection_from_env(
+            std::env::var_os("VULCAN_ROOT"),
+            std::env::var_os("VULCAN_VAULT"),
+        )
+    }
+
+    /// The vault root this invocation names explicitly, if any, before
+    /// `.vulcan.toml` pointer resolution.
+    pub(crate) fn explicit_vault_root(&self) -> Result<Option<PathBuf>, CliError> {
+        self.vault_selection()?
+            .map(|selection| selection.root())
+            .transpose()
+    }
+
+    /// Resolves the vault root for this invocation: the explicit `--root` /
+    /// `--vault` selection, otherwise discovery from the current directory.
     pub(crate) fn vault_discovery(&self) -> Result<VaultRootDiscovery, CliError> {
-        if let Some(vault) = &self.vault {
-            let vault = resolve_vault_root(vault)?;
+        if let Some(vault) = self.explicit_vault_root()? {
             return resolve_named_vault(&vault).map_err(CliError::operation);
         }
         let current = std::env::current_dir().map_err(|error| CliError::io(&error))?;
@@ -10259,6 +10343,92 @@ impl Cli {
     pub(crate) fn vault_root(&self) -> Result<PathBuf, CliError> {
         self.vault_discovery().map(|discovery| discovery.root)
     }
+}
+
+/// A vault named on the command line or in the environment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum VaultSelection {
+    /// A directory used as the vault root (`--root`, `VULCAN_ROOT`).
+    Root(PathBuf),
+    /// A vault ID in this device's registry (`--vault`, `VULCAN_VAULT`).
+    Registered(String),
+}
+
+impl VaultSelection {
+    fn root(&self) -> Result<PathBuf, CliError> {
+        match self {
+            Self::Root(path) => resolve_vault_root(path),
+            Self::Registered(name) => registered_vault_root(name),
+        }
+    }
+}
+
+fn vault_selection_from_env(
+    root: Option<OsString>,
+    vault: Option<OsString>,
+) -> Result<Option<VaultSelection>, CliError> {
+    let root = root.filter(|value| !value.is_empty());
+    let vault = vault.filter(|value| !value.is_empty());
+    match (root, vault) {
+        (Some(_), Some(_)) => Err(CliError::operation(
+            "VULCAN_ROOT and VULCAN_VAULT are both set; unset one, or pass --root or --vault",
+        )),
+        (Some(root), None) => Ok(Some(VaultSelection::Root(PathBuf::from(root)))),
+        (None, Some(name)) => Ok(Some(VaultSelection::Registered(
+            name.to_string_lossy().into_owned(),
+        ))),
+        (None, None) => Ok(None),
+    }
+}
+
+/// Looks up a registered vault by ID in this device's registry.
+pub(crate) fn registered_vault_root(name: &str) -> Result<PathBuf, CliError> {
+    let registry =
+        vulcan_daemon::registry::WikiRegistry::user_default().map_err(CliError::operation)?;
+    registered_vault_root_in(&registry, name)
+}
+
+fn registered_vault_root_in(
+    registry: &vulcan_daemon::registry::WikiRegistry,
+    name: &str,
+) -> Result<PathBuf, CliError> {
+    let vaults = registry.load().map_err(CliError::operation)?.vaults;
+    if let Some(registration) = vaults.iter().find(|wiki| wiki.id.as_str() == name) {
+        return Ok(registration.path.clone());
+    }
+    let mut message = format!("no registered vault `{name}`");
+    if Path::new(name).is_dir() {
+        message.push_str("; it is a directory here: pass it with --root, or run from it with -C");
+    } else if name.contains(['/', '\\']) || name.starts_with(['.', '~']) {
+        message.push_str("; --vault takes a registered vault ID, --root takes a directory");
+    }
+    if vaults.is_empty() {
+        message.push_str(" (no vaults are registered; see `vulcan vault add`)");
+    } else {
+        let ids = vaults
+            .iter()
+            .map(|wiki| wiki.id.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        message.push_str(" (registered: ");
+        message.push_str(&ids);
+        message.push(')');
+    }
+    Err(CliError::operation(message))
+}
+
+/// Applies `-C` options in order, like `git -C`.
+fn change_directories(directories: &[PathBuf]) -> Result<(), CliError> {
+    for directory in directories {
+        let target = expand_home_path(directory).unwrap_or_else(|| directory.clone());
+        std::env::set_current_dir(&target).map_err(|error| {
+            CliError::operation(format!(
+                "cannot change to directory {}: {error}",
+                target.display()
+            ))
+        })?;
+    }
+    Ok(())
 }
 
 fn resolve_vault_root(vault: &Path) -> Result<PathBuf, CliError> {

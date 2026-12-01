@@ -102,7 +102,7 @@ For model migration benchmarks on a large vault:
 Linux `perf` example:
 
 ```bash
-perf record --call-graph dwarf ./target/release/vulcan --vault ~/path/to/vault scan --full
+perf record --call-graph dwarf ./target/release/vulcan --root ~/path/to/vault scan --full
 perf report
 ```
 

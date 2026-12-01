@@ -63,7 +63,7 @@ fn tasks_edit_authorizes_read_write_and_execution_before_launch() {
     Command::cargo_bin("vulcan")
         .unwrap()
         .args([
-            "--vault",
+            "--root",
             root.to_str().unwrap(),
             "tasks",
             "add",
@@ -81,7 +81,7 @@ fn tasks_edit_authorizes_read_write_and_execution_before_launch() {
             .env_remove("VISUAL")
             .env("EDITOR", &editor)
             .args([
-                "--vault",
+                "--root",
                 root.to_str().unwrap(),
                 "--permissions",
                 profile,
@@ -99,7 +99,7 @@ fn tasks_edit_authorizes_read_write_and_execution_before_launch() {
         .env_remove("VISUAL")
         .env("EDITOR", &editor)
         .args([
-            "--vault",
+            "--root",
             root.to_str().unwrap(),
             "--permissions",
             "allowed",
@@ -142,7 +142,7 @@ fn task_cli_collection_constraints_require_full_dependency_authority() {
         for dry_run in [true, false] {
             let mut cmd = Command::cargo_bin("vulcan").unwrap();
             cmd.args([
-                "--vault",
+                "--root",
                 root.to_str().unwrap(),
                 "--permissions",
                 "scoped",
@@ -187,7 +187,7 @@ fn task_cli_readable_controls_do_not_grant_hidden_note_authority() {
     let root = dir.path();
     Command::cargo_bin("vulcan")
         .unwrap()
-        .args(["--vault", root.to_str().unwrap(), "agent", "install"])
+        .args(["--root", root.to_str().unwrap(), "agent", "install"])
         .assert()
         .success();
     let installed =
@@ -201,7 +201,7 @@ fn task_cli_readable_controls_do_not_grant_hidden_note_authority() {
     Command::cargo_bin("vulcan")
         .unwrap()
         .args([
-            "--vault",
+            "--root",
             root.to_str().unwrap(),
             "tasks",
             "add",
@@ -232,7 +232,7 @@ fn task_cli_readable_controls_do_not_grant_hidden_note_authority() {
         for args in &commands {
             let mut cmd = Command::cargo_bin("vulcan").unwrap();
             cmd.args([
-                "--vault",
+                "--root",
                 root.to_str().unwrap(),
                 "--permissions",
                 "scoped",
@@ -262,7 +262,7 @@ fn task_cli_readable_controls_do_not_grant_hidden_note_authority() {
     Command::cargo_bin("vulcan")
         .unwrap()
         .args([
-            "--vault",
+            "--root",
             root.to_str().unwrap(),
             "--permissions",
             "scoped",
@@ -314,7 +314,7 @@ fn task_cli_mutations_preserve_selected_routing_authority() {
             for args in &commands {
                 let mut cmd = Command::cargo_bin("vulcan").unwrap();
                 cmd.args([
-                    "--vault",
+                    "--root",
                     root.to_str().unwrap(),
                     "--permissions",
                     "scoped",
@@ -496,12 +496,7 @@ fn sync_run_defaults_to_a_compact_result_and_keeps_durable_progress_opt_in() {
         command
             .env("XDG_CONFIG_HOME", &config_home)
             .env("XDG_STATE_HOME", &state_home)
-            .args([
-                "--vault",
-                vault.to_str().expect("vault path"),
-                "sync",
-                "run",
-            ])
+            .args(["--root", vault.to_str().expect("vault path"), "sync", "run"])
             .args(extra);
         command.output().expect("sync command should run")
     };
@@ -559,7 +554,7 @@ fn sync_device_list_shows_shared_name_and_full_id() {
     let device_id = "vdev1_222222222222222222222222222222222222222222222222222a";
     let run = |args: &[&str]| {
         ProcessCommand::new(assert_cmd::cargo::cargo_bin("vulcan"))
-            .args(["--vault", vault.to_str().expect("vault path")])
+            .args(["--root", vault.to_str().expect("vault path")])
             .args(args)
             .output()
             .expect("vulcan command")
@@ -972,7 +967,7 @@ impl McpSession {
         command
             .envs(env.iter().copied())
             .env("VULCAN_FIXED_NOW", fixed_now)
-            .args(["--vault", vault_root.to_str().expect("utf-8"), "mcp"])
+            .args(["--root", vault_root.to_str().expect("utf-8"), "mcp"])
             .args(extra_args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1067,7 +1062,7 @@ fn start_mcp_session_with_xdg(
     command
         .env("VULCAN_FIXED_NOW", FIXED_NOW)
         .env("XDG_CONFIG_HOME", config_home)
-        .args(["--vault", vault_root.to_str().expect("utf-8"), "mcp"])
+        .args(["--root", vault_root.to_str().expect("utf-8"), "mcp"])
         .args(extra_args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1117,7 +1112,7 @@ impl McpHttpSession {
         command
             .envs(env.iter().copied())
             .env("VULCAN_FIXED_NOW", FIXED_NOW)
-            .args(["--vault", vault_root.to_str().expect("utf-8"), "mcp"])
+            .args(["--root", vault_root.to_str().expect("utf-8"), "mcp"])
             .args([
                 "--transport",
                 "http",
@@ -1481,12 +1476,12 @@ fn cargo_vulcan_with_xdg_config(config_home: &str) -> Command {
 
 fn trust_and_scan_vault(config_home: &str, vault_root: &str) {
     cargo_vulcan_with_xdg_config(config_home)
-        .args(["--vault", vault_root, "trust", "add"])
+        .args(["--root", vault_root, "trust", "add"])
         .assert()
         .success();
 
     cargo_vulcan_with_xdg_config(config_home)
-        .args(["--vault", vault_root, "index", "scan", "--full"])
+        .args(["--root", vault_root, "index", "scan", "--full"])
         .assert()
         .success();
 }
@@ -1593,7 +1588,10 @@ fn mkdocs_site_fixture(root: &Path) -> PathBuf {
 
 fn vulcan_in(directory: &Path) -> Command {
     let mut command = Command::cargo_bin("vulcan").expect("binary should build");
-    command.current_dir(directory).env_remove("VULCAN_VAULT");
+    command
+        .current_dir(directory)
+        .env_remove("VULCAN_VAULT")
+        .env_remove("VULCAN_ROOT");
     command
 }
 
@@ -1683,7 +1681,7 @@ fn vault_discovery_prefers_explicit_vaults_and_nearest_vulcan_directory() {
     fs::create_dir_all(&other).expect("other directory");
     let from_environment = parse_stdout_json(
         &vulcan_in(&other)
-            .env("VULCAN_VAULT", &vault)
+            .env("VULCAN_ROOT", &vault)
             .args(["--output", "json", "status"])
             .assert()
             .success(),
@@ -1741,7 +1739,7 @@ fn repository_pointer_is_written_by_init_and_followed_by_discovery_and_clone() {
     ] {
         let mut command = vulcan_in(&directory);
         if let Some(vault) = vault {
-            command.arg("--vault").arg(vault);
+            command.arg("--root").arg(vault);
         }
         let status = parse_stdout_json(
             &command
@@ -1765,6 +1763,7 @@ fn repository_pointer_is_written_by_init_and_followed_by_discovery_and_clone() {
     let cloned = parse_stdout_json(
         &cargo_vulcan_with_xdg_config(config_home.to_str().expect("config path"))
             .env_remove("VULCAN_VAULT")
+            .env_remove("VULCAN_ROOT")
             .args([
                 "--output",
                 "json",
@@ -1839,12 +1838,110 @@ fn nested_vault_git_commands_stay_scoped_to_the_vault() {
 }
 
 #[test]
+fn vault_selection_flags_pick_registered_vaults_roots_and_directories() {
+    let temp = TempDir::new().expect("temporary directory");
+    let config_home = temp.path().join("config");
+    fs::create_dir_all(&config_home).expect("config home");
+    let notes = temp.path().join("notes");
+    fs::create_dir_all(notes.join("Projects")).expect("notes");
+    let elsewhere = temp.path().join("elsewhere");
+    fs::create_dir_all(&elsewhere).expect("elsewhere");
+    let vulcan = |directory: &Path| {
+        let mut command = vulcan_in(directory);
+        command
+            .env("XDG_CONFIG_HOME", &config_home)
+            .env("XDG_STATE_HOME", temp.path().join("state"))
+            .env("XDG_DATA_HOME", temp.path().join("data"));
+        command
+    };
+    vulcan(&notes)
+        .args(["init", "--no-import"])
+        .assert()
+        .success();
+    vulcan(temp.path())
+        .args(["vault", "add", "notes"])
+        .arg(&notes)
+        .arg("--no-sync")
+        .assert()
+        .success();
+    let canonical = fs::canonicalize(&notes).expect("canonical notes");
+    let root_of = |command: &mut Command| {
+        let status = parse_stdout_json(
+            &command
+                .args(["--output", "json", "status"])
+                .assert()
+                .success(),
+        );
+        fs::canonicalize(status["vault_root"].as_str().expect("root")).expect("root")
+    };
+
+    // --vault names a registered vault from anywhere, as does VULCAN_VAULT.
+    assert_eq!(
+        root_of(vulcan(&elsewhere).args(["--vault", "notes"])),
+        canonical
+    );
+    assert_eq!(
+        root_of(vulcan(&elsewhere).env("VULCAN_VAULT", "notes")),
+        canonical
+    );
+    // --root names the directory itself; -C discovers the vault from a subfolder.
+    assert_eq!(
+        root_of(vulcan(&elsewhere).arg("--root").arg(&notes)),
+        canonical
+    );
+    assert_eq!(
+        root_of(vulcan(&elsewhere).arg("-C").arg(notes.join("Projects"))),
+        canonical
+    );
+    // An explicit -C ignores the environment's vault selection.
+    assert_eq!(
+        root_of(
+            vulcan(&notes)
+                .env("VULCAN_ROOT", &elsewhere)
+                .arg("-C")
+                .arg(notes.join("Projects"))
+        ),
+        canonical
+    );
+    // -C makes relative paths resolve from the named directory.
+    vulcan(temp.path())
+        .args(["-C", "elsewhere", "--root", "../notes", "status"])
+        .assert()
+        .success();
+
+    vulcan(&elsewhere)
+        .args(["--vault", "missing", "status"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("no registered vault `missing`"))
+        .stderr(predicate::str::contains("registered: notes"));
+    vulcan(temp.path())
+        .args(["--vault", "elsewhere", "status"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("pass it with --root"));
+    vulcan(&elsewhere)
+        .args(["--vault", "notes", "--root", "."])
+        .arg("status")
+        .assert()
+        .failure();
+    vulcan(&elsewhere)
+        .env("VULCAN_VAULT", "notes")
+        .env("VULCAN_ROOT", &notes)
+        .arg("status")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("both set"));
+}
+
+#[test]
 fn global_options_without_a_subcommand_show_root_help() {
     let temp = TempDir::new().expect("temporary directory");
     for args in [
         vec![],
+        vec!["--root", "missing-wiki"],
+        vec!["--root=missing-wiki", "--quiet"],
         vec!["--vault", "missing-wiki"],
-        vec!["--vault=missing-wiki", "--quiet"],
     ] {
         Command::cargo_bin("vulcan")
             .expect("binary should build")
@@ -1853,7 +1950,7 @@ fn global_options_without_a_subcommand_show_root_help() {
             .assert()
             .success()
             .stdout(
-                predicate::str::contains("Usage:").and(predicate::str::contains("--vault <VAULT>")),
+                predicate::str::contains("Usage:").and(predicate::str::contains("--vault <NAME>")),
             )
             .stderr(predicate::str::is_empty());
     }
@@ -1863,9 +1960,9 @@ fn global_options_without_a_subcommand_show_root_help() {
 #[test]
 fn missing_subcommands_and_invalid_global_options_remain_errors() {
     for args in [
-        vec!["--vault"],
-        vec!["--vault", "missing-wiki", "note"],
-        vec!["--vault", "missing-wiki", "--unknown-option"],
+        vec!["--root"],
+        vec!["--root", "missing-wiki", "note"],
+        vec!["--root", "missing-wiki", "--unknown-option"],
     ] {
         Command::cargo_bin("vulcan")
             .expect("binary should build")
@@ -1881,7 +1978,9 @@ fn help_mentions_global_flags_and_core_commands() {
     let mut command = Command::cargo_bin("vulcan").expect("binary should build");
 
     command.arg("--help").assert().success().stdout(
-        predicate::str::contains("--vault <VAULT>")
+        predicate::str::contains("--vault <NAME>")
+            .and(predicate::str::contains("--root <DIR>"))
+            .and(predicate::str::contains("-C, --directory <DIR>"))
             .and(predicate::str::contains("--output <OUTPUT>"))
             .and(predicate::str::contains("--refresh <REFRESH>"))
             .and(predicate::str::contains("--verbose"))
@@ -2192,7 +2291,7 @@ fn plugin_list_and_enable_disable_round_trip() {
     let list_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -2213,7 +2312,7 @@ fn plugin_list_and_enable_disable_round_trip() {
 
     Command::cargo_bin("vulcan")
         .expect("binary should build")
-        .args(["--vault", &vault_root_str, "plugin", "enable", "lint"])
+        .args(["--root", &vault_root_str, "plugin", "enable", "lint"])
         .assert()
         .success()
         .stdout(predicate::str::contains("Enabled plugin lint"));
@@ -2226,7 +2325,7 @@ fn plugin_list_and_enable_disable_round_trip() {
     let disable_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -2255,7 +2354,7 @@ fn custom_tool_commands_round_trip() {
     cargo_vulcan_fixed_now()
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "agent",
             "install",
@@ -2267,7 +2366,7 @@ fn custom_tool_commands_round_trip() {
     let list_before_assert = cargo_vulcan_fixed_now()
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -2289,7 +2388,7 @@ fn custom_tool_commands_round_trip() {
     let show_assert = cargo_vulcan_fixed_now()
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -2310,14 +2409,14 @@ fn custom_tool_commands_round_trip() {
 
     cargo_vulcan_fixed_now()
         .env("XDG_CONFIG_HOME", &config_home)
-        .args(["--vault", &vault_root_str, "trust", "add"])
+        .args(["--root", &vault_root_str, "trust", "add"])
         .assert()
         .success();
 
     let list_after_assert = cargo_vulcan_fixed_now()
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -2338,7 +2437,7 @@ fn custom_tool_commands_round_trip() {
     let run_assert = cargo_vulcan_fixed_now()
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -2408,7 +2507,7 @@ Echo docs for the JS runtime test.
 
     let assert = cargo_vulcan_with_xdg_config(&config_home_str)
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -2493,7 +2592,7 @@ metadata:
 
     let run_assert = cargo_vulcan_with_xdg_config(&config_home_str)
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -2558,7 +2657,7 @@ metadata:
 
     cargo_vulcan_with_xdg_config(&config_home_str)
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "tool",
             "run",
@@ -2597,7 +2696,7 @@ fn customjs_settings_import_and_class_listing() {
         .to_string();
     Command::cargo_bin("vulcan")
         .expect("binary should build")
-        .args(["--vault", &vault, "config", "import", "customjs", "--apply"])
+        .args(["--root", &vault, "config", "import", "customjs", "--apply"])
         .assert()
         .success();
     run_scan(&vault_root);
@@ -2605,7 +2704,7 @@ fn customjs_settings_import_and_class_listing() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault", &vault, "--output", "json", "plugin", "customjs", "list",
+            "--root", &vault, "--output", "json", "plugin", "customjs", "list",
         ])
         .assert()
         .success();
@@ -2640,7 +2739,7 @@ fn numerals_import_eval_and_apply_round_trip() {
         .to_string();
     Command::cargo_bin("vulcan")
         .expect("binary should build")
-        .args(["--vault", &vault, "config", "import", "numerals", "--apply"])
+        .args(["--root", &vault, "config", "import", "numerals", "--apply"])
         .assert()
         .success();
     run_scan(&vault_root);
@@ -2649,7 +2748,7 @@ fn numerals_import_eval_and_apply_round_trip() {
         &Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault", &vault, "--output", "json", "numerals", "eval", "Bill",
+                "--root", &vault, "--output", "json", "numerals", "eval", "Bill",
             ])
             .assert()
             .success(),
@@ -2668,7 +2767,7 @@ fn numerals_import_eval_and_apply_round_trip() {
         &Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 &vault,
                 "--output",
                 "json",
@@ -2693,7 +2792,7 @@ fn numerals_import_eval_and_apply_round_trip() {
 
     Command::cargo_bin("vulcan")
         .expect("binary should build")
-        .args(["--vault", &vault, "numerals", "apply", "Bill"])
+        .args(["--root", &vault, "numerals", "apply", "Bill"])
         .assert()
         .success();
     assert!(fs::read_to_string(vault_root.join("Bill.md"))
@@ -2722,7 +2821,7 @@ fn metabind_list_set_and_apply_round_trip() {
     let list = parse_stdout_json(
         &vulcan()
             .args([
-                "--vault", &vault, "--output", "json", "metabind", "list", "Hero",
+                "--root", &vault, "--output", "json", "metabind", "list", "Hero",
             ])
             .assert()
             .success(),
@@ -2737,14 +2836,14 @@ fn metabind_list_set_and_apply_round_trip() {
     );
 
     vulcan()
-        .args(["--vault", &vault, "metabind", "set", "Hero", "level", "9"])
+        .args(["--root", &vault, "metabind", "set", "Hero", "level", "9"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("between 1 and 5"));
     let dry_run = parse_stdout_json(
         &vulcan()
             .args([
-                "--vault",
+                "--root",
                 &vault,
                 "--output",
                 "json",
@@ -2765,11 +2864,11 @@ fn metabind_list_set_and_apply_round_trip() {
     );
 
     vulcan()
-        .args(["--vault", &vault, "metabind", "set", "Hero", "level", "4"])
+        .args(["--root", &vault, "metabind", "set", "Hero", "level", "4"])
         .assert()
         .success();
     vulcan()
-        .args(["--vault", &vault, "metabind", "apply", "Hero"])
+        .args(["--root", &vault, "metabind", "apply", "Hero"])
         .assert()
         .success();
     let updated = fs::read_to_string(vault_root.join("Hero.md")).expect("note should read");
@@ -2803,7 +2902,7 @@ fn metabind_press_runs_button_actions() {
     let dry_run = parse_stdout_json(
         &vulcan()
             .args([
-                "--vault",
+                "--root",
                 &vault,
                 "--output",
                 "json",
@@ -2823,7 +2922,7 @@ fn metabind_press_runs_button_actions() {
 
     vulcan()
         .args([
-            "--vault", &vault, "metabind", "press", "Tracker", "--line", "5",
+            "--root", &vault, "metabind", "press", "Tracker", "--line", "5",
         ])
         .assert()
         .success()
@@ -2832,7 +2931,7 @@ fn metabind_press_runs_button_actions() {
     let updated = fs::read_to_string(vault_root.join("Tracker.md")).expect("note should read");
     assert!(updated.starts_with("---\ncount: 2\n---\n"), "{updated}");
     vulcan()
-        .args(["--vault", &vault, "metabind", "press", "Tracker", "nope"])
+        .args(["--root", &vault, "metabind", "press", "Tracker", "nope"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("no button with id `nope`"));
@@ -2849,7 +2948,7 @@ fn plugin_set_and_delete_manage_full_registration_surface() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "plugin",
             "set",
@@ -2885,7 +2984,7 @@ fn plugin_set_and_delete_manage_full_registration_surface() {
 
     Command::cargo_bin("vulcan")
         .expect("binary should build")
-        .args(["--vault", &vault_root_str, "plugin", "delete", "lint"])
+        .args(["--root", &vault_root_str, "plugin", "delete", "lint"])
         .assert()
         .success()
         .stdout(predicate::str::contains("Updated plugin lint"));
@@ -2900,7 +2999,7 @@ fn trusted_plugin_run_and_note_write_hook_work() {
     let fixture = build_plugin_test_fixture();
 
     cargo_vulcan_with_xdg_config(&fixture.config_home_str)
-        .args(["--vault", &fixture.vault_root_str, "plugin", "run", "lint"])
+        .args(["--root", &fixture.vault_root_str, "plugin", "run", "lint"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("trusted vault"));
@@ -2909,7 +3008,7 @@ fn trusted_plugin_run_and_note_write_hook_work() {
 
     let run_assert = cargo_vulcan_with_xdg_config(&fixture.config_home_str)
         .args([
-            "--vault",
+            "--root",
             &fixture.vault_root_str,
             "--output",
             "json",
@@ -2925,7 +3024,7 @@ fn trusted_plugin_run_and_note_write_hook_work() {
 
     cargo_vulcan_with_xdg_config(&fixture.config_home_str)
         .args([
-            "--vault",
+            "--root",
             &fixture.vault_root_str,
             "note",
             "set",
@@ -2946,7 +3045,7 @@ fn trusted_plugin_run_and_note_write_hook_work() {
 
     cargo_vulcan_with_xdg_config(&fixture.config_home_str)
         .args([
-            "--vault",
+            "--root",
             &fixture.vault_root_str,
             "note",
             "set",
@@ -3028,7 +3127,7 @@ sandbox = "strict"
 
     let assert = cargo_vulcan_with_xdg_config(&config_home_str)
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--permissions",
             "agent",
@@ -3055,7 +3154,7 @@ fn query_auto_detection_announces_dataview_queries() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -3083,7 +3182,7 @@ fn config_edit_requires_an_interactive_terminal() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -3113,7 +3212,7 @@ fn config_aliases_expand_before_clap_parsing() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -3146,7 +3245,7 @@ fn untrusted_shared_config_aliases_are_not_expanded() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "pwn",
         ])
@@ -3169,7 +3268,7 @@ fn config_show_aliases_includes_builtin_and_overridden_aliases() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -3210,7 +3309,7 @@ fn query_fields_aligned_table_output_in_tty_mode() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root_str,
             "--fields",
             "file_name,document_path",
@@ -3243,7 +3342,7 @@ fn ls_where_filters_mean_their_expressions() {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 vault_root_str,
                 "--output",
                 "json",
@@ -3275,7 +3374,7 @@ fn tags_command_lists_and_filters_indexed_tags() {
     let json_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -3304,7 +3403,7 @@ fn tags_command_lists_and_filters_indexed_tags() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -3338,7 +3437,7 @@ fn properties_command_respects_the_permission_profile() {
     let output = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--permissions",
             "done",
@@ -3372,7 +3471,7 @@ fn properties_command_lists_counts_and_types() {
     let json_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -3405,7 +3504,7 @@ fn properties_command_lists_counts_and_types() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -3453,7 +3552,7 @@ fn config_import_templater_json_output_reports_mappings() {
         .env_remove("TAVILY_API_KEY")
         .env_remove("BRAVE_API_KEY")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -3532,7 +3631,7 @@ fn config_import_core_json_output_reports_sources_and_target_file() {
         .env_remove("TAVILY_API_KEY")
         .env_remove("BRAVE_API_KEY")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -3614,7 +3713,7 @@ fn config_import_dataview_json_output_reports_mappings() {
         .env_remove("TAVILY_API_KEY")
         .env_remove("BRAVE_API_KEY")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -3666,7 +3765,7 @@ fn config_import_list_json_output_reports_detectable_sources() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -3721,7 +3820,7 @@ fn config_import_all_dry_run_aggregates_detected_sources() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -3777,7 +3876,7 @@ backend = "brave"
     let full_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -3804,7 +3903,7 @@ backend = "brave"
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -3846,7 +3945,7 @@ backend = "brave"
     let json_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -3867,7 +3966,7 @@ backend = "brave"
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -3882,7 +3981,7 @@ backend = "brave"
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -3913,7 +4012,7 @@ template = "Daily Shared"
     let json_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -3942,7 +4041,7 @@ template = "Daily Shared"
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -3972,7 +4071,7 @@ fn config_list_includes_creatable_optional_and_dynamic_keys() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -3997,7 +4096,7 @@ fn config_list_includes_creatable_optional_and_dynamic_keys() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -4080,7 +4179,7 @@ fn config_set_target_local_creates_absent_sections_and_unset_prunes_them() {
     let set_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -4103,7 +4202,7 @@ fn config_set_target_local_creates_absent_sections_and_unset_prunes_them() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -4120,7 +4219,7 @@ fn config_set_target_local_creates_absent_sections_and_unset_prunes_them() {
     let show_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -4136,7 +4235,7 @@ fn config_set_target_local_creates_absent_sections_and_unset_prunes_them() {
     let unset_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -4164,7 +4263,7 @@ fn config_alias_commands_manage_aliases_without_manual_toml() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "config",
             "alias",
@@ -4179,7 +4278,7 @@ fn config_alias_commands_manage_aliases_without_manual_toml() {
     let list_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -4198,7 +4297,7 @@ fn config_alias_commands_manage_aliases_without_manual_toml() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "config",
             "alias",
@@ -4219,7 +4318,7 @@ fn config_permission_profile_commands_create_update_and_delete_profiles() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "config",
             "permissions",
@@ -4235,7 +4334,7 @@ fn config_permission_profile_commands_create_update_and_delete_profiles() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "config",
             "permissions",
@@ -4251,7 +4350,7 @@ fn config_permission_profile_commands_create_update_and_delete_profiles() {
     let show_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -4271,7 +4370,7 @@ fn config_permission_profile_commands_create_update_and_delete_profiles() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "config",
             "permissions",
@@ -4285,7 +4384,7 @@ fn config_permission_profile_commands_create_update_and_delete_profiles() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "config",
             "permissions",
@@ -4307,7 +4406,7 @@ fn config_set_legacy_alias_keys_write_nested_storage_paths() {
     let json_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -4367,7 +4466,7 @@ fn config_import_kanban_json_output_reports_mappings() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -4440,7 +4539,7 @@ fn config_import_periodic_notes_json_output_reports_mappings() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -4498,7 +4597,7 @@ fn daily_today_creates_note_from_template_and_updates_cache() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -4539,7 +4638,7 @@ fn daily_append_creates_note_and_appends_under_heading() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -4581,7 +4680,7 @@ fn daily_append_dry_run_reports_the_note_without_creating_or_changing_it() {
     let append = |date: &str, text: &str, dry_run: bool| {
         let mut command = Command::cargo_bin("vulcan").expect("binary should build");
         command.args([
-            "--vault",
+            "--root",
             vault,
             "--output",
             "json",
@@ -4638,9 +4737,9 @@ fn appending_to_an_unreadable_note_fails_without_overwriting_it() {
         .expect("vault path should be valid utf-8");
 
     for arguments in [
-        vec!["--vault", vault, "inbox", "new entry"],
+        vec!["--root", vault, "inbox", "new entry"],
         vec![
-            "--vault",
+            "--root",
             vault,
             "daily",
             "append",
@@ -4672,7 +4771,7 @@ fn note_get_json_output_supports_composable_selectors() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -4723,7 +4822,7 @@ fn note_outline_and_section_reads_expose_semantic_spans() {
     let outline_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -4755,7 +4854,7 @@ fn note_outline_and_section_reads_expose_semantic_spans() {
     let get_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -4792,7 +4891,7 @@ fn note_outline_supports_section_scopes_and_relative_depth_limits() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -4832,7 +4931,7 @@ fn note_outline_human_output_shows_heading_markers_and_nested_metadata() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -4864,7 +4963,7 @@ fn note_outline_human_output_uses_color_when_requested() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -5005,7 +5104,7 @@ fn note_get_human_output_adds_line_numbers_unless_raw() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "note",
             "get",
@@ -5020,7 +5119,7 @@ fn note_get_human_output_adds_line_numbers_unless_raw() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "note",
             "get",
@@ -5049,7 +5148,7 @@ fn note_get_html_mode_renders_selected_markdown() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -5106,7 +5205,7 @@ fn write_dynamic_content_vault(vault_root: &Path) {
 fn vulcan_json(vault_root: &Path, args: &[&str]) -> Value {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
-        .arg("--vault")
+        .arg("--root")
         .arg(vault_root)
         .args(["--output", "json"])
         .args(args)
@@ -5285,7 +5384,7 @@ fn daily_show_human_output_evaluates_the_note() {
     let show = |output: &str| {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
-            .arg("--vault")
+            .arg("--root")
             .arg(&vault_root)
             .args(["--output", output, "daily", "show", "2026-05-08"])
             .assert()
@@ -5333,7 +5432,7 @@ fn daily_show_respects_the_permission_profile() {
     ] {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
-            .arg("--vault")
+            .arg("--root")
             .arg(&vault_root)
             .args(["--permissions", "public"])
             .args(args)
@@ -5352,7 +5451,7 @@ fn exports_evaluate_dynamic_content_on_request() {
     let export = |args: &[&str]| {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
-            .arg("--vault")
+            .arg("--root")
             .arg(&vault_root)
             .args(args)
             .assert()
@@ -5409,7 +5508,7 @@ fn evaluated_exports_include_links_from_query_results() {
     let export_json = |extra: &[&str]| {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
-            .arg("--vault")
+            .arg("--root")
             .arg(&vault_root)
             .args(extra)
             .args([
@@ -5451,7 +5550,7 @@ fn evaluated_zip_exports_copy_attachments_linked_from_query_results() {
     let archive_entries = |evaluate: bool| {
         let archive = temp_dir.path().join(format!("gallery-{evaluate}.zip"));
         let mut command = Command::cargo_bin("vulcan").expect("binary should build");
-        command.arg("--vault").arg(&vault_root).args([
+        command.arg("--root").arg(&vault_root).args([
             "export",
             "zip",
             r#"from notes where file.path = "Gallery.md""#,
@@ -5499,7 +5598,7 @@ fn export_profiles_can_evaluate_dynamic_content() {
 
     Command::cargo_bin("vulcan")
         .expect("binary should build")
-        .arg("--vault")
+        .arg("--root")
         .arg(&vault_root)
         .args(["export", "profile", "run", "dash"])
         .assert()
@@ -5561,7 +5660,7 @@ fn note_get_markdown_output_preserves_raw_markdown() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -5596,7 +5695,7 @@ fn note_patch_supports_semantic_scope_selectors() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -5642,7 +5741,7 @@ fn note_checkbox_updates_markdown_checkboxes_by_line_and_scope_index() {
     let first_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -5666,7 +5765,7 @@ fn note_checkbox_updates_markdown_checkboxes_by_line_and_scope_index() {
     let outline_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -5689,7 +5788,7 @@ fn note_checkbox_updates_markdown_checkboxes_by_line_and_scope_index() {
     let second_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -5806,7 +5905,7 @@ fn note_info_json_output_reports_summary_metadata() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -5858,7 +5957,7 @@ fn note_set_preserves_frontmatter_and_reports_check_diagnostics() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -5922,7 +6021,7 @@ fn note_create_uses_template_and_frontmatter_bindings() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -5952,7 +6051,7 @@ fn note_create_uses_template_and_frontmatter_bindings() {
 
     Command::cargo_bin("vulcan")
         .expect("binary should build")
-        .args(["--vault", &vault_root_str, "note", "create", "Inbox/Idea"])
+        .args(["--root", &vault_root_str, "note", "create", "Inbox/Idea"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("already exists"));
@@ -5982,7 +6081,7 @@ file_templates = [{ regex = "^Projects/.*\\.md$", template = "project" }]
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "--output",
             "json",
@@ -6012,7 +6111,7 @@ fn note_append_under_heading_reports_check_diagnostics() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -6057,7 +6156,7 @@ fn note_append_dry_run_reports_content_with_diagnostics_without_writing() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -6100,7 +6199,7 @@ fn note_append_prepend_renders_quickadd_value_tokens() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -6136,7 +6235,7 @@ fn note_append_periodic_creates_note_and_renders_quickadd_tokens() {
 
     let assert = cargo_vulcan_fixed_now()
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -6177,7 +6276,7 @@ fn today_alias_json_output_opens_daily_note() {
 
     let assert = cargo_vulcan_fixed_now()
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -6217,7 +6316,7 @@ fn daily_open_targets_relative_dates_and_renders_template_for_that_day() {
     let json = parse_stdout_json(
         &cargo_vulcan_at_time("2026-10-06T12:00:00Z")
             .args([
-                "--vault",
+                "--root",
                 vault,
                 "--output",
                 "json",
@@ -6243,7 +6342,7 @@ fn daily_open_targets_relative_dates_and_renders_template_for_that_day() {
 
     let planned = parse_stdout_json(
         &cargo_vulcan_at_time("2026-10-06T12:00:00Z")
-            .args(["--vault", vault, "--output", "json", "daily", "open", "-2w"])
+            .args(["--root", vault, "--output", "json", "daily", "open", "-2w"])
             .arg("--dry-run")
             .assert()
             .success(),
@@ -6255,7 +6354,7 @@ fn daily_open_targets_relative_dates_and_renders_template_for_that_day() {
 
     cargo_vulcan_at_time("2026-10-06T12:00:00Z")
         .args([
-            "--vault",
+            "--root",
             vault,
             "daily",
             "append",
@@ -6272,7 +6371,7 @@ fn daily_open_targets_relative_dates_and_renders_template_for_that_day() {
     assert!(appended.contains("## Log\n\nLate entry"));
 
     cargo_vulcan_at_time("2026-10-06T12:00:00Z")
-        .args(["--vault", vault, "daily", "open", "someday", "--dry-run"])
+        .args(["--root", vault, "daily", "open", "someday", "--dry-run"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("last <weekday>"));
@@ -6293,7 +6392,7 @@ fn daily_today_follows_the_local_calendar_day() {
         &cargo_vulcan_at_time("2026-10-06T23:30:00Z")
             .env("TZ", "Pacific/Kiritimati")
             .args([
-                "--vault",
+                "--root",
                 vault,
                 "--output",
                 "json",
@@ -6326,7 +6425,7 @@ fn daily_without_subcommand_lists_the_month_when_not_interactive() {
 
     let rows = parse_stdout_json_lines(
         &cargo_vulcan_at_time("2026-10-06T12:00:00Z")
-            .args(["--vault", vault, "--output", "json", "daily"])
+            .args(["--root", vault, "--output", "json", "daily"])
             .assert()
             .success(),
     );
@@ -6339,7 +6438,7 @@ fn daily_without_subcommand_lists_the_month_when_not_interactive() {
     let september = parse_stdout_json_lines(
         &cargo_vulcan_at_time("2026-10-06T12:00:00Z")
             .args([
-                "--vault", vault, "--output", "json", "daily", "calendar", "2026-09",
+                "--root", vault, "--output", "json", "daily", "calendar", "2026-09",
             ])
             .assert()
             .success(),
@@ -6365,7 +6464,7 @@ global_variables = { agenda = "- {{VALUE:title|case:slug}} due {{VDATE:due,YYYY-
 
     let assert = cargo_vulcan_fixed_now()
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -6411,7 +6510,7 @@ fn note_patch_enforces_match_safety_and_supports_regex_dry_runs() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "note",
             "patch",
@@ -6428,7 +6527,7 @@ fn note_patch_enforces_match_safety_and_supports_regex_dry_runs() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -6481,7 +6580,7 @@ fn note_history_json_output_filters_commits_to_one_note() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -6533,7 +6632,7 @@ fn daily_list_json_includes_events_in_range() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -6589,7 +6688,7 @@ fn daily_export_ics_writes_calendar_file() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -6643,7 +6742,7 @@ fn git_status_json_output_lists_only_vault_changes() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -6676,7 +6775,7 @@ fn git_log_json_output_lists_recent_commits() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -6712,7 +6811,7 @@ fn git_diff_json_output_reports_changed_paths_and_filters_internal_state() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -6748,7 +6847,7 @@ fn git_commit_json_output_stages_vault_files_but_skips_internal_state() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -6795,7 +6894,7 @@ fn git_blame_json_output_returns_line_metadata() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -6869,7 +6968,7 @@ fn sync_cli_pushes_and_pulls_commits_without_vulcan_initialization() {
         .expect("binary should build")
         .env("XDG_STATE_HOME", &state_home)
         .args([
-            "--vault",
+            "--root",
             writer.to_str().expect("writer path should be utf-8"),
             "--output",
             "json",
@@ -6908,7 +7007,7 @@ fn sync_cli_pushes_and_pulls_commits_without_vulcan_initialization() {
         .expect("binary should build")
         .env("XDG_STATE_HOME", &state_home)
         .args([
-            "--vault",
+            "--root",
             writer.to_str().expect("writer path should be utf-8"),
             "sync",
             "run",
@@ -6919,7 +7018,7 @@ fn sync_cli_pushes_and_pulls_commits_without_vulcan_initialization() {
         .expect("binary should build")
         .env("XDG_STATE_HOME", &state_home)
         .args([
-            "--vault",
+            "--root",
             reader.to_str().expect("reader path should be utf-8"),
             "--output",
             "json",
@@ -6940,7 +7039,7 @@ fn sync_cli_pushes_and_pulls_commits_without_vulcan_initialization() {
         .expect("binary should build")
         .env("XDG_STATE_HOME", &state_home)
         .args([
-            "--vault",
+            "--root",
             reader.to_str().expect("reader path should be utf-8"),
             "--output",
             "json",
@@ -6967,7 +7066,7 @@ fn sync_cli_pushes_and_pulls_commits_without_vulcan_initialization() {
         .expect("binary should build")
         .env("XDG_STATE_HOME", &state_home)
         .args([
-            "--vault",
+            "--root",
             reader.to_str().expect("reader path should be utf-8"),
             "sync",
             "status",
@@ -7024,7 +7123,7 @@ fn sync_cli_pushes_and_pulls_commits_without_vulcan_initialization() {
         .expect("binary should build")
         .env("XDG_STATE_HOME", &state_home)
         .args([
-            "--vault",
+            "--root",
             reader.to_str().expect("reader path should be utf-8"),
             "sync",
             "run",
@@ -7040,7 +7139,7 @@ fn sync_cli_pushes_and_pulls_commits_without_vulcan_initialization() {
         .expect("binary should build")
         .env("XDG_STATE_HOME", &state_home)
         .args([
-            "--vault",
+            "--root",
             reader.to_str().expect("reader path should be utf-8"),
             "--output",
             "json",
@@ -7198,7 +7297,7 @@ fn setup_cli_sync_conflict() -> (TempDir, std::path::PathBuf, std::path::PathBuf
         .expect("binary should build")
         .env("XDG_STATE_HOME", &state_home)
         .args([
-            "--vault",
+            "--root",
             reader.to_str().expect("vault path"),
             "--output",
             "json",
@@ -7262,7 +7361,7 @@ fn sync_conflicts_cli_lists_and_shows_immutable_records() {
         Command::cargo_bin("vulcan")
             .expect("binary should build")
             .env("XDG_STATE_HOME", &state_home)
-            .arg("--vault")
+            .arg("--root")
             .arg(&reader)
             .args(["--output", "json", "sync", "conflicts"])
             .args(arguments)
@@ -7290,7 +7389,7 @@ fn sync_conflicts_cli_lists_and_shows_immutable_records() {
     let human_list = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .env("XDG_STATE_HOME", &state_home)
-        .arg("--vault")
+        .arg("--root")
         .arg(&reader)
         .args(["sync", "conflicts"])
         .assert()
@@ -7303,7 +7402,7 @@ fn sync_conflicts_cli_lists_and_shows_immutable_records() {
     let human_detail = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .env("XDG_STATE_HOME", &state_home)
-        .arg("--vault")
+        .arg("--root")
         .arg(&reader)
         .args(["sync", "conflicts", &id])
         .assert()
@@ -7327,7 +7426,7 @@ fn a_permissions_profile_must_be_this_devices_own_and_pin_accepts_one() {
     let run = |arguments: &[&str]| {
         Command::cargo_bin("vulcan")
             .expect("binary")
-            .arg("--vault")
+            .arg("--root")
             .arg(&vault_root)
             .args(arguments)
             .output()
@@ -7411,7 +7510,7 @@ fn vector_commands_need_network_for_the_provider_and_index_for_writes() {
         let output = Command::cargo_bin("vulcan")
             .expect("binary")
             .env("VULCAN_CLI_TEST_EMBEDDING_KEY", "fixture-key")
-            .arg("--vault")
+            .arg("--root")
             .arg(&vault_root)
             .args(arguments)
             .output()
@@ -7570,7 +7669,7 @@ fn vault_list_and_show_report_each_registrations_health_without_a_daemon() {
         add.assert().success();
     }
     for root in [&healthy, &paused] {
-        vulcan(&["--vault"])
+        vulcan(&["--root"])
             .arg(root)
             .args(["scan"])
             .assert()
@@ -7662,7 +7761,7 @@ fn task_inbox_periodic_and_template_writes_refresh_like_a_full_rescan() {
         let output = Command::cargo_bin("vulcan")
             .expect("binary")
             .env("VULCAN_FIXED_NOW", "2026-10-18T09:00:00Z")
-            .arg("--vault")
+            .arg("--root")
             .arg(&vault_root)
             .args(arguments)
             .write_stdin("")
@@ -7731,7 +7830,7 @@ fn tasks_add_refreshes_only_what_it_writes_unless_auto_archive_reads_first() {
         let run = |arguments: &[&str]| {
             Command::cargo_bin("vulcan")
                 .expect("binary")
-                .arg("--vault")
+                .arg("--root")
                 .arg(&vault_root)
                 .args(arguments)
                 .write_stdin("")
@@ -7877,7 +7976,7 @@ fn vault_registry_cli_round_trips_without_touching_wiki_files() {
         .is_none());
 
     let pause = cargo_vulcan_with_xdg_config(config_home)
-        .args(["--vault", wiki_path, "--output", "json", "sync", "pause"])
+        .args(["--root", wiki_path, "--output", "json", "sync", "pause"])
         .assert()
         .success();
     let pause_json = parse_stdout_json(&pause);
@@ -7953,12 +8052,12 @@ fn files_only_registration_json_reports_capabilities_without_initializing_index(
     assert!(!directory.join(".vulcan").exists());
 
     cargo_vulcan_with_xdg_config(config_home)
-        .args(["--vault", directory_path, "index", "init"])
+        .args(["--root", directory_path, "index", "init"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("requires knowledge services"));
     cargo_vulcan_with_xdg_config(config_home)
-        .args(["--vault", directory_path, "search", "clip"])
+        .args(["--root", directory_path, "search", "clip"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("requires knowledge services"));
@@ -7982,7 +8081,7 @@ fn files_only_registration_json_reports_capabilities_without_initializing_index(
 
     let direct_doctor = cargo_vulcan_with_xdg_config(config_home)
         .args([
-            "--vault",
+            "--root",
             directory_path,
             "--output",
             "json",
@@ -8083,12 +8182,7 @@ fn queued_sync_run_asks_the_daemon_for_one_job_per_wiki() {
             .env("XDG_CONFIG_HOME", &config_home)
             .env("XDG_STATE_HOME", &state_home)
             .env_remove("VULCAN_ROUTE")
-            .args([
-                "--output",
-                "json",
-                "--vault",
-                vault.to_str().expect("utf-8"),
-            ])
+            .args(["--output", "json", "--root", vault.to_str().expect("utf-8")])
             .args(arguments)
             .output()
             .expect("vulcan should run")
@@ -8198,12 +8292,7 @@ fn sync_refresh_signals_the_daemon_and_falls_back_to_a_direct_sync() {
             .env("XDG_CONFIG_HOME", &config_home)
             .env("XDG_STATE_HOME", &state_home)
             .env_remove("VULCAN_ROUTE")
-            .args([
-                "--output",
-                "json",
-                "--vault",
-                vault.to_str().expect("utf-8"),
-            ])
+            .args(["--output", "json", "--root", vault.to_str().expect("utf-8")])
             .args(arguments)
             .output()
             .expect("vulcan should run")
@@ -8305,7 +8394,7 @@ fn routed_queries_print_what_direct_queries_print() {
             .env("XDG_CONFIG_HOME", &config_home)
             .env("XDG_STATE_HOME", &state_home)
             .env_remove("VULCAN_ROUTE")
-            .args(["--vault", vault])
+            .args(["--root", vault])
             .args(arguments)
             .output()
             .expect("vulcan should run")
@@ -8583,7 +8672,7 @@ fn routed_queries_print_what_direct_queries_print() {
         .env("XDG_CONFIG_HOME", &config_home)
         .env("XDG_STATE_HOME", &state_home)
         .env("VULCAN_ROUTE", "direct")
-        .args(["--vault", vault])
+        .args(["--root", vault])
         .args(query)
         .output()
         .expect("vulcan should run");
@@ -8634,7 +8723,7 @@ fn foreground_hosts_and_direct_commands_run_beside_and_without_a_resident_daemon
             .env("XDG_CONFIG_HOME", &config_home)
             .env("XDG_STATE_HOME", &state_home)
             .args([
-                "--vault",
+                "--root",
                 vault_root.to_str().expect("utf-8"),
                 "--output",
                 "json",
@@ -8706,7 +8795,7 @@ fn named_mcp_credential_migration_is_explicit_locked_and_secret_free() {
         .status
         .success());
     let initialized = successful_process_json(&run(&[
-        "--vault",
+        "--root",
         vault.to_str().unwrap(),
         "--output",
         "json",
@@ -8923,7 +9012,7 @@ fn named_mcp_remote_cli_lifecycle_is_device_global_and_dry_run_safe() {
     .status
     .success());
     let preview = successful_process_json(&run(&[
-        "--vault",
+        "--root",
         vault.to_str().expect("vault path"),
         "--output",
         "json",
@@ -8944,7 +9033,7 @@ fn named_mcp_remote_cli_lifecycle_is_device_global_and_dry_run_safe() {
     );
 
     let created = successful_process_json(&run(&[
-        "--vault",
+        "--root",
         vault.to_str().expect("vault path"),
         "--output",
         "json",
@@ -10390,7 +10479,7 @@ fn web_search_json_output_uses_configured_backend_and_env_key() {
         .expect("binary should build")
         .env("TEST_KAGI_TOKEN", "test-token")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -10428,7 +10517,7 @@ fn web_search_defaults_to_duckduckgo_without_api_key() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -10472,7 +10561,7 @@ fn web_search_auto_falls_back_to_duckduckgo_without_api_keys() {
         .env_remove("TAVILY_API_KEY")
         .env_remove("BRAVE_API_KEY")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -10513,7 +10602,7 @@ fn web_search_exa_backend_uses_x_api_key_header_and_parses_text_field() {
         .expect("binary should build")
         .env("TEST_EXA_KEY", "test-exa-key")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "--output",
             "json",
@@ -10554,7 +10643,7 @@ fn web_search_tavily_backend_posts_json_and_parses_content_field() {
         .expect("binary should build")
         .env("TEST_TAVILY_KEY", "test-tavily-key")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "--output",
             "json",
@@ -10593,7 +10682,7 @@ fn web_search_brave_backend_uses_subscription_token_header_and_parses_descriptio
         .expect("binary should build")
         .env("TEST_BRAVE_KEY", "test-brave-key")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "--output",
             "json",
@@ -10633,7 +10722,7 @@ fn web_search_ollama_backend_uses_bearer_auth_and_parses_content_field() {
         .expect("binary should build")
         .env("TEST_OLLAMA_KEY", "test-ollama-key")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "--output",
             "json",
@@ -10669,7 +10758,7 @@ fn web_search_disabled_backend_fails_cleanly() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "web",
             "search",
@@ -10703,7 +10792,7 @@ fn web_search_auto_prefers_api_key_backends_over_duckduckgo() {
         .expect("binary should build")
         .env("TEST_EXA_KEY", "test-exa-key")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "--output",
             "json",
@@ -10730,7 +10819,7 @@ fn web_fetch_markdown_json_output_extracts_article_content() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -10767,7 +10856,7 @@ fn web_fetch_markdown_json_output_strips_page_chrome_for_docs_pages() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -10802,7 +10891,7 @@ fn web_fetch_markdown_errors_when_no_readable_content_is_found() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -10831,7 +10920,7 @@ fn web_fetch_raw_save_writes_response_body() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -10872,7 +10961,7 @@ fn web_fetch_save_rejects_denied_and_outside_destinations() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault,
             "--permissions",
             "network_only",
@@ -10890,7 +10979,7 @@ fn web_fetch_save_rejects_denied_and_outside_destinations() {
         Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 vault,
                 "web",
                 "fetch",
@@ -10941,7 +11030,7 @@ fn periodic_list_and_gaps_report_expected_notes() {
     let list_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -10962,7 +11051,7 @@ fn periodic_list_and_gaps_report_expected_notes() {
     let gaps_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -10995,7 +11084,7 @@ fn dataview_inline_json_output_evaluates_expressions() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -11043,7 +11132,7 @@ fn dataview_inline_json_output_lists_inline_js_in_one_scope() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -11078,7 +11167,7 @@ fn dataview_inline_json_output_reports_expression_errors() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -11121,7 +11210,7 @@ fn scoped_dql_inlinks_exclude_hidden_sources_but_keep_readable_nonresults() {
     let result = Command::cargo_bin("vulcan")
         .unwrap()
         .args([
-            "--vault",
+            "--root",
             root.to_str().unwrap(),
             "--permissions",
             "scoped",
@@ -11155,7 +11244,7 @@ fn dataview_query_json_output_evaluates_dql_strings() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -11200,7 +11289,7 @@ fn dataview_query_json_output_surfaces_unsupported_dql_diagnostics() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -11247,7 +11336,7 @@ fn dataview_query_js_json_output_evaluates_snippets() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -11292,7 +11381,7 @@ fn dataview_eval_json_output_evaluates_selected_block() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -11354,7 +11443,7 @@ fn dataview_eval_json_output_defaults_to_all_indexed_blocks() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -11403,7 +11492,7 @@ fn dataview_eval_human_output_keeps_empty_table_headers() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -11446,7 +11535,7 @@ fn dataview_eval_human_output_escapes_pipes_inside_table_cells() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -11489,7 +11578,7 @@ fn dataview_eval_json_output_preserves_js_equality_operators() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -11536,7 +11625,7 @@ fn dataview_eval_json_output_preserves_js_comment_markers_and_hash_literals() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -11584,7 +11673,7 @@ fn dataview_eval_human_output_shows_unsupported_dql_diagnostics() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -11921,7 +12010,7 @@ fn tasks_query_json_output_evaluates_tasks_dsl() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -11976,7 +12065,7 @@ fn tasks_eval_scopes_block_sources_and_results_with_policy_hooks() {
     let eval = |identifier: &str| {
         cargo_vulcan_with_xdg_config(xdg)
             .args([
-                "--vault",
+                "--root",
                 root.to_str().unwrap(),
                 "--permissions",
                 "guarded",
@@ -12034,7 +12123,7 @@ fn tasks_eval_json_output_evaluates_selected_block_with_defaults() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -12086,7 +12175,7 @@ fn tasks_list_json_output_accepts_tasks_dsl_filters() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -12124,7 +12213,7 @@ fn tasks_list_json_output_accepts_dataview_expression_filters() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -12166,7 +12255,7 @@ fn scoped_task_queries_filter_before_limits_groups_and_backlink_expressions() {
     let run = |scoped: bool, args: &[&str]| {
         let mut command = Command::cargo_bin("vulcan").unwrap();
         command.args([
-            "--vault",
+            "--root",
             root.to_str().unwrap(),
             "--refresh",
             "off",
@@ -12227,7 +12316,7 @@ fn tasks_dependency_and_next_reports_apply_policy_scope() {
     let run = |args: &[&str]| {
         cargo_vulcan_with_xdg_config(xdg)
             .args([
-                "--vault",
+                "--root",
                 root.to_str().unwrap(),
                 "--permissions",
                 "guarded",
@@ -12376,7 +12465,7 @@ fn bases_evaluation_applies_read_and_policy_scope() {
     trust_and_scan_vault(xdg, root.to_str().unwrap());
     cargo_vulcan_with_xdg_config(xdg)
         .args([
-            "--vault",
+            "--root",
             root.to_str().unwrap(),
             "saved",
             "create",
@@ -12389,7 +12478,7 @@ fn bases_evaluation_applies_read_and_policy_scope() {
     let run = |args: &[&str]| {
         cargo_vulcan_with_xdg_config(xdg)
             .args([
-                "--vault",
+                "--root",
                 root.to_str().unwrap(),
                 "--permissions",
                 "scoped",
@@ -12478,7 +12567,7 @@ fn bases_evaluation_applies_read_and_policy_scope() {
     }
 
     cargo_vulcan_with_xdg_config(xdg)
-        .args(["--vault", root.to_str().unwrap(), "agent", "install"])
+        .args(["--root", root.to_str().unwrap(), "agent", "install"])
         .assert()
         .success();
     let bases_skill =
@@ -12539,7 +12628,7 @@ fn tasknote_reports_apply_policy_scope_before_totals() {
     let run = |args: &[&str]| {
         cargo_vulcan_with_xdg_config(xdg)
             .args([
-                "--vault",
+                "--root",
                 root.to_str().unwrap(),
                 "--permissions",
                 "guarded",
@@ -12614,7 +12703,7 @@ fn tasks_next_json_output_lists_upcoming_recurring_instances() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -12682,7 +12771,7 @@ fn config_import_tasks_json_output_writes_config_and_reports_mapping() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -12732,7 +12821,7 @@ fn config_import_folder_notes_writes_explicit_repo_convention() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8 vault path"),
             "--output",
             "json",
@@ -12770,7 +12859,7 @@ fn refactor_folder_notes_dry_run_and_apply_are_structured_and_mutation_safe() {
     let dry_run = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault,
             "--output",
             "json",
@@ -12795,7 +12884,7 @@ fn refactor_folder_notes_dry_run_and_apply_are_structured_and_mutation_safe() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault,
             "refactor",
             "folder-notes",
@@ -12837,7 +12926,7 @@ fn refactor_split_note_dry_run_and_apply_materialize_a_link_safe_tree() {
     let dry_run = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault,
             "--output",
             "json",
@@ -12867,7 +12956,7 @@ fn refactor_split_note_dry_run_and_apply_materialize_a_link_safe_tree() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault,
             "refactor",
             "split-note",
@@ -12898,7 +12987,7 @@ fn refactor_split_note_dry_run_and_apply_materialize_a_link_safe_tree() {
     let apply = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault,
             "--output",
             "json",
@@ -12973,7 +13062,7 @@ fn artifact_inspect_validate_and_import_use_the_synthetic_mdaf_fixture() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path"),
             "index",
             "init",
@@ -12984,7 +13073,7 @@ fn artifact_inspect_validate_and_import_use_the_synthetic_mdaf_fixture() {
     let preview = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path"),
             "--output",
             "json",
@@ -13026,7 +13115,7 @@ fn artifact_inspect_validate_and_import_use_the_synthetic_mdaf_fixture() {
     let forced_markdown = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path"),
             "--output",
             "json",
@@ -13051,7 +13140,7 @@ fn artifact_inspect_validate_and_import_use_the_synthetic_mdaf_fixture() {
         let result = Command::cargo_bin("vulcan")
             .expect("binary")
             .args([
-                "--vault",
+                "--root",
                 vault_root.to_str().unwrap(),
                 "--output",
                 "json",
@@ -13085,7 +13174,7 @@ fn artifact_inspect_validate_and_import_use_the_synthetic_mdaf_fixture() {
     let applied = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path"),
             "--output",
             "json",
@@ -13162,7 +13251,7 @@ fn textbundle_exchange_exports_inspects_and_imports_a_textpack() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path"),
             "index",
             "init",
@@ -13175,7 +13264,7 @@ fn textbundle_exchange_exports_inspects_and_imports_a_textpack() {
     let preview = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path"),
             "--output",
             "json",
@@ -13197,7 +13286,7 @@ fn textbundle_exchange_exports_inspects_and_imports_a_textpack() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path"),
             "exchange",
             "textbundle",
@@ -13238,7 +13327,7 @@ fn textbundle_exchange_exports_inspects_and_imports_a_textpack() {
     let import_preview = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path"),
             "--output",
             "json",
@@ -13258,7 +13347,7 @@ fn textbundle_exchange_exports_inspects_and_imports_a_textpack() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path"),
             "exchange",
             "textbundle",
@@ -13286,7 +13375,7 @@ fn wiki_exchange_exports_validates_and_imports_a_complete_snapshot() {
     Command::cargo_bin("vulcan")
         .expect("binary")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault"),
             "index",
             "init",
@@ -13298,7 +13387,7 @@ fn wiki_exchange_exports_validates_and_imports_a_complete_snapshot() {
     let exported = Command::cargo_bin("vulcan")
         .expect("binary")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault"),
             "--output",
             "json",
@@ -13328,7 +13417,7 @@ fn wiki_exchange_exports_validates_and_imports_a_complete_snapshot() {
     let preview = Command::cargo_bin("vulcan")
         .expect("binary")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault"),
             "--output",
             "json",
@@ -13347,7 +13436,7 @@ fn wiki_exchange_exports_validates_and_imports_a_complete_snapshot() {
     Command::cargo_bin("vulcan")
         .expect("binary")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault"),
             "exchange",
             "wiki",
@@ -13411,13 +13500,13 @@ fn wiki_exchange_validates_and_imports_sourced_v2_example() {
     let vault = vault_root.to_str().expect("vault");
     Command::cargo_bin("vulcan")
         .expect("binary")
-        .args(["--vault", vault, "index", "init"])
+        .args(["--root", vault, "index", "init"])
         .assert()
         .success();
     let imported = Command::cargo_bin("vulcan")
         .expect("binary")
         .args([
-            "--vault",
+            "--root",
             vault,
             "--output",
             "json",
@@ -13469,7 +13558,7 @@ fn config_import_preview_shows_diff_without_writing_files() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -13502,7 +13591,7 @@ fn config_import_tasknotes_json_output_writes_config_and_reports_mapping() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -13617,7 +13706,7 @@ fn config_import_tasknotes_json_output_writes_config_and_reports_mapping() {
     let view_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -13681,7 +13770,7 @@ TaskNotes mdbase-spec v0.2.0.
     let preview = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8 path"),
             "--output",
             "json",
@@ -13705,7 +13794,7 @@ TaskNotes mdbase-spec v0.2.0.
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8 path"),
             "config",
             "import",
@@ -13722,7 +13811,7 @@ TaskNotes mdbase-spec v0.2.0.
     let status = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8 path"),
             "--output",
             "json",
@@ -13747,7 +13836,7 @@ fn tasks_blocked_json_output_lists_blockers() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -13794,7 +13883,7 @@ fn tasks_graph_json_output_lists_nodes_and_edges() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -13831,7 +13920,7 @@ fn tasks_list_json_output_includes_tasknotes_file_tasks() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -13888,7 +13977,7 @@ fn tasks_list_json_output_supports_source_filters_and_archived_toggle() {
     let file_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -13934,7 +14023,7 @@ fn tasks_list_json_output_supports_source_filters_and_archived_toggle() {
     let inline_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -13959,7 +14048,7 @@ fn tasks_list_json_output_supports_source_filters_and_archived_toggle() {
     let archived_default_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -13981,7 +14070,7 @@ fn tasks_list_json_output_supports_source_filters_and_archived_toggle() {
     let archived_all_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -14028,7 +14117,7 @@ fn tasks_list_json_output_defaults_source_from_config() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -14067,7 +14156,7 @@ fn tasks_list_dql_filter_keeps_sort_and_group_options() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -14118,7 +14207,7 @@ fn explain_reports_note_plans_for_every_frontend() {
     let json = |args: &[&str]| {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
-            .args(["--vault", vault, "--output", "json"])
+            .args(["--root", vault, "--output", "json"])
             .args(args)
             .assert()
             .success();
@@ -14183,7 +14272,7 @@ fn tasks_list_dql_filters_agree_with_full_index_evaluation() {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 vault_root
                     .to_str()
                     .expect("vault path should be valid utf-8"),
@@ -14232,7 +14321,7 @@ fn tasks_next_and_graph_json_output_support_tasknotes_recurrence_and_dependencie
     let next_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -14261,7 +14350,7 @@ fn tasks_next_and_graph_json_output_support_tasknotes_recurrence_and_dependencie
     let graph_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -14301,7 +14390,7 @@ fn tasks_view_list_json_output_reports_available_tasknotes_views() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -14364,7 +14453,7 @@ value = "in-progress"
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -14399,7 +14488,7 @@ fn tasks_view_json_output_evaluates_named_tasknotes_views() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -14470,7 +14559,7 @@ value = "in-progress"
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -14512,7 +14601,7 @@ fn tasks_show_json_output_reports_tasknote_details() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -14581,7 +14670,7 @@ fn tasks_show_scopes_identifiers_and_source_reads_without_write_grants() {
     let show = |identifier: &str| {
         cargo_vulcan_with_xdg_config(xdg)
             .args([
-                "--vault",
+                "--root",
                 root.to_str().unwrap(),
                 "--permissions",
                 "guarded",
@@ -14634,7 +14723,7 @@ fn tasks_track_start_stop_and_status_json_output_manage_time_entries() {
     let start_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -14660,7 +14749,7 @@ fn tasks_track_start_stop_and_status_json_output_manage_time_entries() {
     let status_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -14682,7 +14771,7 @@ fn tasks_track_start_stop_and_status_json_output_manage_time_entries() {
     let stop_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -14705,7 +14794,7 @@ fn tasks_track_start_stop_and_status_json_output_manage_time_entries() {
     let show_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -14732,7 +14821,7 @@ fn tasks_track_log_and_summary_json_output_report_totals() {
     let log_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -14758,7 +14847,7 @@ fn tasks_track_log_and_summary_json_output_report_totals() {
     let summary_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -14810,7 +14899,7 @@ fn tasks_pomodoro_start_stop_and_status_json_output_manage_task_storage() {
     let start_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -14845,7 +14934,7 @@ fn tasks_pomodoro_start_stop_and_status_json_output_manage_task_storage() {
     let status_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -14871,7 +14960,7 @@ fn tasks_pomodoro_start_stop_and_status_json_output_manage_task_storage() {
     let stop_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -14896,7 +14985,7 @@ fn tasks_pomodoro_start_stop_and_status_json_output_manage_task_storage() {
     let show_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -14938,7 +15027,7 @@ fn tasks_pomodoro_daily_note_storage_completes_due_sessions() {
 
     let start_assert = cargo_vulcan_fixed_now()
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -14971,7 +15060,7 @@ fn tasks_pomodoro_daily_note_storage_completes_due_sessions() {
 
     let status_assert = cargo_vulcan_fixed_now()
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -15027,7 +15116,7 @@ fn tasks_due_json_output_lists_due_tasknotes() {
     let due_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -15064,7 +15153,7 @@ fn tasks_export_ics_writes_open_occurrences_with_reminder_alarms() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -15147,7 +15236,7 @@ fn tasks_reminders_json_output_evaluates_relative_and_absolute_reminders() {
     let reminders_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -15200,7 +15289,7 @@ fn tasks_set_json_output_updates_tasknote_frontmatter_and_rescans() {
     let set_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -15223,7 +15312,7 @@ fn tasks_set_json_output_updates_tasknote_frontmatter_and_rescans() {
     let show_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -15251,7 +15340,7 @@ fn tasks_reminder_commands_add_and_remove_reminders_from_the_cli() {
     let run = |args: &[&str]| {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
-            .args(["--vault", vault, "--output", "json"])
+            .args(["--root", vault, "--output", "json"])
             .args(args)
             .assert()
             .success();
@@ -15363,7 +15452,7 @@ fn tasks_complete_json_output_marks_non_recurring_task_done() {
     let complete_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -15384,7 +15473,7 @@ fn tasks_complete_json_output_marks_non_recurring_task_done() {
     let show_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -15427,7 +15516,7 @@ fn refactors_of_collection_records_are_validated_mdbase_writes() {
     let vulcan = |args: &[&str]| {
         let mut command = Command::cargo_bin("vulcan").expect("binary should build");
         command
-            .args(["--vault", vault, "--output", "json"])
+            .args(["--root", vault, "--output", "json"])
             .args(args);
         command
     };
@@ -15480,7 +15569,7 @@ fn inbox_templates_and_scripts_use_the_local_date_and_offset() {
         let vault = root.to_str().expect("vault path should be valid utf-8");
         let vulcan = || {
             let mut command = Command::cargo_bin("vulcan").expect("binary should build");
-            command.env("TZ", zone).args(["--vault", vault]);
+            command.env("TZ", zone).args(["--root", vault]);
             command
         };
         vulcan().arg("init").assert().success();
@@ -15574,7 +15663,7 @@ fn tasks_complete_records_the_local_completion_date() {
             .expect("binary should build")
             .env("TZ", zone)
             .args([
-                "--vault",
+                "--root",
                 vault,
                 "tasks",
                 "complete",
@@ -15614,7 +15703,7 @@ fn tasks_complete_json_output_records_recurring_instance_completion() {
         .expect("binary should build")
         .env("VULCAN_FIXED_NOW", "2026-04-10T12:00:00Z")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -15636,7 +15725,7 @@ fn tasks_complete_json_output_records_recurring_instance_completion() {
     let show_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -15659,7 +15748,7 @@ fn tasks_complete_json_output_records_recurring_instance_completion() {
     let next_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -15693,7 +15782,7 @@ fn tasks_complete_json_output_marks_inline_tasks_done() {
     let complete_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -15728,7 +15817,7 @@ fn tasks_complete_json_output_marks_inline_tasks_done() {
     let list_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -15778,7 +15867,7 @@ fn tasks_convert_json_output_turns_existing_note_into_tasknote() {
     let convert_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -15822,7 +15911,7 @@ fn tasks_convert_json_output_turns_existing_note_into_tasknote() {
     let show_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -15863,7 +15952,7 @@ fn tasks_convert_json_output_converts_checkbox_line_into_task_file() {
     let convert_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -15915,7 +16004,7 @@ fn tasks_convert_json_output_converts_checkbox_line_into_task_file() {
     let show_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -15962,7 +16051,7 @@ fn tasks_convert_json_output_converts_heading_section_into_task_file() {
     let convert_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -16006,7 +16095,7 @@ fn tasks_convert_json_output_converts_heading_section_into_task_file() {
     let show_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -16043,7 +16132,7 @@ fn tasks_create_json_output_appends_inline_task_to_default_inbox_note() {
 
     let create_assert = cargo_vulcan_fixed_now()
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -16076,7 +16165,7 @@ fn tasks_create_json_output_appends_inline_task_to_default_inbox_note() {
 
     let list_assert = cargo_vulcan_fixed_now()
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -16108,7 +16197,7 @@ fn tasks_create_json_output_honors_explicit_target_and_flags() {
     let create_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -16146,7 +16235,7 @@ fn tasks_create_json_output_honors_explicit_target_and_flags() {
     let list_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -16177,7 +16266,7 @@ fn tasks_reschedule_json_output_updates_tasknote_due_date() {
     let reschedule_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -16200,7 +16289,7 @@ fn tasks_reschedule_json_output_updates_tasknote_due_date() {
     let show_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -16231,7 +16320,7 @@ fn tasks_reschedule_json_output_replaces_inline_due_marker() {
     let reschedule_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -16262,7 +16351,7 @@ fn tasks_reschedule_json_output_replaces_inline_due_marker() {
     let list_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -16290,7 +16379,7 @@ fn tasks_archive_json_output_moves_completed_task_into_archive_folder() {
     let archive_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -16322,7 +16411,7 @@ fn tasks_archive_json_output_moves_completed_task_into_archive_folder() {
     let show_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -16395,7 +16484,7 @@ fn task_commands_process_due_tasknotes_auto_archive() {
     let list_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -16444,7 +16533,7 @@ fn tasks_edit_json_output_opens_editor_and_rescans_tasknote() {
         .env_remove("VISUAL")
         .env("EDITOR", editor)
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -16466,7 +16555,7 @@ fn tasks_edit_json_output_opens_editor_and_rescans_tasknote() {
     let show_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -16492,7 +16581,7 @@ fn tasks_add_json_output_creates_tasknote_from_natural_language() {
     let add_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -16520,7 +16609,7 @@ fn tasks_add_json_output_creates_tasknote_from_natural_language() {
     let show_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -16550,7 +16639,7 @@ fn tasks_add_json_output_honors_explicit_flags_and_no_nlp() {
     let add_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -16596,7 +16685,7 @@ fn tasks_add_json_output_honors_explicit_flags_and_no_nlp() {
     let show_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -16643,7 +16732,7 @@ fn tasks_add_json_output_applies_template_frontmatter_and_body() {
     let add_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -16696,7 +16785,7 @@ fn tasks_add_json_output_applies_default_reminders_from_config() {
 
     let add_assert = cargo_vulcan_fixed_now()
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -16723,7 +16812,7 @@ fn tasks_add_json_output_applies_default_reminders_from_config() {
 
     let show_assert = cargo_vulcan_fixed_now()
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -16754,7 +16843,7 @@ fn tasks_add_json_output_respects_configured_nlp_language() {
 
     let add_assert = cargo_vulcan_fixed_now()
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -16786,7 +16875,7 @@ fn kanban_list_json_output_lists_indexed_boards() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -16818,7 +16907,7 @@ fn kanban_show_json_output_returns_columns_and_verbose_cards() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -16894,7 +16983,7 @@ fn kanban_show_json_output_inherits_linked_page_metadata_for_wikilink_cards() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -16937,7 +17026,7 @@ fn kanban_show_json_output_includes_archive_when_requested() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -16974,7 +17063,7 @@ fn kanban_cards_json_output_filters_by_column_and_status() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -17031,7 +17120,7 @@ fn kanban_archive_json_output_moves_cards_into_archive() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -17065,7 +17154,7 @@ fn kanban_archive_json_output_moves_cards_into_archive() {
     let show_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -17105,7 +17194,7 @@ fn kanban_archive_dry_run_json_output_leaves_board_unchanged() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -17154,7 +17243,7 @@ fn kanban_move_json_output_moves_cards_between_columns() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -17184,7 +17273,7 @@ fn kanban_move_json_output_moves_cards_between_columns() {
     let show_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -17236,7 +17325,7 @@ fn kanban_add_json_output_inserts_cards_using_column_ordering() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -17265,7 +17354,7 @@ fn kanban_add_json_output_inserts_cards_using_column_ordering() {
     let show_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -17306,7 +17395,7 @@ fn dataview_query_human_output_respects_display_result_count_setting() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -17336,7 +17425,7 @@ fn dataview_query_human_output_omits_empty_list_and_task_messages() {
     let empty_list = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -17353,7 +17442,7 @@ fn dataview_query_human_output_omits_empty_list_and_task_messages() {
     let empty_task = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -17389,7 +17478,7 @@ fn dataview_plugin_display_settings_affect_human_output() {
     let table_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -17408,7 +17497,7 @@ fn dataview_plugin_display_settings_affect_human_output() {
     let grouped_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -17436,7 +17525,7 @@ fn notes_json_output_includes_evaluated_inline_expressions() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -17666,7 +17755,7 @@ fn template_preview_renders_templater_templates_with_var_bindings() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -17770,7 +17859,7 @@ fn template_insert_renders_templater_syntax_against_target_note() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -17816,7 +17905,7 @@ fn template_insert_publishes_the_complete_staged_move_batch() {
     let output = Command::cargo_bin("vulcan")
         .unwrap()
         .args([
-            "--vault",
+            "--root",
             vault.to_str().unwrap(),
             "--output",
             "json",
@@ -17861,7 +17950,7 @@ fn template_preview_reports_diagnostics_for_mutating_helpers() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -17941,7 +18030,7 @@ fn init_json_output_creates_default_config() {
 
     let assert = command
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -17989,7 +18078,7 @@ fn init_import_applies_detected_sources_and_reports_them() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -18029,7 +18118,7 @@ fn init_agent_files_writes_agents_template_and_default_skills() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -18624,7 +18713,7 @@ fn init_agent_files_optionally_scaffolds_example_tool() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -18676,7 +18765,7 @@ fn agent_install_reports_dangling_agents_symlink() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -18708,7 +18797,7 @@ fn agent_install_reports_obstructed_support_file_parent() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -18735,7 +18824,7 @@ fn skill_list_and_get_surface_bundled_skills() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "agent",
             "install",
@@ -18746,7 +18835,7 @@ fn skill_list_and_get_surface_bundled_skills() {
     let list_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -18789,7 +18878,7 @@ fn skill_list_and_get_surface_bundled_skills() {
     let get_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -18809,7 +18898,7 @@ fn skill_list_and_get_surface_bundled_skills() {
     let template_skill_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -18827,7 +18916,7 @@ fn skill_list_and_get_surface_bundled_skills() {
     let config_skill_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -18847,7 +18936,7 @@ fn skill_list_and_get_surface_bundled_skills() {
     let get_creator_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -18867,7 +18956,7 @@ fn skill_list_and_get_surface_bundled_skills() {
     let get_mcp_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -19001,7 +19090,7 @@ fn skill_commands_respect_read_permissions() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "agent",
             "install",
@@ -19030,7 +19119,7 @@ shell = "deny"
     let list_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--permissions",
             "blind",
@@ -19047,7 +19136,7 @@ shell = "deny"
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--permissions",
             "blind",
@@ -19074,7 +19163,7 @@ fn skill_init_and_run_execute_agent_skill_command() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "init",
             "--no-import",
@@ -19086,7 +19175,7 @@ fn skill_init_and_run_execute_agent_skill_command() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -19118,7 +19207,7 @@ fn skill_init_and_run_execute_agent_skill_command() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "trust",
             "add",
@@ -19130,7 +19219,7 @@ fn skill_init_and_run_execute_agent_skill_command() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -19177,7 +19266,7 @@ fn skill_init_and_run_execute_agent_skill_command() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -19208,7 +19297,7 @@ fn skill_init_and_run_execute_agent_skill_command() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -19234,7 +19323,7 @@ fn skill_init_and_run_execute_agent_skill_command() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -19261,7 +19350,7 @@ fn skill_init_and_run_execute_agent_skill_command() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -19282,7 +19371,7 @@ fn skill_init_and_run_execute_agent_skill_command() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -19324,7 +19413,7 @@ fn tool_init_lint_and_test_create_skill_backed_custom_tool() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "init",
             "--no-import",
@@ -19336,7 +19425,7 @@ fn tool_init_lint_and_test_create_skill_backed_custom_tool() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -19369,7 +19458,7 @@ fn tool_init_lint_and_test_create_skill_backed_custom_tool() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -19394,7 +19483,7 @@ fn tool_init_lint_and_test_create_skill_backed_custom_tool() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -19427,7 +19516,7 @@ fn tool_init_lint_and_test_create_skill_backed_custom_tool() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "tool",
             "lint",
@@ -19444,7 +19533,7 @@ fn tool_init_lint_and_test_create_skill_backed_custom_tool() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -19467,7 +19556,7 @@ fn tool_init_lint_and_test_create_skill_backed_custom_tool() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "trust",
             "add",
@@ -19479,7 +19568,7 @@ fn tool_init_lint_and_test_create_skill_backed_custom_tool() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -19501,7 +19590,7 @@ fn tool_init_lint_and_test_create_skill_backed_custom_tool() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -19524,7 +19613,7 @@ fn tool_init_lint_and_test_create_skill_backed_custom_tool() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -19548,7 +19637,7 @@ fn tool_init_lint_and_test_create_skill_backed_custom_tool() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "tool",
             "types",
@@ -19568,7 +19657,7 @@ fn tool_init_lint_and_test_create_skill_backed_custom_tool() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -19589,7 +19678,7 @@ fn tool_init_lint_and_test_create_skill_backed_custom_tool() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -19616,7 +19705,7 @@ fn tool_init_lint_and_test_create_skill_backed_custom_tool() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -19659,7 +19748,7 @@ fn tool_init_lint_and_test_create_skill_backed_custom_tool() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -19687,7 +19776,7 @@ fn tool_init_lint_and_test_create_skill_backed_custom_tool() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -19716,7 +19805,7 @@ fn tool_init_lint_and_test_create_skill_backed_custom_tool() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -19751,7 +19840,7 @@ fn tool_init_lint_and_test_create_skill_backed_custom_tool() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -19788,7 +19877,7 @@ fn bundled_conversation_export_skill_writes_callout_note() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "init",
             "--no-import",
@@ -19799,7 +19888,7 @@ fn bundled_conversation_export_skill_writes_callout_note() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "agent",
             "install",
@@ -19815,7 +19904,7 @@ fn bundled_conversation_export_skill_writes_callout_note() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "trust",
             "add",
@@ -19827,7 +19916,7 @@ fn bundled_conversation_export_skill_writes_callout_note() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -19886,7 +19975,7 @@ fn bundled_conversation_export_skill_writes_callout_note() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -19913,7 +20002,7 @@ fn bundled_conversation_export_skill_writes_callout_note() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -19953,7 +20042,7 @@ fn bundled_conversation_export_skill_writes_callout_note() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -19984,7 +20073,7 @@ fn bundled_conversation_export_skill_writes_callout_note() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -20008,7 +20097,7 @@ fn bundled_conversation_export_skill_writes_callout_note() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "complete",
             "custom-tool",
@@ -20025,7 +20114,7 @@ fn bundled_conversation_export_skill_writes_callout_note() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "complete",
             "custom-tool-flag:conversation-export",
@@ -20042,7 +20131,7 @@ fn bundled_conversation_export_skill_writes_callout_note() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "complete",
             "custom-tool-value:conversation-export:source",
@@ -20059,7 +20148,7 @@ fn bundled_conversation_export_skill_writes_callout_note() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "tool",
             "help",
@@ -20077,7 +20166,7 @@ fn bundled_conversation_export_skill_writes_callout_note() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -20101,7 +20190,7 @@ fn bundled_conversation_export_skill_writes_callout_note() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "skill",
             "run",
@@ -20120,7 +20209,7 @@ fn bundled_conversation_export_skill_writes_callout_note() {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "tool",
             "run",
@@ -20173,7 +20262,7 @@ metadata:
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "tool",
             "run",
@@ -20191,7 +20280,7 @@ metadata:
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -20213,7 +20302,7 @@ fn agent_print_config_reports_runtime_contract() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "agent",
             "install",
@@ -20224,7 +20313,7 @@ fn agent_print_config_reports_runtime_contract() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -20261,7 +20350,7 @@ fn agent_print_config_reports_runtime_contract() {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 vault_root.to_str().expect("utf-8"),
                 "--output",
                 "json",
@@ -20316,7 +20405,7 @@ fn agent_import_previews_and_copies_external_harness_assets() {
     let preview_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -20342,7 +20431,7 @@ fn agent_import_previews_and_copies_external_harness_assets() {
     let apply_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -20373,7 +20462,7 @@ fn agent_import_can_symlink_external_assets() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -20400,7 +20489,7 @@ fn describe_openai_tools_includes_skill_helpers() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -20432,7 +20521,7 @@ fn help_assistant_integration_topic_is_available() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -20457,7 +20546,7 @@ fn agent_install_refreshes_managed_skills_and_preserves_unmanaged_scaffolds() {
     let initial_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -20510,7 +20599,7 @@ fn agent_install_refreshes_managed_skills_and_preserves_unmanaged_scaffolds() {
     let refresh_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -20550,7 +20639,7 @@ fn agent_install_refreshes_managed_skills_and_preserves_unmanaged_scaffolds() {
     let kept_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -20578,7 +20667,7 @@ fn agent_install_refreshes_managed_skills_and_preserves_unmanaged_scaffolds() {
     let reset_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -20633,7 +20722,7 @@ fn agent_install_preserves_an_entire_unmanaged_same_name_skill_package() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -20675,7 +20764,7 @@ fn agent_install_rejects_unknown_reset_skill() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -20709,7 +20798,7 @@ fn agent_install_reset_refuses_a_symlinked_skill_package() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -20743,7 +20832,7 @@ fn agent_install_uses_configured_assistant_folders() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -20784,7 +20873,7 @@ fn agent_install_example_tool_uses_configured_skills_folder() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -20821,7 +20910,7 @@ fn scan_json_output_indexes_fixture_vault() {
 
     let assert = command
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -20866,7 +20955,7 @@ fn cache_backed_commands_refresh_before_running_by_default() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -20902,7 +20991,7 @@ fn refresh_off_keeps_stale_cache_for_one_shot_commands() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -20933,7 +21022,7 @@ fn doctor_json_output_reports_clean_basic_vault() {
 
     let assert = command
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -20962,7 +21051,7 @@ fn doctor_json_output_reports_broken_frontmatter_vault() {
 
     let assert = command
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -21006,7 +21095,7 @@ fn doctor_json_output_reports_dataview_specific_issues() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -21047,7 +21136,7 @@ fn doctor_fix_json_output_plans_repairs_for_uninitialized_vault() {
 
     let assert = command
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -21077,7 +21166,7 @@ fn scan_json_output_requires_initialized_vulcan_dir() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -21105,7 +21194,7 @@ fn rename_property_json_output_reports_planned_file_changes() {
 
     let assert = command
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -21137,7 +21226,7 @@ fn graph_path_json_output_returns_note_path_chain() {
 
     let assert = command
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -21172,7 +21261,7 @@ fn graph_moc_and_trends_json_output_report_candidates_and_history() {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 vault_root
                     .to_str()
                     .expect("vault path should be valid utf-8"),
@@ -21196,7 +21285,7 @@ fn graph_moc_and_trends_json_output_report_candidates_and_history() {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 vault_root
                     .to_str()
                     .expect("vault path should be valid utf-8"),
@@ -21230,7 +21319,7 @@ fn checkpoint_and_changes_json_output_track_named_baselines() {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 vault_root
                     .to_str()
                     .expect("vault path should be valid utf-8"),
@@ -21258,7 +21347,7 @@ fn checkpoint_and_changes_json_output_track_named_baselines() {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 vault_root
                     .to_str()
                     .expect("vault path should be valid utf-8"),
@@ -21279,7 +21368,7 @@ fn checkpoint_and_changes_json_output_track_named_baselines() {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 vault_root
                     .to_str()
                     .expect("vault path should be valid utf-8"),
@@ -21308,7 +21397,7 @@ fn cache_verify_json_output_reports_healthy_fixture_cache() {
 
     let assert = command
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -21339,7 +21428,7 @@ fn links_json_output_supports_alias_lookup() {
 
     let assert = command
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -21367,7 +21456,7 @@ fn backlinks_json_output_lists_sources() {
 
     let assert = command
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -21403,7 +21492,7 @@ fn note_commands_without_arguments_fail_cleanly_in_non_interactive_mode() {
 
     let links_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
-        .args(["--vault", &vault_root_str, "--output", "json", "links"])
+        .args(["--root", &vault_root_str, "--output", "json", "links"])
         .assert()
         .failure();
     let links_json = parse_stdout_json(&links_assert);
@@ -21416,7 +21505,7 @@ fn note_commands_without_arguments_fail_cleanly_in_non_interactive_mode() {
     let related_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -21435,7 +21524,7 @@ fn note_commands_without_arguments_fail_cleanly_in_non_interactive_mode() {
     let suggest_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -21477,7 +21566,7 @@ fn links_json_output_supports_fields_limit_and_offset() {
 
     let assert = command
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -21516,7 +21605,7 @@ fn search_json_output_returns_ranked_hits_and_supports_filters() {
 
     let assert = command
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -21556,7 +21645,7 @@ fn search_json_output_includes_section_metadata_for_follow_up_reads() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -21594,7 +21683,7 @@ fn search_json_output_supports_explain_fuzzy_and_where_filters() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -21637,7 +21726,7 @@ fn search_explain_human_output_includes_grouped_query_plan() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -21676,7 +21765,7 @@ fn search_inline_file_content_and_match_case_operators_work() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -21695,7 +21784,7 @@ fn search_inline_file_content_and_match_case_operators_work() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -21727,7 +21816,7 @@ fn search_line_and_block_operators_work() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -21746,7 +21835,7 @@ fn search_line_and_block_operators_work() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -21783,7 +21872,7 @@ fn search_section_operator_works_across_heading_chunks() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -21810,7 +21899,7 @@ fn search_inline_bracket_property_filters_work() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -21833,7 +21922,7 @@ fn search_inline_bracket_property_filters_work() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -21866,7 +21955,7 @@ fn search_inline_regex_filters_work() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -21891,7 +21980,7 @@ fn search_inline_regex_filters_work() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -21924,7 +22013,7 @@ fn search_task_operators_work() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -21947,7 +22036,7 @@ fn search_task_operators_work() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -21966,7 +22055,7 @@ fn search_task_operators_work() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -22014,7 +22103,7 @@ fn search_sort_orders_results_and_reports_sort_plan() {
         .to_string();
     let search_rows = |fields: &str, sort: &str, explain: bool| {
         let mut args = vec![
-            "--vault",
+            "--root",
             vault_root_str.as_str(),
             "--refresh",
             "off",
@@ -22097,7 +22186,7 @@ fn search_match_case_flag_reports_matched_line_and_no_result_suggestions() {
     let match_case_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -22117,7 +22206,7 @@ fn search_match_case_flag_reports_matched_line_and_no_result_suggestions() {
     let no_result_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -22153,7 +22242,7 @@ fn notes_json_output_filters_and_sorts_property_queries() {
 
     let assert = command
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -22194,7 +22283,7 @@ fn notes_json_output_supports_inline_field_and_file_namespace_filters() {
     let overdue = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -22215,7 +22304,7 @@ fn notes_json_output_supports_inline_field_and_file_namespace_filters() {
     let large_files = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -22244,7 +22333,7 @@ fn search_json_output_supports_has_property_filter() {
 
     let assert = command
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -22275,7 +22364,7 @@ fn bases_eval_json_output_returns_rows_and_diagnostics() {
 
     let assert = command
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -22323,7 +22412,7 @@ fn bases_eval_json_fields_stream_rows() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -22355,7 +22444,7 @@ fn bases_human_output_is_compact_and_grouped() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -22386,7 +22475,7 @@ fn bases_tui_json_output_falls_back_to_eval_report() {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 vault_root
                     .to_str()
                     .expect("vault path should be valid utf-8"),
@@ -22405,7 +22494,7 @@ fn bases_tui_json_output_falls_back_to_eval_report() {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 vault_root
                     .to_str()
                     .expect("vault path should be valid utf-8"),
@@ -22436,7 +22525,7 @@ fn search_notes_and_bases_support_file_exports() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -22454,7 +22543,7 @@ fn search_notes_and_bases_support_file_exports() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -22473,7 +22562,7 @@ fn search_notes_and_bases_support_file_exports() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -22514,7 +22603,7 @@ fn graph_links_changes_and_cluster_support_file_exports() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -22533,7 +22622,7 @@ fn graph_links_changes_and_cluster_support_file_exports() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -22550,7 +22639,7 @@ fn graph_links_changes_and_cluster_support_file_exports() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -22570,7 +22659,7 @@ fn graph_links_changes_and_cluster_support_file_exports() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -22590,7 +22679,7 @@ fn graph_links_changes_and_cluster_support_file_exports() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -22611,7 +22700,7 @@ fn graph_links_changes_and_cluster_support_file_exports() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -22656,7 +22745,7 @@ fn export_search_index_writes_static_json_payload() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -22711,7 +22800,7 @@ read = { allow = ["folder:Projects/**"] }
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "--permissions",
             "projects_only",
@@ -22745,7 +22834,7 @@ fn export_markdown_combines_matched_notes() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -22913,7 +23002,7 @@ fn export_json_exclude_callout_removes_hidden_content_and_links() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -22947,7 +23036,7 @@ fn export_json_exclude_heading_removes_hidden_sections_and_links() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -22983,7 +23072,7 @@ fn export_json_metadata_transforms_redact_note_metadata_and_cross_note_lookups()
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -23075,7 +23164,7 @@ fn export_json_replacement_transforms_rewrite_content_links_and_metadata() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -23173,7 +23262,7 @@ fn export_zip_exclude_callout_skips_hidden_attachments() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -23225,7 +23314,7 @@ fn export_zip_metadata_transforms_skip_hidden_metadata_attachments() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -23281,7 +23370,7 @@ fn export_zip_replacement_transforms_rewrite_attachment_references() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -23345,7 +23434,7 @@ fn export_zip_exclude_heading_skips_hidden_section_attachments() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -23389,7 +23478,7 @@ fn export_epub_exclude_callout_filters_backlinks_and_hidden_assets() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -23477,7 +23566,7 @@ fn export_json_emits_note_metadata_and_content() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -23514,7 +23603,7 @@ fn export_json_without_query_exports_full_vault() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -23543,7 +23632,7 @@ fn export_csv_writes_query_rows() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -23576,7 +23665,7 @@ fn export_graph_json_format_emits_nodes_and_edges() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -23609,7 +23698,7 @@ fn export_zip_includes_notes_attachments_and_manifest() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -23678,7 +23767,7 @@ fn export_outline_zip_reports_structured_mutation_free_dry_run() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -23722,7 +23811,7 @@ fn export_outline_zip_warns_and_writes_missing_folder_placeholder() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -23770,7 +23859,7 @@ fn export_outline_zip_block_reference_policy_is_located_aggregated_and_mutation_
     let strict = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "export",
             "outline-zip",
@@ -23798,7 +23887,7 @@ fn export_outline_zip_block_reference_policy_is_located_aggregated_and_mutation_
     let strict_json = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "--output",
             "json",
@@ -23839,7 +23928,7 @@ fn export_outline_zip_block_reference_policy_is_located_aggregated_and_mutation_
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "export",
             "outline-zip",
@@ -23859,7 +23948,7 @@ fn export_outline_zip_block_reference_policy_is_located_aggregated_and_mutation_
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "export",
             "outline-zip",
@@ -23893,7 +23982,7 @@ fn export_outline_zip_block_reference_policy_is_located_aggregated_and_mutation_
     let annotated = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "export",
             "outline-zip",
@@ -23942,7 +24031,7 @@ fn export_outline_zip_excluded_target_policy_enables_partial_exports() {
     let strict = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "export",
             "outline-zip",
@@ -23971,7 +24060,7 @@ fn export_outline_zip_excluded_target_policy_enables_partial_exports() {
     let strict_json = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "--output",
             "json",
@@ -24010,7 +24099,7 @@ fn export_outline_zip_excluded_target_policy_enables_partial_exports() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "export",
             "outline-zip",
@@ -24031,7 +24120,7 @@ fn export_outline_zip_excluded_target_policy_enables_partial_exports() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "export",
             "outline-zip",
@@ -24061,7 +24150,7 @@ fn export_outline_zip_excluded_target_policy_enables_partial_exports() {
     let annotated = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "export",
             "outline-zip",
@@ -24124,7 +24213,7 @@ function transform_link(link) {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "export",
             "outline-zip",
@@ -24149,7 +24238,7 @@ function transform_link(link) {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "trust",
             "add",
@@ -24162,7 +24251,7 @@ function transform_link(link) {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "--output",
             "json",
@@ -24206,7 +24295,7 @@ function transform_link(link) {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "export",
             "outline-zip",
@@ -24288,7 +24377,7 @@ max_retries = 0
         .expect("binary should build")
         .env("VULCAN_TEST_OUTLINE_TOKEN", "test-outline-token")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "--output",
             "json",
@@ -24348,7 +24437,7 @@ fn outline_collections_list_reports_names_and_uuids() {
         .expect("binary should build")
         .env("VULCAN_TEST_OUTLINE_TOKEN", "test-outline-token")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "--output",
             "json",
@@ -24418,7 +24507,7 @@ max_retries = 0
         .expect("binary should build")
         .env("VULCAN_TEST_OUTLINE_TOKEN", "test-outline-token")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "--output",
             "json",
@@ -24476,7 +24565,7 @@ function transform_link(link) {
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "trust",
             "add",
@@ -24535,7 +24624,7 @@ exclude_headings = ["Private"]
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "export",
             "outline-zip",
@@ -24553,7 +24642,7 @@ exclude_headings = ["Private"]
         .expect("binary should build")
         .env("XDG_CONFIG_HOME", &config_home)
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "--output",
             "json",
@@ -24585,7 +24674,7 @@ exclude_headings = ["Private"]
         .env("XDG_CONFIG_HOME", &config_home)
         .env("VULCAN_TEST_OUTLINE_TOKEN", "test-outline-token")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "--output",
             "json",
@@ -24669,7 +24758,7 @@ max_retries = 0
         .expect("binary should build")
         .env("VULCAN_TEST_OUTLINE_TOKEN", "test-outline-token")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "--output",
             "json",
@@ -24715,7 +24804,7 @@ token_env = "VULCAN_TEST_MISSING_OUTLINE_TOKEN"
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "--output",
             "json",
@@ -24780,7 +24869,7 @@ max_retries = 0
         .expect("binary should build")
         .env("VULCAN_TEST_OUTLINE_TOKEN", "test-outline-token")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path should be utf-8"),
             "publish",
             "outline",
@@ -24816,7 +24905,7 @@ fn export_epub_writes_book_archive_with_nav_and_backlinks() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -24927,7 +25016,7 @@ fn export_epub_bundles_and_rewrites_referenced_assets() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -25029,7 +25118,7 @@ fn export_epub_frontmatter_flag_renders_collapsible_yaml_panel() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -25080,7 +25169,7 @@ fn export_profiles_list_and_run_named_epub_profile() {
     let create_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -25116,7 +25205,7 @@ fn export_profiles_list_and_run_named_epub_profile() {
     let profiles_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -25145,7 +25234,7 @@ fn export_profiles_list_and_run_named_epub_profile() {
     let export_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -25174,7 +25263,7 @@ fn export_profiles_list_and_run_named_epub_profile() {
     let show_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -25228,7 +25317,7 @@ fn export_profiles_list_and_run_named_epub_profile() {
     let delete_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -25246,7 +25335,7 @@ fn export_profiles_list_and_run_named_epub_profile() {
     let profiles_after_delete_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -25280,7 +25369,7 @@ fn export_profile_set_updates_profile_fields() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -25302,7 +25391,7 @@ fn export_profile_set_updates_profile_fields() {
     let set_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -25326,7 +25415,7 @@ fn export_profile_set_updates_profile_fields() {
     let show_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -25369,7 +25458,7 @@ graph = true
     let create_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -25393,7 +25482,7 @@ graph = true
     let run_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -25435,7 +25524,7 @@ fn export_profile_create_and_run_support_content_transforms() {
     let create_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -25458,7 +25547,7 @@ fn export_profile_create_and_run_support_content_transforms() {
     let add_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -25497,7 +25586,7 @@ fn export_profile_create_and_run_support_content_transforms() {
     let run_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -25533,7 +25622,7 @@ fn export_profile_create_rejects_format_specific_invalid_flags() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -25566,7 +25655,7 @@ fn export_profile_create_rejects_content_transforms_for_unsupported_formats() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -25585,7 +25674,7 @@ fn export_profile_create_rejects_content_transforms_for_unsupported_formats() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -25616,7 +25705,7 @@ fn export_profile_rule_move_reorders_replacement_rules() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "export",
             "profile",
@@ -25634,7 +25723,7 @@ fn export_profile_rule_move_reorders_replacement_rules() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "export",
             "profile",
@@ -25652,7 +25741,7 @@ fn export_profile_rule_move_reorders_replacement_rules() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "export",
             "profile",
@@ -25670,7 +25759,7 @@ fn export_profile_rule_move_reorders_replacement_rules() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "export",
             "profile",
@@ -25687,7 +25776,7 @@ fn export_profile_rule_move_reorders_replacement_rules() {
     let move_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -25710,7 +25799,7 @@ fn export_profile_rule_move_reorders_replacement_rules() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "export",
             "profile",
@@ -25776,7 +25865,7 @@ exclude_callouts = ["secret gm"]
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -25834,7 +25923,7 @@ exclude_callouts = ["secret gm"]
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -25865,7 +25954,7 @@ fn export_json_rejects_invalid_regex_replacement_rules() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -25908,7 +25997,7 @@ regex = true
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -25966,7 +26055,7 @@ fn export_epub_dynamic_content_respects_read_scope() {
     let export = |profile: Option<&str>, name: &str| {
         let export_path = temp_dir.path().join(name);
         let mut command = Command::cargo_bin("vulcan").expect("binary should build");
-        command.args(["--vault", vault_root.to_str().unwrap()]);
+        command.args(["--root", vault_root.to_str().unwrap()]);
         if let Some(profile) = profile {
             command.args(["--permissions", profile]);
         }
@@ -25997,7 +26086,7 @@ fn export_epub_dynamic_content_respects_read_scope() {
 
     Command::cargo_bin("vulcan")
         .unwrap()
-        .args(["--vault", vault_root.to_str().unwrap(), "agent", "install"])
+        .args(["--root", vault_root.to_str().unwrap(), "agent", "install"])
         .assert()
         .success();
     let skill =
@@ -26094,7 +26183,7 @@ fn export_epub_renders_dynamic_content_tag_indexes_and_tree_nav() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -26174,7 +26263,7 @@ fn export_sqlite_writes_notes_links_tags_and_tasks_tables() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -26229,7 +26318,7 @@ fn saved_reports_can_be_listed_run_and_batched() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -26254,7 +26343,7 @@ fn saved_reports_can_be_listed_run_and_batched() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -26277,7 +26366,7 @@ fn saved_reports_can_be_listed_run_and_batched() {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 vault_root
                     .to_str()
                     .expect("vault path should be valid utf-8"),
@@ -26298,7 +26387,7 @@ fn saved_reports_can_be_listed_run_and_batched() {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 vault_root
                     .to_str()
                     .expect("vault path should be valid utf-8"),
@@ -26319,7 +26408,7 @@ fn saved_reports_can_be_listed_run_and_batched() {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 vault_root
                     .to_str()
                     .expect("vault path should be valid utf-8"),
@@ -26341,7 +26430,7 @@ fn saved_reports_can_be_listed_run_and_batched() {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 vault_root
                     .to_str()
                     .expect("vault path should be valid utf-8"),
@@ -26388,7 +26477,7 @@ fn saved_reports_and_automation_exports_respect_read_permissions() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault,
             "saved",
             "create",
@@ -26405,7 +26494,7 @@ fn saved_reports_and_automation_exports_respect_read_permissions() {
     let run = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault,
             "--permissions",
             "public_only",
@@ -26424,7 +26513,7 @@ fn saved_reports_and_automation_exports_respect_read_permissions() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault,
             "--permissions",
             "public_only",
@@ -26450,7 +26539,7 @@ fn doctor_and_cache_verify_support_issue_exit_codes() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             broken_vault
                 .to_str()
                 .expect("broken vault path should be valid utf-8"),
@@ -26479,7 +26568,7 @@ fn doctor_and_cache_verify_support_issue_exit_codes() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             cache_vault
                 .to_str()
                 .expect("cache vault path should be valid utf-8"),
@@ -26502,7 +26591,7 @@ fn automation_run_executes_saved_reports_and_health_checks() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -26529,7 +26618,7 @@ fn automation_run_executes_saved_reports_and_health_checks() {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 vault_root
                     .to_str()
                     .expect("vault path should be valid utf-8"),
@@ -26589,7 +26678,7 @@ fn search_json_output_supports_limit_and_offset() {
 
     let assert = command
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -26628,7 +26717,7 @@ fn search_json_output_matches_snapshot() {
 
     let assert = command
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -26660,7 +26749,7 @@ fn vectors_index_and_neighbors_json_output_work_end_to_end() {
     let mut index_command = Command::cargo_bin("vulcan").expect("binary should build");
     let index_assert = index_command
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -26679,7 +26768,7 @@ fn vectors_index_and_neighbors_json_output_work_end_to_end() {
     let mut neighbors_command = Command::cargo_bin("vulcan").expect("binary should build");
     let neighbors_assert = neighbors_command
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -26712,7 +26801,7 @@ fn search_human_output_is_multi_line_and_readable() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -26742,7 +26831,7 @@ fn search_hybrid_json_output_combines_vector_and_keyword_results() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -26755,7 +26844,7 @@ fn search_hybrid_json_output_combines_vector_and_keyword_results() {
     let mut command = Command::cargo_bin("vulcan").expect("binary should build");
     let assert = command
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -26791,7 +26880,7 @@ fn vectors_duplicates_and_cluster_json_output_work() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -26804,7 +26893,7 @@ fn vectors_duplicates_and_cluster_json_output_work() {
     let duplicates_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -26832,7 +26921,7 @@ fn vectors_duplicates_and_cluster_json_output_work() {
     let cluster_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -26873,7 +26962,7 @@ fn vectors_repair_queue_and_related_json_output_work() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -26890,7 +26979,7 @@ fn vectors_repair_queue_and_related_json_output_work() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -26902,7 +26991,7 @@ fn vectors_repair_queue_and_related_json_output_work() {
     let repair_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -26920,7 +27009,7 @@ fn vectors_repair_queue_and_related_json_output_work() {
     let queue_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -26938,7 +27027,7 @@ fn vectors_repair_queue_and_related_json_output_work() {
     let related_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -26967,7 +27056,7 @@ fn scan_human_output_reports_progress_on_stderr() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -26995,7 +27084,7 @@ fn vectors_index_human_output_reports_progress_and_throughput_settings() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -27022,7 +27111,7 @@ fn scan_json_output_matches_snapshot() {
 
     let assert = command
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -27047,7 +27136,7 @@ fn doctor_json_output_matches_snapshot() {
 
     let assert = command
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -27074,7 +27163,7 @@ fn move_json_output_supports_dry_run_and_apply() {
 
     let dry_run = dry_run_command
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -27096,7 +27185,7 @@ fn move_json_output_supports_dry_run_and_apply() {
     let mut move_command = Command::cargo_bin("vulcan").expect("binary should build");
     let applied = move_command
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -27130,7 +27219,7 @@ fn move_stdin_applies_each_pair_in_order() {
     let applied = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault", vault, "--output", "json", "refactor", "move", "--stdin",
+            "--root", vault, "--output", "json", "refactor", "move", "--stdin",
         ])
         .write_stdin(
             "Projects/Alpha.md\tArchive/Alpha.md\n\n./People/Bob.md\tArchive/People/Bob.md\n",
@@ -27152,7 +27241,7 @@ fn move_stdin_applies_each_pair_in_order() {
     // names the failing pair.
     let failed = Command::cargo_bin("vulcan")
         .expect("binary should build")
-        .args(["--vault", vault, "move", "--stdin"])
+        .args(["--root", vault, "move", "--stdin"])
         .write_stdin("Archive/Alpha.md\tProjects/Alpha.md\nMissing.md\tElsewhere.md\n")
         .assert()
         .failure();
@@ -27195,7 +27284,7 @@ fn move_stdin_rejects_a_malformed_batch_before_moving_anything() {
     ] {
         let rejected = Command::cargo_bin("vulcan")
             .expect("binary should build")
-            .args(["--vault", vault, "move", "--stdin"])
+            .args(["--root", vault, "move", "--stdin"])
             .write_stdin(input)
             .assert()
             .failure();
@@ -27207,7 +27296,7 @@ fn move_stdin_rejects_a_malformed_batch_before_moving_anything() {
 
     Command::cargo_bin("vulcan")
         .expect("binary should build")
-        .args(["--vault", vault, "move", "--stdin", "Projects/Alpha.md"])
+        .args(["--root", vault, "move", "--stdin", "Projects/Alpha.md"])
         .assert()
         .failure();
 }
@@ -27226,7 +27315,7 @@ fn note_rename_json_output_renames_in_place_and_rewrites_links() {
     let dry_run = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -27248,7 +27337,7 @@ fn note_rename_json_output_renames_in_place_and_rewrites_links() {
     let applied = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -27284,7 +27373,7 @@ fn note_delete_json_output_reports_dangling_backlinks_and_removes_file() {
     let dry_run = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -27319,7 +27408,7 @@ fn note_delete_json_output_reports_dangling_backlinks_and_removes_file() {
     let applied = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -27343,7 +27432,7 @@ fn note_delete_json_output_reports_dangling_backlinks_and_removes_file() {
 
     let doctor = Command::cargo_bin("vulcan")
         .expect("binary should build")
-        .args(["--vault", &vault_root_str, "--output", "json", "doctor"])
+        .args(["--root", &vault_root_str, "--output", "json", "doctor"])
         .assert()
         .success();
     let doctor_json = parse_stdout_json(&doctor);
@@ -27370,7 +27459,7 @@ fn suggest_and_rewrite_json_outputs_cover_linking_and_duplicates() {
     let mentions_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -27398,7 +27487,7 @@ fn suggest_and_rewrite_json_outputs_cover_linking_and_duplicates() {
     let duplicates_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -27425,7 +27514,7 @@ fn suggest_and_rewrite_json_outputs_cover_linking_and_duplicates() {
     let link_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -27443,7 +27532,7 @@ fn suggest_and_rewrite_json_outputs_cover_linking_and_duplicates() {
     let rewrite_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -27476,7 +27565,7 @@ fn rebuild_and_repair_json_output_support_dry_run() {
     let rebuild_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -27494,7 +27583,7 @@ fn rebuild_and_repair_json_output_support_dry_run() {
     let repair_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -27523,7 +27612,7 @@ fn ordinary_write_repair_cli_reports_empty_state_and_requires_confirmed_review()
     let status = Command::cargo_bin("vulcan")
         .expect("binary")
         .args([
-            "--vault",
+            "--root",
             vault,
             "--output",
             "json",
@@ -27539,7 +27628,7 @@ fn ordinary_write_repair_cli_reports_empty_state_and_requires_confirmed_review()
     Command::cargo_bin("vulcan")
         .expect("binary")
         .args([
-            "--vault",
+            "--root",
             vault,
             "--permissions",
             "readonly",
@@ -27554,7 +27643,7 @@ fn ordinary_write_repair_cli_reports_empty_state_and_requires_confirmed_review()
     let dry_run = Command::cargo_bin("vulcan")
         .expect("binary")
         .args([
-            "--vault",
+            "--root",
             vault,
             "--output",
             "json",
@@ -27573,7 +27662,7 @@ fn ordinary_write_repair_cli_reports_empty_state_and_requires_confirmed_review()
     Command::cargo_bin("vulcan")
         .expect("binary")
         .args([
-            "--vault",
+            "--root",
             vault,
             "repair",
             "ordinary-write",
@@ -27588,7 +27677,7 @@ fn ordinary_write_repair_cli_reports_empty_state_and_requires_confirmed_review()
     Command::cargo_bin("vulcan")
         .expect("binary")
         .args([
-            "--vault",
+            "--root",
             vault,
             "repair",
             "ordinary-write",
@@ -27670,7 +27759,7 @@ fn ordinary_write_repair_cli_requires_a_current_review_and_keeps_reconciled_byte
     let status = Command::cargo_bin("vulcan")
         .expect("binary")
         .args([
-            "--vault",
+            "--root",
             vault,
             "--output",
             "json",
@@ -27689,14 +27778,14 @@ fn ordinary_write_repair_cli_requires_a_current_review_and_keeps_reconciled_byte
 
     Command::cargo_bin("vulcan")
         .expect("binary")
-        .args(["--vault", vault, "repair", "ordinary-write", "roll-forward"])
+        .args(["--root", vault, "repair", "ordinary-write", "roll-forward"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("externally changed bytes"));
     let dry_run = Command::cargo_bin("vulcan")
         .expect("binary")
         .args([
-            "--vault",
+            "--root",
             vault,
             "--output",
             "json",
@@ -27718,7 +27807,7 @@ fn ordinary_write_repair_cli_requires_a_current_review_and_keeps_reconciled_byte
     Command::cargo_bin("vulcan")
         .expect("binary")
         .args([
-            "--vault",
+            "--root",
             vault,
             "repair",
             "ordinary-write",
@@ -27734,7 +27823,7 @@ fn ordinary_write_repair_cli_requires_a_current_review_and_keeps_reconciled_byte
     let status = Command::cargo_bin("vulcan")
         .expect("binary")
         .args([
-            "--vault",
+            "--root",
             vault,
             "--output",
             "json",
@@ -27751,7 +27840,7 @@ fn ordinary_write_repair_cli_requires_a_current_review_and_keeps_reconciled_byte
     let accepted = Command::cargo_bin("vulcan")
         .expect("binary")
         .args([
-            "--vault",
+            "--root",
             vault,
             "--output",
             "json",
@@ -28115,7 +28204,7 @@ fn run_json_output_executes_script_files_and_named_scripts() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -28188,7 +28277,7 @@ fn run_transaction_uses_mdbase_validation_and_one_journal_batch() {
     let result = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("vault path"),
             "--output",
             "json",
@@ -28229,7 +28318,7 @@ fn run_transaction_uses_mdbase_validation_and_one_journal_batch() {
     Command::cargo_bin("vulcan")
         .unwrap()
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().unwrap(),
             "run",
             "mdb-transaction",
@@ -28262,7 +28351,7 @@ fn run_json_output_reports_timeout_failures() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -28318,7 +28407,7 @@ fn run_json_output_enforces_sandbox_levels_and_supports_configured_script_roots(
     let strict_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -28340,7 +28429,7 @@ fn run_json_output_enforces_sandbox_levels_and_supports_configured_script_roots(
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -28444,7 +28533,7 @@ fn run_json_output_net_sandbox_exposes_web_helpers() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -28489,7 +28578,7 @@ fn web_cli_and_js_entrypoints_share_normalized_reports() {
     let cli_search_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -28508,7 +28597,7 @@ fn web_cli_and_js_entrypoints_share_normalized_reports() {
     let cli_fetch_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -28527,7 +28616,7 @@ fn web_cli_and_js_entrypoints_share_normalized_reports() {
     let js_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -28577,7 +28666,7 @@ fn describe_openai_and_mcp_formats_export_tool_definitions() {
 
     let openai_assert = cargo_vulcan_with_xdg_config(&config_home_str)
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -28610,7 +28699,7 @@ fn describe_openai_and_mcp_formats_export_tool_definitions() {
 
     let mcp_assert = cargo_vulcan_with_xdg_config(&config_home_str)
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -28746,7 +28835,7 @@ fn query_command_dsl_returns_matching_notes() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -28777,7 +28866,7 @@ fn query_command_json_payload_returns_matching_notes() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -28806,7 +28895,7 @@ fn query_command_explain_includes_ast_in_json() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -28840,7 +28929,7 @@ fn query_command_dsl_order_and_limit() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -28867,7 +28956,7 @@ fn query_command_rejects_both_dsl_and_json() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -28890,7 +28979,7 @@ fn query_command_lists_available_fields_with_examples() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -28938,7 +29027,7 @@ fn notes_command_fields_support_property_keys_and_file_aliases() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -28974,7 +29063,7 @@ fn query_command_results_match_notes_command() {
     let query_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -28995,7 +29084,7 @@ fn query_command_results_match_notes_command() {
     let notes_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -29030,7 +29119,7 @@ fn query_command_matches_operator_filters_notes() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -29058,7 +29147,7 @@ fn ls_command_supports_glob_and_count_format() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -29140,7 +29229,7 @@ fn direct_query_and_graph_commands_refuse_pending_ordinary_write_journal() {
         Command::cargo_bin("vulcan")
             .expect("binary")
             .args([
-                "--vault",
+                "--root",
                 vault_root.to_str().expect("vault path"),
                 "--refresh",
                 "off",
@@ -29164,7 +29253,7 @@ fn search_regex_flag_runs_explicit_regex_queries() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -29195,7 +29284,7 @@ fn update_command_sets_property_on_matching_notes() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -29237,7 +29326,7 @@ fn note_update_command_reads_note_paths_from_stdin() {
         .expect("binary should build")
         .write_stdin("Backlog.md\nMixed.md\nBacklog.md\n")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -29298,7 +29387,7 @@ fn note_property_commands_validate_and_batch_mdbase_records() {
         .expect("binary should build")
         .write_stdin("tasks/one.md\ntasks/two.md\n")
         .args([
-            "--vault",
+            "--root",
             vault,
             "note",
             "update",
@@ -29323,7 +29412,7 @@ fn note_property_commands_validate_and_batch_mdbase_records() {
         .expect("binary should build")
         .write_stdin("tasks/one.md\ntasks/two.md\n")
         .args([
-            "--vault",
+            "--root",
             vault,
             "note",
             "update",
@@ -29347,7 +29436,7 @@ fn note_property_commands_validate_and_batch_mdbase_records() {
         .expect("binary should build")
         .write_stdin("tasks/one.md\ntasks/two.md\n")
         .args([
-            "--vault",
+            "--root",
             vault,
             "note",
             "unset",
@@ -29383,7 +29472,7 @@ fn bulk_stdin_mutations_reject_parent_paths() {
         .expect("binary should build")
         .write_stdin("../outside.md\n")
         .args([
-            "--vault",
+            "--root",
             vault,
             "note",
             "update",
@@ -29401,7 +29490,7 @@ fn bulk_stdin_mutations_reject_parent_paths() {
         .expect("binary should build")
         .write_stdin("../outside.md\n")
         .args([
-            "--vault",
+            "--root",
             vault,
             "refactor",
             "rewrite",
@@ -29434,7 +29523,7 @@ fn update_command_dry_run_does_not_modify_files() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -29466,7 +29555,7 @@ fn unset_command_removes_property_from_matching_notes() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -29506,7 +29595,7 @@ fn note_unset_command_reads_note_paths_from_stdin() {
         .expect("binary should build")
         .write_stdin("Backlog.md\nDone.md\n")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -29553,7 +29642,7 @@ fn unset_command_dry_run_does_not_modify_files() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -29582,7 +29671,7 @@ fn update_command_json_output_includes_mutation_report() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -29621,7 +29710,7 @@ fn refactor_rewrite_command_reads_note_paths_from_stdin() {
         .expect("binary should build")
         .write_stdin("Backlog.md\nDone.md\n")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -29658,7 +29747,7 @@ fn bases_view_add_command_creates_view_and_previews_rows() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -29691,7 +29780,7 @@ fn bases_view_delete_command_removes_view() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -29721,7 +29810,7 @@ fn bases_view_rename_command_renames_view() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -29757,7 +29846,7 @@ fn bases_view_edit_command_adds_filter() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -29801,7 +29890,7 @@ fn edit_new_creates_note_and_updates_cache() {
         .env_remove("VISUAL")
         .env("EDITOR", editor)
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -29826,7 +29915,7 @@ fn edit_new_creates_note_and_updates_cache() {
     let notes_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -29856,7 +29945,7 @@ fn saved_create_and_delete_manage_report_files() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "saved",
             "create",
@@ -29872,7 +29961,7 @@ fn saved_create_and_delete_manage_report_files() {
 
     Command::cargo_bin("vulcan")
         .expect("binary should build")
-        .args(["--vault", &vault_root_str, "saved", "delete", "open-notes"])
+        .args(["--root", &vault_root_str, "saved", "delete", "open-notes"])
         .assert()
         .success()
         .stdout(predicate::str::contains("Deleted saved report open-notes"));
@@ -29898,7 +29987,7 @@ fn hardening_vault_cli_flow_covers_scan_query_mutate_refactor_export_and_rerun()
     let init_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -29913,7 +30002,7 @@ fn hardening_vault_cli_flow_covers_scan_query_mutate_refactor_export_and_rerun()
     let scan_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -29934,7 +30023,7 @@ fn hardening_vault_cli_flow_covers_scan_query_mutate_refactor_export_and_rerun()
     let query_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -29961,7 +30050,7 @@ fn hardening_vault_cli_flow_covers_scan_query_mutate_refactor_export_and_rerun()
     let search_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -29988,7 +30077,7 @@ fn hardening_vault_cli_flow_covers_scan_query_mutate_refactor_export_and_rerun()
     let dataview_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -30004,7 +30093,7 @@ fn hardening_vault_cli_flow_covers_scan_query_mutate_refactor_export_and_rerun()
 
     let daily_assert = cargo_vulcan_at_time("2026-04-05T12:00:00Z")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -30024,7 +30113,7 @@ fn hardening_vault_cli_flow_covers_scan_query_mutate_refactor_export_and_rerun()
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -30043,7 +30132,7 @@ fn hardening_vault_cli_flow_covers_scan_query_mutate_refactor_export_and_rerun()
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--output",
             "json",
@@ -30068,7 +30157,7 @@ fn hardening_vault_cli_flow_covers_scan_query_mutate_refactor_export_and_rerun()
     let export_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "export",
             "json",
@@ -30083,7 +30172,7 @@ fn hardening_vault_cli_flow_covers_scan_query_mutate_refactor_export_and_rerun()
 
     let doctor_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
-        .args(["--vault", &vault_root_str, "--output", "json", "doctor"])
+        .args(["--root", &vault_root_str, "--output", "json", "doctor"])
         .assert()
         .success();
     let doctor_json = parse_stdout_json(&doctor_assert);
@@ -30093,7 +30182,7 @@ fn hardening_vault_cli_flow_covers_scan_query_mutate_refactor_export_and_rerun()
     for _ in 0..2 {
         let rerun_assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
-            .args(["--vault", &vault_root_str, "--output", "json", "scan"])
+            .args(["--root", &vault_root_str, "--output", "json", "scan"])
             .assert()
             .success();
         let rerun_json = parse_stdout_json(&rerun_assert);
@@ -30165,7 +30254,7 @@ schedule = "every 15m"
 
     let listed = Command::cargo_bin("vulcan")
         .unwrap()
-        .args(["--vault", root, "--output", "json", "integration", "list"])
+        .args(["--root", root, "--output", "json", "integration", "list"])
         .assert()
         .success();
     let list = parse_stdout_json(&listed);
@@ -30175,7 +30264,7 @@ schedule = "every 15m"
     let validated = Command::cargo_bin("vulcan")
         .unwrap()
         .args([
-            "--vault",
+            "--root",
             root,
             "--output",
             "json",
@@ -30189,7 +30278,7 @@ schedule = "every 15m"
     let status = Command::cargo_bin("vulcan")
         .unwrap()
         .args([
-            "--vault",
+            "--root",
             root,
             "--output",
             "json",
@@ -30232,7 +30321,7 @@ owner_device = "not-a-real-device-id"
     .unwrap();
     let root = vault_root.to_str().unwrap();
     let run = |extra: &[&str]| {
-        let mut args = vec!["--vault", root, "--output", "json", "integration", "run"];
+        let mut args = vec!["--root", root, "--output", "json", "integration", "run"];
         args.extend_from_slice(extra);
         Command::cargo_bin("vulcan").unwrap().args(args).assert()
     };
@@ -30276,7 +30365,7 @@ direction = "push"
     let validated = Command::cargo_bin("vulcan")
         .unwrap()
         .args([
-            "--vault",
+            "--root",
             root,
             "--output",
             "json",
@@ -30324,7 +30413,7 @@ schedule = "every 1h"
     .unwrap();
     let root = vault_root.to_str().unwrap();
     let vulcan = |args: &[&str]| {
-        let mut all = vec!["--vault", root, "--output", "json", "integration"];
+        let mut all = vec!["--root", root, "--output", "json", "integration"];
         all.extend_from_slice(args);
         Command::cargo_bin("vulcan").unwrap().args(all).assert()
     };
@@ -30379,7 +30468,7 @@ fn run_scan(vault_root: &Path) {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -30396,7 +30485,7 @@ fn run_incremental_scan(vault_root: &Path) {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -30416,7 +30505,7 @@ fn graph_communities_fixture_covers_surfaces_idempotency_permissions_and_increme
     let communities = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -30448,7 +30537,7 @@ fn graph_communities_fixture_covers_surfaces_idempotency_permissions_and_increme
     let detail = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -30464,7 +30553,7 @@ fn graph_communities_fixture_covers_surfaces_idempotency_permissions_and_increme
     let orphans = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -30482,7 +30571,7 @@ fn graph_communities_fixture_covers_surfaces_idempotency_permissions_and_increme
     let bridges = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -30497,7 +30586,7 @@ fn graph_communities_fixture_covers_surfaces_idempotency_permissions_and_increme
     let second = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -30541,7 +30630,7 @@ shell = "deny"
     let filtered = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--permissions",
             "visible",
@@ -30572,7 +30661,7 @@ shell = "deny"
     let updated = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -30603,7 +30692,7 @@ fn cache_schema_downgrade_is_reported_by_cli_without_mutating_cache() {
 
     Command::cargo_bin("vulcan")
         .expect("binary should build")
-        .args(["--vault", vault_root.to_str().expect("utf-8"), "status"])
+        .args(["--root", vault_root.to_str().expect("utf-8"), "status"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("newer than application schema"));
@@ -30771,7 +30860,7 @@ fn build_command_snapshot() -> Value {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 init_root
                     .to_str()
                     .expect("vault path should be valid utf-8"),
@@ -30799,7 +30888,7 @@ fn build_command_snapshot() -> Value {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 &basic_root_str,
                 "--output",
                 "json",
@@ -30815,7 +30904,7 @@ fn build_command_snapshot() -> Value {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 &basic_root_str,
                 "--output",
                 "json",
@@ -30831,7 +30920,7 @@ fn build_command_snapshot() -> Value {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 &basic_root_str,
                 "--output",
                 "json",
@@ -30848,7 +30937,7 @@ fn build_command_snapshot() -> Value {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 &basic_root_str,
                 "--output",
                 "json",
@@ -30866,7 +30955,7 @@ fn build_command_snapshot() -> Value {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 &basic_root_str,
                 "--output",
                 "json",
@@ -30884,7 +30973,7 @@ fn build_command_snapshot() -> Value {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 &basic_root_str,
                 "--output",
                 "json",
@@ -30920,7 +31009,7 @@ fn build_command_snapshot() -> Value {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 &mixed_root_str,
                 "--output",
                 "json",
@@ -30948,7 +31037,7 @@ fn build_command_snapshot() -> Value {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 &bases_root_str,
                 "--output",
                 "json",
@@ -30973,7 +31062,7 @@ fn build_command_snapshot() -> Value {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 &suggestions_root_str,
                 "--output",
                 "json",
@@ -30992,7 +31081,7 @@ fn build_command_snapshot() -> Value {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 &suggestions_root_str,
                 "--output",
                 "json",
@@ -31010,7 +31099,7 @@ fn build_command_snapshot() -> Value {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 &suggestions_root_str,
                 "--output",
                 "json",
@@ -31027,7 +31116,7 @@ fn build_command_snapshot() -> Value {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 &suggestions_root_str,
                 "--output",
                 "json",
@@ -31055,7 +31144,7 @@ fn build_command_snapshot() -> Value {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 &move_root_str,
                 "--output",
                 "json",
@@ -31080,7 +31169,7 @@ fn build_command_snapshot() -> Value {
     let doctor_json = {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
-            .args(["--vault", &doctor_root_str, "--output", "json", "doctor"])
+            .args(["--root", &doctor_root_str, "--output", "json", "doctor"])
             .assert()
             .success();
         parse_stdout_json(&assert)
@@ -31099,7 +31188,7 @@ fn build_command_snapshot() -> Value {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 &vectors_root_str,
                 "--output",
                 "json",
@@ -31118,7 +31207,7 @@ fn build_command_snapshot() -> Value {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 &vectors_root_str,
                 "--output",
                 "json",
@@ -31138,7 +31227,7 @@ fn build_command_snapshot() -> Value {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 &vectors_root_str,
                 "--output",
                 "json",
@@ -31157,7 +31246,7 @@ fn build_command_snapshot() -> Value {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 &vectors_root_str,
                 "--output",
                 "json",
@@ -31212,7 +31301,7 @@ fn build_saved_report_snapshot() -> Value {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--fields",
             "document_path,rank",
@@ -31235,7 +31324,7 @@ fn build_saved_report_snapshot() -> Value {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--fields",
             "document_path,group_value",
@@ -31256,7 +31345,7 @@ fn build_saved_report_snapshot() -> Value {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 &vault_root_str,
                 "--output",
                 "json",
@@ -31271,7 +31360,7 @@ fn build_saved_report_snapshot() -> Value {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 &vault_root_str,
                 "--output",
                 "json",
@@ -31287,7 +31376,7 @@ fn build_saved_report_snapshot() -> Value {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 &vault_root_str,
                 "--output",
                 "json",
@@ -31303,7 +31392,7 @@ fn build_saved_report_snapshot() -> Value {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 &vault_root_str,
                 "--output",
                 "json",
@@ -31980,7 +32069,7 @@ fn json_output_contains_no_ansi_escape_codes() {
         let output = Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args(*args)
-            .arg("--vault")
+            .arg("--root")
             .arg(vault)
             .output()
             .expect("command should run");
@@ -32006,7 +32095,7 @@ fn json_output_error_is_structured() {
     let output = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args(["note", "get", "nonexistent-note-xyz", "--output", "json"])
-        .arg("--vault")
+        .arg("--root")
         .arg(vault)
         .output()
         .expect("command should run");
@@ -32060,7 +32149,7 @@ fn quiet_flag_suppresses_warnings_but_not_primary_output() {
     let output = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args(["scan", "--quiet", "--output", "json"])
-        .arg("--vault")
+        .arg("--root")
         .arg(vault)
         .output()
         .expect("command should run");
@@ -32152,7 +32241,7 @@ fn ordinary_local_note_read_never_initializes_or_invokes_sync() {
         .env("PATH", &poison_bin)
         .env("XDG_CONFIG_HOME", &config_home)
         .env("XDG_STATE_HOME", &state_home)
-        .arg("--vault")
+        .arg("--root")
         .arg(&vault)
         .args(["--output", "json", "note", "get", "Home.md"])
         .assert()
@@ -32173,7 +32262,7 @@ fn status_json_output_reports_vault_root_and_note_count() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -32210,7 +32299,7 @@ fn status_human_output_shows_vault_and_notes() {
 
     Command::cargo_bin("vulcan")
         .expect("binary should build")
-        .args(["--vault", vault_root.to_str().expect("utf-8"), "status"])
+        .args(["--root", vault_root.to_str().expect("utf-8"), "status"])
         .assert()
         .success()
         .stdout(predicate::str::contains("Notes").and(predicate::str::contains("Vault")));
@@ -32226,7 +32315,7 @@ fn graph_export_json_format_emits_nodes_and_edges() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -32270,7 +32359,7 @@ fn graph_export_dot_format_emits_digraph_syntax() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "graph",
             "export",
@@ -32292,7 +32381,7 @@ fn graph_export_graphml_format_emits_xml() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "graph",
             "export",
@@ -32319,7 +32408,7 @@ fn template_list_subcommand_lists_available_templates() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -32361,7 +32450,7 @@ fn template_show_subcommand_displays_template_contents() {
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -32405,7 +32494,7 @@ fn template_inputs_are_listed_and_unanswered_prompts_name_their_var() {
     let show = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault", vault, "--output", "json", "template", "show", "kind",
+            "--root", vault, "--output", "json", "template", "show", "kind",
         ])
         .assert()
         .success();
@@ -32423,7 +32512,7 @@ fn template_inputs_are_listed_and_unanswered_prompts_name_their_var() {
     let missing = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault", vault, "--output", "json", "template", "preview", "kind",
+            "--root", vault, "--output", "json", "template", "preview", "kind",
         ])
         .assert()
         .failure();
@@ -32444,7 +32533,7 @@ fn template_inputs_are_listed_and_unanswered_prompts_name_their_var() {
     let answered = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault,
             "--output",
             "json",
@@ -32476,7 +32565,7 @@ fn periodic_show_subcommand_is_generalized_from_daily_show() {
     // `periodic show --type daily --date 2026-04-04` should behave like `daily show 2026-04-04`
     cargo_vulcan_fixed_now()
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -32505,7 +32594,7 @@ fn periodic_append_subcommand_delegates_to_daily_append() {
 
     cargo_vulcan_fixed_now()
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -32631,7 +32720,7 @@ fn serve_follows_the_index_owner_and_announces_its_changes() {
 
     let mut child = ProcessCommand::new(assert_cmd::cargo::cargo_bin("vulcan"))
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "serve",
             "--bind",
@@ -33146,7 +33235,7 @@ fn mcp_http_rejects_explicit_oauth_subject_without_oauth_feature() {
     copy_fixture_vault("basic", &vault_root);
     let output = ProcessCommand::new(assert_cmd::cargo::cargo_bin("vulcan"))
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("UTF-8 vault path"),
             "mcp",
             "--transport",
@@ -33856,7 +33945,7 @@ fn mcp_server_lists_every_tool_the_profile_allows() {
     );
     let cli_info = cargo_vulcan_fixed_now()
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8 vault"),
             "--output",
             "json",
@@ -33935,7 +34024,7 @@ fn mcp_note_delete_preview_hides_unreadable_backlinks() {
 
     let cli_preview = cargo_vulcan_fixed_now()
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8 vault"),
             "--output",
             "json",
@@ -34014,7 +34103,7 @@ fn mcp_note_set_matches_cli_report_and_checks_replacement() {
 
     let cli_set = cargo_vulcan_fixed_now()
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8 vault"),
             "--output",
             "json",
@@ -34064,7 +34153,7 @@ fn mcp_note_create_and_append_match_cli_reports() {
     assert_eq!(created["isError"], false);
     let cli_created = cargo_vulcan_fixed_now()
         .args([
-            "--vault",
+            "--root",
             cli_root.to_str().expect("utf-8 vault"),
             "--output",
             "json",
@@ -34100,7 +34189,7 @@ fn mcp_note_create_and_append_match_cli_reports() {
     assert_eq!(appended["isError"], false);
     let cli_appended = cargo_vulcan_fixed_now()
         .args([
-            "--vault",
+            "--root",
             cli_root.to_str().expect("utf-8 vault"),
             "--output",
             "json",
@@ -34225,7 +34314,7 @@ fn mcp_note_patch_matches_cli_scoped_dry_run_and_apply_reports() {
         let patched = &patched.last().expect("note_patch response")["result"];
         assert_eq!(patched["isError"], false);
         let mut cli_args = vec![
-            "--vault",
+            "--root",
             cli_root.to_str().expect("utf-8 vault"),
             "--output",
             "json",
@@ -34275,7 +34364,7 @@ fn daily_latest_cli_returns_newest_existing_note_with_content() {
 
     let output = cargo_vulcan_at_time("2026-09-15T12:00:00Z")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -34699,7 +34788,7 @@ fn mcp_daily_tasks_and_query_tools_support_wiki_workflows() {
         &daily_list.last().expect("daily list response")["result"]["structuredContent"];
     let cli_list = cargo_vulcan_fixed_now()
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8 vault"),
             "--output",
             "json",
@@ -34905,7 +34994,7 @@ fn mcp_rejects_the_removed_tool_pack_flags_with_an_explanation() {
     ] {
         Command::cargo_bin("vulcan")
             .unwrap()
-            .arg("--vault")
+            .arg("--root")
             .arg(&vault_root)
             .args(args)
             .assert()
@@ -34947,7 +35036,7 @@ fn mcp_refuses_the_removed_direct_oauth_flags_and_points_at_named_remotes() {
     ] {
         Command::cargo_bin("vulcan")
             .unwrap()
-            .arg("--vault")
+            .arg("--root")
             .arg(&vault_root)
             .args(args)
             .assert()
@@ -36454,7 +36543,7 @@ fn mcp_structured_outputs_match_cli_json_reports() {
     let cli_note_get: Value = serde_json::from_slice(
         &cargo_vulcan_fixed_now()
             .args([
-                "--vault",
+                "--root",
                 vault_root.to_str().expect("utf-8"),
                 "--output",
                 "json",
@@ -36485,7 +36574,7 @@ fn mcp_structured_outputs_match_cli_json_reports() {
     let cli_html_note_get: Value = serde_json::from_slice(
         &cargo_vulcan_fixed_now()
             .args([
-                "--vault",
+                "--root",
                 vault_root.to_str().expect("utf-8"),
                 "--output",
                 "json",
@@ -36516,7 +36605,7 @@ fn mcp_structured_outputs_match_cli_json_reports() {
     let cli_status: Value = serde_json::from_slice(
         &cargo_vulcan_fixed_now()
             .args([
-                "--vault",
+                "--root",
                 vault_root.to_str().expect("utf-8"),
                 "--output",
                 "json",
@@ -36561,7 +36650,7 @@ fn mcp_config_tools_share_app_reports_with_cli() {
         &Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 vault_root.to_str().expect("utf-8 vault path"),
                 "--output",
                 "json",
@@ -36611,7 +36700,7 @@ fn mcp_index_scan_matches_cli_scan_summary() {
         &Command::cargo_bin("vulcan")
             .expect("binary should build")
             .args([
-                "--vault",
+                "--root",
                 vault_root.to_str().expect("utf-8 vault path"),
                 "--output",
                 "json",
@@ -36638,7 +36727,7 @@ fn note_get_html_uses_shared_html_renderer() {
 
     let output = cargo_vulcan_fixed_now()
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "note",
             "get",
@@ -36672,7 +36761,7 @@ fn render_html_uses_shared_html_renderer_for_vault_files() {
 
     let output = cargo_vulcan_fixed_now()
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "render",
             "--mode",
@@ -36714,7 +36803,7 @@ graph = false
 
     let assert = cargo_vulcan_fixed_now()
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -36768,7 +36857,7 @@ link_policy = "error"
 
     let assert = cargo_vulcan_fixed_now()
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -36811,7 +36900,7 @@ rss = true
 
     let assert = cargo_vulcan_fixed_now()
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -36852,7 +36941,7 @@ fn site_build_human_output_reports_stage_progress_on_stderr() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -36908,7 +36997,7 @@ link_policy = "warn"
 
     let assert = cargo_vulcan_fixed_now()
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -36938,7 +37027,7 @@ fn site_serve_json_reports_a_ready_bound_url() {
     command
         .env("VULCAN_FIXED_NOW", FIXED_NOW)
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -36994,7 +37083,7 @@ fn describe_mcp_matches_live_registry_for_the_same_profile() {
 
     let describe_assert = cargo_vulcan_fixed_now()
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -37125,7 +37214,7 @@ fn readonly_cli_profile_rejects_note_writes() {
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--permissions",
             "readonly",
@@ -37181,7 +37270,7 @@ write = "none"
     ] {
         Command::cargo_bin("vulcan")
             .expect("binary should build")
-            .arg("--vault")
+            .arg("--root")
             .arg(vault)
             .args(arguments)
             .assert()
@@ -37192,7 +37281,7 @@ write = "none"
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault,
             "--permissions",
             "public_only",
@@ -37209,7 +37298,7 @@ write = "none"
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault,
             "--permissions",
             "public_only",
@@ -37254,7 +37343,7 @@ shell = "deny"
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--permissions",
             "sandboxed",
@@ -37273,7 +37362,7 @@ shell = "deny"
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--permissions",
             "sandboxed",
@@ -37289,7 +37378,7 @@ shell = "deny"
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--permissions",
             "sandboxed",
@@ -37306,7 +37395,7 @@ shell = "deny"
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--permissions",
             "sandboxed",
@@ -37322,7 +37411,7 @@ shell = "deny"
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--permissions",
             "sandboxed",
@@ -37339,7 +37428,7 @@ shell = "deny"
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--permissions",
             "sandboxed",
@@ -37356,7 +37445,7 @@ shell = "deny"
     Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--permissions",
             "sandboxed",
@@ -37390,7 +37479,7 @@ read = { allow = ["folder:Projects/**"] }
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--permissions",
             "projects_only",
@@ -37431,7 +37520,7 @@ read = { allow = ["folder:Projects/**"] }
     let assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("utf-8"),
             "--output",
             "json",
@@ -37493,7 +37582,7 @@ fn task_read_policy_precedes_limits_and_backlink_expressions_in_cli_and_mcp() {
     let cli = |profile: &str, args: &[&str]| {
         let result = cargo_vulcan_with_xdg_config(xdg)
             .args([
-                "--vault",
+                "--root",
                 root.to_str().unwrap(),
                 "--permissions",
                 profile,
@@ -37597,7 +37686,7 @@ fn task_read_policy_precedes_limits_and_backlink_expressions_in_cli_and_mcp() {
         fs::write(&hook, source).unwrap();
         cargo_vulcan_with_xdg_config(xdg)
             .args([
-                "--vault",
+                "--root",
                 root.to_str().unwrap(),
                 "--permissions",
                 "guarded",
@@ -37672,7 +37761,7 @@ policy_hook = ".vulcan/plugins/guard.js"
 
     cargo_vulcan_with_xdg_config(&config_home_str)
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--permissions",
             "guarded",
@@ -37686,7 +37775,7 @@ policy_hook = ".vulcan/plugins/guard.js"
 
     let assert = cargo_vulcan_with_xdg_config(&config_home_str)
         .args([
-            "--vault",
+            "--root",
             &vault_root_str,
             "--permissions",
             "guarded",
@@ -37712,7 +37801,7 @@ fn complete_note_context_returns_note_paths() {
     let output = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .args([
-            "--vault",
+            "--root",
             vault_root
                 .to_str()
                 .expect("vault path should be valid utf-8"),
@@ -37785,7 +37874,7 @@ fn complete_daily_date_includes_existing_note_dates() {
     let vault_str = vault_root.to_str().expect("vault path should be utf-8");
     let output = Command::cargo_bin("vulcan")
         .expect("binary should build")
-        .args(["--vault", vault_str, "complete", "daily-date"])
+        .args(["--root", vault_str, "complete", "daily-date"])
         .assert()
         .success()
         .get_output()
@@ -37961,7 +38050,7 @@ fn fish_resourcing_completions_replaces_stale_definitions() {
         .env("XDG_DATA_HOME", &data_home)
         .arg("-c")
         .arg(format!(
-            "complete -c vulcan -n '__fish_seen_subcommand_from note; and __fish_seen_subcommand_from info' -f -a 'BROKEN'; source '{}'; complete -C 'vulcan --vault {} note info '",
+            "complete -c vulcan -n '__fish_seen_subcommand_from note; and __fish_seen_subcommand_from info' -f -a 'BROKEN'; source '{}'; complete -C 'vulcan --root {} note info '",
             script_path.display(),
             vault_root.display()
         ))
@@ -38003,7 +38092,7 @@ fn fish_vault_path_completion_uses_selected_vault_outside_cwd() {
     let output = ProcessCommand::new("fish")
         .arg("-c")
         .arg(format!(
-            "cd '{}'; source '{}'; complete -C 'vulcan --vault {} note create H'",
+            "cd '{}'; source '{}'; complete -C 'vulcan --root {} note create H'",
             outside_dir.display(),
             script_path.display(),
             vault_root.display()
@@ -38044,7 +38133,7 @@ fn fish_note_completion_uses_selected_vault_outside_cwd() {
     let output = ProcessCommand::new("fish")
         .arg("-c")
         .arg(format!(
-            "cd '{}'; source '{}'; complete -C 'vulcan --vault {} note info H'; complete -C 'vulcan --vault {} backlinks H'",
+            "cd '{}'; source '{}'; complete -C 'vulcan --root {} note info H'; complete -C 'vulcan --root {} backlinks H'",
             outside_dir.display(),
             script_path.display(),
             vault_root.display(),
@@ -38090,7 +38179,7 @@ collection_title = "Private"
     let output = ProcessCommand::new("fish")
         .arg("-c")
         .arg(format!(
-            "source '{}'; complete -C 'vulcan --vault {} outline collections list pla'",
+            "source '{}'; complete -C 'vulcan --root {} outline collections list pla'",
             script_path.display(),
             vault_root.display()
         ))
@@ -38136,7 +38225,7 @@ fn fish_completion_expands_tilde_prefixed_vault_argument() {
     let note_output = ProcessCommand::new("fish")
         .arg("-c")
         .arg(format!(
-            "source '{}'; complete -C 'vulcan --vault {} note info '",
+            "source '{}'; complete -C 'vulcan --root {} note info '",
             script_path.display(),
             tilde_vault
         ))
@@ -38156,7 +38245,7 @@ fn fish_completion_expands_tilde_prefixed_vault_argument() {
     let backlinks_output = ProcessCommand::new("fish")
         .arg("-c")
         .arg(format!(
-            "source '{}'; complete -C 'vulcan --vault {} backlinks '",
+            "source '{}'; complete -C 'vulcan --root {} backlinks '",
             script_path.display(),
             tilde_vault
         ))
@@ -38178,7 +38267,7 @@ fn fish_completion_expands_tilde_prefixed_vault_argument() {
     let bases_output = ProcessCommand::new("fish")
         .arg("-c")
         .arg(format!(
-            "source '{}'; complete -C 'vulcan --vault {} bases eval '",
+            "source '{}'; complete -C 'vulcan --root {} bases eval '",
             script_path.display(),
             tilde_vault
         ))
@@ -38200,7 +38289,7 @@ fn fish_completion_expands_tilde_prefixed_vault_argument() {
     let create_output = ProcessCommand::new("fish")
         .arg("-c")
         .arg(format!(
-            "source '{}'; complete -C 'vulcan --vault {} note create '",
+            "source '{}'; complete -C 'vulcan --root {} note create '",
             script_path.display(),
             tilde_vault
         ))
@@ -38241,7 +38330,7 @@ fn fish_bases_eval_completion_uses_selected_vault_outside_cwd() {
     let output = ProcessCommand::new("fish")
         .arg("-c")
         .arg(format!(
-            "cd '{}'; source '{}'; complete -C 'vulcan --vault {} bases eval D'",
+            "cd '{}'; source '{}'; complete -C 'vulcan --root {} bases eval D'",
             outside_dir.display(),
             script_path.display(),
             vault_root.display()
@@ -38287,7 +38376,7 @@ fn mdbase_read_commands_are_json_capable_source_opt_in_and_non_mutating() {
         &Command::cargo_bin("vulcan")
             .expect("binary")
             .args([
-                "--vault",
+                "--root",
                 vault_root.to_str().expect("path"),
                 "--output",
                 "json",
@@ -38306,7 +38395,7 @@ fn mdbase_read_commands_are_json_capable_source_opt_in_and_non_mutating() {
     let read_output = Command::cargo_bin("vulcan")
         .expect("binary")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("path"),
             "--output",
             "json",
@@ -38326,7 +38415,7 @@ fn mdbase_read_commands_are_json_capable_source_opt_in_and_non_mutating() {
     let source_output = Command::cargo_bin("vulcan")
         .expect("binary")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("path"),
             "--output",
             "json",
@@ -38346,7 +38435,7 @@ fn mdbase_read_commands_are_json_capable_source_opt_in_and_non_mutating() {
     let metadata_output = Command::cargo_bin("vulcan")
         .expect("binary")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("path"),
             "--output",
             "json",
@@ -38514,7 +38603,7 @@ fn repair_mdbase_write_reports_an_empty_journal() {
     ] {
         let output = Command::cargo_bin("vulcan")
             .expect("binary")
-            .arg("--vault")
+            .arg("--root")
             .arg(&vault_root)
             .args(["--output", "json", "repair", "mdbase-write"])
             .args(&args)
@@ -38530,7 +38619,7 @@ fn repair_mdbase_write_reports_an_empty_journal() {
     }
     let unconfirmed = Command::cargo_bin("vulcan")
         .expect("binary")
-        .arg("--vault")
+        .arg("--root")
         .arg(&vault_root)
         .args([
             "repair",
@@ -38551,7 +38640,7 @@ fn repair_mdbase_write_reports_an_empty_journal() {
     // the (absent) transaction.
     let preview = Command::cargo_bin("vulcan")
         .expect("binary")
-        .arg("--vault")
+        .arg("--root")
         .arg(&vault_root)
         .args([
             "repair",
@@ -38596,7 +38685,7 @@ fn move_routes_collection_records_through_the_mdbase_rename() {
     let vulcan = |args: &[&str]| {
         Command::cargo_bin("vulcan")
             .expect("binary")
-            .arg("--vault")
+            .arg("--root")
             .arg(&vault_root)
             .args(args)
             .output()
@@ -38642,7 +38731,7 @@ fn mdbase_query_executes_canonical_yaml_with_direct_json_output() {
     let output = Command::cargo_bin("vulcan")
         .expect("binary")
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().expect("path"),
             "--output",
             "json",
@@ -38683,7 +38772,7 @@ fn mdbase_query_executes_canonical_yaml_with_direct_json_output() {
     let output = Command::cargo_bin("vulcan")
         .unwrap()
         .args([
-            "--vault",
+            "--root",
             vault_root.to_str().unwrap(),
             "--output",
             "json",
@@ -38721,7 +38810,7 @@ fn mdbase_status_reports_symlinked_schema_and_accepts_direct_reference() {
         let result = Command::cargo_bin("vulcan")
             .unwrap()
             .args([
-                "--vault",
+                "--root",
                 root.to_str().unwrap(),
                 "mdbase",
                 "status",
@@ -38760,7 +38849,7 @@ fn mdbase_read_uses_nested_schema_bases_and_reloads_controls_between_calls() {
         let result = Command::cargo_bin("vulcan")
             .unwrap()
             .args([
-                "--vault",
+                "--root",
                 root.to_str().unwrap(),
                 "mdbase",
                 "read",
@@ -38792,7 +38881,7 @@ fn installed_note_skills_route_writes_only_with_config_read_authority() {
     fs::write(root.join("a.md"), "Original\n").unwrap();
     Command::cargo_bin("vulcan")
         .unwrap()
-        .args(["--vault", root.to_str().unwrap(), "agent", "install"])
+        .args(["--root", root.to_str().unwrap(), "agent", "install"])
         .assert()
         .success();
     for name in ["note-operations", "configuration-and-permissions"] {
@@ -38817,7 +38906,7 @@ fn installed_note_skills_route_writes_only_with_config_read_authority() {
         let result = Command::cargo_bin("vulcan")
             .unwrap()
             .args([
-                "--vault",
+                "--root",
                 root.to_str().unwrap(),
                 "--permissions",
                 "scoped",
@@ -38850,7 +38939,7 @@ fn installed_note_skills_route_writes_only_with_config_read_authority() {
     Command::cargo_bin("vulcan")
         .unwrap()
         .args([
-            "--vault",
+            "--root",
             root.to_str().unwrap(),
             "--permissions",
             "scoped",
@@ -38886,7 +38975,7 @@ fn managed_mdbase_cli_write_requires_lockfile_read_authority_even_when_absent() 
         let result = Command::cargo_bin("vulcan")
             .unwrap()
             .args([
-                "--vault",
+                "--root",
                 root.to_str().unwrap(),
                 "--permissions",
                 "scoped",
@@ -38922,7 +39011,7 @@ fn managed_mdbase_cli_write_requires_lockfile_read_authority_even_when_absent() 
     Command::cargo_bin("vulcan")
         .unwrap()
         .args([
-            "--vault",
+            "--root",
             root.to_str().unwrap(),
             "--permissions",
             "scoped",
@@ -38960,7 +39049,7 @@ fn mdbase_cli_checks_control_grants_before_reading_referenced_schema_files() {
         let result = Command::cargo_bin("vulcan")
             .unwrap()
             .args([
-                "--vault",
+                "--root",
                 root.to_str().unwrap(),
                 "--permissions",
                 "scoped",
@@ -38998,7 +39087,7 @@ fn mdbase_cli_checks_control_grants_before_reading_referenced_schema_files() {
     let result = Command::cargo_bin("vulcan")
         .unwrap()
         .args([
-            "--vault",
+            "--root",
             root.to_str().unwrap(),
             "--permissions",
             "scoped",
@@ -39036,7 +39125,7 @@ fn mdbase_contract_bindings_use_nested_schema_bases_and_reload_controls() {
         let result = Command::cargo_bin("vulcan")
             .unwrap()
             .args([
-                "--vault",
+                "--root",
                 root.to_str().unwrap(),
                 "mdbase",
                 "contracts",
@@ -39190,7 +39279,7 @@ fn mdbase_views_list_and_execute_named_views() {
     let run = |arguments: &[&str]| {
         let mut command = Command::cargo_bin("vulcan").unwrap();
         command.args([
-            "--vault",
+            "--root",
             root.to_str().unwrap(),
             "--output",
             "json",
@@ -39395,7 +39484,7 @@ fn mdbase_now_stamps_default_to_the_device_timezone() {
             let mut command = Command::cargo_bin("vulcan").expect("binary should build");
             command
                 .env("TZ", "Asia/Tokyo")
-                .args(["--vault", root.to_str().unwrap()]);
+                .args(["--root", root.to_str().unwrap()]);
             command
         };
         let read = parse_stdout_json(
@@ -39519,7 +39608,7 @@ function on_refactor(event) { trip(event); }
     fs::create_dir_all(&config_home).unwrap();
     let config_home = config_home.to_str().unwrap().to_string();
     cargo_vulcan_with_xdg_config(&config_home)
-        .args(["--vault", root.to_str().unwrap(), "trust", "add"])
+        .args(["--root", root.to_str().unwrap(), "trust", "add"])
         .assert()
         .success();
     let before = snapshot();
@@ -39541,7 +39630,7 @@ function on_refactor(event) { trip(event); }
     for arguments in commands {
         let output = cargo_vulcan_with_xdg_config(&config_home)
             .args([
-                "--vault",
+                "--root",
                 root.to_str().unwrap(),
                 "--output",
                 "json",
@@ -39561,7 +39650,7 @@ function on_refactor(event) { trip(event); }
     // Every control loaded, so the reads really exercised them.
     let status = cargo_vulcan_with_xdg_config(&config_home)
         .args([
-            "--vault",
+            "--root",
             root.to_str().unwrap(),
             "--output",
             "json",
@@ -39584,7 +39673,7 @@ function on_refactor(event) { trip(event); }
 
     // Positive control: the tripwire does fire for an actual write.
     let output = cargo_vulcan_with_xdg_config(&config_home)
-        .args(["--vault", root.to_str().unwrap(), "--output", "json"])
+        .args(["--root", root.to_str().unwrap(), "--output", "json"])
         .args(["note", "append", "tasks/a.md", "more", "--no-commit"])
         .output()
         .unwrap();
@@ -39640,7 +39729,7 @@ fn mdbase_permission_profiles_scope_every_surface_without_leaks() {
         let output = Command::cargo_bin("vulcan")
             .unwrap()
             .args([
-                "--vault",
+                "--root",
                 root.to_str().unwrap(),
                 "--permissions",
                 "open",
@@ -39662,7 +39751,7 @@ fn mdbase_permission_profiles_scope_every_surface_without_leaks() {
     let unrestricted = Command::cargo_bin("vulcan")
         .unwrap()
         .args([
-            "--vault",
+            "--root",
             root.to_str().unwrap(),
             "--output",
             "json",
@@ -39766,7 +39855,7 @@ fn mdbase_example_collection_is_valid_and_documented_commands_run() {
     let run = |arguments: &[&str]| -> Value {
         let output = Command::cargo_bin("vulcan")
             .unwrap()
-            .args(["--vault", root.to_str().unwrap(), "--output", "json"])
+            .args(["--root", root.to_str().unwrap(), "--output", "json"])
             .args(arguments)
             .output()
             .unwrap();
@@ -39910,7 +39999,7 @@ function on_note_write(event) {
             run_vulcan_with_deadline(
                 &config_home,
                 &[
-                    "--vault",
+                    "--root",
                     root,
                     "--output",
                     "json",
@@ -40058,7 +40147,7 @@ function on_refactor(event) { record("refactor", event); }
             fs::write(vault_root.join("Extra.md"), "# Extra\n").unwrap();
         }
         let before = events.iter().map(|event| hooks(event)).collect::<Vec<_>>();
-        let mut full = vec!["--vault", root, "--output", "json"];
+        let mut full = vec!["--root", root, "--output", "json"];
         full.extend_from_slice(arguments);
         let output = run_vulcan_with_deadline(&config_home, &full);
         assert!(
@@ -40099,7 +40188,7 @@ fn query_pages_load_only_the_notes_they_print() {
     let run = |arguments: &[&str]| -> Value {
         let assert = Command::cargo_bin("vulcan")
             .expect("binary should build")
-            .args(["--vault", root, "--output", "json"])
+            .args(["--root", root, "--output", "json"])
             .args(arguments)
             .assert()
             .success();
@@ -40295,7 +40384,7 @@ fn auto_commit_runs_alongside_git_sync_and_reports_batched_vaults() {
 
     // Git sync moves only commits, so a synced vault keeps its per-write commit.
     cargo_vulcan_with_xdg_config(&config_home)
-        .arg("--vault")
+        .arg("--root")
         .arg(&synced)
         .args(["note", "create", "Fresh"])
         .assert()
@@ -40307,7 +40396,7 @@ fn auto_commit_runs_alongside_git_sync_and_reports_batched_vaults() {
     );
     // A batched vault leaves the commit to the daemon.
     cargo_vulcan_with_xdg_config(&config_home)
-        .arg("--vault")
+        .arg("--root")
         .arg(&plain)
         .args(["note", "create", "Fresh"])
         .assert()
@@ -40399,7 +40488,7 @@ fn git_batch_commit_previews_commits_and_runs_for_synced_vaults() {
     let batch = |extra: &[&str]| {
         parse_stdout_json(
             &cargo_vulcan_with_xdg_config(&config_home)
-                .arg("--vault")
+                .arg("--root")
                 .arg(&vault)
                 .args(["--output", "json", "git", "batch-commit"])
                 .args(extra)
@@ -40696,7 +40785,7 @@ fn schedule_commands_list_preview_run_and_toggle_vault_jobs() {
     let json = |args: &[&str]| {
         parse_stdout_json(
             &cargo_vulcan_with_xdg_config(&config_home)
-                .arg("--vault")
+                .arg("--root")
                 .arg(&vault)
                 .args(["--output", "json", "schedule"])
                 .args(args)
@@ -40775,7 +40864,7 @@ fn schedule_commands_list_preview_run_and_toggle_vault_jobs() {
     assert_eq!(json(&["enable", "rescan", "--dry-run"])["dry_run"], true);
 
     cargo_vulcan_with_xdg_config(&config_home)
-        .arg("--vault")
+        .arg("--root")
         .arg(&vault)
         .args(["schedule", "run", "broken"])
         .assert()
@@ -40892,7 +40981,7 @@ fn schedule_trust_commands_enable_report_block_and_disable_trusted_commit() {
     }
     let vulcan = |args: &[&str]| {
         cargo_vulcan_with_xdg_config(&config_home)
-            .arg("--vault")
+            .arg("--root")
             .arg(&vault)
             .args(["--output", "json"])
             .args(args)
@@ -41014,7 +41103,7 @@ fn a_closed_stderr_does_not_abort_a_scan() {
     let vault = temporary.path().join("vault");
     copy_fixture_vault("basic", &vault);
     let mut child = ProcessCommand::new(assert_cmd::cargo::cargo_bin("vulcan"))
-        .args(["--vault", vault.to_str().expect("utf-8"), "scan"])
+        .args(["--root", vault.to_str().expect("utf-8"), "scan"])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -41065,7 +41154,7 @@ fn tool_grant_lets_a_writer_run_the_declared_host_command() {
     let run = || {
         cargo_vulcan_with_xdg_config(config_home)
             .args([
-                "--vault",
+                "--root",
                 vault,
                 "--permissions",
                 "writer",
@@ -41081,7 +41170,7 @@ fn tool_grant_lets_a_writer_run_the_declared_host_command() {
     run().failure();
     let dry = cargo_vulcan_with_xdg_config(config_home)
         .args([
-            "--vault",
+            "--root",
             vault,
             "--output",
             "json",
@@ -41096,20 +41185,20 @@ fn tool_grant_lets_a_writer_run_the_declared_host_command() {
     run().failure();
 
     cargo_vulcan_with_xdg_config(config_home)
-        .args(["--vault", vault, "tool", "grant", "skill_checker_run"])
+        .args(["--root", vault, "tool", "grant", "skill_checker_run"])
         .assert()
         .success()
         .stdout(predicate::str::contains("printf %s checked"));
     let granted = run().success();
     assert_eq!(parse_stdout_json(&granted)["result"], "checked");
     let listed = cargo_vulcan_with_xdg_config(config_home)
-        .args(["--vault", vault, "--output", "json", "tool", "grants"])
+        .args(["--root", vault, "--output", "json", "tool", "grants"])
         .assert()
         .success();
     assert_eq!(parse_stdout_json(&listed)["grants"][0]["state"], "active");
 
     cargo_vulcan_with_xdg_config(config_home)
-        .args(["--vault", vault, "tool", "revoke", "skill_checker_run"])
+        .args(["--root", vault, "tool", "revoke", "skill_checker_run"])
         .assert()
         .success();
     run().failure();
@@ -41156,14 +41245,7 @@ fn git_changeset_commands_inspect_and_land_staged_work() {
     let run = |args: &[&str]| {
         let mut command = Command::cargo_bin("vulcan").expect("binary should build");
         command
-            .args([
-                "--vault",
-                vault_text,
-                "--output",
-                "json",
-                "git",
-                "changeset",
-            ])
+            .args(["--root", vault_text, "--output", "json", "git", "changeset"])
             .args(args);
         command.assert()
     };
@@ -41200,7 +41282,7 @@ fn sync_conflicts_archive_include_open_clears_legacy_records() {
         Command::cargo_bin("vulcan")
             .expect("binary should build")
             .env("XDG_STATE_HOME", &state_home)
-            .arg("--vault")
+            .arg("--root")
             .arg(&reader)
             .args(["--output", "json", "sync", "conflicts-archive"])
             .args(arguments)
@@ -41217,7 +41299,7 @@ fn sync_conflicts_archive_include_open_clears_legacy_records() {
     let list = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .env("XDG_STATE_HOME", &state_home)
-        .arg("--vault")
+        .arg("--root")
         .arg(&reader)
         .args(["--output", "json", "sync", "conflicts"])
         .assert()
@@ -41226,7 +41308,7 @@ fn sync_conflicts_archive_include_open_clears_legacy_records() {
     let detail = Command::cargo_bin("vulcan")
         .expect("binary should build")
         .env("XDG_STATE_HOME", &state_home)
-        .arg("--vault")
+        .arg("--root")
         .arg(&reader)
         .args(["--output", "json", "sync", "conflicts", &id])
         .assert()
@@ -41254,7 +41336,7 @@ fn sync_transport_test_runs_with_and_without_show_commands() {
     for extra in [&[][..], &["--show-commands"][..], &["-v"][..]] {
         let output = Command::cargo_bin("vulcan")
             .expect("binary should build")
-            .arg("--vault")
+            .arg("--root")
             .arg(&vault)
             .args(["sync", "transport", "test"])
             .args(extra)
@@ -41275,7 +41357,7 @@ fn note_set_and_delete_need_the_destructive_permission() {
     let vulcan = |profile: &str, args: &[&str]| {
         let mut command = Command::cargo_bin("vulcan").unwrap();
         command
-            .args(["--vault", root.to_str().unwrap(), "--permissions", profile])
+            .args(["--root", root.to_str().unwrap(), "--permissions", profile])
             .args(args);
         command
     };

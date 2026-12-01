@@ -170,7 +170,7 @@ pub(crate) struct InitReport {
     support_files: Vec<SupportFileReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     imported: Option<ConfigImportBatchReport>,
-    /// How the vault root was chosen when `--vault` was omitted.
+    /// How the vault root was chosen when neither `--root` nor `--vault` was given.
     #[serde(skip_serializing_if = "Option::is_none")]
     discovered_from: Option<VaultRootSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1619,7 +1619,7 @@ fn agent_print_config_commands_for_profile(
 
 fn runtime_base_command(paths: &VaultPaths, profile: &str) -> String {
     format!(
-        "vulcan --vault {} --permissions {} --output json",
+        "vulcan --root {} --permissions {} --output json",
         shell_quote(paths.vault_root()),
         profile
     )
@@ -1671,7 +1671,7 @@ fn runtime_snippet(
 /// Gemini CLI requires JSON on stdout, so its hook reports on stderr.
 fn session_start_hook_snippet(runtime: AgentRuntimeArg, paths: &VaultPaths) -> String {
     let refresh = format!(
-        "vulcan --vault {} sync refresh --wait-seconds 10",
+        "vulcan --root {} sync refresh --wait-seconds 10",
         shell_quote(paths.vault_root())
     );
     let json_command = serde_json::to_string(&refresh).unwrap_or_default();

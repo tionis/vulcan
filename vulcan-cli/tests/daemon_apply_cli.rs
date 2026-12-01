@@ -365,7 +365,7 @@ fn a_managed_file_refuses_cli_edits_unless_forced() {
     assert_eq!(fs::read_to_string(device.daemon_toml()).unwrap(), before);
 
     let device_target = device.run(&[
-        "--vault",
+        "--root",
         notes.to_str().unwrap(),
         "config",
         "set",
@@ -431,7 +431,7 @@ fn built_in_and_pinned_profiles_serve_as_remote_ceilings() {
         "error"
     );
     let pinned = device.run(&[
-        "--vault",
+        "--root",
         notes.to_str().unwrap(),
         "config",
         "permissions",

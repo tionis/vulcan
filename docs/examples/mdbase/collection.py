@@ -39,7 +39,7 @@ class Collection:
         self.permissions = permissions
 
     def _run(self, *args):
-        command = [self.binary, "--vault", self.vault, "--output", "json"]
+        command = [self.binary, "--root", self.vault, "--output", "json"]
         if self.permissions:
             command += ["--permissions", self.permissions]
         result = subprocess.run(

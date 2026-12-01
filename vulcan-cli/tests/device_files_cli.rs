@@ -89,22 +89,22 @@ fn sync_hints_and_doctor_fix_ignores_per_device_files() {
     let vault = obsidian_vault(root, "vault");
     let path = vault.to_str().unwrap();
 
-    let (_, stderr) = succeeded(&vulcan(root, &["--vault", path, "sync", "run"]));
+    let (_, stderr) = succeeded(&vulcan(root, &["--root", path, "sync", "run"]));
     assert!(stderr.contains(&format!("hint: {LAYOUT} is per-device and synced")));
     assert!(stderr.contains("vulcan sync doctor --fix"));
     assert!(!vault.join(".gitignore").exists(), "sync must not edit it");
     let (json, _) = succeeded(&vulcan(
         root,
-        &["--vault", path, "--output", "json", "sync", "run"],
+        &["--root", path, "--output", "json", "sync", "run"],
     ));
     let report: Value = serde_json::from_str(&json).expect("sync JSON");
     assert_eq!(report["device_files"], serde_json::json!([LAYOUT]));
-    let (_, stderr) = succeeded(&vulcan(root, &["--vault", path, "sync", "status"]));
+    let (_, stderr) = succeeded(&vulcan(root, &["--root", path, "sync", "status"]));
     assert!(stderr.contains("hint:"), "{stderr}");
 
     let (stdout, _) = succeeded(&vulcan(
         root,
-        &["--vault", path, "sync", "doctor", "--fix", "--dry-run"],
+        &["--root", path, "sync", "doctor", "--fix", "--dry-run"],
     ));
     assert!(stdout.contains("would fix\tsync.device-files"));
     assert!(!vault.join(".gitignore").exists());
@@ -112,7 +112,7 @@ fn sync_hints_and_doctor_fix_ignores_per_device_files() {
     let (json, _) = succeeded(&vulcan(
         root,
         &[
-            "--vault", path, "--output", "json", "sync", "doctor", "--fix",
+            "--root", path, "--output", "json", "sync", "doctor", "--fix",
         ],
     ));
     let doctor: Value = serde_json::from_str(&json).expect("doctor JSON");
@@ -134,11 +134,11 @@ fn sync_hints_and_doctor_fix_ignores_per_device_files() {
     assert!(tracked.stdout.is_empty(), "the fix stages the untracking");
 
     // Fixed but not yet committed: no more hint, and the doctor only notes it.
-    let (_, stderr) = succeeded(&vulcan(root, &["--vault", path, "sync", "status"]));
+    let (_, stderr) = succeeded(&vulcan(root, &["--root", path, "sync", "status"]));
     assert!(!stderr.contains("hint:"), "{stderr}");
-    let (stdout, _) = succeeded(&vulcan(root, &["--vault", path, "sync", "doctor"]));
+    let (stdout, _) = succeeded(&vulcan(root, &["--root", path, "sync", "doctor"]));
     assert!(stdout.contains("info\tsync.device-files"), "{stdout}");
-    let (_, stderr) = succeeded(&vulcan(root, &["--vault", path, "sync", "run"]));
+    let (_, stderr) = succeeded(&vulcan(root, &["--root", path, "sync", "run"]));
     assert!(!stderr.contains("hint:"), "{stderr}");
     assert!(vault.join(LAYOUT).is_file(), "the device keeps its copy");
 }

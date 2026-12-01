@@ -7,7 +7,7 @@ diagnostics for broken links, link-safe renames, and code actions. Start it
 from the editor; it speaks JSON-RPC on stdin/stdout.
 
 The server finds the vault from the editor's workspace folder (or
-`--vault <dir>`), and never initializes one: run `vulcan index init` in the
+`--root <dir>`), and never initializes one: run `vulcan index init` in the
 vault first. The editor contract, including the custom `vulcan/` methods, is in
 [the editor integration spec](../specs/editor-integration.md).
 

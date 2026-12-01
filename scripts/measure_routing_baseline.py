@@ -104,7 +104,7 @@ class Mcp:
     def __init__(self, binary, vault):
         # Packs holding every measured tool; `note_info` is a read tool in `notes-manage`.
         packs = ("notes-read", "notes-manage", "search", "status", "graph", "tasks")
-        command = [str(binary), "--vault", str(vault), "mcp"]
+        command = [str(binary), "--root", str(vault), "mcp"]
         for pack in packs:
             command += ["--tool-pack", pack]
         self.process = subprocess.Popen(command,
@@ -147,7 +147,7 @@ class Serve:
     """One watched `vulcan serve` process on a loopback port it picked itself."""
 
     def __init__(self, binary, vault):
-        self.process = subprocess.Popen([str(binary), "--vault", str(vault), "serve",
+        self.process = subprocess.Popen([str(binary), "--root", str(vault), "serve",
                                          "--bind", "127.0.0.1:0"], stdin=subprocess.DEVNULL,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                         text=True)
@@ -191,7 +191,7 @@ def measure(binary, root, samples=20, timeout=600, only=None, frontends=("cli", 
     binary_hash = hashlib.sha256(binary.read_bytes()).hexdigest()
     vault = root / "collection"
     # Index once outside timing: the baseline compares requests against a current index.
-    subprocess.run([str(binary), "--vault", str(vault), "index", "scan"], capture_output=True,
+    subprocess.run([str(binary), "--root", str(vault), "index", "scan"], capture_output=True,
                    check=True, timeout=timeout)
     selected = [op for op in operations() if only is None or op[0] in only]
     floor = summarize([timed(lambda: subprocess.run([str(binary), "--version"],
@@ -201,7 +201,7 @@ def measure(binary, root, samples=20, timeout=600, only=None, frontends=("cli", 
     results = {name: {} for name, *_ in selected}
     if "cli" in frontends:
         for name, arguments, _, _ in selected:
-            command = [str(binary), "--vault", str(vault), "--output", "json", *arguments]
+            command = [str(binary), "--root", str(vault), "--output", "json", *arguments]
             results[name]["cli"] = summarize(
                 [timed(lambda: run_cli(command, timeout)) for _ in range(samples + 1)])
     if "mcp" in frontends:

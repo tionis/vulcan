@@ -116,7 +116,7 @@ A vault can be one directory of a larger Git repository, such as the `docs/` dir
 - Inspect the diff after a vault-wide refactor before committing.
 - Use `git blame` to explain why one task line changed.
 - Check note-scoped history before editing a long-lived project note.
-- Synchronize an unregistered vault directly with `vulcan --vault ./wiki sync run`.
+- Synchronize an unregistered vault directly with `vulcan --root ./wiki sync run`.
 - Synchronize every wiki in a device-local group with `vulcan sync run --group daily`.
 - Pause future automatic sync from inside a registered vault with `vulcan sync pause --dry-run`, then apply it without `--dry-run` after review.
 - Preview a detached Android layout from Termux with `vulcan sync clone <remote> /storage/emulated/0/Documents/wiki --dry-run`; use `--git-dir` or `--platform` only for an intentional override.

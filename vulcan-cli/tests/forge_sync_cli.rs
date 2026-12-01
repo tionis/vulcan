@@ -282,7 +282,7 @@ fn forge_sync_installs_registered_devices_and_removes_revoked_ones() {
     let vault = vault.to_str().unwrap();
     let forge = serve();
     let admin_run = |token: Option<&str>, args: &[&str]| {
-        let mut full = vec!["--vault", vault, "--output", "json", "sync"];
+        let mut full = vec!["--root", vault, "--output", "json", "sync"];
         full.extend_from_slice(args);
         run(&admin, token, &full)
     };
@@ -588,7 +588,7 @@ fn fleet_view_and_all_wikis_keep_every_vault_independent() {
     json(&run_admin(
         None,
         &[
-            "--vault",
+            "--root",
             vaults[0].1.to_str().unwrap(),
             "--output",
             "json",
@@ -633,7 +633,7 @@ fn init_publishes_non_secret_settings_that_another_administrator_adopts() {
     let on = |who: &Path, token: Option<&str>, args: &[&str]| {
         let vault = who.join("vault");
         let mut full = vec![
-            "--vault",
+            "--root",
             vault.to_str().unwrap(),
             "--output",
             "json",
@@ -792,7 +792,7 @@ fn oauth_login_replaces_a_pasted_token_and_stays_out_of_the_vault() {
     let forge = serve();
     let forge_cmd = |token: Option<&str>, args: &[&str]| {
         let mut full = vec![
-            "--vault",
+            "--root",
             vault_arg.as_str(),
             "--output",
             "json",
@@ -833,7 +833,7 @@ fn oauth_login_replaces_a_pasted_token_and_stays_out_of_the_vault() {
         .env("XDG_DATA_HOME", admin.join("data"))
         .env("XDG_STATE_HOME", admin.join("state"))
         .args([
-            "--vault",
+            "--root",
             vault_arg.as_str(),
             "--output",
             "json",
@@ -962,7 +962,7 @@ fn authorize_self_installs_this_devices_key_without_any_registration() {
     let forge = serve();
     let forge_cmd = |token: Option<&str>, args: &[&str]| {
         let mut full = vec![
-            "--vault",
+            "--root",
             vault_arg.as_str(),
             "--output",
             "json",
@@ -1158,7 +1158,7 @@ fn vault_enroll_walks_every_branch_end_to_end() {
 
     // A saved forge with only an OAuth client ID but no login: pending, with the login command.
     json(&cmd(&[
-        "--vault",
+        "--root",
         vault.to_str().unwrap(),
         "--output",
         "json",
@@ -1185,7 +1185,7 @@ fn vault_enroll_walks_every_branch_end_to_end() {
     // With a token the forge authorizes the key, the fake remote starts accepting
     // it, and only then is the vault bound.
     json(&cmd(&[
-        "--vault",
+        "--root",
         vault.to_str().unwrap(),
         "--output",
         "json",
@@ -1212,7 +1212,7 @@ fn vault_enroll_walks_every_branch_end_to_end() {
     );
     assert_eq!(registrations(), 1, "still one registration, not two");
     let status = json(&cmd(&[
-        "--vault",
+        "--root",
         vault.to_str().unwrap(),
         "--output",
         "json",

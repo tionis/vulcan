@@ -16,13 +16,13 @@ client sees and what they may do. Pick the narrowest profile that does the job: 
 ## Claude Code on this machine (stdio)
 
 ```sh
-claude mcp add vulcan -- vulcan --vault ~/notes mcp --permissions writer
+claude mcp add vulcan -- vulcan --root ~/notes mcp --permissions writer
 ```
 
 Claude Code starts `vulcan mcp` when a session begins and talks to it over stdin and stdout.
 Nothing listens on the network. The same command line works in any client that launches stdio
 servers; in a JSON configuration it is
-`{"command": "vulcan", "args": ["--vault", "/home/me/notes", "mcp", "--permissions", "writer"]}`.
+`{"command": "vulcan", "args": ["--root", "/home/me/notes", "mcp", "--permissions", "writer"]}`.
 
 `--request-timeout` (default 2 minutes) bounds how long a tool call may run before the client is
 told its outcome is not known yet; see [Long-running calls](#long-running-calls).
@@ -30,7 +30,7 @@ told its outcome is not known yet; see [Long-running calls](#long-running-calls)
 ## Local HTTP with a static token
 
 ```sh
-vulcan --vault ~/notes mcp --transport http --bind 127.0.0.1:8765 --auth-token "$TOKEN" --permissions writer
+vulcan --root ~/notes mcp --transport http --bind 127.0.0.1:8765 --auth-token "$TOKEN" --permissions writer
 claude mcp add --transport http vulcan http://127.0.0.1:8765/mcp --header "Authorization: Bearer $TOKEN"
 ```
 

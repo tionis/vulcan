@@ -101,7 +101,7 @@ fn start_helix(helix: &Path, temp: &Path) -> (PathBuf, Session) {
         &["index", "scan"][..],
     ] {
         let status = Command::new(binary)
-            .arg("--vault")
+            .arg("--root")
             .arg(&vault)
             .args(args)
             .output()

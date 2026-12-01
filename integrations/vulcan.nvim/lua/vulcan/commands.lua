@@ -211,7 +211,7 @@ function M.float(args)
     border = float.border,
     style = 'minimal',
   })
-  local cmd = { vulcan.config.binary, '--vault', vulcan.vault_root() }
+  local cmd = { vulcan.config.binary, '--root', vulcan.vault_root() }
   vim.list_extend(cmd, args)
   local on_exit = function()
     vim.schedule(function()

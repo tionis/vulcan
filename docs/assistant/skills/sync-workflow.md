@@ -174,9 +174,9 @@ Pass `--id`, `--git-dir`, or `--platform` only when those defaults are not appro
   `vulcan sync conflicts`, `vulcan scan`, or `vulcan sync resume`, and leave resuming a paused vault
   to the user unless asked.
 
-- For an unregistered path or a daemon-independent operation, use `vulcan --vault <path> sync ...`.
+- For an unregistered path or a daemon-independent operation, use `vulcan --root <path> sync ...`.
   Direct commands never start a daemon implicitly. For an unregistered files-only path, choose
-  `vulcan --vault <path> sync run --profile files-only` (or `sync status --profile files-only`);
+  `vulcan --root <path> sync run --profile files-only` (or `sync status --profile files-only`);
   registered directories use their stored profile.
 - Files-only registrations cannot run knowledge commands. Change the stored profile back to
   `knowledge` before using indexing, search, scripts, or other knowledge services.
@@ -484,7 +484,7 @@ it with the repository. Never hand-edit a pointer to name a directory outside th
   synchronized plugin settings, logs, or source control.
 - Install or update the embedded Obsidian companion with `vulcan daemon companion install
   [<wiki>] --dry-run`, review the managed files and target, then rerun without `--dry-run`. Omit the
-  wiki only when global `--vault` resolves to the intended registration. The installer seeds the
+  wiki only when the selected vault (global `--vault <id>`, `--root`, or the current directory) is the intended registration. The installer seeds the
   non-secret endpoint/wiki settings only on first install and preserves later `data.json` choices;
   it never pairs the bearer token. Enable the plugin, then perform the explicit `--reveal-token`
   handoff into Obsidian `SecretStorage`.

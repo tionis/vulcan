@@ -2,7 +2,7 @@
 //!
 //! A vault is often one directory of a larger Git repository, for example the
 //! `docs/` directory of an MkDocs site. Discovery lets commands run from any
-//! directory inside such a repository without an explicit `--vault` flag while
+//! directory inside such a repository without an explicit `--root` or `--vault` flag while
 //! keeping the vault itself the unit that Vulcan indexes and mutates.
 //!
 //! A repository states where its vault lives with a `.vulcan.toml` pointer at
@@ -223,7 +223,7 @@ pub fn discover_init_root(start: &Path) -> Result<VaultRootDiscovery, VaultPoint
     discover_init_root_with_home(start, home_dir().as_deref())
 }
 
-/// Resolves a directory that a caller named explicitly (`--vault`, `vault
+/// Resolves a directory that a caller named explicitly (`--root`, `vault
 /// add`, a clone destination): an initialized vault stays as named, and a
 /// directory holding a `.vulcan.toml` pointer resolves to the vault it names.
 pub fn resolve_named_vault(path: &Path) -> Result<VaultRootDiscovery, VaultPointerError> {

@@ -205,6 +205,8 @@ fn parses_defaults_for_doctor_command() {
     let cli = Cli::try_parse_from(["vulcan", "doctor"]).expect("cli should parse");
 
     assert_eq!(cli.vault, None);
+    assert_eq!(cli.root, None);
+    assert!(cli.directory.is_empty());
     assert_eq!(cli.output, OutputFormat::Human);
     assert_eq!(cli.fields, None);
     assert_eq!(cli.limit, None);
@@ -4404,7 +4406,7 @@ fn config_import_dry_run_does_not_write_target_file() {
 
     run_from([
         "vulcan",
-        "--vault",
+        "--root",
         temp_dir.path().to_str().expect("vault path should be utf8"),
         "config",
         "import",
@@ -4433,7 +4435,7 @@ fn config_import_target_local_writes_local_config_file() {
 
     run_from([
         "vulcan",
-        "--vault",
+        "--root",
         temp_dir.path().to_str().expect("vault path should be utf8"),
         "config",
         "import",
@@ -4467,7 +4469,7 @@ fn config_import_dry_run_target_local_does_not_write_local_file() {
 
     run_from([
         "vulcan",
-        "--vault",
+        "--root",
         temp_dir.path().to_str().expect("vault path should be utf8"),
         "config",
         "import",
@@ -4500,7 +4502,7 @@ fn edit_new_auto_commit_creates_git_commit() {
 
     let result = run_from([
         "vulcan",
-        "--vault",
+        "--root",
         temp_dir.path().to_str().expect("temp dir should be utf8"),
         "edit",
         "--new",
@@ -4628,7 +4630,7 @@ fn bases_create_auto_commit_creates_git_commit() {
 
     run_from([
         "vulcan",
-        "--vault",
+        "--root",
         temp_dir.path().to_str().expect("temp dir should be utf8"),
         "bases",
         "create",
@@ -6194,7 +6196,7 @@ fn parses_site_build_and_serve_commands() {
 fn parses_global_flags_and_scan_options() {
     let cli = Cli::try_parse_from([
         "vulcan",
-        "--vault",
+        "--root",
         "/tmp/vault",
         "--output",
         "json",
@@ -6210,7 +6212,7 @@ fn parses_global_flags_and_scan_options() {
     ])
     .expect("cli should parse");
 
-    assert_eq!(cli.vault, Some(PathBuf::from("/tmp/vault")));
+    assert_eq!(cli.root, Some(PathBuf::from("/tmp/vault")));
     assert_eq!(cli.output, OutputFormat::Json);
     assert_eq!(
         cli.fields,
@@ -6995,7 +6997,7 @@ EOF
 chmod +x "$tmpdir/vulcan"
 export RECORD_PATH="$record_path"
 {dynamic}
-COMP_WORDS=(vulcan --vault "/tmp/test vault" note get Ho)
+COMP_WORDS=(vulcan --root "/tmp/test vault" note get Ho)
 COMP_CWORD=5
 COMPREPLY=()
 __vulcan_dynamic_complete note
@@ -7029,7 +7031,7 @@ done < "$record_path"
     assert_eq!(reply_lines, vec!["Home.md"]);
     assert_eq!(
         recorded_args,
-        vec!["--vault", "/tmp/test vault", "complete", "note", "Ho"]
+        vec!["--root", "/tmp/test vault", "complete", "note", "Ho"]
     );
 }
 
@@ -7074,21 +7076,21 @@ EOF
 chmod +x "$tmpdir/vulcan"
 _vulcan() {{ COMPREPLY=(); }}
 {dynamic}
-COMP_WORDS=(vulcan --vault /tmp/vault tool run con)
+COMP_WORDS=(vulcan --root /tmp/vault tool run con)
 COMP_CWORD=5
 COMPREPLY=()
 __vulcan_dynamic_dispatch vulcan con run
 for reply in "${{COMPREPLY[@]}}"; do
     printf 'NAME:%s\n' "$reply"
 done
-COMP_WORDS=(vulcan --vault /tmp/vault tool run conversation-export --ass)
+COMP_WORDS=(vulcan --root /tmp/vault tool run conversation-export --ass)
 COMP_CWORD=6
 COMPREPLY=()
 __vulcan_dynamic_dispatch vulcan --ass conversation-export
 for reply in "${{COMPREPLY[@]}}"; do
     printf 'FLAG:%s\n' "$reply"
 done
-COMP_WORDS=(vulcan --vault /tmp/vault tool run conversation-export --source co)
+COMP_WORDS=(vulcan --root /tmp/vault tool run conversation-export --source co)
 COMP_CWORD=7
 COMPREPLY=()
 __vulcan_dynamic_dispatch vulcan co --source
@@ -7256,8 +7258,8 @@ fn dynamic_completion_scripts_replay_leading_global_args() {
         "bash completions should remain compatible with Bash 3.2 on macOS"
     );
     assert!(
-        bash.contains("--vault=*"),
-        "bash completions should preserve inline --vault assignments"
+        bash.contains("--root=*"),
+        "bash completions should preserve inline --root assignments"
     );
     assert!(
         bash.contains("complete -F __vulcan_dynamic_dispatch"),
@@ -7296,8 +7298,8 @@ fn dynamic_completion_scripts_replay_leading_global_args() {
             "zsh note completion should replay collected args and the current token into vulcan complete"
         );
     assert!(
-        zsh.contains("--vault=*"),
-        "zsh completions should preserve inline --vault assignments"
+        zsh.contains("--root=*"),
+        "zsh completions should preserve inline --root assignments"
     );
     assert!(
         zsh.contains("complete custom-tool \"${words[CURRENT]}\""),
@@ -7647,5 +7649,77 @@ fn list_templates_in_directory_scans_subdirectories() {
     assert!(
         nested.display_path.contains("subdir"),
         "display_path should include subdir"
+    );
+}
+
+#[test]
+fn parses_vault_selection_and_directory_flags() {
+    let cli = Cli::try_parse_from([
+        "vulcan", "-C", "/tmp", "-Cnotes", "--vault", "personal", "doctor",
+    ])
+    .expect("cli should parse");
+    assert_eq!(cli.vault.as_deref(), Some("personal"));
+    assert_eq!(
+        cli.directory,
+        vec![PathBuf::from("/tmp"), PathBuf::from("notes")]
+    );
+    assert_eq!(
+        cli.vault_selection().expect("selection"),
+        Some(VaultSelection::Registered("personal".to_string()))
+    );
+    assert!(
+        Cli::try_parse_from(["vulcan", "--vault", "a", "--root", "/tmp", "doctor"]).is_err(),
+        "--vault and --root name the vault in two ways"
+    );
+}
+
+#[test]
+fn environment_vault_selection_rejects_two_sources() {
+    assert_eq!(vault_selection_from_env(None, None).expect("none"), None);
+    assert_eq!(
+        vault_selection_from_env(Some("".into()), Some("notes".into())).expect("vault"),
+        Some(VaultSelection::Registered("notes".to_string()))
+    );
+    assert_eq!(
+        vault_selection_from_env(Some("/tmp/v".into()), None).expect("root"),
+        Some(VaultSelection::Root(PathBuf::from("/tmp/v")))
+    );
+    assert!(vault_selection_from_env(Some("/tmp/v".into()), Some("notes".into())).is_err());
+}
+
+#[test]
+fn alias_prescan_follows_root_and_directory_flags() {
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let vault = temp.path().join("vault");
+    fs::create_dir_all(vault.join(".vulcan")).expect("vault");
+    fs::create_dir_all(vault.join("sub")).expect("sub");
+    let args = |values: &[&str]| {
+        std::iter::once("vulcan")
+            .chain(values.iter().copied())
+            .map(OsString::from)
+            .collect::<Vec<_>>()
+    };
+    let vault_str = vault.to_str().expect("utf-8");
+    let sub = vault.join("sub");
+    let sub_str = sub.to_str().expect("utf-8");
+    assert_eq!(
+        extract_vault_root_from_args(&args(&["--root", vault_str, "today"])),
+        vault
+    );
+    assert_eq!(
+        extract_vault_root_from_args(&args(&["-C", sub_str, "today"])),
+        vault
+    );
+    assert_eq!(
+        extract_vault_root_from_args(&args(&[&format!("-C{sub_str}"), "today"])),
+        vault
+    );
+    assert_eq!(
+        extract_vault_root_from_args(&args(&["-C", vault_str, "--root=sub", "today"])),
+        sub
+    );
+    assert_eq!(
+        command_index_for_alias_expansion(&args(&["-C", sub_str, "--vault", "x", "today"])),
+        Some(5)
     );
 }

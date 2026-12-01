@@ -73,7 +73,7 @@ fn collection(root: &Path) {
         "---\ntype: contact\n---\n",
     );
     let status = Command::new(binary())
-        .arg("--vault")
+        .arg("--root")
         .arg(root)
         .args(["index", "scan"])
         .output()
@@ -142,7 +142,7 @@ fn in_process(root: &Path, query: &Value, profile: Option<&str>) -> Outcome {
 
 fn cli(root: &Path, query: &Value, profile: Option<&str>) -> Outcome {
     let mut command = Command::new(binary());
-    command.arg("--vault").arg(root).args(["--output", "json"]);
+    command.arg("--root").arg(root).args(["--output", "json"]);
     if let Some(profile) = profile {
         command.args(["--permissions", profile]);
     }
@@ -222,7 +222,7 @@ struct Server {
 impl Server {
     fn start(root: &Path, watch: bool, profile: Option<&str>) -> Self {
         let mut command = Command::new(binary());
-        command.arg("--vault").arg(root);
+        command.arg("--root").arg(root);
         if let Some(profile) = profile {
             command.args(["--permissions", profile]);
         }

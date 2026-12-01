@@ -263,7 +263,7 @@ fn sources_refresh_into_a_replica_outside_the_vault_content() {
         let mut command = vulcan();
         command
             .env("TEAM_FEED_URL", &url)
-            .args(["--vault", root, "--output", "json"])
+            .args(["--root", root, "--output", "json"])
             .args(args);
         command.assert()
     };
@@ -300,7 +300,7 @@ fn failed_refreshes_never_print_the_feed_url() {
     let root = vault.path().to_str().expect("utf-8 path");
     let assert = vulcan()
         .env("TEAM_FEED_URL", format!("{base}/private-token/team.ics"))
-        .args(["--vault", root, "calendar", "refresh", "team"])
+        .args(["--root", root, "calendar", "refresh", "team"])
         .assert()
         .failure();
     let output = String::from_utf8_lossy(&assert.get_output().stderr).into_owned()
@@ -310,7 +310,7 @@ fn failed_refreshes_never_print_the_feed_url() {
 
     let missing = vulcan()
         .env_remove("TEAM_FEED_URL")
-        .args(["--vault", root, "calendar", "refresh", "team"])
+        .args(["--root", root, "calendar", "refresh", "team"])
         .assert()
         .failure();
     let output = String::from_utf8_lossy(&missing.get_output().stderr).into_owned();
@@ -331,7 +331,7 @@ fn agenda_reads_refreshed_sources_in_a_window() {
         let mut command = vulcan();
         command
             .env("TEAM_FEED_URL", &url)
-            .args(["--vault", root, "--output", "json"])
+            .args(["--root", root, "--output", "json"])
             .args(args);
         command.assert()
     };
@@ -400,7 +400,7 @@ fn agenda_reads_refreshed_sources_in_a_window() {
     let restricted = json(
         &vulcan()
             .args([
-                "--vault",
+                "--root",
                 root,
                 "--output",
                 "json",
@@ -421,7 +421,7 @@ fn agenda_reads_refreshed_sources_in_a_window() {
     assert_eq!(restricted["occurrences"], serde_json::json!([]));
     assert_eq!(restricted["sources"], serde_json::json!([]));
     let denied = vulcan()
-        .args(["--vault", root, "--permissions", "readonly"])
+        .args(["--root", root, "--permissions", "readonly"])
         .args(["calendar", "agenda", "--source", "team"])
         .assert()
         .failure();
@@ -429,7 +429,7 @@ fn agenda_reads_refreshed_sources_in_a_window() {
     assert!(output.contains("source `team`"), "{output}");
 
     let unknown = vulcan()
-        .args(["--vault", root, "calendar", "agenda", "--source", "nope"])
+        .args(["--root", root, "calendar", "agenda", "--source", "nope"])
         .assert()
         .failure();
     let output = String::from_utf8_lossy(&unknown.get_output().stderr).into_owned();
@@ -466,7 +466,7 @@ fn contacts_are_searched_and_shown_from_contact_sources() {
     let found = json(
         &vulcan()
             .args([
-                "--vault", root, "--output", "json", "contact", "search", "lee",
+                "--root", root, "--output", "json", "contact", "search", "lee",
             ])
             .assert()
             .success(),
@@ -474,7 +474,7 @@ fn contacts_are_searched_and_shown_from_contact_sources() {
     assert_eq!(found[0]["uid"], "kim");
     assert_eq!(found[0]["source"], "people");
     vulcan()
-        .args(["--vault", root, "contact", "show", "kim"])
+        .args(["--root", root, "contact", "show", "kim"])
         .assert()
         .success()
         .stdout(predicate::str::contains(
@@ -484,7 +484,7 @@ fn contacts_are_searched_and_shown_from_contact_sources() {
     let hidden = json(
         &vulcan()
             .args([
-                "--vault",
+                "--root",
                 root,
                 "--output",
                 "json",
@@ -497,7 +497,7 @@ fn contacts_are_searched_and_shown_from_contact_sources() {
     );
     assert_eq!(hidden, serde_json::json!([]));
     vulcan()
-        .args(["--vault", root, "contact", "show", "nobody"])
+        .args(["--root", root, "contact", "show", "nobody"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("no contact with UID `nobody`"));
@@ -519,7 +519,7 @@ fn replicas_survive_cache_rebuilds_and_refetch_after_deletion() {
         let mut command = vulcan();
         command
             .env("TEAM_FEED_URL", &url)
-            .args(["--vault", root, "--output", "json"])
+            .args(["--root", root, "--output", "json"])
             .args(args);
         command.assert()
     };
@@ -578,7 +578,7 @@ fn notes_bind_to_source_events_and_show_as_backlinks() {
         let mut command = vulcan();
         command
             .env("TEAM_FEED_URL", &url)
-            .args(["--vault", root, "--output", "json"])
+            .args(["--root", root, "--output", "json"])
             .args(args);
         command.assert()
     };
@@ -614,7 +614,7 @@ fn notes_bind_to_source_events_and_show_as_backlinks() {
 
     let unknown = vulcan()
         .args([
-            "--vault",
+            "--root",
             root,
             "integration",
             "binding",
@@ -656,7 +656,7 @@ fn meeting_notes_are_created_once_from_source_events() {
         let mut command = vulcan();
         command
             .env("TEAM_FEED_URL", &url)
-            .args(["--vault", root, "--output", "json"])
+            .args(["--root", root, "--output", "json"])
             .args(args);
         command.assert()
     };
@@ -665,7 +665,7 @@ fn meeting_notes_are_created_once_from_source_events() {
 
     let repeats = vulcan()
         .args([
-            "--vault",
+            "--root",
             root,
             "calendar",
             "meeting-note",
@@ -727,7 +727,7 @@ fn starter_event_and_person_types_validate_vault_records() {
 
     let installed = json(
         &vulcan()
-            .args(["--vault", root, "--output", "json"])
+            .args(["--root", root, "--output", "json"])
             .args(["calendar", "types", "install", "--no-commit"])
             .assert()
             .success(),
@@ -737,7 +737,7 @@ fn starter_event_and_person_types_validate_vault_records() {
         serde_json::json!(["_types/event.md", "_types/person.md"])
     );
     let validated = vulcan()
-        .args(["--vault", root, "--output", "json", "mdbase", "validate"])
+        .args(["--root", root, "--output", "json", "mdbase", "validate"])
         .assert()
         .success();
     let report = json(&validated);
@@ -752,7 +752,7 @@ fn starter_event_and_person_types_validate_vault_records() {
 
     let again = json(
         &vulcan()
-            .args(["--vault", root, "--output", "json"])
+            .args(["--root", root, "--output", "json"])
             .args(["calendar", "types", "install", "--no-commit"])
             .assert()
             .success(),
@@ -781,7 +781,7 @@ fn full_calendar_notes_and_settings_are_adapted() {
     let run = |args: &[&str]| {
         let mut command = vulcan();
         command
-            .args(["--vault", root, "--output", "json"])
+            .args(["--root", root, "--output", "json"])
             .args(args);
         command.assert()
     };

@@ -36,7 +36,7 @@ class Server:
     """A `vulcan serve` process on a loopback port it picked itself."""
 
     def __init__(self, binary, collection, watch, restricted):
-        command = [str(binary), "--vault", str(collection)]
+        command = [str(binary), "--root", str(collection)]
         if restricted:
             command += ["--permissions", "benchmark_public"]
         command += ["serve", "--bind", "127.0.0.1:0"]
@@ -76,7 +76,7 @@ def frontend_runner(name, binary, collection, restricted, timeout):
     envelope as JSON text, and a cleanup function."""
     if name == "cli":
         def run(query_path):
-            command = [str(binary), "--vault", str(collection), "--output", "json",
+            command = [str(binary), "--root", str(collection), "--output", "json",
                        "mdbase", "query", "--file", str(query_path)]
             if restricted:
                 command += ["--permissions", "benchmark_public"]

@@ -19,10 +19,10 @@ The binary is written to:
 Typical first run against a vault:
 
 ```bash
-./target/release/vulcan --vault ~/wikis/mimir index init
-./target/release/vulcan --vault ~/wikis/mimir index scan
-./target/release/vulcan --vault ~/wikis/mimir --limit 5 query --where 'status = open'
-./target/release/vulcan --vault ~/wikis/mimir browse
+./target/release/vulcan --root ~/wikis/mimir index init
+./target/release/vulcan --root ~/wikis/mimir index scan
+./target/release/vulcan --root ~/wikis/mimir --limit 5 query --where 'status = open'
+./target/release/vulcan --root ~/wikis/mimir browse
 ```
 
 For committed-history device synchronization, including a detached Git directory for Android shared storage, see [Git-backed device synchronization](guide/git-sync.md). Git-over-SSH authentication (the device key, enrollment on `vault clone`/`add`, `device replace`, `devices revoke`) is covered in [Device keys](guide/device-keys.md) and `vulcan help device-keys`. `vulcan sync run` is a finite direct workflow and does not require the daemon. `vulcan sync refresh` asks the daemon to bring a wiki up to date before work starts and reports a paused branch; agent session hooks run it (see `vulcan agent print-config`).
@@ -118,7 +118,10 @@ Useful starting points:
 
 These global flags are available on all commands:
 
-- `--vault <PATH>`: vault root directory
+- `--vault <NAME>` (or `VULCAN_VAULT`): a vault registered on this device, by its ID (`vulcan vault list`); works from any directory
+- `--root <DIR>` (or `VULCAN_ROOT`): the vault root directory, used as named (a `.vulcan.toml` pointer in it still resolves); `--root` and `--vault` are mutually exclusive, and setting both variables is an error
+- `-C, --directory <DIR>`: run as if Vulcan was started in `DIR`, like `git -C`. Relative paths resolve from `DIR`, and without `--root` or `--vault` the vault is discovered from `DIR`; an explicit `-C` ignores `VULCAN_ROOT` and `VULCAN_VAULT`. Repeated `-C` options apply in order
+- Without any of these, the vault is discovered from the current directory (see the design document's vault discovery rules)
 - `--output <human|markdown|json>`: output format
 - `--refresh <off|blocking|background>`: override automatic cache refresh for cache-backed commands
 - `--route <direct|daemon|auto>` (or `VULCAN_ROUTE`, else the device's `[client] route` from `vulcan device config set-route`, else `direct`): where routable reads run. `direct` (the default) reads the cache in this process. `daemon` asks the running daemon, which answers from its retained index after an index barrier confirms every change made before the request is indexed, and fails with `daemon_unavailable` when it cannot. `auto` asks the daemon when it hosts the vault (registered with `vulcan vault add` and indexed) and runs directly otherwise. Routed output is identical to direct output. Currently routable: `query` with a DSL, `--json`, or DQL query (not `--where` alone or `--list-fields`), keyword `search` (not `--mode hybrid`, which embeds the query with this process's provider), `ls`, `tasks query` (not while a TaskNotes status auto-archives, whose upkeep runs first and needs a fresh cache), `graph stats`, `graph hubs`, and `graph path` (with both notes named), which the daemon answers from a graph it keeps until the cache changes, `note info`, `note links`/`links`, and `note backlinks`/`backlinks` with a named note, and `numerals eval` and `metabind list` of a note inside the vault, which the daemon evaluates with JavaScript engines it already has loaded.
@@ -136,7 +139,7 @@ Verbosity levels:
 - Levels are ordered `quiet < normal < verbose < debug < trace`; each level includes the output of the levels below it. Commands that only distinguish "extra detail" treat every level from `verbose` up the same way.
 - `VULCAN_VERBOSITY=quiet|normal|verbose|debug|trace` sets the default level when neither `-v` nor `-q` is given; `VULCAN_QUIET=1` remains equivalent to `-q`.
 - Global flags may appear before or after any subcommand. Repeat `-v` in one position (`-vv`, or `-v --verbose`); a count given at a deeper subcommand replaces one given earlier rather than adding to it.
-- Vulcan processes launched by Vulcan itself (the detached `daemon start --detach` child and the daemon restart after `self-update run`) inherit the level and `--color`. They do not inherit `--output`, `--vault`, or scoping flags, because each child keeps its own output contract and scope. Installed service units are not rewritten with a level; set `VULCAN_VERBOSITY=<level>` in `daemon.env` in the Vulcan config directory instead, which `daemon start` reads on every platform when no `-v`/`-q` is given.
+- Vulcan processes launched by Vulcan itself (the detached `daemon start --detach` child and the daemon restart after `self-update run`) inherit the level and `--color`. They do not inherit `--output`, `--vault`, `--root`, `-C`, or scoping flags, because each child keeps its own output contract and scope. Installed service units are not rewritten with a level; set `VULCAN_VERBOSITY=<level>` in `daemon.env` in the Vulcan config directory instead, which `daemon start` reads on every platform when no `-v`/`-q` is given.
 
 Output rules:
 
@@ -911,7 +914,7 @@ vim.lsp.config("vulcan", {
 vim.lsp.enable("vulcan")
 ```
 
-- The vault is `--vault` when given, otherwise discovered from the client's workspace folder exactly as other commands discover it from the current directory. Workspace folders in several vaults are each served by their own vault, and folders added or removed later start or stop that vault. The server never initializes a vault; without `.vulcan/` it serves buffer-local features and warns once.
+- The vault is the one `--root` or `--vault` names when given, otherwise discovered from the client's workspace folder exactly as other commands discover it from the current directory. Workspace folders in several vaults are each served by their own vault, and folders added or removed later start or stop that vault. The server never initializes a vault; without `.vulcan/` it serves buffer-local features and warns once.
 - Supported today: go-to-definition on links, embeds, `#heading` and `#^block` subpaths; references (backlinks, or links to a heading when the cursor is on one); hover previews of link targets and tag counts; completion after `[[` (notes, aliases, attachments, headings, block ids), `#tags`, and frontmatter keys and `tags:` values; diagnostics for open buffers (unresolved, ambiguous, and outside-vault links plus parse problems, using `doctor` categories); document symbols with `note outline` section ids; workspace symbols over paths and aliases.
 - Unsaved buffers are an in-memory overlay. A link to a note that exists only as an unsaved buffer resolves, and the cache is only refreshed from saved files (on `didSave`). The link being typed is not reported as unresolved.
 - Requests run on worker threads from snapshots of the open buffers, and every scan runs on one writer thread, so a `move` or `sync` holding the vault write lock never stalls completion or navigation. Diagnostics refresh 200 ms after the last edit.

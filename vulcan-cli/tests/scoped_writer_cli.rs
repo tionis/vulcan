@@ -24,7 +24,7 @@ fn vault(root: &Path, profiles: &str) {
 
 fn run(root: &Path, profile: &str, args: &[&str], stdin: &str) -> Output {
     let mut child = Command::new(binary())
-        .arg("--vault")
+        .arg("--root")
         .arg(root)
         .args(["--permissions", profile])
         .args(args)
@@ -60,7 +60,7 @@ fn a_folder_scoped_writer_writes_in_a_vault_without_mdbase() {
     );
     write(&root.join("Worlds/a.md"), "a\n");
     let scanned = Command::new(binary())
-        .arg("--vault")
+        .arg("--root")
         .arg(root)
         .args(["index", "scan"])
         .output()

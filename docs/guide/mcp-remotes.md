@@ -1,6 +1,6 @@
 # Named MCP Remotes
 
-Use `vulcan --vault /path/to/vault mcp` for local stdio, or add
+Use `vulcan --root /path/to/vault mcp` for local stdio, or add
 `--transport http --bind 127.0.0.1:8765` for local HTTP. Neither requires a daemon,
 named remote, or browser login; [Connecting MCP clients](mcp-clients.md) (`vulcan help
 mcp-clients`) covers them and what a connection sees. Named remotes provide HTTPS-facing OAuth

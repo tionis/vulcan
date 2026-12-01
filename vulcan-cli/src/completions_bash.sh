@@ -6,14 +6,14 @@ __vulcan_completion_prefix_args() {
     while (( i < ${#COMP_WORDS[@]} )); do
         local word="${COMP_WORDS[i]}"
         case "$word" in
-            --vault|--output|--refresh|--fields|--provider|--permissions|--limit|--offset|--color)
+            --vault|--root|-C|--directory|--output|--refresh|--fields|--provider|--permissions|--limit|--offset|--color)
                 args+=("$word")
                 if (( i + 1 < ${#COMP_WORDS[@]} )); then
                     args+=("${COMP_WORDS[i + 1]}")
                 fi
                 ((i += 2))
                 ;;
-            --vault=*|--output=*|--refresh=*|--fields=*|--provider=*|--permissions=*|--limit=*|--offset=*|--color=*)
+            --vault=*|--root=*|--directory=*|-C?*|--output=*|--refresh=*|--fields=*|--provider=*|--permissions=*|--limit=*|--offset=*|--color=*)
                 args+=("$word")
                 ((i += 1))
                 ;;

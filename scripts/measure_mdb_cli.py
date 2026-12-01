@@ -102,7 +102,7 @@ def measure(binary, root, samples=9, refresh="blocking", restricted=False, timeo
     for iteration in range(samples + 1):
         kind, parameter = query_cases()[iteration % len(query_cases())]
         query = root / f"queries/{kind}-{parameter}.json"
-        command = [str(binary), "--vault", str(root / "collection"), "--output", "json",
+        command = [str(binary), "--root", str(root / "collection"), "--output", "json",
                    "--refresh", refresh, "mdbase", "query", "--file", str(query)]
         if restricted:
             command += ["--permissions", "benchmark_public"]
