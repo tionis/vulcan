@@ -13,7 +13,8 @@ use vulcan_app::templates::{
     apply_template_create_with_filter, apply_template_creation_trigger,
     apply_template_insert_with_filter, build_template_list_report,
     build_template_preview_report_with_filter, build_template_show_report,
-    parse_template_var_bindings, TemplateCreateRequest, TemplateEngineKind, TemplateInsertMode,
+    parse_template_var_bindings, run_startup_templates, StartupTemplateReport,
+    StartupTemplateStatus, TemplateCreateRequest, TemplateEngineKind, TemplateInsertMode,
     TemplateInsertRequest, TemplatePreviewRequest,
 };
 use vulcan_core::Verbosity;
@@ -322,6 +323,93 @@ pub(crate) fn print_template_create_report(
         }
         OutputFormat::Json => print_json(report),
     }
+}
+
+/// `vulcan template run-startup`.
+pub(crate) fn run_startup_templates_command(
+    paths: &VaultPaths,
+    output: OutputFormat,
+    dry_run: bool,
+    no_commit: bool,
+    verbosity: Verbosity,
+    read_filter: Option<&PermissionFilter>,
+    permission_profile: Option<&str>,
+) -> Result<(), CliError> {
+    let report = run_startup_templates(paths, read_filter, permission_profile, dry_run)?;
+    if !report.changed_paths.is_empty() {
+        crate::refresh_after_write(paths, &report.changed_paths)?;
+        let auto_commit = AutoCommitPolicy::for_mutation(paths, no_commit);
+        warn_auto_commit_if_needed(&auto_commit, verbosity);
+        auto_commit
+            .commit(
+                paths,
+                "template run-startup",
+                &report.changed_paths,
+                permission_profile,
+                verbosity,
+            )
+            .map_err(CliError::operation)?;
+    }
+    match output {
+        OutputFormat::Json => print_json(&report)?,
+        OutputFormat::Human | OutputFormat::Markdown => {
+            print!("{}", render_startup_report(&report));
+        }
+    }
+    // The report names each missing or failed template; the exit status
+    // tells scripts that one did not run.
+    if report.has_failures() {
+        return Err(CliError::reported_failure());
+    }
+    Ok(())
+}
+
+fn render_startup_report(report: &StartupTemplateReport) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    if report.templates.is_empty() {
+        out.push_str(
+            "No startup templates configured. List them in `templates.startup_templates`.\n",
+        );
+        return out;
+    }
+    for run in &report.templates {
+        let label = run.path.as_deref().unwrap_or(&run.template);
+        match run.status {
+            StartupTemplateStatus::Ran => {
+                let verb = if report.dry_run {
+                    "would create"
+                } else {
+                    "created"
+                };
+                if run.changed_paths.is_empty() {
+                    let _ = writeln!(out, "ran {label}");
+                } else {
+                    let _ = writeln!(out, "ran {label}: {verb} {}", run.changed_paths.join(", "));
+                }
+            }
+            StartupTemplateStatus::Missing => {
+                let _ = writeln!(out, "missing {}", run.template);
+            }
+            StartupTemplateStatus::Failed => {
+                let _ = writeln!(
+                    out,
+                    "failed {label}: {}",
+                    run.error.as_deref().unwrap_or("unknown error")
+                );
+            }
+        }
+        for warning in &run.warnings {
+            let _ = writeln!(out, "  warning: {warning}");
+        }
+        for diagnostic in &run.diagnostics {
+            let _ = writeln!(out, "  {diagnostic}");
+        }
+    }
+    if report.dry_run {
+        out.push_str("Dry run: no side effects were applied.\n");
+    }
+    out
 }
 
 pub(crate) fn print_template_insert_report(

@@ -26,6 +26,7 @@ compatibility matter.
 - Use `vulcan template list` and `vulcan template show` before assuming a template exists.
 - Use `vulcan template create` for new notes and `vulcan template insert` for existing notes.
 - Use `vulcan inbox` or `note append` for quick additive capture.
+- `vulcan template run-startup` runs the vault's Templater startup templates (`templates.startup_templates`) for their side effects only; their output is discarded and `tp.config.run_mode` is 5. Run it with `--dry-run` first. A live run refuses in an untrusted vault: tell the user to review the templates and run `vulcan trust add` themselves rather than trusting the vault for them. A non-zero exit means a listed template was missing or failed; the JSON report names it.
 - Use `template preview` when variables, Templater tags, or QuickAdd tokens may produce surprising output.
 - Run `vulcan template show NAME` to see which prompts a template asks and their `--var` keys, then pass every answer with `--var key=value`. Agents have no terminal, so an unanswered `tp.system.prompt`/`suggester` or QuickAdd `{{VALUE}}` fails with `template_input_required`; the error names the exact key and lists suggester options. Do not guess an option that is not listed.
 - On a template failure, read the reported template line and JavaScript error before editing the template; `vulcan help templates` documents the supported `tp.*`, `moment`, and `app` APIs.

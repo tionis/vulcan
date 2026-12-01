@@ -8079,6 +8079,16 @@ pub enum TemplateSubcommand {
         #[arg(long, help = "Suppress auto-commit for this invocation")]
         no_commit: bool,
     },
+    #[command(
+        about = "Run the startup templates in `templates.startup_templates`, as Templater does when it starts",
+        after_help = "Each template renders with itself as the target and run mode 5 (`tp.config.run_mode`); its output is discarded and only side effects such as `tp.file.create_new()` apply. A missing or failing template is reported and the next one still runs. A live run needs a trusted vault (`vulcan trust add`); `--dry-run` renders without side effects."
+    )]
+    RunStartup {
+        #[arg(long, help = "Render the templates without applying side effects")]
+        dry_run: bool,
+        #[arg(long, help = "Suppress auto-commit for notes the templates create")]
+        no_commit: bool,
+    },
     #[command(about = "Render a template without creating or editing files")]
     Preview {
         #[arg(help = "Template name or filename stem")]

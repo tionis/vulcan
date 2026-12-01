@@ -17427,6 +17427,42 @@
             "subcommands": []
           },
           {
+            "about": "Run the startup templates in `templates.startup_templates`, as Templater does when it starts",
+            "after_help": "Each template renders with itself as the target and run mode 5 (`tp.config.run_mode`); its output is discarded and only side effects such as `tp.file.create_new()` apply. A missing or failing template is reported and the next one still runs. A live run needs a trusted vault (`vulcan trust add`); `--dry-run` renders without side effects.",
+            "name": "run-startup",
+            "options": [
+              {
+                "help": "Render the templates without applying side effects",
+                "id": "dry_run",
+                "long": "dry-run",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DRY_RUN"
+                ]
+              },
+              {
+                "help": "Suppress auto-commit for notes the templates create",
+                "id": "no_commit",
+                "long": "no-commit",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NO_COMMIT"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
             "about": "Render a template without creating or editing files",
             "name": "preview",
             "options": [

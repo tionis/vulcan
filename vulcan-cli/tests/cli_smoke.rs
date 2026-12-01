@@ -18122,6 +18122,76 @@ fn template_insert_publishes_the_complete_staged_move_batch() {
 }
 
 #[test]
+fn template_run_startup_applies_side_effects_and_discards_output() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    fs::create_dir_all(vault_root.join(".vulcan/templates")).unwrap();
+    let source =
+        "<%* await tp.file.create_new(\"mode \" + tp.config.run_mode, \"Log/Started\") %>output";
+    fs::write(vault_root.join(".vulcan/templates/Startup.md"), source).unwrap();
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        "[templates]\nstartup_templates = [\"Startup\", \"Nowhere\"]\n",
+    )
+    .unwrap();
+    let root = vault_root.to_str().unwrap();
+    let run = |extra: &[&str]| {
+        Command::cargo_bin("vulcan")
+            .unwrap()
+            .args([
+                "--vault",
+                root,
+                "--output",
+                "json",
+                "template",
+                "run-startup",
+            ])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+
+    // Untrusted vaults may only dry-run.
+    let refused = run(&[]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stdout).contains("trusted vault"));
+    let planned = run(&["--dry-run"]);
+    assert!(
+        !planned.status.success(),
+        "the missing template fails the dry run too"
+    );
+    let json: serde_json::Value = serde_json::from_slice(&planned.stdout).unwrap();
+    assert_eq!(json["dry_run"], true);
+    assert_eq!(json["templates"][0]["status"], "ran");
+    assert_eq!(json["templates"][1]["status"], "missing");
+    assert!(!vault_root.join("Log/Started.md").exists());
+
+    Command::cargo_bin("vulcan")
+        .unwrap()
+        .args(["--vault", root, "trust", "add"])
+        .assert()
+        .success();
+    let ran = run(&["--no-commit"]);
+    // The missing template is reported and fails the command, after the
+    // first one ran.
+    assert!(!ran.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&ran.stdout).unwrap();
+    assert_eq!(json["templates"][0]["path"], ".vulcan/templates/Startup.md");
+    assert_eq!(json["templates"][0]["changed_paths"][0], "Log/Started.md");
+    assert_eq!(json["changed_paths"][0], "Log/Started.md");
+    // Run mode 5 is Templater's StartupTemplate; the template itself is
+    // never rewritten with its output.
+    assert_eq!(
+        fs::read_to_string(vault_root.join("Log/Started.md")).unwrap(),
+        "mode 5"
+    );
+    assert_eq!(
+        fs::read_to_string(vault_root.join(".vulcan/templates/Startup.md")).unwrap(),
+        source
+    );
+}
+
+#[test]
 fn template_preview_reports_diagnostics_for_mutating_helpers() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
     let vault_root = temp_dir.path().join("vault");

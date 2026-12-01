@@ -1622,8 +1622,10 @@ These require the sandboxed JS runtime and are only available when `--features j
 
 #### 9.9.7 Startup-template execution follow-up
 
-- [ ] Implement the documented `vulcan template run-startup` command as an explicit trusted workflow; startup templates execute for side effects without rewriting the template source
-- [ ] Decide which long-lived daemon/serve entrypoints may invoke startup templates, keeping execution default-off and permission-gated
+- [x] Implement the documented `vulcan template run-startup` command as an explicit trusted workflow; startup templates execute for side effects without rewriting the template source
+  - Done (2026-12-01): as Templater does (`execute_startup_scripts`), each listed template renders with itself as target and run mode 5 (`StartupTemplate`), its output is discarded, and a missing or failing one is reported while the rest still run. Created notes are written in one checked batch under the selected permission profile, then refreshed and auto-committed. Live runs need a trusted vault; `--dry-run` renders without side effects. Tests: `template_run_startup_applies_side_effects_and_discards_output`.
+- [x] Decide which long-lived daemon/serve entrypoints may invoke startup templates, keeping execution default-off and permission-gated
+  - Decided (2026-12-01): none for now. The daemon and `vulcan serve` never run startup templates; only the explicit command does. A `startup-templates` vault schedule target would run vault code unattended, so it waits for 10.8's binding of scheduled execution to an approved definition.
 
 #### 9.9.8 Templater execution model, prompts, and API gaps
 

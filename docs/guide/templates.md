@@ -42,6 +42,30 @@ with the native interpreter, without starting the JavaScript runtime.
 A template script that runs longer than `[js_runtime] default_timeout_seconds` (120 by default)
 is stopped. Time spent waiting for you to answer a prompt does not count.
 
+## Startup templates
+
+Templater runs the templates listed under its "Startup templates" setting once when it starts.
+Vulcan imports that list as `templates.startup_templates` (`vulcan config import templater`) and
+runs it when you ask:
+
+```sh
+vulcan template run-startup --dry-run   # render them; side-effect APIs only report what they would do
+vulcan template run-startup             # run them for their side effects
+```
+
+Each template renders as Templater renders it: the template file is both template and target,
+`tp.config.run_mode` is `5`, and the output is discarded, so only side effects such as
+`tp.file.create_new()` count. Notes a template creates are written in one checked batch under
+the selected permission profile, refreshed, and auto-committed like other template writes
+(`--no-commit` suppresses the commit). A template's own source is never rewritten. A missing or
+failing template is reported, the next one still runs, and the command exits non-zero.
+
+A live run needs a trusted vault (`vulcan trust add`), because nothing reviews what a startup
+template does before it runs. Nothing runs startup templates automatically: neither the daemon
+nor `vulcan serve` invokes them, and a vault schedule cannot yet, because scheduled code waits on
+binding execution to an approved definition (roadmap 10.8). Run the command from your own
+login script or editor hook if you want Templater's behavior.
+
 ## Prompts and `--var`
 
 `tp.system.prompt()`, `tp.system.suggester()`, `tp.system.multi_suggester()`, and QuickAdd

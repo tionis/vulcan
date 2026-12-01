@@ -3798,7 +3798,10 @@ fn command_uses_auto_refresh(command: &Command) -> bool {
                 | VectorsCommand::Duplicates { .. }
         ),
         Command::Template { command, .. } => {
-            matches!(command, Some(TemplateSubcommand::Insert { .. }))
+            matches!(
+                command,
+                Some(TemplateSubcommand::Insert { .. } | TemplateSubcommand::RunStartup { .. })
+            )
         }
         Command::Note { command } => matches!(
             command,
@@ -6763,6 +6766,17 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
                 )?,
                 Some(TemplateSubcommand::Show { name: tname }) => {
                     return run_template_show_command(&paths, tname, cli.output);
+                }
+                Some(TemplateSubcommand::RunStartup { dry_run, no_commit }) => {
+                    return commands::template::run_startup_templates_command(
+                        &paths,
+                        cli.output,
+                        *dry_run,
+                        *no_commit,
+                        cli.verbosity(),
+                        read_filter.as_ref(),
+                        cli.permissions.as_deref(),
+                    );
                 }
                 Some(TemplateSubcommand::Insert {
                     template,

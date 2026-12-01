@@ -25,6 +25,7 @@ use vulcan_core::{
 mod frontmatter;
 mod program;
 mod prompt;
+mod startup;
 
 pub use frontmatter::{
     apply_template_insertion_mode, find_frontmatter_block, format_frontmatter_block,
@@ -34,6 +35,9 @@ pub use frontmatter::{
 pub use prompt::{
     with_template_prompter, TemplateInput, TemplatePromptRequest, TemplatePrompter,
     TemplateSuggestRequest, TEMPLATE_INPUT_REQUIRED_CODE,
+};
+pub use startup::{
+    run_startup_templates, StartupTemplateReport, StartupTemplateRun, StartupTemplateStatus,
 };
 
 pub type CliError = AppError;
@@ -453,6 +457,8 @@ pub enum TemplateRunMode {
     Create,
     Append,
     Dynamic,
+    /// A startup template: its output is discarded.
+    Startup,
 }
 
 impl TemplateRunMode {
@@ -464,6 +470,7 @@ impl TemplateRunMode {
             Self::Create => 0,
             Self::Append => 1,
             Self::Dynamic => 4,
+            Self::Startup => 5,
         }
     }
 }
