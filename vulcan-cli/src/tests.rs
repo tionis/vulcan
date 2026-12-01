@@ -7717,3 +7717,24 @@ fn conflicted_outline_runs_print_one_json_document() {
         "Outline publication stopped with 2 conflict(s)"
     );
 }
+
+#[test]
+fn app_error_codes_scripts_branch_on_reach_cli_json() {
+    let remote =
+        CliError::from(vulcan_app::remote_error::RemoteErrorKind::Unauthorized.error("401"));
+    assert_eq!(remote.code(), "remote_unauthorized");
+    let route = CliError::from(vulcan_app::AppError::operation_with_code(
+        "removal_limit_exceeded",
+        "too many",
+    ));
+    assert_eq!(route.code(), "removal_limit_exceeded");
+    let unknown = CliError::from(vulcan_app::AppError::operation_with_code(
+        "internal_detail",
+        "x",
+    ));
+    assert_eq!(unknown.code(), "operation_failed");
+    assert_eq!(
+        CliError::from(vulcan_app::AppError::operation("x")).code(),
+        "operation_failed"
+    );
+}

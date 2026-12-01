@@ -18154,7 +18154,9 @@ fn template_run_startup_applies_side_effects_and_discards_output() {
     // Untrusted vaults may only dry-run.
     let refused = run(&[]);
     assert!(!refused.status.success());
-    assert!(String::from_utf8_lossy(&refused.stdout).contains("trusted vault"));
+    let error: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(error["code"], "untrusted_vault");
+    assert!(error["error"].as_str().unwrap().contains("trusted vault"));
     let planned = run(&["--dry-run"]);
     assert!(
         !planned.status.success(),
@@ -42696,6 +42698,21 @@ max_removals = {max_removals}
         stderr.contains("archive or delete 3 items") && stderr.contains("max_removals = 2"),
         "{stderr}"
     );
+    let json = Command::cargo_bin("vulcan")
+        .unwrap()
+        .args([
+            "--vault",
+            root,
+            "--output",
+            "json",
+            "integration",
+            "run",
+            "team",
+        ])
+        .output()
+        .unwrap();
+    let error: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(error["code"], "removal_limit_exceeded", "{error}");
     git(
         temp.path(),
         &["clone", "--quiet", bare.to_str().unwrap(), "check"],

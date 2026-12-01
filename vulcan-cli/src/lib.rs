@@ -703,6 +703,26 @@ impl Display for CliError {
 
 impl std::error::Error for CliError {}
 
+/// App error codes the CLI reports as they are, so scripts and agents can
+/// branch on them; any other code becomes `operation_failed`.
+const PASSTHROUGH_ERROR_CODES: &[&str] = &[
+    // Integration routes and their durable state.
+    "route_state_invalid",
+    "unstable_projection",
+    "work_budget_exceeded",
+    "removal_limit_exceeded",
+    "blocked_by_dependency",
+    "timed_out",
+    "invalid_route_config",
+    "state_locked",
+    "listing_changed",
+    "local_changed",
+    "gitwiki_diverged",
+    "gitwiki_git_failed",
+    // Trust-gated execution.
+    "untrusted_vault",
+];
+
 impl From<vulcan_app::AppError> for CliError {
     fn from(error: vulcan_app::AppError) -> Self {
         let code = match error.code() {
@@ -726,7 +746,16 @@ impl From<vulcan_app::AppError> for CliError {
             Some("template_syntax_error") => "template_syntax_error",
             Some("template_script_error") => "template_script_error",
             Some("template_script_timeout") => "template_script_timeout",
-            _ => "operation_failed",
+            Some(code) => vulcan_app::remote_error::RemoteErrorKind::of(&error)
+                .map(vulcan_app::remote_error::RemoteErrorKind::code)
+                .or_else(|| {
+                    PASSTHROUGH_ERROR_CODES
+                        .iter()
+                        .copied()
+                        .find(|known| *known == code)
+                })
+                .unwrap_or("operation_failed"),
+            None => "operation_failed",
         };
         Self {
             exit_code: 1,
@@ -1679,8 +1708,7 @@ fn run_publish_command(
         },
         &mut hooks,
         &|| false,
-    )
-    .map_err(CliError::operation)?;
+    )?;
     print_outline_publish_report(cli.output, &report, cli.verbosity(), cli.color)
 }
 
@@ -2906,8 +2934,7 @@ fn run_configured_integration_route(
         },
         &mut hooks,
         &|| false,
-    )
-    .map_err(CliError::operation)?;
+    )?;
     for step in &report.steps {
         match step {
             RouteStep::Pull => {
@@ -3265,8 +3292,7 @@ fn run_pull_command(
         },
         &mut hooks,
         &|| false,
-    )
-    .map_err(CliError::operation)?;
+    )?;
     print_outline_pull_report(cli, &report)
 }
 

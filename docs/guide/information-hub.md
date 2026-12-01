@@ -221,7 +221,7 @@ A failed request to a remote system carries one connector-neutral code in `--out
 | `remote_protocol` | The server answered something Vulcan cannot trust or parse. |
 | `remote_transport` | No usable answer: a timeout, a refused connection, or a broken body. |
 
-Route-level codes are separate: `route_state_invalid` (malformed or foreign durable state; nothing was changed), `unstable_projection` (a page would not survive a round trip), `work_budget_exceeded`, `blocked_by_dependency`, `timed_out`, and the Git wiki's `gitwiki_diverged` and `gitwiki_git_failed`.
+Route-level codes are separate: `route_state_invalid` (malformed or foreign durable state; nothing was changed), `unstable_projection` (a page would not survive a round trip), `work_budget_exceeded`, `blocked_by_dependency`, `timed_out`, `invalid_route_config`, `removal_limit_exceeded` (see `max_removals`), `state_locked` (another run holds the route), `listing_changed` and `local_changed` (something moved while the run planned; rerun), and the Git wiki's `gitwiki_diverged` and `gitwiki_git_failed`. A single `vulcan integration run <name>` reports the code as `code` in its JSON error; a batch run names each failed route on stderr.
 
 ## Durable state and repairability
 
