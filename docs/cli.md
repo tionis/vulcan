@@ -1382,6 +1382,8 @@ profiles, export profiles, Outline publication profiles, site profiles, and
 integration routes. This includes positional profile arguments such as
 `vulcan outline collections list <TAB>` and applicable option values such as
 `--profile`, `--site-profile`, `--permissions`, and `--permission-profile`.
+`--vault <TAB>` and the wiki ID of `vault show|set|remove` and
+`sync run|status|doctor|failures|pause|resume` complete the vaults registered on this device.
 When a skill command declares
 `metadata.vulcan.commands[].cli`, `vulcan tool run <TAB>` completes its projected
 tool name and aliases, and `vulcan tool run <alias> --<TAB>` completes the

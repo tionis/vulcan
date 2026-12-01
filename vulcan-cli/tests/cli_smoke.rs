@@ -2146,6 +2146,41 @@ fn agent_install_target_writes_beside_a_nested_vault() {
 }
 
 #[test]
+fn completion_offers_registered_vault_ids_even_mid_vault_flag() {
+    let temp = TempDir::new().expect("temporary directory");
+    for id in ["notes", "journal"] {
+        let path = temp.path().join(id);
+        fs::create_dir_all(&path).expect("vault");
+        vulcan_in(temp.path())
+            .env("XDG_CONFIG_HOME", temp.path().join("config"))
+            .env("XDG_STATE_HOME", temp.path().join("state"))
+            .args(["vault", "add", id])
+            .arg(&path)
+            .arg("--no-sync")
+            .assert()
+            .success();
+    }
+    let complete = |args: &[&str]| {
+        let output = vulcan_in(temp.path())
+            .env("XDG_CONFIG_HOME", temp.path().join("config"))
+            .args(args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        String::from_utf8(output).expect("utf-8")
+    };
+    assert_eq!(complete(&["complete", "vault-id"]), "journal\nnotes\n");
+    assert_eq!(complete(&["complete", "vault-id", "no"]), "notes\n");
+    // The shell forwards the half-typed `--vault no`, which names no vault.
+    assert_eq!(
+        complete(&["--vault", "no", "complete", "vault-id", "no"]),
+        "notes\n"
+    );
+}
+
+#[test]
 fn global_options_without_a_subcommand_show_root_help() {
     let temp = TempDir::new().expect("temporary directory");
     for args in [

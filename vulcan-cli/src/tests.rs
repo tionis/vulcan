@@ -7140,6 +7140,7 @@ fn dynamic_completion_scripts_replay_leading_global_args() {
     );
     assert!(
         fish.contains("function __fish_vulcan_named_completion_context")
+            && fish.contains("printf '%s\\n' vault-id")
             && fish.contains("outline-profile")
             && fish.contains("export-profile")
             && fish.contains("integration-route"),
@@ -7197,6 +7198,7 @@ fn dynamic_completion_scripts_replay_leading_global_args() {
     );
     assert!(
         bash.contains("__vulcan_named_completion_context")
+            && bash.contains("--vault)\n            printf '%s\\n' vault-id")
             && bash.contains("outline-profile")
             && bash.contains("permission-profile"),
         "bash completions should dispatch configured identifiers"
@@ -7237,6 +7239,7 @@ fn dynamic_completion_scripts_replay_leading_global_args() {
     );
     assert!(
         zsh.contains("_vulcan_named_completion_context")
+            && zsh.contains("print -r -- vault-id")
             && zsh.contains("outline-profile")
             && zsh.contains("saved-report"),
         "zsh completions should dispatch configured identifiers"

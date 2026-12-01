@@ -35,6 +35,17 @@ pub(crate) fn collect_complete_candidates_no_vault(
             }
             dates
         }
+        // Registered vault IDs, for `--vault` and wiki-ID arguments.
+        "vault-id" => vulcan_daemon::registry::WikiRegistry::user_default()
+            .ok()
+            .and_then(|registry| registry.load().ok())
+            .map_or_else(Vec::new, |config| {
+                config
+                    .vaults
+                    .into_iter()
+                    .map(|wiki| wiki.id.as_str().to_string())
+                    .collect()
+            }),
         _ => Vec::new(),
     };
     filter_completion_candidates(candidates, prefix)

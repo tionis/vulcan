@@ -133,6 +133,10 @@ __vulcan_named_completion_context() {
     local previous="${COMP_WORDS[COMP_CWORD - 1]}"
     local joined=" ${COMP_WORDS[*]:0:COMP_CWORD} "
     case "$previous" in
+        --vault)
+            printf '%s\n' vault-id
+            return
+            ;;
         --permissions|--clone|--permission-profile)
             printf '%s\n' permission-profile
             return
@@ -153,7 +157,9 @@ __vulcan_named_completion_context() {
             ;;
     esac
 
-    if [[ "$previous" == outline && "$joined" =~ \ (publish|pull)\ outline\ $ ]]; then
+    if [[ "$joined" =~ \ vault\ (show|set|remove)\ $ || "$joined" =~ \ sync\ (run|status|doctor|failures|pause|resume)\ $ ]]; then
+        printf '%s\n' vault-id
+    elif [[ "$previous" == outline && "$joined" =~ \ (publish|pull)\ outline\ $ ]]; then
         printf '%s\n' outline-profile
     elif [[ "$joined" == *" outline collections "* && "$previous" =~ ^(list|show|create|update|archive|restore|bind)$ ]]; then
         printf '%s\n' outline-profile
@@ -171,7 +177,7 @@ __vulcan_named_completion_context() {
         printf '%s\n' plugin
     elif [[ "$joined" == *" saved "* && "$previous" =~ ^(show|delete|run)$ ]]; then
         printf '%s\n' saved-report
-    elif [[ "$joined" == *" automation run "* && "${COMP_WORDS[COMP_CWORD]}" != -* && ! "$previous" =~ ^--(vault|output|refresh|fields|provider|permissions|limit|offset|color)$ ]]; then
+    elif [[ "$joined" == *" automation run "* && "${COMP_WORDS[COMP_CWORD]}" != -* && ! "$previous" =~ ^(--(vault|root|directory|output|refresh|fields|provider|permissions|limit|offset|color)|-C)$ ]]; then
         printf '%s\n' saved-report
     elif [[ "$joined" == *" template "* && "$previous" =~ ^(show|insert|preview)$ ]]; then
         printf '%s\n' template

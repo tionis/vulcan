@@ -4926,7 +4926,25 @@ fn recover_interrupted_mdbase_write_before_command(cli: &Cli, paths: &VaultPaths
 
 #[allow(clippy::too_many_lines)]
 fn dispatch(cli: &Cli) -> Result<(), CliError> {
-    let vault_discovery = cli.vault_discovery()?;
+    let vault_discovery = match cli.vault_discovery() {
+        Ok(discovery) => discovery,
+        // Shell completion forwards global flags, including a half-typed
+        // `--vault`; vault-free candidates still apply, and nothing else
+        // should surface as an error at the prompt.
+        Err(_) if matches!(cli.command, Command::Complete { .. }) => {
+            if let Command::Complete {
+                ref context,
+                ref prefix,
+            } = cli.command
+            {
+                for candidate in collect_complete_candidates_no_vault(context, prefix.as_deref()) {
+                    println!("{candidate}");
+                }
+            }
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
     require_registered_knowledge_profile(&vault_discovery.root, &cli.command)?;
     // Handle `complete` before vault resolution: vault-independent contexts (e.g.
     // daily-date) must work when invoked from outside a vault by shell completion

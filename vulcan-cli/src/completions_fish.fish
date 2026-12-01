@@ -120,6 +120,9 @@ function __fish_vulcan_named_completion_context
     set -l joined " "(string join " " -- $words)" "
 
     switch $previous
+        case '--vault'
+            printf '%s\n' vault-id
+            return
         case '--permissions' '--clone' '--permission-profile'
             printf '%s\n' permission-profile
             return
@@ -137,7 +140,9 @@ function __fish_vulcan_named_completion_context
             return
     end
 
-    if test "$previous" = outline; and string match -rq ' (publish|pull) outline $' "$joined"
+    if string match -rq ' vault (show|set|remove) $| sync (run|status|doctor|failures|pause|resume) $' "$joined"
+        printf '%s\n' vault-id
+    else if test "$previous" = outline; and string match -rq ' (publish|pull) outline $' "$joined"
         printf '%s\n' outline-profile
     else if string match -q '* outline collections *' "$joined"; and contains -- $previous list show create update archive restore bind
         printf '%s\n' outline-profile
