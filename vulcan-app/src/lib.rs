@@ -120,6 +120,7 @@ pub mod publish;
 pub mod pull;
 pub mod quickadd;
 pub mod refactor;
+pub mod remote_error;
 pub mod routed;
 pub mod scan;
 pub mod schedule_trust;

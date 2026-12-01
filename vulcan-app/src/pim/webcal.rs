@@ -193,7 +193,7 @@ fn fetch(
         let retryable = attempt < max_retries;
         match request.send() {
             Err(error) if retryable && (error.is_timeout() || error.is_connect()) => {}
-            Err(error) => return Err(AppError::operation(describe(&error))),
+            Err(error) => return Err(transport_error(&error)),
             Ok(response) => {
                 let status = response.status();
                 if status == StatusCode::NOT_MODIFIED {
@@ -204,7 +204,7 @@ fn fetch(
                 }
                 let transient = status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error();
                 if !(retryable && transient) {
-                    return Err(AppError::operation(status_message(status)));
+                    return Err(status_error(status));
                 }
             }
         }
@@ -215,7 +215,7 @@ fn fetch(
 
 fn read_body(response: Response, max_bytes: usize) -> Result<Fetched, AppError> {
     let too_large = || {
-        AppError::operation(format!(
+        crate::remote_error::RemoteErrorKind::TooLarge.error(format!(
             "the feed is larger than `max_content_bytes` ({max_bytes} bytes)"
         ))
     };
@@ -244,6 +244,16 @@ fn header(headers: &HeaderMap, name: reqwest::header::HeaderName) -> Option<Stri
         .get(name)
         .and_then(|value| value.to_str().ok())
         .map(str::to_string)
+}
+
+/// A refused or failed HTTP status as a categorized error.
+pub(super) fn status_error(status: StatusCode) -> AppError {
+    crate::remote_error::RemoteErrorKind::from_status(status.as_u16()).error(status_message(status))
+}
+
+/// A transport failure as a categorized error, without its URL.
+pub(super) fn transport_error(error: &reqwest::Error) -> AppError {
+    crate::remote_error::RemoteErrorKind::Transport.error(describe(error))
 }
 
 pub(super) fn status_message(status: StatusCode) -> String {
@@ -439,9 +449,10 @@ mod tests {
             .get_mut("team")
             .unwrap()
             .max_content_bytes = Some(16);
-        let error = refresh_source(&paths, &config, "team", &env_for(format!("{base}/a.ics")))
-            .unwrap_err()
-            .to_string();
+        let error =
+            refresh_source(&paths, &config, "team", &env_for(format!("{base}/a.ics"))).unwrap_err();
+        assert_eq!(error.code(), Some("remote_too_large"));
+        let error = error.to_string();
         assert!(error.contains("max_content_bytes"), "{error}");
     }
 

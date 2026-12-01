@@ -284,7 +284,7 @@ fn selected_listing(
     selected.sort_by(|left, right| left.name.cmp(&right.name));
     if selected.len() > request.max_files {
         return Err(AppError::operation_with_code(
-            "silverbullet_too_large",
+            "remote_too_large",
             format!(
                 "the SilverBullet folder holds {} files, more than the route's limit of {}",
                 selected.len(),
@@ -311,7 +311,7 @@ fn plan_pull(
     });
     if state.space_url != request.space_url && !state.files.is_empty() {
         return Err(AppError::operation_with_code(
-            "silverbullet_state_invalid",
+            "route_state_invalid",
             format!(
                 "route `{}` was pulled from {}, not {}; remove its state to bind it to the new space",
                 request.route, state.space_url, request.space_url
@@ -1092,7 +1092,7 @@ mod tests {
             pull_space(&other, &space, &small, &|_| Ok(()))
                 .unwrap_err()
                 .code(),
-            Some("silverbullet_too_large")
+            Some("remote_too_large")
         );
         let few_bytes = SpacePullRequest {
             max_content_bytes: 3,
@@ -1102,7 +1102,7 @@ mod tests {
             pull_space(&other, &space, &few_bytes, &|_| Ok(()))
                 .unwrap_err()
                 .code(),
-            Some("silverbullet_too_large")
+            Some("remote_too_large")
         );
     }
 
@@ -1116,7 +1116,7 @@ mod tests {
             pull_space(&paths, &future, &request(&excluded), &|_| Ok(()))
                 .unwrap_err()
                 .code(),
-            Some("silverbullet_incompatible")
+            Some("remote_incompatible")
         );
 
         let space = MemorySpace::default();
@@ -1136,7 +1136,7 @@ mod tests {
             pull_space(&paths, &space, &moved, &|_| Ok(()))
                 .unwrap_err()
                 .code(),
-            Some("silverbullet_state_invalid")
+            Some("route_state_invalid")
         );
         std::fs::write(
             crate::device_state::path(&paths, &state_relative(SpaceKind::SilverBullet, "garden"))
@@ -1148,7 +1148,7 @@ mod tests {
             pull_space(&paths, &space, &request(&excluded), &|_| Ok(()))
                 .unwrap_err()
                 .code(),
-            Some("silverbullet_state_invalid")
+            Some("route_state_invalid")
         );
     }
 }

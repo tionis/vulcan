@@ -187,9 +187,9 @@ impl Display for SpaceError {
             Self::Forbidden => formatter.write_str(
                 "SilverBullet refused the request (403): the account may not write there",
             ),
-            Self::NotFound => formatter.write_str("SilverBullet has no such file (404)"),
+            Self::NotFound => formatter.write_str("the remote has no such file (404)"),
             Self::PreconditionFailed { .. } => formatter.write_str(
-                "the SilverBullet file changed since Vulcan last saw it (412 Precondition Failed)",
+                "the remote file changed since Vulcan last saw it (412 Precondition Failed)",
             ),
             Self::Incompatible { version } => write!(
                 formatter,
@@ -201,7 +201,10 @@ impl Display for SpaceError {
                     .join(", ")
             ),
             Self::TooLarge { limit } => {
-                write!(formatter, "a SilverBullet response exceeded {limit} bytes")
+                write!(
+                    formatter,
+                    "a remote response or file exceeded {limit} bytes"
+                )
             }
             Self::Protocol(detail) | Self::Transport(detail) => formatter.write_str(detail),
         }
@@ -210,19 +213,27 @@ impl Display for SpaceError {
 
 impl std::error::Error for SpaceError {}
 
+impl SpaceError {
+    /// The connector-neutral category of this error.
+    #[must_use]
+    pub const fn kind(&self) -> crate::remote_error::RemoteErrorKind {
+        use crate::remote_error::RemoteErrorKind;
+        match self {
+            Self::Unauthorized => RemoteErrorKind::Unauthorized,
+            Self::Forbidden => RemoteErrorKind::Forbidden,
+            Self::NotFound => RemoteErrorKind::NotFound,
+            Self::PreconditionFailed { .. } => RemoteErrorKind::Conflict,
+            Self::Incompatible { .. } => RemoteErrorKind::Incompatible,
+            Self::TooLarge { .. } => RemoteErrorKind::TooLarge,
+            Self::Protocol(_) => RemoteErrorKind::Protocol,
+            Self::Transport(_) => RemoteErrorKind::Transport,
+        }
+    }
+}
+
 impl From<SpaceError> for crate::AppError {
     fn from(error: SpaceError) -> Self {
-        let code = match &error {
-            SpaceError::Unauthorized => "silverbullet_unauthorized",
-            SpaceError::Forbidden => "silverbullet_forbidden",
-            SpaceError::NotFound => "silverbullet_not_found",
-            SpaceError::PreconditionFailed { .. } => "silverbullet_precondition_failed",
-            SpaceError::Incompatible { .. } => "silverbullet_incompatible",
-            SpaceError::TooLarge { .. } => "silverbullet_too_large",
-            SpaceError::Protocol(_) => "silverbullet_protocol",
-            SpaceError::Transport(_) => "silverbullet_transport",
-        };
-        crate::AppError::operation_with_code(code, error.to_string())
+        error.kind().error(&error)
     }
 }
 
@@ -467,6 +478,31 @@ pub fn normalize_space_url(url: &str) -> Result<String, SpaceError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn space_errors_carry_connector_neutral_codes() {
+        let cases = [
+            (SpaceError::Unauthorized, "remote_unauthorized"),
+            (SpaceError::Forbidden, "remote_forbidden"),
+            (SpaceError::NotFound, "remote_not_found"),
+            (
+                SpaceError::PreconditionFailed { current: None },
+                "remote_conflict",
+            ),
+            (
+                SpaceError::Incompatible {
+                    version: "9.0.0".into(),
+                },
+                "remote_incompatible",
+            ),
+            (SpaceError::TooLarge { limit: 1 }, "remote_too_large"),
+            (SpaceError::Protocol("p".into()), "remote_protocol"),
+            (SpaceError::Transport("t".into()), "remote_transport"),
+        ];
+        for (error, code) in cases {
+            assert_eq!(crate::AppError::from(error).code(), Some(code));
+        }
+    }
 
     #[test]
     fn only_reviewed_release_series_are_accepted() {

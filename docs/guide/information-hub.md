@@ -203,6 +203,25 @@ Every mutating route declares authority:
 
 Pull removals are quarantined or otherwise made recoverable by default. Push removals archive remotely when supported. Unmanaged remote objects remain untouched.
 
+## Remote errors
+
+A failed request to a remote system carries one connector-neutral code in `--output json` (and in route run history), whatever connector produced it, so scripts and agents can react without knowing the transport. The message stays specific to the connector and never contains tokens or response bodies.
+
+| Code | Meaning |
+| --- | --- |
+| `remote_unauthorized` | Credentials were missing or refused (401). Check the profile's token or password variable. |
+| `remote_forbidden` | The account may not do this (403). |
+| `remote_not_found` | No such remote object (404, 410). |
+| `remote_conflict` | The object changed, or already exists, since the route last saw it (409, 412). Rerun the plan. |
+| `remote_incompatible` | The server runs a version the connector was not reviewed for. |
+| `remote_too_large` | A response or file exceeded a route limit (`max_content_bytes` and similar) or the server refused its size. |
+| `remote_rate_limited` | The server asked Vulcan to slow down (429) and retries ran out. |
+| `remote_unavailable` | The server failed (5xx) and retries ran out. |
+| `remote_protocol` | The server answered something Vulcan cannot trust or parse. |
+| `remote_transport` | No usable answer: a timeout, a refused connection, or a broken body. |
+
+Route-level codes are separate: `route_state_invalid` (malformed or foreign durable state; nothing was changed), `unstable_projection` (a page would not survive a round trip), `work_budget_exceeded`, `blocked_by_dependency`, `timed_out`, and the Git wiki's `gitwiki_diverged` and `gitwiki_git_failed`.
+
 ## Durable state and repairability
 
 Operational Outline route state lives under `.vulcan/integrations/`, outside `.vulcan/cache.db`. It records information such as:

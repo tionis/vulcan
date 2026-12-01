@@ -3,6 +3,7 @@ use super::{
     OutlineRemoteAttachment, OutlineRemoteCollection, OutlineRemoteDocument,
 };
 use crate::http_retry::{exponential_backoff, retry_after_delay};
+use crate::remote_error::RemoteErrorKind;
 use crate::AppError;
 use reqwest::blocking::{Client, RequestBuilder};
 use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE};
@@ -118,13 +119,13 @@ impl HttpOutlineClient {
                 }) if attempt < self.max_retries => {
                     thread::sleep(retry_after.unwrap_or_else(|| exponential_backoff(attempt)));
                     if message.is_empty() {
-                        return Err(AppError::operation("Outline request failed"));
+                        return Err(RemoteErrorKind::Transport.error("Outline request failed"));
                     }
                 }
-                Err(failure) => return Err(AppError::operation(failure.message())),
+                Err(failure) => return Err(failure.into_error()),
             }
         }
-        Err(AppError::operation("Outline request exhausted retries"))
+        Err(RemoteErrorKind::Unavailable.error("Outline request exhausted retries"))
     }
 
     fn post_optional<R: DeserializeOwned>(
@@ -142,9 +143,8 @@ impl HttpOutlineClient {
             match self.send::<ApiEnvelope<R>>(request) {
                 Ok(envelope) if envelope.ok != Some(false) => return Ok(Some(envelope.data)),
                 Ok(_) => {
-                    return Err(AppError::operation(
-                        "Outline returned an unsuccessful response with a success status",
-                    ))
+                    return Err(RemoteErrorKind::Protocol
+                        .error("Outline returned an unsuccessful response with a success status"))
                 }
                 Err(failure) if failure.status() == Some(StatusCode::NOT_FOUND) => return Ok(None),
                 Err(RequestFailure::Retryable {
@@ -154,13 +154,13 @@ impl HttpOutlineClient {
                 }) if attempt < self.max_retries => {
                     thread::sleep(retry_after.unwrap_or_else(|| exponential_backoff(attempt)));
                     if message.is_empty() {
-                        return Err(AppError::operation("Outline request failed"));
+                        return Err(RemoteErrorKind::Transport.error("Outline request failed"));
                     }
                 }
-                Err(failure) => return Err(AppError::operation(failure.message())),
+                Err(failure) => return Err(failure.into_error()),
             }
         }
-        Err(AppError::operation("Outline request exhausted retries"))
+        Err(RemoteErrorKind::Unavailable.error("Outline request exhausted retries"))
     }
 
     fn send<R: DeserializeOwned>(&self, request: RequestBuilder) -> Result<R, RequestFailure> {
@@ -187,12 +187,11 @@ impl HttpOutlineClient {
             .and_then(|value| value.parse::<usize>().ok())
             .is_some_and(|length| length > self.max_response_bytes)
         {
-            return Err(RequestFailure::Fatal {
+            return Err(RequestFailure::TooLarge {
                 message: format!(
                     "Outline API response exceeds the {}-byte limit",
                     self.max_response_bytes
                 ),
-                status: Some(status),
             });
         }
         let mut bytes = Vec::new();
@@ -202,15 +201,14 @@ impl HttpOutlineClient {
             .read_to_end(&mut bytes)
             .map_err(|_| RequestFailure::Fatal {
                 message: "failed to read Outline response".to_string(),
-                status: Some(status),
+                status: None,
             })?;
         if bytes.len() > self.max_response_bytes {
-            return Err(RequestFailure::Fatal {
+            return Err(RequestFailure::TooLarge {
                 message: format!(
                     "Outline API response exceeds the {}-byte limit",
                     self.max_response_bytes
                 ),
-                status: Some(status),
             });
         }
         if !status.is_success() {
@@ -744,22 +742,49 @@ enum RequestFailure {
         retry_after: Option<Duration>,
         status: Option<StatusCode>,
     },
+    /// `status` is `None` when no response arrived or its body could not be
+    /// read; a success status means the body was unusable.
     Fatal {
         message: String,
         status: Option<StatusCode>,
     },
+    TooLarge {
+        message: String,
+    },
 }
 
 impl RequestFailure {
-    fn message(self) -> String {
-        match self {
-            Self::Retryable { message, .. } | Self::Fatal { message, .. } => message,
-        }
-    }
-
     fn status(&self) -> Option<StatusCode> {
         match self {
             Self::Retryable { status, .. } | Self::Fatal { status, .. } => *status,
+            Self::TooLarge { .. } => None,
+        }
+    }
+
+    fn kind(&self) -> RemoteErrorKind {
+        match self {
+            Self::TooLarge { .. } => RemoteErrorKind::TooLarge,
+            Self::Retryable { status: None, .. } | Self::Fatal { status: None, .. } => {
+                RemoteErrorKind::Transport
+            }
+            Self::Retryable {
+                status: Some(status),
+                ..
+            }
+            | Self::Fatal {
+                status: Some(status),
+                ..
+            } if !status.is_success() => RemoteErrorKind::from_status(status.as_u16()),
+            Self::Retryable { .. } | Self::Fatal { .. } => RemoteErrorKind::Protocol,
+        }
+    }
+
+    fn into_error(self) -> AppError {
+        let kind = self.kind();
+        match self {
+            Self::Retryable { message, .. }
+            | Self::Fatal { message, .. }
+            | Self::TooLarge { message } => kind.error(message),
         }
     }
 }
@@ -1040,6 +1065,7 @@ mod tests {
             .create_document("collision", "new-collection", None, "New", "new")
             .expect_err("foreign collision must not be treated as a successful create");
         assert!(error.message().contains("403 Forbidden"));
+        assert_eq!(error.code(), Some("remote_forbidden"));
         assert!(error.message().contains("document UUID is unavailable"));
         assert_eq!(requests.lock().expect("requests").len(), 2);
     }
@@ -1069,6 +1095,7 @@ mod tests {
             .document_info("one")
             .expect_err("oversized API response");
         assert!(error.to_string().contains("32-byte limit"));
+        assert_eq!(error.code(), Some("remote_too_large"));
     }
 
     #[test]
@@ -1101,6 +1128,7 @@ mod tests {
             .expect_err("authentication failure");
         assert!(error.to_string().contains("401"));
         assert!(!error.to_string().contains("top-secret"));
+        assert_eq!(error.code(), Some("remote_unauthorized"));
     }
 
     #[test]

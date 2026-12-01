@@ -33,7 +33,7 @@ use super::sources::{
     RefreshOutcome, RefreshReport, DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_REDIRECTS,
     DEFAULT_MAX_RETRIES, DEFAULT_TIMEOUT_SECONDS,
 };
-use super::webcal::{describe, status_message};
+use super::webcal::{status_error, transport_error};
 use crate::integrations::check_endpoint_url;
 use crate::AppError;
 
@@ -234,7 +234,7 @@ impl Sync<'_> {
                 400 | 403 | 405 | 409 | 412 | 415 | 422 | 501 => {
                     return Ok(SyncResult::Unsupported)
                 }
-                _ => return Err(AppError::operation(status_message(reply.status))),
+                _ => return Err(status_error(reply.status)),
             }
             let multistatus = Multistatus::parse(&reply.text())?;
             let mut truncated = false;
@@ -412,7 +412,7 @@ impl Sync<'_> {
             .dav
             .send("REPORT", self.collection, Some("1"), Some(&body))?;
         if reply.status.as_u16() != 207 {
-            return Err(AppError::operation(status_message(reply.status)));
+            return Err(status_error(reply.status));
         }
         let multistatus = Multistatus::parse(&reply.text())?;
         let requested: BTreeSet<&str> = hrefs.iter().map(String::as_str).collect();
@@ -482,7 +482,7 @@ impl Dav {
             .user_agent(concat!("vulcan/", env!("CARGO_PKG_VERSION")))
             .redirect(Policy::none())
             .build()
-            .map_err(|error| AppError::operation(describe(&error)))?;
+            .map_err(|error| transport_error(&error))?;
         Ok(Self {
             client,
             auth,
@@ -499,7 +499,7 @@ impl Dav {
         );
         let reply = self.send("PROPFIND", url, Some(depth), Some(&body))?;
         if reply.status.as_u16() != 207 {
-            return Err(AppError::operation(status_message(reply.status)));
+            return Err(status_error(reply.status));
         }
         Multistatus::parse(&reply.text())
     }
@@ -585,7 +585,7 @@ impl Dav {
             let retryable = attempt < self.max_retries;
             match request.send() {
                 Err(error) if retryable && (error.is_timeout() || error.is_connect()) => {}
-                Err(error) => return Err(AppError::operation(describe(&error))),
+                Err(error) => return Err(transport_error(&error)),
                 Ok(response) => {
                     let status = response.status();
                     let transient =
@@ -618,7 +618,7 @@ impl Dav {
             let reply = self.send("PROPFIND", target, Some("0"), Some(&body))?;
             if reply.status.as_u16() != 207 {
                 if matches!(reply.status.as_u16(), 401 | 403) {
-                    return Err(AppError::operation(status_message(reply.status)));
+                    return Err(status_error(reply.status));
                 }
                 return Ok(None);
             }

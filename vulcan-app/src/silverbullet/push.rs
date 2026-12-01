@@ -561,7 +561,7 @@ pub fn push_space(
     });
     if state.space_url != request.space_url && !state.files.is_empty() {
         return Err(AppError::operation_with_code(
-            "silverbullet_state_invalid",
+            "route_state_invalid",
             format!(
                 "route `{}` is bound to {}, not {}; remove its state to bind it to the new space",
                 request.route, state.space_url, request.space_url
@@ -576,7 +576,7 @@ pub fn push_space(
     } = collected;
     if sources.len() > request.max_files {
         return Err(AppError::operation_with_code(
-            "silverbullet_too_large",
+            "remote_too_large",
             format!(
                 "the push selects {} files, more than the route's limit of {}",
                 sources.len(),
@@ -838,7 +838,7 @@ pub fn push_space(
     }
     if !unstable.is_empty() {
         return Err(AppError::operation_with_code(
-            "silverbullet_unstable_projection",
+            "unstable_projection",
             format!(
                 "a mirror route needs pages that come back from SilverBullet unchanged, but these would not: {}; a literal `> **note**` quote opener is the usual cause",
                 unstable.join(", ")
@@ -1290,7 +1290,7 @@ mod tests {
             push_space(&paths, &space, &small, sources(two))
                 .unwrap_err()
                 .code(),
-            Some("silverbullet_too_large")
+            Some("remote_too_large")
         );
         let report = push(
             &paths,
@@ -1480,7 +1480,7 @@ mod tests {
             sources(vec![unstable.clone()]),
         )
         .unwrap_err();
-        assert_eq!(error.code(), Some("silverbullet_unstable_projection"));
+        assert_eq!(error.code(), Some("unstable_projection"));
         assert!(space.paths().is_empty());
         // A plain push route publishes it as an admonition.
         assert_eq!(push(&paths, &space, vec![unstable]).created, 1);

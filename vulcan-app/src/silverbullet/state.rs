@@ -69,7 +69,7 @@ pub(super) fn load_state(
     };
     let state: RouteState = serde_json::from_slice(&bytes).map_err(|error| {
         AppError::operation_with_code(
-            "silverbullet_state_invalid",
+            "route_state_invalid",
             format!(
                 "{} route state at {} is malformed ({error}); nothing was changed",
                 kind.label(),
@@ -79,7 +79,7 @@ pub(super) fn load_state(
     })?;
     if state.version != STATE_VERSION {
         return Err(AppError::operation_with_code(
-            "silverbullet_state_invalid",
+            "route_state_invalid",
             format!(
                 "{} route state at {} has unsupported version {}; nothing was changed",
                 kind.label(),
