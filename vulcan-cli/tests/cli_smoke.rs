@@ -7885,7 +7885,7 @@ fn vault_list_and_show_report_each_registrations_health_without_a_daemon() {
         .all(|line| line[status_column..].starts_with(|c: char| c.is_ascii_lowercase())));
     assert!(human.contains("4 vaults; daemon not running"), "{human}");
     assert!(
-        human.contains("  unindexed: not indexed yet; run `vulcan --vault "),
+        human.contains("  unindexed: not indexed yet; run `vulcan --vault unindexed scan`"),
         "{human}"
     );
     assert!(human.contains("  gone: its directory is gone"), "{human}");

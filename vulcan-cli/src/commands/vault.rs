@@ -236,6 +236,9 @@ fn registration_health(wikis: &[WikiRegistrationStatus]) -> (bool, Vec<VaultHeal
         .ok()
         .and_then(|context| vulcan_daemon::process::daemon_status(&context).ok());
     let running = status.as_ref().is_some_and(|status| status.running);
+    let failures = vulcan_app::sync_failures::SyncFailureLog::user_default()
+        .and_then(|log| log.read().ok())
+        .unwrap_or_default();
     let health = wikis
         .iter()
         .map(|wiki| {
@@ -245,7 +248,9 @@ fn registration_health(wikis: &[WikiRegistrationStatus]) -> (bool, Vec<VaultHeal
                     .iter()
                     .find(|candidate| candidate.wiki_id == wiki.registration.id.as_str())
             });
-            vault_health(wiki, operational)
+            let mut health = vault_health(wiki, operational);
+            health.attach_last_failure(wiki.registration.id.as_str(), &failures);
+            health
         })
         .collect();
     (running, health)
@@ -1259,17 +1264,35 @@ fn display_path(path: &Path, home: Option<&Path>) -> String {
 /// What to run next for a vault that needs attention.
 fn next_step(wiki: &WikiRegistrationStatus, health: &VaultHealth) -> Option<String> {
     let id = wiki.registration.id.as_str();
-    let path = shell_quote(&wiki.registration.path.display().to_string());
     Some(match health.state {
         VaultHealthState::Healthy | VaultHealthState::Syncing => return None,
         VaultHealthState::Missing => format!(
             "its directory is gone; restore it, or `vulcan vault remove {id}` if it moved for good"
         ),
-        VaultHealthState::Unindexed => format!("not indexed yet; run `vulcan --vault {path} scan`"),
+        VaultHealthState::Unindexed => format!("not indexed yet; run `vulcan --vault {id} scan`"),
         VaultHealthState::Conflicted => format!(
-            "{} conflict(s) to resolve; see `vulcan --vault {path} sync conflicts`",
+            "{} conflict(s) to resolve; see `vulcan --vault {id} sync conflicts`",
             health.unresolved_conflicts
         ),
+        VaultHealthState::RecoveryRequired
+        | VaultHealthState::Failing
+        | VaultHealthState::Offline
+            if health.last_failure.is_some() =>
+        {
+            let failure = health.last_failure.as_ref().expect("checked above");
+            let age = failure.recorded_at_unix_ms.map_or_else(String::new, |ms| {
+                format!(" ({})", crate::commands::daemon::format_age(ms))
+            });
+            let next = if health.state == VaultHealthState::RecoveryRequired {
+                format!(", then `vulcan sync doctor {id}`")
+            } else {
+                String::new()
+            };
+            format!(
+                "last sync failed{age}: {}; see `vulcan sync failures {id}`{next}",
+                failure.summary.trim_end_matches('.')
+            )
+        }
         VaultHealthState::RecoveryRequired => {
             format!("an interrupted sync needs recovery; see `vulcan sync doctor {id}`")
         }
