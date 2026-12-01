@@ -895,9 +895,16 @@ mod tests {
         assert_eq!(run("due date is invalid"), ["Bad date"]);
         assert_eq!(run("done"), Vec::<String>::new());
 
+        // chrono's weekday and month-name dates, as Tasks reads them.
+        assert_eq!(run("due on monday"), ["Due monday"]);
+        assert_eq!(run("due on last monday"), Vec::<String>::new());
+        assert_eq!(run("due on April 2nd"), ["Due next month"]);
+        // A month alone is its first day in chrono, not the whole month.
+        assert_eq!(run("due in April"), Vec::<String>::new());
+
         for unsupported in [
-            "due before next monday",
-            "due on 14 October",
+            "due before monday next week",
+            "due on twenty first of October",
             "happens date is invalid",
         ] {
             assert!(parse_tasks_query(unsupported).is_err(), "{unsupported}");
