@@ -123,8 +123,14 @@ realtime session for one bound note:
   conditional merge as a pure function, a blocking `next_event(deadline)` session API with a
   cancel handle, and an in-process test server that can inject concurrent edits, dropped acks,
   and disconnects.
-- The rewrite will send its public types (session, write result, error enum) for review before
-  committing to them.
+- Reviewed (hedgesync 929d42d, not yet pushed): `Session`/`LiveSession` with `next_event(deadline)`
+  and a cross-thread `CancelHandle` (also for `Client::open_with`), `ErrorKind` mapping one-to-one
+  onto Vulcan's remote codes, and a stopped session that keeps reporting the error that stopped
+  it. Conditional writes are `merge::merge_with(base, local, current, Granularity)` and
+  `replace_if_unchanged`. The merged text never depends on the granularity; only the reported
+  `conflicts` (byte ranges of the base) do. Routes use `Granularity::Line` and stop on any
+  conflict under review authority, like Git and the Outline pull's diff3 conflicts: two edits
+  sharing a line conflict, edits on adjacent lines merge. Live sessions merge at character level.
 
 ## Open questions
 
