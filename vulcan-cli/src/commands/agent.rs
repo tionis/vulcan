@@ -36,7 +36,6 @@ struct BundledTextFile {
 enum BundledFileTarget {
     VaultRoot,
     SkillsFolder,
-    PromptsFolder,
 }
 
 const BUNDLED_AGENT_TEMPLATE: BundledTextFile = BundledTextFile {
@@ -60,75 +59,9 @@ static BUNDLED_SKILL_FILES: std::sync::LazyLock<Vec<BundledTextFile>> =
             .collect()
     });
 
-const BUNDLED_PROMPT_FILES: &[BundledTextFile] = &[
-    BundledTextFile {
-        kind: "prompt",
-        relative_path: "summarize-note.md",
-        contents: include_str!("../../../docs/assistant/prompts/summarize-note.md"),
-        target: BundledFileTarget::PromptsFolder,
-    },
-    BundledTextFile {
-        kind: "prompt",
-        relative_path: "daily-review.md",
-        contents: include_str!("../../../docs/assistant/prompts/daily-review.md"),
-        target: BundledFileTarget::PromptsFolder,
-    },
-];
-
-const BUNDLED_TOOL_FILES: &[BundledTextFile] = &[
-    BundledTextFile {
-        kind: "skill",
-        relative_path: "summarize-note/SKILL.md",
-        contents: r"---
-name: summarize-note
-description: Summarize one vault note.
-license: UNLICENSED
-compatibility:
-  - vulcan
-allowed-tools:
-  - note_get
-metadata:
-  vulcan:
-    commands:
-      - id: summarize
-        script: scripts/summarize.js
-        sandbox: fs
-        packs: [custom]
-        expose: true
-        input_schema:
-          type: object
-          required: [note]
-          properties:
-            note:
-              type: string
-        output_schema:
-          type: object
-          required: [note, summary]
-          properties:
-            note:
-              type: string
-            summary:
-              type: string
----
-
-# Summarize Note
-
-Use this skill command as a minimal Agent Skills-compatible executable example.
-",
-        target: BundledFileTarget::SkillsFolder,
-    },
-    BundledTextFile {
-        kind: "skill",
-        relative_path: "summarize-note/scripts/summarize.js",
-        contents: "#!/usr/bin/env -S vulcan skill exec\nfunction main(input) {\n  return {\n    note: input.note,\n    summary: `TODO: summarize ${input.note}`,\n  };\n}\n",
-        target: BundledFileTarget::SkillsFolder,
-    },
-];
-
 pub(crate) fn bundled_support_relative_paths(paths: &VaultPaths) -> Vec<String> {
     std::iter::once(&BUNDLED_AGENT_TEMPLATE)
         .chain(BUNDLED_SKILL_FILES.iter())
-        .chain(BUNDLED_PROMPT_FILES.iter())
         .map(|file| bundled_text_file_display_path(paths, file))
         .collect()
 }
@@ -199,7 +132,7 @@ pub(crate) fn run_init_command(
         .transpose()
         .map_err(CliError::operation)?;
     let support_files = if args.agent_files {
-        write_bundled_support_files(paths, false, &[], args.example_tool)?
+        write_bundled_support_files(paths, false, &[])?
     } else {
         Vec::new()
     };
@@ -253,12 +186,7 @@ pub(crate) fn run_agent_install_command(
     args: &AgentInstallArgs,
 ) -> Result<AgentInstallReport, CliError> {
     Ok(AgentInstallReport {
-        support_files: write_bundled_support_files(
-            paths,
-            args.overwrite,
-            &args.reset,
-            args.example_tool,
-        )?,
+        support_files: write_bundled_support_files(paths, args.overwrite, &args.reset)?,
         layout_hints: inspect_vault_layout(paths).hints,
     })
 }
@@ -418,11 +346,10 @@ fn write_bundled_support_files(
     paths: &VaultPaths,
     overwrite: bool,
     reset_skills: &[String],
-    include_example_tool: bool,
 ) -> Result<Vec<SupportFileReport>, CliError> {
     validate_reset_skills(&BUNDLED_SKILL_FILES, reset_skills)?;
     let mut reports = Vec::new();
-    // AGENTS.md and prompt files are user-editable scaffolds, not managed packages.
+    // AGENTS.md is a user-editable scaffold, not a managed package.
     reports.push(write_bundled_text_file(
         paths,
         &BUNDLED_AGENT_TEMPLATE,
@@ -434,12 +361,6 @@ fn write_bundled_support_files(
         overwrite,
         reset_skills,
     )?);
-    for file in BUNDLED_PROMPT_FILES {
-        reports.push(write_bundled_text_file(paths, file, false)?);
-    }
-    if include_example_tool {
-        reports.extend(write_create_only_skill_packages(paths, BUNDLED_TOOL_FILES)?);
-    }
     Ok(reports)
 }
 
@@ -488,24 +409,6 @@ fn validate_reset_skills(
         )));
     }
     Ok(())
-}
-
-fn write_create_only_skill_packages(
-    paths: &VaultPaths,
-    files: &[BundledTextFile],
-) -> Result<Vec<SupportFileReport>, CliError> {
-    let mut reports = Vec::new();
-    for (name, package_files) in bundled_skill_packages(files)? {
-        let package_root = bundled_skills_root(paths)?.join(name);
-        if path_exists_without_following_symlinks(&package_root)? {
-            reports.extend(preserved_skill_package_reports(paths, &package_files));
-            continue;
-        }
-        for file in package_files {
-            reports.push(write_bundled_text_file(paths, file, false)?);
-        }
-    }
-    Ok(reports)
 }
 
 fn bundled_skill_packages(
@@ -682,10 +585,6 @@ fn bundled_text_file_destination(paths: &VaultPaths, file: &BundledTextFile) -> 
         BundledFileTarget::SkillsFolder => paths
             .vault_root()
             .join(config.skills_folder)
-            .join(file.relative_path),
-        BundledFileTarget::PromptsFolder => paths
-            .vault_root()
-            .join(config.prompts_folder)
             .join(file.relative_path),
     }
 }

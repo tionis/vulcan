@@ -220,8 +220,8 @@ Behavior:
 
 ### Indexing, cache, and local service commands
 
-- `vulcan index init [--import|--no-import] [--agent-files] [--example-tool]`: create `.vulcan/`, `cache.db`, `config.toml`, and the local ignore rules; optionally import detected Obsidian settings and write bundled AGENTS/skills/prompt files. `--example-tool` scaffolds a starter Agent Skills-compatible skill command.
-- `vulcan agent install [--reset <skill>] [--overwrite] [--example-tool]`: install agent scaffolds and refresh bundled skills marked with `metadata.vulcan.managed: true`. Same-name unmarked skill packages are preserved wholesale. `--reset <skill>` deliberately replaces and enrolls one bundled skill; repeat it for several names. `--overwrite` is the broad compatibility escape hatch for all bundled skill names. `AGENTS.md`, prompts, and the optional example tool are create-only.
+- `vulcan index init [--import|--no-import] [--agent-files]`: create `.vulcan/`, `cache.db`, `config.toml`, and the local ignore rules; optionally import detected Obsidian settings and write the bundled `AGENTS.md` and skills.
+- `vulcan agent install [--reset <skill>] [--overwrite]`: install agent scaffolds and refresh bundled skills marked with `metadata.vulcan.managed: true`. Same-name unmarked skill packages are preserved wholesale. `--reset <skill>` deliberately replaces and enrolls one bundled skill; repeat it for several names. `--overwrite` is the broad compatibility escape hatch for all bundled skill names. `AGENTS.md` is create-only. Vault prompt files for MCP `prompts/*` are yours to write in `assistant.prompts_folder`; nothing is installed there.
 - `vulcan index scan [--full] [--no-commit]`: perform an incremental or full scan and refresh the cache.
 - `vulcan index rebuild [--dry-run]`: rebuild the cache from disk.
 - `vulcan index repair fts [--dry-run]`: rebuild the full-text search index from cached chunks.

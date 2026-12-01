@@ -810,6 +810,28 @@ fn assert_executable(path: &Path) {
 #[cfg(any(not(unix), target_os = "android"))]
 fn assert_executable(_path: &Path) {}
 
+/// A minimal skill command, as the removed `--example-tool` scaffold wrote it.
+fn write_summarize_skill_command(skills_root: &Path) {
+    let root = skills_root.join("summarize-note");
+    fs::create_dir_all(root.join("scripts")).expect("skill directory");
+    fs::write(
+        root.join("SKILL.md"),
+        "---\nname: summarize-note\ndescription: Summarize one vault note.\nlicense: UNLICENSED\ncompatibility:\n  - vulcan\nallowed-tools:\n  - note_get\nmetadata:\n  vulcan:\n    commands:\n      - id: summarize\n        script: scripts/summarize.js\n        sandbox: fs\n        packs: [custom]\n        expose: true\n        input_schema:\n          type: object\n          required: [note]\n          properties:\n            note:\n              type: string\n        output_schema:\n          type: object\n          required: [note, summary]\n          properties:\n            note:\n              type: string\n            summary:\n              type: string\n---\n\n# Summarize Note\n",
+    )
+    .expect("skill manifest");
+    let script = root.join("scripts/summarize.js");
+    fs::write(
+        &script,
+        "#!/usr/bin/env -S vulcan skill exec\nfunction main(input) {\n  return {\n    note: input.note,\n    summary: `TODO: summarize ${input.note}`,\n  };\n}\n",
+    )
+    .expect("skill script");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("executable");
+    }
+}
+
 fn path_with_vulcan_bin() -> OsString {
     let vulcan_bin = assert_cmd::cargo::cargo_bin("vulcan");
     let bin_dir = vulcan_bin
@@ -2396,17 +2418,7 @@ fn custom_tool_commands_round_trip() {
     fs::create_dir_all(&config_home).expect("config home should exist");
     let vault_root_str = vault_root.to_str().expect("utf-8").to_string();
 
-    cargo_vulcan_fixed_now()
-        .env("XDG_CONFIG_HOME", &config_home)
-        .args([
-            "--root",
-            &vault_root_str,
-            "agent",
-            "install",
-            "--example-tool",
-        ])
-        .assert()
-        .success();
+    write_summarize_skill_command(&vault_root.join(".agents/skills"));
 
     let list_before_assert = cargo_vulcan_fixed_now()
         .env("XDG_CONFIG_HOME", &config_home)
@@ -18408,8 +18420,10 @@ fn init_agent_files_writes_agents_template_and_default_skills() {
     assert!(vault_root
         .join(".agents/skills/diagnostics-and-repair/SKILL.md")
         .exists());
-    assert!(vault_root.join("AI/Prompts/summarize-note.md").exists());
-    assert!(vault_root.join("AI/Prompts/daily-review.md").exists());
+    assert!(
+        !vault_root.join("AI/Prompts").exists(),
+        "agent files no longer scaffold example prompts"
+    );
     let agents = fs::read_to_string(vault_root.join("AGENTS.md"))
         .expect("agents template should be readable");
     assert!(agents.contains("Use Vulcan as the primary automation surface"));
@@ -18957,55 +18971,10 @@ fn init_agent_files_writes_agents_template_and_default_skills() {
         && items
             .iter()
             .any(|item| item["path"] == ".agents/skills/editor-integration/SKILL.md")
-        && items
-            .iter()
-            .any(|item| item["path"] == "AI/Prompts/summarize-note.md")));
-}
-
-#[test]
-fn init_agent_files_optionally_scaffolds_example_tool() {
-    let temp_dir = TempDir::new().expect("temp dir should be created");
-    let vault_root = temp_dir.path().join("vault");
-    fs::create_dir_all(&vault_root).expect("vault dir should be created");
-
-    let assert = Command::cargo_bin("vulcan")
-        .expect("binary should build")
-        .args([
-            "--root",
-            vault_root
-                .to_str()
-                .expect("vault path should be valid utf-8"),
-            "--output",
-            "json",
-            "init",
-            "--agent-files",
-            "--example-tool",
-        ])
-        .assert()
-        .success();
-    let json = parse_stdout_json(&assert);
-
-    let manifest_path = vault_root.join(".agents/skills/summarize-note/SKILL.md");
-    let entrypoint_path = vault_root.join(".agents/skills/summarize-note/scripts/summarize.js");
-    assert!(manifest_path.exists());
-    assert!(entrypoint_path.exists());
-    assert!(fs::read_to_string(&manifest_path)
-        .expect("example tool manifest should be readable")
-        .contains("metadata:\n  vulcan:\n    commands:"));
-    let entrypoint =
-        fs::read_to_string(&entrypoint_path).expect("example tool entrypoint should be readable");
-    assert!(!fs::read_to_string(&manifest_path)
-        .expect("example tool manifest should be readable")
-        .contains("managed: true"));
-    assert!(entrypoint.starts_with("#!/usr/bin/env -S vulcan skill exec\n"));
-    assert!(entrypoint.contains("function main"));
-    assert_executable(&entrypoint_path);
-    assert!(json["support_files"].as_array().is_some_and(|items| items
-        .iter()
-        .any(|item| item["path"] == ".agents/skills/summarize-note/SKILL.md")
-        && items
-            .iter()
-            .any(|item| item["path"] == ".agents/skills/summarize-note/scripts/summarize.js")));
+        && items.iter().all(|item| !item["path"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("AI/Prompts/"))));
 }
 
 #[cfg(unix)]
@@ -20828,12 +20797,6 @@ fn agent_install_refreshes_managed_skills_and_preserves_unmanaged_scaffolds() {
         .is_some_and(|items| items.iter().any(|item| item["path"]
             == ".agents/skills/sync-workflow/SKILL.md"
             && item["status"] == "created")));
-    assert!(initial_json["support_files"]
-        .as_array()
-        .is_some_and(|items| items
-            .iter()
-            .any(|item| item["path"] == "AI/Prompts/summarize-note.md"
-                && item["status"] == "created")));
 
     let skill_path = vault_root.join(".agents/skills/note-operations/SKILL.md");
     let sync_skill_path = vault_root.join(".agents/skills/sync-workflow/SKILL.md");
@@ -20892,9 +20855,7 @@ fn agent_install_refreshes_managed_skills_and_preserves_unmanaged_scaffolds() {
         .replace("# Note Operations", "# Custom Note Operations");
     fs::write(&skill_path, &opted_out_skill).expect("skill should be editable");
     let agents_path = vault_root.join("AGENTS.md");
-    let prompt_path = vault_root.join("AI/Prompts/summarize-note.md");
     fs::write(&agents_path, "custom agents\n").expect("AGENTS.md should be editable");
-    fs::write(&prompt_path, "custom prompt\n").expect("prompt should be editable");
 
     let kept_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
@@ -20948,10 +20909,6 @@ fn agent_install_refreshes_managed_skills_and_preserves_unmanaged_scaffolds() {
     assert_eq!(
         fs::read_to_string(agents_path).expect("AGENTS.md should be readable"),
         "custom agents\n"
-    );
-    assert_eq!(
-        fs::read_to_string(prompt_path).expect("prompt should be readable"),
-        "custom prompt\n"
     );
     assert!(reset_json["support_files"]
         .as_array()
@@ -21108,57 +21065,10 @@ fn agent_install_uses_configured_assistant_folders() {
     assert!(vault_root
         .join("Support/Skills/note-operations/SKILL.md")
         .exists());
-    assert!(vault_root
-        .join("Support/Prompts/summarize-note.md")
-        .exists());
+    assert!(!vault_root.join("Support/Prompts").exists());
     assert!(json["support_files"].as_array().is_some_and(|items| items
         .iter()
-        .any(|item| item["path"] == "Support/Skills/note-operations/SKILL.md")
-        && items
-            .iter()
-            .any(|item| item["path"] == "Support/Prompts/summarize-note.md")));
-}
-
-#[test]
-fn agent_install_example_tool_uses_configured_skills_folder() {
-    let temp_dir = TempDir::new().expect("temp dir should be created");
-    let vault_root = temp_dir.path().join("vault");
-    fs::create_dir_all(vault_root.join(".vulcan")).expect("vault dir should be created");
-    fs::write(
-        vault_root.join(".vulcan/config.toml"),
-        "[assistant]\nprompts_folder = \"Support/Prompts\"\nskills_folder = \"Support/Skills\"\n",
-    )
-    .expect("config should be written");
-
-    let assert = Command::cargo_bin("vulcan")
-        .expect("binary should build")
-        .args([
-            "--root",
-            vault_root
-                .to_str()
-                .expect("vault path should be valid utf-8"),
-            "--output",
-            "json",
-            "agent",
-            "install",
-            "--example-tool",
-        ])
-        .assert()
-        .success();
-    let json = parse_stdout_json(&assert);
-
-    assert!(vault_root
-        .join("Support/Skills/summarize-note/SKILL.md")
-        .exists());
-    assert!(vault_root
-        .join("Support/Skills/summarize-note/scripts/summarize.js")
-        .exists());
-    assert!(json["support_files"].as_array().is_some_and(|items| items
-        .iter()
-        .any(|item| item["path"] == "Support/Skills/summarize-note/SKILL.md")
-        && items
-            .iter()
-            .any(|item| item["path"] == "Support/Skills/summarize-note/scripts/summarize.js")));
+        .any(|item| item["path"] == "Support/Skills/note-operations/SKILL.md")));
 }
 
 #[test]

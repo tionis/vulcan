@@ -4082,7 +4082,6 @@ fn parses_init_import_flags() {
             import: true,
             no_import: false,
             agent_files: false,
-            example_tool: false,
             repository_pointer: false,
         })
     );
@@ -4098,24 +4097,6 @@ fn parses_init_agent_files_flag() {
             import: false,
             no_import: false,
             agent_files: true,
-            example_tool: false,
-            repository_pointer: false,
-        })
-    );
-}
-
-#[test]
-fn parses_init_agent_files_with_example_tool_flag() {
-    let cli = Cli::try_parse_from(["vulcan", "init", "--agent-files", "--example-tool"])
-        .expect("cli should parse");
-
-    assert_eq!(
-        cli.command,
-        Command::Init(InitArgs {
-            import: false,
-            no_import: false,
-            agent_files: true,
-            example_tool: true,
             repository_pointer: false,
         })
     );
@@ -4132,7 +4113,6 @@ fn parses_init_repository_pointer_flag() {
             import: false,
             no_import: false,
             agent_files: false,
-            example_tool: false,
             repository_pointer: true,
         })
     );
@@ -4149,24 +4129,6 @@ fn parses_agent_install_overwrite_flag() {
             command: AgentCommand::Install(AgentInstallArgs {
                 overwrite: true,
                 reset: Vec::new(),
-                example_tool: false,
-            })
-        }
-    );
-}
-
-#[test]
-fn parses_agent_install_example_tool_flag() {
-    let cli = Cli::try_parse_from(["vulcan", "agent", "install", "--example-tool"])
-        .expect("cli should parse");
-
-    assert_eq!(
-        cli.command,
-        Command::Agent {
-            command: AgentCommand::Install(AgentInstallArgs {
-                overwrite: false,
-                reset: Vec::new(),
-                example_tool: true,
             })
         }
     );
@@ -4191,7 +4153,6 @@ fn parses_agent_install_reset_flags() {
             command: AgentCommand::Install(AgentInstallArgs {
                 overwrite: false,
                 reset: vec!["note-operations".to_string(), "vault-query".to_string()],
-                example_tool: false,
             })
         }
     );

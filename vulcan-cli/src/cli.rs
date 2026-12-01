@@ -52,16 +52,15 @@ Color:
 
 const AGENT_COMMAND_AFTER_HELP: &str = "\
 Notes:
-  `agent install` writes the bundled `AGENTS.md` template, default Vulcan skills, and prompt files.
+  `agent install` writes the bundled `AGENTS.md` template and the default Vulcan skills.
   `agent print-config` emits runtime-oriented wrapper snippets, command examples, and folder paths.
   `agent import` previews or applies imports from common external harness layouts such as `CLAUDE.md`,
   `.claude/commands/`, `.codex/prompts/`, and `.gemini/skills/`.
   Skills are installed in the harness-friendly layout `.agents/skills/<name>/SKILL.md`.
-  Use `--example-tool` to also scaffold a starter Agent Skills-compatible skill command under `.agents/skills/<example>/scripts/`, with command metadata in `SKILL.md` under `metadata.vulcan.commands`.
   Bundled skills marked with `metadata.vulcan.managed: true` are refreshed automatically.
   Same-name skills without that marker are preserved as user-owned packages; use `--reset <skill>` to replace and enroll one explicitly.
   Remove the marker before customizing a bundled skill to opt out of future refreshes.
-  AGENTS.md, prompt files, and the example tool are create-only scaffolds.
+  AGENTS.md is a create-only scaffold.
   `--overwrite` force-refreshes all bundled skill names and should only be used after reviewing collisions.
 
 Examples:
@@ -4117,11 +4116,6 @@ pub struct AgentInstallArgs {
         help = "Replace and mark one same-name skill as Vulcan-managed; repeatable"
     )]
     pub reset: Vec<String>,
-    #[arg(
-        long,
-        help = "Also scaffold an example Agent Skills-compatible skill command under .agents/skills/"
-    )]
-    pub example_tool: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -4305,17 +4299,8 @@ pub struct InitArgs {
         help = "Suppress import detection suggestions after initialization"
     )]
     pub no_import: bool,
-    #[arg(
-        long,
-        help = "Write AGENTS.md plus bundled harness skills and prompt files"
-    )]
+    #[arg(long, help = "Write AGENTS.md plus the bundled Vulcan skills")]
     pub agent_files: bool,
-    #[arg(
-        long,
-        requires = "agent_files",
-        help = "Also scaffold an example Agent Skills-compatible skill command under .agents/skills/"
-    )]
-    pub example_tool: bool,
     #[arg(
         long,
         help = "Write .vulcan.toml at the enclosing Git repository root so commands run anywhere in the repository use this nested vault"
