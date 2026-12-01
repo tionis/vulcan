@@ -85,6 +85,11 @@ pub struct DoctorReport {
     /// `.obsidian/plugins/*/data.json`, which is usually synced, and one
     /// collection's tasks written by more than one tool.
     pub plugin_settings: Vec<DoctorDiagnosticIssue>,
+    /// Problems in the vault's Vulcan configuration: files that do not parse
+    /// (their settings are not applied) and keys that were ignored, such as
+    /// ones a newer Vulcan wrote.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub config: Vec<DoctorDiagnosticIssue>,
     /// Notes a permission profile's `publication` rules would refuse, so
     /// audience problems show before a publish attempt. Filled by the
     /// application layer, which owns the publication gate.
@@ -116,6 +121,8 @@ pub struct DoctorSummary {
     pub html_links: usize,
     pub sync_conflict_copies: usize,
     pub plugin_settings: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub config: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub audience: usize,
 }
@@ -194,7 +201,8 @@ pub fn doctor_vault(paths: &VaultPaths) -> Result<DoctorReport, DoctorError> {
         let copies = on_disk_paths.clone();
         return Ok(empty_report(on_disk_paths)
             .with_sync_conflict_copies(&copies)
-            .with_plugin_settings(paths));
+            .with_plugin_settings(paths)
+            .with_config_diagnostics(paths));
     };
 
     let indexed_documents = load_indexed_documents(&connection)?;
@@ -231,7 +239,8 @@ pub fn doctor_vault(paths: &VaultPaths) -> Result<DoctorReport, DoctorError> {
         sections.html_links,
     )
     .with_sync_conflict_copies(&on_disk_paths)
-    .with_plugin_settings(paths);
+    .with_plugin_settings(paths)
+    .with_config_diagnostics(paths);
     fill_issue_lines(paths, &mut report);
     Ok(report)
 }
@@ -454,6 +463,28 @@ impl DoctorReport {
         self
     }
 
+    fn with_config_diagnostics(mut self, paths: &VaultPaths) -> Self {
+        self.config = crate::config::load_vault_config(paths)
+            .diagnostics
+            .into_iter()
+            .map(|diagnostic| DoctorDiagnosticIssue {
+                document_path: Some(
+                    diagnostic
+                        .path
+                        .strip_prefix(paths.vault_root())
+                        .unwrap_or(&diagnostic.path)
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                ),
+                message: diagnostic.message,
+                byte_range: None,
+                line: None,
+            })
+            .collect();
+        self.summary.config = self.config.len();
+        self
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn new(
         unresolved_links: Vec<DoctorLinkIssue>,
@@ -483,6 +514,7 @@ impl DoctorReport {
                 html_links: html_links.len(),
                 sync_conflict_copies: 0,
                 plugin_settings: 0,
+                config: 0,
                 audience: 0,
             },
             unresolved_links,
@@ -498,6 +530,7 @@ impl DoctorReport {
             html_links,
             sync_conflict_copies: Vec::new(),
             plugin_settings: Vec::new(),
+            config: Vec::new(),
             audience: Vec::new(),
         }
     }
@@ -990,6 +1023,26 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
+    fn doctor_reports_ignored_config_keys() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        fs::create_dir_all(temp_dir.path().join(".vulcan")).expect("vulcan dir");
+        fs::write(
+            temp_dir.path().join(".vulcan/config.toml"),
+            "[publish.outline.profiles.p]\nfuture_option = true\n",
+        )
+        .expect("config");
+        let report = doctor_vault(&VaultPaths::new(temp_dir.path())).expect("doctor");
+        assert_eq!(report.summary.config, 1);
+        assert_eq!(
+            report.config[0].document_path.as_deref(),
+            Some(".vulcan/config.toml")
+        );
+        assert!(report.config[0]
+            .message
+            .contains("`publish.outline.profiles.p.future_option`"));
+    }
+
+    #[test]
     fn syncthing_conflict_copies_are_recognized_by_name() {
         assert!(is_sync_conflict_copy(
             "Notes/Plan.sync-conflict-20261123-101500-ABCDEFG.md"
@@ -1047,6 +1100,7 @@ mod tests {
                 html_links: 0,
                 sync_conflict_copies: 0,
                 plugin_settings: 0,
+                config: 0,
                 audience: 0,
             }
         );
@@ -1079,6 +1133,7 @@ mod tests {
                     html_links: 0,
                     sync_conflict_copies: 0,
                     plugin_settings: 0,
+                    config: 0,
                     audience: 0,
                 },
                 "fixture {fixture} should be doctor-clean"

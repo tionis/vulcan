@@ -4411,6 +4411,7 @@ fn doctor_summary_has_issues(summary: &vulcan_core::DoctorSummary) -> bool {
         || summary.html_links > 0
         || summary.sync_conflict_copies > 0
         || summary.plugin_settings > 0
+        || summary.config > 0
         || summary.audience > 0
 }
 
@@ -8867,6 +8868,9 @@ fn print_doctor_report(
                 report.summary.sync_conflict_copies
             );
             println!("- plugin settings: {}", report.summary.plugin_settings);
+            if report.summary.config > 0 {
+                println!("- config: {}", report.summary.config);
+            }
             if report.summary.audience > 0 {
                 println!("- audience issues: {}", report.summary.audience);
             }
@@ -8892,6 +8896,7 @@ fn print_doctor_report(
                 &report.sync_conflict_copies,
             );
             print_diagnostic_section("Plugin settings", &report.plugin_settings);
+            print_diagnostic_section("Config", &report.config);
             if !report.audience.is_empty() {
                 println!();
                 println!("Audience issues (publication rules would refuse these):");
@@ -11083,6 +11088,7 @@ fn zero_summary() -> vulcan_core::DoctorSummary {
         html_links: 0,
         sync_conflict_copies: 0,
         plugin_settings: 0,
+        config: 0,
         audience: 0,
     }
 }

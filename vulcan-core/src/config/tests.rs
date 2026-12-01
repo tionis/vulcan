@@ -5978,3 +5978,82 @@ cookie_env = "HEDGEDOC_COOKIE"
     assert!(!route.connector.is_reference_source());
     assert!(VaultConfig::default().integrations.hedgedoc.is_empty());
 }
+
+#[test]
+fn unknown_keys_in_strict_sections_are_dropped_with_a_diagnostic() {
+    let temp = TempDir::new().expect("temp dir");
+    let vault = temp.path();
+    fs::create_dir_all(vault.join(".vulcan")).expect("vulcan dir");
+    fs::write(
+        vault.join(".vulcan/config.toml"),
+        r#"[publish.outline.profiles.players]
+future_option = true
+another_future_option = "x"
+base_url = "https://wiki.example.com"
+collection_title = "Chronicles"
+
+[templates]
+date_format = "DD.MM.YYYY"
+"#,
+    )
+    .expect("config");
+    let loaded = load_vault_config(&VaultPaths::new(vault));
+
+    assert!(
+        loaded
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.kind == ConfigDiagnosticKind::Message),
+        "{:?}",
+        loaded.diagnostics
+    );
+    let ignored = loaded
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect::<Vec<_>>();
+    assert!(
+        ignored.iter().any(|message| message.contains(
+            "ignored unknown Vulcan config key `publish.outline.profiles.players.future_option`"
+        )),
+        "{ignored:#?}"
+    );
+    assert!(ignored
+        .iter()
+        .any(|message| message.contains("publish.outline.profiles.players.another_future_option")));
+    // The rest of the file still applies.
+    assert_eq!(loaded.config.templates.date_format, "DD.MM.YYYY");
+    let profile = loaded
+        .config
+        .publish
+        .outline
+        .profiles
+        .get("players")
+        .expect("profile kept");
+    assert_eq!(
+        profile.base_url.as_deref(),
+        Some("https://wiki.example.com")
+    );
+}
+
+#[test]
+fn unknown_keys_in_permission_profiles_and_syntax_errors_still_fail() {
+    for contents in [
+        "[permissions.profiles.agent.sources]\nread = \"all\"\nnarrow_to = \"x\"\n",
+        "[publish.outline.profiles.players\nbase_url = \"x\"\n",
+        "[publish.outline.profiles.players]\nbase_url = 3\n",
+    ] {
+        let temp = TempDir::new().expect("temp dir");
+        fs::create_dir_all(temp.path().join(".vulcan")).expect("vulcan dir");
+        fs::write(temp.path().join(".vulcan/config.toml"), contents).expect("config");
+        let loaded = load_vault_config(&VaultPaths::new(temp.path()));
+        assert!(
+            loaded
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.kind == ConfigDiagnosticKind::ParseFailure),
+            "{contents}: {:?}",
+            loaded.diagnostics
+        );
+    }
+}
