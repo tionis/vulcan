@@ -2511,7 +2511,7 @@ fn relative_markdown_path(note_path: &str, target_path: &str) -> Result<String, 
     Ok(relative.to_string_lossy().replace('\\', "/"))
 }
 
-fn safe_title(title: &str, remote_id: &str) -> String {
+pub(crate) fn safe_title(title: &str, remote_id: &str) -> String {
     let title = title
         .chars()
         .map(|character| {

@@ -1243,6 +1243,14 @@ Named connector profiles and external-content routes: topology, authority, confl
   Edit `integrations.hedgedoc.profiles.<name>.cookie_store` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.hedgedoc.profiles.<name>.cookie_store <value>`
+- `integrations.hedgedoc.profiles.<name>.import_history` — type: `boolean`; target: `shared|local|device`; default: `false`
+  Edit `integrations.hedgedoc.profiles.<name>.import_history` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.hedgedoc.profiles.<name>.import_history <value>`
+- `integrations.hedgedoc.profiles.<name>.import_tags` — type: `array`; target: `shared|local|device`; default: `[0 items]`
+  Edit `integrations.hedgedoc.profiles.<name>.import_tags` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.hedgedoc.profiles.<name>.import_tags <value>`
 - `integrations.hedgedoc.profiles.<name>.permissions` — type: `string`; target: `shared|local|device`
   Edit `integrations.hedgedoc.profiles.<name>.permissions` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Preferred command: `vulcan config set`

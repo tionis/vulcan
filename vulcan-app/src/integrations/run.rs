@@ -1281,6 +1281,15 @@ fn run_hedgedoc_route(
         .or(profile.permissions.as_deref());
     let guard = permission_guard(paths, permissions)?;
     let candidates = hedgedoc_candidates(paths, route, profile.query.as_deref(), property, &guard)?;
+    // Validation requires a local_root and a pulling direction for imports.
+    let import_root = (profile.import_history == Some(true) && route.direction.pulls())
+        .then(|| {
+            route
+                .local_root
+                .as_ref()
+                .map(|root| root.to_string_lossy().replace('\\', "/"))
+        })
+        .flatten();
     let max_content_bytes = route.max_content_bytes.unwrap_or(16_777_216);
     let client = crate::hedgedoc::HedgeDocClient::for_profile(
         &server_url,
@@ -1329,6 +1338,12 @@ fn run_hedgedoc_route(
             max_notes: route.max_documents.unwrap_or(10_000),
             max_content_bytes: max_content_bytes as u64,
             max_changes: route.max_changes,
+            import: import_root
+                .as_deref()
+                .map(|local_root| crate::hedgedoc::HedgeDocImport {
+                    local_root,
+                    tags: &profile.import_tags,
+                }),
             dry_run: request.dry_run,
         },
         &|path| guard.check_write_path(path).map_err(AppError::operation),

@@ -5246,6 +5246,7 @@ dependencies = [
  "crossterm 0.28.1",
  "csv",
  "fs2",
+ "hedgesync-core",
  "hedgesync-testserver",
  "image",
  "jiff",

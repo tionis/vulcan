@@ -42996,6 +42996,79 @@ missing_archive = "Archive/Wiki"
 }
 
 #[test]
+fn hedgedoc_routes_import_notes_from_the_signed_in_history() {
+    let server = hedgesync_testserver::TestServer::start();
+    server.add_note("ideas", "# Ideas\n");
+    server.sign_in("good", "u1");
+    let url = server.url().trim_end_matches('/').to_string();
+    // A visit as the signed-in user puts the note in the account's history.
+    let mut config = hedgesync_core::blocking::ClientConfig::new(url.clone());
+    config.cookie = Some("connect.sid=good".to_string());
+    let client = hedgesync_core::blocking::Client::new(config).unwrap();
+    drop(client.open("ideas").unwrap());
+
+    let temp = TempDir::new().unwrap();
+    let vault_root = temp.path().join("vault");
+    fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        format!(
+            r#"
+[integrations.hedgedoc.profiles.pad]
+server_url = '{url}'
+cookie_env = "VULCAN_TEST_HEDGEDOC_COOKIE"
+cookie_store = false
+import_history = true
+
+[integrations.routes.pad]
+connector = "hedgedoc"
+profile = "pad"
+direction = "pull"
+authority = "review"
+local_root = "Pads"
+"#
+        ),
+    )
+    .unwrap();
+    let root = vault_root.to_str().unwrap();
+    let vulcan = |args: &[&str]| {
+        Command::cargo_bin("vulcan")
+            .unwrap()
+            .args(["--root", root, "--output", "json"])
+            .args(args)
+            .env("XDG_CONFIG_HOME", temp.path().join("config-home"))
+            .env("VULCAN_TEST_HEDGEDOC_COOKIE", "connect.sid=good")
+            .output()
+            .unwrap()
+    };
+    let validated = vulcan(&["integration", "validate"]);
+    assert!(validated.status.success(), "{validated:?}");
+    let planned = vulcan(&["integration", "run", "pad", "--dry-run"]);
+    assert!(planned.status.success(), "{planned:?}");
+    let plan: serde_json::Value = serde_json::from_slice(&planned.stdout).unwrap();
+    assert_eq!(plan["imported"], 1, "{plan}");
+    assert!(!vault_root.join("Pads/Ideas.md").exists());
+
+    let imported = vulcan(&["integration", "run", "pad"]);
+    assert!(imported.status.success(), "{imported:?}");
+    assert_eq!(
+        fs::read_to_string(vault_root.join("Pads/Ideas.md")).unwrap(),
+        format!("---\nhedgedoc: \"{url}/ideas\"\n---\n# Ideas\n")
+    );
+    // The imported note is bound now: a rerun pulls its changes instead of
+    // importing it again.
+    server.edit("ideas", "# Ideas\n\nmore\n");
+    let again = vulcan(&["integration", "run", "pad"]);
+    assert!(again.status.success(), "{again:?}");
+    let report: serde_json::Value = serde_json::from_slice(&again.stdout).unwrap();
+    assert_eq!(
+        (report["imported"].clone(), report["pulled"].clone()),
+        (0.into(), 1.into()),
+        "{report}"
+    );
+}
+
+#[test]
 fn hedgedoc_routes_sync_bound_note_bodies_and_keep_frontmatter_local() {
     let server = hedgesync_testserver::TestServer::start();
     server.add_note("plan", "# Plan\n\nfrom HedgeDoc\n");

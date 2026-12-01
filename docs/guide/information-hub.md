@@ -20,7 +20,7 @@ This document describes both the implemented baseline and the planned architectu
 | Named, authority-aware Outline routes, exact document bindings, route validation/status/history, interval-driven direct CLI execution, route dependencies, run budgets, daemon schedules, REST endpoints, and signed webhooks with loop prevention (15.7) | Implemented |
 | SilverBullet 3.0 pull, push, and reviewed two-way mirror routes over the HTTP file API: diff3 merges and rename detection inbound; audience-gated, precondition-guarded publication with remote archiving outbound | Implemented |
 | Git-backed wiki pull, push, and reviewed mirror routes through a private clone, with fetch-and-rebase before each run and commit-and-push after | Implemented |
-| HedgeDoc 1.10.4+ pull, push, and reviewed mirror routes over notes bound with HedgeSync's `hedgedoc` property, with line-level merges and conditional remote writes | Implemented; pulling unbound notes in and live sessions are planned |
+| HedgeDoc 1.10.4+ pull, push, and reviewed mirror routes over notes bound with HedgeSync's `hedgedoc` property, with line-level merges and conditional remote writes | Implemented, including importing notes from the account's HedgeDoc history; live sessions are planned |
 | Connector-neutral frontmatter bindings | Planned first connector wave |
 | Full-space SilverBullet mirror, SilverBullet plug, and optional runtime adapter | Planned optional capabilities; the SilverBullet server peer is deferred |
 
@@ -256,6 +256,8 @@ cookie_env = "HEDGEDOC_COOKIE"   # the Cookie header of a signed-in session, e.g
 # property = "hedgedoc"          # the binding property, as in HedgeSync
 # query = "from notes where hedgedoc != null and tags contains shared"
 # permissions = "players"
+# import_history = true          # create bound notes for history notes no note binds yet
+# import_tags = ["vault"]        # ... only those with one of these HedgeDoc tags
 
 [integrations.routes.pad]
 connector = "hedgedoc"
@@ -273,7 +275,9 @@ Each run downloads the bound notes of the route's server and decides per note fr
 
 Writes to HedgeDoc are conditional: a note edited in HedgeDoc while the run was planned is not overwritten, and the run reports a conflict. Any conflict stops the run before anything is written. A note that cannot be read (deleted, private, or larger than `max_content_bytes`) is reported as `unavailable` while the others sync. A HedgeDoc note deleted and recreated under the same alias is a different note, and the route refuses to sync it until the binding is redone. Removing a binding makes the route forget the note; neither side is deleted. Lookups never create notes, but HedgeDoc creates its bundled pages (`features`, `release-notes`, `slide-example`, `yaml-metadata`, `privacy`) whenever they are looked up, so bindings to those names are skipped.
 
-Pulling HedgeDoc notes that no note binds yet (from the account's history) and live editing sessions run by the daemon are planned.
+With `import_history = true`, pull and mirror routes also bring in the notes in the signed-in account's HedgeDoc history (the notes it has visited) that no note binds yet, optionally only those carrying one of `import_tags`. Each becomes a new note in the route's `local_root` (required for imports), named after the note's title, holding just the binding in its frontmatter and the HedgeDoc text as its body; from then on it syncs like any bound note. A title already taken in the folder gets the HedgeDoc note's ID appended. A note the vault binds under another name or URL is recognized by its identity and not imported twice, and history entries for notes deleted or made private since are passed over. Reading the history needs a signed-in session (`cookie_env` or the cookie store); without one the run fails with `remote_unauthorized`.
+
+Creating HedgeDoc notes for unbound local notes and live editing sessions run by the daemon are planned.
 
 ### Simple Git-backed wikis
 

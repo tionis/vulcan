@@ -5941,6 +5941,8 @@ server_url = "https://md.example.invalid"
 property = "pad"
 cookie_store = false
 timeout_seconds = 5
+import_history = true
+import_tags = ["share"]
 
 [integrations.routes.pad]
 connector = "hedgedoc"
@@ -5969,10 +5971,14 @@ cookie_env = "HEDGEDOC_COOKIE"
         pad.cookie_store, None,
         "the cookie store is read by default"
     );
+    assert_eq!(pad.import_history, None, "nothing is imported by default");
+    assert!(pad.import_tags.is_empty());
     let team = &loaded.config.integrations.hedgedoc.profiles["team"];
     assert_eq!(team.property.as_deref(), Some("pad"));
     assert_eq!(team.cookie_store, Some(false));
     assert_eq!(team.timeout_seconds, Some(5));
+    assert_eq!(team.import_history, Some(true));
+    assert_eq!(team.import_tags, ["share"]);
     let route = &loaded.config.integrations.routes["pad"];
     assert_eq!(route.connector, IntegrationConnectorConfig::HedgeDoc);
     assert!(!route.connector.is_reference_source());

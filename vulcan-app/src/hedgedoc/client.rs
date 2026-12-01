@@ -1,6 +1,6 @@
 //! [`HedgeDocApi`] over `hedgesync-core`'s blocking client.
 
-use super::{HedgeDocApi, RemoteIdentity};
+use super::{HedgeDocApi, HistoryNote, RemoteIdentity};
 use crate::remote_error::RemoteErrorKind;
 use crate::AppError;
 use hedgesync_core::blocking::{Client, ClientConfig};
@@ -113,6 +113,20 @@ impl HedgeDocApi for HedgeDocClient {
         }
         Ok(written)
     }
+
+    fn history(&self) -> Result<Vec<HistoryNote>, AppError> {
+        Ok(self
+            .client
+            .history()
+            .map_err(|error| hedgedoc_error(&error))?
+            .into_iter()
+            .map(|entry| HistoryNote {
+                id: entry.id,
+                title: entry.title,
+                tags: entry.tags,
+            })
+            .collect())
+    }
 }
 
 #[cfg(test)]
@@ -151,6 +165,7 @@ mod tests {
                 max_notes: 10,
                 max_content_bytes: 1_000_000,
                 max_changes: None,
+                import: None,
                 dry_run: false,
             },
             &|_| Ok(()),
@@ -215,5 +230,72 @@ mod tests {
         )
         .unwrap();
         assert_eq!(owner.download("secret").unwrap(), "hidden");
+    }
+
+    #[test]
+    fn signed_in_routes_import_notes_from_the_history() {
+        let server = TestServer::start();
+        server.add_note("plan", "# Plan\n");
+        server.add_note("kept", "kept\n");
+        server.sign_in("good", "u1");
+        let url = hedgesync_core::note_ref::normalize_server_url(server.url()).unwrap();
+        let variable = "VULCAN_TEST_HEDGEDOC_COOKIE_HISTORY";
+        std::env::set_var(variable, "connect.sid=good");
+        let client = HedgeDocClient::for_profile(
+            &url,
+            &HedgeDocProfileConfig {
+                cookie_env: Some(variable.to_string()),
+                ..profile()
+            },
+            None,
+        )
+        .unwrap();
+        // Opening a note as a signed-in user records the visit.
+        drop(client.client.open("plan").unwrap());
+        drop(client.client.open("kept").unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path());
+        std::fs::create_dir_all(paths.vulcan_dir()).unwrap();
+        std::fs::create_dir_all(dir.path().join("Pads")).unwrap();
+        std::fs::write(
+            dir.path().join("Pads/Mine.md"),
+            format!("---\nhedgedoc: {url}/kept\n---\nkept\n"),
+        )
+        .unwrap();
+
+        let report = run_route(
+            &paths,
+            &client,
+            &HedgeDocRouteRequest {
+                route: "pad",
+                server_url: &url,
+                property: "hedgedoc",
+                direction: HedgeDocDirection::Pull,
+                authority: HedgeDocAuthority::Review,
+                candidates: &["Pads/Mine.md".to_string()],
+                max_notes: 10,
+                max_content_bytes: 1_000_000,
+                max_changes: None,
+                import: Some(crate::hedgedoc::HedgeDocImport {
+                    local_root: "Pads",
+                    tags: &[],
+                }),
+                dry_run: false,
+            },
+            &|_| Ok(()),
+        )
+        .expect("route run");
+        assert_eq!(report.imported, 1, "{:?}", report.actions);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Pads/Plan.md")).unwrap(),
+            format!("---\nhedgedoc: \"{url}/plan\"\n---\n# Plan\n")
+        );
+
+        // Without a session the history cannot be read.
+        let anonymous = HedgeDocClient::for_profile(&url, &profile(), None).unwrap();
+        assert_eq!(
+            anonymous.history().unwrap_err().code(),
+            Some("remote_unauthorized")
+        );
     }
 }

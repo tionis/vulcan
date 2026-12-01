@@ -1676,6 +1676,22 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
         &[],
     );
     push(
+        "integrations.hedgedoc.profiles.<name>.import_history",
+        ConfigValueKind::Boolean,
+        ConfigTargetSupport::SharedAndLocal,
+        Some("vulcan config set"),
+        Some(TomlValue::Boolean(false)),
+        &[],
+    );
+    push(
+        "integrations.hedgedoc.profiles.<name>.import_tags",
+        ConfigValueKind::Array,
+        ConfigTargetSupport::SharedAndLocal,
+        Some("vulcan config set"),
+        Some(TomlValue::Array(Vec::new())),
+        &[],
+    );
+    push(
         "site.profiles.<name>",
         ConfigValueKind::Object,
         ConfigTargetSupport::SharedAndLocal,

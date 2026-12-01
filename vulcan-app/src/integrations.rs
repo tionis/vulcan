@@ -1195,6 +1195,31 @@ fn validate_hedgedoc_route(
             "`local_root` must be a non-internal relative vault directory",
         );
     }
+    if profile.import_history == Some(true) {
+        if !route.direction.pulls() {
+            error(
+                diagnostics,
+                name,
+                "profile.import_history",
+                "`import_history` brings HedgeDoc notes into the vault, so it needs a pull or mirror route",
+            );
+        } else if route.local_root.is_none() {
+            error(
+                diagnostics,
+                name,
+                "local_root",
+                "`import_history` needs a `local_root` to create imported notes in",
+            );
+        }
+    }
+    if profile.import_tags.iter().any(|tag| tag.trim().is_empty()) {
+        error(
+            diagnostics,
+            name,
+            "profile.import_tags",
+            "`import_tags` must not contain blank tags",
+        );
+    }
     true
 }
 
@@ -2159,6 +2184,45 @@ mod tests {
                 "local_root",
             ]
         );
+
+        // Imports need a pulling route with a folder to create notes in.
+        let profile = config
+            .integrations
+            .hedgedoc
+            .profiles
+            .get_mut("pad")
+            .unwrap();
+        *profile = vulcan_core::config::HedgeDocProfileConfig {
+            server_url: Some("https://md.example".into()),
+            import_history: Some(true),
+            import_tags: vec!["share".into(), " ".into()],
+            ..Default::default()
+        };
+        let route = config.integrations.routes.get_mut("pad").unwrap();
+        route.max_removals = None;
+        route.authority = IntegrationRouteAuthorityConfig::Review;
+        route.local_root = None;
+        assert_eq!(
+            fields(&validate_routes(&config)),
+            ["local_root", "profile.import_tags"]
+        );
+        let route = config.integrations.routes.get_mut("pad").unwrap();
+        route.direction = IntegrationRouteDirectionConfig::Push;
+        route.local_root = Some(PathBuf::from("Shared"));
+        assert_eq!(
+            fields(&validate_routes(&config)),
+            ["profile.import_history", "profile.import_tags"]
+        );
+        let profile = config
+            .integrations
+            .hedgedoc
+            .profiles
+            .get_mut("pad")
+            .unwrap();
+        profile.import_tags.pop();
+        let route = config.integrations.routes.get_mut("pad").unwrap();
+        route.direction = IntegrationRouteDirectionConfig::Mirror;
+        assert!(validate_routes(&config).valid);
     }
 
     #[test]

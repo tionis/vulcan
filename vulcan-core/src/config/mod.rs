@@ -2795,6 +2795,15 @@ pub struct HedgeDocProfileConfig {
     pub permissions: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u64>,
+    /// Whether pull and mirror routes create bound notes in their
+    /// `local_root` for notes in the signed-in account's HedgeDoc history
+    /// that no note binds yet. Defaults to `false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_history: Option<bool>,
+    /// With `import_history`, only history notes carrying one of these
+    /// HedgeDoc tags; every history note when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub import_tags: Vec<String>,
 }
 
 /// `[integrations.gitwiki]`.

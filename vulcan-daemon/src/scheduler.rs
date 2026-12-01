@@ -313,10 +313,11 @@ fn run_route_job(
     if let Some(hedgedoc) = &report.hedgedoc {
         let _ = write!(
             summary,
-            ": HedgeDoc {} pulled, {} pushed, {} merged, {} conflict(s){}",
+            ": HedgeDoc {} pulled, {} pushed, {} merged, {} imported, {} conflict(s){}",
             hedgedoc.pulled,
             hedgedoc.pushed,
             hedgedoc.merged,
+            hedgedoc.imported,
             hedgedoc.conflicts,
             if hedgedoc.applied { "" } else { " planned" }
         );

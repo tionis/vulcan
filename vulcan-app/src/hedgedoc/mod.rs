@@ -68,6 +68,15 @@ pub struct RemoteIdentity {
     pub created: String,
 }
 
+/// A note in the signed-in account's HedgeDoc history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryNote {
+    /// The note's ID as it was visited (alias or long ID).
+    pub id: String,
+    pub title: String,
+    pub tags: Vec<String>,
+}
+
 /// What a route needs from a HedgeDoc server.
 pub trait HedgeDocApi {
     /// The note's identity, without creating it. A missing note is
@@ -95,6 +104,13 @@ pub trait HedgeDocApi {
         expected: &str,
         text: &str,
     ) -> Result<bool, AppError>;
+    /// The notes in the account's history; `remote_unauthorized` without a
+    /// signed-in session.
+    ///
+    /// # Errors
+    ///
+    /// On remote failures.
+    fn history(&self) -> Result<Vec<HistoryNote>, AppError>;
 }
 
 /// Who wins when the note and its HedgeDoc note both changed.
@@ -138,7 +154,18 @@ pub struct HedgeDocRouteRequest<'a> {
     pub max_content_bytes: u64,
     /// The most notes a run may change, on either side.
     pub max_changes: Option<usize>,
+    /// Creates bound notes for history notes no note binds yet.
+    pub import: Option<HedgeDocImport<'a>>,
     pub dry_run: bool,
+}
+
+/// Where and which history notes a route brings in.
+#[derive(Debug, Clone, Copy)]
+pub struct HedgeDocImport<'a> {
+    /// The vault folder new notes are created in.
+    pub local_root: &'a str,
+    /// Only history notes with one of these tags; every note when empty.
+    pub tags: &'a [String],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -162,6 +189,8 @@ pub enum HedgeDocActionKind {
     Skipped,
     /// The note no longer binds this HedgeDoc note; its state is dropped.
     Forget,
+    /// A history note no note binds yet becomes a new bound note.
+    Import,
 }
 
 /// What a route does, or did, for one bound note.
@@ -186,6 +215,7 @@ pub struct HedgeDocRouteReport {
     pub pulled: usize,
     pub pushed: usize,
     pub merged: usize,
+    pub imported: usize,
     pub conflicts: usize,
     pub unavailable: usize,
     pub skipped: usize,
@@ -204,7 +234,9 @@ impl HedgeDocRouteReport {
             .filter(|action| {
                 matches!(
                     action.kind,
-                    HedgeDocActionKind::Pull | HedgeDocActionKind::Merge
+                    HedgeDocActionKind::Pull
+                        | HedgeDocActionKind::Merge
+                        | HedgeDocActionKind::Import
                 )
             })
             .map(|action| action.path.clone())
@@ -214,7 +246,7 @@ impl HedgeDocRouteReport {
     /// Notes written into the vault.
     #[must_use]
     pub const fn local_changes(&self) -> usize {
-        self.pulled + self.merged
+        self.pulled + self.merged + self.imported
     }
 
     /// Notes written to HedgeDoc.
@@ -233,6 +265,7 @@ impl HedgeDocRouteReport {
         self.pulled = count(HedgeDocActionKind::Pull);
         self.pushed = count(HedgeDocActionKind::Push);
         self.merged = count(HedgeDocActionKind::Merge);
+        self.imported = count(HedgeDocActionKind::Import);
         self.conflicts = count(HedgeDocActionKind::Conflict);
         self.unavailable = count(HedgeDocActionKind::Unavailable);
         self.skipped = count(HedgeDocActionKind::Skipped);
@@ -440,6 +473,13 @@ pub fn run_route(
             .push(note.path.as_str());
     }
     let mut planned = Vec::new();
+    // Every HedgeDoc note the vault already binds, by identity, so an import
+    // never duplicates one bound under another name.
+    let mut known = state
+        .notes
+        .values()
+        .map(|mapping| (mapping.public_id.clone(), mapping.created.clone()))
+        .collect::<BTreeSet<_>>();
     for note in &notes {
         let url = note.note.url();
         if bound_by[&url].len() > 1 {
@@ -455,7 +495,7 @@ pub fn run_route(
             ));
             continue;
         }
-        let (kind, message, plan) = plan_note(paths, api, request, &state, note)?;
+        let (kind, message, plan) = plan_note(paths, api, request, &state, note, &mut known)?;
         actions.push(action(&note.path, Some(&url), kind, message.as_deref()));
         if let Some(plan) = plan {
             planned.push((note, plan));
@@ -479,6 +519,10 @@ pub fn run_route(
             Some("no note binds this HedgeDoc note any more; the route forgets it and changes neither side"),
         ));
     }
+    let imports = match request.import {
+        Some(import) => plan_imports(paths, api, request, import, &notes, &known, &mut actions)?,
+        None => Vec::new(),
+    };
     let mut report = HedgeDocRouteReport {
         route: request.route.to_string(),
         server_url: request.server_url.to_string(),
@@ -488,6 +532,7 @@ pub fn run_route(
         pulled: 0,
         pushed: 0,
         merged: 0,
+        imported: 0,
         conflicts: 0,
         unavailable: 0,
         skipped: 0,
@@ -513,6 +558,9 @@ pub fn run_route(
         ) {
             authorize_write(&note.path)?;
         }
+    }
+    for import in &imports {
+        authorize_write(&import.path)?;
     }
 
     // Remote writes first: one that finds the note changed becomes a
@@ -558,7 +606,40 @@ pub fn run_route(
             ));
         }
     }
+    for import in &imports {
+        if paths.vault_root().join(&import.path).exists() {
+            return Err(AppError::operation_with_code(
+                "local_changed",
+                format!(
+                    "`{}` appeared while the HedgeDoc route was planned; rerun the route",
+                    import.path
+                ),
+            ));
+        }
+    }
     let mut written = false;
+    for import in imports {
+        let file = format!(
+            "---\n{}: {}\n---\n{}",
+            yaml_key(request.property),
+            serde_json::Value::String(import.url.clone()),
+            import.text
+        );
+        secure_write(paths.vault_root(), Path::new(&import.path), file.as_bytes()).map_err(
+            |error| AppError::operation(format!("failed to write `{}`: {error}", import.path)),
+        )?;
+        written = true;
+        let base = store_base(paths, request.route, &import.text)?;
+        state.notes.insert(
+            import.url,
+            Mapping {
+                local_path: import.path,
+                public_id: import.identity.public_id,
+                created: import.identity.created,
+                base,
+            },
+        );
+    }
     for (note, plan) in planned {
         if lost.contains(&note.path) {
             continue;
@@ -616,6 +697,155 @@ pub fn run_route(
 
 type NotePlan = (HedgeDocActionKind, Option<String>, Option<Planned>);
 
+/// A history note the route will create a bound note for.
+struct PlannedImport {
+    path: String,
+    url: String,
+    identity: RemoteIdentity,
+    text: String,
+}
+
+/// A frontmatter key as YAML: bare when it is a plain word, quoted otherwise.
+fn yaml_key(key: &str) -> String {
+    if !key.is_empty()
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    {
+        key.to_string()
+    } else {
+        serde_json::Value::String(key.to_string()).to_string()
+    }
+}
+
+/// The path an imported note gets: its title, or its title with the
+/// published ID appended when that is taken on disk or by another import.
+fn free_import_path(
+    paths: &VaultPaths,
+    root: &str,
+    stem: &str,
+    public_id: &str,
+    taken: &BTreeSet<String>,
+) -> Option<String> {
+    let free = |name: &str| {
+        let path = if root.is_empty() {
+            format!("{name}.md")
+        } else {
+            format!("{root}/{name}.md")
+        };
+        (!taken.contains(&path.to_lowercase()) && !paths.vault_root().join(&path).exists())
+            .then_some(path)
+    };
+    free(stem).or_else(|| {
+        free(&crate::pull::outline::safe_title(
+            &format!("{stem} ({public_id})"),
+            public_id,
+        ))
+    })
+}
+
+/// Picks the history notes to bring in: tagged as asked, not bound by any
+/// note (by name or identity), still readable, and within the size limit,
+/// each with a free path under the import folder named after its title.
+fn plan_imports(
+    paths: &VaultPaths,
+    api: &dyn HedgeDocApi,
+    request: &HedgeDocRouteRequest<'_>,
+    import: HedgeDocImport<'_>,
+    notes: &[BoundNote],
+    known: &BTreeSet<(String, String)>,
+    actions: &mut Vec<HedgeDocAction>,
+) -> Result<Vec<PlannedImport>, AppError> {
+    let bound_ids = notes
+        .iter()
+        .map(|note| note.note.note_id.as_str())
+        .collect::<BTreeSet<_>>();
+    let mut seen = known.clone();
+    let mut taken = BTreeSet::new();
+    let mut entries = api.history()?;
+    entries.sort_by(|left, right| left.id.cmp(&right.id));
+    entries.dedup_by(|left, right| left.id == right.id);
+    let limit = usize::try_from(request.max_content_bytes).unwrap_or(usize::MAX);
+    let root = import.local_root.trim_matches('/');
+    let mut imports = Vec::new();
+    for entry in entries {
+        if bound_ids.contains(entry.id.as_str())
+            || BUNDLED_DOCS.contains(&entry.id.to_ascii_lowercase().as_str())
+            || (!import.tags.is_empty()
+                && !entry.tags.iter().any(|tag| {
+                    import
+                        .tags
+                        .iter()
+                        .any(|wanted| wanted.eq_ignore_ascii_case(tag))
+                }))
+        {
+            continue;
+        }
+        // History keeps notes that were deleted or made private since.
+        let identity = match api.identity(&entry.id) {
+            Ok(identity) => identity,
+            Err(error)
+                if matches!(
+                    crate::remote_error::RemoteErrorKind::of(&error),
+                    Some(
+                        crate::remote_error::RemoteErrorKind::NotFound
+                            | crate::remote_error::RemoteErrorKind::Forbidden
+                    )
+                ) =>
+            {
+                continue
+            }
+            Err(error) => return Err(error),
+        };
+        if !seen.insert((identity.public_id.clone(), identity.created.clone())) {
+            continue;
+        }
+        let url = NoteRef {
+            server_url: request.server_url.to_string(),
+            note_id: entry.id.clone(),
+        }
+        .url();
+        let text = api.download(&entry.id)?;
+        let title = if entry.title.trim().is_empty() {
+            entry.id.as_str()
+        } else {
+            entry.title.as_str()
+        };
+        let stem = crate::pull::outline::safe_title(title, &identity.public_id);
+        let path = free_import_path(paths, root, &stem, &identity.public_id, &taken);
+        let Some(path) = path else {
+            actions.push(action(
+                &stem,
+                Some(&url),
+                HedgeDocActionKind::Skipped,
+                Some("no free note name for this history note in the import folder"),
+            ));
+            continue;
+        };
+        if text.len() > limit {
+            actions.push(action(
+                &path,
+                Some(&url),
+                HedgeDocActionKind::Unavailable,
+                Some(&format!(
+                    "larger than the route's `max_content_bytes = {}`",
+                    request.max_content_bytes
+                )),
+            ));
+            continue;
+        }
+        taken.insert(path.to_lowercase());
+        actions.push(action(&path, Some(&url), HedgeDocActionKind::Import, None));
+        imports.push(PlannedImport {
+            path,
+            url,
+            identity,
+            text,
+        });
+    }
+    Ok(imports)
+}
+
 /// Decides one bound note from its body, the HedgeDoc text, and the base.
 #[allow(clippy::too_many_lines)]
 fn plan_note(
@@ -624,6 +854,7 @@ fn plan_note(
     request: &HedgeDocRouteRequest<'_>,
     state: &RouteState,
     note: &BoundNote,
+    known: &mut BTreeSet<(String, String)>,
 ) -> Result<NotePlan, AppError> {
     use HedgeDocActionKind as Kind;
     let url = note.note.url();
@@ -641,6 +872,7 @@ fn plan_note(
         Ok(identity) => identity,
         Err(error) => return unavailable(error),
     };
+    known.insert((identity.public_id.clone(), identity.created.clone()));
     let mapping = state.notes.get(&url);
     if let Some(mapping) = mapping {
         if mapping.public_id != identity.public_id || mapping.created != identity.created {
@@ -797,6 +1029,7 @@ mod tests {
         notes: RefCell<BTreeMap<String, (RemoteIdentity, String)>>,
         /// Text another editor writes just before our conditional write.
         race: RefCell<Option<(String, String)>>,
+        history: Vec<HistoryNote>,
     }
 
     impl MemoryHedgeDoc {
@@ -852,6 +1085,10 @@ mod tests {
             note.1 = text.to_string();
             Ok(true)
         }
+
+        fn history(&self) -> Result<Vec<HistoryNote>, AppError> {
+            Ok(self.history.clone())
+        }
     }
 
     fn vault() -> (tempfile::TempDir, VaultPaths) {
@@ -885,6 +1122,49 @@ mod tests {
         try_run(paths, api, direction, authority, candidates, None).expect("run")
     }
 
+    fn visited(id: &str, title: &str, tags: &[&str]) -> HistoryNote {
+        HistoryNote {
+            id: id.to_string(),
+            title: title.to_string(),
+            tags: tags.iter().map(|tag| (*tag).to_string()).collect(),
+        }
+    }
+
+    fn import(
+        paths: &VaultPaths,
+        api: &MemoryHedgeDoc,
+        candidates: &[&str],
+        tags: &[String],
+        dry_run: bool,
+    ) -> HedgeDocRouteReport {
+        let candidates = candidates
+            .iter()
+            .map(|path| (*path).to_string())
+            .collect::<Vec<_>>();
+        run_route(
+            paths,
+            api,
+            &HedgeDocRouteRequest {
+                route: "pad",
+                server_url: SERVER,
+                property: DEFAULT_PROPERTY,
+                direction: HedgeDocDirection::Mirror,
+                authority: HedgeDocAuthority::Review,
+                candidates: &candidates,
+                max_notes: 100,
+                max_content_bytes: 20,
+                max_changes: None,
+                import: Some(HedgeDocImport {
+                    local_root: "Shared",
+                    tags,
+                }),
+                dry_run,
+            },
+            &|_| Ok(()),
+        )
+        .expect("import run")
+    }
+
     fn try_run(
         paths: &VaultPaths,
         api: &MemoryHedgeDoc,
@@ -910,6 +1190,7 @@ mod tests {
                 max_notes: 100,
                 max_content_bytes: 1_000_000,
                 max_changes,
+                import: None,
                 dry_run: false,
             },
             &|_| Ok(()),
@@ -1255,5 +1536,98 @@ mod tests {
         assert!(kinds(&report).contains(&HedgeDocActionKind::Forget));
         assert_eq!(bound_note_count(&paths, "pad").unwrap(), 1);
         assert_eq!(api.text("b"), "b\n");
+    }
+
+    #[test]
+    fn history_notes_nobody_binds_become_bound_notes() {
+        let (_dir, paths) = vault();
+        let mut api = MemoryHedgeDoc::default();
+        api.add("bound", "bound\n");
+        api.add("plan", "# Plan\n");
+        api.add("Plan2", "# Other plan\n");
+        api.add("untagged", "untagged\n");
+        api.add("features", "bundled\n");
+        api.add("big", "this text is longer than twenty bytes\n");
+        // `same` is `bound` visited under another name.
+        api.add("same", "bound\n");
+        api.notes.borrow_mut().get_mut("same").unwrap().0.public_id = "bound".into();
+        api.history = vec![
+            visited("bound", "Bound", &["share"]),
+            visited("plan", "Plan: Q1/Q2", &["share"]),
+            visited("Plan2", "Plan: Q1/Q2", &["Share"]),
+            visited("untagged", "Untagged", &[]),
+            visited("features", "Features", &["share"]),
+            visited("big", "Big", &["share"]),
+            visited("same", "Same", &["share"]),
+            visited("gone", "Deleted since", &["share"]),
+        ];
+        write(&paths, "Shared/Bound.md", &bound("bound", "bound\n"));
+        let tags = vec!["share".to_string()];
+
+        let planned = import(&paths, &api, &["Shared/Bound.md"], &tags, true);
+        assert_eq!(planned.imported, 2, "{:?}", planned.actions);
+        assert!(!paths
+            .vault_root()
+            .join("Shared")
+            .join("Plan- Q1-Q2.md")
+            .exists());
+
+        let report = import(&paths, &api, &["Shared/Bound.md"], &tags, false);
+        let imported = report
+            .actions
+            .iter()
+            .filter(|action| action.kind == HedgeDocActionKind::Import)
+            .map(|action| action.path.as_str())
+            .collect::<Vec<_>>();
+        // Imports go in note ID order; a later one taking a used name gets
+        // its published ID appended.
+        assert_eq!(
+            imported,
+            ["Shared/Plan- Q1-Q2.md", "Shared/Plan- Q1-Q2 (plan).md"]
+        );
+        assert!(report
+            .actions
+            .iter()
+            .any(|action| action.kind == HedgeDocActionKind::Unavailable
+                && action.path == "Shared/Big.md"));
+        assert_eq!(
+            read(&paths, "Shared/Plan- Q1-Q2 (plan).md"),
+            format!("---\nhedgedoc: \"{SERVER}/plan\"\n---\n# Plan\n")
+        );
+        assert_eq!(report.changed_paths().len(), 2);
+        assert_eq!(bound_note_count(&paths, "pad").unwrap(), 3);
+
+        // The imported notes now sync like any bound note, and nothing is
+        // imported twice.
+        api.set("plan", "# Plan\nmore\n");
+        let again = import(
+            &paths,
+            &api,
+            &[
+                "Shared/Bound.md",
+                "Shared/Plan- Q1-Q2.md",
+                "Shared/Plan- Q1-Q2 (plan).md",
+            ],
+            &tags,
+            false,
+        );
+        assert_eq!(
+            (again.imported, again.pulled),
+            (0, 1),
+            "{:?}",
+            again.actions
+        );
+        assert!(read(&paths, "Shared/Plan- Q1-Q2 (plan).md").ends_with("# Plan\nmore\n"));
+    }
+
+    #[test]
+    fn imports_need_no_tags_to_take_every_history_note() {
+        let (_dir, paths) = vault();
+        let mut api = MemoryHedgeDoc::default();
+        api.add("a", "a\n");
+        api.history = vec![visited("a", "", &[])];
+        let report = import(&paths, &api, &[], &[], false);
+        assert_eq!(report.imported, 1);
+        assert!(read(&paths, "Shared/a.md").ends_with("---\na\n"));
     }
 }
