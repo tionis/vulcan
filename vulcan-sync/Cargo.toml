@@ -11,13 +11,15 @@ blake3.workspace = true
 fs2.workspace = true
 globset.workspace = true
 ignore.workspace = true
-libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 ulid.workspace = true
 unicode-normalization.workspace = true
 wait-timeout.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [dev-dependencies]
 
