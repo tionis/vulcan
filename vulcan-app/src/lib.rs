@@ -211,6 +211,8 @@ mod contract_tests {
             mkdocs_config: None,
             layout_hints: Vec::new(),
             graph_confidence: None,
+            config_diagnostics: 0,
+            config_parse_failures: 0,
         };
 
         assert_eq!(

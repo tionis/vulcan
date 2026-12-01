@@ -1369,7 +1369,8 @@ fn print_status(output: OutputFormat, status: &DaemonStatusReport) -> Result<(),
                 );
             }
             if let Some(detail) = &sync.status.detail {
-                println!("    Detail: {detail}");
+                // Parse errors quote source lines; keep them inside the block.
+                println!("    Detail: {}", detail.replace('\n', "\n            "));
             }
         } else {
             println!(

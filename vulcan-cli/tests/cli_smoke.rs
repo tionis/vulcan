@@ -2181,6 +2181,46 @@ fn completion_offers_registered_vault_ids_even_mid_vault_flag() {
 }
 
 #[test]
+fn status_points_at_config_problems() {
+    let temp = TempDir::new().expect("temporary directory");
+    let vault = temp.path().join("notes");
+    fs::create_dir_all(&vault).expect("vault");
+    vulcan_in(&vault)
+        .args(["init", "--no-import"])
+        .assert()
+        .success();
+    fs::write(
+        vault.join(".vulcan/config.toml"),
+        "[templates]\ndate_fromat = \"YYYY\"\n",
+    )
+    .expect("config");
+    let json = parse_stdout_json(
+        &vulcan_in(&vault)
+            .args(["--output", "json", "status"])
+            .assert()
+            .success(),
+    );
+    assert_eq!(json["config_diagnostics"], 1);
+    assert!(json.get("config_parse_failures").is_none());
+    vulcan_in(&vault)
+        .arg("status")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Config:     1 warning (see `vulcan doctor`)",
+        ));
+
+    fs::write(vault.join(".vulcan/config.toml"), "[templates\n").expect("broken");
+    vulcan_in(&vault)
+        .arg("status")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "1 file did not parse; its settings are not applied",
+        ));
+}
+
+#[test]
 fn global_options_without_a_subcommand_show_root_help() {
     let temp = TempDir::new().expect("temporary directory");
     for args in [

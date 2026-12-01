@@ -24,9 +24,9 @@ impl Display for MaintenanceError {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Cache(error) => write!(formatter, "{error}"),
-            Self::CacheMissing => {
-                formatter.write_str("cache is missing; run `vulcan scan` before repairing indexes")
-            }
+            Self::CacheMissing => formatter.write_str(
+                "cache is missing; run `vulcan scan` to build it, or `vulcan init` in a new vault",
+            ),
             Self::Doctor(error) => write!(formatter, "{error}"),
             Self::Io(error) => write!(formatter, "{error}"),
             Self::Scan(error) => write!(formatter, "{error}"),
