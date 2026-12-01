@@ -4461,16 +4461,22 @@ fn load_obsidian_kanban_config(
     load_json_file(&path, diagnostics)
 }
 
-/// Parses Vulcan configuration, dropping keys a strict section does not know
-/// instead of rejecting the whole file: a key a newer Vulcan wrote (or a
-/// misspelled one) then costs that key, reported by its dotted path, not every
-/// setting in the file. Permission profiles stay strict, since ignoring an
-/// unknown restriction there could widen access.
+/// Parses Vulcan configuration and reports every key it does not apply by its
+/// dotted path. Lenient sections skip unknown keys; strict sections would
+/// reject the whole file, so their unknown keys are dropped one by one instead:
+/// a key a newer Vulcan wrote (or a misspelled one) then costs that key, not
+/// every setting in the file. Permission profiles stay strict, since ignoring
+/// an unknown restriction there could widen access.
 fn parse_partial_vulcan_config(
     contents: &str,
 ) -> Result<(PartialVulcanConfig, Vec<String>), toml::de::Error> {
-    let original = match toml::from_str::<PartialVulcanConfig>(contents) {
-        Ok(config) => return Ok((config, Vec::new())),
+    // Lenient sections skip keys they do not know; collect those too, so a
+    // misspelled key is reported instead of silently doing nothing.
+    let mut skipped = Vec::new();
+    let original = match serde_ignored::deserialize(toml::Deserializer::new(contents), |path| {
+        skipped.push(dotted_path(&path.to_string()));
+    }) {
+        Ok(config) => return Ok((config, skipped)),
         Err(error) => error,
     };
     if unknown_field_name(original.message()).is_none() {
@@ -4484,7 +4490,13 @@ fn parse_partial_vulcan_config(
     for _ in 0..64 {
         let error = match serde_path_to_error::deserialize::<_, PartialVulcanConfig>(value.clone())
         {
-            Ok(config) => return Ok((config, ignored)),
+            Ok(config) => {
+                let _ = serde_ignored::deserialize::<_, _, PartialVulcanConfig>(
+                    value.clone(),
+                    |path| ignored.push(dotted_path(&path.to_string())),
+                );
+                return Ok((config, ignored));
+            }
             Err(error) => error,
         };
         let Some(field) = unknown_field_name(&error.inner().to_string()) else {
@@ -4527,6 +4539,15 @@ fn parse_partial_vulcan_config(
 enum PathSegment {
     Key(String),
     Index(usize),
+}
+
+/// A `serde_ignored` path without its `?` segments, which stand for the
+/// `Option` layers of the partial config, not for keys.
+fn dotted_path(path: &str) -> String {
+    path.split('.')
+        .filter(|segment| *segment != "?")
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 /// The field an `unknown field` deserialization error names.

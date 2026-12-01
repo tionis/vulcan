@@ -7668,6 +7668,16 @@ fn integration_routes_ignore_diagnostics_about_unrelated_sections() {
     assert!(!refusal.contains("embedding"), "{refusal}");
     let parse = vulcan_core::ConfigDiagnostic::parse_failure(path, "expected `=`");
     assert!(integration_config_refusal(&[parse]).is_some());
+    let typo = vulcan_core::ConfigDiagnostic::message(
+        path,
+        "ignored unknown Vulcan config key `sync.publish_device_backuup`; a newer Vulcan may have written it (update this device's Vulcan), or it is misspelled",
+    );
+    assert_eq!(integration_config_refusal(&[typo]), None);
+    let ignored_route_key = vulcan_core::ConfigDiagnostic::message(
+        path,
+        "ignored unknown Vulcan config key `integrations.routes.logs.mode`; a newer Vulcan may have written it (update this device's Vulcan), or it is misspelled",
+    );
+    assert!(integration_config_refusal(&[ignored_route_key]).is_some());
 }
 
 #[cfg(feature = "web")]

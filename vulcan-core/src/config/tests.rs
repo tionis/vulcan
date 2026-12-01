@@ -6057,3 +6057,28 @@ fn unknown_keys_in_permission_profiles_and_syntax_errors_still_fail() {
         );
     }
 }
+
+#[test]
+fn misspelled_keys_in_lenient_sections_are_reported() {
+    let temp = TempDir::new().expect("temp dir");
+    fs::create_dir_all(temp.path().join(".vulcan")).expect("vulcan dir");
+    fs::write(
+        temp.path().join(".vulcan/config.toml"),
+        "[templates]\ndate_format = \"DD.MM.YYYY\"\ndate_fromat = \"YYYY\"\n",
+    )
+    .expect("config");
+    let loaded = load_vault_config(&VaultPaths::new(temp.path()));
+    assert_eq!(loaded.config.templates.date_format, "DD.MM.YYYY");
+    let messages = loaded
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect::<Vec<_>>();
+    assert!(
+        messages
+            .iter()
+            .any(|message| message
+                .contains("ignored unknown Vulcan config key `templates.date_fromat`")),
+        "{messages:#?}"
+    );
+}
