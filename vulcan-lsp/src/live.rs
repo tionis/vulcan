@@ -565,6 +565,13 @@ fn split(
 
 /// One edit replacing what differs between `old` and `new`.
 fn text_edit(old: &str, new: &str, encoding: PositionEncoding) -> Value {
+    // With both texts ending in a newline, leave it out: then no position
+    // lies past the last line, which yegappan/lsp cannot edit at (it reads
+    // no lines there and gives up), although appending lands there.
+    let (old, new) = match (old.strip_suffix('\n'), new.strip_suffix('\n')) {
+        (Some(old), Some(new)) => (old, new),
+        _ => (old, new),
+    };
     let mut prefix = old
         .bytes()
         .zip(new.bytes())
@@ -592,4 +599,65 @@ fn text_edit(old: &str, new: &str, encoding: PositionEncoding) -> Value {
         },
         "newText": &new[prefix..new.len() - suffix],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn edit(old: &str, new: &str) -> (u32, u32, u32, u32, String) {
+        // UTF-8 positions are byte offsets, which `apply` relies on.
+        let edit = text_edit(old, new, PositionEncoding::Utf8);
+        let number = |pointer: &str| {
+            u32::try_from(edit.pointer(pointer).unwrap().as_u64().unwrap()).unwrap()
+        };
+        (
+            number("/range/start/line"),
+            number("/range/start/character"),
+            number("/range/end/line"),
+            number("/range/end/character"),
+            edit["newText"].as_str().unwrap().to_string(),
+        )
+    }
+
+    fn apply(old: &str, new: &str) -> String {
+        let (start_line, start_character, end_line, end_character, text) = edit(old, new);
+        let offset = |line: u32, character: u32| {
+            let start: usize = old
+                .split_inclusive('\n')
+                .take(line as usize)
+                .map(str::len)
+                .sum();
+            start + character as usize
+        };
+        let mut result = old.to_string();
+        result.replace_range(
+            offset(start_line, start_character)..offset(end_line, end_character),
+            &text,
+        );
+        result
+    }
+
+    #[test]
+    fn edits_stay_inside_the_last_line_when_both_texts_end_in_a_newline() {
+        // Appending a line: anchored at the end of the last line rather than
+        // past it.
+        assert_eq!(edit("a\n", "a\nb\n"), (0, 1, 0, 1, "\nb".to_string()));
+        assert_eq!(edit("a\nb\n", "a\n"), (0, 1, 1, 1, String::new()));
+        assert_eq!(edit("x\n", "y\n"), (0, 0, 0, 1, "y".to_string()));
+        // Without a final newline on either side positions are unchanged.
+        assert_eq!(edit("", "a\n"), (0, 0, 0, 0, "a\n".to_string()));
+        assert_eq!(edit("a\n", "a"), (0, 1, 1, 0, String::new()));
+        for (old, new) in [
+            ("a\n", "a\nb\n"),
+            ("---\nx: 1\n---\n", "---\nx: 1\n---\nremote\n"),
+            ("a\nb\nc\n", "a\nc\n"),
+            ("\n", "\n\n"),
+            ("é\n", "éa\n"),
+            ("a", "a\n"),
+            ("a\n", ""),
+        ] {
+            assert_eq!(apply(old, new), new, "{old:?} -> {new:?}");
+        }
+    }
 }
