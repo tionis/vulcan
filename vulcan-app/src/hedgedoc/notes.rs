@@ -113,12 +113,15 @@ pub struct HedgeDocNoteLink {
 }
 
 /// The vault path of the note `identifier` names (a path, file name, or
-/// alias) among the notes `guard` may read.
-fn resolve_note(
+/// alias) among the notes `guard` may read, refreshing the index first so a
+/// vault never scanned, or a note added since, resolves.
+pub(crate) fn resolve_note(
     paths: &VaultPaths,
     guard: &dyn PermissionGuard,
     identifier: &str,
 ) -> Result<String, AppError> {
+    vulcan_core::scan_vault(paths, vulcan_core::ScanMode::Incremental)
+        .map_err(AppError::operation)?;
     vulcan_core::graph::resolve_note_reference_with_guard(paths, identifier, guard)
         .map(|note| note.path)
         .map_err(AppError::operation)
@@ -410,11 +413,21 @@ mod tests {
             dry_run,
         };
 
-        // A binding that cannot be written fails before HedgeDoc has a note.
+        // A binding that cannot be written (frontmatter that is no mapping)
+        // fails before HedgeDoc has a note.
+        std::fs::write(dir.path().join("List.md"), "---\n- a\n---\nbody\n").unwrap();
+        let error = create_note(
+            &paths,
+            &target,
+            &CreateNoteRequest {
+                note: "List.md",
+                ..request(false)
+            },
+        )
+        .unwrap_err();
+        assert_eq!(server.note_count(), 0, "{error}");
+        // A vault never scanned resolves its notes.
         std::fs::remove_file(paths.cache_db()).unwrap();
-        assert!(create_note(&paths, &target, &request(false)).is_err());
-        assert_eq!(server.note_count(), 0);
-        vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Full).unwrap();
 
         let planned = create_note(&paths, &target, &request(true)).unwrap();
         assert_eq!(planned.note_url, None);
