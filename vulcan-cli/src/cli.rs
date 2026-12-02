@@ -7695,6 +7695,13 @@ pub enum IntegrationBindingCommand {
         note: Option<String>,
     },
     #[command(
+        about = "Show one note's bindings, including HedgeSync `hedgedoc` bindings and the routes tracking them"
+    )]
+    Show {
+        #[arg(help = "Note (path, file name, or alias)")]
+        note: String,
+    },
+    #[command(
         about = "Check bindings: malformed entries, unknown routes, conflicting claims, vanished items"
     )]
     Validate,

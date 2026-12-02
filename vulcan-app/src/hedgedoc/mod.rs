@@ -10,6 +10,7 @@
 //! the cache. Remote writes are conditional: a note that changed on the
 //! server since it was read is not overwritten.
 
+pub mod bindings;
 #[cfg(feature = "web")]
 mod client;
 #[cfg(feature = "web")]

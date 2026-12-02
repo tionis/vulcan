@@ -141,7 +141,8 @@ reviewed mirror routes as described under "Connector", with the route state in
 `integrations/hedgedoc/<route>.json` recording per HedgeDoc note URL the vault path, the note's
 identity (published name and creation time), and the agreed base. Pulling unbound notes in from the
 history (`import_history`, `import_tags`) and `vulcan hedgedoc create|open` followed on
-2026-12-02. Remaining: live sessions, and binding `show`/`migrate`.
+2026-12-02, as did `integration binding show` and the doctor's `bindings` section. Remaining: live
+sessions and binding `migrate`.
 
 ## Open questions
 

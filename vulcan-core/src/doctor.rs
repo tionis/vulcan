@@ -90,6 +90,11 @@ pub struct DoctorReport {
     /// application layer, which owns the publication gate.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub audience: Vec<DoctorAudienceIssue>,
+    /// Integration bindings routes would refuse or skip (for HedgeDoc:
+    /// malformed values, bundled pages, unserved servers, shared notes).
+    /// Filled by the application layer, which owns the connectors.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bindings: Vec<DoctorDiagnosticIssue>,
 }
 
 /// One note a profile's publication rules would refuse.
@@ -118,6 +123,8 @@ pub struct DoctorSummary {
     pub plugin_settings: usize,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub audience: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub bindings: usize,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -426,6 +433,14 @@ pub fn is_sync_conflict_copy(path: &str) -> bool {
 }
 
 impl DoctorReport {
+    /// Attach integration binding issues found by the connectors.
+    #[must_use]
+    pub fn with_binding_issues(mut self, issues: Vec<DoctorDiagnosticIssue>) -> Self {
+        self.summary.bindings = issues.len();
+        self.bindings = issues;
+        self
+    }
+
     /// Attach audience issues found by the publication rules.
     #[must_use]
     pub fn with_audience_issues(mut self, issues: Vec<DoctorAudienceIssue>) -> Self {
@@ -484,6 +499,7 @@ impl DoctorReport {
                 sync_conflict_copies: 0,
                 plugin_settings: 0,
                 audience: 0,
+                bindings: 0,
             },
             unresolved_links,
             ambiguous_links,
@@ -499,6 +515,7 @@ impl DoctorReport {
             sync_conflict_copies: Vec::new(),
             plugin_settings: Vec::new(),
             audience: Vec::new(),
+            bindings: Vec::new(),
         }
     }
 }
@@ -1048,6 +1065,7 @@ mod tests {
                 sync_conflict_copies: 0,
                 plugin_settings: 0,
                 audience: 0,
+                bindings: 0,
             }
         );
     }
@@ -1080,6 +1098,7 @@ mod tests {
                     sync_conflict_copies: 0,
                     plugin_settings: 0,
                     audience: 0,
+                    bindings: 0,
                 },
                 "fixture {fixture} should be doctor-clean"
             );

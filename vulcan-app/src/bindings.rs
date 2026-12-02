@@ -101,6 +101,58 @@ fn vanished_item(
     }
 }
 
+/// One note's bindings: its `vulcan.bindings` entries with their problems,
+/// and the HedgeSync bindings it carries, resolved, with the routes that
+/// track them.
+#[derive(Debug, Clone, Serialize)]
+pub struct NoteBindingsView {
+    pub path: String,
+    pub bindings: Vec<ExternalBinding>,
+    pub diagnostics: Vec<BindingDiagnostic>,
+    pub hedgedoc: Vec<crate::hedgedoc::bindings::HedgeDocBindingView>,
+}
+
+/// The bindings of the readable note `note` (a path, file name, or alias).
+///
+/// # Errors
+///
+/// When the note does not resolve under `filter` or the index cannot be
+/// read.
+pub fn show_bindings(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    filter: Option<&PermissionFilter>,
+    note: &str,
+) -> Result<NoteBindingsView, AppError> {
+    let path = vulcan_core::graph::resolve_note_reference_with_filter(paths, note, filter)
+        .map_err(AppError::operation)?
+        .path;
+    let index = vulcan_core::properties::load_note_index_with_filter(paths, filter)
+        .map_err(AppError::operation)?;
+    let record = index
+        .values()
+        .find(|record| record.document_path == path)
+        .ok_or_else(|| {
+            AppError::operation(format!("`{path}` is not indexed; run `vulcan scan`"))
+        })?;
+    let parsed = vulcan_core::bindings::parse_note_bindings(&path, &record.frontmatter);
+    let mut diagnostics = parsed.diagnostics.clone();
+    diagnostics.extend(validate_vault_bindings(
+        config,
+        std::slice::from_ref(&parsed),
+    ));
+    Ok(NoteBindingsView {
+        hedgedoc: crate::hedgedoc::bindings::note_hedgedoc_bindings(
+            paths,
+            config,
+            &record.frontmatter,
+        ),
+        path,
+        bindings: parsed.bindings,
+        diagnostics,
+    })
+}
+
 /// Adds `binding` to `note`'s frontmatter. The route must exist and accept
 /// the relation; a reference to a calendar or contact source must name an
 /// item its replica has.

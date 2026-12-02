@@ -279,6 +279,8 @@ With `import_history = true`, pull and mirror routes also bring in the notes in 
 
 To publish a note that is not bound yet, `vulcan hedgedoc create <note> [route]` creates a HedgeDoc note holding its body (`--alias` names it on servers with FreeURL, `--permission` sets HedgeDoc's permission and needs a signed-in session) and writes the full-URL binding into the note's frontmatter. Given a route, the route's state records the pair as in sync, so its next run has nothing to do for the note. A note that is already bound is refused, and nothing is created when the binding could not be written. `vulcan hedgedoc open <note>` prints the bound HedgeDoc note's URL (`--browser` also opens it). Both use the only HedgeDoc profile, the route's, or `--profile`.
 
+`vulcan integration binding show <note>` lists a note's bindings: its `vulcan.bindings` entries and any HedgeSync binding, resolved to a note URL, with the profiles serving that server and whether each of their routes has synced it yet. `vulcan doctor` reports HedgeSync bindings that routes will refuse or skip under "Integration bindings": values that name no note, bindings to HedgeDoc's bundled pages, bindings to a server no profile serves (once any HedgeDoc profile exists), and HedgeDoc notes bound by several notes.
+
 Live editing sessions run by the daemon are planned.
 
 ### Simple Git-backed wikis

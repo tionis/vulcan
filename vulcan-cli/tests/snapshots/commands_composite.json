@@ -7460,6 +7460,24 @@
                 "subcommands": []
               },
               {
+                "about": "Show one note's bindings, including HedgeSync `hedgedoc` bindings and the routes tracking them",
+                "name": "show",
+                "options": [
+                  {
+                    "help": "Note (path, file name, or alias)",
+                    "id": "note",
+                    "long": null,
+                    "possible_values": [],
+                    "required": true,
+                    "short": null,
+                    "value_names": [
+                      "NOTE"
+                    ]
+                  }
+                ],
+                "subcommands": []
+              },
+              {
                 "about": "Check bindings: malformed entries, unknown routes, conflicting claims, vanished items",
                 "name": "validate",
                 "options": [],

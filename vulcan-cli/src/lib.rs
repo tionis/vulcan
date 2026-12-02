@@ -4412,6 +4412,7 @@ fn doctor_summary_has_issues(summary: &vulcan_core::DoctorSummary) -> bool {
         || summary.sync_conflict_copies > 0
         || summary.plugin_settings > 0
         || summary.audience > 0
+        || summary.bindings > 0
 }
 
 fn cli_search_mode(mode: SearchMode) -> vulcan_core::search::SearchMode {
@@ -5288,6 +5289,14 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
                     .with_audience_issues(
                         vulcan_app::publication::audience_diagnostics(&paths)
                             .map_err(CliError::operation)?,
+                    )
+                    .with_binding_issues(
+                        vulcan_app::hedgedoc::bindings::vault_hedgedoc_binding_issues(
+                            &paths,
+                            &load_vault_config(&paths).config,
+                            selected_read_permission_filter(cli, &paths)?.as_ref(),
+                        )
+                        .map_err(CliError::operation)?,
                     );
                 print_doctor_report(cli.output, &paths, &report)?;
                 if fail_on_issues && doctor_summary_has_issues(&report.summary) {
@@ -8873,6 +8882,9 @@ fn print_doctor_report(
             if report.summary.audience > 0 {
                 println!("- audience issues: {}", report.summary.audience);
             }
+            if report.summary.bindings > 0 {
+                println!("- binding issues: {}", report.summary.bindings);
+            }
 
             if report.summary == zero_summary() {
                 println!("No issues found.");
@@ -8895,6 +8907,7 @@ fn print_doctor_report(
                 &report.sync_conflict_copies,
             );
             print_diagnostic_section("Plugin settings", &report.plugin_settings);
+            print_diagnostic_section("Integration bindings", &report.bindings);
             if !report.audience.is_empty() {
                 println!();
                 println!("Audience issues (publication rules would refuse these):");
@@ -11087,6 +11100,7 @@ fn zero_summary() -> vulcan_core::DoctorSummary {
         sync_conflict_copies: 0,
         plugin_settings: 0,
         audience: 0,
+        bindings: 0,
     }
 }
 

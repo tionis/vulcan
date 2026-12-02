@@ -1,7 +1,9 @@
 //! `vulcan integration binding`: frontmatter bindings between notes and
 //! remote objects (`vulcan.bindings`).
 
-use vulcan_app::bindings::{add_binding, list_bindings, remove_binding, validate_bindings};
+use vulcan_app::bindings::{
+    add_binding, list_bindings, remove_binding, show_bindings, validate_bindings,
+};
 use vulcan_core::bindings::{BindingRelation, ExternalBinding};
 use vulcan_core::{VaultConfig, VaultPaths};
 
@@ -28,6 +30,11 @@ pub(crate) fn handle_binding_command(
             )
             .map_err(CliError::operation)?;
             print_bindings(cli.output, &notes)
+        }
+        IntegrationBindingCommand::Show { note } => {
+            let view =
+                show_bindings(paths, config, filter.as_ref(), note).map_err(CliError::operation)?;
+            print_note_bindings(cli.output, &view)
         }
         IntegrationBindingCommand::Validate => {
             let report =
@@ -202,6 +209,66 @@ fn print_bindings(
                 binding.remote_id
             );
         }
+    }
+    Ok(())
+}
+
+fn print_note_bindings(
+    output: OutputFormat,
+    view: &vulcan_app::bindings::NoteBindingsView,
+) -> Result<(), CliError> {
+    if output == OutputFormat::Json {
+        return print_json(view);
+    }
+    println!("{}", view.path);
+    if view.bindings.is_empty() && view.hedgedoc.is_empty() {
+        println!("  no bindings");
+    }
+    for binding in &view.bindings {
+        println!(
+            "  {}\t{}\t{}",
+            binding.relation.as_str(),
+            binding.route,
+            binding.remote_id
+        );
+    }
+    for hedgedoc in &view.hedgedoc {
+        match (&hedgedoc.note_url, &hedgedoc.problem) {
+            (Some(url), _) => {
+                let routes = hedgedoc
+                    .routes
+                    .iter()
+                    .map(|route| {
+                        format!(
+                            "{}{}",
+                            route.route,
+                            if route.tracked {
+                                " (synced)"
+                            } else {
+                                " (not synced yet)"
+                            }
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                println!(
+                    "  hedgedoc\t{}\t{url}\t{}",
+                    hedgedoc.property,
+                    if routes.is_empty() {
+                        "no route".to_string()
+                    } else {
+                        routes.join(", ")
+                    }
+                );
+            }
+            (None, problem) => println!(
+                "  hedgedoc\t{}\tinvalid: {}",
+                hedgedoc.property,
+                problem.as_deref().unwrap_or("")
+            ),
+        }
+    }
+    for diagnostic in &view.diagnostics {
+        println!("  {:?}: {}", diagnostic.severity, diagnostic.message);
     }
     Ok(())
 }

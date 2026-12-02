@@ -42996,6 +42996,63 @@ missing_archive = "Archive/Wiki"
 }
 
 #[test]
+fn binding_show_and_doctor_report_hedgedoc_bindings() {
+    let temp = TempDir::new().unwrap();
+    let vault_root = temp.path().join("vault");
+    fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        r#"
+[integrations.hedgedoc.profiles.pad]
+server_url = "https://md.example.invalid"
+
+[integrations.routes.pad]
+connector = "hedgedoc"
+profile = "pad"
+direction = "mirror"
+authority = "review"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        vault_root.join("Plan.md"),
+        "---\nhedgedoc: plan\n---\nbody\n",
+    )
+    .unwrap();
+    fs::write(vault_root.join("Docs.md"), "---\nhedgedoc: features\n---\n").unwrap();
+    let root = vault_root.to_str().unwrap();
+    let vulcan = |args: &[&str]| {
+        Command::cargo_bin("vulcan")
+            .unwrap()
+            .args(["--root", root, "--output", "json"])
+            .args(args)
+            .env("XDG_CONFIG_HOME", temp.path().join("config-home"))
+            .output()
+            .unwrap()
+    };
+    assert!(vulcan(&["scan"]).status.success());
+
+    let shown = vulcan(&["integration", "binding", "show", "Plan"]);
+    assert!(shown.status.success(), "{shown:?}");
+    let view: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert_eq!(view["path"], "Plan.md", "{view}");
+    assert_eq!(
+        view["hedgedoc"][0]["note_url"], "https://md.example.invalid/plan",
+        "{view}"
+    );
+    assert_eq!(view["hedgedoc"][0]["routes"][0]["route"], "pad", "{view}");
+    assert_eq!(view["hedgedoc"][0]["routes"][0]["tracked"], false, "{view}");
+
+    let doctor = vulcan(&["doctor"]);
+    let report: serde_json::Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    assert_eq!(report["summary"]["bindings"], 1, "{report}");
+    assert_eq!(
+        report["bindings"][0]["document_path"], "Docs.md",
+        "{report}"
+    );
+}
+
+#[test]
 fn hedgedoc_create_publishes_an_unbound_note_and_open_finds_it() {
     let server = hedgesync_testserver::TestServer::start_with(hedgesync_testserver::Config {
         free_url: true,
