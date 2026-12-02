@@ -111,6 +111,21 @@ pub(crate) fn handle_hedgedoc_command(
             route_name: route,
             profile,
             duration,
+            daemon: true,
+        } => share_in_daemon(
+            cli,
+            paths,
+            note,
+            route.as_deref(),
+            profile.as_deref(),
+            *duration,
+        ),
+        HedgedocCommand::Share {
+            note,
+            route_name: route,
+            profile,
+            duration,
+            daemon: false,
         } => {
             let target = resolve_target(&config, route.as_deref(), profile.as_deref())
                 .map_err(CliError::operation)?;
@@ -167,6 +182,49 @@ fn stop_session(cli: &Cli, paths: &VaultPaths, note: &str, wait: u64) -> Result<
             report.path
         )))
     }
+}
+
+/// Asks the running daemon to hold the session.
+#[cfg(feature = "web")]
+fn share_in_daemon(
+    cli: &Cli,
+    paths: &VaultPaths,
+    note: &str,
+    route: Option<&str>,
+    profile: Option<&str>,
+    duration: Option<u64>,
+) -> Result<(), CliError> {
+    use crate::output::print_json;
+    use crate::OutputFormat;
+
+    if cli.permissions.is_some() {
+        return Err(CliError::operation(
+            "`--daemon` sessions run under the vault registration's permission profile; drop `--permissions`",
+        ));
+    }
+    let context = vulcan_daemon::process::DaemonProcessContext::user_default()
+        .map_err(CliError::operation)?;
+    let started = vulcan_daemon::process::request_hedgedoc_share(
+        &context,
+        paths.vault_root(),
+        &serde_json::json!({
+            "note": note,
+            "route": route,
+            "profile": profile,
+            "duration_seconds": duration,
+        }),
+    )
+    .map_err(CliError::operation)?;
+    if cli.output == OutputFormat::Json {
+        return print_json(&started);
+    }
+    println!(
+        "the daemon is sharing {} at {}; `vulcan hedgedoc stop {}` ends it",
+        started["path"].as_str().unwrap_or(note),
+        started["note_url"].as_str().unwrap_or_default(),
+        started["path"].as_str().unwrap_or(note),
+    );
+    Ok(())
 }
 
 /// Runs a live session in the foreground: the first Ctrl-C stops it after

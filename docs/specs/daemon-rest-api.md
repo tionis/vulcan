@@ -239,6 +239,25 @@ route maps). Responses match `vulcan integration ... --output json`.
   `origin: "webhook"` in route history (REST runs record `rest`). The companion listener is loopback-only, so a remote sender
   reaches it through a reverse proxy that forwards only this path.
 
+`vulcan_daemon::rest_hedgedoc` serves live HedgeDoc sessions (`vulcan hedgedoc share`) under the
+registration's profile:
+
+- `GET /{id}/integrations/hedgedoc/sessions`: the live sessions on the vault's notes, whoever holds
+  them (the daemon or a terminal), among the notes the profile reads: `[{path, note_url, holder,
+  pid, started_unix_ms}]`, as `vulcan hedgedoc sessions --output json`.
+- `POST /{id}/integrations/hedgedoc/sessions` with `{note, route?, profile?, duration_seconds?}`:
+  starts a session on a bound note on a daemon thread and answers `201 {path, note_url, holder,
+  revision}` once it is connected and reconciled, or the reason it could not start (`409` for a
+  note another session holds or two texts never synced, `404` for a missing HedgeDoc note, `403`
+  for one the session may not open, `422` otherwise, `504` when HedgeDoc does not answer within
+  30 seconds). The session runs until stopped, until `duration_seconds`, until it fails (logged),
+  or until the daemon shuts down, which stops every session after it sends its last edits and
+  before the final synchronization. No idempotency key: repeating the request is refused with
+  `409` while the session runs. `vulcan hedgedoc share --daemon` uses this endpoint.
+- `POST /{id}/integrations/hedgedoc/sessions/stop` with `{note, wait_seconds?}`: asks the session on
+  the note to stop, waiting up to `wait_seconds` (10 by default, at most 60) for it to let go:
+  `{path, stopped}`, or `404` when no session holds the note.
+
 ## Delivery
 
 1. Tokens and principals: the token store, `vault token` commands, and middleware that resolves

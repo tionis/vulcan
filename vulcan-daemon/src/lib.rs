@@ -61,6 +61,7 @@ pub mod preview;
 pub mod process;
 pub mod registry;
 pub mod rest;
+pub mod rest_hedgedoc;
 pub mod rest_idempotency;
 pub mod rest_integrations;
 pub mod rest_metabind;

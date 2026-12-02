@@ -1739,6 +1739,7 @@ mod tests {
                 temporary.path().join("rest-state"),
             ))),
             route_triggers: Arc::default(),
+            live_sessions: Arc::default(),
         };
         Served {
             temporary,
@@ -2901,6 +2902,147 @@ mod tests {
             &crate::rest_integrations::hmac_sha256(secret, &message),
         );
         format!("t={now},s={signature}")
+    }
+
+    #[cfg(feature = "web")]
+    #[tokio::test(flavor = "multi_thread")]
+    #[allow(clippy::too_many_lines)]
+    async fn the_daemon_holds_live_hedgedoc_sessions_until_stopped_or_shut_down() {
+        let hedgedoc = hedgesync_testserver::TestServer::start();
+        hedgedoc.add_note("plan", "one\n");
+        hedgedoc.add_note("goals", "goals\n");
+        let url = hedgedoc.url().trim_end_matches('/').to_string();
+        let served = served();
+        let device = device(&served);
+        let vault = served.temporary.path().join("notes");
+        std::fs::write(
+            vault.join(".vulcan/config.toml"),
+            format!(
+                "[integrations.hedgedoc.profiles.pad]\nserver_url = '{url}'\ncookie_store = false\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(vault.join("Projects/Plan.md"), "---\nhedgedoc: plan\n---\n").unwrap();
+        std::fs::write(
+            vault.join("Projects/Goals.md"),
+            "---\nhedgedoc: goals\n---\n",
+        )
+        .unwrap();
+        let body_of = |name: &str| std::fs::read_to_string(vault.join(name)).unwrap();
+
+        let (status, started) = send(
+            &served,
+            &device,
+            Method::POST,
+            "/notes/integrations/hedgedoc/sessions",
+            None,
+            json!({ "note": "Projects/Plan.md" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{started}");
+        assert_eq!(started["path"], "Projects/Plan.md");
+        assert_eq!(
+            body_of("Projects/Plan.md"),
+            "---\nhedgedoc: plan\n---\none\n"
+        );
+        // A second session on the same note is refused.
+        let (status, again) = send(
+            &served,
+            &device,
+            Method::POST,
+            "/notes/integrations/hedgedoc/sessions",
+            None,
+            json!({ "note": "Projects/Plan.md" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{again}");
+
+        let (status, sessions) =
+            get(&served, &device, "/notes/integrations/hedgedoc/sessions").await;
+        assert_eq!(status, StatusCode::OK, "{sessions}");
+        assert_eq!(sessions[0]["holder"], "daemon", "{sessions}");
+
+        hedgedoc.edit("plan", "one\ntwo\n");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !body_of("Projects/Plan.md").ends_with("one\ntwo\n") {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the remote edit never arrived"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        let (status, stopped) = send(
+            &served,
+            &device,
+            Method::POST,
+            "/notes/integrations/hedgedoc/sessions/stop",
+            None,
+            json!({ "note": "Projects/Plan.md" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{stopped}");
+        assert_eq!(stopped["stopped"], true);
+        let (status, _) = send(
+            &served,
+            &device,
+            Method::POST,
+            "/notes/integrations/hedgedoc/sessions/stop",
+            None,
+            json!({ "note": "Projects/Plan.md" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Shutdown ends the sessions still running.
+        let (status, started) = send(
+            &served,
+            &device,
+            Method::POST,
+            "/notes/integrations/hedgedoc/sessions",
+            None,
+            json!({ "note": "Projects/Goals.md" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{started}");
+        assert_eq!(served.state.live_sessions.len(), 1);
+        let sessions = std::sync::Arc::clone(&served.state.live_sessions);
+        tokio::task::spawn_blocking(move || sessions.stop_all())
+            .await
+            .unwrap();
+        assert!(served.state.live_sessions.is_empty());
+        let (_, sessions) = get(&served, &device, "/notes/integrations/hedgedoc/sessions").await;
+        assert_eq!(sessions, json!([]));
+
+        // Notes outside the registration's profile cannot be shared.
+        let projects = served.temporary.path().join("projects");
+        std::fs::write(
+            projects.join(".vulcan/config.toml"),
+            format!(
+                "[integrations.hedgedoc.profiles.pad]\nserver_url = '{url}'\ncookie_store = false\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            projects.join("Private/Diary.md"),
+            "---\nhedgedoc: plan\n---\n",
+        )
+        .unwrap();
+        let (status, refused) = send(
+            &served,
+            &device,
+            Method::POST,
+            "/projects/integrations/hedgedoc/sessions",
+            None,
+            json!({ "note": "Private/Diary.md" }),
+        )
+        .await;
+        assert!(status.is_client_error(), "{status} {refused}");
+        assert!(!refused.to_string().contains("profile `"), "{refused}");
+        assert_eq!(
+            std::fs::read_to_string(projects.join("Private/Diary.md")).unwrap(),
+            "---\nhedgedoc: plan\n---\n"
+        );
     }
 
     #[cfg(feature = "web")]

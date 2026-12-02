@@ -1,6 +1,6 @@
 # HedgeDoc connector
 
-**Status:** Decided 2026-12-01, not implemented. Roadmap 15.8 (HedgeDoc).
+**Status:** Decided 2026-12-01; implemented 2026-12-02 (see "Implemented"). Roadmap 15.8 (HedgeDoc).
 
 Eric uses HedgeDoc heavily. Vulcan supports all four ways of working with it: publishing vault
 notes to HedgeDoc, pulling HedgeDoc notes into a vault, two-way sync of individual notes, and live
@@ -143,8 +143,11 @@ identity (published name and creation time), and the agreed base. Pulling unboun
 history (`import_history`, `import_tags`) and `vulcan hedgedoc create|open` followed on
 2026-12-02, as did `integration binding show` and the doctor's `bindings` section,
 `integration binding migrate`, routes reading `vulcan.bindings` entries, and live sessions in the
-foreground (`vulcan hedgedoc share|sessions|stop`, `vulcan-app/src/hedgedoc/live.rs`). Remaining:
-daemon jobs to start, stop, and list live sessions.
+foreground (`vulcan hedgedoc share|sessions|stop`, `vulcan-app/src/hedgedoc/live.rs`), and daemon
+jobs that start, list, and stop them (`vulcan hedgedoc share --daemon`, REST
+`/{id}/integrations/hedgedoc/sessions`, `vulcan-daemon/src/rest_hedgedoc.rs`). Daemon sessions run
+under the registration's permission profile, end when the daemon shuts down (after flushing,
+before the final synchronization), and are not restarted with it.
 
 How live sessions are built: a session claims its note with an OS lock under the vault's
 operational state (`integrations/hedgedoc/sessions/<hash>.lock`, released when the process ends,

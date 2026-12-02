@@ -7593,6 +7593,7 @@ Examples:
   vulcan hedgedoc create Plan --alias q1-plan --permission limited
   vulcan hedgedoc open Plan --browser
   vulcan hedgedoc share Plan pad
+  vulcan hedgedoc share Plan --daemon
   vulcan hedgedoc sessions
   vulcan hedgedoc stop Plan
 
@@ -7601,7 +7602,9 @@ Notes bind to HedgeDoc notes with HedgeSync's `hedgedoc` frontmatter property
 HedgeDoc note and writes the binding; given a route, that route's state records
 the pair as in sync. Routes (`vulcan integration run`) keep bound notes in sync
 afterwards. `share` holds a live session on one bound note until Ctrl-C,
-`--duration`, or `hedgedoc stop`; routes skip the note meanwhile. Profiles live
+`--duration`, or `hedgedoc stop`; routes skip the note meanwhile. With
+`--daemon` the running daemon holds it instead, until `hedgedoc stop`,
+`--duration`, or the daemon stops. Profiles live
 under [integrations.hedgedoc.profiles].";
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
@@ -7680,6 +7683,11 @@ pub enum HedgedocCommand {
             help = "Stop after this many seconds (default: until Ctrl-C or `hedgedoc stop`)"
         )]
         duration: Option<u64>,
+        #[arg(
+            long,
+            help = "Have the running daemon hold the session (under the vault registration's permission profile) and return once it started"
+        )]
+        daemon: bool,
     },
     #[command(about = "List the live sessions on this vault's notes")]
     Sessions,

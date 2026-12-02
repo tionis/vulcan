@@ -183,7 +183,7 @@ impl RouteTriggers {
     }
 }
 
-fn registration(
+pub(crate) fn registration(
     state: &CompanionHttpState,
     principal: Option<&Principal>,
     id: &str,
@@ -204,7 +204,7 @@ fn registration(
 
 /// The registration's permission profile, which every route operation
 /// here runs as, like every other REST request.
-fn profile(wiki: &WikiRegistration) -> String {
+pub(crate) fn profile(wiki: &WikiRegistration) -> String {
     wiki.permissions_profile
         .clone()
         .unwrap_or_else(|| "unrestricted".to_string())

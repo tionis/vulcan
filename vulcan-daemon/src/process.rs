@@ -415,6 +415,7 @@ where
             &context.state_root,
         ))),
         route_triggers: Arc::default(),
+        live_sessions: Arc::default(),
     };
     let mut registrations = daemon_worker_registrations(
         context,
@@ -461,6 +462,11 @@ where
         record.pid,
     )
     .await;
+    // Live sessions send their last edits before the final sync commits.
+    {
+        let sessions = Arc::clone(&state.live_sessions);
+        let _ = tokio::task::spawn_blocking(move || sessions.stop_all()).await;
+    }
     if graceful {
         host.stop_services(&graceful_shutdown_services()?)?;
         run_final_sync_and_cancel(&state.registry, &state.supervisor, &stop).await;
@@ -1394,18 +1400,12 @@ pub fn request_routed_search(
     request_routed(context, vault_root, "search", search)
 }
 
-/// POST `request` to the daemon's `/{id}/ops/{operation}` for the vault at
-/// `vault_root` and decode its answer.
-fn request_routed<R, T>(
+/// The running daemon's record, the id it serves the vault at `vault_root`
+/// under, and the companion credential to reach it with.
+fn daemon_vault(
     context: &DaemonProcessContext,
     vault_root: &Path,
-    operation: &str,
-    request: &R,
-) -> Result<T, RoutedClientError>
-where
-    R: serde::Serialize,
-    T: serde::de::DeserializeOwned,
-{
+) -> Result<(DaemonRuntimeRecord, String, CompanionCredential), RoutedClientError> {
     let transport = |error: DaemonProcessError| RoutedClientError::Transport(error.to_string());
     let record = read_runtime_record(&context.runtime_path())
         .map_err(transport)?
@@ -1428,6 +1428,56 @@ where
             "daemon runtime credential identity does not match device state".to_string(),
         ));
     }
+    Ok((record, wiki_id, credential))
+}
+
+/// Ask the running daemon to hold a live HedgeDoc session for the vault at
+/// `vault_root` (`POST /{id}/integrations/hedgedoc/sessions`): `request` is
+/// `{note, route?, profile?, duration_seconds?}`. Answers the started
+/// session, or the daemon's refusal as `Failed`.
+pub fn request_hedgedoc_share(
+    context: &DaemonProcessContext,
+    vault_root: &Path,
+    request: &serde_json::Value,
+) -> Result<serde_json::Value, RoutedClientError> {
+    let (record, wiki_id, credential) = daemon_vault(context, vault_root)?;
+    let body = serde_json::to_vec(request)
+        .map_err(|error| RoutedClientError::Transport(error.to_string()))?;
+    let (status, response) = send_http_json(
+        record.bind,
+        &credential,
+        &format!("/{wiki_id}/integrations/hedgedoc/sessions"),
+        &[],
+        &body,
+    )
+    .map_err(|error| RoutedClientError::Transport(error.to_string()))?;
+    let answer: serde_json::Value = serde_json::from_slice(&response)
+        .map_err(|error| RoutedClientError::Transport(error.to_string()))?;
+    if status == 201 {
+        Ok(answer)
+    } else {
+        Err(RoutedClientError::Failed(
+            answer["detail"]
+                .as_str()
+                .map_or_else(|| answer.to_string(), str::to_string),
+        ))
+    }
+}
+
+/// POST `request` to the daemon's `/{id}/ops/{operation}` for the vault at
+/// `vault_root` and decode its answer.
+fn request_routed<R, T>(
+    context: &DaemonProcessContext,
+    vault_root: &Path,
+    operation: &str,
+    request: &R,
+) -> Result<T, RoutedClientError>
+where
+    R: serde::Serialize,
+    T: serde::de::DeserializeOwned,
+{
+    let transport = |error: DaemonProcessError| RoutedClientError::Transport(error.to_string());
+    let (record, wiki_id, credential) = daemon_vault(context, vault_root)?;
     let body = serde_json::to_vec(request)
         .map_err(|error| RoutedClientError::Transport(error.to_string()))?;
     let (status, response) = send_http_json(

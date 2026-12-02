@@ -43140,6 +43140,105 @@ authority = "review"
 }
 
 #[test]
+fn hedgedoc_share_daemon_hands_the_session_to_the_daemon() {
+    let server = hedgesync_testserver::TestServer::start();
+    server.add_note("plan", "one\n");
+    server.add_note("goals", "goals\n");
+    let url = server.url().trim_end_matches('/').to_string();
+    let temporary = TempDir::new().unwrap();
+    let config_home = temporary.path().join("config");
+    let state_home = temporary.path().join("state");
+    fs::create_dir_all(config_home.join("vulcan")).unwrap();
+    fs::write(
+        config_home.join("vulcan/daemon.toml"),
+        format!(
+            "device_id = \"{}\"\nbind = \"127.0.0.1:0\"\n",
+            ulid::Ulid::new()
+        ),
+    )
+    .unwrap();
+    let vault_root = temporary.path().join("vault");
+    fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        format!(
+            "[integrations.hedgedoc.profiles.pad]\nserver_url = '{url}'\ncookie_store = false\n"
+        ),
+    )
+    .unwrap();
+    fs::write(vault_root.join("Plan.md"), "---\nhedgedoc: plan\n---\n").unwrap();
+    fs::write(vault_root.join("Goals.md"), "---\nhedgedoc: goals\n---\n").unwrap();
+    let vault = vault_root.to_str().unwrap();
+    let vulcan = |arguments: &[&str]| {
+        ProcessCommand::new(assert_cmd::cargo::cargo_bin("vulcan"))
+            .env("XDG_CONFIG_HOME", &config_home)
+            .env("XDG_STATE_HOME", &state_home)
+            .env_remove("VULCAN_ROUTE")
+            .args(["--root", vault, "--output", "json"])
+            .args(arguments)
+            .output()
+            .unwrap()
+    };
+    let registered = vulcan(&["vault", "add", "--no-sync", "notes", vault]);
+    assert!(registered.status.success(), "{registered:?}");
+
+    // Without a daemon, `--daemon` says so.
+    let refused = vulcan(&["hedgedoc", "share", "Plan", "--daemon"]);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("not running")
+            || String::from_utf8_lossy(&refused.stdout).contains("not running"),
+        "{refused:?}"
+    );
+
+    let daemon = |arguments: &[&str]| run_daemon_test_command(&config_home, &state_home, arguments);
+    let _daemon = DetachedDaemonGuard::new(&config_home, &state_home);
+    successful_process_json(&daemon(&["start", "--detach"]));
+    let started = vulcan(&["hedgedoc", "share", "Plan", "--daemon"]);
+    assert!(started.status.success(), "{started:?}");
+    let started: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
+    assert_eq!(started["path"], "Plan.md", "{started}");
+    let sessions = vulcan(&["hedgedoc", "sessions"]);
+    let sessions: serde_json::Value = serde_json::from_slice(&sessions.stdout).unwrap();
+    assert_eq!(sessions[0]["holder"], "daemon", "{sessions}");
+
+    server.edit("plan", "one\ntwo\n");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !fs::read_to_string(vault_root.join("Plan.md"))
+        .unwrap()
+        .ends_with("one\ntwo\n")
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the remote edit never arrived"
+        );
+        thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let stopped = vulcan(&["hedgedoc", "stop", "Plan"]);
+    assert!(stopped.status.success(), "{stopped:?}");
+
+    // Stopping the daemon ends the sessions it holds, after their last edits.
+    let started = vulcan(&["hedgedoc", "share", "Goals", "--daemon"]);
+    assert!(started.status.success(), "{started:?}");
+    fs::write(
+        vault_root.join("Goals.md"),
+        "---\nhedgedoc: goals\n---\ngoals\nmore\n",
+    )
+    .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while server.text("goals").as_deref() != Some("goals\nmore\n") {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the local save never arrived"
+        );
+        thread::sleep(std::time::Duration::from_millis(20));
+    }
+    successful_process_json(&daemon(&["stop"]));
+    let sessions = vulcan(&["hedgedoc", "sessions"]);
+    assert_eq!(String::from_utf8_lossy(&sessions.stdout).trim(), "[]");
+}
+
+#[test]
 fn binding_show_and_doctor_report_hedgedoc_bindings() {
     let temp = TempDir::new().unwrap();
     let vault_root = temp.path().join("vault");

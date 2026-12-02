@@ -41,6 +41,7 @@ vulcan-secrets = { path = "../vulcan-secrets", version = "0.4.0" }
 vulcan-sync = { path = "../vulcan-sync", version = "0.4.0" }
 
 [dev-dependencies]
+hedgesync-testserver.workspace = true
 ssh-key.workspace = true
 
 [lints]

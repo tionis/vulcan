@@ -64,6 +64,8 @@ pub struct CompanionHttpState {
     pub idempotency: Option<Arc<crate::rest_idempotency::IdempotencyStore>>,
     /// Integration route runs started over REST or by webhooks.
     pub route_triggers: Arc<crate::rest_integrations::RouteTriggers>,
+    /// Live HedgeDoc sessions this daemon holds.
+    pub live_sessions: Arc<crate::rest_hedgedoc::LiveSessions>,
 }
 
 impl CompanionHttpState {
@@ -143,6 +145,7 @@ pub fn companion_router(state: CompanionHttpState) -> Router {
         .route("/events", get(events))
         .route("/shutdown", post(shutdown))
         .merge(crate::rest::routes())
+        .merge(crate::rest_hedgedoc::routes())
         .layer(Extension(Arc::new(SnapshotHub::default())))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
         .layer(middleware::from_fn_with_state(
@@ -1047,6 +1050,7 @@ mod tests {
             write_gate: None,
             idempotency: None,
             route_triggers: Arc::default(),
+            live_sessions: Arc::default(),
         };
         (temporary, state)
     }
