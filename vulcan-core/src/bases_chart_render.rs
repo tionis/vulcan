@@ -705,6 +705,9 @@ pub fn render_chart_text(chart: &BasesChart) -> String {
             .flat_map(|s| s.points.iter().map(move |p| (s, p)))
             .collect();
         if !points.is_empty() {
+            for line in scatter_plot(chart, &points) {
+                let _ = writeln!(out, "  {line}");
+            }
             for (series, point) in points {
                 let label = point.label.as_deref().unwrap_or(&point.path);
                 let _ = writeln!(
@@ -746,6 +749,9 @@ pub fn render_chart_text(chart: &BasesChart) -> String {
             .unwrap_or(0)
             .min(20);
         let grouped = measure.series.len() > 1;
+        if matches!(chart.kind, ChartKind::Line | ChartKind::Area) {
+            write_trend(&mut out, chart, measure, &values, series_width);
+        }
         for (category, label) in measure.categories.iter().enumerate() {
             let label: String = label.chars().take(label_width).collect();
             for (index, series) in measure.series.iter().enumerate() {
@@ -781,6 +787,115 @@ pub fn render_chart_text(chart: &BasesChart) -> String {
         }
     }
     out
+}
+
+/// A line or area chart's trend, one sparkline per series, written before
+/// its values.
+fn write_trend(
+    out: &mut String,
+    chart: &BasesChart,
+    measure: &BasesChartMeasure,
+    values: &[Vec<Option<f64>>],
+    series_width: usize,
+) {
+    let grouped = measure.series.len() > 1;
+    for (index, series) in measure.series.iter().enumerate() {
+        let name = if grouped {
+            format!(
+                "{:<series_width$} ",
+                series.name.chars().take(series_width).collect::<String>()
+            )
+        } else {
+            String::new()
+        };
+        let _ = writeln!(out, "  {name}{}", sparkline(&values[index], chart.y_min));
+    }
+}
+
+/// One block character per value, scaled between the lowest value (or the
+/// chart's minimum) and the highest; a gap where a value is missing.
+fn sparkline(values: &[Option<f64>], y_min: Option<f64>) -> String {
+    const LEVELS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let present = values.iter().flatten().copied();
+    let low = y_min.unwrap_or_else(|| present.clone().fold(f64::INFINITY, f64::min));
+    let high = present.fold(f64::NEG_INFINITY, f64::max);
+    values
+        .iter()
+        .map(|value| match value {
+            None => ' ',
+            Some(value) if high <= low => LEVELS[if *value > low { 7 } else { 0 }],
+            Some(value) => {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let level = (((value - low) / (high - low)) * 7.0)
+                    .round()
+                    .clamp(0.0, 7.0) as usize;
+                LEVELS[level]
+            }
+        })
+        .collect()
+}
+
+/// A character grid of scatter points: `•` for one point, `◆` where several
+/// share a cell, with the value range on each axis.
+fn scatter_plot(
+    chart: &BasesChart,
+    points: &[(&BasesChartSeries, &crate::bases_charts::BasesChartPoint)],
+) -> Vec<String> {
+    const WIDTH: usize = 48;
+    const HEIGHT: usize = 12;
+    let (x_low, x_high) = range(points.iter().map(|(_, point)| point.x));
+    let (y_low, y_high) = range(points.iter().map(|(_, point)| point.y));
+    let y_low = chart.y_min.unwrap_or(y_low).min(y_low);
+    let y_high = chart.y_max.unwrap_or(y_high).max(y_high);
+    let mut grid = vec![vec![' '; WIDTH]; HEIGHT];
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    let cell = |value: f64, low: f64, high: f64, cells: usize| -> usize {
+        if high <= low {
+            return cells / 2;
+        }
+        (((value - low) / (high - low)) * (cells - 1) as f64).round() as usize
+    };
+    for (_, point) in points {
+        let column = cell(point.x, x_low, x_high, WIDTH);
+        let row = HEIGHT - 1 - cell(point.y, y_low, y_high, HEIGHT);
+        let slot = &mut grid[row][column];
+        *slot = if *slot == ' ' { '•' } else { '◆' };
+    }
+    let high_label = number(y_high);
+    let low_label = number(y_low);
+    let width = high_label.chars().count().max(low_label.chars().count());
+    let mut lines = Vec::with_capacity(HEIGHT + 2);
+    for (index, row) in grid.into_iter().enumerate() {
+        let label = match index {
+            0 => high_label.as_str(),
+            i if i == HEIGHT - 1 => low_label.as_str(),
+            _ => "",
+        };
+        lines.push(format!(
+            "{label:>width$} │{}",
+            row.into_iter().collect::<String>()
+        ));
+    }
+    lines.push(format!("{:>width$} └{}", "", "─".repeat(WIDTH)));
+    let low_x = number(x_low);
+    let high_x = number(x_high);
+    let gap = WIDTH.saturating_sub(low_x.chars().count() + high_x.chars().count());
+    lines.push(format!(
+        "{:>width$}  {low_x}{}{high_x}",
+        "",
+        " ".repeat(gap)
+    ));
+    lines
+}
+
+fn range(values: impl Iterator<Item = f64>) -> (f64, f64) {
+    values.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), value| {
+        (low.min(value), high.max(value))
+    })
 }
 
 fn unicode_bar(value: f64, max: f64, width: usize) -> String {
@@ -901,5 +1016,52 @@ mod tests {
         assert_eq!(unicode_bar(5.0, 10.0, 4), "██");
         assert_eq!(unicode_bar(1.0, 10.0, 4), "▍");
         assert_eq!(unicode_bar(1.0, 0.0, 4), "");
+    }
+
+    #[test]
+    fn sparklines_scale_between_the_minimum_and_the_highest_value() {
+        assert_eq!(
+            sparkline(&[Some(0.0), Some(7.0), None, Some(3.5)], Some(0.0)),
+            "▁█ ▅"
+        );
+        assert_eq!(sparkline(&[Some(4.0), Some(4.0)], None), "▁▁");
+    }
+
+    #[test]
+    fn line_charts_draw_a_trend_before_their_values() {
+        let text = render_chart_text(&sample(ChartKind::Line, ChartLayout::Grouped));
+        let lines: Vec<&str> = text.lines().collect();
+        // One sparkline per series, then a row per category and series.
+        assert_eq!(lines[1], "  done ▅ █", "{text}");
+        assert_eq!(lines[2], "  open █▅ ", "{text}");
+        assert!(text.contains("2026-09"), "{text}");
+    }
+
+    #[test]
+    fn scatter_points_are_plotted_on_a_grid() {
+        let mut chart = sample(ChartKind::Scatter, ChartLayout::Grouped);
+        chart.measures[0].series.truncate(1);
+        chart.measures[0].series[0].points = vec![
+            crate::bases_charts::BasesChartPoint {
+                x: 1.0,
+                y: 0.0,
+                label: None,
+                path: "a.md".into(),
+            },
+            crate::bases_charts::BasesChartPoint {
+                x: 9.0,
+                y: 10.0,
+                label: Some("B".into()),
+                path: "b.md".into(),
+            },
+        ];
+        let text = render_chart_text(&chart);
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(
+            lines[1].starts_with("  10 │") && lines[1].ends_with('•'),
+            "{text}"
+        );
+        assert!(lines[12].starts_with("   0 │•"), "{text}");
+        assert!(text.contains("  B: Month = 9, Tasks = 10"), "{text}");
     }
 }

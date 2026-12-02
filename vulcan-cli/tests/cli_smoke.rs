@@ -37819,6 +37819,54 @@ rss = true
 }
 
 #[test]
+fn site_build_draws_embedded_chart_views() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    for directory in ["Views", "Tasks", ".vulcan"] {
+        fs::create_dir_all(vault_root.join(directory)).expect("directory");
+    }
+    fs::write(vault_root.join("Tasks/t1.md"), "---\nstatus: open\n---\n").expect("task");
+    fs::write(vault_root.join("Tasks/t2.md"), "---\nstatus: done\n---\n").expect("task");
+    fs::write(
+        vault_root.join("Views/charts.base"),
+        "filters:\n  and:\n    - file.inFolder(\"Tasks\")\nviews:\n  - type: chart-pie\n    name: By status\n    x: note.status\n    y: [file.name]\n    \"aggregate:file.name\": Count\n",
+    )
+    .expect("base");
+    fs::write(
+        vault_root.join("Dash.md"),
+        "# Dash\n\n![[charts.base#By status]]\n",
+    )
+    .expect("dash");
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        "[site.profiles.public]\ntitle = \"T\"\nhome = \"Dash\"\noutput_dir = \".vulcan/site/public\"\n",
+    )
+    .expect("site config");
+    run_scan(&vault_root);
+
+    cargo_vulcan_fixed_now()
+        .args(["--root", vault_root.to_str().expect("utf-8")])
+        .args([
+            "--output",
+            "json",
+            "site",
+            "build",
+            "--profile",
+            "public",
+            "--clean",
+        ])
+        .assert()
+        .success();
+    let page = fs::read_to_string(vault_root.join(".vulcan/site/public/notes/dash/index.html"))
+        .expect("page should be written");
+    assert!(
+        page.contains("<figure class=\"bases-chart bases-chart-pie\">"),
+        "{page}"
+    );
+    assert!(page.contains("<title>open: 1</title>"), "{page}");
+}
+
+#[test]
 fn site_build_human_output_reports_stage_progress_on_stderr() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
     let vault_root = temp_dir.path().join("vault");
