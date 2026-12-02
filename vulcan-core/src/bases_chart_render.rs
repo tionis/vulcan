@@ -7,21 +7,12 @@ use crate::bases_charts::{
 };
 use std::fmt::Write as _;
 
-const PALETTE: [&str; 10] = [
-    "#4e79a7", "#f28e2b", "#e15759", "#76b7b2", "#59a14f", "#edc948", "#b07aa1", "#ff9da7",
-    "#9c755f", "#bab0ac",
-];
-
 const WIDTH: f64 = 640.0;
 const HEIGHT: f64 = 320.0;
 const LEFT: f64 = 56.0;
 const RIGHT: f64 = 16.0;
 const TOP: f64 = 16.0;
 const BOTTOM: f64 = 72.0;
-
-fn color(index: usize) -> &'static str {
-    PALETTE[index % PALETTE.len()]
-}
 
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
@@ -37,6 +28,18 @@ fn number(value: f64) -> String {
 /// One `<figure>` per measure (a radar overlays every measure in one).
 #[must_use]
 pub fn render_chart_svg(chart: &BasesChart) -> String {
+    render_chart_svg_linked(chart, &|_| None)
+}
+
+/// [`render_chart_svg`], with marks that stand for one note linked to it:
+/// `href` gives a note path's URL, or `None` to leave it unlinked. Every
+/// mark's tooltip names the notes behind it.
+#[must_use]
+pub fn render_chart_svg_linked(
+    chart: &BasesChart,
+    href: &dyn Fn(&str) -> Option<String>,
+) -> String {
+    let links = Links { href };
     let mut out = String::new();
     if chart.kind == ChartKind::Radar {
         out.push_str(&figure(chart, None, &radar_svg(chart)));
@@ -44,15 +47,53 @@ pub fn render_chart_svg(chart: &BasesChart) -> String {
     }
     for measure in &chart.measures {
         let body = match chart.kind {
-            ChartKind::Bar => bar_svg(chart, measure),
-            ChartKind::Line | ChartKind::Area => line_svg(chart, measure),
-            ChartKind::Pie => pie_svg(chart, measure),
-            ChartKind::Scatter => scatter_svg(chart, measure),
+            ChartKind::Bar => bar_svg(chart, measure, &links),
+            ChartKind::Line | ChartKind::Area => line_svg(chart, measure, &links),
+            ChartKind::Pie => pie_svg(chart, measure, &links),
+            ChartKind::Scatter => scatter_svg(chart, measure, &links),
             ChartKind::Radar => String::new(),
         };
         out.push_str(&figure(chart, Some(measure), &body));
     }
     out
+}
+
+/// Tooltips that name a mark's notes, and links for one-note marks.
+struct Links<'a> {
+    href: &'a dyn Fn(&str) -> Option<String>,
+}
+
+impl Links<'_> {
+    /// A mark with its tooltip, linked when it stands for exactly one note.
+    fn mark(&self, element: &str, attributes: &str, label: &str, paths: &[String]) -> String {
+        const SHOWN: usize = 5;
+        let mut title = label.to_string();
+        if !paths.is_empty() {
+            let names: Vec<&str> = paths
+                .iter()
+                .take(SHOWN)
+                .map(|path| {
+                    let name = path.rsplit('/').next().unwrap_or(path);
+                    name.strip_suffix(".md").unwrap_or(name)
+                })
+                .collect();
+            title.push('\n');
+            title.push_str(&names.join(", "));
+            if paths.len() > SHOWN {
+                let _ = write!(title, " (+{} more)", paths.len() - SHOWN);
+            }
+        }
+        let mark = format!(
+            "<{element} {attributes}><title>{}</title></{element}>",
+            escape(&title)
+        );
+        match paths {
+            [only] => (self.href)(only).map_or(mark.clone(), |href| {
+                format!("<a href=\"{}\">{mark}</a>", escape(&href))
+            }),
+            _ => mark,
+        }
+    }
 }
 
 fn figure(chart: &BasesChart, measure: Option<&BasesChartMeasure>, body: &str) -> String {
@@ -65,7 +106,13 @@ fn figure(chart: &BasesChart, measure: Option<&BasesChartMeasure>, body: &str) -
                 .collect::<Vec<_>>()
                 .join(", ")
         },
-        |measure| format!("{} by {}", measure.display_name, chart.x.display_name),
+        |measure| {
+            if chart.x.display_name.is_empty() {
+                measure.display_name.clone()
+            } else {
+                format!("{} by {}", measure.display_name, chart.x.display_name)
+            }
+        },
     );
     let series: Vec<String> = match measure {
         Some(measure) => measure
@@ -90,7 +137,7 @@ fn figure(chart: &BasesChart, measure: Option<&BasesChartMeasure>, body: &str) -
                 legend,
                 "<rect x=\"{x:.1}\" y=\"{:.1}\" width=\"10\" height=\"10\" fill=\"{}\"/><text x=\"{:.1}\" y=\"{:.1}\" fill=\"#333\">{}</text>",
                 HEIGHT - 18.0,
-                color(index),
+                chart.series_color(index, name),
                 x + 14.0,
                 HEIGHT - 9.0,
                 escape(&text)
@@ -205,7 +252,57 @@ fn stacked(chart: &BasesChart) -> bool {
     matches!(chart.layout, ChartLayout::Stacked | ChartLayout::Percent)
 }
 
-fn bar_svg(chart: &BasesChart, measure: &BasesChartMeasure) -> String {
+/// Horizontal bars: room for category labels on the left and value labels
+/// below.
+const BAR_LABELS: f64 = 140.0;
+const BAR_BOTTOM: f64 = 40.0;
+
+/// Where a value falls along a bar chart's value axis, in either
+/// orientation.
+struct ValueAxis {
+    low: f64,
+    high: f64,
+    horizontal: bool,
+}
+
+impl ValueAxis {
+    fn position(&self, value: f64) -> f64 {
+        if !self.horizontal {
+            return Plot {
+                low: self.low,
+                high: self.high,
+            }
+            .y(value);
+        }
+        let clamped = value.clamp(self.low, self.high);
+        BAR_LABELS + (clamped - self.low) / (self.high - self.low) * (WIDTH - RIGHT - BAR_LABELS)
+    }
+
+    fn draw(&self, out: &mut String) {
+        if !self.horizontal {
+            Plot {
+                low: self.low,
+                high: self.high,
+            }
+            .axes(out);
+            return;
+        }
+        for step in 0..=4 {
+            let value = self.low + (self.high - self.low) * f64::from(step) / 4.0;
+            let x = self.position(value);
+            let _ = write!(
+                out,
+                "<line x1=\"{x:.1}\" x2=\"{x:.1}\" y1=\"{TOP}\" y2=\"{:.1}\" stroke=\"#ddd\"/><text x=\"{x:.1}\" y=\"{:.1}\" text-anchor=\"middle\" fill=\"#555\">{}</text>",
+                HEIGHT - BAR_BOTTOM,
+                HEIGHT - BAR_BOTTOM + 14.0,
+                escape(&number(value))
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)] // both orientations share the bar geometry
+fn bar_svg(chart: &BasesChart, measure: &BasesChartMeasure, links: &Links) -> String {
     let values = layout_values(chart, measure);
     let categories = measure.categories.len();
     let totals = (0..categories).flat_map(|category| {
@@ -230,22 +327,32 @@ fn bar_svg(chart: &BasesChart, measure: &BasesChartMeasure) -> String {
     } else {
         y_range(chart, totals.collect::<Vec<_>>().into_iter())
     };
-    let plot = Plot { low, high };
+    let axis = ValueAxis {
+        low,
+        high,
+        horizontal: chart.horizontal,
+    };
     let mut out = String::new();
-    plot.axes(&mut out);
-    let slot = slot_width(categories);
+    axis.draw(&mut out);
+    #[allow(clippy::cast_precision_loss)]
+    let slot = if chart.horizontal {
+        (HEIGHT - TOP - BAR_BOTTOM) / categories.max(1) as f64
+    } else {
+        slot_width(categories)
+    };
+    let origin = if chart.horizontal { TOP } else { LEFT };
     #[allow(clippy::cast_precision_loss)]
     let series_count = values.len().max(1) as f64;
     for category in 0..categories {
         #[allow(clippy::cast_precision_loss)]
-        let left = LEFT + slot * category as f64 + slot * 0.1;
+        let start = origin + slot * category as f64 + slot * 0.1;
         let inner = slot * 0.8;
         let (mut up, mut down) = (0.0_f64, 0.0_f64);
         for (index, series) in values.iter().enumerate() {
             let Some(value) = series[category] else {
                 continue;
             };
-            let (x, width, from, to) = if stacked(chart) {
+            let (offset, thickness, from, to) = if stacked(chart) {
                 let base = if value >= 0.0 { up } else { down };
                 let top = base + value;
                 if value >= 0.0 {
@@ -253,37 +360,68 @@ fn bar_svg(chart: &BasesChart, measure: &BasesChartMeasure) -> String {
                 } else {
                     down = top;
                 }
-                (left, inner, base, top)
+                (start, inner, base, top)
             } else {
                 #[allow(clippy::cast_precision_loss)]
-                let width = inner / series_count;
+                let thickness = inner / series_count;
                 #[allow(clippy::cast_precision_loss)]
-                let x = left + width * index as f64;
-                (x, width, 0.0_f64.max(low), value)
+                let offset = start + thickness * index as f64;
+                (offset, thickness, 0.0_f64.max(low), value)
             };
-            let (y1, y2) = (plot.y(from), plot.y(to));
+            let (p1, p2) = (axis.position(from), axis.position(to));
+            let (x, y, width, height) = if chart.horizontal {
+                (
+                    p1.min(p2),
+                    offset,
+                    (p1 - p2).abs().max(0.5),
+                    (thickness - 1.0).max(1.0),
+                )
+            } else {
+                (
+                    offset,
+                    p1.min(p2),
+                    (thickness - 1.0).max(1.0),
+                    (p1 - p2).abs().max(0.5),
+                )
+            };
+            let series_entry = &measure.series[index];
             let label = format!(
                 "{} · {}: {}",
-                measure.series[index].name,
+                series_entry.name,
                 measure.categories[category],
                 number(value)
             );
-            let _ = write!(
-                out,
-                "<rect x=\"{x:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" fill=\"{}\"><title>{}</title></rect>",
-                y1.min(y2),
-                (width - 1.0).max(1.0),
-                (y1 - y2).abs().max(0.5),
-                color(index),
-                escape(&label)
-            );
+            out.push_str(&links.mark(
+                "rect",
+                &format!(
+                    "x=\"{x:.1}\" y=\"{y:.1}\" width=\"{width:.1}\" height=\"{height:.1}\" fill=\"{}\"",
+                    chart.series_color(index, &series_entry.name)
+                ),
+                &label,
+                series_entry.paths.get(category).map_or(&[][..], Vec::as_slice),
+            ));
         }
     }
-    category_labels(&mut out, &measure.categories, slot);
+    if chart.horizontal {
+        let step = (categories / 24).max(1);
+        for (index, label) in measure.categories.iter().enumerate().step_by(step) {
+            #[allow(clippy::cast_precision_loss)]
+            let y = TOP + slot * (index as f64 + 0.5) + 4.0;
+            let text: String = label.chars().take(22).collect();
+            let _ = write!(
+                out,
+                "<text x=\"{:.1}\" y=\"{y:.1}\" text-anchor=\"end\" fill=\"#333\">{}</text>",
+                BAR_LABELS - 6.0,
+                escape(&text)
+            );
+        }
+    } else {
+        category_labels(&mut out, &measure.categories, slot);
+    }
     out
 }
 
-fn line_svg(chart: &BasesChart, measure: &BasesChartMeasure) -> String {
+fn line_svg(chart: &BasesChart, measure: &BasesChartMeasure, links: &Links) -> String {
     let area = chart.kind == ChartKind::Area;
     let categories = measure.categories.len();
     // Areas stack; lines do not.
@@ -338,34 +476,44 @@ fn line_svg(chart: &BasesChart, measure: &BasesChartMeasure) -> String {
                     .collect();
                 let _ = write!(
                     out,
-                    "<polygon points=\"{} {}\" fill=\"{}\" fill-opacity=\"0.6\" stroke=\"{}\"/>",
+                    "<polygon points=\"{} {}\" fill=\"{}\" fill-opacity=\"0.55\" stroke=\"{}\"/>",
                     top.join(" "),
                     bottom.join(" "),
-                    color(index),
-                    color(index)
+                    chart.series_color(index, &measure.series[index].name),
+                    chart.series_color(index, &measure.series[index].name)
                 );
             } else {
                 let _ = write!(
                     out,
                     "<polyline points=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"2\"/>",
                     top.join(" "),
-                    color(index)
+                    chart.series_color(index, &measure.series[index].name)
                 );
             }
             for (category, _, top) in run {
-                let _ = write!(
-                    out,
-                    "<circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"2.5\" fill=\"{}\"><title>{}</title></circle>",
-                    x_at(*category),
-                    plot.y(*top),
-                    color(index),
-                    escape(&format!(
+                let series = &measure.series[index];
+                out.push_str(&links.mark(
+                    "circle",
+                    &format!(
+                        "cx=\"{:.1}\" cy=\"{:.1}\" r=\"2.5\" fill=\"{}\"",
+                        x_at(*category),
+                        plot.y(*top),
+                        chart.series_color(index, &series.name),
+                    ),
+                    &format!(
                         "{} · {}: {}",
-                        measure.series[index].name,
+                        series.name,
                         measure.categories[*category],
-                        number(top - if area { run_base(*category, layer) } else { 0.0 })
-                    ))
-                );
+                        number(
+                            top - if area {
+                                run_base(*category, layer)
+                            } else {
+                                0.0
+                            }
+                        )
+                    ),
+                    series.paths.get(*category).map_or(&[][..], Vec::as_slice),
+                ));
             }
         }
     }
@@ -379,15 +527,15 @@ fn run_base(category: usize, layer: &[Option<(f64, f64)>]) -> f64 {
 
 /// Pie slices: one per category and series, named `<series> · <x>` when the
 /// chart is grouped.
-fn pie_slices(measure: &BasesChartMeasure) -> Vec<(String, f64)> {
+fn pie_slices(measure: &BasesChartMeasure) -> Vec<(String, f64, &[String])> {
     let grouped = measure.series.len() > 1
-        || measure
-            .series
-            .first()
-            .is_some_and(|series| series.name != "All files");
+        || measure.series.first().is_some_and(|series| {
+            series.name != "All files" && series.name != measure.display_name
+        });
     let mut slices = Vec::new();
     for series in &measure.series {
-        for (category, value) in measure.categories.iter().zip(&series.values) {
+        for (index, (category, value)) in measure.categories.iter().zip(&series.values).enumerate()
+        {
             let Some(value) = value.filter(|value| *value > 0.0) else {
                 continue;
             };
@@ -396,22 +544,23 @@ fn pie_slices(measure: &BasesChartMeasure) -> Vec<(String, f64)> {
             } else {
                 category.clone()
             };
-            slices.push((name, value));
+            let paths = series.paths.get(index).map_or(&[][..], Vec::as_slice);
+            slices.push((name, value, paths));
         }
     }
     slices
 }
 
-fn pie_svg(chart: &BasesChart, measure: &BasesChartMeasure) -> String {
+fn pie_svg(chart: &BasesChart, measure: &BasesChartMeasure, links: &Links) -> String {
     let slices = pie_slices(measure);
-    let total: f64 = slices.iter().map(|(_, value)| value).sum();
+    let total: f64 = slices.iter().map(|(_, value, _)| value).sum();
     let mut out = String::new();
     if total <= 0.0 {
         return out;
     }
     let (cx, cy, radius) = (HEIGHT / 2.0, HEIGHT / 2.0, HEIGHT / 2.0 - 16.0);
     let mut angle = -std::f64::consts::FRAC_PI_2;
-    for (index, (name, value)) in slices.iter().enumerate() {
+    for (index, (name, value, paths)) in slices.iter().enumerate() {
         let share = value / total;
         let label = if chart.show_percentages {
             format!("{name}: {:.1}%", share * 100.0)
@@ -419,25 +568,31 @@ fn pie_svg(chart: &BasesChart, measure: &BasesChartMeasure) -> String {
             format!("{name}: {}", number(*value))
         };
         if (share - 1.0).abs() < f64::EPSILON {
-            let _ = write!(
-                out,
-                "<circle cx=\"{cx}\" cy=\"{cy}\" r=\"{radius}\" fill=\"{}\"><title>{}</title></circle>",
-                color(index),
-                escape(&label)
-            );
+            out.push_str(&links.mark(
+                "circle",
+                &format!(
+                    "cx=\"{cx}\" cy=\"{cy}\" r=\"{radius}\" fill=\"{}\"",
+                    chart.series_color(index, name)
+                ),
+                &label,
+                paths,
+            ));
         } else {
             let end = angle + share * std::f64::consts::TAU;
             let large = i32::from(share > 0.5);
-            let _ = write!(
-                out,
-                "<path d=\"M{cx},{cy} L{:.2},{:.2} A{radius},{radius} 0 {large} 1 {:.2},{:.2} Z\" fill=\"{}\" stroke=\"#fff\"><title>{}</title></path>",
-                cx + radius * angle.cos(),
-                cy + radius * angle.sin(),
-                cx + radius * end.cos(),
-                cy + radius * end.sin(),
-                color(index),
-                escape(&label)
-            );
+            out.push_str(&links.mark(
+                "path",
+                &format!(
+                    "d=\"M{cx},{cy} L{:.2},{:.2} A{radius},{radius} 0 {large} 1 {:.2},{:.2} Z\" fill=\"{}\" stroke=\"#fff\" stroke-width=\"2\"",
+                    cx + radius * angle.cos(),
+                    cy + radius * angle.sin(),
+                    cx + radius * end.cos(),
+                    cy + radius * end.sin(),
+                    chart.series_color(index, name)
+                ),
+                &label,
+                paths,
+            ));
             angle = end;
         }
         #[allow(clippy::cast_precision_loss)]
@@ -448,7 +603,7 @@ fn pie_svg(chart: &BasesChart, measure: &BasesChartMeasure) -> String {
                 "<rect x=\"{}\" y=\"{:.1}\" width=\"10\" height=\"10\" fill=\"{}\"/><text x=\"{}\" y=\"{:.1}\" fill=\"#333\">{}</text>",
                 HEIGHT + 16.0,
                 y - 9.0,
-                color(index),
+                chart.series_color(index, name),
                 HEIGHT + 32.0,
                 y,
                 escape(&label)
@@ -458,16 +613,21 @@ fn pie_svg(chart: &BasesChart, measure: &BasesChartMeasure) -> String {
     out
 }
 
-fn scatter_svg(chart: &BasesChart, measure: &BasesChartMeasure) -> String {
-    let points: Vec<(usize, f64, f64, Option<&str>)> = measure
+fn scatter_svg(chart: &BasesChart, measure: &BasesChartMeasure, links: &Links) -> String {
+    let points: Vec<(usize, f64, f64, Option<&str>, &str)> = measure
         .series
         .iter()
         .enumerate()
         .flat_map(|(index, series)| {
-            series
-                .points
-                .iter()
-                .map(move |point| (index, point.x, point.y, point.label.as_deref()))
+            series.points.iter().map(move |point| {
+                (
+                    index,
+                    point.x,
+                    point.y,
+                    point.label.as_deref(),
+                    point.path.as_str(),
+                )
+            })
         })
         .collect();
     if points.is_empty() {
@@ -485,19 +645,27 @@ fn scatter_svg(chart: &BasesChart, measure: &BasesChartMeasure) -> String {
     let mut out = String::new();
     plot.axes(&mut out);
     let width = WIDTH - LEFT - RIGHT;
-    for (index, x, y, label) in &points {
+    for (index, x, y, label, path) in &points {
         let px = LEFT + (x - x_low) / x_span * width * 0.96 + width * 0.02;
         let title = label.map_or_else(
             || format!("{}, {}", number(*x), number(*y)),
             |label| format!("{label}: {}, {}", number(*x), number(*y)),
         );
-        let _ = write!(
-            out,
-            "<circle cx=\"{px:.1}\" cy=\"{:.1}\" r=\"4\" fill=\"{}\" fill-opacity=\"0.8\"><title>{}</title></circle>",
-            plot.y(*y),
-            color(*index),
-            escape(&title)
-        );
+        let paths = if path.is_empty() {
+            Vec::new()
+        } else {
+            vec![(*path).to_string()]
+        };
+        out.push_str(&links.mark(
+            "circle",
+            &format!(
+                "cx=\"{px:.1}\" cy=\"{:.1}\" r=\"4\" fill=\"{}\" fill-opacity=\"0.8\"",
+                plot.y(*y),
+                chart.series_color(*index, &measure.series[*index].name),
+            ),
+            &title,
+            &paths,
+        ));
     }
     for step in 0..=4 {
         let value = x_low + x_span * f64::from(step) / 4.0;
@@ -533,7 +701,7 @@ fn line_points_only(chart: &BasesChart, measure: &BasesChartMeasure) -> String {
                 out,
                 "<circle cx=\"{x:.1}\" cy=\"{:.1}\" r=\"4\" fill=\"{}\"/>",
                 plot.y(*value),
-                color(index)
+                chart.series_color(index, &series.name)
             );
         }
     }
@@ -640,8 +808,8 @@ fn radar_svg(chart: &BasesChart) -> String {
             out,
             "<polygon points=\"{}\" fill=\"{}\" fill-opacity=\"0.25\" stroke=\"{}\" stroke-width=\"2\"><title>{}</title></polygon>",
             shape.join(" "),
-            color(index),
-            color(index),
+            chart.series_color(index, name),
+            chart.series_color(index, name),
             escape(name)
         );
     }
@@ -688,17 +856,21 @@ fn spoke_values(
 
 /// A text chart: per category, one Unicode bar per series.
 #[must_use]
+#[allow(clippy::too_many_lines)]
 pub fn render_chart_text(chart: &BasesChart) -> String {
     const BAR: usize = 30;
     let mut out = String::new();
     for measure in &chart.measures {
-        let _ = writeln!(
-            out,
-            "{} by {} ({})",
-            measure.display_name,
-            chart.x.display_name,
-            format!("{:?}", measure.aggregation).to_ascii_lowercase()
-        );
+        let aggregation = format!("{:?}", measure.aggregation).to_ascii_lowercase();
+        if chart.x.display_name.is_empty() {
+            let _ = writeln!(out, "{} ({aggregation})", measure.display_name);
+        } else {
+            let _ = writeln!(
+                out,
+                "{} by {} ({aggregation})",
+                measure.display_name, chart.x.display_name
+            );
+        }
         let points: Vec<_> = measure
             .series
             .iter()
@@ -935,6 +1107,9 @@ mod tests {
             y_max: None,
             show_percentages: false,
             radar_scale: None,
+            palette: Vec::new(),
+            series_colors: std::collections::BTreeMap::new(),
+            horizontal: false,
             measures: vec![BasesChartMeasure {
                 property: "file.name".to_string(),
                 display_name: "Tasks".to_string(),
@@ -949,11 +1124,13 @@ mod tests {
                         name: "done".to_string(),
                         values: vec![Some(2.0), None, Some(4.0)],
                         points: Vec::new(),
+                        paths: Vec::new(),
                     },
                     BasesChartSeries {
                         name: "open".to_string(),
                         values: vec![Some(2.0), Some(1.0), None],
                         points: Vec::new(),
+                        paths: Vec::new(),
                     },
                 ],
             }],
@@ -983,6 +1160,51 @@ mod tests {
             assert!(!svg.contains("<script"), "{kind:?}");
             assert!(!svg.contains("NaN"), "{kind:?}: {svg}");
         }
+    }
+
+    #[test]
+    fn marks_name_their_notes_and_link_one_note_marks() {
+        let mut chart = sample(ChartKind::Bar, ChartLayout::Grouped);
+        chart.measures[0].series[0].paths = vec![
+            vec!["Tasks/a.md".to_string()],
+            Vec::new(),
+            (1..=7).map(|n| format!("Tasks/t{n}.md")).collect(),
+        ];
+        let svg = render_chart_svg_linked(&chart, &|path| {
+            Some(format!("/notes/{}", path.trim_end_matches(".md")))
+        });
+        assert!(svg.contains("<a href=\"/notes/Tasks/a\"><rect"), "{svg}");
+        assert!(svg.contains("done · 2026-09: 2\na</title>"), "{svg}");
+        assert!(
+            svg.contains("t1, t2, t3, t4, t5 (+2 more)</title>"),
+            "{svg}"
+        );
+        assert_eq!(
+            svg.matches("<a href").count(),
+            1,
+            "only one-note marks link"
+        );
+        assert!(!render_chart_svg(&chart).contains("<a href"));
+    }
+
+    #[test]
+    fn palettes_named_colors_and_horizontal_bars_are_drawn() {
+        let mut chart = sample(ChartKind::Bar, ChartLayout::Grouped);
+        chart.palette = vec!["#111111".to_string(), "#222222".to_string()];
+        chart
+            .series_colors
+            .insert("open".to_string(), "#abcdef".to_string());
+        chart.horizontal = true;
+        let svg = render_chart_svg(&chart);
+        assert!(svg.contains("fill=\"#111111\""), "done takes the palette");
+        assert!(
+            svg.contains("fill=\"#abcdef\""),
+            "open takes its own colour"
+        );
+        assert!(!svg.contains("#4e79a7"), "the default palette is unused");
+        // Category labels sit left of the bars, right-aligned.
+        assert!(svg.contains("<text x=\"134.0\""), "{svg}");
+        assert!(svg.contains(">2026-09</text>"), "{svg}");
     }
 
     #[test]

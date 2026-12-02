@@ -1,4 +1,5 @@
-use crate::bases_charts::{ChartKind, ChartViewContext};
+use crate::bases_chart_plugins::ChartPlugin;
+use crate::bases_charts::ChartViewContext;
 use crate::expression::eval::EvalContext;
 use crate::expression::parse_expression;
 use crate::expression::value::DataviewTimeZone;
@@ -1247,10 +1248,14 @@ fn evaluate_base_view(
     let diagnostics = &mut *context.diagnostics;
     let read_filter = context.read_filter;
     let view_filters = combined_filters(base_filters, &view.filters);
-    let chart_kind = ChartKind::from_view_type(&view.view_type);
+    let chart_plugin = ChartPlugin::from_view_type(&view.view_type);
+    let mut view = view;
+    if chart_plugin == Some(ChartPlugin::Agate) {
+        view.chart_source = read_agate_spec_file(paths, &view, context.guard, diagnostics);
+    }
     let rendered_as = if supports_cli_base_view_type(&view.view_type) {
         None
-    } else if chart_kind.is_some() {
+    } else if chart_plugin.is_some() {
         Some("chart".to_string())
     } else {
         diagnostics.push(BasesDiagnostic {
@@ -1572,7 +1577,7 @@ fn evaluate_base_view(
     if let Some(limit) = view.limit {
         rows.truncate(limit);
     }
-    let chart = chart_kind.and_then(|kind| {
+    let chart = chart_plugin.and_then(|plugin| {
         let property_types = load_vault_config(paths).config.property_types;
         // Without a display name a property shows as its name, as in
         // Obsidian: `note.status` as `status`.
@@ -1589,9 +1594,10 @@ fn evaluate_base_view(
         };
         crate::bases_charts::build_chart(
             &ChartViewContext {
-                kind,
+                plugin,
                 view_name: view.name.as_deref(),
                 plugin_config: &view.plugin_config,
+                chart_source: view.chart_source.as_ref(),
                 columns: &view.columns,
                 group_by: view
                     .group_by
@@ -1618,7 +1624,13 @@ fn evaluate_base_view(
         formulas: _,
         limit: _,
         plugin_config,
+        chart_source: _,
     } = view;
+    // A chart view whose chart cannot be drawn shows its rows as a table.
+    let rendered_as = match rendered_as.as_deref() {
+        Some("chart") if chart.is_none() => Some("table".to_string()),
+        _ => rendered_as,
+    };
 
     Ok(Some(BasesEvaluatedView {
         name,
@@ -1679,6 +1691,9 @@ struct ParsedBaseView {
     limit: Option<usize>,
     /// Keys Vulcan does not interpret, kept for plugins (`x`, `y`, ...).
     plugin_config: serde_json::Map<String, Value>,
+    /// A chart spec the view names in another file (Agate's `specFile`),
+    /// read when the view is evaluated.
+    chart_source: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1840,6 +1855,7 @@ fn parse_view(
         formulas,
         limit,
         plugin_config,
+        chart_source: None,
     })
 }
 
@@ -1869,9 +1885,101 @@ fn is_tasknotes_view_key(key: &str) -> bool {
 impl ParsedBaseView {
     /// The property ids a chart view reads from each row.
     fn chart_value_keys(&self) -> Vec<String> {
-        ChartKind::from_view_type(&self.view_type).map_or_else(Vec::new, |kind| {
-            crate::bases_charts::chart_value_keys(kind, &self.plugin_config, &self.columns)
+        ChartPlugin::from_view_type(&self.view_type).map_or_else(Vec::new, |plugin| {
+            crate::bases_charts::chart_value_keys(
+                plugin,
+                &self.plugin_config,
+                &self.columns,
+                self.chart_source.as_ref(),
+            )
         })
+    }
+}
+
+/// Read the Vega-Lite spec an Agate view names in `specFile`: a vault path,
+/// or the one file of that name. The caller's read permission applies; a
+/// spec that cannot be read is reported and leaves the view without one.
+fn read_agate_spec_file(
+    paths: &VaultPaths,
+    view: &ParsedBaseView,
+    guard: Option<&dyn PermissionGuard>,
+    diagnostics: &mut Vec<BasesDiagnostic>,
+) -> Option<Value> {
+    let path = crate::bases_chart_plugins::agate_spec_file(&view.plugin_config)?;
+    let mut report = |message: String| {
+        diagnostics.push(BasesDiagnostic {
+            severity: BasesDiagnosticSeverity::Warning,
+            path: Some(view_diagnostic_path(view, "specFile")),
+            message,
+        });
+    };
+    let normalized = match normalize_relative_input_path(
+        path,
+        RelativePathOptions {
+            expected_extension: None,
+            append_extension_if_missing: false,
+        },
+    ) {
+        Ok(normalized) => normalized,
+        Err(error) => {
+            report(format!("invalid Agate spec file `{path}`: {error}"));
+            return None;
+        }
+    };
+    let resolved = if paths.vault_root().join(&normalized).is_file() {
+        Some(normalized)
+    } else {
+        indexed_file_named(paths, &normalized)
+    };
+    let Some(resolved) = resolved else {
+        report(format!("Agate spec file `{path}` was not found"));
+        return None;
+    };
+    if let Some(guard) = guard {
+        if let Err(error) = guard.check_read_path(&resolved) {
+            report(format!(
+                "Agate spec file `{resolved}` is not readable: {error}"
+            ));
+            return None;
+        }
+    }
+    let text = secure_read_to_string(paths.vault_root(), Path::new(&resolved));
+    crate::render_inputs::record_file(
+        &paths.vault_root().join(&resolved),
+        text.as_ref().ok().map(String::as_bytes),
+    );
+    match text
+        .map_err(|error| error.to_string())
+        .and_then(|text| crate::bases_chart_plugins::parse_spec_text(&text))
+    {
+        Ok(spec) => Some(spec),
+        Err(error) => {
+            report(format!(
+                "Agate spec file `{resolved}` could not be read: {error}"
+            ));
+            None
+        }
+    }
+}
+
+/// The one indexed file whose name is the last part of `path`.
+fn indexed_file_named(paths: &VaultPaths, path: &str) -> Option<String> {
+    let name = path.rsplit('/').next()?;
+    let database = crate::CacheDatabase::open(paths).ok()?;
+    let mut statement = database
+        .connection()
+        .prepare("SELECT path FROM documents WHERE path = ?1 OR path LIKE ?2 LIMIT 2")
+        .ok()?;
+    let matches = statement
+        .query_map(rusqlite::params![name, format!("%/{name}")], |row| {
+            row.get::<_, String>(0)
+        })
+        .ok()?
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    match matches.as_slice() {
+        [only] => Some(only.clone()),
+        _ => None,
     }
 }
 
@@ -3751,6 +3859,36 @@ mod tests {
     }
 
     #[test]
+    fn agate_spec_files_need_read_permission() {
+        let (_temp_dir, paths) = guarded_bases_vault();
+        let root = paths.vault_root();
+        let spec = r#"{"mark": "bar", "encoding": {"x": {"field": "file.name", "type": "nominal"}, "y": {"aggregate": "count"}}}"#;
+        fs::write(root.join("Public/spec.vl.json"), spec).unwrap();
+        fs::write(root.join("Private/secret.vl.json"), spec).unwrap();
+        fs::write(
+            root.join("Public/agate.base"),
+            "views:\n  - type: agate\n    name: Open\n    specFile: Public/spec.vl.json\n  - type: agate\n    name: Closed\n    specFile: Private/secret.vl.json\n",
+        )
+        .unwrap();
+        scan_vault(&paths, ScanMode::Incremental).expect("scan should succeed");
+        let guard = PolicyGuard::new(&paths, false);
+
+        let report = evaluate_base_file_with_guard(&paths, "Public/agate.base", &guard)
+            .expect("base should evaluate");
+        assert_eq!(report.views[0].rendered_as.as_deref(), Some("chart"));
+        assert!(report.views[0].chart.is_some());
+        assert_eq!(report.views[1].rendered_as.as_deref(), Some("table"));
+        assert!(report.views[1].chart.is_none());
+        assert!(
+            report.diagnostics.iter().any(|diagnostic| diagnostic
+                .message
+                .contains("Agate spec file `Private/secret.vl.json` is not readable")),
+            "{:?}",
+            report.diagnostics
+        );
+    }
+
+    #[test]
     fn guarded_bases_evaluation_scopes_rows_inlinks_and_linked_notes() {
         let (_temp_dir, paths) = guarded_bases_vault();
         let guard = PolicyGuard::new(&paths, false);
@@ -4695,6 +4833,79 @@ SORT file.path ASC"#,
         let error = bases_view_rename(&paths, "a.base", "Missing", "B", true)
             .expect_err("rename of a missing view should fail");
         assert!(error.to_string().contains("view not found: Missing"));
+    }
+
+    #[test]
+    fn chart_plugins_views_are_evaluated() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let root = temp_dir.path();
+        std::fs::create_dir_all(root.join(".vulcan")).unwrap();
+        std::fs::create_dir_all(root.join("Sales")).unwrap();
+        std::fs::create_dir_all(root.join("charts")).unwrap();
+        for (name, quarter, region, revenue) in [
+            ("a", "Q1", "North", "10"),
+            ("b", "Q1", "South", "5"),
+            ("c", "Q2", "North", "7kg"),
+            ("d", "Q2", "North", "3"),
+        ] {
+            std::fs::write(
+                root.join(format!("Sales/{name}.md")),
+                format!("---\nquarter: {quarter}\nregion: {region}\nrevenue: {revenue}\n---\n"),
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            root.join("charts/rev.vl.json"),
+            r#"{"mark": "bar", "encoding": {"x": {"field": "note.quarter", "type": "nominal"}, "y": {"aggregate": "sum", "field": "note.revenue"}, "color": {"field": "note.region"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("s.base"),
+            concat!(
+                "filters:\n  and:\n    - file.inFolder(\"Sales\")\n",
+                "views:\n",
+                "  - type: chart\n    name: Sums\n    order: [revenue]\n    xAxis: quarter\n",
+                "    aggregation: sum\n    seriesBy: region\n",
+                "  - type: agate\n    name: File\n    specFile: rev.vl.json\n",
+                "  - type: agate\n    name: Rect\n    spec: {mark: rect}\n",
+                "  - type: chart-ai\n    name: AI\n    echarts-option:\n",
+                "      xAxis: {type: category, data: [Mon, Tue]}\n",
+                "      series: [{type: bar, data: [3, 4]}]\n",
+            ),
+        )
+        .unwrap();
+        let paths = VaultPaths::new(root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let report = evaluate_base_file(&paths, "s.base").expect("base should evaluate");
+
+        // Charts for Bases: digits are read out of `7kg`; series by region.
+        let sums = report.views[0].chart.as_ref().expect("sums chart");
+        let measure = &sums.measures[0];
+        assert_eq!(measure.property, "note.revenue");
+        let north = measure.series.iter().find(|s| s.name == "North").unwrap();
+        let q2 = measure.categories.iter().position(|c| c == "Q2").unwrap();
+        assert_eq!(north.values[q2], Some(10.0));
+        assert_eq!(north.paths[q2].len(), 2);
+
+        // Agate, from its spec file found by name: `7kg` is not a number.
+        let file = report.views[1].chart.as_ref().expect("agate chart");
+        assert_eq!(file.measures[0].categories, ["Q1", "Q2"]);
+        let north = file.measures[0]
+            .series
+            .iter()
+            .find(|s| s.name == "North")
+            .unwrap();
+        assert_eq!(north.values, [Some(10.0), Some(3.0)]);
+        assert_eq!(file.layout, crate::bases_charts::ChartLayout::Stacked);
+
+        assert_eq!(report.views[2].rendered_as.as_deref(), Some("table"));
+        assert_eq!(report.views[2].rows.len(), 4);
+        assert!(report.diagnostics.iter().any(|diagnostic| {
+            diagnostic.severity.is_info() && diagnostic.message.contains("a `rect` mark")
+        }));
+
+        let ai = report.views[3].chart.as_ref().expect("chart-ai chart");
+        assert_eq!(ai.measures[0].series[0].values, [Some(3.0), Some(4.0)]);
     }
 
     #[test]

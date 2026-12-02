@@ -8970,8 +8970,9 @@ Design: `docs/specs/editor-integration.md`, sections "`vulcan.vim`" and "Other e
 
 - [x] A chart adapter for `chart-bar|line|area|pie|radar|scatter`: X from a property or formula, list explosion, date buckets and gap filling, per-measure aggregation, series from `groupBy`, returned as `view.chart`.
 - [x] Static SVG charts in HTML output and embeds; Unicode text charts in Markdown embeds, `bases eval`, and `bases tui`.
-- [ ] Adapters for other chart plugins (Charts for Bases, Agate) when a vault uses them, mapping to the same chart model.
-- [ ] `chart-ai`: optionally pass its `echarts-option` through if HTML output ever ships a chart script.
+- [x] Adapters for Charts for Bases (`chart`) and Agate (`agate`, the single-mark Vega-Lite subset, inline or from `specFile` under the caller's read permission), mapping to the same chart model through one chart description; a chart Vulcan cannot draw falls back to the table with an `info` diagnostic.
+- [x] `chart-ai`: its stored `echarts-option` drawn as stored (bar, line, area, pie, scatter series) without a chart script.
+- [x] Plugin palettes and per-group colours (`color-palette`, `group-colors`, Charts for Bases `colors`), horizontal bars, tooltips naming each mark's notes and links from one-note marks, sparklines and scatter grids in text charts, and `bases view-add|view-edit --type/--set/--unset` for chart options; static site builds draw charts.
 
 ## Phase 9.43: MCP redesign
 

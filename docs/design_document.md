@@ -876,7 +876,7 @@ Implementation guidance:
 
 Do not hard-wire the evaluator directly to frontmatter blobs. Bases needs access to both note properties and computed file fields.
 
-A view's `type` selects a renderer, not a query: plugins add their own (Bases Chart Views, TaskNotes calendars, calendar-bases). Vulcan evaluates every view whatever its type, keeps the keys it does not interpret as the view's `plugin_config`, and edits `.base` files in place so plugin keys survive. A plugin family whose semantics matter gets a hand-written adapter in `vulcan-core` (Bases Chart Views has one: `bases_charts.rs` computes the chart's aggregated series, `bases_chart_render.rs` draws it as static SVG or text); every other type falls back to a table. Vulcan does not read plugin JavaScript. Contract: [`docs/specs/bases-plugin-views.md`](specs/bases-plugin-views.md).
+A view's `type` selects a renderer, not a query: plugins add their own (Bases Chart Views, TaskNotes calendars, calendar-bases). Vulcan evaluates every view whatever its type, keeps the keys it does not interpret as the view's `plugin_config`, and edits `.base` files in place so plugin keys survive. A plugin family whose semantics matter gets a hand-written adapter in `vulcan-core`. The chart plugins (Bases Chart Views, Charts for Bases, Agate's Vega-Lite subset) each read their keys into one chart description (`bases_chart_plugins.rs`), `bases_charts.rs` computes its aggregated series over the view's rows, and `bases_chart_render.rs` draws it as static SVG or text; every other type, and any chart an adapter cannot read, falls back to a table. Vulcan does not read plugin JavaScript. Contract: [`docs/specs/bases-plugin-views.md`](specs/bases-plugin-views.md).
 
 ### Query model beyond version 1
 

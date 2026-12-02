@@ -1222,6 +1222,9 @@ mod tests {
             y_max: None,
             show_percentages: false,
             radar_scale: None,
+            palette: Vec::new(),
+            series_colors: std::collections::BTreeMap::new(),
+            horizontal: false,
             measures: vec![BasesChartMeasure {
                 property: "note.rating".to_string(),
                 display_name: "Rating".to_string(),
@@ -1231,6 +1234,7 @@ mod tests {
                     name: "All files".to_string(),
                     values: vec![Some(4.0), Some(2.0)],
                     points: Vec::new(),
+                    paths: Vec::new(),
                 }],
             }],
         });

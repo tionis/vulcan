@@ -1,13 +1,17 @@
-//! Chart data for Bases Chart Views (`chart-bar`, `chart-line`, ...) views.
+//! Chart data for Bases chart views.
 //!
-//! The plugin stores a chart as extra keys on a Bases view (`x`, `y`,
-//! `aggregate:<property>`, `x-date-grouping`, ...). This module interprets
-//! those keys over a view's evaluated rows the way the plugin does (version
-//! 1.3.1) and returns the aggregated series, so callers can read or draw the
-//! chart without redoing the arithmetic. `docs/specs/bases-plugin-views.md`
-//! is the contract.
+//! Chart plugins store a chart as extra keys on a Bases view. Each plugin's
+//! keys are read into one [`ChartSpec`]: Bases Chart Views (`chart-bar`,
+//! `chart-line`, ...: `x`, `y`, `aggregate:<property>`, `x-date-grouping`)
+//! here, and Charts for Bases (`chart`), Agate (`agate`), and the stored
+//! `ECharts` option of `chart-ai` in [`crate::bases_chart_plugins`]. The spec
+//! is computed over a view's evaluated rows the way the plugin does and
+//! returns the aggregated series, so callers can read or draw the chart
+//! without redoing the arithmetic. `docs/specs/bases-plugin-views.md` is the
+//! contract.
 
 use crate::bases::{BasesDiagnostic, BasesDiagnosticSeverity, BasesRow};
+use crate::bases_chart_plugins::{ChartPlan, ChartPlugin};
 use crate::expression::value::DataviewTimeZone;
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -68,7 +72,7 @@ pub enum ChartAggregation {
 }
 
 impl ChartAggregation {
-    fn parse(raw: &str) -> Option<Self> {
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "none" => Some(Self::None),
             "sum" => Some(Self::Sum),
@@ -135,7 +139,39 @@ pub struct BasesChart {
     pub radar_scale: Option<String>,
     /// One chart per measure; a radar overlays them.
     pub measures: Vec<BasesChartMeasure>,
+    /// The colours series take in order (pie slices, when a pie has one
+    /// series); empty for the renderer's default.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub palette: Vec<String>,
+    /// Colours set for particular series (or pie slices) by name, which win
+    /// over the palette.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub series_colors: BTreeMap<String, String>,
+    /// Bars drawn left to right, categories down the side.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub horizontal: bool,
 }
+
+impl BasesChart {
+    /// The colour of the series (or pie slice) at `index` named `name`.
+    #[must_use]
+    pub fn series_color(&self, index: usize, name: &str) -> &str {
+        if let Some(color) = self.series_colors.get(name) {
+            return color;
+        }
+        if self.palette.is_empty() {
+            DEFAULT_PALETTE[index % DEFAULT_PALETTE.len()]
+        } else {
+            &self.palette[index % self.palette.len()]
+        }
+    }
+}
+
+/// Series colours when a chart sets none.
+pub const DEFAULT_PALETTE: [&str; 10] = [
+    "#4e79a7", "#f28e2b", "#e15759", "#76b7b2", "#59a14f", "#edc948", "#b07aa1", "#ff9da7",
+    "#9c755f", "#bab0ac",
+];
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BasesChartX {
@@ -164,6 +200,9 @@ pub struct BasesChartSeries {
     /// Scatter without aggregation: every row's point.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub points: Vec<BasesChartPoint>,
+    /// The notes behind each value, lined up with `values`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -177,9 +216,11 @@ pub struct BasesChartPoint {
 
 /// What a chart needs from the view it belongs to.
 pub struct ChartViewContext<'a> {
-    pub kind: ChartKind,
+    pub plugin: ChartPlugin,
     pub view_name: Option<&'a str>,
     pub plugin_config: &'a Map<String, Value>,
+    /// A spec the view names in another file (Agate's `specFile`), read.
+    pub chart_source: Option<&'a Value>,
     /// The view's `order` columns: the measures of a chart without `y`.
     pub columns: &'a [String],
     pub group_by: Option<&'a str>,
@@ -195,25 +236,32 @@ pub struct ChartViewContext<'a> {
 /// carry them in `cells`.
 #[must_use]
 pub fn chart_value_keys(
-    kind: ChartKind,
+    plugin: ChartPlugin,
     plugin_config: &Map<String, Value>,
     columns: &[String],
+    chart_source: Option<&Value>,
 ) -> Vec<String> {
-    let mut keys = Vec::new();
-    if let Some(x) = config_property(plugin_config, "x") {
-        keys.push(x);
+    let Some(ChartPlan::Rows(spec)) = crate::bases_chart_plugins::plan_chart(
+        plugin,
+        plugin_config,
+        columns,
+        chart_source,
+        &mut |_, _| {},
+    ) else {
+        return Vec::new();
+    };
+    let mut keys = vec![spec.x.clone()];
+    keys.extend(spec.measures.iter().map(|measure| measure.property.clone()));
+    keys.extend(spec.label_property.clone());
+    if let SeriesSource::Property(property) = &spec.series {
+        keys.push(property.clone());
     }
-    keys.extend(measure_properties(plugin_config, columns));
-    if kind == ChartKind::Scatter {
-        if let Some(label) = config_property(plugin_config, "label-property") {
-            keys.push(label);
-        }
-    }
-    keys.dedup();
+    let mut seen = std::collections::HashSet::new();
+    keys.retain(|key| seen.insert(key.clone()));
     keys
 }
 
-fn config_property(config: &Map<String, Value>, key: &str) -> Option<String> {
+pub(crate) fn config_property(config: &Map<String, Value>, key: &str) -> Option<String> {
     config
         .get(key)
         .and_then(Value::as_str)
@@ -285,61 +333,159 @@ fn date_block<'a>(
     same_property(property, x).then_some(block)
 }
 
-/// Build the chart for one view over its evaluated, sorted rows.
-#[must_use]
-#[allow(clippy::too_many_lines)] // reads the plugin's keys in one place
-pub fn build_chart(
-    context: &ChartViewContext<'_>,
-    rows: &[BasesRow],
-    diagnostics: &mut Vec<BasesDiagnostic>,
-) -> Option<BasesChart> {
-    let config = context.plugin_config;
-    let warn = |field: &str, message: String| BasesDiagnostic {
-        severity: BasesDiagnosticSeverity::Warning,
-        path: Some(context.view_name.map_or_else(
-            || format!("views.{field}"),
-            |name| format!("views.{name}.{field}"),
-        )),
-        message,
-    };
-    let Some(x) = config_property(config, "x") else {
-        diagnostics.push(warn(
-            "x",
-            "chart view has no `x` property; it shows no chart".to_string(),
-        ));
-        return None;
-    };
-    let kind = context.kind;
+/// One measure: the property whose values a chart shows and how a
+/// category's values combine.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MeasureSpec {
+    pub property: String,
+    pub aggregation: ChartAggregation,
+    /// A title the plugin gives the measure instead of the property's name.
+    pub title: Option<String>,
+}
 
-    let mut bounds = [None, None];
-    for (slot, key) in bounds.iter_mut().zip(["min-y-override", "max-y-override"]) {
-        match optional_number(config, key) {
-            Ok(value) => *slot = value,
-            Err(message) => diagnostics.push(warn(key, message)),
+/// Where a chart's series come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SeriesSource {
+    /// The view's `groupBy` groups, or one series without one.
+    GroupBy,
+    /// The values of a property (Charts for Bases `seriesBy`, a Vega-Lite
+    /// `color` field).
+    Property(String),
+    /// One series, named after its measure.
+    Measure,
+}
+
+/// The order of a chart's categories.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CategoryOrder {
+    /// Row order, sorted on a value or time axis or by date bucket.
+    Natural,
+    /// By label.
+    Label { descending: bool },
+    /// By the category's total value.
+    Value { descending: bool },
+}
+
+/// A chart as a plugin describes it, before it is computed over rows.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ChartSpec {
+    pub kind: ChartKind,
+    pub x: String,
+    pub x_title: Option<String>,
+    pub measures: Vec<MeasureSpec>,
+    pub y_min: Option<f64>,
+    pub y_max: Option<f64>,
+    /// Date buckets, used when the X values are dates.
+    pub date_unit: Option<ChartDateUnit>,
+    /// The X axis, when the plugin fixes it; otherwise it follows the
+    /// property's type.
+    pub axis: Option<ChartAxis>,
+    pub fill_gaps: bool,
+    pub layout: ChartLayout,
+    pub fill_zero: bool,
+    pub label_property: Option<String>,
+    pub ignore_null: bool,
+    pub show_percentages: bool,
+    pub radar_scale: Option<String>,
+    pub series: SeriesSource,
+    /// One category per row, repeated labels kept (Charts for Bases without
+    /// aggregation).
+    pub per_row_categories: bool,
+    /// Every row's X label is a category, even where the measure has no
+    /// value.
+    pub keep_empty_categories: bool,
+    /// A list X value counts in each element's category rather than as one
+    /// label.
+    pub explode_lists: bool,
+    /// Numbers are read from the digits in any value, as Charts for Bases
+    /// reads them (`5 kg` is 5).
+    pub loose_numbers: bool,
+    /// A row without an X value takes its file name.
+    pub missing_x_is_file_name: bool,
+    pub horizontal: bool,
+    pub category_order: CategoryOrder,
+    pub palette: Vec<String>,
+    pub series_colors: BTreeMap<String, String>,
+}
+
+impl ChartSpec {
+    /// A spec with Bases Chart Views' defaults for everything but its kind,
+    /// X, and measures.
+    pub(crate) fn new(kind: ChartKind, x: String, measures: Vec<MeasureSpec>) -> Self {
+        Self {
+            kind,
+            x,
+            x_title: None,
+            measures,
+            y_min: None,
+            y_max: None,
+            date_unit: None,
+            axis: None,
+            fill_gaps: false,
+            layout: ChartLayout::Grouped,
+            fill_zero: false,
+            label_property: None,
+            ignore_null: false,
+            show_percentages: false,
+            radar_scale: None,
+            series: SeriesSource::GroupBy,
+            per_row_categories: false,
+            keep_empty_categories: false,
+            explode_lists: true,
+            loose_numbers: false,
+            missing_x_is_file_name: false,
+            horizontal: false,
+            category_order: CategoryOrder::Natural,
+            palette: Vec::new(),
+            series_colors: BTreeMap::new(),
         }
     }
+}
 
-    let date_axis = is_date_axis(
-        &x,
-        context.property_types,
-        rows.iter().map(|row| row_value(row, &x)),
-    );
-    let date_unit = date_block(config, "x-date-grouping", &x)
-        .and_then(|block| block.get("unit")?.as_str())
-        .and_then(ChartDateUnit::parse)
-        .filter(|_| date_axis);
-    let axis = if date_unit.is_some() {
-        ChartAxis::Category
-    } else {
-        base_axis(&x, context.property_types)
+/// Read a Bases Chart Views view (`chart-bar`, ...) into a spec.
+pub(crate) fn chart_views_spec(
+    kind: ChartKind,
+    config: &Map<String, Value>,
+    columns: &[String],
+    warn: &mut dyn FnMut(&str, String),
+) -> Option<ChartSpec> {
+    let Some(x) = config_property(config, "x") else {
+        warn(
+            "x",
+            "chart view has no `x` property; it shows no chart".to_string(),
+        );
+        return None;
     };
-    let fill_gaps = date_unit.is_some()
-        && kind.fills_date_gaps()
-        && date_block(config, "x-date-gaps", &x)
-            .and_then(|block| block.get("enabled")?.as_bool())
-            .unwrap_or(false);
-
-    let layout = match kind {
+    let measures = measure_properties(config, columns)
+        .into_iter()
+        .map(|property| MeasureSpec {
+            aggregation: config
+                .get(&format!("aggregate:{property}"))
+                .and_then(Value::as_str)
+                .and_then(ChartAggregation::parse)
+                .unwrap_or_else(|| kind.default_aggregation()),
+            property,
+            title: None,
+        })
+        .collect();
+    let mut spec = ChartSpec::new(kind, x, measures);
+    for (slot, key) in [
+        (&mut spec.y_min, "min-y-override"),
+        (&mut spec.y_max, "max-y-override"),
+    ] {
+        match optional_number(config, key) {
+            Ok(value) => *slot = value,
+            Err(message) => warn(key, message),
+        }
+    }
+    spec.date_unit = date_block(config, "x-date-grouping", &spec.x)
+        .and_then(|block| block.get("unit")?.as_str())
+        .and_then(ChartDateUnit::parse);
+    spec.fill_gaps = date_block(config, "x-date-gaps", &spec.x)
+        .and_then(|block| block.get("enabled")?.as_bool())
+        .unwrap_or(false);
+    spec.layout = match kind {
         ChartKind::Area => ChartLayout::Stacked,
         ChartKind::Bar => match config.get("bar-layout").and_then(Value::as_str) {
             Some("stacked") => ChartLayout::Stacked,
@@ -348,95 +494,175 @@ pub fn build_chart(
         },
         _ => ChartLayout::Grouped,
     };
-    let fill_zero = kind == ChartKind::Line
+    spec.fill_zero = kind == ChartKind::Line
         && config
             .get("null-handling")
             .and_then(Value::as_str)
             .is_some_and(|value| value.eq_ignore_ascii_case("Fill with 0"));
+    spec.label_property = config_property(config, "label-property");
+    spec.ignore_null = kind == ChartKind::Pie && config_bool(config, "ignore-null", true);
+    spec.show_percentages = matches!(kind, ChartKind::Bar | ChartKind::Pie)
+        && config_bool(config, "show-percentages", false);
+    spec.radar_scale = (kind == ChartKind::Radar).then(|| {
+        config
+            .get("radar-scale")
+            .and_then(Value::as_str)
+            .unwrap_or("shared")
+            .to_string()
+    });
+    spec.palette = crate::bases_chart_plugins::chart_views_palette(
+        config.get("color-palette").and_then(Value::as_str),
+    );
+    spec.series_colors =
+        crate::bases_chart_plugins::chart_views_group_colors(config.get("group-colors"));
+    Some(spec)
+}
+
+/// Build the chart for one view over its evaluated, sorted rows.
+#[must_use]
+pub fn build_chart(
+    context: &ChartViewContext<'_>,
+    rows: &[BasesRow],
+    diagnostics: &mut Vec<BasesDiagnostic>,
+) -> Option<BasesChart> {
+    let view_name = context.view_name;
+    let mut warn = |field: &str, message: String| {
+        diagnostics.push(BasesDiagnostic {
+            severity: BasesDiagnosticSeverity::Warning,
+            path: Some(view_name.map_or_else(
+                || format!("views.{field}"),
+                |name| format!("views.{name}.{field}"),
+            )),
+            message,
+        });
+    };
+    let plan = crate::bases_chart_plugins::plan_chart(
+        context.plugin,
+        context.plugin_config,
+        context.columns,
+        context.chart_source,
+        &mut warn,
+    )?;
+    match plan {
+        ChartPlan::Fixed(chart) => Some(*chart),
+        ChartPlan::Rows(spec) => Some(compute_chart(context, &spec, rows, &mut warn)),
+        ChartPlan::Unsupported(reason) => {
+            diagnostics.push(BasesDiagnostic {
+                severity: BasesDiagnosticSeverity::Info,
+                path: Some(view_name.map_or_else(
+                    || "views.type".to_string(),
+                    |name| format!("views.{name}.type"),
+                )),
+                message: format!(
+                    "the chart is not drawn because {reason}; its rows are shown as a table"
+                ),
+            });
+            None
+        }
+    }
+}
+
+fn compute_chart(
+    context: &ChartViewContext<'_>,
+    spec: &ChartSpec,
+    rows: &[BasesRow],
+    warn: &mut dyn FnMut(&str, String),
+) -> BasesChart {
+    let x = spec.x.as_str();
+    let kind = spec.kind;
+    let date_axis = is_date_axis(
+        x,
+        context.property_types,
+        rows.iter().map(|row| row_value(row, x)),
+    );
+    let date_unit = spec.date_unit.filter(|_| date_axis);
+    let axis = if date_unit.is_some() {
+        ChartAxis::Category
+    } else {
+        spec.axis
+            .unwrap_or_else(|| base_axis(x, context.property_types))
+    };
+    let fill_gaps = date_unit.is_some() && kind.fills_date_gaps() && spec.fill_gaps;
     let x_descending = context.sort_descending
         && context
             .sort_by
-            .is_some_and(|sort_by| same_property(sort_by, &x));
-    let label_property = config_property(config, "label-property");
-    let ignore_null = kind == ChartKind::Pie && config_bool(config, "ignore-null", true);
-
-    let (row_series, series_names) = chart_series(context, rows);
+            .is_some_and(|sort_by| same_property(sort_by, x));
+    let (row_series, series_names) = chart_series(context, spec, rows);
 
     let mut measures = Vec::new();
-    for property in measure_properties(config, context.columns) {
-        let aggregation = config
-            .get(&format!("aggregate:{property}"))
-            .and_then(Value::as_str)
-            .and_then(ChartAggregation::parse)
-            .unwrap_or_else(|| kind.default_aggregation());
-
-        if kind == ChartKind::Scatter && aggregation == ChartAggregation::None {
-            measures.push(scatter_measure(
-                context,
-                rows,
-                &row_series,
-                &series_names,
-                &x,
-                &property,
-                label_property.as_deref(),
-            ));
+    for measure in &spec.measures {
+        let property = measure.property.as_str();
+        let display_name = measure
+            .title
+            .clone()
+            .unwrap_or_else(|| (context.display_name)(property));
+        if kind == ChartKind::Scatter && measure.aggregation == ChartAggregation::None {
+            let mut scatter =
+                scatter_measure(context, spec, rows, &row_series, &series_names, property);
+            scatter.display_name = display_name;
+            measures.push(scatter);
             continue;
         }
-
-        let (categories, series) = category_measure(
+        let (categories, mut series) = category_measure(
             &CategoryPlan {
-                x: &x,
+                x,
                 date_unit,
                 axis,
                 fill_gaps,
-                fill_zero,
+                fill_zero: spec.fill_zero,
                 x_descending,
-                ignore_null,
+                ignore_null: spec.ignore_null,
                 time_zone: context.time_zone,
+                spec,
             },
             rows,
             &row_series,
             &series_names,
-            &property,
-            aggregation,
-            &mut |message| diagnostics.push(warn("x-date-gaps", message)),
-        );
-        measures.push(BasesChartMeasure {
-            display_name: (context.display_name)(&property),
             property,
-            aggregation,
+            measure.aggregation,
+            &mut |message| warn("x-date-gaps", message),
+        );
+        if spec.series == SeriesSource::Measure {
+            for series in &mut series {
+                series.name.clone_from(&display_name);
+            }
+        }
+        measures.push(BasesChartMeasure {
+            display_name,
+            property: property.to_string(),
+            aggregation: measure.aggregation,
             categories,
             series,
         });
     }
 
-    Some(BasesChart {
+    BasesChart {
         kind,
         x: BasesChartX {
-            display_name: (context.display_name)(&x),
-            property: x,
+            display_name: spec
+                .x_title
+                .clone()
+                .unwrap_or_else(|| (context.display_name)(x)),
+            property: x.to_string(),
             axis,
             date_unit,
         },
-        layout,
-        y_min: bounds[0],
-        y_max: bounds[1],
-        show_percentages: matches!(kind, ChartKind::Bar | ChartKind::Pie)
-            && config_bool(config, "show-percentages", false),
-        radar_scale: (kind == ChartKind::Radar).then(|| {
-            config
-                .get("radar-scale")
-                .and_then(Value::as_str)
-                .unwrap_or("shared")
-                .to_string()
-        }),
+        layout: spec.layout,
+        y_min: spec.y_min,
+        y_max: spec.y_max,
+        show_percentages: spec.show_percentages,
+        radar_scale: spec.radar_scale.clone(),
         measures,
-    })
+        palette: spec.palette.clone(),
+        series_colors: spec.series_colors.clone(),
+        horizontal: spec.horizontal,
+    }
 }
 
 /// What a category chart's X needs, shared by its measures.
 #[allow(clippy::struct_excessive_bools)]
 struct CategoryPlan<'a> {
+    spec: &'a ChartSpec,
     x: &'a str,
     date_unit: Option<ChartDateUnit>,
     axis: ChartAxis,
@@ -447,22 +673,35 @@ struct CategoryPlan<'a> {
     time_zone: DataviewTimeZone,
 }
 
-/// Each row's series and the series names: the view's groups, in row
-/// order.
-fn chart_series(context: &ChartViewContext<'_>, rows: &[BasesRow]) -> (Vec<usize>, Vec<String>) {
+/// Each row's series and the series names, in row order: the view's
+/// groups, a property's values, or one series.
+fn chart_series(
+    context: &ChartViewContext<'_>,
+    spec: &ChartSpec,
+    rows: &[BasesRow],
+) -> (Vec<usize>, Vec<String>) {
     let mut series_names = Vec::<String>::new();
     let mut series_index = HashMap::<String, usize>::new();
     let mut row_series = Vec::with_capacity(rows.len());
     for row in rows {
-        let key = context.group_by.map_or_else(
-            || "\u{0}all".to_string(),
-            |_| group_key(row.group_value.as_ref()),
-        );
+        let (key, name) = match (&spec.series, context.group_by) {
+            (SeriesSource::GroupBy, Some(_)) => (
+                group_key(row.group_value.as_ref()),
+                group_label(row.group_value.as_ref()),
+            ),
+            (SeriesSource::Property(property), _) => {
+                let text = value_text(&row_value(row, property));
+                let name = if text.is_empty() {
+                    "No value".to_string()
+                } else {
+                    text.clone()
+                };
+                (text, name)
+            }
+            _ => ("\u{0}all".to_string(), "All files".to_string()),
+        };
         let index = *series_index.entry(key).or_insert_with(|| {
-            series_names.push(context.group_by.map_or_else(
-                || "All files".to_string(),
-                |_| group_label(row.group_value.as_ref()),
-            ));
+            series_names.push(name);
             series_names.len() - 1
         });
         row_series.push(index);
@@ -472,6 +711,7 @@ fn chart_series(context: &ChartViewContext<'_>, rows: &[BasesRow]) -> (Vec<usize
 }
 
 /// One measure's categories and series values.
+#[allow(clippy::too_many_lines)] // one pass over the rows, then the buckets
 fn category_measure(
     plan: &CategoryPlan<'_>,
     rows: &[BasesRow],
@@ -481,23 +721,31 @@ fn category_measure(
     aggregation: ChartAggregation,
     warn: &mut dyn FnMut(String),
 ) -> (Vec<String>, Vec<BasesChartSeries>) {
+    let spec = plan.spec;
     let mut categories = Vec::<String>::new();
     let mut category_index = HashMap::<String, usize>::new();
     let mut buckets = HashMap::<(usize, usize), Bucket>::new();
-    for (row, series) in rows.iter().zip(row_series) {
+    for (row_index, (row, series)) in rows.iter().zip(row_series).enumerate() {
         let raw = row_value(row, property);
-        let number = as_number(&raw);
+        let number = if spec.loose_numbers {
+            loose_number(&raw)
+        } else {
+            as_number(&raw)
+        };
         let include =
             number.is_some() || (aggregation == ChartAggregation::Count && !raw.is_null());
-        if !include {
+        if !include && !spec.keep_empty_categories {
             continue;
         }
-        let mut labels = x_labels(
-            &row_value(row, plan.x),
-            plan.x,
-            plan.date_unit,
-            plan.time_zone,
-        );
+        let x_value = row_value(row, plan.x);
+        let mut labels = if spec.explode_lists {
+            x_labels(&x_value, plan.x, plan.date_unit, plan.time_zone)
+        } else {
+            whole_x_label(&x_value, plan.x, plan.date_unit, plan.time_zone)
+        };
+        if labels.is_empty() && spec.missing_x_is_file_name {
+            labels.push(row.file_name.clone());
+        }
         labels.dedup();
         if plan.date_unit.is_some() {
             labels.sort();
@@ -507,27 +755,64 @@ fn category_measure(
             if plan.ignore_null && matches!(label.as_str(), "" | "null" | "undefined") {
                 continue;
             }
-            let category = *category_index.entry(label.clone()).or_insert_with(|| {
+            let key = if spec.per_row_categories {
+                format!("{row_index}\u{0}{label}")
+            } else {
+                label.clone()
+            };
+            let category = *category_index.entry(key).or_insert_with(|| {
                 categories.push(label);
                 categories.len() - 1
             });
-            buckets.entry((category, *series)).or_default().add(number);
+            if include {
+                let bucket = buckets.entry((category, *series)).or_default();
+                bucket.add(number);
+                bucket.paths.push(row.document_path.clone());
+            }
         }
     }
 
     let mut order: Vec<usize> = (0..categories.len()).collect();
-    if plan.date_unit.is_some() {
-        order.sort_by(|left, right| categories[*left].cmp(&categories[*right]));
-        if plan.x_descending {
-            order.reverse();
+    match spec.category_order {
+        CategoryOrder::Natural if plan.date_unit.is_some() => {
+            order.sort_by(|left, right| categories[*left].cmp(&categories[*right]));
+            if plan.x_descending {
+                order.reverse();
+            }
         }
-    } else if plan.axis != ChartAxis::Category {
-        order.sort_by(|left, right| {
-            axis_sort_key(&categories[*left])
-                .partial_cmp(&axis_sort_key(&categories[*right]))
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| categories[*left].cmp(&categories[*right]))
-        });
+        CategoryOrder::Natural if plan.axis != ChartAxis::Category => {
+            order.sort_by(|left, right| {
+                axis_sort_key(&categories[*left])
+                    .partial_cmp(&axis_sort_key(&categories[*right]))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| categories[*left].cmp(&categories[*right]))
+            });
+        }
+        CategoryOrder::Natural => {}
+        CategoryOrder::Label { descending } => {
+            order.sort_by(|left, right| categories[*left].cmp(&categories[*right]));
+            if descending {
+                order.reverse();
+            }
+        }
+        CategoryOrder::Value { descending } => {
+            let total = |category: usize| -> f64 {
+                (0..series_names.len())
+                    .filter_map(|series| buckets.get(&(category, series)))
+                    .map(|bucket| bucket.value(aggregation))
+                    .sum()
+            };
+            order.sort_by(|left, right| {
+                let ordering = total(*left)
+                    .partial_cmp(&total(*right))
+                    .unwrap_or(std::cmp::Ordering::Equal);
+                if descending {
+                    ordering.reverse()
+                } else {
+                    ordering
+                }
+            });
+        }
     }
     let mut ordered_categories: Vec<String> = order
         .iter()
@@ -536,17 +821,20 @@ fn category_measure(
     let mut series: Vec<BasesChartSeries> = series_names
         .iter()
         .enumerate()
-        .map(|(series_index, name)| BasesChartSeries {
-            name: name.clone(),
-            values: order
-                .iter()
-                .map(|category| {
-                    buckets
-                        .get(&(*category, series_index))
-                        .map(|bucket| bucket.value(aggregation))
-                })
-                .collect(),
-            points: Vec::new(),
+        .map(|(series_index, name)| {
+            let bucket = |category: &usize| buckets.get(&(*category, series_index));
+            BasesChartSeries {
+                name: name.clone(),
+                values: order
+                    .iter()
+                    .map(|category| bucket(category).map(|bucket| bucket.value(aggregation)))
+                    .collect(),
+                points: Vec::new(),
+                paths: order
+                    .iter()
+                    .map(|category| bucket(category).map_or_default(|bucket| bucket.paths.clone()))
+                    .collect(),
+            }
         })
         .collect();
 
@@ -555,15 +843,23 @@ fn category_measure(
             match fill_date_gaps(&ordered_categories, unit, plan.x_descending) {
                 Ok(Some(filled)) => {
                     for series in &mut series {
-                        let by_label: HashMap<&str, Option<f64>> = ordered_categories
+                        let by_label: HashMap<&str, (Option<f64>, Vec<String>)> =
+                            ordered_categories
+                                .iter()
+                                .map(String::as_str)
+                                .zip(series.values.iter().copied().zip(series.paths.drain(..)))
+                                .collect();
+                        let (values, paths) = filled
                             .iter()
-                            .map(String::as_str)
-                            .zip(series.values.iter().copied())
-                            .collect();
-                        series.values = filled
-                            .iter()
-                            .map(|label| by_label.get(label.as_str()).copied().flatten())
-                            .collect();
+                            .map(|label| {
+                                by_label
+                                    .get(label.as_str())
+                                    .cloned()
+                                    .unwrap_or((None, Vec::new()))
+                            })
+                            .unzip();
+                        series.values = values;
+                        series.paths = paths;
                     }
                     ordered_categories = filled;
                 }
@@ -588,32 +884,42 @@ fn category_measure(
 
 fn scatter_measure(
     context: &ChartViewContext<'_>,
+    spec: &ChartSpec,
     rows: &[BasesRow],
     row_series: &[usize],
     series_names: &[String],
-    x: &str,
     property: &str,
-    label_property: Option<&str>,
 ) -> BasesChartMeasure {
+    let x = spec.x.as_str();
     let mut series: Vec<BasesChartSeries> = series_names
         .iter()
         .map(|name| BasesChartSeries {
             name: name.clone(),
             values: Vec::new(),
             points: Vec::new(),
+            paths: Vec::new(),
         })
         .collect();
+    let number = |value: &Value| {
+        if spec.loose_numbers {
+            loose_number(value)
+        } else {
+            as_number(value)
+        }
+    };
     for (row, series_index) in rows.iter().zip(row_series) {
-        let Some(y) = as_number(&row_value(row, property)) else {
+        let Some(y) = number(&row_value(row, property)) else {
             continue;
         };
         let x_value = row_value(row, x);
         let Some(x_number) =
-            as_number(&x_value).or_else(|| date_timestamp_ms(&x_value, x, context.time_zone))
+            number(&x_value).or_else(|| date_timestamp_ms(&x_value, x, context.time_zone))
         else {
             continue;
         };
-        let label = label_property
+        let label = spec
+            .label_property
+            .as_deref()
             .map(|key| row_value(row, key))
             .filter(|value| !value.is_null())
             .map(|value| value_text(&value));
@@ -638,6 +944,7 @@ fn scatter_measure(
 struct Bucket {
     count: usize,
     numbers: Vec<f64>,
+    paths: Vec<String>,
 }
 
 impl Bucket {
@@ -706,6 +1013,68 @@ fn as_number(value: &Value) -> Option<f64> {
             }
         }
         _ => None,
+    }
+}
+
+/// A number read as Charts for Bases reads one: a number as is, anything
+/// else from the characters `0-9 . -` in its text, as `parseFloat` reads
+/// them (`5 kg` is 5, `$1,234` is 1234, `2026-05-16` is 2026).
+fn loose_number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(number) => number.as_f64().filter(|number| number.is_finite()),
+        Value::Null | Value::Bool(_) => None,
+        other => {
+            let digits: String = value_text(other)
+                .chars()
+                .filter(|character| character.is_ascii_digit() || matches!(character, '.' | '-'))
+                .collect();
+            float_prefix(&digits)
+        }
+    }
+}
+
+/// The longest leading `-?digits[.digits]` of `text` as a number.
+fn float_prefix(text: &str) -> Option<f64> {
+    let bytes = text.as_bytes();
+    let mut end = usize::from(bytes.first() == Some(&b'-'));
+    let digits_start = end;
+    while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+        end += 1;
+    }
+    let mut digits = end - digits_start;
+    if bytes.get(end) == Some(&b'.') {
+        let mut fraction = end + 1;
+        while bytes.get(fraction).is_some_and(u8::is_ascii_digit) {
+            fraction += 1;
+        }
+        digits += fraction - end - 1;
+        if fraction > end + 1 {
+            end = fraction;
+        }
+    }
+    if digits == 0 {
+        return None;
+    }
+    text[..end]
+        .parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite())
+}
+
+/// A value's single X label: lists read as one joined label.
+fn whole_x_label(
+    value: &Value,
+    key: &str,
+    unit: Option<ChartDateUnit>,
+    time_zone: DataviewTimeZone,
+) -> Vec<String> {
+    match (value, unit) {
+        (Value::Null, _) => Vec::new(),
+        (_, Some(unit)) => date_of(value, key, time_zone)
+            .map(|date| bucket_label(date, unit))
+            .into_iter()
+            .collect(),
+        _ => vec![value_text(value)],
     }
 }
 
@@ -1036,9 +1405,10 @@ mod tests {
         let types = BTreeMap::new();
         let display = |key: &str| key.to_string();
         let context = ChartViewContext {
-            kind,
+            plugin: ChartPlugin::ChartViews(kind),
             view_name: Some("v"),
             plugin_config: &config,
+            chart_source: None,
             columns: &[],
             group_by,
             sort_by: None,
