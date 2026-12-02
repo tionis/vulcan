@@ -4,6 +4,7 @@ pub mod connectors;
 pub mod publication;
 #[cfg(feature = "web")]
 pub mod run;
+pub mod sessions;
 pub mod webhook;
 
 use crate::silverbullet::SpaceKind;

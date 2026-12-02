@@ -1,11 +1,13 @@
-//! The registry of live HedgeDoc sessions on this device.
+//! The registry of live sessions on this device, for every connector.
 //!
-//! A session holds an OS lock per note (released when its process ends,
-//! even after a crash) beside a small record saying who holds it. Routes
-//! skip a note whose lock is held; `vulcan hedgedoc sessions` lists the
-//! records whose locks are held; `vulcan hedgedoc stop` leaves a stop
-//! request the session notices on its next tick, wherever it runs (a
-//! terminal or the daemon).
+//! A live session keeps one vault note and one remote document in step
+//! (`integrations::live`). It holds an OS lock per note (released when its
+//! process ends, even after a crash) beside a small record saying which
+//! connector and holder have it. Routes skip a note whose lock is held;
+//! `vulcan hedgedoc sessions` lists the records whose locks are held;
+//! `vulcan hedgedoc stop` leaves a stop request the session notices on its
+//! next tick, wherever it runs (a terminal, the daemon, or an editor's
+//! language server).
 
 use crate::state_lock::{StateLock, STATE_LOCKED};
 use crate::AppError;
@@ -15,7 +17,7 @@ use std::time::{Duration, Instant};
 use vulcan_core::VaultPaths;
 
 fn sessions_relative() -> PathBuf {
-    Path::new("integrations").join("hedgedoc").join("sessions")
+    Path::new("integrations").join("sessions")
 }
 
 /// The file stem for a note's session files.
@@ -33,8 +35,12 @@ fn session_file(paths: &VaultPaths, path: &str, extension: &str) -> Result<PathB
 pub struct SessionRecord {
     /// The vault note.
     pub path: String,
-    pub note_url: String,
-    /// `cli` (a `vulcan hedgedoc share` in a terminal) or `daemon`.
+    /// The connector syncing it, such as `hedgedoc`.
+    pub connector: String,
+    /// The remote document.
+    pub remote_url: String,
+    /// `cli` (a `vulcan hedgedoc share` in a terminal), `daemon`, or
+    /// `editor` (`vulcan lsp`, while the note is open).
     pub holder: String,
     pub pid: u32,
     pub started_unix_ms: u64,
@@ -49,7 +55,7 @@ pub struct SessionClaim {
 }
 
 impl SessionClaim {
-    /// Whether `vulcan hedgedoc stop` asked this session to end.
+    /// Whether a stop request ([`request_stop`]) asked this session to end.
     #[must_use]
     pub fn stop_requested(&self) -> bool {
         self.stop.exists()
@@ -168,7 +174,8 @@ mod tests {
     fn record(path: &str) -> SessionRecord {
         SessionRecord {
             path: path.to_string(),
-            note_url: "https://md.example/plan".into(),
+            connector: "hedgedoc".into(),
+            remote_url: "https://md.example/plan".into(),
             holder: "cli".into(),
             pid: std::process::id(),
             started_unix_ms: 0,

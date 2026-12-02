@@ -12,9 +12,9 @@
 //! holds it.
 
 use super::notes::HedgeDocTarget;
-use super::sessions::{claim, SessionRecord};
 use super::state::{load_base, load_state, local_hash};
 use super::{hedgedoc_error, HedgeDocClient};
+use crate::integrations::sessions::{claim, SessionClaim, SessionRecord};
 use crate::AppError;
 use hedgesync_core::blocking::{CancelHandle, LiveSession};
 use hedgesync_core::note_ref::split_frontmatter;
@@ -161,7 +161,8 @@ pub fn share_note(
         paths,
         &SessionRecord {
             path: link.path.clone(),
-            note_url: link.note_url.clone(),
+            connector: "hedgedoc".into(),
+            remote_url: link.note_url.clone(),
             holder: request.holder.to_string(),
             pid: std::process::id(),
             started_unix_ms: now_unix_ms(),
@@ -226,14 +227,14 @@ pub fn stop_session(
     identifier: &str,
     wait: Duration,
 ) -> Result<StopReport, AppError> {
-    let held = super::sessions::active_sessions(paths)?;
+    let held = crate::integrations::sessions::active_sessions(paths)?;
     let path = if let Some(record) = held.iter().find(|record| record.path == identifier) {
         record.path.clone()
     } else {
         let guard = crate::integrations::run::permission_guard(paths, permissions)?;
         super::notes::resolve_note(paths, &guard, identifier)?
     };
-    let stopped = super::sessions::request_stop(paths, &path, wait)?;
+    let stopped = crate::integrations::sessions::request_stop(paths, &path, wait)?;
     Ok(StopReport { path, stopped })
 }
 
@@ -276,7 +277,7 @@ impl Live<'_> {
         &mut self,
         base: Option<&str>,
         stop: &ShareStop,
-        claim: &super::sessions::SessionClaim,
+        claim: &SessionClaim,
         on_event: &mut dyn FnMut(&ShareEvent),
     ) -> Result<(), AppError> {
         self.reconcile(base)?;
@@ -580,7 +581,7 @@ mod tests {
             });
             // The empty note takes HedgeDoc's text.
             wait_for("the initial pull", || body(&fixture) == "one\ntwo\n");
-            assert!(crate::hedgedoc::sessions::is_held(
+            assert!(crate::integrations::sessions::is_held(
                 &fixture.paths,
                 "Plan.md"
             ));
@@ -608,7 +609,7 @@ mod tests {
                 "{events:?}"
             );
         });
-        assert!(!crate::hedgedoc::sessions::is_held(
+        assert!(!crate::integrations::sessions::is_held(
             &fixture.paths,
             "Plan.md"
         ));
@@ -632,7 +633,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(refused.code(), Some("conflict"));
         assert_eq!(fixture.server.text("plan").unwrap(), "theirs\n");
-        assert!(!crate::hedgedoc::sessions::is_held(
+        assert!(!crate::integrations::sessions::is_held(
             &fixture.paths,
             "Plan.md"
         ));
@@ -657,9 +658,9 @@ mod tests {
                 fixture.server.text("plan").as_deref() == Some("mine\n")
             });
             wait_for("the session claim", || {
-                crate::hedgedoc::sessions::is_held(&fixture.paths, "Plan.md")
+                crate::integrations::sessions::is_held(&fixture.paths, "Plan.md")
             });
-            assert!(crate::hedgedoc::sessions::request_stop(
+            assert!(crate::integrations::sessions::request_stop(
                 &fixture.paths,
                 "Plan.md",
                 Duration::from_secs(10)
@@ -684,7 +685,7 @@ mod tests {
                 )
             });
             wait_for("the session claim", || {
-                crate::hedgedoc::sessions::is_held(&fixture.paths, "Plan.md")
+                crate::integrations::sessions::is_held(&fixture.paths, "Plan.md")
             });
             std::thread::sleep(Duration::from_millis(300));
             fixture.server.delete("plan");

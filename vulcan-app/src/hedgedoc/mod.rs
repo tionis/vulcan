@@ -18,12 +18,12 @@ pub mod live;
 pub mod migrate;
 #[cfg(feature = "web")]
 pub mod notes;
-pub mod sessions;
 mod state;
 
 #[cfg(feature = "web")]
 pub use client::{hedgedoc_error, HedgeDocClient};
 
+use crate::integrations::sessions;
 use crate::AppError;
 use hedgesync_core::merge::{merge_with, Granularity};
 use hedgesync_core::note_ref::{
@@ -1355,7 +1355,8 @@ mod tests {
             &paths,
             &sessions::SessionRecord {
                 path: "Plan.md".into(),
-                note_url: format!("{SERVER}/plan"),
+                connector: "hedgedoc".into(),
+                remote_url: format!("{SERVER}/plan"),
                 holder: "cli".into(),
                 pid: std::process::id(),
                 started_unix_ms: 0,

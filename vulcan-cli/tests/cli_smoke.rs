@@ -43111,6 +43111,7 @@ authority = "review"
     let sessions: serde_json::Value = serde_json::from_slice(&sessions.stdout).unwrap();
     assert_eq!(sessions[0]["path"], "Plan.md", "{sessions}");
     assert_eq!(sessions[0]["holder"], "cli");
+    assert_eq!(sessions[0]["connector"], "hedgedoc", "{sessions}");
     // The route leaves the shared note alone.
     let run = vulcan(&["integration", "run", "pad"]);
     let run: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();

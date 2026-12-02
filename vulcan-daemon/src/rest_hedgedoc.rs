@@ -142,9 +142,10 @@ pub(crate) async fn list(
         let selection = vulcan_core::resolve_device_permission_profile(&paths, Some(&profile))
             .map_err(|error| RestError::from_message(error.to_string()))?;
         let guard = vulcan_core::ProfilePermissionGuard::new(&paths, selection);
-        let sessions = vulcan_app::hedgedoc::sessions::active_sessions(&paths)
+        let sessions = vulcan_app::integrations::sessions::active_sessions(&paths)
             .map_err(|error| app_error(&error))?
             .into_iter()
+            .filter(|session| session.connector == "hedgedoc")
             .filter(|session| guard.check_read_path(&session.path).is_ok())
             .collect::<Vec<_>>();
         Ok((StatusCode::OK, json!(sessions)))

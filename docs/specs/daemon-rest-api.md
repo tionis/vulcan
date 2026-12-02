@@ -243,8 +243,9 @@ route maps). Responses match `vulcan integration ... --output json`.
 registration's profile:
 
 - `GET /{id}/integrations/hedgedoc/sessions`: the live sessions on the vault's notes, whoever holds
-  them (the daemon or a terminal), among the notes the profile reads: `[{path, note_url, holder,
-  pid, started_unix_ms}]`, as `vulcan hedgedoc sessions --output json`.
+  them (the daemon, a terminal, or an editor), among the notes the profile reads: `[{path,
+  connector, remote_url, holder, pid, started_unix_ms}]`, as `vulcan hedgedoc sessions --output
+  json`.
 - `POST /{id}/integrations/hedgedoc/sessions` with `{note, route?, profile?, duration_seconds?}`:
   starts a session on a bound note on a daemon thread and answers `201 {path, note_url, holder,
   revision}` once it is connected and reconciled, or the reason it could not start (`409` for a

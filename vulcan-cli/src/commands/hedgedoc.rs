@@ -141,8 +141,11 @@ fn list_sessions(cli: &Cli, paths: &VaultPaths) -> Result<(), CliError> {
     use crate::output::print_json;
     use crate::OutputFormat;
 
-    let sessions =
-        vulcan_app::hedgedoc::sessions::active_sessions(paths).map_err(CliError::operation)?;
+    let sessions = vulcan_app::integrations::sessions::active_sessions(paths)
+        .map_err(CliError::operation)?
+        .into_iter()
+        .filter(|session| session.connector == "hedgedoc")
+        .collect::<Vec<_>>();
     if cli.output == OutputFormat::Json {
         return print_json(&sessions);
     }
@@ -152,7 +155,7 @@ fn list_sessions(cli: &Cli, paths: &VaultPaths) -> Result<(), CliError> {
     for session in &sessions {
         println!(
             "{}\t{}\t{} (pid {})",
-            session.path, session.note_url, session.holder, session.pid
+            session.path, session.remote_url, session.holder, session.pid
         );
     }
     Ok(())

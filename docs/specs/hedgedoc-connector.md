@@ -150,7 +150,7 @@ under the registration's permission profile, end when the daemon shuts down (aft
 before the final synchronization), and are not restarted with it.
 
 How live sessions are built: a session claims its note with an OS lock under the vault's
-operational state (`integrations/hedgedoc/sessions/<hash>.lock`, released when the process ends,
+operational state (`integrations/sessions/<hash>.lock`, shared by every connector, released when the process ends,
 even after a crash) beside a JSON record of who holds it; routes probe the lock and skip held
 notes, `sessions` lists records whose locks are held (removing stale ones), and `stop` leaves a
 stop request the session polls every 200 ms, so it works wherever the session runs. Starting
