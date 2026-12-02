@@ -43054,6 +43054,92 @@ authority = "review"
 }
 
 #[test]
+fn hedgedoc_share_holds_a_live_session_until_stopped() {
+    use std::io::{BufRead, BufReader};
+    let server = hedgesync_testserver::TestServer::start();
+    server.add_note("plan", "one\n");
+    let url = server.url().trim_end_matches('/').to_string();
+    let temp = TempDir::new().unwrap();
+    let vault_root = temp.path().join("vault");
+    fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        format!(
+            r#"
+[integrations.hedgedoc.profiles.pad]
+server_url = '{url}'
+cookie_store = false
+
+[integrations.routes.pad]
+connector = "hedgedoc"
+profile = "pad"
+direction = "mirror"
+authority = "review"
+"#
+        ),
+    )
+    .unwrap();
+    fs::write(vault_root.join("Plan.md"), "---\nhedgedoc: plan\n---\n").unwrap();
+    let root = vault_root.to_str().unwrap().to_string();
+    let config_home = temp.path().join("config-home");
+    let vulcan = |args: &[&str]| {
+        Command::cargo_bin("vulcan")
+            .unwrap()
+            .args(["--root", &root, "--output", "json"])
+            .args(args)
+            .env("XDG_CONFIG_HOME", &config_home)
+            .output()
+            .unwrap()
+    };
+    let mut share = std::process::Command::new(assert_cmd::cargo::cargo_bin("vulcan"))
+        .args([
+            "--root", &root, "--output", "json", "hedgedoc", "share", "Plan", "pad",
+        ])
+        .env("XDG_CONFIG_HOME", &config_home)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(share.stdout.take().unwrap()).lines();
+    let started: serde_json::Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+    assert_eq!(started["event"], "started", "{started}");
+    assert_eq!(
+        fs::read_to_string(vault_root.join("Plan.md")).unwrap(),
+        "---\nhedgedoc: plan\n---\none\n"
+    );
+
+    let sessions = vulcan(&["hedgedoc", "sessions"]);
+    let sessions: serde_json::Value = serde_json::from_slice(&sessions.stdout).unwrap();
+    assert_eq!(sessions[0]["path"], "Plan.md", "{sessions}");
+    assert_eq!(sessions[0]["holder"], "cli");
+    // The route leaves the shared note alone.
+    let run = vulcan(&["integration", "run", "pad"]);
+    let run: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert!(run.to_string().contains("live session"), "{run}");
+
+    server.edit("plan", "one\ntwo\n");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !fs::read_to_string(vault_root.join("Plan.md"))
+        .unwrap()
+        .ends_with("one\ntwo\n")
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the remote edit never arrived"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    let stopped = vulcan(&["hedgedoc", "stop", "Plan"]);
+    assert!(stopped.status.success(), "{stopped:?}");
+    assert!(share.wait().unwrap().success());
+    let last: serde_json::Value = serde_json::from_str(&lines.last().unwrap().unwrap()).unwrap();
+    assert_eq!(last["event"], "ended", "{last}");
+    assert_eq!(last["ended"], "stopped");
+    let none = vulcan(&["hedgedoc", "sessions"]);
+    assert_eq!(String::from_utf8_lossy(&none.stdout).trim(), "[]");
+}
+
+#[test]
 fn binding_show_and_doctor_report_hedgedoc_bindings() {
     let temp = TempDir::new().unwrap();
     let vault_root = temp.path().join("vault");

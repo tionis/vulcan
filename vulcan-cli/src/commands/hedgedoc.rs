@@ -106,5 +106,156 @@ pub(crate) fn handle_hedgedoc_command(
             println!("{}", link.note_url);
             Ok(())
         }
+        HedgedocCommand::Share {
+            note,
+            route_name: route,
+            profile,
+            duration,
+        } => {
+            let target = resolve_target(&config, route.as_deref(), profile.as_deref())
+                .map_err(CliError::operation)?;
+            share(cli, paths, &target, note, *duration)
+        }
+        HedgedocCommand::Sessions => list_sessions(cli, paths),
+        HedgedocCommand::Stop { note, wait } => stop_session(cli, paths, note, *wait),
     }
+}
+
+#[cfg(feature = "web")]
+fn list_sessions(cli: &Cli, paths: &VaultPaths) -> Result<(), CliError> {
+    use crate::output::print_json;
+    use crate::OutputFormat;
+
+    let sessions =
+        vulcan_app::hedgedoc::sessions::active_sessions(paths).map_err(CliError::operation)?;
+    if cli.output == OutputFormat::Json {
+        return print_json(&sessions);
+    }
+    if sessions.is_empty() {
+        println!("No live sessions.");
+    }
+    for session in &sessions {
+        println!(
+            "{}\t{}\t{} (pid {})",
+            session.path, session.note_url, session.holder, session.pid
+        );
+    }
+    Ok(())
+}
+
+#[cfg(feature = "web")]
+fn stop_session(cli: &Cli, paths: &VaultPaths, note: &str, wait: u64) -> Result<(), CliError> {
+    use crate::output::print_json;
+    use crate::OutputFormat;
+
+    let report = vulcan_app::hedgedoc::live::stop_session(
+        paths,
+        cli.permissions.as_deref(),
+        note,
+        std::time::Duration::from_secs(wait),
+    )
+    .map_err(CliError::operation)?;
+    if cli.output == OutputFormat::Json {
+        return print_json(&report);
+    }
+    if report.stopped {
+        println!("stopped the live session on {}", report.path);
+        Ok(())
+    } else {
+        Err(CliError::operation(format!(
+            "asked the live session on {} to stop, but it still holds the note after {wait}s",
+            report.path
+        )))
+    }
+}
+
+/// Runs a live session in the foreground: the first Ctrl-C stops it after
+/// sending pending edits, a second drops the connection at once.
+#[cfg(feature = "web")]
+fn share(
+    cli: &Cli,
+    paths: &VaultPaths,
+    target: &vulcan_app::hedgedoc::notes::HedgeDocTarget<'_>,
+    note: &str,
+    duration: Option<u64>,
+) -> Result<(), CliError> {
+    use crate::output::print_json;
+    use crate::OutputFormat;
+    use vulcan_app::hedgedoc::live::{share_note, ShareEvent, ShareRequest, ShareStop};
+
+    let stop = ShareStop::new();
+    {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            runtime.block_on(async {
+                if tokio::signal::ctrl_c().await.is_ok() {
+                    stop.stop();
+                }
+                if tokio::signal::ctrl_c().await.is_ok() {
+                    stop.abort();
+                }
+            });
+        });
+    }
+    if let Some(seconds) = duration {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(seconds));
+            stop.stop();
+        });
+    }
+    let json = cli.output == OutputFormat::Json;
+    let mut on_event = |event: &ShareEvent| {
+        if json {
+            if let Ok(line) = serde_json::to_string(event) {
+                println!("{line}");
+            }
+            return;
+        }
+        match event {
+            ShareEvent::Started { path, note_url, .. } => {
+                println!("sharing {path} at {note_url} (Ctrl-C to stop)");
+            }
+            ShareEvent::Pulled { merged, .. } => println!(
+                "pulled HedgeDoc edits{}",
+                if *merged { ", merged with yours" } else { "" }
+            ),
+            ShareEvent::Pushed { merged, .. } => println!(
+                "sent your edits{}",
+                if *merged { ", merged with others'" } else { "" }
+            ),
+            ShareEvent::Disconnected { message } => {
+                eprintln!("disconnected ({message}); reconnecting");
+            }
+            ShareEvent::Resynced { .. } => println!("reconnected"),
+        }
+    };
+    let summary = share_note(
+        paths,
+        target,
+        &ShareRequest {
+            note,
+            permissions: cli.permissions.as_deref(),
+            holder: "cli",
+        },
+        &stop,
+        &mut on_event,
+    )
+    .map_err(CliError::operation)?;
+    if json {
+        let mut line = serde_json::to_value(&summary).map_err(CliError::operation)?;
+        line["event"] = serde_json::Value::String("ended".into());
+        return print_json(&line);
+    }
+    println!(
+        "{} the live session on {}: {} pull(s), {} push(es)",
+        summary.ended, summary.path, summary.pulled, summary.pushed
+    );
+    Ok(())
 }

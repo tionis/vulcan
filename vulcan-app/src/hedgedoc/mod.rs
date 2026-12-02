@@ -13,9 +13,12 @@
 pub mod bindings;
 #[cfg(feature = "web")]
 mod client;
+#[cfg(feature = "web")]
+pub mod live;
 pub mod migrate;
 #[cfg(feature = "web")]
 pub mod notes;
+pub mod sessions;
 mod state;
 
 #[cfg(feature = "web")]
@@ -481,6 +484,15 @@ fn bound_notes(
                 Some(&url),
                 HedgeDocActionKind::Skipped,
                 Some("HedgeDoc creates its bundled page of this name whenever it is looked up; bind another note"),
+            ));
+            continue;
+        }
+        if sessions::is_held(paths, path) {
+            actions.push(action(
+                path,
+                Some(&url),
+                HedgeDocActionKind::Skipped,
+                Some("a live session holds this note; it syncs there until `vulcan hedgedoc stop`"),
             ));
             continue;
         }
@@ -1331,6 +1343,48 @@ mod tests {
         );
         assert_eq!(kinds(&again), [HedgeDocActionKind::Unchanged]);
         assert!(again.changed_paths().is_empty());
+    }
+
+    #[test]
+    fn routes_skip_a_note_a_live_session_holds() {
+        let (_dir, paths) = vault();
+        let api = MemoryHedgeDoc::default();
+        api.add("plan", "remote\n");
+        write(&paths, "Plan.md", &bound("plan", ""));
+        let claim = sessions::claim(
+            &paths,
+            &sessions::SessionRecord {
+                path: "Plan.md".into(),
+                note_url: format!("{SERVER}/plan"),
+                holder: "cli".into(),
+                pid: std::process::id(),
+                started_unix_ms: 0,
+            },
+        )
+        .unwrap();
+        let report = run(
+            &paths,
+            &api,
+            HedgeDocDirection::Mirror,
+            HedgeDocAuthority::Review,
+            &["Plan.md"],
+        );
+        assert_eq!(kinds(&report), [HedgeDocActionKind::Skipped]);
+        assert!(report.actions[0]
+            .message
+            .as_deref()
+            .unwrap()
+            .contains("live session"));
+        assert_eq!(read(&paths, "Plan.md"), bound("plan", ""));
+        drop(claim);
+        let report = run(
+            &paths,
+            &api,
+            HedgeDocDirection::Mirror,
+            HedgeDocAuthority::Review,
+            &["Plan.md"],
+        );
+        assert_eq!(kinds(&report), [HedgeDocActionKind::Pull]);
     }
 
     #[test]

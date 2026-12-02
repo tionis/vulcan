@@ -7592,12 +7592,17 @@ Examples:
   vulcan hedgedoc create Plan pad
   vulcan hedgedoc create Plan --alias q1-plan --permission limited
   vulcan hedgedoc open Plan --browser
+  vulcan hedgedoc share Plan pad
+  vulcan hedgedoc sessions
+  vulcan hedgedoc stop Plan
 
 Notes bind to HedgeDoc notes with HedgeSync's `hedgedoc` frontmatter property
 (the profile's `property`). `create` publishes an unbound note's body as a new
 HedgeDoc note and writes the binding; given a route, that route's state records
 the pair as in sync. Routes (`vulcan integration run`) keep bound notes in sync
-afterwards. Profiles live under [integrations.hedgedoc.profiles].";
+afterwards. `share` holds a live session on one bound note until Ctrl-C,
+`--duration`, or `hedgedoc stop`; routes skip the note meanwhile. Profiles live
+under [integrations.hedgedoc.profiles].";
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum HedgedocCommand {
@@ -7651,6 +7656,44 @@ pub enum HedgedocCommand {
         profile: Option<String>,
         #[arg(long, help = "Also open it in the default browser")]
         browser: bool,
+    },
+    #[command(
+        about = "Hold a live session on a bound note: edits on either side reach the other within a moment"
+    )]
+    Share {
+        #[arg(help = "Bound note (path, file name, or alias)")]
+        note: String,
+        #[arg(
+            value_name = "ROUTE",
+            help = "HedgeDoc route whose profile to use and whose last sync to merge from"
+        )]
+        route_name: Option<String>,
+        #[arg(
+            long,
+            conflicts_with = "route_name",
+            help = "HedgeDoc profile (when there are several)"
+        )]
+        profile: Option<String>,
+        #[arg(
+            long,
+            value_name = "SECONDS",
+            help = "Stop after this many seconds (default: until Ctrl-C or `hedgedoc stop`)"
+        )]
+        duration: Option<u64>,
+    },
+    #[command(about = "List the live sessions on this vault's notes")]
+    Sessions,
+    #[command(about = "Stop the live session on a note, after it sends its last edits")]
+    Stop {
+        #[arg(help = "Shared note (path, file name, or alias)")]
+        note: String,
+        #[arg(
+            long,
+            value_name = "SECONDS",
+            default_value_t = 10,
+            help = "How long to wait for the session to end"
+        )]
+        wait: u64,
     },
 }
 

@@ -100,6 +100,24 @@ impl HedgeDocClient {
     }
 }
 
+impl HedgeDocClient {
+    /// Opens a realtime session on `note_id`, cancellable through `cancel`
+    /// while it connects and afterwards.
+    ///
+    /// # Errors
+    ///
+    /// When the note cannot be opened (the remote error codes).
+    pub fn open_live(
+        &self,
+        note_id: &str,
+        cancel: hedgesync_core::blocking::CancelHandle,
+    ) -> Result<hedgesync_core::blocking::LiveSession, AppError> {
+        self.client
+            .open_with(note_id, cancel)
+            .map_err(|error| hedgedoc_error(&error))
+    }
+}
+
 impl HedgeDocApi for HedgeDocClient {
     fn identity(&self, note_id: &str) -> Result<RemoteIdentity, AppError> {
         let identity = self

@@ -21472,7 +21472,7 @@
       },
       {
         "about": "Create and open HedgeDoc notes bound to vault notes",
-        "after_help": "Examples:\n  vulcan hedgedoc create Plan pad\n  vulcan hedgedoc create Plan --alias q1-plan --permission limited\n  vulcan hedgedoc open Plan --browser\n\nNotes bind to HedgeDoc notes with HedgeSync's `hedgedoc` frontmatter property\n(the profile's `property`). `create` publishes an unbound note's body as a new\nHedgeDoc note and writes the binding; given a route, that route's state records\nthe pair as in sync. Routes (`vulcan integration run`) keep bound notes in sync\nafterwards. Profiles live under [integrations.hedgedoc.profiles].",
+        "after_help": "Examples:\n  vulcan hedgedoc create Plan pad\n  vulcan hedgedoc create Plan --alias q1-plan --permission limited\n  vulcan hedgedoc open Plan --browser\n  vulcan hedgedoc share Plan pad\n  vulcan hedgedoc sessions\n  vulcan hedgedoc stop Plan\n\nNotes bind to HedgeDoc notes with HedgeSync's `hedgedoc` frontmatter property\n(the profile's `property`). `create` publishes an unbound note's body as a new\nHedgeDoc note and writes the binding; given a route, that route's state records\nthe pair as in sync. Routes (`vulcan integration run`) keep bound notes in sync\nafterwards. `share` holds a live session on one bound note until Ctrl-C,\n`--duration`, or `hedgedoc stop`; routes skip the note meanwhile. Profiles live\nunder [integrations.hedgedoc.profiles].",
         "name": "hedgedoc",
         "options": [],
         "subcommands": [
@@ -21622,6 +21622,92 @@
                 "short": null,
                 "value_names": [
                   "BROWSER"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "Hold a live session on a bound note: edits on either side reach the other within a moment",
+            "name": "share",
+            "options": [
+              {
+                "help": "Bound note (path, file name, or alias)",
+                "id": "note",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "NOTE"
+                ]
+              },
+              {
+                "help": "HedgeDoc route whose profile to use and whose last sync to merge from",
+                "id": "route_name",
+                "long": null,
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "ROUTE"
+                ]
+              },
+              {
+                "help": "HedgeDoc profile (when there are several)",
+                "id": "profile",
+                "long": "profile",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "PROFILE"
+                ]
+              },
+              {
+                "help": "Stop after this many seconds (default: until Ctrl-C or `hedgedoc stop`)",
+                "id": "duration",
+                "long": "duration",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "SECONDS"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "List the live sessions on this vault's notes",
+            "name": "sessions",
+            "options": [],
+            "subcommands": []
+          },
+          {
+            "about": "Stop the live session on a note, after it sends its last edits",
+            "name": "stop",
+            "options": [
+              {
+                "help": "Shared note (path, file name, or alias)",
+                "id": "note",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "NOTE"
+                ]
+              },
+              {
+                "help": "How long to wait for the session to end",
+                "id": "wait",
+                "long": "wait",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "SECONDS"
                 ]
               }
             ],

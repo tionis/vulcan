@@ -141,9 +141,25 @@ reviewed mirror routes as described under "Connector", with the route state in
 `integrations/hedgedoc/<route>.json` recording per HedgeDoc note URL the vault path, the note's
 identity (published name and creation time), and the agreed base. Pulling unbound notes in from the
 history (`import_history`, `import_tags`) and `vulcan hedgedoc create|open` followed on
-2026-12-02, as did `integration binding show` and the doctor's `bindings` section. Remaining: live
-sessions. `integration binding migrate` and routes reading `vulcan.bindings` entries also followed on
-2026-12-02.
+2026-12-02, as did `integration binding show` and the doctor's `bindings` section,
+`integration binding migrate`, routes reading `vulcan.bindings` entries, and live sessions in the
+foreground (`vulcan hedgedoc share|sessions|stop`, `vulcan-app/src/hedgedoc/live.rs`). Remaining:
+daemon jobs to start, stop, and list live sessions.
+
+How live sessions are built: a session claims its note with an OS lock under the vault's
+operational state (`integrations/hedgedoc/sessions/<hash>.lock`, released when the process ends,
+even after a crash) beside a JSON record of who holds it; routes probe the lock and skip held
+notes, `sessions` lists records whose locks are held (removing stale ones), and `stop` leaves a
+stop request the session polls every 200 ms, so it works wherever the session runs. Starting
+reconciles the two sides: equal texts or one empty side need nothing more, different texts merge
+from the route's base (given a route whose state has synced this note at this path), and different
+texts without a base are a `conflict`. Remote events write the remote text under the vault write
+lock when the file still holds the last synced body, otherwise they merge the file's body into the
+session first (`LiveSession::merge(last, body)`); a changed file hash on a tick submits the body the
+same way. Writes are atomic replacements; the index is refreshed incrementally at most every 2
+seconds and when the session ends. Stopping flushes pending operations for up to 5 seconds. The
+session never touches route state: a route's next run finds both sides equal and records the new
+base.
 
 ## Open questions
 
