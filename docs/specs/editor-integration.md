@@ -473,9 +473,14 @@ report holds exactly the expected text. Otherwise it assumes the edit was not ta
 again from the newer buffer. Guessing wrong that way can repeat a passage the client did take
 while the user typed in the same report; the other way could delete someone else's text, so the
 session never guesses that way. Neovim's own handler skips a stale edit but answers `applied:
-true`. A client that applies stale edits at the old positions corrupts its buffer under any server;
-clients that cannot apply versioned edits at all get no sessions (`vulcan.live.start` reports it).
-After 50 refused edits in a row the session stops with an error.
+true`.
+Helix refuses stale edits too (with an "outdated workspace edit" message), so its
+`languages.toml` entry sends `liveEdits = "checked"`. yegappan/lsp (vulcan.vim) applies an edit at
+its positions whatever the version and answers `applied: true`, and its built-in handler cannot be
+replaced. To keep crossings rare for every client, others' edits wait until the buffer has gone
+300 ms without a change; a session merges them as soon as the user pauses. Clients that cannot
+apply versioned edits at all get no sessions (`vulcan.live.start` reports it). After 50 refused
+edits in a row the session stops with an error.
 
 Sessions start on their own unless `editor.live_sessions = false` or the client initializes with
 `liveSessions: false`; `vulcan.live.start` starts one explicitly. `vulcan hedgedoc share`, its

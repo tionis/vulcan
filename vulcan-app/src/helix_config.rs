@@ -832,6 +832,7 @@ mod tests {
         let server = &languages["language-server"]["vulcan"];
         assert_eq!(server["command"].as_str(), Some("vulcan"));
         assert_eq!(server["config"]["showDocument"].as_bool(), Some(true));
+        assert_eq!(server["config"]["liveEdits"].as_str(), Some("checked"));
         let keys = CONFIG_TOML.parse::<toml::Table>().unwrap();
         let bindings = keys["keys"]["normal"]["space"]["v"].as_table().unwrap();
         assert!(bindings["x"]

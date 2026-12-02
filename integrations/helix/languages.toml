@@ -8,9 +8,11 @@ args = ["lsp"]
 required-root-patterns = [".vulcan", ".vulcan.toml", ".obsidian"]
 
 # Sent as initializationOptions. Helix opens documents the server asks it to
-# show (such as a new daily note) without advertising that it can.
+# show (such as a new daily note) without advertising that it can, and
+# refuses edits for a document version it has moved past.
 [language-server.vulcan.config]
 showDocument = true
+liveEdits = "checked"
 # watcher = "own"      # "own", "client", or "off"
 # dataviewJs = "on"    # "off", "static", or "on"; unset follows `vulcan trust`
 

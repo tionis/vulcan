@@ -501,3 +501,33 @@ fn sessions_can_be_turned_off_and_started_or_stopped_by_command() {
     drop(claim);
     client.shutdown();
 }
+
+#[test]
+fn remote_edits_wait_for_a_pause_in_typing() {
+    let vault = vault("a\n", "a\n");
+    let mut client = Client::start(
+        &vault.root,
+        Edits::Checked,
+        &json!({ "liveEdits": "checked" }),
+    );
+    client.open("Plan.md");
+    client.until("the live status", |client| {
+        client.state().as_deref() == Some("live")
+    });
+    vault.server.edit("plan", "a\ntheirs\n");
+    let mut typed = String::from("a\n");
+    for key in ["x", "y", "z", "w", "v", "u", "t", "s"] {
+        typed = format!("{key}{typed}");
+        client.change("Plan.md", &format!("{FRONT}{typed}"));
+        client.pump(Duration::from_millis(100));
+        assert!(
+            !client.text("Plan.md").contains("theirs"),
+            "an edit arrived while typing"
+        );
+    }
+    client.until("the edit after the pause", |client| {
+        client.text("Plan.md") == format!("{FRONT}{typed}theirs\n")
+    });
+    assert_eq!(client.refused, 0, "nothing crossed a keystroke");
+    client.shutdown();
+}

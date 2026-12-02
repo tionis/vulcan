@@ -36,6 +36,11 @@ use vulcan_core::VaultPaths;
 pub(crate) const STATUS_NOTIFICATION: &str = "vulcan/liveSession";
 /// How long a session waits for remote events before looking at the buffer.
 const TICK: Duration = Duration::from_millis(100);
+/// How long the buffer must go unchanged before others' edits are merged
+/// into it: an edit and a keystroke crossing costs a refused edit (and an
+/// error message in Helix), or, in a client that applies edits without
+/// checking versions (yegappan/lsp), text in the wrong place.
+const TYPING_PAUSE: Duration = Duration::from_millis(300);
 /// How long an unconfirmed edit waits for the buffer to show it.
 const CONFIRM_WAIT: Duration = Duration::from_secs(2);
 /// How long the client may take to answer an edit; an unanswered one
@@ -157,6 +162,7 @@ impl LiveHost {
             text: text.to_string(),
             saved: false,
             explicit,
+            typed: Instant::now(),
         };
         let thread = std::thread::Builder::new()
             .name("vulcan-lsp-live".to_string())
@@ -280,6 +286,8 @@ struct Session {
     /// A save not yet recorded.
     saved: bool,
     explicit: bool,
+    /// When the buffer last changed.
+    typed: Instant,
 }
 
 impl Session {
@@ -428,7 +436,9 @@ impl Session {
             }
             let (head, body) = split(live.document(), &self.text);
             if let Some(update) = live.sync(&body)? {
-                if update.received {
+                // Others' edits wait for a pause in typing; the next tick
+                // finds them again (the buffer still differs from them).
+                if update.received && self.typed.elapsed() >= TYPING_PAUSE {
                     self.apply(&mut live, &head, &update.text, &mut pending, &mut refusals);
                 }
             }
@@ -453,6 +463,7 @@ impl Session {
                 Ok(Inbox::Changed { version, text }) => {
                     self.version = version;
                     self.text = text;
+                    self.typed = Instant::now();
                     if let Some(waiting) = pending.take() {
                         if self.text == waiting.expected {
                             confirmed = Some(waiting.target);
