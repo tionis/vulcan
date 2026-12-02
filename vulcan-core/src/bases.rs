@@ -4554,6 +4554,55 @@ SORT file.path ASC"#,
     }
 
     #[test]
+    fn charts_read_the_form_obsidian_writes() {
+        // Obsidian rewrites chart bases with unquoted `aggregate:` keys and
+        // `sort`/`order` entries without the `note.` prefix.
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let root = temp_dir.path();
+        std::fs::create_dir_all(root.join(".vulcan")).unwrap();
+        for (path, contents) in [
+            (
+                "a.md",
+                "---\nname: Lab\ngrade: 1.3\nstate: DONE\nECTS: 6\n---\n",
+            ),
+            (
+                "b.md",
+                "---\nname: Security\ngrade: 2.7\nstate: DONE\nECTS: 5\n---\n",
+            ),
+            (
+                "c.md",
+                "---\nname: Thesis\nstate: NEXT SEMESTER\nECTS: 30\n---\n",
+            ),
+            (
+                "d.md",
+                "---\nname: AI\ngrade: 1.0\nstate: DONE\nECTS: 6\n---\n",
+            ),
+        ] {
+            std::fs::write(root.join(path), contents).unwrap();
+        }
+        std::fs::write(
+            root.join("m.base"),
+            "views:\n  - type: chart-bar\n    name: Grades\n    filters:\n      and:\n        - \"!grade.isEmpty()\"\n    x: note.name\n    y:\n      - note.grade\n    order:\n      - file.name\n      - name\n      - grade\n    aggregate:note.grade: Average\n    sort:\n      - property: grade\n        direction: ASC\n  - type: chart-pie\n    name: ECTS by state\n    x: note.state\n    y:\n      - note.ECTS\n    aggregate:note.ECTS: Sum\n",
+        )
+        .unwrap();
+        let paths = VaultPaths::new(root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let report = evaluate_base_file(&paths, "m.base").expect("base eval should succeed");
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+
+        let grades = &report.views[0].chart.as_ref().unwrap().measures[0];
+        assert_eq!(
+            grades.aggregation,
+            crate::bases_charts::ChartAggregation::Average
+        );
+        assert_eq!(grades.categories, ["AI", "Lab", "Security"]);
+        assert_eq!(grades.series[0].values, [Some(1.0), Some(1.3), Some(2.7)]);
+        let ects = &report.views[1].chart.as_ref().unwrap().measures[0];
+        assert_eq!(ects.categories, ["DONE", "NEXT SEMESTER"]);
+        assert_eq!(ects.series[0].values, [Some(17.0), Some(30.0)]);
+    }
+
+    #[test]
     fn notes_created_from_a_chart_view_take_its_filters() {
         let temp_dir = TempDir::new().expect("temp dir should be created");
         let root = temp_dir.path();
