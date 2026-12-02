@@ -22881,6 +22881,22 @@ fn bases_in_other_folders_resolve_from_embeds_and_the_current_directory() {
         "# Dash\n\n![[charts.base#By status]]\n",
     )
     .expect("dash");
+    let render = || {
+        let html = Command::cargo_bin("vulcan")
+            .expect("binary should build")
+            .arg("--root")
+            .arg(&vault_root)
+            .args(["note", "get", "Notes/Dash.md", "--mode", "html"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        String::from_utf8(html).expect("utf-8 output")
+    };
+    // Before a scan the index cannot find the base by name; say how to fix it.
+    let unindexed = render();
+    assert!(unindexed.contains("run `vulcan scan`"), "{unindexed}");
     run_scan(&vault_root);
 
     let html = Command::cargo_bin("vulcan")

@@ -973,7 +973,13 @@ fn evaluate_base_embed(
         }
         Err(error) => DynamicOutcome::Error {
             title: "Bases error:".to_string(),
-            message: error.to_string(),
+            message: if ctx.paths.vault_root().join(&resolved_path).is_file() {
+                error.to_string()
+            } else {
+                // A base in another folder is found by name through the
+                // index, which may not have seen it yet.
+                format!("{error}; if it is in another folder, run `vulcan scan` so the embed can find it by name")
+            },
         },
     }
 }
