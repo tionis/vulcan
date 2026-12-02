@@ -379,6 +379,14 @@ fn bases_value_for_key(row: &vulcan_core::BasesRow, key: &str) -> Option<Value> 
     }
 }
 
+fn parse_view_options(options: &[String]) -> Result<Vec<vulcan_core::bases::ViewOption>, CliError> {
+    options
+        .iter()
+        .map(|option| vulcan_core::parse_view_option(option))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(CliError::operation)
+}
+
 /// The vault path of a `.base` argument. A vault-relative path wins; a path
 /// relative to the current directory, or an absolute one, inside the vault
 /// is turned into its vault path, as note commands accept.
@@ -489,10 +497,13 @@ pub(crate) fn handle_bases_command(
             sort_desc,
             group_by,
             group_desc,
+            view_type,
+            options,
             dry_run,
             no_commit,
         } => {
             let file = &vault_base_path(paths, file);
+            let options = parse_view_options(options)?;
             crate::selected_permission_guard(cli, paths)?
                 .check_write_path(file)
                 .map_err(CliError::operation)?;
@@ -500,7 +511,8 @@ pub(crate) fn handle_bases_command(
             warn_auto_commit_if_needed(&auto_commit, cli.verbosity());
             let spec = BaseViewSpec {
                 name: Some(name.clone()),
-                view_type: "table".to_string(),
+                view_type: view_type.clone(),
+                options,
                 filters: filters.clone(),
                 sort_by: sort.clone(),
                 sort_descending: *sort_desc,
@@ -590,16 +602,28 @@ pub(crate) fn handle_bases_command(
             sort_desc,
             group_by,
             group_desc,
+            view_type,
+            options,
+            unset,
             dry_run,
             no_commit,
         } => {
             let file = &vault_base_path(paths, file);
+            let set_options = parse_view_options(options)?;
+            let unset_options = unset
+                .iter()
+                .map(|key| vulcan_core::check_view_option_key(key))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(CliError::operation)?;
             crate::selected_permission_guard(cli, paths)?
                 .check_write_path(file)
                 .map_err(CliError::operation)?;
             let auto_commit = AutoCommitPolicy::for_mutation(paths, *no_commit);
             warn_auto_commit_if_needed(&auto_commit, cli.verbosity());
             let patch = BaseViewPatch {
+                set_type: view_type.clone(),
+                set_options,
+                unset_options,
                 add_filters: add_filters.clone(),
                 remove_filters: remove_filters.clone(),
                 set_columns: if column.is_empty() {

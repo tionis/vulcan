@@ -491,10 +491,10 @@ Behavior:
 - A `.base` file may read the vault's calendar and contact sources instead of notes. `source: { type: calendar, config: { from: 2026-12-01, to: 2026-12-31, zone: Europe/Berlin, sources: [team] } }` gives one row per event occurrence (default window: today plus 30 days in the system zone; default sources: every enabled one), with `summary`, `start`, `end`, `all_day`, `location`, `status`, `uid`, `recurrence_id`, `overridden`, and `source`; `file.name` is the summary. `source: { type: contacts }` gives one row per contact with `name`, `email(s)`, `phone(s)`, `organization`, `title`, `birthday` (`YYYY-MM-DD` or `--MM-DD`), `nicknames`, `categories`, `kind`, `uid`, and `source`. View filters, formulas, sorting, and grouping work as for notes. Rows live at `pim://<source>/...`, never in the vault; only sources the profile's `sources` scope names appear, and the report says `non_reproducible: true` because it depends on this device's replicas. Exports and site builds, which must be reproducible, show a notice instead of such an embedded base unless the profile's `sources` scope names the sources explicitly.
 - `vulcan bases create <file.base> [--title <title>] [--dry-run] [--no-commit]`: create a note matching the first view context.
 - `vulcan bases tui <file.base>`: open the interactive Bases TUI.
-- `vulcan bases view-add <file.base> <name> ...`: add a view definition.
+- `vulcan bases view-add <file.base> <name> ...`: add a view definition. `--type` sets the view type (default `table`), and repeatable `--set key=value` writes a plugin option read as YAML, such as `--type chart-bar --set x=note.status --set 'y=[file.name]' --set aggregate:file.name=Count`.
 - `vulcan bases view-delete <file.base> <name> [--dry-run] [--no-commit]`: delete a view.
 - `vulcan bases view-rename <file.base> <old> <new> [--dry-run] [--no-commit]`: rename a view.
-- `vulcan bases view-edit <file.base> <name> ...`: mutate filters, columns, sort, and grouping on an existing view.
+- `vulcan bases view-edit <file.base> <name> ...`: mutate filters, columns, sort, and grouping on an existing view; `--type` changes its type, `--set key=value` sets a plugin option, and `--unset key` removes one. Keys Vulcan reads itself (`name`, `filters`, `sort`, `order`, `groupBy`, `limit`, `formulas`) are refused by `--set` and `--unset`.
 
 Important behavior:
 

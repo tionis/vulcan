@@ -40,6 +40,11 @@ not kept, as with Obsidian's own writes. Rewritten keys use Obsidian's forms:
 `filters: {and: [...]}`, `sort: [{property, direction: ASC|DESC}]`,
 `groupBy: {property, direction}`.
 
+Plugin options are written with `--set key=value` on `view-add` and
+`view-edit` (the value is read as YAML, so `y=[file.name]` is a list) and
+removed with `--unset key`; `--type` sets the view type. They refuse the keys
+Vulcan interprets, which have their own options.
+
 `bases create` reads only the chosen view's filters, so it works the same
 whichever type the view has.
 

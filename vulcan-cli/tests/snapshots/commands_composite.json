@@ -3964,6 +3964,28 @@
                 ]
               },
               {
+                "help": "View type, such as table, cards, or a plugin's (chart-bar, chart)",
+                "id": "view_type",
+                "long": "type",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "VIEW_TYPE"
+                ]
+              },
+              {
+                "help": "Set a plugin option on the view, read as YAML (x=note.status, y=[file.name], aggregate:file.name=Count); repeatable",
+                "id": "options",
+                "long": "set",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "KEY=VALUE"
+                ]
+              },
+              {
                 "help": "Preview the view without writing changes",
                 "id": "dry_run",
                 "long": "dry-run",
@@ -4226,6 +4248,39 @@
                 "short": null,
                 "value_names": [
                   "GROUP_DESC"
+                ]
+              },
+              {
+                "help": "Change the view type",
+                "id": "view_type",
+                "long": "type",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "VIEW_TYPE"
+                ]
+              },
+              {
+                "help": "Set a plugin option on the view, read as YAML (x=note.status, y=[file.name], aggregate:file.name=Count); repeatable",
+                "id": "options",
+                "long": "set",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "KEY=VALUE"
+                ]
+              },
+              {
+                "help": "Remove a plugin option from the view; repeatable",
+                "id": "unset",
+                "long": "unset",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "KEY"
                 ]
               },
               {

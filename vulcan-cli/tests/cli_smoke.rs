@@ -22946,6 +22946,74 @@ fn bases_in_other_folders_resolve_from_embeds_and_the_current_directory() {
 }
 
 #[test]
+fn bases_view_add_writes_a_chart_view_from_options() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan");
+    fs::write(vault_root.join("t.md"), "---\nstatus: open\n---\n").expect("note");
+    fs::write(vault_root.join("c.base"), "views: []\n").expect("base");
+    run_scan(&vault_root);
+    let vulcan = || {
+        let mut command = Command::cargo_bin("vulcan").expect("binary should build");
+        command.arg("--root").arg(&vault_root);
+        command
+    };
+
+    let output = vulcan()
+        .args(["--output", "json", "bases", "view-add", "c.base", "Status"])
+        .args(["--type", "chart-pie", "--set", "x=note.status"])
+        .args([
+            "--set",
+            "y=[file.name]",
+            "--set",
+            "aggregate:file.name=Count",
+        ])
+        .args(["--no-commit"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let json: Value = serde_json::from_slice(&output).expect("json output");
+    assert_eq!(json["eval"]["views"][0]["rendered_as"], "chart");
+    assert_eq!(
+        json["eval"]["views"][0]["chart"]["measures"][0]["series"][0]["values"],
+        serde_json::json!([1.0])
+    );
+
+    vulcan()
+        .args([
+            "bases",
+            "view-edit",
+            "c.base",
+            "Status",
+            "--unset",
+            "aggregate:file.name",
+        ])
+        .args(["--set", "show-percentages=true", "--no-commit"])
+        .assert()
+        .success();
+    let base = fs::read_to_string(vault_root.join("c.base")).expect("base");
+    assert!(base.contains("show-percentages: true"), "{base}");
+    assert!(!base.contains("aggregate:file.name"), "{base}");
+
+    vulcan()
+        .args([
+            "bases",
+            "view-edit",
+            "c.base",
+            "Status",
+            "--set",
+            "filters=x",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(
+            "`filters` is not a plugin option",
+        ));
+}
+
+#[test]
 fn chart_views_report_their_data_and_render_as_charts() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
     let vault_root = temp_dir.path().join("vault");

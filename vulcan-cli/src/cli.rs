@@ -1491,6 +1491,18 @@ pub enum BasesCommand {
         group_by: Option<String>,
         #[arg(long, help = "Group descending instead of ascending")]
         group_desc: bool,
+        #[arg(
+            long = "type",
+            default_value = "table",
+            help = "View type, such as table, cards, or a plugin's (chart-bar, chart)"
+        )]
+        view_type: String,
+        #[arg(
+            long = "set",
+            value_name = "KEY=VALUE",
+            help = "Set a plugin option on the view, read as YAML (x=note.status, y=[file.name], aggregate:file.name=Count); repeatable"
+        )]
+        options: Vec<String>,
         #[arg(long, help = "Preview the view without writing changes")]
         dry_run: bool,
         #[arg(long, help = "Suppress auto-commit for this invocation")]
@@ -1540,6 +1552,20 @@ pub enum BasesCommand {
         group_by: Option<String>,
         #[arg(long, help = "Set group-by direction to descending")]
         group_desc: bool,
+        #[arg(long = "type", help = "Change the view type")]
+        view_type: Option<String>,
+        #[arg(
+            long = "set",
+            value_name = "KEY=VALUE",
+            help = "Set a plugin option on the view, read as YAML (x=note.status, y=[file.name], aggregate:file.name=Count); repeatable"
+        )]
+        options: Vec<String>,
+        #[arg(
+            long = "unset",
+            value_name = "KEY",
+            help = "Remove a plugin option from the view; repeatable"
+        )]
+        unset: Vec<String>,
         #[arg(long, help = "Preview changes without writing")]
         dry_run: bool,
         #[arg(long, help = "Suppress auto-commit for this invocation")]

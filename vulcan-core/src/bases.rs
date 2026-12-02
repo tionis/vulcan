@@ -772,7 +772,13 @@ pub struct BaseViewSpec {
     pub sort_descending: bool,
     pub columns: Vec<String>,
     pub group_by: Option<BaseViewGroupBy>,
+    /// Plugin options written as top-level view keys, such as a chart's `x`
+    /// or `aggregate:file.name`; see [`parse_view_option`].
+    pub options: Vec<ViewOption>,
 }
+
+/// A plugin option on a view: its key and YAML value.
+pub type ViewOption = (String, yaml_serde::Value);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BaseViewGroupBy {
@@ -789,6 +795,38 @@ pub struct BaseViewPatch {
     pub set_sort: Option<Option<String>>,
     pub set_sort_descending: Option<bool>,
     pub set_group_by: Option<Option<BaseViewGroupBy>>,
+    pub set_type: Option<String>,
+    /// Plugin options to set (in order) and to remove.
+    pub set_options: Vec<ViewOption>,
+    pub unset_options: Vec<String>,
+}
+
+/// Parse a `key=value` plugin option for a view. The value is read as YAML,
+/// so `y=[file.name]` is a list and `min-y-override=0` a number; quote it to
+/// keep a string. Keys Vulcan interprets (`name`, `filters`, `sort`, ...)
+/// have their own options and are refused here.
+pub fn parse_view_option(text: &str) -> Result<ViewOption, String> {
+    let (key, value) = text
+        .split_once('=')
+        .ok_or_else(|| format!("view option `{text}` must be written as key=value"))?;
+    let key = check_view_option_key(key)?;
+    let value = yaml_serde::from_str::<yaml_serde::Value>(value)
+        .map_err(|error| format!("view option `{key}` has an unreadable value: {error}"))?;
+    Ok((key, value))
+}
+
+/// A plugin option key, refused when Vulcan interprets it itself.
+pub fn check_view_option_key(key: &str) -> Result<String, String> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Err("view option key must not be empty".to_string());
+    }
+    if key == "type" || is_interpreted_view_key(key) {
+        return Err(format!(
+            "`{key}` is not a plugin option; use the view command's own option for it"
+        ));
+    }
+    Ok(key.to_string())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -955,6 +993,9 @@ fn spec_to_view_yaml(spec: BaseViewSpec) -> yaml_serde::Value {
     if let Some(group_by) = &spec.group_by {
         view.insert(yaml_key("groupBy"), view_group_by_yaml(group_by));
     }
+    for (key, value) in spec.options {
+        view.insert(yaml_key(&key), value);
+    }
     yaml_serde::Value::Mapping(view)
 }
 
@@ -986,6 +1027,15 @@ fn apply_view_patch(view: &mut yaml_serde::Mapping, parsed: &ParsedBaseView, pat
     }
     if let Some(group_by) = patch.set_group_by {
         set_view_key(view, "groupBy", group_by.as_ref().map(view_group_by_yaml));
+    }
+    if let Some(view_type) = patch.set_type {
+        set_view_key(view, "type", Some(yaml_key(&view_type)));
+    }
+    for key in &patch.unset_options {
+        set_view_key(view, key, None);
+    }
+    for (key, value) in patch.set_options {
+        set_view_key(view, &key, Some(value));
     }
 }
 
@@ -4645,5 +4695,56 @@ SORT file.path ASC"#,
         let error = bases_view_rename(&paths, "a.base", "Missing", "B", true)
             .expect_err("rename of a missing view should fail");
         assert!(error.to_string().contains("view not found: Missing"));
+    }
+
+    #[test]
+    fn views_are_added_and_edited_with_plugin_options() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let root = temp_dir.path();
+        std::fs::create_dir_all(root.join(".vulcan")).unwrap();
+        std::fs::write(root.join("t.md"), "---\nstatus: open\n---\n").unwrap();
+        std::fs::write(root.join("c.base"), "views: []\n").unwrap();
+        let paths = VaultPaths::new(root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+
+        let options = [
+            "x=note.status",
+            "y=[file.name]",
+            "aggregate:file.name=Count",
+        ]
+        .map(|option| parse_view_option(option).expect("option should parse"));
+        let report = bases_view_add(
+            &paths,
+            "c.base",
+            BaseViewSpec {
+                name: Some("Status".to_string()),
+                view_type: "chart-bar".to_string(),
+                options: options.to_vec(),
+                ..BaseViewSpec::default()
+            },
+            false,
+        )
+        .expect("add should succeed");
+        let chart = report.eval.views[0].chart.as_ref().expect("a chart");
+        assert_eq!(chart.measures[0].categories, ["open"]);
+
+        let patch = BaseViewPatch {
+            set_type: Some("chart-pie".to_string()),
+            set_options: vec![parse_view_option("ignore-null=false").unwrap()],
+            unset_options: vec!["aggregate:file.name".to_string()],
+            ..BaseViewPatch::default()
+        };
+        bases_view_edit(&paths, "c.base", "Status", patch, false).expect("edit should succeed");
+        let view: yaml_serde::Value =
+            yaml_serde::from_str(&std::fs::read_to_string(root.join("c.base")).unwrap()).unwrap();
+        let view = &view["views"][0];
+        assert_eq!(view["type"], "chart-pie");
+        assert_eq!(view["ignore-null"], false);
+        assert_eq!(view["y"][0], "file.name");
+        assert!(view.get("aggregate:file.name").is_none());
+
+        for refused in ["name=x", "order=[a]", "type=table", "=1", "x"] {
+            assert!(parse_view_option(refused).is_err(), "{refused}");
+        }
     }
 }
