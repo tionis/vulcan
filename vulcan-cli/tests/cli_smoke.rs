@@ -23081,7 +23081,7 @@ fn chart_views_report_their_data_and_render_as_charts() {
 
     let html = run(&["note", "get", "Dash", "--mode", "html"]);
     assert!(
-        html.contains("<figure class=\"bases-chart bases-chart-pie\">"),
+        html.contains("<figure class=\"bases-chart bases-chart-pie\" id=\"vc"),
         "{html}"
     );
     assert!(
@@ -37932,11 +37932,14 @@ fn site_build_draws_embedded_chart_views() {
     let page = fs::read_to_string(vault_root.join(".vulcan/site/public/notes/dash/index.html"))
         .expect("page should be written");
     assert!(
-        page.contains("<figure class=\"bases-chart bases-chart-pie\">"),
+        page.contains("<figure class=\"bases-chart bases-chart-pie\" id=\"vc"),
         "{page}"
     );
     // The slice names its note and, standing for one note, links to its page.
-    assert!(page.contains("<title>open: 1\nt1</title>"), "{page}");
+    assert!(
+        page.contains("<title>open: 1 (50.0%)\nt1</title>"),
+        "{page}"
+    );
     assert!(
         page.contains("<a href=\"/notes/tasks/t1/\"><path"),
         "{page}"

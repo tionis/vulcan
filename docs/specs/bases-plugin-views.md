@@ -99,19 +99,23 @@ Read from the plugin source at tag 1.3.1 (`src/dataCharts/`,
 - line: `null-handling` `"Leave gap"` (default) | `"Fill with 0"`.
 - area: always stacked.
 - scatter: `label-property`.
-- radar: `radar-scale` `shared` (default) | `category`; `show-fill`.
+- radar: `radar-scale` `shared` (default) | `category`; `show-fill`
+  (default true) fills polygons faintly; several measures are told apart by
+  solid, dashed, and dotted outlines.
 - `color-palette`: `auto` (default; unknown names too), `colorful`, `earth`,
   `coastal`, and the sequential `gray`, `blue`, `green`, `yellow`, `purple`,
-  `teal`, `orange`, `pink`, `red`; eight colours each, the plugin's light
-  variants, taken in series order (an ungrouped pie by slice). They come
-  back as `chart.palette`.
+  `teal`, `orange`, `pink`, `red`; eight colours each, taken in series
+  order (an ungrouped pie by slice). The light variants come back as
+  `chart.palette`, the dark ones as `chart.dark_palette`.
 - `group-colors: {version: 1, overrides: {<key>: {type, value}}}`: a colour
   per group, keyed by the plugin's encoded group value (`["String","Work"]`,
-  `["Null"]` for no value). `preset` takes that palette's first colour,
-  `custom` a hex colour. They come back as `chart.series_colors` by series
-  name and win over the palette.
-- Presentation only, kept but not interpreted: `sync-y-axes`,
-  `show-labels`, `show-fill`.
+  `["Null"]` for no value). `preset` takes that palette's first colour
+  (light and dark), `custom` a hex colour (both). They come back as
+  `chart.series_colors` and `chart.dark_series_colors` by series name and
+  win over the palette.
+- `show-labels` (bar and pie, default true): values on bars and slices.
+  Pies are drawn as rings, as the plugin draws them.
+- `sync-y-axes`: every measure's chart shares one value range.
 
 ### Data
 
@@ -178,15 +182,33 @@ view; the rows are still returned.
 ### 4.1 `chart-ai` (stored ECharts option)
 
 The view's `echarts-option` mapping is drawn as stored, as the plugin draws
-it: the base's rows are not used. Read: `series` of one type, `bar`, `line`
-(`areaStyle` makes it an area), `pie`, or `scatter`; categories from the
-category axis's `data` (a `yAxis` of type `category` makes bars horizontal);
-values as numbers, `{value}` objects, or `null`; pie slices `{name, value}`;
-scatter points `[x, y]`; `stack` on any series stacks; the value axis's
-`name`, `min`, and `max`; `color` (a list) as the palette and a series' or
-slice's `itemStyle.color`. A `dataset`, series of mixed types, or other
-series types are not drawn (table and `info`). A view without
-`echarts-option` warns and shows no chart.
+it: the base's rows are not used. Read:
+
+- `series` of one type, `bar`, `line` (`areaStyle` makes it an area),
+  `pie`, `scatter`/`effectScatter`, or `radar`; or bars with `line` series
+  over them (drawn on the same value axis).
+- Data from each series' `data` (numbers, `{value}` objects, `null`,
+  `[category, value]` pairs; pie slices `{name, value}`; scatter `[x, y]`
+  or `{value: [x, y], name}`; radar polygons `{name, value: [...]}` over
+  `radar.indicator` names), or from a `dataset`: `source` as rows with a
+  header row, as objects, or as columns, with `dimensions` and each series'
+  `encode` (`x`/`y`, `itemName`/`value`); without `encode`, the first
+  column is the category and series take the next columns in order.
+- Categories from the category axis's `data`; a `yAxis` of type `category`
+  makes bars horizontal.
+- `stack` on any series stacks; the value axis's `name`, `min`, and `max`.
+- Colours: `color` (a list) as the palette, else ECharts' default colours;
+  a series', slice's, or polygon's `itemStyle.color`.
+- Presentation: `label.show` (values), `smooth` (a monotone curve), `step`,
+  `showSymbol: false`, `lineStyle.width`, `areaStyle.opacity`, `barWidth`
+  as a percentage, a pie `radius` pair with an inner radius (a ring),
+  `markLine` values (`yAxis`/`xAxis`, with `name` and `lineStyle`) as
+  reference lines, `legend.show: false`.
+
+Other series types, other mixes, dataset transforms, and radar indicator
+maxima (radars scale to their data) are not drawn as ECharts would (other
+types and transforms: table and `info`). A view without `echarts-option`
+warns and shows no chart.
 
 ### 4.2 Charts for Bases 0.9.x (`chart`)
 
@@ -206,16 +228,25 @@ Read from the plugin source at 0.9.2 (`src/ui/chart/`).
   no number is a gap.
 - `seriesBy` (only with `sum`): series by that property's value, `No value`
   when empty. Without it each chart has one series named after its measure.
-- `chartType`: `bar` (default) or `line`; `line` with `lineArea` `fill` or
-  `gradient` is an area chart. Bars are always grouped.
+- `chartType`: `bar` (default) or `line`; `line` with `lineArea` `fill`
+  (opacity 0.25) or `gradient` (fading to the baseline) is an area chart.
+  Bars are always grouped and areas overlap; neither stacks.
 - `yMin` (missing or unreadable: 0) and `yMax` (missing: the data).
 - `colors`: CSS colours in series order; `var(--color-red)` and the other
-  Obsidian theme colours as the default light theme draws them. Without it,
-  one series takes the accent colour and several the theme's red, orange,
-  yellow, green, cyan, blue, purple, pink.
-- Presentation only, kept but not interpreted: `barWidth`, `lineSmooth`,
-  `lineWidth`, `showPoints`, `connectZeros`, `showLabels`, grid line, axis
-  label, legend, and reference line options.
+  Obsidian theme colours as the default theme draws them, light and dark.
+  Without it, one series takes the accent colour and several the theme's
+  red, orange, yellow, green, cyan, blue, purple, pink.
+- Presentation, with the plugin's defaults: `barWidth` (50, percent of the
+  category's room), `lineSmooth` (`linear`, `bump`, `natural`, `monotone`,
+  `step`, `stepbefore`, `stepafter`), `lineWidth` (1), `showPoints` (off),
+  `connectZeros` (off: a zero breaks the line, as a gap does), `showLabels`
+  (values, off), `showLegend` (off) and `legendPosition` (its side: top,
+  right, bottom, left), `showXLabels`/`showYLabels` (on), `rotateXLabels`
+  (0), `showXLine` (off) and `showYLine` (on) with their `…LineWidth` and
+  `…LineStyle` (`solid`, `dashed`, `dotted`), and one reference line
+  (`referenceLineValue`, `…Name`, `…Color` (default the theme's error
+  red), `…Style` (`dashed`), `…Width` (1)). The legend's alignment along
+  its side is not kept.
 
 ### 4.3 Agate 0.7.x (`agate`, Vega-Lite)
 
@@ -249,12 +280,24 @@ is not drawn (table and `info`).
 
 - HTML (`note get --mode html`, embedded `![[x.base#View]]`, static sites
   and exports): a server-side SVG written by Vulcan (bar, stacked and
-  percent bar, horizontal bar, line, area, pie, scatter, radar) in the
-  chart's palette. Every mark's tooltip gives its value and names the notes
-  behind it (five, then a count); a mark that stands for one note links to
-  it where the page knows the note's URL (static sites). The plugins open a
-  list of the notes on click instead, which a static page cannot. No chart
-  library is vendored and no script runs, so pages stay static and portable.
+  percent bar, horizontal bar, line, area, ring and pie, scatter, radar,
+  and lines over bars) with the presentation the view sets (`chart.style`:
+  value labels, bar width, curves, line width, points, legend placement,
+  axis labels, grid lines, reference lines, synced ranges) and rounded axis
+  ticks.
+- Colours: the chart's palette. Text, grid lines, and slice borders take
+  the page's theme colours where it has them (`--text-normal`/`--text`,
+  `--text-muted`/`--muted`, `--background-modifier-border`/`--border-strong`,
+  `--background-primary`/`--bg`), and series take their dark colours under
+  a dark theme (`html[data-theme=dark]`, as Vulcan's site sets it, or
+  Obsidian's `.theme-dark`).
+- Notes: every mark's tooltip gives its value and names the notes behind
+  it (five, then a count). Where the page knows notes' URLs (static sites),
+  a mark that stands for one note links to it, and a mark that stands for
+  several links to a list of them under the chart, which CSS `:target`
+  shows; elsewhere the list names them without links.
+- No chart library is vendored and no script runs, so pages stay static
+  and portable.
 - Markdown, the CLI, and the TUI: a text chart with Unicode bars per category
   and series (line and area charts first show a sparkline per series;
   scatter charts plot their points on a character grid), followed by the

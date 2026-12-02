@@ -1225,6 +1225,9 @@ mod tests {
             palette: Vec::new(),
             series_colors: std::collections::BTreeMap::new(),
             horizontal: false,
+            dark_palette: Vec::new(),
+            dark_series_colors: std::collections::BTreeMap::new(),
+            style: vulcan_core::bases_charts::ChartStyle::default(),
             measures: vec![BasesChartMeasure {
                 property: "note.rating".to_string(),
                 display_name: "Rating".to_string(),
@@ -1235,6 +1238,7 @@ mod tests {
                     values: vec![Some(4.0), Some(2.0)],
                     points: Vec::new(),
                     paths: Vec::new(),
+                    kind: None,
                 }],
             }],
         });

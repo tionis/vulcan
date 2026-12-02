@@ -150,9 +150,33 @@ pub struct BasesChart {
     /// Bars drawn left to right, categories down the side.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub horizontal: bool,
+    /// The palette's colours for dark backgrounds, lined up with
+    /// `palette`; empty when they are the same.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dark_palette: Vec<String>,
+    /// `series_colors` for dark backgrounds, where they differ.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dark_series_colors: BTreeMap<String, String>,
+    /// How the chart is drawn, as the view sets it.
+    #[serde(default, skip_serializing_if = "ChartStyle::is_default")]
+    pub style: ChartStyle,
 }
 
 impl BasesChart {
+    /// The colour of the series (or pie slice) at `index` named `name` on a
+    /// dark background, when it differs from [`Self::series_color`].
+    #[must_use]
+    pub fn dark_series_color(&self, index: usize, name: &str) -> Option<&str> {
+        let dark = if let Some(color) = self.dark_series_colors.get(name) {
+            color.as_str()
+        } else if self.series_colors.contains_key(name) || self.dark_palette.is_empty() {
+            return None;
+        } else {
+            &self.dark_palette[index % self.dark_palette.len()]
+        };
+        (dark != self.series_color(index, name)).then_some(dark)
+    }
+
     /// The colour of the series (or pie slice) at `index` named `name`.
     #[must_use]
     pub fn series_color(&self, index: usize, name: &str) -> &str {
@@ -165,6 +189,159 @@ impl BasesChart {
             &self.palette[index % self.palette.len()]
         }
     }
+}
+
+/// How a chart is drawn: the plugins' presentation settings that Vulcan
+/// draws. Every field's default is the plain chart.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct ChartStyle {
+    /// Values written on bars, points, and pie slices.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub value_labels: bool,
+    /// A pie drawn as a ring.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub donut: bool,
+    /// Bar thickness as a share of its category's room (0.05 to 1); unset
+    /// is 0.8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bar_width: Option<f64>,
+    #[serde(default, skip_serializing_if = "ChartCurve::is_linear")]
+    pub curve: ChartCurve,
+    /// Line thickness in pixels; unset is 2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_width: Option<f64>,
+    /// Lines and areas: no dot at each value.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_points: bool,
+    /// Lines: a zero breaks the line, as a gap does (Charts for Bases).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub zero_breaks_line: bool,
+    /// Areas: fill opacity; unset is 0.55.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area_opacity: Option<f64>,
+    /// Areas: the fill fades towards the baseline.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub area_gradient: bool,
+    /// Radar: outlines only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_radar_fill: bool,
+    #[serde(default, skip_serializing_if = "ChartLegend::is_auto")]
+    pub legend: ChartLegend,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_x_labels: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_y_labels: bool,
+    /// X labels turned by this many degrees (negative: counter-clockwise);
+    /// unset turns long or crowded labels by -35.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotate_x_labels: Option<f64>,
+    /// Lines across the plot at the value-axis ticks; unset is thin solid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_grid: Option<GridLine>,
+    /// Lines along the plot at each category; unset is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category_grid: Option<GridLine>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference_lines: Vec<ReferenceLine>,
+    /// Every measure's chart shares one value range.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sync_y: bool,
+}
+
+impl ChartStyle {
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// How a line passes through its values.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChartCurve {
+    #[default]
+    Linear,
+    /// Smooth, never overshooting a value.
+    Monotone,
+    /// Smooth through every value (a natural cubic spline).
+    Natural,
+    /// Smooth, level at each value.
+    Bump,
+    /// Steps halfway between values.
+    Step,
+    /// Steps at each value, before it.
+    StepBefore,
+    /// Steps at each value, after it.
+    StepAfter,
+}
+
+impl ChartCurve {
+    #[must_use]
+    pub fn is_linear(&self) -> bool {
+        *self == Self::Linear
+    }
+}
+
+/// Where a chart's legend goes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChartLegend {
+    /// Below the chart when it has several series.
+    #[default]
+    Auto,
+    Hidden,
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+impl ChartLegend {
+    #[must_use]
+    pub fn is_auto(&self) -> bool {
+        *self == Self::Auto
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineDash {
+    #[default]
+    Solid,
+    Dashed,
+    Dotted,
+}
+
+impl LineDash {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        match text {
+            "solid" => Some(Self::Solid),
+            "dashed" => Some(Self::Dashed),
+            "dotted" => Some(Self::Dotted),
+            _ => None,
+        }
+    }
+}
+
+/// A grid line's look; a hidden grid is `width: 0`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct GridLine {
+    pub width: f64,
+    pub dash: LineDash,
+}
+
+/// A line drawn across the plot at a value.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ReferenceLine {
+    pub value: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Unset is the theme's error red.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    pub dash: LineDash,
+    pub width: f64,
 }
 
 /// Series colours when a chart sets none.
@@ -192,7 +369,7 @@ pub struct BasesChartMeasure {
     pub series: Vec<BasesChartSeries>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct BasesChartSeries {
     pub name: String,
     /// One value per category; `None` where the series has no value.
@@ -203,6 +380,9 @@ pub struct BasesChartSeries {
     /// The notes behind each value, lined up with `values`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<Vec<String>>,
+    /// Drawn as this kind over the chart's own (a line over bars).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ChartKind>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -318,7 +498,7 @@ fn optional_number(config: &Map<String, Value>, key: &str) -> Result<Option<f64>
         .ok_or_else(|| format!("`{key}` must be a number, found `{text}`"))
 }
 
-fn config_bool(config: &Map<String, Value>, key: &str, default: bool) -> bool {
+pub(crate) fn config_bool(config: &Map<String, Value>, key: &str, default: bool) -> bool {
     config.get(key).and_then(Value::as_bool).unwrap_or(default)
 }
 
@@ -407,6 +587,9 @@ pub(crate) struct ChartSpec {
     pub category_order: CategoryOrder,
     pub palette: Vec<String>,
     pub series_colors: BTreeMap<String, String>,
+    pub dark_palette: Vec<String>,
+    pub dark_series_colors: BTreeMap<String, String>,
+    pub style: ChartStyle,
 }
 
 impl ChartSpec {
@@ -439,6 +622,9 @@ impl ChartSpec {
             category_order: CategoryOrder::Natural,
             palette: Vec::new(),
             series_colors: BTreeMap::new(),
+            dark_palette: Vec::new(),
+            dark_series_colors: BTreeMap::new(),
+            style: ChartStyle::default(),
         }
     }
 }
@@ -510,11 +696,19 @@ pub(crate) fn chart_views_spec(
             .unwrap_or("shared")
             .to_string()
     });
-    spec.palette = crate::bases_chart_plugins::chart_views_palette(
+    (spec.palette, spec.dark_palette) = crate::bases_chart_plugins::chart_views_palette(
         config.get("color-palette").and_then(Value::as_str),
     );
-    spec.series_colors =
+    (spec.series_colors, spec.dark_series_colors) =
         crate::bases_chart_plugins::chart_views_group_colors(config.get("group-colors"));
+    // As the plugin draws: values on bars and slices, pies as rings, filled
+    // radars; each measure's chart has its own range unless synced.
+    spec.style.value_labels =
+        matches!(kind, ChartKind::Bar | ChartKind::Pie) && config_bool(config, "show-labels", true);
+    spec.style.donut = kind == ChartKind::Pie;
+    spec.style.hide_radar_fill =
+        kind == ChartKind::Radar && !config_bool(config, "show-fill", true);
+    spec.style.sync_y = config_bool(config, "sync-y-axes", false);
     Some(spec)
 }
 
@@ -656,6 +850,9 @@ fn compute_chart(
         palette: spec.palette.clone(),
         series_colors: spec.series_colors.clone(),
         horizontal: spec.horizontal,
+        dark_palette: spec.dark_palette.clone(),
+        dark_series_colors: spec.dark_series_colors.clone(),
+        style: spec.style.clone(),
     }
 }
 
@@ -834,6 +1031,7 @@ fn category_measure(
                     .iter()
                     .map(|category| bucket(category).map_or_default(|bucket| bucket.paths.clone()))
                     .collect(),
+                kind: None,
             }
         })
         .collect();
@@ -898,6 +1096,7 @@ fn scatter_measure(
             values: Vec::new(),
             points: Vec::new(),
             paths: Vec::new(),
+            kind: None,
         })
         .collect();
     let number = |value: &Value| {
@@ -1638,6 +1837,38 @@ mod tests {
         let mut labels = vec!["a".to_string(), "b".to_string(), "a".to_string()];
         dedupe_labels(&mut labels);
         assert_eq!(labels, ["a", "b", "a (2)"]);
+    }
+
+    #[test]
+    fn chart_views_draw_values_rings_and_dark_colors_by_default() {
+        let read = |kind: ChartKind, config: serde_json::Value| {
+            let Value::Object(config) = config else {
+                unreachable!()
+            };
+            chart_views_spec(kind, &config, &[], &mut |_, _| {}).expect("spec")
+        };
+        let bar = read(
+            ChartKind::Bar,
+            serde_json::json!({"x": "note.a", "y": ["note.b"]}),
+        );
+        assert!(
+            bar.style.value_labels,
+            "bar values are shown unless turned off"
+        );
+        assert!(!bar.style.donut && !bar.style.sync_y);
+        assert_eq!(bar.dark_palette[0], "#8BA9C3");
+        let pie = read(
+            ChartKind::Pie,
+            serde_json::json!({"x": "note.a", "show-labels": false}),
+        );
+        assert!(pie.style.donut && !pie.style.value_labels);
+        let radar = read(
+            ChartKind::Radar,
+            serde_json::json!({"x": "note.a", "show-fill": false, "sync-y-axes": true}),
+        );
+        assert!(radar.style.hide_radar_fill && radar.style.sync_y);
+        let line = read(ChartKind::Line, serde_json::json!({"x": "note.a"}));
+        assert!(!line.style.value_labels);
     }
 
     #[test]

@@ -14,8 +14,9 @@
 
 use crate::bases_charts::{
     chart_views_spec, value_text, BasesChart, BasesChartMeasure, BasesChartPoint, BasesChartSeries,
-    BasesChartX, CategoryOrder, ChartAggregation, ChartAxis, ChartDateUnit, ChartKind, ChartLayout,
-    ChartSpec, MeasureSpec, SeriesSource,
+    BasesChartX, CategoryOrder, ChartAggregation, ChartAxis, ChartCurve, ChartDateUnit, ChartKind,
+    ChartLayout, ChartLegend, ChartSpec, ChartStyle, GridLine, LineDash, MeasureSpec,
+    ReferenceLine, SeriesSource,
 };
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -113,108 +114,64 @@ pub(crate) fn plan_chart(
 
 // ── Bases Chart Views: palettes ──────────────────────────────────────────────
 
-/// Bases Chart Views' palettes, light variants, in the plugin's order.
-const CHART_VIEWS_PALETTES: [(&str, [&str; 8]); 13] = [
-    (
-        "auto",
-        [
-            "#6B8EAD", "#88A28A", "#C0A269", "#BA8774", "#9C8AA5", "#74A29E", "#B68D9B", "#9B958B",
-        ],
-    ),
-    (
-        "colorful",
-        [
-            "#5785B1", "#6D9875", "#B99A4F", "#C27A62", "#A17FB1", "#5A9F9A", "#BF829A", "#BD6E69",
-        ],
-    ),
-    (
-        "earth",
-        [
-            "#B37660", "#858B5E", "#B19550", "#8C7060", "#7B987C", "#A36B58", "#9C8C79", "#9A7C85",
-        ],
-    ),
-    (
-        "coastal",
-        [
-            "#476C89", "#5D9795", "#B2A078", "#7197B6", "#7F9F8E", "#7D889D", "#B68E7C", "#8A9DA8",
-        ],
-    ),
-    (
-        "gray",
-        [
-            "#70706D", "#7E7E7B", "#8D8D89", "#9B9B97", "#A9A9A6", "#B7B7B4", "#C6C6C2", "#D4D4D0",
-        ],
-    ),
-    (
-        "blue",
-        [
-            "#5E86AC", "#6D92B4", "#7D9DBC", "#8CA9C4", "#9CB5CD", "#ABC1D5", "#BBCCDD", "#CAD8E5",
-        ],
-    ),
-    (
-        "green",
-        [
-            "#5E9673", "#6DA080", "#7CAA8D", "#8BB49A", "#99BFA7", "#A8C9B4", "#B7D3C1", "#C6DDCE",
-        ],
-    ),
-    (
-        "yellow",
-        [
-            "#C4A351", "#C9AB5F", "#CEB46E", "#D3BC7C", "#D9C48B", "#DECC99", "#E3D5A8", "#E8DDB6",
-        ],
-    ),
-    (
-        "purple",
-        [
-            "#9B7DB4", "#A489BB", "#AE95C3", "#B7A1CA", "#C1ACD1", "#CAB8D8", "#D4C4E0", "#DDD0E7",
-        ],
-    ),
-    (
-        "teal",
-        [
-            "#5E9C9B", "#6DA5A4", "#7BAFAD", "#8AB8B6", "#98C2C0", "#A7CBC9", "#B5D5D2", "#C4DEDB",
-        ],
-    ),
-    (
-        "orange",
-        [
-            "#CA8B60", "#CF956D", "#D39E7A", "#D8A887", "#DCB293", "#E1BCA0", "#E5C5AD", "#EACFBA",
-        ],
-    ),
-    (
-        "pink",
-        [
-            "#BA7F9B", "#C08AA4", "#C796AD", "#CDA1B6", "#D3ACBF", "#D9B7C8", "#E0C3D1", "#E6CEDA",
-        ],
-    ),
-    (
-        "red",
-        [
-            "#C17B73", "#C7867F", "#CC928B", "#D29D97", "#D7A9A3", "#DDB4AF", "#E2C0BB", "#E8CBC7",
-        ],
-    ),
+/// Bases Chart Views' palettes in the plugin's order: light, then dark.
+#[rustfmt::skip]
+const CHART_VIEWS_PALETTES: [(&str, [&str; 8], [&str; 8]); 13] = [
+    ("auto", ["#6B8EAD", "#88A28A", "#C0A269", "#BA8774", "#9C8AA5", "#74A29E", "#B68D9B", "#9B958B"],
+        ["#8BA9C3", "#A0B69E", "#CCB47E", "#CC9A87", "#B2A0BB", "#91B8B3", "#C5A1AE", "#ADA79D"]),
+    ("colorful", ["#5785B1", "#6D9875", "#B99A4F", "#C27A62", "#A17FB1", "#5A9F9A", "#BF829A", "#BD6E69"],
+        ["#88B0D2", "#9BBDA0", "#D0B575", "#D6A08A", "#BCA0C9", "#8DBFB9", "#D1A2B4", "#D59B96"]),
+    ("earth", ["#B37660", "#858B5E", "#B19550", "#8C7060", "#7B987C", "#A36B58", "#9C8C79", "#9A7C85"],
+        ["#CEA08B", "#AFB184", "#CEB77D", "#B49B88", "#A3B8A0", "#C6937D", "#BDB09C", "#BCA0A7"]),
+    ("coastal", ["#476C89", "#5D9795", "#B2A078", "#7197B6", "#7F9F8E", "#7D889D", "#B68E7C", "#8A9DA8"],
+        ["#83A5C0", "#8CBAB6", "#CFBF99", "#9AB8D0", "#A2BDAC", "#A2AEC2", "#CFAD98", "#ADBFC9"]),
+    ("gray", ["#70706D", "#7E7E7B", "#8D8D89", "#9B9B97", "#A9A9A6", "#B7B7B4", "#C6C6C2", "#D4D4D0"],
+        ["#ACACAC", "#A3A3A3", "#9A9A9A", "#919191", "#888888", "#808080", "#777777", "#6E6E6E"]),
+    ("blue", ["#5E86AC", "#6D92B4", "#7D9DBC", "#8CA9C4", "#9CB5CD", "#ABC1D5", "#BBCCDD", "#CAD8E5"],
+        ["#90AFC8", "#84A6C2", "#789EBD", "#6C95B7", "#608CB1", "#5484AB", "#4E7B9F", "#487193"]),
+    ("green", ["#5E9673", "#6DA080", "#7CAA8D", "#8BB49A", "#99BFA7", "#A8C9B4", "#B7D3C1", "#C6DDCE"],
+        ["#97C1A8", "#8CBA9F", "#81B395", "#76AD8C", "#6BA682", "#609F79", "#599471", "#528968"]),
+    ("yellow", ["#C4A351", "#C9AB5F", "#CEB46E", "#D3BC7C", "#D9C48B", "#DECC99", "#E3D5A8", "#E8DDB6"],
+        ["#D4BD84", "#CFB677", "#CBAF6A", "#C6A85D", "#C1A150", "#BD9A42", "#AF8F3E", "#A28439"]),
+    ("purple", ["#9B7DB4", "#A489BB", "#AE95C3", "#B7A1CA", "#C1ACD1", "#CAB8D8", "#D4C4E0", "#DDD0E7"],
+        ["#BCA8CB", "#B49DC4", "#AB92BD", "#A387B7", "#9A7BB0", "#9270A9", "#8965A3", "#805C9A"]),
+    ("teal", ["#5E9C9B", "#6DA5A4", "#7BAFAD", "#8AB8B6", "#98C2C0", "#A7CBC9", "#B5D5D2", "#C4DEDB"],
+        ["#93C5C4", "#88BFBE", "#7CB8B7", "#70B2B1", "#65ACAB", "#59A6A4", "#539A99", "#4D8F8D"]),
+    ("orange", ["#CA8B60", "#CF956D", "#D39E7A", "#D8A887", "#DCB293", "#E1BCA0", "#E5C5AD", "#EACFBA"],
+        ["#CDA58B", "#C89C7E", "#C39272", "#BD8965", "#B87F59", "#B2754D", "#A66D47", "#9A6542"]),
+    ("pink", ["#BA7F9B", "#C08AA4", "#C796AD", "#CDA1B6", "#D3ACBF", "#D9B7C8", "#E0C3D1", "#E6CEDA"],
+        ["#CAA1B4", "#C496AB", "#BD8AA1", "#B77F98", "#B1748F", "#AA6886", "#A45D7D", "#995674"]),
+    ("red", ["#C17B73", "#C7867F", "#CC928B", "#D29D97", "#D7A9A3", "#DDB4AF", "#E2C0BB", "#E8CBC7"],
+        ["#D29F9B", "#CC948E", "#C78882", "#C17C76", "#BC7069", "#B6655D", "#B15951", "#A5524A"]),
 ];
 
-/// The colours of a `color-palette`; an unknown or missing one is `auto`.
-pub(crate) fn chart_views_palette(name: Option<&str>) -> Vec<String> {
-    let colors = CHART_VIEWS_PALETTES
+/// The light and dark colours of a `color-palette`; an unknown or missing
+/// one is `auto`.
+pub(crate) fn chart_views_palette(name: Option<&str>) -> (Vec<String>, Vec<String>) {
+    let (_, light, dark) = CHART_VIEWS_PALETTES
         .iter()
-        .find(|(id, _)| Some(*id) == name)
-        .unwrap_or(&CHART_VIEWS_PALETTES[0])
-        .1;
+        .find(|(id, _, _)| Some(*id) == name)
+        .unwrap_or(&CHART_VIEWS_PALETTES[0]);
+    (strings(light), strings(dark))
+}
+
+fn strings(colors: &[&str]) -> Vec<String> {
     colors.iter().map(|color| (*color).to_string()).collect()
 }
 
 /// `group-colors` overrides by series name. Keys are the plugin's encoded
 /// group values (`["String","Work"]`, `["Null"]`); a value is a palette
-/// (its first colour) or a custom `#RRGGBB`.
-pub(crate) fn chart_views_group_colors(value: Option<&Value>) -> BTreeMap<String, String> {
+/// (its first colour, light and dark) or a custom `#RRGGBB` (both).
+pub(crate) fn chart_views_group_colors(
+    value: Option<&Value>,
+) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
     let mut colors = BTreeMap::new();
+    let mut dark_colors = BTreeMap::new();
     let Some(overrides) = value
         .and_then(|value| value.get("overrides"))
         .and_then(Value::as_object)
     else {
-        return colors;
+        return (colors, dark_colors);
     };
     for (key, color) in overrides {
         let Some(name) = group_color_name(key) else {
@@ -226,16 +183,19 @@ pub(crate) fn chart_views_group_colors(value: Option<&Value>) -> BTreeMap<String
         ) {
             (Some("preset"), Some(palette)) => CHART_VIEWS_PALETTES
                 .iter()
-                .find(|(id, _)| *id == palette)
-                .map(|(_, colors)| colors[0].to_string()),
-            (Some("custom"), Some(hex)) => safe_color(hex),
+                .find(|(id, _, _)| *id == palette)
+                .map(|(_, light, dark)| (light[0].to_string(), Some(dark[0].to_string()))),
+            (Some("custom"), Some(hex)) => safe_color(hex).map(|color| (color, None)),
             _ => None,
         };
-        if let Some(color) = color {
+        if let Some((color, dark)) = color {
+            if let Some(dark) = dark {
+                dark_colors.insert(name.clone(), dark);
+            }
             colors.insert(name, color);
         }
     }
-    colors
+    (colors, dark_colors)
 }
 
 /// The series name a `group-colors` key stands for.
@@ -259,16 +219,17 @@ fn group_color_name(key: &str) -> Option<String> {
 
 /// Obsidian's default (light) theme colours, for the CSS variables Charts for
 /// Bases colours with.
-const OBSIDIAN_COLORS: [(&str, &str); 9] = [
-    ("--color-red", "#e93147"),
-    ("--color-orange", "#ec7500"),
-    ("--color-yellow", "#e0ac00"),
-    ("--color-green", "#08b94e"),
-    ("--color-cyan", "#00bfbc"),
-    ("--color-blue", "#086ddd"),
-    ("--color-purple", "#7852ee"),
-    ("--color-pink", "#d53984"),
-    ("--interactive-accent", "#8a5cf5"),
+const OBSIDIAN_COLORS: [(&str, &str, &str); 10] = [
+    ("--color-red", "#e93147", "#fb464c"),
+    ("--color-orange", "#ec7500", "#e9973f"),
+    ("--color-yellow", "#e0ac00", "#e0de71"),
+    ("--color-green", "#08b94e", "#44cf6e"),
+    ("--color-cyan", "#00bfbc", "#53dfdd"),
+    ("--color-blue", "#086ddd", "#027aff"),
+    ("--color-purple", "#7852ee", "#a882ff"),
+    ("--color-pink", "#d53984", "#fa99cd"),
+    ("--interactive-accent", "#8a5cf5", "#8a5cf5"),
+    ("--text-error", "#e93147", "#fb464c"),
 ];
 
 /// A property id from a Charts for Bases key, which may omit `note.`.
@@ -340,7 +301,7 @@ pub(crate) fn charts_for_bases_spec(config: &Map<String, Value>, columns: &[Stri
     spec.explode_lists = false;
     spec.loose_numbers = true;
     spec.missing_x_is_file_name = true;
-    let colors: Vec<String> =
+    let colors: Vec<(String, String)> =
         config
             .get("colors")
             .and_then(Value::as_array)
@@ -351,7 +312,7 @@ pub(crate) fn charts_for_bases_spec(config: &Map<String, Value>, columns: &[Stri
                     .filter_map(css_color)
                     .collect()
             });
-    spec.palette = if colors.is_empty() {
+    let colors = if colors.is_empty() {
         let accent = matches!(spec.series, SeriesSource::Measure) && spec.measures.len() <= 1;
         let names: &[&str] = if accent {
             &["--interactive-accent"]
@@ -374,19 +335,101 @@ pub(crate) fn charts_for_bases_spec(config: &Map<String, Value>, columns: &[Stri
     } else {
         colors
     };
+    (spec.palette, spec.dark_palette) = colors.into_iter().unzip();
+    charts_for_bases_style(&mut spec.style, kind, &text, config);
     spec
 }
 
-fn obsidian_color(name: &str) -> Option<String> {
-    OBSIDIAN_COLORS
-        .iter()
-        .find(|(variable, _)| *variable == name)
-        .map(|(_, color)| (*color).to_string())
+/// Charts for Bases' presentation settings, with its defaults.
+fn charts_for_bases_style(
+    style: &mut ChartStyle,
+    kind: ChartKind,
+    text: &dyn Fn(&str) -> Option<String>,
+    config: &Map<String, Value>,
+) {
+    let flag = |key: &str, default: bool| crate::bases_charts::config_bool(config, key, default);
+    let number = |key: &str| text(key).and_then(|value| value.parse::<f64>().ok());
+    let dash = |key: &str, default: LineDash| {
+        text(key)
+            .as_deref()
+            .and_then(LineDash::parse)
+            .unwrap_or(default)
+    };
+    style.value_labels = flag("showLabels", false);
+    if kind == ChartKind::Bar {
+        style.bar_width = Some(number("barWidth").unwrap_or(50.0).clamp(5.0, 95.0) / 100.0);
+    } else {
+        style.curve = match text("lineSmooth").as_deref() {
+            Some("bump") => ChartCurve::Bump,
+            Some("natural") => ChartCurve::Natural,
+            Some("monotone") => ChartCurve::Monotone,
+            Some("step") => ChartCurve::Step,
+            Some("stepbefore") => ChartCurve::StepBefore,
+            Some("stepafter") => ChartCurve::StepAfter,
+            _ => ChartCurve::Linear,
+        };
+        style.line_width = Some(number("lineWidth").unwrap_or(1.0));
+        style.hide_points = !flag("showPoints", false);
+        style.zero_breaks_line = !flag("connectZeros", false);
+        if kind == ChartKind::Area {
+            style.area_opacity = Some(0.25);
+            style.area_gradient = text("lineArea").as_deref() == Some("gradient");
+        }
+    }
+    style.legend = if flag("showLegend", false) {
+        match text("legendPosition")
+            .as_deref()
+            .and_then(|position| position.split('-').next())
+        {
+            Some("top") => ChartLegend::Top,
+            Some("left") => ChartLegend::Left,
+            Some("right") => ChartLegend::Right,
+            _ => ChartLegend::Bottom,
+        }
+    } else {
+        ChartLegend::Hidden
+    };
+    style.hide_x_labels = !flag("showXLabels", true);
+    style.hide_y_labels = !flag("showYLabels", true);
+    style.rotate_x_labels = Some(number("rotateXLabels").unwrap_or(0.0).clamp(-90.0, 90.0));
+    let grid = |show: &str, default: bool, width: &str, line: &str| {
+        Some(GridLine {
+            width: if flag(show, default) {
+                number(width).unwrap_or(1.0)
+            } else {
+                0.0
+            },
+            dash: dash(line, LineDash::Solid),
+        })
+    };
+    style.value_grid = grid("showYLine", true, "yLineWidth", "yLineStyle");
+    style.category_grid = grid("showXLine", false, "xLineWidth", "xLineStyle");
+    if let Some(value) = number("referenceLineValue") {
+        style.reference_lines.push(ReferenceLine {
+            value,
+            name: text("referenceLineName"),
+            color: text("referenceLineColor")
+                .as_deref()
+                .and_then(css_color)
+                .map(|(light, _)| light),
+            dash: dash("referenceLineStyle", LineDash::Dashed),
+            width: number("referenceLineWidth").unwrap_or(1.0),
+        });
+    }
 }
 
-/// A CSS colour for SVG: `var(--color-x)` as Obsidian's default theme draws
-/// it, other colours when they are safe to write into an attribute.
-fn css_color(text: &str) -> Option<String> {
+/// An Obsidian theme colour, light and dark.
+fn obsidian_color(name: &str) -> Option<(String, String)> {
+    OBSIDIAN_COLORS
+        .iter()
+        .find(|(variable, _, _)| *variable == name)
+        .map(|(_, light, dark)| ((*light).to_string(), (*dark).to_string()))
+}
+
+/// A CSS colour for SVG, light and dark: `var(--color-x)` as Obsidian's
+/// default theme draws it, other colours (the same in both) when they are
+/// safe to write into an attribute.
+fn css_color(text: &str) -> Option<(String, String)> {
     let text = text.trim();
     if let Some(variable) = text
         .strip_prefix("var(")
@@ -395,7 +438,7 @@ fn css_color(text: &str) -> Option<String> {
         let name = variable.split(',').next().unwrap_or(variable).trim();
         return obsidian_color(name);
     }
-    safe_color(text)
+    safe_color(text).map(|color| (color.clone(), color))
 }
 
 /// A colour that is a hex code, a functional colour (`rgb(...)`), or a name;
@@ -419,48 +462,214 @@ fn safe_color(text: &str) -> Option<String> {
 
 // ── chart-ai: a stored ECharts option ────────────────────────────────────────
 
+/// `ECharts`' default series colours.
+const ECHARTS_PALETTE: [&str; 9] = [
+    "#5470c6", "#91cc75", "#fac858", "#ee6666", "#73c0de", "#3ba272", "#fc8452", "#9a60b4",
+    "#ea7ccc",
+];
+
+/// One `ECharts` series read into Vulcan's terms.
+struct EchartsSeries<'a> {
+    entry: &'a Map<String, Value>,
+    kind: ChartKind,
+    name: String,
+}
+
+/// A `dataset`'s rows as columns by dimension name, in order.
+struct EchartsDataset {
+    dimensions: Vec<String>,
+    rows: Vec<Vec<Value>>,
+}
+
+impl EchartsDataset {
+    fn read(option: &Map<String, Value>) -> Result<Option<Self>, String> {
+        let dataset = match option.get("dataset") {
+            None => return Ok(None),
+            Some(Value::Array(datasets)) => datasets
+                .first()
+                .and_then(Value::as_object)
+                .ok_or_else(|| "an empty `dataset` list".to_string())?,
+            Some(Value::Object(dataset)) => dataset,
+            Some(_) => return Err("a `dataset` that is not a mapping".to_string()),
+        };
+        if dataset.contains_key("transform") || dataset.contains_key("fromDatasetIndex") {
+            return Err("a `dataset` transform".to_string());
+        }
+        let source = dataset
+            .get("source")
+            .ok_or_else(|| "a `dataset` without `source`".to_string())?;
+        let mut dimensions: Vec<String> = dataset
+            .get("dimensions")
+            .and_then(Value::as_array)
+            .map_or_else(Vec::new, |dimensions| {
+                dimensions
+                    .iter()
+                    .map(|dimension| value_text(dimension.get("name").unwrap_or(dimension)))
+                    .collect()
+            });
+        let mut rows = Vec::new();
+        match source {
+            Value::Array(items) if items.iter().all(Value::is_object) => {
+                for item in items.iter().filter_map(Value::as_object) {
+                    for key in item.keys() {
+                        if !dimensions.contains(key) {
+                            dimensions.push(key.clone());
+                        }
+                    }
+                }
+                for item in items.iter().filter_map(Value::as_object) {
+                    rows.push(
+                        dimensions
+                            .iter()
+                            .map(|key| item.get(key).cloned().unwrap_or(Value::Null))
+                            .collect(),
+                    );
+                }
+            }
+            Value::Array(items) => {
+                let mut items = items.iter().filter_map(Value::as_array);
+                if dimensions.is_empty() {
+                    // ECharts takes a first row of text as the header.
+                    let header = items
+                        .next()
+                        .ok_or_else(|| "an empty `dataset`".to_string())?;
+                    dimensions = header.iter().map(value_text).collect();
+                }
+                rows = items.cloned().collect();
+            }
+            Value::Object(columns) => {
+                dimensions = columns.keys().cloned().collect();
+                let length = columns
+                    .values()
+                    .filter_map(Value::as_array)
+                    .map(Vec::len)
+                    .max()
+                    .unwrap_or(0);
+                for index in 0..length {
+                    rows.push(
+                        columns
+                            .values()
+                            .map(|column| {
+                                column
+                                    .as_array()
+                                    .and_then(|column| column.get(index))
+                                    .cloned()
+                                    .unwrap_or(Value::Null)
+                            })
+                            .collect(),
+                    );
+                }
+            }
+            _ => return Err("a `dataset` source that is not a table".to_string()),
+        }
+        Ok(Some(Self { dimensions, rows }))
+    }
+
+    fn column(&self, dimension: &Value) -> Option<usize> {
+        match dimension {
+            Value::Number(index) => index
+                .as_u64()
+                .and_then(|index| usize::try_from(index).ok())
+                .filter(|index| *index < self.dimensions.len()),
+            Value::String(name) => self.dimensions.iter().position(|d| d == name),
+            Value::Array(items) => items.first().and_then(|first| self.column(first)),
+            _ => None,
+        }
+    }
+
+    fn cell(&self, row: usize, column: usize) -> &Value {
+        self.rows
+            .get(row)
+            .and_then(|row| row.get(column))
+            .unwrap_or(&Value::Null)
+    }
+}
+
+fn echarts_number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(number) => number.as_f64(),
+        Value::String(text) => text.trim().parse().ok(),
+        Value::Object(item) => item.get("value").and_then(echarts_number),
+        _ => None,
+    }
+}
+
+fn echarts_color(value: Option<&Value>) -> Option<String> {
+    value.and_then(Value::as_str).and_then(safe_color)
+}
+
 /// Draw a `chart-ai` view's `echarts-option` as stored: bar, line, area,
-/// pie, and scatter series over a category axis (or `[x, y]` points).
-/// Rows are not used, as in the plugin.
+/// pie, scatter, and radar series over a category axis, `[x, y]` points,
+/// or a `dataset`; a bar chart may carry line series. Rows are not used,
+/// as in the plugin.
 #[allow(clippy::too_many_lines)] // one pass over the option
 pub(crate) fn echarts_chart(option: &Value) -> Result<BasesChart, String> {
     let option = option
         .as_object()
         .ok_or_else(|| "a value that is not a mapping".to_string())?;
-    if option.contains_key("dataset") {
-        return Err("a `dataset`".to_string());
-    }
-    let series_list: Vec<&Map<String, Value>> = match option.get("series") {
+    let dataset = EchartsDataset::read(option)?;
+    let entries: Vec<&Map<String, Value>> = match option.get("series") {
         Some(Value::Array(series)) => series.iter().filter_map(Value::as_object).collect(),
         Some(Value::Object(series)) => vec![series],
         _ => Vec::new(),
     };
-    let first = series_list
-        .first()
-        .ok_or_else(|| "no `series`".to_string())?;
-    let series_type = |series: &Map<String, Value>| {
-        series
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or("line")
-            .to_string()
-    };
-    let first_type = series_type(first);
-    if let Some(other) = series_list
-        .iter()
-        .map(|series| series_type(series))
-        .find(|other| *other != first_type)
-    {
-        return Err(format!("both `{first_type}` and `{other}` series"));
+    if entries.is_empty() {
+        return Err("no `series`".to_string());
     }
-    let kind = match first_type.as_str() {
-        "bar" => ChartKind::Bar,
-        "line" if first.contains_key("areaStyle") => ChartKind::Area,
-        "line" => ChartKind::Line,
-        "pie" => ChartKind::Pie,
-        "scatter" => ChartKind::Scatter,
-        other => return Err(format!("`{other}` series")),
+    let mut series_list = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let kind = match entry.get("type").and_then(Value::as_str).unwrap_or("line") {
+            "bar" => ChartKind::Bar,
+            "line" if entry.contains_key("areaStyle") => ChartKind::Area,
+            "line" => ChartKind::Line,
+            "pie" => ChartKind::Pie,
+            "scatter" | "effectScatter" => ChartKind::Scatter,
+            "radar" => ChartKind::Radar,
+            other => return Err(format!("`{other}` series")),
+        };
+        let name = entry.get("name").map(value_text).filter(|n| !n.is_empty());
+        let name = name.unwrap_or_else(|| {
+            dataset
+                .as_ref()
+                .and_then(|dataset| {
+                    let y = entry.get("encode").and_then(|encode| encode.get("y"))?;
+                    dataset
+                        .column(y)
+                        .map(|column| dataset.dimensions[column].clone())
+                })
+                .or_else(|| {
+                    dataset
+                        .as_ref()
+                        .and_then(|dataset| dataset.dimensions.get(index + 1).cloned())
+                })
+                .unwrap_or_else(|| format!("Series {}", index + 1))
+        });
+        series_list.push(EchartsSeries { entry, kind, name });
+    }
+    // One chart kind, except lines (and areas) over bars.
+    let kind = series_list[0].kind;
+    let base_kind = if series_list.iter().any(|s| s.kind == ChartKind::Bar)
+        && series_list
+            .iter()
+            .all(|s| matches!(s.kind, ChartKind::Bar | ChartKind::Line | ChartKind::Area))
+    {
+        ChartKind::Bar
+    } else {
+        kind
     };
+    if let Some(other) = series_list.iter().find(|series| {
+        series.kind != base_kind
+            && !(base_kind == ChartKind::Bar
+                && matches!(series.kind, ChartKind::Line | ChartKind::Area))
+    }) {
+        return Err(format!(
+            "both `{}` and `{}` series",
+            format!("{base_kind:?}").to_ascii_lowercase(),
+            format!("{:?}", other.kind).to_ascii_lowercase()
+        ));
+    }
+    let kind = base_kind;
+
     let axis = |key: &str| match option.get(key) {
         Some(Value::Array(axes)) => axes.first().and_then(Value::as_object).cloned(),
         Some(Value::Object(axis)) => Some(axis.clone()),
@@ -477,12 +686,8 @@ pub(crate) fn echarts_chart(option: &Value) -> Result<BasesChart, String> {
     } else {
         (&x_axis, &y_axis)
     };
-    let axis_name = |axis: &Map<String, Value>| {
-        axis.get("name")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string()
-    };
+    let axis_name = |axis: &Map<String, Value>| axis.get("name").map_or_default(value_text);
+
     let mut categories: Vec<String> = category_axis
         .get("data")
         .and_then(Value::as_array)
@@ -491,44 +696,96 @@ pub(crate) fn echarts_chart(option: &Value) -> Result<BasesChart, String> {
                 .map(|item| value_text(item.get("value").unwrap_or(item)))
                 .collect()
         });
-
-    let palette: Vec<String> =
-        option
-            .get("color")
+    // Radar spokes come from its indicators.
+    let mut radar_max: Vec<Option<f64>> = Vec::new();
+    if kind == ChartKind::Radar {
+        let radar = match option.get("radar") {
+            Some(Value::Array(radars)) => radars.first(),
+            other => other,
+        };
+        for indicator in radar
+            .and_then(|radar| radar.get("indicator"))
             .and_then(Value::as_array)
-            .map_or_else(Vec::new, |colors| {
-                colors
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .filter_map(safe_color)
-                    .collect()
-            });
-    let mut series_colors = BTreeMap::new();
-    let mut series = Vec::new();
-    for (index, entry) in series_list.iter().enumerate() {
-        let name = entry
-            .get("name")
-            .and_then(Value::as_str)
-            .map_or_else(|| format!("Series {}", index + 1), ToOwned::to_owned);
-        if let Some(color) = entry
-            .get("itemStyle")
-            .and_then(|style| style.get("color"))
-            .and_then(Value::as_str)
-            .and_then(safe_color)
+            .into_iter()
+            .flatten()
         {
-            series_colors.insert(name.clone(), color);
+            categories.push(indicator.get("name").map_or_default(value_text));
+            radar_max.push(indicator.get("max").and_then(Value::as_f64));
         }
-        let data = entry
-            .get("data")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        if categories.len() < 3 {
+            return Err("a radar with fewer than three indicators".to_string());
+        }
+    }
+    // With a dataset, the category column is the first unless encoded.
+    let category_column = dataset.as_ref().map(|dataset| {
+        series_list
+            .iter()
+            .find_map(|series| {
+                let encode = series.entry.get("encode")?;
+                let key = match (kind, horizontal) {
+                    (ChartKind::Pie, _) => "itemName",
+                    (_, true) => "y",
+                    _ => "x",
+                };
+                dataset.column(encode.get(key)?)
+            })
+            .unwrap_or(0)
+    });
+    if let (Some(dataset), Some(column)) = (&dataset, category_column) {
+        if categories.is_empty() && kind != ChartKind::Radar {
+            categories = (0..dataset.rows.len())
+                .map(|row| value_text(dataset.cell(row, column)))
+                .collect();
+        }
+    }
+
+    let (mut palette, mut dark_palette) = (strings(&ECHARTS_PALETTE), Vec::new());
+    if let Some(colors) = option.get("color").and_then(Value::as_array) {
+        let colors: Vec<String> = colors
+            .iter()
+            .filter_map(|color| echarts_color(Some(color)))
+            .collect();
+        if !colors.is_empty() {
+            palette = colors;
+            dark_palette.clear();
+        }
+    }
+    let mut series_colors = BTreeMap::new();
+    let mut style = ChartStyle::default();
+    let mut series = Vec::new();
+    for (index, item) in series_list.iter().enumerate() {
+        let entry = item.entry;
+        if let Some(color) = echarts_color(
+            entry
+                .get("itemStyle")
+                .and_then(|style| style.get("color"))
+                .or_else(|| entry.get("color")),
+        ) {
+            series_colors.insert(item.name.clone(), color);
+        }
+        echarts_series_style(&mut style, item);
         let mut values = Vec::new();
         let mut points = Vec::new();
-        for (position, item) in data.iter().enumerate() {
-            match (kind, item) {
-                (ChartKind::Scatter, Value::Array(pair)) if pair.len() >= 2 => {
-                    if let (Some(x), Some(y)) = (pair[0].as_f64(), pair[1].as_f64()) {
+        if let (Some(dataset), Some(category_column)) = (&dataset, category_column) {
+            let encode = entry.get("encode");
+            let value_key = match (kind, horizontal) {
+                (ChartKind::Pie, _) => "value",
+                (_, true) => "x",
+                _ => "y",
+            };
+            let column = encode
+                .and_then(|encode| encode.get(value_key))
+                .and_then(|dimension| dataset.column(dimension))
+                .unwrap_or(index + 1 + usize::from(category_column > index));
+            if column >= dataset.dimensions.len() {
+                return Err(format!("series `{}` without a dataset column", item.name));
+            }
+            for row in 0..dataset.rows.len() {
+                if kind == ChartKind::Scatter {
+                    if let (Some(x), Some(y)) = (
+                        echarts_number(dataset.cell(row, category_column)),
+                        echarts_number(dataset.cell(row, column)),
+                    ) {
                         points.push(BasesChartPoint {
                             x,
                             y,
@@ -536,29 +793,105 @@ pub(crate) fn echarts_chart(option: &Value) -> Result<BasesChart, String> {
                             path: String::new(),
                         });
                     }
+                } else {
+                    values.push(echarts_number(dataset.cell(row, column)));
                 }
-                (ChartKind::Pie, Value::Object(slice)) => {
-                    let label = slice.get("name").map_or_default(value_text);
-                    if index == 0 && categories.len() <= position {
-                        categories.push(label.clone());
+            }
+        } else {
+            let data = entry
+                .get("data")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if kind == ChartKind::Radar {
+                // Each data item is a polygon.
+                for (position, polygon) in data.iter().enumerate() {
+                    let name = polygon
+                        .get("name")
+                        .map(value_text)
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or_else(|| format!("{} {}", item.name, position + 1));
+                    let mut values: Vec<Option<f64>> = polygon
+                        .get("value")
+                        .unwrap_or(polygon)
+                        .as_array()
+                        .map_or_else(Vec::new, |values| {
+                            values.iter().map(echarts_number).collect()
+                        });
+                    values.resize(categories.len(), None);
+                    if let Some(color) = echarts_color(
+                        polygon
+                            .get("itemStyle")
+                            .and_then(|style| style.get("color")),
+                    ) {
+                        series_colors.insert(name.clone(), color);
                     }
-                    if let Some(color) = slice
-                        .get("itemStyle")
-                        .and_then(|style| style.get("color"))
-                        .and_then(Value::as_str)
-                        .and_then(safe_color)
-                    {
-                        series_colors.insert(label, color);
+                    series.push(BasesChartSeries {
+                        name,
+                        values,
+                        ..BasesChartSeries::default()
+                    });
+                }
+                continue;
+            }
+            for (position, datum) in data.iter().enumerate() {
+                match (kind, datum) {
+                    (ChartKind::Scatter, Value::Array(pair)) if pair.len() >= 2 => {
+                        if let (Some(x), Some(y)) =
+                            (echarts_number(&pair[0]), echarts_number(&pair[1]))
+                        {
+                            points.push(BasesChartPoint {
+                                x,
+                                y,
+                                label: None,
+                                path: String::new(),
+                            });
+                        }
                     }
-                    values.push(slice.get("value").and_then(Value::as_f64));
-                }
-                (_, Value::Number(number)) => values.push(number.as_f64()),
-                (_, Value::Object(item)) => {
-                    values.push(item.get("value").and_then(Value::as_f64));
-                }
-                (_, Value::Null | Value::String(_) | Value::Bool(_)) => values.push(None),
-                (_, Value::Array(_)) => {
-                    return Err("data written as `[x, y]` pairs outside a scatter".to_string());
+                    (ChartKind::Scatter, Value::Object(point)) => {
+                        if let Some(Value::Array(pair)) = point.get("value") {
+                            if let (Some(x), Some(y)) = (
+                                pair.first().and_then(echarts_number),
+                                pair.get(1).and_then(echarts_number),
+                            ) {
+                                points.push(BasesChartPoint {
+                                    x,
+                                    y,
+                                    label: point.get("name").map(value_text),
+                                    path: String::new(),
+                                });
+                            }
+                        }
+                    }
+                    (ChartKind::Pie, Value::Object(slice)) => {
+                        let label = slice.get("name").map_or_default(value_text);
+                        if index == 0 && categories.len() <= position {
+                            categories.push(label.clone());
+                        }
+                        if let Some(color) = echarts_color(
+                            slice.get("itemStyle").and_then(|style| style.get("color")),
+                        ) {
+                            series_colors.insert(label, color);
+                        }
+                        values.push(slice.get("value").and_then(echarts_number));
+                    }
+                    (_, Value::Array(pair)) if pair.len() >= 2 => {
+                        // `[category, value]` on a category axis.
+                        let label = value_text(&pair[0]);
+                        let position = categories
+                            .iter()
+                            .position(|category| *category == label)
+                            .unwrap_or_else(|| {
+                                categories.push(label);
+                                categories.len() - 1
+                            });
+                        values.resize(values.len().max(position + 1), None);
+                        values[position] = echarts_number(&pair[1]);
+                    }
+                    (_, Value::Array(_)) => {
+                        return Err("data written as lists of one value".to_string());
+                    }
+                    (_, datum) => values.push(echarts_number(datum)),
                 }
             }
         }
@@ -569,21 +902,42 @@ pub(crate) fn echarts_chart(option: &Value) -> Result<BasesChart, String> {
             values.resize(categories.len(), None);
         }
         series.push(BasesChartSeries {
-            name,
+            name: item.name.clone(),
             values,
             points,
             paths: Vec::new(),
+            kind: (item.kind != kind).then_some(item.kind),
         });
         if kind == ChartKind::Pie {
             // A pie draws its first series.
             break;
         }
     }
+    for series in &mut series {
+        if kind != ChartKind::Scatter {
+            series.values.resize(categories.len(), None);
+        }
+    }
     let stacked = series_list
         .iter()
-        .any(|series| series.contains_key("stack"));
+        .any(|series| series.entry.contains_key("stack"));
+    if option
+        .get("legend")
+        .and_then(|legend| legend.get("show"))
+        .and_then(Value::as_bool)
+        == Some(false)
+    {
+        style.legend = ChartLegend::Hidden;
+    }
     let bound = |key: &str| value_axis.get(key).and_then(Value::as_f64);
     let value_name = axis_name(value_axis);
+    let radar_scale = (kind == ChartKind::Radar).then(|| {
+        if radar_max.iter().any(Option::is_some) {
+            "category".to_string()
+        } else {
+            "shared".to_string()
+        }
+    });
     Ok(BasesChart {
         kind,
         x: BasesChartX {
@@ -596,7 +950,7 @@ pub(crate) fn echarts_chart(option: &Value) -> Result<BasesChart, String> {
             },
             date_unit: None,
         },
-        layout: if stacked || kind == ChartKind::Area {
+        layout: if stacked {
             ChartLayout::Stacked
         } else {
             ChartLayout::Grouped
@@ -604,7 +958,7 @@ pub(crate) fn echarts_chart(option: &Value) -> Result<BasesChart, String> {
         y_min: bound("min"),
         y_max: bound("max"),
         show_percentages: false,
-        radar_scale: None,
+        radar_scale,
         measures: vec![BasesChartMeasure {
             property: "echarts-option".to_string(),
             display_name: if value_name.is_empty() {
@@ -623,7 +977,98 @@ pub(crate) fn echarts_chart(option: &Value) -> Result<BasesChart, String> {
         palette,
         series_colors,
         horizontal,
+        dark_palette,
+        dark_series_colors: BTreeMap::new(),
+        style,
     })
+}
+
+/// The presentation one `ECharts` series asks for.
+fn echarts_series_style(style: &mut ChartStyle, series: &EchartsSeries<'_>) {
+    let entry = series.entry;
+    if entry
+        .get("label")
+        .and_then(|label| label.get("show"))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        style.value_labels = true;
+    }
+    if let Some(Value::Bool(true) | Value::Number(_)) = entry.get("smooth") {
+        style.curve = ChartCurve::Monotone;
+    }
+    match entry.get("step") {
+        Some(Value::String(step)) if step == "start" => style.curve = ChartCurve::StepBefore,
+        Some(Value::String(step)) if step == "end" => style.curve = ChartCurve::StepAfter,
+        Some(Value::String(_) | Value::Bool(true)) => style.curve = ChartCurve::Step,
+        _ => {}
+    }
+    if entry.get("showSymbol").and_then(Value::as_bool) == Some(false) {
+        style.hide_points = true;
+    }
+    if let Some(width) = entry
+        .get("lineStyle")
+        .and_then(|line| line.get("width"))
+        .and_then(Value::as_f64)
+    {
+        style.line_width = Some(width);
+    }
+    if let Some(opacity) = entry
+        .get("areaStyle")
+        .and_then(|area| area.get("opacity"))
+        .and_then(Value::as_f64)
+    {
+        style.area_opacity = Some(opacity);
+    }
+    if let Some(Value::Array(radius)) = entry.get("radius") {
+        let inner = radius.first().map_or_default(value_text);
+        if !inner.is_empty() && inner != "0" && inner != "0%" {
+            style.donut = true;
+        }
+    }
+    if let Some(width) = entry.get("barWidth").and_then(|width| match width {
+        Value::String(text) => text.strip_suffix('%')?.trim().parse::<f64>().ok(),
+        _ => None,
+    }) {
+        style.bar_width = Some((width / 100.0).clamp(0.05, 1.0));
+    }
+    // `markLine` values across the plot (`yAxis`, or an average).
+    for line in entry
+        .get("markLine")
+        .and_then(|mark| mark.get("data"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let line = match line {
+            Value::Array(ends) => ends.first().unwrap_or(line),
+            _ => line,
+        };
+        let value = line
+            .get("yAxis")
+            .or_else(|| line.get("xAxis"))
+            .and_then(echarts_number);
+        let Some(value) = value else { continue };
+        style.reference_lines.push(ReferenceLine {
+            value,
+            name: line
+                .get("name")
+                .map(value_text)
+                .filter(|name| !name.is_empty()),
+            color: echarts_color(line.get("lineStyle").and_then(|style| style.get("color"))),
+            dash: line
+                .get("lineStyle")
+                .and_then(|style| style.get("type"))
+                .and_then(Value::as_str)
+                .and_then(LineDash::parse)
+                .unwrap_or(LineDash::Dashed),
+            width: line
+                .get("lineStyle")
+                .and_then(|style| style.get("width"))
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0),
+        });
+    }
 }
 
 // ── Agate: Vega-Lite ─────────────────────────────────────────────────────────
@@ -632,6 +1077,11 @@ pub(crate) fn echarts_chart(option: &Value) -> Result<BasesChart, String> {
 /// theme, light.
 const AGATE_PALETTE: [&str; 8] = [
     "#705fc3", "#d87429", "#019391", "#ca5558", "#b98e06", "#c35483", "#2f70c7", "#2c9849",
+];
+
+/// The same, dark.
+const AGATE_DARK_PALETTE: [&str; 8] = [
+    "#9084dd", "#ea9258", "#0bb5b2", "#e47b7b", "#e2b850", "#dd7aa1", "#5b93e0", "#5fb470",
 ];
 
 /// The spec file an Agate view names, to be read by the caller.
@@ -952,10 +1402,8 @@ pub(crate) fn vega_lite_spec(spec: &Value) -> Result<ChartSpec, String> {
         };
     }
     chart.explode_lists = false;
-    chart.palette = AGATE_PALETTE
-        .iter()
-        .map(|color| (*color).to_string())
-        .collect();
+    chart.palette = strings(&AGATE_PALETTE);
+    chart.dark_palette = strings(&AGATE_DARK_PALETTE);
     Ok(chart)
 }
 
@@ -987,9 +1435,13 @@ mod tests {
 
     #[test]
     fn palettes_and_group_colors_follow_the_plugin() {
-        assert_eq!(chart_views_palette(Some("earth"))[0], "#B37660");
-        assert_eq!(chart_views_palette(Some("nope"))[0], "#6B8EAD");
-        let colors = chart_views_group_colors(Some(&json!({
+        let (light, dark) = chart_views_palette(Some("earth"));
+        assert_eq!(
+            (light[0].as_str(), dark[0].as_str()),
+            ("#B37660", "#CEA08B")
+        );
+        assert_eq!(chart_views_palette(Some("nope")).0[0], "#6B8EAD");
+        let (colors, dark) = chart_views_group_colors(Some(&json!({
             "version": 1,
             "overrides": {
                 "[\"String\",\"Work\"]": {"type": "preset", "value": "red"},
@@ -1000,6 +1452,9 @@ mod tests {
         assert_eq!(colors["Work"], "#C17B73");
         assert_eq!(colors["(No value)"], "#123ABC");
         assert!(!colors.contains_key("Bad"));
+        // A preset has a dark colour; a custom colour is the same in both.
+        assert_eq!(dark["Work"], "#D29F9B");
+        assert!(!dark.contains_key("(No value)"));
     }
 
     #[test]
@@ -1036,6 +1491,67 @@ mod tests {
         assert!(spec.per_row_categories);
         assert_eq!(spec.series, SeriesSource::Measure);
         assert_eq!(spec.palette, ["#8a5cf5"]);
+        // The plugin's look by default: half-width bars, no legend, no
+        // values, a thin solid value grid and no category grid.
+        assert_eq!(spec.style.bar_width, Some(0.5));
+        assert_eq!(spec.style.legend, ChartLegend::Hidden);
+        assert!(!spec.style.value_labels);
+        assert_eq!(spec.style.value_grid.map(|grid| grid.width), Some(1.0));
+        assert_eq!(spec.style.category_grid.map(|grid| grid.width), Some(0.0));
+        assert_eq!(spec.style.rotate_x_labels, Some(0.0));
+    }
+
+    #[test]
+    fn charts_for_bases_presentation_options_are_read() {
+        let Value::Object(config) = json!({
+            "chartType": "line",
+            "lineArea": "gradient",
+            "lineSmooth": "monotone",
+            "lineWidth": 2.5,
+            "showPoints": true,
+            "connectZeros": true,
+            "showLabels": true,
+            "showLegend": true,
+            "legendPosition": "right-start",
+            "showXLabels": false,
+            "rotateXLabels": -45,
+            "showXLine": true,
+            "xLineStyle": "dotted",
+            "showYLine": false,
+            "referenceLineValue": "50",
+            "referenceLineName": "Target",
+            "referenceLineColor": "var(--color-green)",
+            "referenceLineStyle": "solid",
+            "colors": ["var(--color-red)"],
+        }) else {
+            unreachable!()
+        };
+        let spec = charts_for_bases_spec(&config, &["n".to_string()]);
+        let style = &spec.style;
+        assert_eq!(spec.kind, ChartKind::Area);
+        assert_eq!(
+            spec.layout,
+            ChartLayout::Grouped,
+            "areas overlap, unstacked"
+        );
+        assert!(style.area_gradient);
+        assert_eq!(style.area_opacity, Some(0.25));
+        assert_eq!(style.curve, ChartCurve::Monotone);
+        assert_eq!(style.line_width, Some(2.5));
+        assert!(!style.hide_points && !style.zero_breaks_line && style.value_labels);
+        assert_eq!(style.legend, ChartLegend::Right);
+        assert!(style.hide_x_labels);
+        assert_eq!(style.rotate_x_labels, Some(-45.0));
+        assert_eq!(style.category_grid.unwrap().dash, LineDash::Dotted);
+        assert_eq!(style.value_grid.unwrap().width, 0.0);
+        let line = &style.reference_lines[0];
+        assert_eq!((line.value, line.name.as_deref()), (50.0, Some("Target")));
+        assert_eq!(line.color.as_deref(), Some("#08b94e"));
+        assert_eq!(line.dash, LineDash::Solid);
+        assert_eq!(
+            (spec.palette[0].as_str(), spec.dark_palette[0].as_str()),
+            ("#e93147", "#fb464c")
+        );
     }
 
     #[test]
@@ -1066,6 +1582,68 @@ mod tests {
         let error = echarts_chart(&json!({"series": [{"type": "sankey"}]})).unwrap_err();
         assert_eq!(error, "`sankey` series");
         assert!(echarts_chart(&json!({"dataset": {}, "series": []})).is_err());
+        let error = echarts_chart(&json!({"series": [{"type": "pie"}, {"type": "bar"}]}));
+        assert_eq!(error.unwrap_err(), "both `pie` and `bar` series");
+    }
+
+    #[test]
+    fn echarts_datasets_mixed_series_radars_and_styles_are_read() {
+        // A dataset with a header row: the first column is the category.
+        let chart = echarts_chart(&json!({
+            "dataset": {"source": [["day", "Work", "Play"], ["Mon", 3, 1], ["Tue", 4, "2"]]},
+            "xAxis": {"type": "category"},
+            "series": [
+                {"type": "bar", "label": {"show": true}},
+                {"type": "line", "smooth": true, "showSymbol": false,
+                 "markLine": {"data": [{"yAxis": 3, "name": "Avg"}]}}
+            ],
+        }))
+        .expect("dataset option");
+        let measure = &chart.measures[0];
+        assert_eq!(measure.categories, ["Mon", "Tue"]);
+        assert_eq!(measure.series[0].name, "Work");
+        assert_eq!(measure.series[0].values, [Some(3.0), Some(4.0)]);
+        assert_eq!(measure.series[1].values, [Some(1.0), Some(2.0)]);
+        assert_eq!(
+            measure.series[1].kind,
+            Some(ChartKind::Line),
+            "a line over bars"
+        );
+        assert_eq!(chart.kind, ChartKind::Bar);
+        assert!(chart.style.value_labels && chart.style.hide_points);
+        assert_eq!(chart.style.curve, ChartCurve::Monotone);
+        assert_eq!(chart.style.reference_lines[0].name.as_deref(), Some("Avg"));
+        assert_eq!(chart.palette[0], "#5470c6", "ECharts' own colours");
+
+        // Objects with `encode`, horizontal.
+        let chart = echarts_chart(&json!({
+            "dataset": {"source": [{"n": "a", "v": 1}, {"n": "b", "v": 5}]},
+            "yAxis": {"type": "category"}, "xAxis": {"type": "value"},
+            "series": [{"type": "bar", "encode": {"y": "n", "x": "v"}}],
+        }))
+        .expect("encoded dataset");
+        assert!(chart.horizontal);
+        assert_eq!(chart.measures[0].categories, ["a", "b"]);
+        assert_eq!(chart.measures[0].series[0].values, [Some(1.0), Some(5.0)]);
+
+        let radar = echarts_chart(&json!({
+            "radar": {"indicator": [{"name": "A"}, {"name": "B"}, {"name": "C"}]},
+            "series": [{"type": "radar", "data": [
+                {"name": "Me", "value": [1, 2, 3]}, {"name": "You", "value": [3, 2, 1]}]}],
+        }))
+        .expect("radar option");
+        assert_eq!(radar.kind, ChartKind::Radar);
+        assert_eq!(radar.measures[0].categories, ["A", "B", "C"]);
+        assert_eq!(radar.measures[0].series[1].name, "You");
+
+        let donut = echarts_chart(&json!({"legend": {"show": false}, "series": [{
+            "type": "pie", "radius": ["40%", "70%"], "data": [{"name": "A", "value": 1}]}]}))
+        .expect("donut");
+        assert!(donut.style.donut);
+        assert_eq!(donut.style.legend, ChartLegend::Hidden);
+        let error = echarts_chart(&json!({"dataset": {"source": [["a", 1]], "transform": {}},
+            "series": [{"type": "bar"}]}));
+        assert_eq!(error.unwrap_err(), "a `dataset` transform");
     }
 
     #[test]
