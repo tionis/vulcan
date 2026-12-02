@@ -910,9 +910,15 @@ fn render_bases_report_html(report: &BasesEvalReport) -> String {
     for view in &report.views {
         sections.push(render_bases_view_html(view));
     }
-    if !report.diagnostics.is_empty() {
-        let items = report
-            .diagnostics
+    // Informational notes (a plugin view shown as a table) stay out of
+    // rendered pages.
+    let warnings = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| !diagnostic.severity.is_info())
+        .collect::<Vec<_>>();
+    if !warnings.is_empty() {
+        let items = warnings
             .iter()
             .map(|diagnostic| format!("<li>{}</li>", escape_html_text(&diagnostic.message)))
             .collect::<String>();

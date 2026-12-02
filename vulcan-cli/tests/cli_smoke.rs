@@ -22778,7 +22778,11 @@ fn bases_eval_json_output_returns_rows_and_diagnostics() {
         .as_array()
         .expect("diagnostics should be an array")
         .iter()
-        .any(|diagnostic| diagnostic["message"] == "unsupported view type `board`"));
+        .any(|diagnostic| diagnostic["severity"] == "info"
+            && diagnostic["message"]
+                == "view type `board` is not built into Vulcan; its rows are shown as a table"));
+    assert_eq!(json["views"][1]["view_type"], "board");
+    assert_eq!(json["views"][1]["rendered_as"], "table");
 }
 
 #[test]
@@ -22807,10 +22811,53 @@ fn bases_eval_json_fields_stream_rows() {
         .success();
     let rows = parse_stdout_json_lines(&assert);
 
-    assert_eq!(rows.len(), 1);
+    // The table view's row, then the `board` view's rows.
+    assert_eq!(rows.len(), 3);
     assert_eq!(rows[0]["document_path"], "Backlog.md");
     assert_eq!(rows[0]["group_value"], "backlog");
     assert_eq!(rows[0]["cells"]["note_name"], "Backlog");
+}
+
+#[test]
+fn bases_eval_of_plugin_view_types_succeeds_with_their_rows() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    copy_fixture_vault("bases", &vault_root);
+    fs::write(
+        vault_root.join("charts.base"),
+        "views:\n  - type: chart-pie\n    name: By status\n    x: note.status\n    y: [file.name]\n    \"aggregate:file.name\": Count\n  - type: tasknotesCalendar\n    name: Calendar\n    calendarView: month\n",
+    )
+    .expect("base should be written");
+    run_scan(&vault_root);
+
+    for output in ["json", "human"] {
+        let assert = Command::cargo_bin("vulcan")
+            .expect("binary should build")
+            .args([
+                "--root",
+                vault_root
+                    .to_str()
+                    .expect("vault path should be valid utf-8"),
+                "--output",
+                output,
+                "bases",
+                "eval",
+                "charts.base",
+            ])
+            .assert()
+            .success();
+        if output == "json" {
+            let json = parse_stdout_json(&assert);
+            assert_eq!(json["views"].as_array().map(Vec::len), Some(2));
+            assert_eq!(json["views"][1]["view_type"], "tasknotesCalendar");
+            assert_eq!(json["views"][1]["plugin_config"]["calendarView"], "month");
+            assert!(json["diagnostics"]
+                .as_array()
+                .expect("diagnostics should be an array")
+                .iter()
+                .all(|diagnostic| diagnostic["severity"] == "info"));
+        }
+    }
 }
 
 #[test]

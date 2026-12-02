@@ -1178,6 +1178,7 @@ mod tests {
         eprintln!("bases: 10000 matches, 20-row viewport: formatted rows 10000 -> 20; navigation filter evaluations 0");
     }
 
+    #[allow(clippy::too_many_lines)]
     fn sample_state() -> BasesTuiState {
         let temp_dir = TempDir::new().expect("temp dir should be created");
         let vault_root = temp_dir.path().join("vault");
@@ -1194,6 +1195,8 @@ mod tests {
             views: vec![
                 BasesEvaluatedView {
                     name: Some("Gear".to_string()),
+                    rendered_as: None,
+                    plugin_config: serde_json::Map::new(),
                     view_type: "table".to_string(),
                     filters: vec![],
                     sort_by: None,
@@ -1245,6 +1248,8 @@ mod tests {
                 },
                 BasesEvaluatedView {
                     name: Some("Flat".to_string()),
+                    rendered_as: None,
+                    plugin_config: serde_json::Map::new(),
                     view_type: "table".to_string(),
                     filters: vec![],
                     sort_by: None,
@@ -1268,6 +1273,7 @@ mod tests {
                 },
             ],
             diagnostics: vec![BasesDiagnostic {
+                severity: vulcan_core::BasesDiagnosticSeverity::Warning,
                 path: Some("views.Flat.filters".to_string()),
                 message: "unsupported filter".to_string(),
             }],

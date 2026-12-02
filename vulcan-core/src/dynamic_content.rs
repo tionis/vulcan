@@ -2013,9 +2013,13 @@ fn bases_markdown(report: &BasesEvalReport) -> String {
         .iter()
         .map(base_view_markdown)
         .collect::<Vec<_>>();
-    if !report.diagnostics.is_empty() {
-        let message = report
-            .diagnostics
+    let warnings = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| !diagnostic.severity.is_info())
+        .collect::<Vec<_>>();
+    if !warnings.is_empty() {
+        let message = warnings
             .iter()
             .map(|diagnostic| format!("- {}", diagnostic.message))
             .collect::<Vec<_>>()

@@ -98,7 +98,12 @@ pub(crate) fn print_bases_view_edit_report(
             );
             for diag in &report.eval.diagnostics {
                 let path = diag.path.as_deref().unwrap_or("(root)");
-                println!("  warning [{path}]: {}", diag.message);
+                let level = if diag.severity.is_info() {
+                    "note"
+                } else {
+                    "warning"
+                };
+                println!("  {level} [{path}]: {}", diag.message);
             }
             Ok(())
         }
@@ -218,10 +223,15 @@ pub(crate) fn render_bases_markdown(
     if !report.diagnostics.is_empty() {
         let mut diagnostics = vec!["## Diagnostics".to_string()];
         diagnostics.extend(report.diagnostics.iter().map(|diagnostic| {
-            if let Some(path) = diagnostic.path.as_deref() {
-                format!("- {path}: {}", diagnostic.message)
+            let note = if diagnostic.severity.is_info() {
+                "note: "
             } else {
-                format!("- {}", diagnostic.message)
+                ""
+            };
+            if let Some(path) = diagnostic.path.as_deref() {
+                format!("- {note}{path}: {}", diagnostic.message)
+            } else {
+                format!("- {note}{}", diagnostic.message)
             }
         }));
         sections.push(diagnostics.join("\n"));

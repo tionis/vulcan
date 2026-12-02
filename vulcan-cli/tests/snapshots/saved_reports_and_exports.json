@@ -18,7 +18,7 @@
           "kind": "bases",
           "name": "release-table",
           "ok": true,
-          "row_count": 1
+          "row_count": 3
         },
         {
           "error": null,
@@ -35,7 +35,7 @@
     },
     "scan": null
   },
-  "bases_export": "document_path,group_value\nBacklog.md,backlog\n",
+  "bases_export": "document_path,group_value\nBacklog.md,backlog\nBacklog.md,\nDone.md,\n",
   "saved_list": [
     {
       "description": null,

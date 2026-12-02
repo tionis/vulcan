@@ -3,11 +3,13 @@
     "diagnostics": [
       {
         "message": "formula evaluation error: unknown function `concat`",
-        "path": "views.Release Table.formulas.unsupported_calc"
+        "path": "views.Release Table.formulas.unsupported_calc",
+        "severity": "warning"
       },
       {
-        "message": "unsupported view type `board`",
-        "path": "views.Board.type"
+        "message": "view type `board` is not built into Vulcan; its rows are shown as a table",
+        "path": "views.Board.type",
+        "severity": "info"
       }
     ],
     "file": "release.base",
@@ -65,6 +67,60 @@
         "sort_by": null,
         "sort_descending": false,
         "view_type": "table"
+      },
+      {
+        "columns": [
+          {
+            "display_name": "Name",
+            "key": "file.name"
+          }
+        ],
+        "filters": [
+          "file.ext = \"md\"",
+          "reviewed = true"
+        ],
+        "group_by": null,
+        "name": "Board",
+        "rendered_as": "table",
+        "rows": [
+          {
+            "cells": {
+              "file.name": "Backlog"
+            },
+            "document_path": "Backlog.md",
+            "file_ext": "md",
+            "file_mtime": 0,
+            "file_name": "Backlog",
+            "formulas": {},
+            "group_value": null,
+            "properties": {
+              "due": "2026-04-01",
+              "estimate": 5,
+              "reviewed": true,
+              "status": "backlog"
+            }
+          },
+          {
+            "cells": {
+              "file.name": "Done"
+            },
+            "document_path": "Done.md",
+            "file_ext": "md",
+            "file_mtime": 0,
+            "file_name": "Done",
+            "formulas": {},
+            "group_value": null,
+            "properties": {
+              "due": "2026-03-01",
+              "estimate": 1,
+              "reviewed": true,
+              "status": "done"
+            }
+          }
+        ],
+        "sort_by": null,
+        "sort_descending": false,
+        "view_type": "board"
       }
     ]
   },
