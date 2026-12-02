@@ -1,6 +1,7 @@
 //! Named external-content routes and topology validation.
 
 pub mod connectors;
+pub mod live;
 pub mod publication;
 #[cfg(feature = "web")]
 pub mod run;

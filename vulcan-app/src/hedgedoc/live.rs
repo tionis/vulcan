@@ -1,82 +1,35 @@
-//! Live HedgeDoc sessions: one bound note held open over HedgeDoc's
-//! realtime connection, so edits on either side reach the other within a
-//! moment.
+//! Live HedgeDoc sessions: the HedgeDoc side of `integrations::live`.
 //!
-//! The vault file stays Vulcan's to write: remote edits are written under
-//! the vault write lock, and only while the file still holds what the
-//! session last wrote; a local change made meanwhile is merged first,
-//! keeping both. A save of the file becomes one operation from the last
-//! synced text. A dropped connection reconnects and catches up (inside
+//! [`HedgeDocDocument`] is a bound note held open over HedgeDoc's realtime
+//! connection. A dropped connection reconnects and catches up (inside
 //! `hedgesync-core`); a session that cannot (the note deleted, permission
-//! revoked) stops with the error. Routes skip the note while the session
-//! holds it.
+//! revoked) stops with the error. Only the body is synced: frontmatter
+//! stays local. [`share_note`] holds a session on the vault file (a
+//! terminal or the daemon); [`open_bound`] connects the note an editor
+//! opened, for `vulcan lsp` to hold on the buffer.
 
-use super::notes::HedgeDocTarget;
-use super::state::{load_base, load_state, local_hash};
+use super::notes::{resolve_target, HedgeDocNoteLink, HedgeDocTarget};
+use super::state::{load_base, load_state, save_state, store_base};
 use super::{hedgedoc_error, HedgeDocClient};
-use crate::integrations::sessions::{claim, SessionClaim, SessionRecord};
+use crate::integrations::live::{
+    now_unix_ms, run_file_session, BoundSession, LiveDocument, LiveMerge, LiveOpen, LiveStop,
+    RemoteEvent, CANCELLED,
+};
+use crate::integrations::sessions::{claim, SessionRecord};
 use crate::AppError;
 use hedgesync_core::blocking::{CancelHandle, LiveSession};
 use hedgesync_core::note_ref::split_frontmatter;
 use hedgesync_core::session::Event;
 use hedgesync_core::ErrorKind;
 use serde::Serialize;
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use vulcan_core::paths::{secure_read, secure_write_atomic};
+use std::time::{Duration, Instant};
+use vulcan_core::config::{IntegrationConnectorConfig, VaultConfig};
 use vulcan_core::{PermissionGuard, VaultPaths};
 
-/// How often the session looks at the file and the stop requests.
-const TICK: Duration = Duration::from_millis(200);
-/// The longest the index may lag behind remote edits the session wrote.
-const SCAN_EVERY: Duration = Duration::from_secs(2);
-/// How long a stopping session waits for HedgeDoc to acknowledge its edits.
-const FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
+pub use crate::integrations::live::{ShareEvent, ShareSummary};
 
-/// Ends a session from another thread: `stop` lets it send its last edits
-/// first, `abort` drops the connection at once.
-#[derive(Clone, Default)]
-pub struct ShareStop {
-    stop: Arc<AtomicBool>,
-    started: Arc<AtomicBool>,
-    cancel: CancelHandle,
-}
-
-impl std::fmt::Debug for ShareStop {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("ShareStop")
-            .field("stop", &self.requested())
-            .finish_non_exhaustive()
-    }
-}
-
-impl ShareStop {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Stops after sending pending edits (or at once while still connecting).
-    pub fn stop(&self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if !self.started.load(Ordering::SeqCst) {
-            self.cancel.cancel();
-        }
-    }
-
-    /// Drops the connection without waiting for acknowledgments.
-    pub fn abort(&self) {
-        self.stop.store(true, Ordering::SeqCst);
-        self.cancel.cancel();
-    }
-
-    fn requested(&self) -> bool {
-        self.stop.load(Ordering::SeqCst)
-    }
-}
+/// Ends a session from another thread (see [`LiveStop`]).
+pub type ShareStop = LiveStop;
 
 pub struct ShareRequest<'a> {
     /// The bound note (path, file name, or alias).
@@ -87,44 +40,142 @@ pub struct ShareRequest<'a> {
     pub holder: &'a str,
 }
 
-/// What a session reports as it runs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "event", rename_all = "snake_case")]
-pub enum ShareEvent {
-    /// Connected and reconciled; both sides hold the same text.
-    Started {
-        path: String,
-        note_url: String,
-        revision: u64,
-    },
-    /// HedgeDoc edits were written into the note (merged with local edits
-    /// made meanwhile when `merged` is set).
-    Pulled { revision: u64, merged: bool },
-    /// A save of the note was sent (and others' concurrent edits written
-    /// back into it when `merged` is set).
-    Pushed { revision: u64, merged: bool },
-    /// The connection dropped; the session reconnects on its own.
-    Disconnected { message: String },
-    /// Reconnected and caught up.
-    Resynced { revision: u64 },
+/// A bound HedgeDoc note held open over the realtime connection.
+pub struct HedgeDocDocument {
+    session: LiveSession,
+    url: String,
+    server_url: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct ShareSummary {
-    pub path: String,
-    pub note_url: String,
-    pub pulled: usize,
-    pub pushed: usize,
-    /// `stopped` (asked to), or `aborted`.
-    pub ended: String,
+impl LiveDocument for HedgeDocDocument {
+    fn connector(&self) -> &'static str {
+        "hedgedoc"
+    }
+
+    fn remote_url(&self) -> &str {
+        &self.url
+    }
+
+    fn text(&self) -> &str {
+        self.session.text()
+    }
+
+    fn revision(&self) -> u64 {
+        self.session.revision()
+    }
+
+    fn split<'a>(&self, markdown: &'a str) -> (&'a str, &'a str) {
+        let (_, body) = split_frontmatter(markdown);
+        (&markdown[..markdown.len() - body.len()], body)
+    }
+
+    fn merge(&mut self, base: &str, local: &str) -> Result<LiveMerge, AppError> {
+        self.session
+            .merge(base, local)
+            .map(|merge| LiveMerge {
+                text: merge.text,
+                merged_others: merge.merged_others,
+            })
+            .map_err(|error| stopped(&error))
+    }
+
+    fn replace(&mut self, text: &str) -> Result<(), AppError> {
+        self.session.set_text(text).map_err(|error| stopped(&error))
+    }
+
+    fn next_event(&mut self, deadline: Instant) -> Result<Option<RemoteEvent>, AppError> {
+        match self.session.next_event(Some(deadline)) {
+            Ok(Some(Event::Remote { .. })) => Ok(Some(RemoteEvent::Changed)),
+            Ok(Some(Event::Resynced(_))) => Ok(Some(RemoteEvent::Resynced)),
+            Ok(Some(Event::Disconnected { error, .. })) => Ok(Some(RemoteEvent::Disconnected {
+                message: error.message.clone(),
+            })),
+            Ok(Some(Event::Stopped(error))) | Err(error) => Err(stopped(&error)),
+            Ok(_) => Ok(None),
+        }
+    }
+
+    fn flush(&mut self, timeout: Duration) -> Result<(), AppError> {
+        self.session.flush(timeout).map_err(|error| stopped(&error))
+    }
+
+    fn record_agreed(&self, paths: &VaultPaths, path: &str, text: &str) -> Result<(), AppError> {
+        record_agreed(paths, &self.server_url, &self.url, path, text)
+    }
 }
 
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
-        })
+/// Records `text` as the base of every HedgeDoc route whose state maps the
+/// note `url` to `path`, so the route sees later changes on either side
+/// against what the session left both holding.
+fn record_agreed(
+    paths: &VaultPaths,
+    server_url: &str,
+    url: &str,
+    path: &str,
+    text: &str,
+) -> Result<(), AppError> {
+    let config = vulcan_core::load_vault_config(paths).config;
+    for (route, _) in config
+        .integrations
+        .routes
+        .iter()
+        .filter(|(_, route)| route.connector == IntegrationConnectorConfig::HedgeDoc)
+    {
+        let Some(state) = load_state(paths, route)? else {
+            continue;
+        };
+        if state.server_url != server_url
+            || state
+                .notes
+                .get(url)
+                .is_none_or(|mapping| mapping.local_path != path)
+        {
+            continue;
+        }
+        let _lock = crate::integrations::lock_route(paths, route)?;
+        // Read again under the lock: a run may have finished meanwhile.
+        let Some(mut state) = load_state(paths, route)? else {
+            continue;
+        };
+        let Some(mapping) = state
+            .notes
+            .get_mut(url)
+            .filter(|mapping| mapping.local_path == path)
+        else {
+            continue;
+        };
+        let base = store_base(paths, route, text)?;
+        if mapping.base != base {
+            mapping.base = base;
+            save_state(paths, route, &state)?;
+        }
+    }
+    Ok(())
+}
+
+/// Connects to the note `link` names over the target's profile. `None` when
+/// `stop` was used while connecting.
+fn connect(
+    target: &HedgeDocTarget<'_>,
+    link: &HedgeDocNoteLink,
+    stop: &LiveStop,
+) -> Result<Option<HedgeDocDocument>, AppError> {
+    let client = HedgeDocClient::for_profile(&target.server_url, target.profile, None)?;
+    let cancel = CancelHandle::default();
+    let hook = cancel.clone();
+    stop.on_cancel(move || hook.cancel());
+    match client.open_live(&link.note_id, cancel) {
+        Ok(session) => {
+            stop.started();
+            Ok(Some(HedgeDocDocument {
+                session,
+                url: link.note_url.clone(),
+                server_url: link.server_url.clone(),
+            }))
+        }
+        Err(_) if stop.requested() => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// Holds a live session for one bound note until `stop` is used, a stop
@@ -157,53 +208,154 @@ pub fn share_note(
             link.path, link.server_url, target.server_url
         )));
     }
-    let claim = claim(
-        paths,
-        &SessionRecord {
-            path: link.path.clone(),
-            connector: "hedgedoc".into(),
-            remote_url: link.note_url.clone(),
-            holder: request.holder.to_string(),
-            pid: std::process::id(),
-            started_unix_ms: now_unix_ms(),
-        },
-    )?;
-    let base = synced_base(paths, target, &link.note_url, &link.path)?;
-    let client = HedgeDocClient::for_profile(&target.server_url, target.profile, None)?;
-    let session = match client.open_live(&link.note_id, stop.cancel.clone()) {
-        Ok(session) => session,
-        Err(error) if stop.requested() => {
-            let _ = error;
-            return Ok(ShareSummary {
-                path: link.path,
-                note_url: link.note_url,
-                pulled: 0,
-                pushed: 0,
-                ended: "stopped".into(),
-            });
-        }
-        Err(error) => return Err(error),
-    };
-    stop.started.store(true, Ordering::SeqCst);
-    let mut live = Live {
-        paths,
-        path: link.path.clone(),
-        session,
-        last: String::new(),
-        last_hash: String::new(),
-        dirty: false,
-        last_scan: Instant::now(),
-        summary: ShareSummary {
-            path: link.path.clone(),
-            note_url: link.note_url.clone(),
+    let claim = claim(paths, &record(&link, request.holder))?;
+    let agreed = synced_base(paths, target.route, &link.note_url, &link.path)?;
+    let Some(document) = connect(target, &link, stop)? else {
+        return Ok(ShareSummary {
+            path: link.path,
+            note_url: link.note_url,
             pulled: 0,
             pushed: 0,
             ended: "stopped".into(),
-        },
+        });
     };
-    let result = live.run(base.as_deref(), stop, &claim, on_event);
-    live.scan_now();
-    result.map(|()| live.summary)
+    run_file_session(
+        paths,
+        &link.path,
+        LiveOpen {
+            document: Box::new(document),
+            agreed,
+        },
+        &claim,
+        stop,
+        on_event,
+    )
+}
+
+fn record(link: &HedgeDocNoteLink, holder: &str) -> SessionRecord {
+    SessionRecord {
+        path: link.path.clone(),
+        connector: "hedgedoc".into(),
+        remote_url: link.note_url.clone(),
+        holder: holder.to_string(),
+        pid: std::process::id(),
+        started_unix_ms: now_unix_ms(),
+    }
+}
+
+/// A HedgeDoc profile (and route) that serves a note's binding.
+struct Candidate<'a> {
+    route: Option<&'a str>,
+    profile: &'a str,
+    note: hedgesync_core::note_ref::NoteRef,
+}
+
+/// The profiles and routes whose binding forms `markdown` uses for a note
+/// on their server.
+fn candidates<'a>(config: &'a VaultConfig, markdown: &str) -> Result<Vec<Candidate<'a>>, AppError> {
+    let mut found = Vec::new();
+    for (name, profile) in &config.integrations.hedgedoc.profiles {
+        let Some(server) = profile
+            .server_url
+            .as_deref()
+            .and_then(|server| super::profile_server_url(server).ok())
+        else {
+            continue;
+        };
+        let property = profile
+            .property
+            .as_deref()
+            .unwrap_or(super::DEFAULT_PROPERTY);
+        let routes = config
+            .integrations
+            .routes
+            .iter()
+            .filter(|(_, route)| {
+                route.connector == IntegrationConnectorConfig::HedgeDoc && &route.profile == name
+            })
+            .map(|(route, _)| Some(route.as_str()));
+        for route in routes.chain([None]) {
+            let note = super::read_route_binding(markdown, property, route, &server).map_err(
+                |problem| AppError::operation(format!("the note's HedgeDoc binding: {problem}")),
+            )?;
+            if let Some(note) = note.filter(|note| note.server_url == server) {
+                found.push(Candidate {
+                    route,
+                    profile: name,
+                    note,
+                });
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Connects the HedgeDoc note the vault note `path` (holding `markdown`)
+/// is bound to, claiming the note for `holder`. `None` when no HedgeDoc
+/// profile serves a binding in it.
+///
+/// # Errors
+///
+/// When the binding is malformed or names two notes, the permissions do not
+/// allow writing the note, another session holds it, or connecting fails.
+pub fn open_bound(
+    paths: &VaultPaths,
+    path: &str,
+    markdown: &str,
+    permissions: Option<&str>,
+    holder: &str,
+    stop: &LiveStop,
+) -> Result<Option<BoundSession>, AppError> {
+    let config = vulcan_core::load_vault_config(paths).config;
+    let candidates = candidates(&config, markdown)?;
+    let Some(first) = candidates.first() else {
+        return Ok(None);
+    };
+    if let Some(other) = candidates
+        .iter()
+        .find(|candidate| candidate.note.url() != first.note.url())
+    {
+        return Err(AppError::operation(format!(
+            "`{path}` binds two HedgeDoc notes, {} and {}",
+            first.note.url(),
+            other.note.url()
+        )));
+    }
+    let url = first.note.url();
+    let mut agreed = None;
+    let mut chosen = first;
+    for candidate in &candidates {
+        if let Some(base) = synced_base(paths, candidate.route, &url, path)? {
+            agreed = Some(base);
+            chosen = candidate;
+            break;
+        }
+    }
+    let target = resolve_target(&config, chosen.route, Some(chosen.profile))?;
+    let guard =
+        crate::integrations::run::permission_guard(paths, permissions.or(target.permissions))?;
+    guard
+        .check_read_path(path)
+        .and_then(|()| guard.check_write_path(path))
+        .map_err(|error| AppError::operation_with_code("permission_denied", error))?;
+    let link = HedgeDocNoteLink {
+        path: path.to_string(),
+        property: target.property.to_string(),
+        server_url: chosen.note.server_url.clone(),
+        note_id: chosen.note.note_id.clone(),
+        note_url: url,
+    };
+    let claim = claim(paths, &record(&link, holder))?;
+    let Some(document) = connect(&target, &link, stop)? else {
+        return Ok(None);
+    };
+    Ok(Some(BoundSession {
+        open: LiveOpen {
+            document: Box::new(document),
+            agreed,
+        },
+        claim,
+    }))
 }
 
 /// What `vulcan hedgedoc stop` reports.
@@ -238,14 +390,15 @@ pub fn stop_session(
     Ok(StopReport { path, stopped })
 }
 
-/// The text the target's route last agreed on for this note, if any.
+/// The text `route` last agreed on for this note, if its state maps the
+/// note to `path`.
 fn synced_base(
     paths: &VaultPaths,
-    target: &HedgeDocTarget<'_>,
+    route: Option<&str>,
     url: &str,
     path: &str,
 ) -> Result<Option<String>, AppError> {
-    let Some(route) = target.route else {
+    let Some(route) = route else {
         return Ok(None);
     };
     let Some(mapping) = load_state(paths, route)?.and_then(|state| state.notes.get(url).cloned())
@@ -258,236 +411,10 @@ fn synced_base(
     load_base(paths, route, &mapping.base)
 }
 
-struct Live<'a> {
-    paths: &'a VaultPaths,
-    path: String,
-    session: LiveSession,
-    /// The body both sides held when the session last synced.
-    last: String,
-    /// The file's hash when the session last read or wrote it.
-    last_hash: String,
-    /// Written since the last index refresh.
-    dirty: bool,
-    last_scan: Instant,
-    summary: ShareSummary,
-}
-
-impl Live<'_> {
-    fn run(
-        &mut self,
-        base: Option<&str>,
-        stop: &ShareStop,
-        claim: &SessionClaim,
-        on_event: &mut dyn FnMut(&ShareEvent),
-    ) -> Result<(), AppError> {
-        self.reconcile(base)?;
-        on_event(&ShareEvent::Started {
-            path: self.summary.path.clone(),
-            note_url: self.summary.note_url.clone(),
-            revision: self.session.revision(),
-        });
-        loop {
-            if stop.requested() || claim.stop_requested() {
-                return match self.session.flush(FLUSH_TIMEOUT) {
-                    Err(error) if error.kind == ErrorKind::Cancelled => {
-                        self.summary.ended = "aborted".into();
-                        Ok(())
-                    }
-                    Err(error) => Err(stopped(&error)),
-                    Ok(()) => Ok(()),
-                };
-            }
-            match self.session.next_event(Some(Instant::now() + TICK)) {
-                Ok(Some(Event::Remote { .. })) => {
-                    if let Some(merged) = self.pull()? {
-                        on_event(&ShareEvent::Pulled {
-                            revision: self.session.revision(),
-                            merged,
-                        });
-                    }
-                }
-                Ok(Some(Event::Resynced(_))) => {
-                    self.pull()?;
-                    on_event(&ShareEvent::Resynced {
-                        revision: self.session.revision(),
-                    });
-                }
-                Ok(Some(Event::Disconnected { error, .. })) => {
-                    on_event(&ShareEvent::Disconnected {
-                        message: error.message.clone(),
-                    });
-                }
-                Ok(Some(Event::Stopped(error))) => return Err(stopped(&error)),
-                Ok(Some(_)) => {}
-                Ok(None) => {
-                    if let Some(merged) = self.push()? {
-                        on_event(&ShareEvent::Pushed {
-                            revision: self.session.revision(),
-                            merged,
-                        });
-                    }
-                    self.scan_if_due();
-                }
-                Err(error) if error.kind == ErrorKind::Cancelled => {
-                    self.summary.ended = "aborted".into();
-                    return Ok(());
-                }
-                Err(error) => return Err(stopped(&error)),
-            }
-        }
-    }
-
-    /// Brings the file and HedgeDoc to the same text when the session
-    /// starts: merging from `base` when both changed since, filling an
-    /// empty side, and refusing two different texts without a base.
-    fn reconcile(&mut self, base: Option<&str>) -> Result<(), AppError> {
-        let _lock = self.write_lock()?;
-        let (head, local) = self.read()?;
-        let remote = self.session.text().to_string();
-        let shared = if local == remote || local.is_empty() {
-            remote
-        } else if remote.is_empty() {
-            self.session.set_text(&local).map_err(|e| stopped(&e))?;
-            local.clone()
-        } else if let Some(base) = base {
-            self.session
-                .merge(base, &local)
-                .map_err(|e| stopped(&e))?
-                .text
-        } else {
-            return Err(AppError::operation_with_code(
-                "conflict",
-                format!(
-                    "`{}` and its HedgeDoc note hold different texts and have never been synced; run the note's route first, or empty one side",
-                    self.path
-                ),
-            ));
-        };
-        self.write(&head, &local, &shared)?;
-        self.last = shared;
-        Ok(())
-    }
-
-    /// Writes HedgeDoc's current text into the note, merging local edits the
-    /// session has not sent yet. `None` when nothing changed, else whether
-    /// local edits were merged.
-    fn pull(&mut self) -> Result<Option<bool>, AppError> {
-        if self.session.text() == self.last {
-            return Ok(None);
-        }
-        let _lock = self.write_lock()?;
-        let (head, body) = self.read()?;
-        let (text, merged) = if body == self.last {
-            (self.session.text().to_string(), false)
-        } else {
-            let merge = self
-                .session
-                .merge(&self.last, &body)
-                .map_err(|e| stopped(&e))?;
-            self.summary.pushed += 1;
-            (merge.text, true)
-        };
-        self.write(&head, &body, &text)?;
-        self.last = text;
-        self.summary.pulled += 1;
-        Ok(Some(merged))
-    }
-
-    /// Sends a save of the note, writing others' concurrent edits back into
-    /// it. `None` when the file did not change, else whether others' edits
-    /// were merged.
-    fn push(&mut self) -> Result<Option<bool>, AppError> {
-        let current = self.read_hash()?;
-        if current == self.last_hash {
-            return Ok(None);
-        }
-        let _lock = self.write_lock()?;
-        let (head, body) = self.read()?;
-        if body == self.last {
-            return Ok(None);
-        }
-        let merge = self
-            .session
-            .merge(&self.last, &body)
-            .map_err(|e| stopped(&e))?;
-        self.write(&head, &body, &merge.text)?;
-        self.last = merge.text;
-        self.summary.pushed += 1;
-        Ok(Some(merge.merged_others))
-    }
-
-    fn write_lock(&self) -> Result<vulcan_core::write_lock::WriteLockGuard, AppError> {
-        vulcan_core::write_lock::acquire_write_lock(self.paths).map_err(AppError::operation)
-    }
-
-    fn read_bytes(&self) -> Result<Vec<u8>, AppError> {
-        secure_read(self.paths.vault_root(), Path::new(&self.path)).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                AppError::operation_with_code(
-                    "local_changed",
-                    format!(
-                        "`{}` was moved or deleted; the live session stopped",
-                        self.path
-                    ),
-                )
-            } else {
-                AppError::operation(format!("failed to read `{}`: {error}", self.path))
-            }
-        })
-    }
-
-    fn read_hash(&self) -> Result<String, AppError> {
-        Ok(local_hash(&self.read_bytes()?))
-    }
-
-    /// The file's head (frontmatter) and body, recording its hash.
-    fn read(&mut self) -> Result<(String, String), AppError> {
-        let bytes = self.read_bytes()?;
-        self.last_hash = local_hash(&bytes);
-        let markdown = String::from_utf8(bytes)
-            .map_err(|_| AppError::operation(format!("`{}` is not UTF-8", self.path)))?;
-        let (_, body) = split_frontmatter(&markdown);
-        let head = markdown[..markdown.len() - body.len()].to_string();
-        Ok((head, body.to_string()))
-    }
-
-    /// Replaces the body `old` with `new` (keeping `head`), under the write
-    /// lock the caller holds.
-    fn write(&mut self, head: &str, old: &str, new: &str) -> Result<(), AppError> {
-        if old == new {
-            return Ok(());
-        }
-        let file = format!("{head}{new}");
-        secure_write_atomic(
-            self.paths.vault_root(),
-            Path::new(&self.path),
-            file.as_bytes(),
-        )
-        .map_err(|error| {
-            AppError::operation(format!("failed to write `{}`: {error}", self.path))
-        })?;
-        self.last_hash = local_hash(file.as_bytes());
-        self.dirty = true;
-        Ok(())
-    }
-
-    fn scan_if_due(&mut self) {
-        if self.dirty && self.last_scan.elapsed() >= SCAN_EVERY {
-            self.scan_now();
-        }
-    }
-
-    fn scan_now(&mut self) {
-        if self.dirty {
-            // The index is rebuildable; a failed refresh only delays it.
-            let _ = vulcan_core::scan_vault(self.paths, vulcan_core::ScanMode::Incremental);
-            self.dirty = false;
-            self.last_scan = Instant::now();
-        }
-    }
-}
-
 fn stopped(error: &hedgesync_core::Error) -> AppError {
+    if error.kind == ErrorKind::Cancelled {
+        return AppError::operation_with_code(CANCELLED, "the live session was cancelled");
+    }
     let error = hedgedoc_error(error);
     match error.code() {
         Some(code) => AppError::operation_with_code(
@@ -692,5 +619,106 @@ mod tests {
             let error = session.join().unwrap().unwrap_err();
             assert_eq!(error.code(), Some("remote_not_found"), "{error}");
         });
+    }
+
+    #[test]
+    fn open_bound_merges_from_the_route_base_and_records_what_both_sides_agree_on() {
+        use crate::hedgedoc::state::{Mapping, RouteState};
+        use crate::integrations::live::LiveText;
+
+        let fixture = fixture("one\nTWO\n", "ONE\ntwo\n");
+        let paths = &fixture.paths;
+        let url = crate::hedgedoc::profile_server_url(fixture.server.url()).unwrap();
+        std::fs::write(
+            paths.config_file(),
+            format!(
+                "[integrations.hedgedoc.profiles.pad]\nserver_url = \"{url}\"\ncookie_store = false\n\n[integrations.routes.pads]\nconnector = \"hedgedoc\"\nprofile = \"pad\"\ndirection = \"mirror\"\nauthority = \"review\"\n"
+            ),
+        )
+        .unwrap();
+        let note_url = format!("{url}/plan");
+        let mut state = RouteState::new(&url);
+        state.notes.insert(
+            note_url.clone(),
+            Mapping {
+                local_path: "Plan.md".into(),
+                public_id: "plan".into(),
+                created: String::new(),
+                base: store_base(paths, "pads", "one\ntwo\n").unwrap(),
+            },
+        );
+        save_state(paths, "pads", &state).unwrap();
+
+        let markdown = std::fs::read_to_string(paths.vault_root().join("Plan.md")).unwrap();
+        let stop = LiveStop::new();
+        let BoundSession { open, claim } =
+            open_bound(paths, "Plan.md", &markdown, None, "editor", &stop)
+                .unwrap()
+                .expect("a bound note");
+        assert_eq!(open.agreed.as_deref(), Some("one\ntwo\n"));
+        let held = crate::integrations::sessions::active_sessions(paths).unwrap();
+        assert_eq!(
+            (held[0].holder.as_str(), held[0].remote_url.as_str()),
+            ("editor", note_url.as_str())
+        );
+        assert_eq!(
+            open_bound(
+                paths,
+                "Plan.md",
+                &markdown,
+                None,
+                "editor",
+                &LiveStop::new()
+            )
+            .err()
+            .unwrap()
+            .code(),
+            Some(crate::state_lock::STATE_LOCKED)
+        );
+
+        // Both sides changed since the base: the merge keeps both edits.
+        let (_, body) = open.document.split(&markdown);
+        let body = body.to_string();
+        let (mut live, shared) =
+            LiveText::start(open.document, &body, open.agreed.as_deref(), "Plan.md").unwrap();
+        assert_eq!(shared, "ONE\nTWO\n");
+        live.document_mut().flush(Duration::from_secs(5)).unwrap();
+        assert_eq!(fixture.server.text("plan").unwrap(), "ONE\nTWO\n");
+
+        // What both hold becomes the route's base.
+        live.document()
+            .record_agreed(paths, "Plan.md", "ONE\nTWO\n")
+            .unwrap();
+        let state = load_state(paths, "pads").unwrap().unwrap();
+        assert_eq!(
+            load_base(paths, "pads", &state.notes[&note_url].base)
+                .unwrap()
+                .as_deref(),
+            Some("ONE\nTWO\n")
+        );
+        drop(live);
+        drop(claim);
+        assert!(!crate::integrations::sessions::is_held(paths, "Plan.md"));
+
+        // No binding, or one to a server no profile serves: nothing opens.
+        for markdown in [
+            "# Other\n",
+            "---\nhedgedoc: https://elsewhere.example/x\n---\n",
+        ] {
+            assert!(
+                open_bound(paths, "Other.md", markdown, None, "editor", &stop)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        // Two different notes: refused.
+        let two = "---\nhedgedoc: plan\nvulcan:\n  bindings:\n    - route: pads\n      remote_id: other\n      relation: mirror\n---\n";
+        let refused = open_bound(paths, "Other.md", two, None, "editor", &stop)
+            .err()
+            .unwrap();
+        assert!(
+            refused.to_string().contains("two HedgeDoc notes"),
+            "{refused}"
+        );
     }
 }
