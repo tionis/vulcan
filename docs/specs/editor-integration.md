@@ -82,6 +82,11 @@ Threads:
    mutations serially, so a CLI `move` holding the lock never stalls completion or hover.
 4. **Watcher thread** (only while holding the watch lease, see Freshness). Uses
    `watch_vault_until`, which already coalesces events and scans.
+5. **Live session threads**, one per open note held in a live session (see "Live sessions"). Each
+   blocks on its remote document, receives the buffer's text from the main loop after every
+   change, and sends `workspace/applyEdit` requests itself; the main loop hands it the client's
+   answers. Shutting the server down stops every session after it sends its last edits (up to
+   five seconds each).
 
 Cancellation: `$/cancelRequest` sets a per-request flag checked before a request starts and before
 its answer is sent. Cancelled requests answer `RequestCanceled` (-32800). If a scan that changed
@@ -397,6 +402,8 @@ fields do not.
 | `vulcan/backlinks` | `{ textDocument }` | `BacklinksReport`, exactly as `vulcan note backlinks --output json` (keeps `context`, `matched_by`) |
 | `vulcan/status` | `{}` | `{ cache: "fresh" \| "stale" \| "indexing", lastScan, backlinkCount?, daemon: "attached" \| "absent", watcher: "lease" \| "following" \| "client" \| "off" }` |
 | notification `vulcan/indexChanged` | `{ paths, summary, renames? }` (`ScanSummary`; `renames` lists `{ from, to }` vault paths of moves the server planned) | Sent after every scan the server observes |
+| notification `vulcan/liveSession` | `{ uri, path, state, remoteUrl, message }` | A live session's state changed: `connecting` (only for `vulcan.live.start`), `live`, `disconnected` (reconnecting on its own), `stopped`, or `failed` (with `message`, also shown as a warning). Automatic starts on notes without a live binding send nothing. |
+| command `vulcan.live.start` / `vulcan.live.stop` | `[{ uri }]` of an open document | `{ started: true }` / `{ stopped }`: start a session on the note (reporting `failed` when it has no live binding), or stop one, keeping the buffer's text. `vulcan/status` lists the held notes as `live`. |
 
 Errors use LSP `ResponseError` with `data: { kind, detail }`, reusing the companion protocol kinds:
 `invalid_request`, `not_found`, `permission_denied`, `conflict`, `internal`.
@@ -405,8 +412,11 @@ Errors use LSP `ResponseError` with `data: { kind, detail }`, reusing the compan
 
 - **`initializationOptions`** (client and transport concerns only): `vault` override,
   `permissions` profile, `dataviewJs` preference, `autoCommit`, `watcher` (`own` | `client` | `off`),
-  `diagnostics` (`onChange` | `onSave`), `completion.linkStyle`, and `showDocument` (treat the
-  client as handling `window/showDocument` although it does not advertise it, as Helix does).
+  `diagnostics` (`onChange` | `onSave`), `completion.linkStyle`, `showDocument` (treat the
+  client as handling `window/showDocument` although it does not advertise it, as Helix does),
+  `liveSessions` (start live sessions on bound notes as they open; unset follows the vault's
+  `editor.live_sessions`, default on), and `liveEdits: "checked"` (the client promises to answer
+  `applied: false` to an edit for a buffer version it has moved past; see "Live sessions").
 - **Command arguments for editors without a plugin layer.** A command's document argument (`path`,
   `from`) may be a file URI, a vault path, or a filesystem path (absolute, `~/`, or relative to the
   vault root), and a position may be given as 1-based `lineNumber` and `columnNumber` (characters)
@@ -431,6 +441,46 @@ Errors use LSP `ResponseError` with `data: { kind, detail }`, reusing the compan
   collide. Only then does the server advertise `workspace.workspaceFolders.changeNotifications`, and
   `didChangeWorkspaceFolders` starts and stops vault servers (the last one stays). A single vault is
   served directly, as before.
+
+## Live sessions
+
+Real-time sync of a note belongs in the editor, which holds the only copy that is being written:
+a session that wrote the file underneath an open buffer would make the editor guess. So when a
+note bound to a live remote document is opened (today a HedgeDoc note a profile serves, through
+the connector-neutral `vulcan_app::integrations::live` interface), the server holds a live
+session on the buffer:
+
+- **Start.** The session claims the note in the device's session registry (the same claim `vulcan
+  hedgedoc share` and the daemon use, holder `editor`), so routes skip it and a terminal or daemon
+  session on the same note refuses the editor's (reported as `failed`). It reconciles the buffer
+  with the remote text as `hedgedoc share` does: equal texts or an empty side take the other,
+  different texts merge from the route's last agreed text, and different texts never synced are
+  refused (`conflict`).
+- **Typing** is sent as it arrives: each buffer change is merged into the remote from the text
+  the buffer last shared with it.
+- **Others' edits** are merged into the buffer through versioned `workspace/applyEdit` (one edit
+  replacing the span that differs), never written to disk. The file changes when the user saves.
+- **Saving** records the saved text as the base the note's routes compare against, when the file
+  holds what the remote has (and once at the start). Closing without saving is therefore safe: the
+  route sees only the remote changed and pulls it, never pushing the stale file back.
+- **Stop.** Closing the buffer, renaming the note, `vulcan.live.stop`, `vulcan hedgedoc stop`, or
+  shutting the server down sends the last edits and lets go of the note.
+
+A remote edit and a keystroke can cross: the server sends an edit for buffer version `v` while the
+user's next keystroke makes `v + 1`. The session counts an edit as taken only when the client said
+`applied: true` and, unless the client initialized with `liveEdits: "checked"`, the buffer's next
+report holds exactly the expected text. Otherwise it assumes the edit was not taken and computes it
+again from the newer buffer. Guessing wrong that way can repeat a passage the client did take
+while the user typed in the same report; the other way could delete someone else's text, so the
+session never guesses that way. Neovim's own handler skips a stale edit but answers `applied:
+true`. A client that applies stale edits at the old positions corrupts its buffer under any server;
+clients that cannot apply versioned edits at all get no sessions (`vulcan.live.start` reports it).
+After 50 refused edits in a row the session stops with an error.
+
+Sessions start on their own unless `editor.live_sessions = false` or the client initializes with
+`liveSessions: false`; `vulcan.live.start` starts one explicitly. `vulcan hedgedoc share`, its
+`--daemon` form, and the REST session endpoints stay manual: they write the file and are meant
+for notes no editor has open.
 
 ## `vulcan.nvim`
 
@@ -635,6 +685,10 @@ comment naming the command that manages them.
 - Security: `dataviewjs` blocks are not executed by `vulcan/render` without device-local opt-in.
 - `boundary_guard.rs` dependency-direction rules.
 - `vulcan.nvim`: headless `nvim` smoke tests in `integrations/vulcan.nvim/test/`.
+- Live sessions (`vulcan-lsp/tests/live.rs`, against `hedgesync-testserver`): a bound note syncs
+  through its buffer and never its file; a remote edit crossing a keystroke is refused and sent
+  again, keeping both; a client that drops stale edits while answering `applied: true` loses
+  nothing; `liveSessions: false`, `vulcan.live.start|stop`, and a note another session holds.
 
 ## Agent skill impact
 

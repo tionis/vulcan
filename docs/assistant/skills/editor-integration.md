@@ -1,7 +1,7 @@
 ---
 name: editor-integration
 description: Set up and troubleshoot Vulcan's language server for Neovim, Vim, Helix, Emacs, Zed, or another LSP client. Use when the user wants link navigation, backlinks, completion, or diagnostics in a terminal editor, or asks why their editor reports an unresolved or ambiguous link.
-version: 10
+version: 11
 tools:
   - describe
   - help
@@ -96,3 +96,10 @@ exits.
 - Editor renames work with unsaved buffers: each one is rewritten from its own text. Only moving a
   note that itself has unsaved changes is refused; save it first.
 - Do not start `vulcan lsp` interactively; it speaks JSON-RPC on stdout and waits for a client.
+- A note bound to a HedgeDoc note a profile serves syncs live while it is open in an editor:
+  others' edits merge into the buffer, typing is sent as it happens, and the file changes only
+  when the user saves. Routes skip the note meanwhile (`vulcan hedgedoc sessions` shows holder
+  `editor`); that is expected. Do not run `vulcan hedgedoc share` on a note open in an editor:
+  it is refused while the editor holds it. A `failed` session with `conflict` means the buffer
+  and HedgeDoc differ and were never synced: run the note's route first. Turn automatic sessions
+  off with `editor.live_sessions = false` or the `liveSessions = false` initialization option.

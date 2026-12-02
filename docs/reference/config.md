@@ -1170,6 +1170,9 @@ Defaults for editors connected through `vulcan lsp`.
 - `editor.inlay_hints` — type: `boolean`; target: `shared|local|device`; default: `true`
   Show editor inlay hints, such as how far off an open task's due date is.
   Example: `vulcan config set editor.inlay_hints <value>`
+- `editor.live_sessions` — type: `boolean`; target: `shared|local|device`; default: `true`
+  Start a live session when a note bound to a live remote document (a HedgeDoc note a profile serves) is opened in an editor: others' edits merge into the buffer and yours are sent as you type; saving stays yours. Editors can turn it off with the `liveSessions` initialization option.
+  Example: `vulcan config set editor.live_sessions <value>`
 - `editor.semantic_tokens` — type: `boolean`; target: `shared|local|device`; default: `true`
   Provide editor semantic tokens for links, embeds, tags, inline fields, and block ids (unresolved links are marked).
   Example: `vulcan config set editor.semantic_tokens <value>`

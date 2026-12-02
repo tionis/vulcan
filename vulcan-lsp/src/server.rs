@@ -14,6 +14,7 @@
 
 use crate::convert;
 use crate::handlers;
+use crate::live::{EditTrust, LiveHost};
 use crate::mutations::{
     self, ClientChannel, EditSupport, ExpectedRenames, MutationContext, PendingRenames,
 };
@@ -113,6 +114,14 @@ struct InitializationOptions {
     /// capabilities do not say so (Helix handles it without advertising).
     #[serde(default)]
     show_document: bool,
+    /// Start live sessions when bound notes open; unset follows the
+    /// vault's `editor.live_sessions`.
+    #[serde(default)]
+    live_sessions: Option<bool>,
+    /// `checked` when the client answers `applied: false` to an edit for a
+    /// version its buffer has moved past (the Vulcan Neovim plugin does).
+    #[serde(default)]
+    live_edits: Option<String>,
 }
 
 /// Serve LSP over stdin and stdout until the client exits.
@@ -168,7 +177,18 @@ pub fn run(connection: &Connection, options: &LspOptions) -> Result<(), LspError
 
     let mut client = ClientFeatures::from(&params.capabilities);
     client.edits.show_document |= initialization.show_document;
-    let mut server = Server::start(connection, session, initialization.watcher, client);
+    let live = LiveSettings {
+        permissions: options.permissions.clone(),
+        automatic: initialization
+            .live_sessions
+            .unwrap_or(session.config().editor.live_sessions),
+        trust: if initialization.live_edits.as_deref() == Some("checked") {
+            EditTrust::Checked
+        } else {
+            EditTrust::Unchecked
+        },
+    };
+    let mut server = Server::start(connection, session, initialization.watcher, client, live);
     server.dataview_js = initialization.dataview_js;
     let outcome = server.serve();
     server.stop();
@@ -434,6 +454,13 @@ enum Progress {
 
 type Job = Box<dyn FnOnce() + Send>;
 
+/// How live sessions behave for this client.
+struct LiveSettings {
+    permissions: Option<String>,
+    automatic: bool,
+    trust: EditTrust,
+}
+
 struct Server<'c> {
     connection: &'c Connection,
     /// Renames the writer is waiting for the editor to perform.
@@ -466,6 +493,8 @@ struct Server<'c> {
     channel: Arc<ClientChannel>,
     /// The client's `DataviewJS` preference for `vulcan/render`, if any.
     dataview_js: Option<vulcan_core::DataviewJsRenderPolicy>,
+    /// Live sessions on open bound notes.
+    live: LiveHost,
 }
 
 impl<'c> Server<'c> {
@@ -474,6 +503,7 @@ impl<'c> Server<'c> {
         session: EditorSession,
         watcher: WatcherMode,
         client: ClientFeatures,
+        live: LiveSettings,
     ) -> Self {
         let (indexed_sender, indexed) = unbounded();
         let mut threads = Vec::new();
@@ -544,7 +574,17 @@ impl<'c> Server<'c> {
             }
         };
 
+        let live = LiveHost::new(
+            session.paths().clone(),
+            live.permissions,
+            Arc::clone(&channel),
+            session.encoding(),
+            live.trust,
+            live.automatic,
+            client.edits.versioned_edits,
+        );
         let mut server = Self {
+            live,
             connection,
             last_clock: session.store_clock(),
             session,
@@ -679,6 +719,18 @@ impl<'c> Server<'c> {
             self.send(Message::Response(Response::new_ok(request.id, Value::Null)));
             return;
         }
+        if request.method == "workspace/executeCommand" {
+            if let Some(answer) = self.live_command(&request.params) {
+                let response = match answer {
+                    Ok(result) => Response::new_ok(request.id, result),
+                    Err(message) => {
+                        Response::new_err(request.id, ErrorCode::InvalidParams as i32, message)
+                    }
+                };
+                self.send(Message::Response(response));
+                return;
+            }
+        }
         if matches!(
             request.method.as_str(),
             "textDocument/rename" | "workspace/willRenameFiles" | "workspace/executeCommand"
@@ -724,6 +776,7 @@ impl<'c> Server<'c> {
                     Freshness::Client => "client",
                     Freshness::Off => "off",
                 },
+                "live": self.live.held(),
             });
             self.send(Message::Response(Response::new_ok(id, status)));
             return;
@@ -791,6 +844,7 @@ impl<'c> Server<'c> {
                 if let Ok(params) = serde_json::from_value::<lsp::DidSaveTextDocumentParams>(params)
                 {
                     if let Some(path) = self.vault_path(&params.text_document.uri) {
+                        self.live.saved(&path);
                         self.cursors.remove(&path);
                         self.write(WriteJob::Scan {
                             paths: vec![path],
@@ -827,6 +881,14 @@ impl<'c> Server<'c> {
             params.text_document.version,
             params.text_document.text,
         );
+        if let Some(document) = self.session.document(&path) {
+            self.live.opened(
+                &path,
+                &params.text_document.uri,
+                document.version,
+                &document.text,
+            );
+        }
         // An opened document is diagnosed at once.
         self.pending_diagnostics.insert(path, Instant::now());
     }
@@ -855,6 +917,9 @@ impl<'c> Server<'c> {
             }
             Err(_) => return,
         }
+        if let Some(document) = self.session.document(&path) {
+            self.live.changed(&path, document.version, &document.text);
+        }
         let delay = Duration::from_millis(self.session.config().editor.diagnostic_delay_ms);
         self.pending_diagnostics
             .insert(path, Instant::now() + delay);
@@ -864,6 +929,7 @@ impl<'c> Server<'c> {
         let Some(path) = self.vault_path(&params.text_document.uri) else {
             return;
         };
+        self.live.stop(&path);
         self.session.close(&path);
         self.cursors.remove(&path);
         self.pending_diagnostics.remove(&path);
@@ -902,7 +968,19 @@ impl<'c> Server<'c> {
             })
     }
 
-    fn did_rename(&self, params: &lsp::RenameFilesParams) {
+    fn did_rename(&mut self, params: &lsp::RenameFilesParams) {
+        // A session holds its note by path: a moved note starts over when
+        // the editor opens it under the new name.
+        for rename in &params.files {
+            if let Some(old) = rename
+                .old_uri
+                .parse()
+                .ok()
+                .and_then(|old| self.vault_path(&old))
+            {
+                self.live.stop(&old);
+            }
+        }
         if self.renames_are_expected(&serde_json::to_value(params).unwrap_or_default()) {
             // The writer indexes the server's own move once the edit lands.
             return;
@@ -1078,7 +1156,36 @@ impl<'c> Server<'c> {
         }
     }
 
+    /// `vulcan.live.start` and `vulcan.live.stop` with `[{ uri }]`; `None`
+    /// for other commands.
+    fn live_command(&mut self, params: &Value) -> Option<Result<Value, String>> {
+        let command = params.get("command")?.as_str()?;
+        if command != "vulcan.live.start" && command != "vulcan.live.stop" {
+            return None;
+        }
+        let Some(uri) = params
+            .pointer("/arguments/0/uri")
+            .and_then(Value::as_str)
+            .and_then(|uri| uri.parse::<lsp::Uri>().ok())
+        else {
+            return Some(Err(format!("{command} needs [{{ \"uri\": ... }}]")));
+        };
+        let Some(path) = self.vault_path(&uri) else {
+            return Some(Err(format!("{} is not in the vault", uri.as_str())));
+        };
+        if command == "vulcan.live.stop" {
+            return Some(Ok(json!({ "stopped": self.live.stop(&path) })));
+        }
+        let Some(document) = self.session.document(&path) else {
+            return Some(Err(format!("{path} is not open")));
+        };
+        let (version, text) = (document.version, document.text.clone());
+        self.live.start(&path, &uri, version, &text, true);
+        Some(Ok(json!({ "started": true })))
+    }
+
     fn stop(&mut self) {
+        self.live.stop_all();
         self.stop_watching.store(true, Ordering::SeqCst);
         // Closing the queues ends the reader and writer threads once their
         // current job finishes. The watcher stops at its next stop check;

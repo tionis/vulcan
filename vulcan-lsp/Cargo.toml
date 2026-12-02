@@ -17,7 +17,9 @@ vulcan-app = { path = "../vulcan-app", version = "0.4.0", default-features = fal
 vulcan-core = { path = "../vulcan-core", version = "0.4.0", default-features = false }
 
 [dev-dependencies]
+hedgesync-testserver.workspace = true
 tempfile.workspace = true
+vulcan-app = { path = "../vulcan-app", version = "0.4.0", features = ["web"] }
 
 [lints]
 workspace = true

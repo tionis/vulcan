@@ -247,6 +247,7 @@ pub(super) struct PartialEditorConfig {
     pub(super) code_lens: Option<bool>,
     pub(super) inlay_hints: Option<bool>,
     pub(super) semantic_tokens: Option<bool>,
+    pub(super) live_sessions: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Default)]

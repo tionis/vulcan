@@ -5309,12 +5309,13 @@ fn editor_config_defaults_and_layered_overrides() {
         .editor;
     assert_eq!(defaults, crate::config::EditorConfig::default());
     assert!(defaults.code_lens && defaults.inlay_hints && defaults.semantic_tokens);
+    assert!(defaults.live_sessions);
     assert!(defaults.diagnose_unsupported_syntax);
     assert_eq!(defaults.diagnostic_delay_ms, 200);
 
     fs::write(
         vault_root.join(".vulcan/config.toml"),
-        "[editor]\ncode_lens = false\ndiagnostic_delay_ms = 500\n",
+        "[editor]\ncode_lens = false\ndiagnostic_delay_ms = 500\nlive_sessions = false\n",
     )
     .expect("shared config should be written");
     fs::write(
@@ -5329,6 +5330,10 @@ fn editor_config_defaults_and_layered_overrides() {
     assert!(!editor.inlay_hints);
     assert_eq!(editor.diagnostic_delay_ms, 50, "the local file wins");
     assert!(editor.semantic_tokens);
+    assert!(
+        !editor.live_sessions,
+        "the shared file turns live sessions off"
+    );
 }
 
 #[test]

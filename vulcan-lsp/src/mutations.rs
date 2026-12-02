@@ -36,6 +36,8 @@ pub(crate) const COMMANDS: &[&str] = &[
     "vulcan.section.extract",
     "vulcan.metabind.set",
     "vulcan.metabind.press",
+    "vulcan.live.start",
+    "vulcan.live.stop",
 ];
 
 /// Server-to-client requests whose responses someone awaits.
@@ -70,6 +72,16 @@ impl ClientChannel {
 
     /// Send a request and wait for its response.
     fn call(&self, method: &str, params: Value) -> Option<Response> {
+        self.call_within(method, params, APPLY_EDIT_TIMEOUT)
+    }
+
+    /// Send a request and wait up to `timeout` for its response.
+    pub(crate) fn call_within(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Option<Response> {
         let (sender, receiver) = bounded(1);
         let id = RequestId::from(format!(
             "vulcan/{}",
@@ -81,7 +93,7 @@ impl ClientChannel {
             method.to_string(),
             params,
         )));
-        let response = receiver.recv_timeout(APPLY_EDIT_TIMEOUT).ok();
+        let response = receiver.recv_timeout(timeout).ok();
         lock(&self.waiting).remove(&id);
         response
     }
@@ -99,6 +111,22 @@ impl ClientChannel {
 
     fn respond(&self, response: Response) {
         let _ = self.sender.send(Message::Response(response));
+    }
+
+    pub(crate) fn notify(&self, method: &str, params: Value) {
+        let _ = self
+            .sender
+            .send(Message::Notification(lsp_server::Notification::new(
+                method.to_string(),
+                params,
+            )));
+    }
+
+    pub(crate) fn show_message(&self, typ: lsp::MessageType, message: &str) {
+        self.notify(
+            "window/showMessage",
+            json!({ "type": typ, "message": message }),
+        );
     }
 
     fn show_error(&self, message: &str) {

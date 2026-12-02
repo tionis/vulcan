@@ -5372,6 +5372,7 @@ name = "vulcan-lsp"
 version = "0.4.0"
 dependencies = [
  "crossbeam-channel",
+ "hedgesync-testserver",
  "lsp-server",
  "lsp-types",
  "serde",

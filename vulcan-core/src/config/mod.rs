@@ -578,6 +578,9 @@ pub struct EditorConfig {
     /// Provide semantic tokens for links, embeds, tags, inline fields, and
     /// block ids.
     pub semantic_tokens: bool,
+    /// Start a live session when a note bound to a live remote document (a
+    /// HedgeDoc note a profile serves) is opened, syncing the buffer.
+    pub live_sessions: bool,
 }
 
 impl Default for EditorConfig {
@@ -588,6 +591,7 @@ impl Default for EditorConfig {
             code_lens: true,
             inlay_hints: true,
             semantic_tokens: true,
+            live_sessions: true,
         }
     }
 }
@@ -5870,6 +5874,9 @@ fn apply_vulcan_overrides(config: &mut VaultConfig, overrides: PartialVulcanConf
         }
         if let Some(value) = editor.semantic_tokens {
             config.editor.semantic_tokens = value;
+        }
+        if let Some(value) = editor.live_sessions {
+            config.editor.live_sessions = value;
         }
     }
     if let Some(inbox) = overrides.inbox {
