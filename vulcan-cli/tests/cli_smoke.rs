@@ -22861,6 +22861,75 @@ fn bases_eval_of_plugin_view_types_succeeds_with_their_rows() {
 }
 
 #[test]
+fn bases_in_other_folders_resolve_from_embeds_and_the_current_directory() {
+    // `![[charts.base#View]]` names the base by file name, as Obsidian
+    // resolves it, and `bases eval charts.base` run inside the base's folder
+    // finds it there, as note commands do.
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    for directory in ["Views", "Notes", "Tasks", ".vulcan"] {
+        fs::create_dir_all(vault_root.join(directory)).expect("directory");
+    }
+    fs::write(vault_root.join("Tasks/t1.md"), "---\nstatus: open\n---\n").expect("task");
+    fs::write(
+        vault_root.join("Views/charts.base"),
+        "filters:\n  and:\n    - file.inFolder(\"Tasks\")\nviews:\n  - type: chart-pie\n    name: By status\n    x: note.status\n    y: [file.name]\n    \"aggregate:file.name\": Count\n",
+    )
+    .expect("base");
+    fs::write(
+        vault_root.join("Notes/Dash.md"),
+        "# Dash\n\n![[charts.base#By status]]\n",
+    )
+    .expect("dash");
+    run_scan(&vault_root);
+
+    let html = Command::cargo_bin("vulcan")
+        .expect("binary should build")
+        .arg("--root")
+        .arg(&vault_root)
+        .args(["note", "get", "Notes/Dash.md", "--mode", "html"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let html = String::from_utf8(html).expect("utf-8 output");
+    assert!(html.contains("<svg"), "{html}");
+    assert!(!html.contains("Bases error"), "{html}");
+
+    for argument in ["charts.base", "./charts.base"] {
+        let output = Command::cargo_bin("vulcan")
+            .expect("binary should build")
+            .current_dir(vault_root.join("Views"))
+            .args(["--output", "json", "bases", "eval", argument])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        let json: Value = serde_json::from_slice(&output).expect("json output");
+        assert_eq!(json["file"], "Views/charts.base");
+        assert_eq!(json["views"][0]["rendered_as"], "chart");
+    }
+    let missing = Command::cargo_bin("vulcan")
+        .expect("binary should build")
+        .arg("--root")
+        .arg(&vault_root)
+        .args(["bases", "eval", "nowhere.base"])
+        .assert()
+        .failure()
+        .get_output()
+        .stderr
+        .clone();
+    assert!(
+        String::from_utf8_lossy(&missing)
+            .contains("base file not found in the vault: nowhere.base"),
+        "{}",
+        String::from_utf8_lossy(&missing)
+    );
+}
+
+#[test]
 fn chart_views_report_their_data_and_render_as_charts() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
     let vault_root = temp_dir.path().join("vault");

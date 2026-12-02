@@ -379,6 +379,25 @@ fn bases_value_for_key(row: &vulcan_core::BasesRow, key: &str) -> Option<Value> 
     }
 }
 
+/// The vault path of a `.base` argument. A vault-relative path wins; a path
+/// relative to the current directory, or an absolute one, inside the vault
+/// is turned into its vault path, as note commands accept.
+fn vault_base_path(paths: &VaultPaths, file: &str) -> String {
+    if std::path::Path::new(file).is_relative() && paths.vault_root().join(file).is_file() {
+        return file.to_string();
+    }
+    std::env::current_dir()
+        .ok()
+        .map(|current| current.join(file))
+        .filter(|candidate| candidate.is_file())
+        .and_then(|candidate| std::fs::canonicalize(candidate).ok())
+        .and_then(|absolute| paths.resolve_relative_to_vault(&absolute))
+        .map_or_else(
+            || file.to_string(),
+            |relative| relative.to_string_lossy().replace('\\', "/"),
+        )
+}
+
 pub(crate) fn handle_bases_command(
     cli: &Cli,
     paths: &VaultPaths,
@@ -393,6 +412,7 @@ pub(crate) fn handle_bases_command(
             explain,
             export,
         } => {
+            let file = &vault_base_path(paths, file);
             let guard = crate::selected_permission_guard(cli, paths)?;
             let report = vulcan_app::browse::evaluate_base_file_with_guard_and_plan(
                 paths, file, &guard, *explain,
@@ -415,6 +435,7 @@ pub(crate) fn handle_bases_command(
             dry_run,
             no_commit,
         } => {
+            let file = &vault_base_path(paths, file);
             let guard = crate::selected_permission_guard(cli, paths)?;
             let auto_commit = AutoCommitPolicy::for_mutation(paths, *no_commit);
             warn_auto_commit_if_needed(&auto_commit, cli.verbosity());
@@ -441,6 +462,7 @@ pub(crate) fn handle_bases_command(
             print_bases_create_report(cli.output, &report)
         }
         BasesCommand::Tui { file } => {
+            let file = &vault_base_path(paths, file);
             let guard = crate::selected_permission_guard(cli, paths)?;
             let report =
                 evaluate_base_file_with_guard(paths, file, &guard).map_err(CliError::operation)?;
@@ -470,6 +492,7 @@ pub(crate) fn handle_bases_command(
             dry_run,
             no_commit,
         } => {
+            let file = &vault_base_path(paths, file);
             crate::selected_permission_guard(cli, paths)?
                 .check_write_path(file)
                 .map_err(CliError::operation)?;
@@ -508,6 +531,7 @@ pub(crate) fn handle_bases_command(
             dry_run,
             no_commit,
         } => {
+            let file = &vault_base_path(paths, file);
             crate::selected_permission_guard(cli, paths)?
                 .check_write_path(file)
                 .map_err(CliError::operation)?;
@@ -535,6 +559,7 @@ pub(crate) fn handle_bases_command(
             dry_run,
             no_commit,
         } => {
+            let file = &vault_base_path(paths, file);
             crate::selected_permission_guard(cli, paths)?
                 .check_write_path(file)
                 .map_err(CliError::operation)?;
@@ -568,6 +593,7 @@ pub(crate) fn handle_bases_command(
             dry_run,
             no_commit,
         } => {
+            let file = &vault_base_path(paths, file);
             crate::selected_permission_guard(cli, paths)?
                 .check_write_path(file)
                 .map_err(CliError::operation)?;

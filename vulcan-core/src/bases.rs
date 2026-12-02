@@ -242,7 +242,16 @@ fn read_base_source(paths: &VaultPaths, normalized: &str) -> Result<String, std:
         &paths.vault_root().join(normalized),
         source.as_ref().ok().map(String::as_bytes),
     );
-    source
+    source.map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            std::io::Error::new(
+                error.kind(),
+                format!("base file not found in the vault: {normalized}"),
+            )
+        } else {
+            error
+        }
+    })
 }
 
 fn owned(rows: Vec<Arc<NoteRecord>>) -> Vec<NoteRecord> {

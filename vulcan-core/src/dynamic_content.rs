@@ -878,14 +878,69 @@ fn names_sources(ctx: &DynamicContentContext<'_>) -> bool {
     })
 }
 
+/// The vault path a `.base` embed names. A path relative to the note wins
+/// when that file exists; otherwise the link resolves like any other link,
+/// over the indexed `.base` files, so `![[task-charts.base]]` finds the base
+/// in whatever folder it lives in, as in Obsidian.
+fn resolve_base_embed_path(
+    ctx: &DynamicContentContext<'_>,
+    source_path: Option<&str>,
+    base_path: &str,
+) -> String {
+    let relative = crate::html::resolve_relative_asset_path(source_path, base_path)
+        .unwrap_or_else(|| base_path.to_string());
+    if ctx.paths.vault_root().join(&relative).is_file() {
+        return relative;
+    }
+    indexed_base_documents(ctx.paths)
+        .and_then(|documents| {
+            let resolution = resolve_link(
+                &documents,
+                &ResolverLink {
+                    source_document_id: String::new(),
+                    source_path: source_path.unwrap_or_default().to_string(),
+                    target_path_candidate: Some(base_path.to_string()),
+                    link_kind: LinkKind::Embed,
+                },
+                ctx.config.link_resolution,
+            );
+            let target = resolution.resolved_target_id?;
+            documents
+                .into_iter()
+                .find(|document| document.id == target)
+                .map(|document| document.path)
+        })
+        .unwrap_or(relative)
+}
+
+/// Every indexed `.base` file, for resolving embeds; `None` without a cache.
+fn indexed_base_documents(paths: &VaultPaths) -> Option<Vec<ResolverDocument>> {
+    let database = crate::CacheDatabase::open(paths).ok()?;
+    let mut statement = database
+        .connection()
+        .prepare("SELECT path, filename FROM note_query WHERE path LIKE '%.base' ORDER BY path")
+        .ok()?;
+    let rows = statement
+        .query_map([], |row| {
+            let path: String = row.get(0)?;
+            Ok(ResolverDocument {
+                id: path.clone(),
+                path,
+                filename: row.get(1)?,
+                aliases: Vec::new(),
+            })
+        })
+        .ok()?;
+    rows.collect::<Result<Vec<_>, _>>().ok()
+}
+
 fn evaluate_base_embed(
     ctx: &DynamicContentContext<'_>,
     source_path: Option<&str>,
     base_path: &str,
     view_name: Option<&str>,
 ) -> DynamicOutcome {
-    let resolved_path = crate::html::resolve_relative_asset_path(source_path, base_path)
-        .unwrap_or_else(|| base_path.to_string());
+    let resolved_path = resolve_base_embed_path(ctx, source_path, base_path);
     let report = match ctx.guard {
         Some(guard) => evaluate_base_file_with_guard(ctx.paths, &resolved_path, guard),
         None => evaluate_base_file(ctx.paths, &resolved_path),
