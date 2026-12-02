@@ -111,9 +111,15 @@ local function lsp_config()
     cmd = M.config.cmd or { M.config.binary, 'lsp' },
     filetypes = M.config.filetypes,
     root_markers = M.config.root_markers,
-    -- An empty Lua table would be sent as a JSON array.
-    init_options = next(M.config.init_options) and M.config.init_options or vim.empty_dict(),
+    -- The plugin refuses stale live-session edits (see `vulcan.live`).
+    init_options = vim.tbl_extend('keep', M.config.init_options, { liveEdits = 'checked' }),
     handlers = {
+      ['vulcan/liveSession'] = function(err, result, ctx)
+        require('vulcan.live').on_status(err, result, ctx)
+      end,
+      ['workspace/applyEdit'] = function(err, result, ctx)
+        return require('vulcan.live').apply_edit(err, result, ctx)
+      end,
       ['vulcan/indexChanged'] = function()
         require('vulcan.render').refresh_visible()
       end,

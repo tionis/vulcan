@@ -58,6 +58,7 @@ pub const NVIM: EditorPlugin = EditorPlugin {
         "lua/vulcan/commands.lua",
         "lua/vulcan/health.lua",
         "lua/vulcan/init.lua",
+        "lua/vulcan/live.lua",
         "lua/vulcan/pickers.lua",
         "lua/vulcan/render.lua",
         "plugin/vulcan.lua",

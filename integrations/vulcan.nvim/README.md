@@ -103,10 +103,32 @@ From the plugin:
 | `:Vulcan problems` | Show problems in every note as diagnostics, kept current as the index changes (Neovim 0.12+; falls back to `doctor`) |
 | `:Vulcan status` | Show the server's cache and watcher state |
 | `:Vulcan browse`, `bases [file]`, `kanban [file]` | Open Vulcan's TUIs in a floating terminal |
+| `:Vulcan live [info]`, `live start`, `live stop` | Show, start, or stop the buffer's live session |
+| `:Vulcan live share [profile]` | Publish the (saved, unbound) note to HedgeDoc with `vulcan hedgedoc create`, then reopen it so its live session starts |
 
 Pickers use `vim.ui.select`, so they appear in telescope, fzf-lua, snacks, or
 whatever `ui.select` provider you have configured (for example fzf-lua's
 `register_ui_select()` or snacks' `picker.ui_select`).
+
+## Live sessions
+
+A note bound to a HedgeDoc note (the HedgeSync `hedgedoc` property, on a
+server one of the vault's HedgeDoc profiles serves) syncs live while it is
+open: others' edits are merged into the buffer, yours are sent as you type,
+and the file changes only when you save. Routes leave the note alone
+meanwhile, and closing the buffer sends your last edits. Put the session in
+your statusline with `require('vulcan.live').status()`, which returns
+`⇄ live`, `⇄ offline` (reconnecting), `⇄ failed`, or an empty string:
+
+```lua
+vim.o.statusline = "%f %m %{v:lua.require'vulcan.live'.status()}"
+```
+
+The plugin refuses edits the server computed for an older buffer version
+(Neovim's own handler skips them but reports them applied), so the server
+computes them again from what you typed. Turn automatic sessions off with
+`init_options = { liveSessions = false }` or `editor.live_sessions = false`
+in the vault's config, and use `:Vulcan live start` per note.
 
 ## Configuration
 
@@ -118,6 +140,7 @@ require('vulcan').setup({
   init_options = {             -- sent to the server
     -- watcher = 'own',        -- 'own' | 'client' | 'off'
     -- dataviewJs = nil,       -- 'off' | 'static' | 'on'; unset follows `vulcan trust`
+    -- liveSessions = nil,     -- false: no automatic live sessions
   },
   codelens = true,             -- backlink-count lens on each note
   inlay_hints = true,          -- due-date hints on open tasks
@@ -149,5 +172,7 @@ Markdown rendering, and image.nvim or snacks.image for images.
 nvim --headless -u NONE -l test/smoke.lua /path/to/vulcan
 ```
 
-`cargo test -p vulcan-cli --test nvim_plugin` runs the same smoke test against
-the freshly built binary when Neovim 0.10+ is installed.
+`test/live.lua` exercises live sessions; it needs a HedgeDoc server URL as a
+second argument with a note `plan` holding `remote`. `cargo test -p vulcan-cli
+--test nvim_plugin` runs both against the freshly built binary (and an
+in-process HedgeDoc test server) when Neovim 0.10+ is installed.

@@ -8,6 +8,7 @@ CONTENTS                                                      *vulcan-contents*
   3. Commands ............................................. |vulcan-commands|
   4. Query results ........................................ |vulcan-render|
   5. Lua API .............................................. |vulcan-api|
+  6. Live sessions ........................................ |vulcan-live|
 
 ==============================================================================
 1. INTRODUCTION                                                 *vulcan-intro*
@@ -47,8 +48,9 @@ vulcan reports a stale copy. Then call setup:
       render = '<leader>vr' },
   })
 <
-`init_options` are sent to the server: `watcher` ("own", "client", "off")
-and `dataviewJs` ("off", "static", "on"). Unset, `dataviewjs` blocks run in
+`init_options` are sent to the server: `watcher` ("own", "client", "off"),
+`dataviewJs` ("off", "static", "on"), and `liveSessions` (false turns
+automatic live sessions off). The plugin always adds `liveEdits = "checked"`. Unset, `dataviewjs` blocks run in
 the strict sandbox, with full evaluation for vaults trusted with
 `vulcan trust`; "on" falls back to the sandbox in untrusted vaults.
 
@@ -95,6 +97,13 @@ treesitter groups and `@lsp.mod.unresolved.markdown` to
 :Vulcan browse            Open the note browser in a floating terminal.
 :Vulcan bases [file]      Open the Bases TUI for a `.base` file.
 :Vulcan kanban [file]     Show a Kanban board.
+:Vulcan live [info]       Show the buffer's live session (|vulcan-live|).
+:Vulcan live start        Start a live session on the buffer's note.
+:Vulcan live stop         Stop it; the buffer keeps its text.
+:Vulcan live share [profile]
+                          Publish the saved, unbound note to HedgeDoc
+                          (`vulcan hedgedoc create`) and reopen it so its
+                          session starts.
 
 Pickers use |vim.ui.select()|, so a telescope, fzf-lua, or snacks `ui.select`
 provider presents them.
@@ -120,5 +129,28 @@ require('vulcan.cli').json({args}, {callback})
                                         Run `vulcan --output json {args}`.
 require('vulcan.render').refresh({bufnr})
                                         Redraw query results.
+require('vulcan.live').status({bufnr})  The buffer's live session for a
+                                        statusline: "⇄ live", "⇄ offline",
+                                        "⇄ failed", or "".
+
+==============================================================================
+6. LIVE SESSIONS                                                 *vulcan-live*
+
+A note bound to a HedgeDoc note on a server one of the vault's HedgeDoc
+profiles serves syncs live while it is open: the server merges others' edits
+into the buffer and sends yours as you type. The file changes only when you
+write the buffer; each write becomes the text the vault's HedgeDoc routes
+compare against, and routes skip the note while the session holds it.
+Closing the buffer sends your last edits and ends the session.
+
+The plugin answers `applied: false` to an edit computed for an older buffer
+version (Neovim's own handler skips it but reports it applied), so the server
+computes it again from the newer text instead of losing either side.
+
+Statusline: >
+    vim.o.statusline = "%f %m %{v:lua.require'vulcan.live'.status()}"
+<
+Turn automatic sessions off with `init_options = { liveSessions = false }`
+or `editor.live_sessions = false` in `.vulcan/config.toml`.
 
  vim:tw=78:ts=8:ft=help:norl:

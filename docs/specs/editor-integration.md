@@ -473,7 +473,7 @@ report holds exactly the expected text. Otherwise it assumes the edit was not ta
 again from the newer buffer. Guessing wrong that way can repeat a passage the client did take
 while the user typed in the same report; the other way could delete someone else's text, so the
 session never guesses that way. Neovim's own handler skips a stale edit but answers `applied:
-true`.
+true`; vulcan.nvim replaces it with one that refuses, and initializes with `liveEdits: "checked"`.
 Helix refuses stale edits too (with an "outdated workspace edit" message), so its
 `languages.toml` entry sends `liveEdits = "checked"`. yegappan/lsp (vulcan.vim) applies an edit at
 its positions whatever the version and answers `applied: true`, and its built-in handler cannot be
@@ -529,6 +529,11 @@ Scope:
   the server treats any non-object as absent; and Neovim lists `resourceOperations` without
   `documentChanges`, so the server treats listed resource operations as `documentChanges`
   support.
+- Live sessions (see "Live sessions"): `vulcan/liveSession` kept per buffer for
+  `require('vulcan.live').status()` in the statusline; `:Vulcan live [info|start|stop]`, and
+  `:Vulcan live share [profile]`, which runs `vulcan hedgedoc create` on the saved note and reopens
+  it so its session starts. The plugin's `workspace/applyEdit` handler refuses an edit for a buffer
+  version other than the current one and the plugin sends `liveEdits: "checked"`.
 - Recommended companions instead of reimplementation: render-markdown.nvim or markview.nvim for live
   preview, image.nvim or snacks.image for images.
 
@@ -540,7 +545,10 @@ fzf.vim recipes, a Helix `languages.toml` entry, and an Eglot entry.
 
 The plugin's headless smoke test (`integrations/vulcan.nvim/test/smoke.lua`) drives a real
 Neovim against the built binary: attaching, rendering, the CLI wrapper, doctor, task toggling with
-recurrence, link rename, moving the open note, periodic notes, and `:checkhealth`.
+recurrence, link rename, moving the open note, periodic notes, and `:checkhealth`;
+`test/live.lua` holds a live session on a bound note against an in-process HedgeDoc test server
+(HedgeDoc's text arrives in the buffer, the file stays untouched until saved, a stale edit is
+refused, and a typed line reaches HedgeDoc).
 `cargo test -p vulcan-cli --test nvim_plugin` runs it when Neovim 0.10+ is installed (set
 `VULCAN_REQUIRE_NVIM` to fail instead of skipping). Linux CI installs a checksum-pinned Neovim
 0.10.4, the oldest supported release, and sets `VULCAN_REQUIRE_NVIM`.

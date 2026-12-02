@@ -256,6 +256,21 @@ local subcommands = {
   browse = function() M.float({ 'browse' }) end,
   bases = function(args) M.float({ 'bases', 'tui', args[1] or vim.api.nvim_buf_get_name(0) }) end,
   kanban = function(args) M.float({ 'kanban', 'show', args[1] or vim.api.nvim_buf_get_name(0) }) end,
+  live = function(args)
+    local live = require('vulcan.live')
+    local action = args[1] or 'info'
+    if action == 'start' then
+      live.start()
+    elseif action == 'stop' then
+      live.stop()
+    elseif action == 'share' then
+      live.share(args[2])
+    elseif action == 'info' then
+      live.info()
+    else
+      vim.notify('vulcan: :Vulcan live start|stop|share [profile]|info', vim.log.levels.ERROR)
+    end
+  end,
 }
 
 --- Dispatch `:Vulcan {subcommand} [args]`.

@@ -24,26 +24,29 @@ fn neovim_available() -> bool {
         || String::from_utf8_lossy(&output.stderr).trim() == "1"
 }
 
-#[test]
-fn vulcan_nvim_smoke_test_passes() {
+/// Runs one headless script from `integrations/vulcan.nvim/test/` with the
+/// built binary and `extra` arguments; `None` when Neovim is unavailable.
+fn run_script(name: &str, extra: &[&str]) -> Option<String> {
     if !neovim_available() {
         assert!(
             std::env::var_os("VULCAN_REQUIRE_NVIM").is_none(),
             "VULCAN_REQUIRE_NVIM is set but nvim 0.10+ is not available"
         );
         eprintln!("skipping: nvim 0.10+ is not on PATH");
-        return;
+        return None;
     }
     let script = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("workspace root")
-        .join("integrations/vulcan.nvim/test/smoke.lua");
+        .join("integrations/vulcan.nvim/test")
+        .join(name);
     // Keep the user's Neovim state and logs out of the test.
     let state = tempfile::tempdir().expect("state dir");
     let output = Command::new("nvim")
         .args(["--headless", "-u", "NONE", "-l"])
         .arg(&script)
         .arg(env!("CARGO_BIN_EXE_vulcan"))
+        .args(extra)
         .env("XDG_STATE_HOME", state.path())
         .output()
         .expect("nvim should run");
@@ -54,6 +57,26 @@ fn vulcan_nvim_smoke_test_passes() {
     );
     assert!(
         output.status.success() && report.contains("all checks passed"),
-        "vulcan.nvim smoke test failed:\n{report}"
+        "vulcan.nvim {name} failed:\n{report}"
+    );
+    Some(report)
+}
+
+#[test]
+fn vulcan_nvim_smoke_test_passes() {
+    run_script("smoke.lua", &[]);
+}
+
+#[test]
+fn vulcan_nvim_holds_live_sessions_on_bound_notes() {
+    let server = hedgesync_testserver::TestServer::start();
+    server.add_note("plan", "remote\n");
+    if run_script("live.lua", &[server.url()]).is_none() {
+        return;
+    }
+    assert_eq!(
+        server.text("plan").as_deref(),
+        Some("remote\ntyped\n"),
+        "the line typed in Neovim reached HedgeDoc"
     );
 }
