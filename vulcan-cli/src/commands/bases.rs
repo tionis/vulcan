@@ -268,6 +268,12 @@ fn render_bases_view_markdown(
             if group_by.descending { " (desc)" } else { "" }
         ));
     }
+    if let Some(chart) = view.chart.as_ref() {
+        lines.push(format!(
+            "```text\n{}```",
+            vulcan_core::bases_chart_render::render_chart_text(chart)
+        ));
+    }
     lines.push(render_bases_table_markdown(view, rows));
     lines.join("\n\n")
 }

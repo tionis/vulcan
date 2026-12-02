@@ -222,7 +222,31 @@ fn draw_body(frame: &mut Frame<'_>, state: &BasesTuiState, area: Rect) {
         .constraints([Constraint::Percentage(54), Constraint::Percentage(46)])
         .split(area);
 
-    draw_table(frame, state, layout[0]);
+    let chart = state
+        .active_view()
+        .and_then(|view| view.chart.as_ref())
+        .map(vulcan_core::bases_chart_render::render_chart_text);
+    if let Some(chart) = chart {
+        // A chart view shows its chart above its rows.
+        let lines = u16::try_from(chart.lines().count())
+            .unwrap_or(u16::MAX)
+            .saturating_add(2)
+            .min(layout[0].height.saturating_mul(3) / 5);
+        let split = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(lines), Constraint::Min(5)])
+            .split(layout[0]);
+        let paragraph = Paragraph::new(chart).block(
+            Block::default()
+                .title("Chart")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Cyan)),
+        );
+        frame.render_widget(paragraph, split[0]);
+        draw_table(frame, state, split[1]);
+    } else {
+        draw_table(frame, state, layout[0]);
+    }
     draw_detail(frame, state, layout[1]);
 }
 
@@ -1178,7 +1202,54 @@ mod tests {
         eprintln!("bases: 10000 matches, 20-row viewport: formatted rows 10000 -> 20; navigation filter evaluations 0");
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[test]
+    fn chart_views_draw_their_chart_above_the_rows() {
+        use vulcan_core::bases_charts::{
+            BasesChart, BasesChartMeasure, BasesChartSeries, BasesChartX, ChartAggregation,
+            ChartAxis, ChartKind, ChartLayout,
+        };
+        let mut state = sample_state();
+        state.report.views[0].chart = Some(BasesChart {
+            kind: ChartKind::Bar,
+            x: BasesChartX {
+                property: "note.category".to_string(),
+                display_name: "Category".to_string(),
+                axis: ChartAxis::Category,
+                date_unit: None,
+            },
+            layout: ChartLayout::Grouped,
+            y_min: None,
+            y_max: None,
+            show_percentages: false,
+            radar_scale: None,
+            measures: vec![BasesChartMeasure {
+                property: "note.rating".to_string(),
+                display_name: "Rating".to_string(),
+                aggregation: ChartAggregation::Sum,
+                categories: vec!["armor".to_string(), "weapons".to_string()],
+                series: vec![BasesChartSeries {
+                    name: "All files".to_string(),
+                    values: vec![Some(4.0), Some(2.0)],
+                    points: Vec::new(),
+                }],
+            }],
+        });
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+        terminal.draw(|frame| draw(frame, &state)).unwrap();
+        let screen = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect::<String>();
+        assert!(screen.contains("Chart"), "{screen}");
+        assert!(screen.contains("Rating by Category (sum)"), "{screen}");
+        assert!(screen.contains("armor"), "{screen}");
+        assert!(screen.contains('█'), "{screen}");
+        assert!(screen.contains("Rows"), "{screen}");
+    }
+
     fn sample_state() -> BasesTuiState {
         let temp_dir = TempDir::new().expect("temp dir should be created");
         let vault_root = temp_dir.path().join("vault");
@@ -1195,8 +1266,6 @@ mod tests {
             views: vec![
                 BasesEvaluatedView {
                     name: Some("Gear".to_string()),
-                    rendered_as: None,
-                    plugin_config: serde_json::Map::new(),
                     view_type: "table".to_string(),
                     filters: vec![],
                     sort_by: None,
@@ -1245,11 +1314,10 @@ mod tests {
                         },
                     ],
                     plan: None,
+                    ..BasesEvaluatedView::default()
                 },
                 BasesEvaluatedView {
                     name: Some("Flat".to_string()),
-                    rendered_as: None,
-                    plugin_config: serde_json::Map::new(),
                     view_type: "table".to_string(),
                     filters: vec![],
                     sort_by: None,
@@ -1270,6 +1338,7 @@ mod tests {
                         group_value: None,
                     }],
                     plan: None,
+                    ..BasesEvaluatedView::default()
                 },
             ],
             diagnostics: vec![BasesDiagnostic {

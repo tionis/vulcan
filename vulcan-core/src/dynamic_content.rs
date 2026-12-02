@@ -2057,6 +2057,11 @@ fn base_view_markdown(view: &BasesEvaluatedView) -> String {
             })
     } else if view.view_type.eq_ignore_ascii_case("tasknotestasklist") {
         view.rows.iter().map(base_row_item).collect()
+    } else if let Some(chart) = &view.chart {
+        format!(
+            "```text\n{}```",
+            crate::bases_chart_render::render_chart_text(chart)
+        )
     } else {
         markdown_table(
             &view

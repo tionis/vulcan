@@ -22861,6 +22861,85 @@ fn bases_eval_of_plugin_view_types_succeeds_with_their_rows() {
 }
 
 #[test]
+fn chart_views_report_their_data_and_render_as_charts() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    fs::create_dir_all(vault_root.join("Tasks")).expect("tasks dir");
+    for (name, contents) in [
+        ("t1", "---\nstatus: done\ncompletedDate: 2026-09-03\nprojects: [\"[[Alpha]]\", \"[[Beta]]\"]\n---\n"),
+        ("t2", "---\nstatus: done\ncompletedDate: 2026-11-20\nprojects: [\"[[Alpha]]\"]\n---\n"),
+        ("t3", "---\nstatus: open\nprojects: [\"[[Beta]]\"]\n---\n"),
+    ] {
+        fs::write(vault_root.join(format!("Tasks/{name}.md")), contents).expect("task");
+    }
+    fs::write(
+        vault_root.join("charts.base"),
+        "filters:\n  and:\n    - file.inFolder(\"Tasks\")\nproperties:\n  file.name:\n    displayName: Tasks\nviews:\n  - type: chart-bar\n    name: Done per month\n    filters:\n      and:\n        - \"!completedDate.isEmpty()\"\n    x: note.completedDate\n    y: [file.name]\n    \"aggregate:file.name\": Count\n    x-date-grouping:\n      property: note.completedDate\n      unit: month\n    x-date-gaps:\n      property: note.completedDate\n      enabled: true\n  - type: chart-pie\n    name: Per project\n    x: note.projects\n    y: [file.name]\n    \"aggregate:file.name\": Count\n",
+    )
+    .expect("base");
+    fs::write(
+        vault_root.join("Dash.md"),
+        "# Dash\n\n![[charts.base#Per project]]\n",
+    )
+    .expect("dash");
+    fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan");
+    run_scan(&vault_root);
+    let run = |args: &[&str]| {
+        let mut command = Command::cargo_bin("vulcan").expect("binary should build");
+        command.arg("--root").arg(&vault_root).args(args);
+        let output = command.assert().success().get_output().stdout.clone();
+        String::from_utf8(output).expect("utf-8 output")
+    };
+
+    let json: Value =
+        serde_json::from_str(&run(&["--output", "json", "bases", "eval", "charts.base"]))
+            .expect("json output");
+    assert_eq!(json["diagnostics"], serde_json::json!([]));
+    let per_month = &json["views"][0];
+    assert_eq!(per_month["rendered_as"], "chart");
+    assert_eq!(per_month["chart"]["kind"], "bar");
+    assert_eq!(per_month["chart"]["x"]["date_unit"], "month");
+    assert_eq!(
+        per_month["chart"]["measures"][0]["categories"],
+        serde_json::json!(["2026-09", "2026-10", "2026-11"])
+    );
+    assert_eq!(
+        per_month["chart"]["measures"][0]["series"][0]["values"],
+        serde_json::json!([1.0, null, 1.0])
+    );
+    let per_project = &json["views"][1]["chart"]["measures"][0];
+    assert_eq!(per_project["display_name"], "Tasks");
+    assert_eq!(
+        per_project["categories"],
+        serde_json::json!(["Alpha", "Beta"])
+    );
+    assert_eq!(
+        per_project["series"][0]["values"],
+        serde_json::json!([2.0, 2.0])
+    );
+
+    let human = run(&["bases", "eval", "charts.base"]);
+    assert!(human.contains("Tasks by projects (count)"), "{human}");
+    assert!(human.contains("Alpha │"), "{human}");
+
+    let html = run(&["note", "get", "Dash", "--mode", "html"]);
+    assert!(
+        html.contains("<figure class=\"bases-chart bases-chart-pie\">"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<svg xmlns=\"http://www.w3.org/2000/svg\""),
+        "{html}"
+    );
+
+    let markdown = run(&["note", "get", "Dash", "--evaluate"]);
+    assert!(
+        markdown.contains("```text\nTasks by projects (count)"),
+        "{markdown}"
+    );
+}
+
+#[test]
 fn bases_human_output_is_compact_and_grouped() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
     let vault_root = temp_dir.path().join("vault");

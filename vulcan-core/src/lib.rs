@@ -51,6 +51,8 @@
 pub mod artifact;
 pub mod assistant;
 pub mod bases;
+pub mod bases_chart_render;
+pub mod bases_charts;
 pub mod bindings;
 pub mod cache;
 pub mod chunking;

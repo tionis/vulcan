@@ -8954,6 +8954,25 @@ Design: `docs/specs/editor-integration.md`, sections "`vulcan.vim`" and "Other e
 - [x] The daemon evaluates routed live fields on one long-lived thread (tokio's blocking threads exit when idle, taking their engines along) and loads each Numerals vault's engine when the vault registers.
 - [x] `.vulcan/numerals-cache` keeps evaluated notes keyed by everything evaluation reads, so an unchanged note does not load mathjs again.
 
+## Phase 9.44: Plugin Bases view types and chart views
+
+**Goal:** Bases views whose type an Obsidian plugin adds (Bases Chart Views, TaskNotes calendars, calendar-bases, canvas-bases, ...) work in every Vulcan surface instead of making their base unreadable, and chart views give agents their aggregated numbers and readers a drawn chart.
+
+**Contract:** `docs/specs/bases-plugin-views.md` (fallback, round-trip edits, adapters, Bases Chart Views 1.3.1 semantics, rendering). Requested by Eric 2026-12-02 for Mimir's `task-charts.base` and `master-charts.base`.
+
+### 9.44.1 Table fallback and round-trip edits
+
+- [x] Evaluate every view type: a type without a renderer shows its rows as a table (`rendered_as`), keeps its unknown keys as `plugin_config`, and reports an `info` diagnostic; diagnostics carry a `severity`.
+- [x] View edits change the `.base` YAML in place, keeping plugin keys, key order, top-level formulas, and unknown fields.
+- [x] A view's `filters` may be a single expression string.
+
+### 9.44.2 Chart data and rendering
+
+- [x] A chart adapter for `chart-bar|line|area|pie|radar|scatter`: X from a property or formula, list explosion, date buckets and gap filling, per-measure aggregation, series from `groupBy`, returned as `view.chart`.
+- [x] Static SVG charts in HTML output and embeds; Unicode text charts in Markdown embeds, `bases eval`, and `bases tui`.
+- [ ] Adapters for other chart plugins (Charts for Bases, Agate) when a vault uses them, mapping to the same chart model.
+- [ ] `chart-ai`: optionally pass its `echarts-option` through if HTML output ever ships a chart script.
+
 ## Phase 9.43: MCP redesign
 
 **Goal:** Rebuild the MCP server in the shape the 2026 protocol and clients call for: a stateless core serving 2025 clients through `initialize` and 2026-07-28 clients statelessly, one stable tool list decided by the permission profile alone, bounded typed results, skills and tasks as extensions, an axum transport, and three auth modes.

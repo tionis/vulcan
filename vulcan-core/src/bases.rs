@@ -1,3 +1,4 @@
+use crate::bases_charts::{ChartKind, ChartViewContext};
 use crate::expression::eval::EvalContext;
 use crate::expression::parse_expression;
 use crate::expression::value::DataviewTimeZone;
@@ -138,7 +139,7 @@ pub struct BasesGroupBy {
     pub descending: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct BasesEvaluatedView {
     pub name: Option<String>,
     pub view_type: String,
@@ -155,6 +156,10 @@ pub struct BasesEvaluatedView {
     /// for its view type, such as a chart's `x` and `y`.
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub plugin_config: serde_json::Map<String, Value>,
+    /// The aggregated data of a chart view (Bases Chart Views), computed
+    /// from `rows` the way the plugin does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chart: Option<crate::bases_charts::BasesChart>,
     pub rows: Vec<BasesRow>,
     /// The note plan behind `rows`, when explaining (QRY.5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -650,6 +655,7 @@ fn base_reads_row_file_fields(
             view.filters.iter().any(filter_reads)
                 || view.formulas.values().any(|formula| reads(formula))
                 || view.columns.iter().any(|column| reads(column))
+                || view.chart_value_keys().iter().any(|key| reads(key))
                 || view
                     .group_by
                     .as_ref()
@@ -1182,8 +1188,11 @@ fn evaluate_base_view(
     let diagnostics = &mut *context.diagnostics;
     let read_filter = context.read_filter;
     let view_filters = combined_filters(base_filters, &view.filters);
+    let chart_kind = ChartKind::from_view_type(&view.view_type);
     let rendered_as = if supports_cli_base_view_type(&view.view_type) {
         None
+    } else if chart_kind.is_some() {
+        Some("chart".to_string())
     } else {
         diagnostics.push(BasesDiagnostic {
             severity: BasesDiagnosticSeverity::Info,
@@ -1376,25 +1385,35 @@ fn evaluate_base_view(
 
     let columns = build_view_columns(property_display_names, &view);
     let parsed_formulas = parse_formulas(&view.formulas);
-    let parsed_columns = columns
+    // Cells hold every column, then the values a chart reads.
+    let cell_keys = columns
         .iter()
-        .map(|column| parse_expression(&column.key).ok())
+        .map(|column| column.key.clone())
+        .chain(
+            view.chart_value_keys()
+                .into_iter()
+                .filter(|key| !columns.iter().any(|column| &column.key == key)),
+        )
+        .collect::<Vec<_>>();
+    let parsed_columns = cell_keys
+        .iter()
+        .map(|key| parse_expression(key).ok())
         .collect::<Vec<_>>();
     let parsed_group = view
         .group_by
         .as_ref()
         .and_then(|group_by| parse_expression(&group_by.property).ok());
     let build_row = |note: &NoteRecord, formulas: BTreeMap<String, Value>| {
-        let cells = columns
+        let cells = cell_keys
             .iter()
             .zip(&parsed_columns)
-            .map(|(column, parsed)| {
+            .map(|(key, parsed)| {
                 (
-                    column.key.clone(),
+                    key.clone(),
                     evaluate_base_cell(
                         note,
                         &formulas,
-                        &column.key,
+                        key,
                         parsed.as_ref(),
                         note_index,
                         time_zone,
@@ -1494,6 +1513,41 @@ fn evaluate_base_view(
     if let Some(limit) = view.limit {
         rows.truncate(limit);
     }
+    let chart = chart_kind.and_then(|kind| {
+        let property_types = load_vault_config(paths).config.property_types;
+        // Without a display name a property shows as its name, as in
+        // Obsidian: `note.status` as `status`.
+        let display_name = |key: &str| {
+            let name = column_display_name(key, property_display_names);
+            if name == key {
+                key.strip_prefix("note.")
+                    .or_else(|| key.strip_prefix("formula."))
+                    .unwrap_or(key)
+                    .to_string()
+            } else {
+                name
+            }
+        };
+        crate::bases_charts::build_chart(
+            &ChartViewContext {
+                kind,
+                view_name: view.name.as_deref(),
+                plugin_config: &view.plugin_config,
+                columns: &view.columns,
+                group_by: view
+                    .group_by
+                    .as_ref()
+                    .map(|group_by| group_by.property.as_str()),
+                sort_by: view.sort_by.as_deref(),
+                sort_descending: view.sort_descending,
+                display_name: &display_name,
+                property_types: &property_types,
+                time_zone,
+            },
+            &rows,
+            diagnostics,
+        )
+    });
     let ParsedBaseView {
         name,
         view_type,
@@ -1521,6 +1575,7 @@ fn evaluate_base_view(
         }),
         rendered_as,
         plugin_config,
+        chart,
         rows,
         plan: plan.filter(|_| evaluator.explain),
     }))
@@ -1750,6 +1805,15 @@ fn is_tasknotes_view_key(key: &str) -> bool {
             | "dateProperty"
             | "titleProperty"
     )
+}
+
+impl ParsedBaseView {
+    /// The property ids a chart view reads from each row.
+    fn chart_value_keys(&self) -> Vec<String> {
+        ChartKind::from_view_type(&self.view_type).map_or_else(Vec::new, |kind| {
+            crate::bases_charts::chart_value_keys(kind, &self.plugin_config, &self.columns)
+        })
+    }
 }
 
 fn view_diagnostic_path(view: &ParsedBaseView, field: &str) -> String {
@@ -2758,7 +2822,18 @@ fn evaluate_base_cell(
                 .with_time_zone(time_zone);
             crate::expression::eval::evaluate(ast, &ctx).unwrap_or(Value::Null)
         }
-        None => Value::Null,
+        // Property ids need not be expressions: `formula.Week label` and
+        // `note.Due date` name a formula and a property with spaces.
+        None => {
+            if let Some(name) = key.strip_prefix("formula.") {
+                formulas.get(name).cloned().unwrap_or(Value::Null)
+            } else {
+                note.properties
+                    .get(key.strip_prefix("note.").unwrap_or(key))
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            }
+        }
     }
 }
 
@@ -2840,6 +2915,12 @@ fn lookup_row_value(row: &BasesRow, key: &str) -> Value {
     }
     if let Some(value) = row.formulas.get(key) {
         return value.clone();
+    }
+    if let Some(name) = key.strip_prefix("formula.") {
+        return row.formulas.get(name).cloned().unwrap_or(Value::Null);
+    }
+    if let Some(name) = key.strip_prefix("note.") {
+        return row.properties.get(name).cloned().unwrap_or(Value::Null);
     }
 
     match key {
@@ -3329,40 +3410,48 @@ mod tests {
         for (path, contents) in [
             ("A.md", "---\nstate: done\nects: 5\ngrade: 1.3\n---\n"),
             ("B.md", "---\nstate: open\nects: 10\n---\n"),
+            ("C.md", "---\nstate: done\nects: 6\ngrade: 2.0\n---\n"),
         ] {
             std::fs::write(root.join(path), contents).unwrap();
         }
         std::fs::write(
             root.join("charts.base"),
-            "views:\n  - type: chart-bar\n    name: Grades\n    filters:\n      and:\n        - '!grade.isEmpty()'\n    x: note.state\n    y:\n      - note.grade\n    \"aggregate:note.grade\": Average\n    min-y-override: \"0\"\n    color-palette: colorful\n  - type: chart-pie\n    name: ECTS\n    x: note.state\n    y: [note.ects]\n",
+            "properties:\n  note.grade:\n    displayName: Grade\nviews:\n  - type: chart-bar\n    name: Grades\n    filters:\n      and:\n        - '!grade.isEmpty()'\n    x: note.state\n    y:\n      - note.grade\n    \"aggregate:note.grade\": Average\n    min-y-override: \"0\"\n    color-palette: colorful\n  - type: chart-pie\n    name: ECTS\n    x: note.state\n    y: [note.ects]\n  - type: calendar\n    name: Calendar\n    dateProperty: due\n",
         )
         .unwrap();
         let paths = VaultPaths::new(root);
         scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
         let report = evaluate_base_file(&paths, "charts.base").expect("base eval should succeed");
 
-        assert_eq!(report.views.len(), 2);
-        assert_eq!(report.views[0].view_type, "chart-bar");
-        assert_eq!(report.views[0].rendered_as.as_deref(), Some("table"));
-        assert_eq!(report.views[0].rows.len(), 1);
-        assert_eq!(report.views[1].rows.len(), 2);
-        let config = &report.views[0].plugin_config;
-        assert_eq!(config.get("x"), Some(&Value::String("note.state".into())));
+        assert_eq!(report.views.len(), 3);
+        let grades = &report.views[0];
+        assert_eq!(grades.view_type, "chart-bar");
+        assert_eq!(grades.rendered_as.as_deref(), Some("chart"));
+        assert_eq!(grades.rows.len(), 2);
         assert_eq!(
-            config.get("aggregate:note.grade"),
+            grades.plugin_config.get("aggregate:note.grade"),
             Some(&Value::String("Average".into()))
         );
-        assert_eq!(
-            config.get("min-y-override"),
-            Some(&Value::String("0".into()))
-        );
-        // Only the two informational type notes: plugin keys are not
+        let chart = grades.chart.as_ref().expect("a chart view has chart data");
+        assert_eq!(chart.y_min, Some(0.0));
+        assert_eq!(chart.measures[0].display_name, "Grade");
+        assert_eq!(chart.measures[0].categories, ["done"]);
+        assert_eq!(chart.measures[0].series[0].values, [Some(1.65)]);
+        // Rows carry the values the chart read.
+        assert!(grades.rows[0].cells.contains_key("note.grade"));
+
+        let ects = report.views[1].chart.as_ref().unwrap();
+        assert_eq!(ects.measures[0].categories, ["done", "open"]);
+        assert_eq!(ects.measures[0].series[0].values, [Some(11.0), Some(10.0)]);
+
+        let calendar = &report.views[2];
+        assert_eq!(calendar.rendered_as.as_deref(), Some("table"));
+        assert!(calendar.chart.is_none());
+        assert_eq!(calendar.rows.len(), 3);
+        // Only the calendar's informational note: plugin keys are not
         // reported as unsupported.
-        assert_eq!(report.diagnostics.len(), 2, "{:?}", report.diagnostics);
-        assert!(report
-            .diagnostics
-            .iter()
-            .all(|diagnostic| diagnostic.severity.is_info()));
+        assert_eq!(report.diagnostics.len(), 1, "{:?}", report.diagnostics);
+        assert!(report.diagnostics[0].severity.is_info());
     }
 
     #[test]
@@ -4462,6 +4551,26 @@ SORT file.path ASC"#,
         // Top-level formulas stay at the top level instead of being copied
         // into every view.
         assert!(after["views"][1].get("formulas").is_none());
+    }
+
+    #[test]
+    fn notes_created_from_a_chart_view_take_its_filters() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let root = temp_dir.path();
+        std::fs::create_dir_all(root.join(".vulcan")).unwrap();
+        std::fs::write(
+            root.join("c.base"),
+            "views:\n  - type: chart-bar\n    name: Open\n    filters:\n      and:\n        - file.inFolder(\"Tasks\")\n        - status == \"open\"\n    x: note.status\n    y: [file.name]\n",
+        )
+        .unwrap();
+        let paths = VaultPaths::new(root);
+        let context = plan_base_note_create(&paths, "c.base", 0).expect("plan should succeed");
+        assert_eq!(context.view_type, "chart-bar");
+        assert_eq!(context.folder.as_deref(), Some("Tasks"));
+        assert_eq!(
+            context.properties.get("status"),
+            Some(&Value::String("open".into()))
+        );
     }
 
     #[test]

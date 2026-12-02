@@ -939,6 +939,14 @@ fn render_bases_view_html(view: &BasesEvaluatedView) -> String {
         render_bases_kanban_html(view)
     } else if view.view_type.eq_ignore_ascii_case("tasknotestasklist") {
         render_bases_task_list_html(view)
+    } else if let Some(chart) = &view.chart {
+        // The chart, with its rows a click away.
+        format!(
+            "{}<details class=\"bases-chart-rows\"><summary>{} rows</summary>{}</details>",
+            crate::bases_chart_render::render_chart_svg(chart),
+            view.rows.len(),
+            render_bases_table_html(view)
+        )
     } else {
         render_bases_table_html(view)
     };
