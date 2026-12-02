@@ -8,6 +8,7 @@ CONTENTS                                                      *vulcan-contents*
   3. Commands ............................................. |vulcan-commands|
   4. Query results ........................................ |vulcan-render|
   5. Limitations .......................................... |vulcan-limits|
+  6. Live sessions ........................................ |vulcan-live|
 
 ==============================================================================
 1. INTRODUCTION                                                 *vulcan-intro*
@@ -54,8 +55,10 @@ Options go in `g:vulcan` before the server starts; any key can be left out: >vim
       render: '<Leader>vr'},
   }
 <
-`init_options` are sent to the server: `watcher` ("own", "client", "off") and
-`dataviewJs` ("off", "static", "on"). Unset, `dataviewjs` blocks run in the
+`init_options` are sent to the server: `watcher` ("own", "client", "off"),
+`dataviewJs` ("off", "static", "on"), and `liveSessions` (false turns
+automatic live sessions off). The plugin always adds `liveEdits: 'request'`
+(|vulcan-live|). Unset, `dataviewjs` blocks run in the
 strict sandbox, with full evaluation for vaults trusted with `vulcan trust`.
 An empty mapping turns that keymap off.
 
@@ -97,6 +100,13 @@ use Vim's |popup_menu()| instead.
 :Vulcan browse            Open the note browser in a terminal popup.
 :Vulcan bases [file]      Open the Bases TUI for a `.base` file.
 :Vulcan kanban [file]     Show a Kanban board.
+:Vulcan live [info]       Show the buffer's live session (|vulcan-live|).
+:Vulcan live start        Start a live session on the buffer's note.
+:Vulcan live stop         Stop it; the buffer keeps its text.
+:Vulcan live share [profile]
+                          Publish the saved, unbound note to HedgeDoc
+                          (`vulcan hedgedoc create`) and reopen it so its
+                          session starts.
 
 ==============================================================================
 4. QUERY RESULTS                                                *vulcan-render*
@@ -118,5 +128,33 @@ reports an index change. Choose which kinds appear with `render.sources`.
   types.
 - yegappan/lsp reports buffer changes on redraw; the plugin sends pending
   ones before its own requests.
+
+==============================================================================
+6. LIVE SESSIONS                                                 *vulcan-live*
+
+A note bound to a HedgeDoc note on a server one of the vault's HedgeDoc
+profiles serves syncs live while it is open: the server merges others' edits
+into the buffer once you pause typing and sends yours as you type. The file
+changes only when you write the buffer; each write becomes the text the
+vault's HedgeDoc routes compare against, and routes skip the note while the
+session holds it. Closing the buffer sends your last edits.
+
+yegappan/lsp applies `workspace/applyEdit` at the edit's positions even when
+the buffer changed since the server computed it, which would put text in the
+wrong place. The plugin therefore initializes with `liveEdits: 'request'`:
+the server sends live edits as `vulcan/liveEdit` requests carrying the
+SHA-256 of the text they were computed for, and the plugin applies one only
+while the buffer still holds that text (comparing the text rather than
+|b:changedtick|, which also moves on writes). A refused edit is merged again
+from the newer text, so neither side's typing is lost.
+
+                                                         *vulcan#live#Status()*
+Statusline: >
+    set statusline=%f\ %m\ %{vulcan#live#Status()}
+<
+It returns "⇄ live", "⇄ offline" (reconnecting), "⇄ failed", or "".
+
+Turn automatic sessions off with `init_options: {liveSessions: false}` or
+`editor.live_sessions = false` in `.vulcan/config.toml`.
 
  vim:tw=78:ts=8:ft=help:norl:

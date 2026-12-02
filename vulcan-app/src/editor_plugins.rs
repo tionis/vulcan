@@ -74,6 +74,7 @@ pub const VIM: EditorPlugin = EditorPlugin {
         "autoload/vulcan.vim",
         "autoload/vulcan/cli.vim",
         "autoload/vulcan/health.vim",
+        "autoload/vulcan/live.vim",
         "autoload/vulcan/pickers.vim",
         "autoload/vulcan/render.vim",
         "doc/vulcan.txt",

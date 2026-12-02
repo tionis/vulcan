@@ -119,7 +119,9 @@ struct InitializationOptions {
     #[serde(default)]
     live_sessions: Option<bool>,
     /// `checked` when the client answers `applied: false` to an edit for a
-    /// version its buffer has moved past (the Vulcan Neovim plugin does).
+    /// version its buffer has moved past (the Vulcan Neovim plugin and
+    /// Helix do); `request` when it takes live edits as `vulcan/liveEdit`
+    /// requests checked against a hash of the buffer (vulcan.vim).
     #[serde(default)]
     live_edits: Option<String>,
 }
@@ -182,10 +184,10 @@ pub fn run(connection: &Connection, options: &LspOptions) -> Result<(), LspError
         automatic: initialization
             .live_sessions
             .unwrap_or(session.config().editor.live_sessions),
-        trust: if initialization.live_edits.as_deref() == Some("checked") {
-            EditTrust::Checked
-        } else {
-            EditTrust::Unchecked
+        trust: match initialization.live_edits.as_deref() {
+            Some("checked") => EditTrust::Checked,
+            Some("request") => EditTrust::Request,
+            _ => EditTrust::Unchecked,
         },
     };
     let mut server = Server::start(connection, session, initialization.watcher, client, live);

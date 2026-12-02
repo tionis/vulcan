@@ -475,9 +475,16 @@ while the user typed in the same report; the other way could delete someone else
 session never guesses that way. Neovim's own handler skips a stale edit but answers `applied:
 true`; vulcan.nvim replaces it with one that refuses, and initializes with `liveEdits: "checked"`.
 Helix refuses stale edits too (with an "outdated workspace edit" message), so its
-`languages.toml` entry sends `liveEdits = "checked"`. yegappan/lsp (vulcan.vim) applies an edit at
-its positions whatever the version and answers `applied: true`, and its built-in handler cannot be
-replaced. To keep crossings rare for every client, others' edits wait until the buffer has gone
+`languages.toml` entry sends `liveEdits = "checked"`. yegappan/lsp applies an edit at its positions
+whatever the version and answers `applied: true`, and its built-in handler cannot be replaced, so
+vulcan.vim initializes with `liveEdits: "request"`: the server then sends live edits as
+`vulcan/liveEdit` requests (the `workspace/applyEdit` parameters plus `base`, the lowercase hex
+SHA-256 of the buffer text the edit was computed for), and the plugin flushes pending changes and
+applies the edit only while the buffer's text, built as yegappan/lsp reports it, hashes to `base`;
+otherwise it answers `applied: false`. It compares text because `b:changedtick`, which yegappan/lsp
+sends as the version, also moves when a buffer is written. yegappan/lsp also cannot edit at a
+position past the last line, so an edit between two texts that both end in a newline leaves that
+newline out and stays inside the last line. To keep crossings rare for every client, others' edits wait until the buffer has gone
 300 ms without a change; a session merges them as soon as the user pauses. Clients that cannot
 apply versioned edits at all get no sessions (`vulcan.live.start` reports it). After 50 refused
 edits in a row the session stops with an error.

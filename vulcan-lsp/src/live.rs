@@ -62,8 +62,15 @@ enum Inbox {
 pub(crate) enum EditTrust {
     /// It answers `applied: false` (the Vulcan Neovim plugin promises this).
     Checked,
-    /// It may answer `applied: true` without applying (Neovim's default).
+    /// It may answer `applied: true` without applying (Neovim's default),
+    /// or apply a stale edit at its old positions (yegappan/lsp).
     Unchecked,
+    /// It takes live edits as `vulcan/liveEdit` requests, which carry the
+    /// SHA-256 of the text they were computed for, and applies one only
+    /// while its buffer still holds that text (vulcan.vim does: Vim's own
+    /// `workspace/applyEdit` handler cannot be replaced, and a buffer's
+    /// version moves on saves the server never hears about).
+    Request,
 }
 
 struct Handle {
@@ -492,17 +499,20 @@ impl Session {
     ) {
         let expected = format!("{head}{target}");
         let edit = text_edit(&self.text, &expected, self.encoding);
-        let response = self.client.call_within(
-            "workspace/applyEdit",
-            json!({
-                "label": "Live session",
-                "edit": { "documentChanges": [{
-                    "textDocument": { "uri": self.uri.as_str(), "version": self.version },
-                    "edits": [edit],
-                }]},
-            }),
-            APPLY_WAIT,
-        );
+        let mut params = json!({
+            "label": "Live session",
+            "edit": { "documentChanges": [{
+                "textDocument": { "uri": self.uri.as_str(), "version": self.version },
+                "edits": [edit],
+            }]},
+        });
+        let method = if self.trust == EditTrust::Request {
+            params["base"] = Value::String(sha256_hex(&self.text));
+            "vulcan/liveEdit"
+        } else {
+            "workspace/applyEdit"
+        };
+        let response = self.client.call_within(method, params, APPLY_WAIT);
         let applied = response
             .and_then(|response| response.response_result.ok())
             .is_some_and(|result| result["applied"] == Value::Bool(true));
@@ -512,7 +522,7 @@ impl Session {
         }
         *refusals = 0;
         match self.trust {
-            EditTrust::Checked => {
+            EditTrust::Checked | EditTrust::Request => {
                 live.applied(target);
                 // The buffer's own report follows; until then, assume it.
                 self.text = expected;
@@ -552,6 +562,18 @@ impl Session {
             Err(error) if error.code() == Some("state_locked")
         );
     }
+}
+
+/// Lowercase hex SHA-256 of `text`, as Vim's `sha256()` gives it.
+fn sha256_hex(text: &str) -> String {
+    use sha2::Digest;
+    use std::fmt::Write;
+    sha2::Sha256::digest(text.as_bytes())
+        .iter()
+        .fold(String::with_capacity(64), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        })
 }
 
 /// The part of `markdown` kept locally and the part the document syncs.

@@ -157,9 +157,14 @@ The server reports each session with a `vulcan/liveSession` notification.
   your statusline.
 - **Helix:** works with the `vulcan editor helix install` configuration, which
   declares that Helix refuses edits for an outdated document.
-- **Vim** (yegappan/lsp) and other clients: sessions start the same way. Run
-  `vulcan.live.start` or `vulcan.live.stop` with `[{"uri": "<file URI>"}]` as
-  workspace commands to control them by hand.
+- **Vim:** with vulcan.vim, `:Vulcan live` and its `start`, `stop`, and
+  `share` actions work as in Neovim, and `%{vulcan#live#Status()}` shows the
+  session in the statusline. vulcan.vim checks each edit against the buffer
+  before applying it; without the plugin, yegappan/lsp can put a remote edit
+  in the wrong place if it crosses your typing.
+- **Other clients:** sessions start the same way. Run `vulcan.live.start` or
+  `vulcan.live.stop` with `[{"uri": "<file URI>"}]` as workspace commands to
+  control them by hand.
 
 Set `editor.live_sessions = false` in `.vulcan/config.toml`, or the
 `liveSessions = false` initialization option, to keep notes from going live

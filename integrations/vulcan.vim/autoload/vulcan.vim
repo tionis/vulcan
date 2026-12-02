@@ -10,6 +10,7 @@ import autoload 'lsp/buffer.vim' as lspbuf
 import autoload 'lsp/util.vim' as lsputil
 import autoload 'vulcan/cli.vim'
 import autoload 'vulcan/health.vim'
+import autoload 'vulcan/live.vim'
 import autoload 'vulcan/pickers.vim'
 import autoload 'vulcan/render.vim'
 
@@ -20,8 +21,10 @@ export const defaults = {
   binary: 'vulcan',
   root_markers: ['.vulcan/', '.vulcan.toml', '.obsidian/'],
   filetypes: ['markdown'],
-  # Sent as `initializationOptions`: `watcher` ('own', 'client', 'off') and
-  # `dataviewJs` ('off', 'static', 'on'; unset follows `vulcan trust`).
+  # Sent as `initializationOptions`: `watcher` ('own', 'client', 'off'),
+  # `dataviewJs` ('off', 'static', 'on'; unset follows `vulcan trust`), and
+  # `liveSessions` (false: no automatic live sessions). The plugin adds
+  # `liveEdits: 'request'` (see autoload/vulcan/live.vim).
   init_options: {},
   render: {
     enabled: true,
@@ -88,9 +91,13 @@ export def Register()
     rootSearch: config.root_markers,
     # Only start inside a vault.
     runIfSearch: config.root_markers,
-    initializationOptions: config.init_options,
+    initializationOptions: extend({liveEdits: 'request'}, config.init_options),
     customNotificationHandlers: {
       'vulcan/indexChanged': (_, notification) => IndexChanged(notification.params),
+      'vulcan/liveSession': (_, notification) => live.OnStatus(notification.params),
+    },
+    customRequestHandlers: {
+      'vulcan/liveEdit': (server, request) => live.LiveEdit(server, request),
     },
   }])
   # The backlink-count code lens runs this client-side command.
@@ -437,8 +444,8 @@ enddef
 
 const SUBCOMMANDS = [
   'backlinks', 'bases', 'browse', 'capture', 'daily', 'doctor', 'extract', 'health', 'kanban',
-  'monthly', 'move', 'notes', 'periodic', 'problems', 'render', 'scan', 'search', 'status',
-  'tags', 'task', 'template', 'weekly',
+  'live', 'monthly', 'move', 'notes', 'periodic', 'problems', 'render', 'scan', 'search',
+  'status', 'tags', 'task', 'template', 'weekly',
 ]
 
 # `:Vulcan {subcommand} [args]`. A bang may follow the subcommand
@@ -489,6 +496,19 @@ export def Dispatch(arguments: string, command_bang: bool)
     Doctor()
   elseif name == 'status'
     Status()
+  elseif name == 'live'
+    var action = get(args, 0, 'info')
+    if action == 'start'
+      live.Start()
+    elseif action == 'stop'
+      live.Stop()
+    elseif action == 'share'
+      live.Share(get(args, 1, ''))
+    elseif action == 'info'
+      live.Info()
+    else
+      Error($'unknown live action {action}; use info, start, stop, or share')
+    endif
   elseif name == 'health'
     health.Show()
   elseif name == 'browse'

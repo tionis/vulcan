@@ -76,9 +76,31 @@ From the plugin:
 | `:Vulcan status` | Show the server's cache and watcher state |
 | `:Vulcan health` | Check the setup |
 | `:Vulcan browse`, `bases [file]`, `kanban [file]` | Open Vulcan's TUIs in a terminal popup |
+| `:Vulcan live [info]`, `live start`, `live stop` | Show, start, or stop the buffer's live session |
+| `:Vulcan live share [profile]` | Publish the saved, unbound note to HedgeDoc (`vulcan hedgedoc create`) and reopen it so its session starts |
 
 Pickers use fzf.vim when it is installed (set `g:vulcan_picker = 'popup'` to
 use Vim's popup menu instead).
+
+## Live sessions
+
+A note bound to a HedgeDoc note (the HedgeSync `hedgedoc` property, on a
+server one of the vault's HedgeDoc profiles serves) syncs live while it is
+open: others' edits are merged into the buffer once you pause typing, yours
+reach HedgeDoc as you type, and the file changes only when you save. Show
+the session in your statusline:
+
+```vim
+set statusline=%f\ %m\ %{vulcan#live#Status()}
+```
+
+yegappan/lsp applies a server's edit at its positions even when you typed
+since the server computed it. So the plugin asks the server to send live
+edits as `vulcan/liveEdit` requests, which name a hash of the text they were
+computed for, and applies one only while the buffer still holds that text;
+otherwise the server merges again from what you typed. Turn automatic
+sessions off with `init_options: {liveSessions: false}` or
+`editor.live_sessions = false` in the vault's config.
 
 ## Configuration
 
@@ -89,7 +111,8 @@ vim9script
 g:vulcan = {
   binary: 'vulcan',
   root_markers: ['.vulcan/', '.vulcan.toml', '.obsidian/'],
-  init_options: {},      # watcher: 'own'|'client'|'off'; dataviewJs: 'off'|'static'|'on'
+  init_options: {},      # watcher: 'own'|'client'|'off'; dataviewJs: 'off'|'static'|'on';
+                         # liveSessions: false (liveEdits: 'request' is always added)
   render: {enabled: true, max_lines: 30,
            sources: ['inline', 'dataview', 'dataviewjs', 'tasks', 'base', 'notice']},
   keymaps: {notes: '<Leader>vn', search: '<Leader>vs', tags: '<Leader>vt',
@@ -118,5 +141,8 @@ VULCAN_BIN=/path/to/vulcan VULCAN_VIM_LSP=/path/to/yegappan/lsp \
 VULCAN_SMOKE_LOG=/tmp/vulcan-vim.log vim -Nu NONE -i NONE -es -S test/smoke.vim
 ```
 
-`cargo test -p vulcan-cli --test vim_plugin` runs it against the freshly built
-binary when Vim 9 is installed and `VULCAN_VIM_LSP` points at yegappan/lsp.
+`test/live.vim` exercises live sessions; it also needs `VULCAN_HEDGEDOC`, a
+HedgeDoc server URL with a note `plan` holding `remote`. `cargo test -p
+vulcan-cli --test vim_plugin` runs both against the freshly built binary (and
+an in-process HedgeDoc test server) when Vim 9 is installed and
+`VULCAN_VIM_LSP` points at yegappan/lsp.

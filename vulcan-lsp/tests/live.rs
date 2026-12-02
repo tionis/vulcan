@@ -13,13 +13,18 @@ use vulcan_core::VaultPaths;
 use vulcan_lsp::LspOptions;
 
 /// How the client answers `workspace/applyEdit`.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Edits {
     /// Applies edits for the current version, refuses stale ones.
     Checked,
     /// Answers `applied: true` for a stale edit without applying it, as
     /// Neovim does.
     DropsStale,
+    /// Takes `vulcan/liveEdit` and applies it only while the buffer holds
+    /// the text whose SHA-256 the request names, as vulcan.vim does; its
+    /// `workspace/applyEdit` applies stale edits at their old positions, as
+    /// yegappan/lsp does.
+    Hashed,
 }
 
 struct Buffer {
@@ -147,7 +152,10 @@ impl Client {
 
     fn handle(&mut self, message: Message) {
         match message {
-            Message::Request(request) if request.method == "workspace/applyEdit" => {
+            Message::Request(request)
+                if request.method == "workspace/applyEdit"
+                    || request.method == "vulcan/liveEdit" =>
+            {
                 if self.hold {
                     self.held.push(request);
                 } else {
@@ -176,7 +184,13 @@ impl Client {
         let path = self.path(change["textDocument"]["uri"].as_str().unwrap());
         let version = change["textDocument"]["version"].as_i64().unwrap();
         let buffer = self.buffers.get(&path).expect("edit for an open buffer");
-        let current = i64::from(buffer.version) == version;
+        let current = if request.method == "vulcan/liveEdit" {
+            assert_eq!(self.edits, Edits::Hashed, "live edits only when asked for");
+            request.params["base"].as_str() == Some(sha256(&buffer.text).as_str())
+        } else {
+            // yegappan/lsp applies whatever the version.
+            self.edits == Edits::Hashed || i64::from(buffer.version) == version
+        };
         if !current {
             let applied = self.edits == Edits::DropsStale;
             if applied {
@@ -529,5 +543,46 @@ fn remote_edits_wait_for_a_pause_in_typing() {
         client.text("Plan.md") == format!("{FRONT}{typed}theirs\n")
     });
     assert_eq!(client.refused, 0, "nothing crossed a keystroke");
+    client.shutdown();
+}
+
+fn sha256(text: &str) -> String {
+    use sha2::Digest;
+    use std::fmt::Write;
+    sha2::Sha256::digest(text.as_bytes())
+        .iter()
+        .fold(String::new(), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        })
+}
+
+#[test]
+fn a_client_checking_hashes_refuses_crossed_edits_instead_of_misplacing_them() {
+    let vault = vault("a\nb\n", "a\nb\n");
+    let mut client = Client::start(
+        &vault.root,
+        Edits::Hashed,
+        &json!({ "liveEdits": "request" }),
+    );
+    client.open("Plan.md");
+    client.until("the live status", |client| {
+        client.state().as_deref() == Some("live")
+    });
+
+    // A remote edit crosses a keystroke that adds a line above it.
+    client.hold = true;
+    vault.server.edit("plan", "a\nb\ntheirs\n");
+    client.until("the remote edit", |client| !client.held.is_empty());
+    client.change("Plan.md", &format!("{FRONT}mine\na\nb\n"));
+    client.release();
+    assert_eq!(client.refused, 1, "the crossed edit was refused");
+
+    client.until("both lines in place", |client| {
+        client.text("Plan.md") == format!("{FRONT}mine\na\nb\ntheirs\n")
+    });
+    client.until("HedgeDoc has both", |_| {
+        vault.server.text("plan").as_deref() == Some("mine\na\nb\ntheirs\n")
+    });
     client.shutdown();
 }
