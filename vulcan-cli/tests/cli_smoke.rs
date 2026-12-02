@@ -18366,9 +18366,12 @@ fn template_run_startup_applies_side_effects_and_discards_output() {
     )
     .unwrap();
     let root = vault_root.to_str().unwrap();
+    // Trust is device-global; keep it out of the user's real config.
+    let config_home = vault_root.with_file_name("config-home");
     let run = |extra: &[&str]| {
         Command::cargo_bin("vulcan")
             .unwrap()
+            .env("XDG_CONFIG_HOME", &config_home)
             .args([
                 "--root",
                 root,
@@ -18401,6 +18404,7 @@ fn template_run_startup_applies_side_effects_and_discards_output() {
 
     Command::cargo_bin("vulcan")
         .unwrap()
+        .env("XDG_CONFIG_HOME", &config_home)
         .args(["--root", root, "trust", "add"])
         .assert()
         .success();
