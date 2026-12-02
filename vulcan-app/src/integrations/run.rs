@@ -1280,7 +1280,14 @@ fn run_hedgedoc_route(
         .or(route.permissions.as_deref())
         .or(profile.permissions.as_deref());
     let guard = permission_guard(paths, permissions)?;
-    let candidates = hedgedoc_candidates(paths, route, profile.query.as_deref(), property, &guard)?;
+    let candidates = hedgedoc_candidates(
+        paths,
+        name,
+        route,
+        profile.query.as_deref(),
+        property,
+        &guard,
+    )?;
     // Validation requires a local_root and a pulling direction for imports.
     let import_root = (profile.import_history == Some(true) && route.direction.pulls())
         .then(|| {
@@ -1380,6 +1387,7 @@ fn run_hedgedoc_route(
 /// binding property, as the permission profile may read them.
 fn hedgedoc_candidates(
     paths: &VaultPaths,
+    name: &str,
     route: &IntegrationRouteConfig,
     query: Option<&str>,
     property: &str,
@@ -1421,14 +1429,24 @@ fn hedgedoc_candidates(
         None,
         Some(&filter),
     )?;
+    // Notes naming this route in `vulcan.bindings` are candidates whatever
+    // the property query selects.
+    let generic = vulcan_core::bindings::load_vault_bindings(paths, Some(&filter))
+        .map_err(AppError::operation)?
+        .into_iter()
+        .filter(|note| note.bindings.iter().any(|binding| binding.route == name))
+        .map(|note| note.path);
     Ok(report
         .notes
         .into_iter()
         .map(|note| note.document_path)
+        .chain(generic)
         .filter(|path| {
             root.as_ref()
                 .is_none_or(|root| path.starts_with(&format!("{root}/")))
         })
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
         .collect())
 }
 

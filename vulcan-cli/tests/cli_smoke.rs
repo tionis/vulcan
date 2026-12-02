@@ -42996,6 +42996,64 @@ missing_archive = "Archive/Wiki"
 }
 
 #[test]
+fn binding_migrate_moves_hedgesync_bindings_to_route_bindings_that_still_sync() {
+    let server = hedgesync_testserver::TestServer::start();
+    server.add_note("plan", "# Plan\n");
+    let url = server.url().trim_end_matches('/').to_string();
+    let temp = TempDir::new().unwrap();
+    let vault_root = temp.path().join("vault");
+    fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        format!(
+            r#"
+[integrations.hedgedoc.profiles.pad]
+server_url = '{url}'
+cookie_store = false
+
+[integrations.routes.pad]
+connector = "hedgedoc"
+profile = "pad"
+direction = "pull"
+authority = "review"
+"#
+        ),
+    )
+    .unwrap();
+    fs::write(vault_root.join("Plan.md"), "---\nhedgedoc: plan\n---\n").unwrap();
+    let root = vault_root.to_str().unwrap();
+    let vulcan = |args: &[&str]| {
+        Command::cargo_bin("vulcan")
+            .unwrap()
+            .args(["--root", root, "--output", "json"])
+            .args(args)
+            .env("XDG_CONFIG_HOME", temp.path().join("config-home"))
+            .output()
+            .unwrap()
+    };
+    let migrated = vulcan(&["integration", "binding", "migrate", "pad"]);
+    assert!(migrated.status.success(), "{migrated:?}");
+    let report: serde_json::Value = serde_json::from_slice(&migrated.stdout).unwrap();
+    assert_eq!(report["migrated"][0]["relation"], "import", "{report}");
+    let text = fs::read_to_string(vault_root.join("Plan.md")).unwrap();
+    assert!(!text.contains("hedgedoc: plan"), "{text}");
+
+    let listed = vulcan(&["integration", "binding", "list", "pad"]);
+    let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(
+        listed[0]["bindings"][0]["remote_id"],
+        format!("{url}/plan"),
+        "{listed}"
+    );
+
+    let pulled = vulcan(&["integration", "run", "pad"]);
+    assert!(pulled.status.success(), "{pulled:?}");
+    assert!(fs::read_to_string(vault_root.join("Plan.md"))
+        .unwrap()
+        .ends_with("---\n# Plan\n"));
+}
+
+#[test]
 fn binding_show_and_doctor_report_hedgedoc_bindings() {
     let temp = TempDir::new().unwrap();
     let vault_root = temp.path().join("vault");

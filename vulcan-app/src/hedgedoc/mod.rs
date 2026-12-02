@@ -13,6 +13,7 @@
 pub mod bindings;
 #[cfg(feature = "web")]
 mod client;
+pub mod migrate;
 #[cfg(feature = "web")]
 pub mod notes;
 mod state;
@@ -321,6 +322,23 @@ pub fn read_binding(
     property: &str,
     default_server: &str,
 ) -> Result<Option<NoteRef>, String> {
+    read_route_binding(markdown, property, None, default_server)
+}
+
+/// Reads the HedgeDoc note a note binds for `route`: its HedgeSync
+/// `property`, or a `vulcan.bindings` entry on `route` whose `remote_id` is
+/// a note URL or ID. `Ok(None)` when it has neither.
+///
+/// # Errors
+///
+/// When the frontmatter is not valid YAML, a value names no note, or the
+/// two forms (or two entries) name different notes.
+pub fn read_route_binding(
+    markdown: &str,
+    property: &str,
+    route: Option<&str>,
+    default_server: &str,
+) -> Result<Option<NoteRef>, String> {
     let (frontmatter, _) = split_frontmatter(markdown);
     let Some(frontmatter) = frontmatter else {
         return Ok(None);
@@ -331,11 +349,56 @@ pub fn read_binding(
     } else {
         yaml_serde::from_str(yaml).map_err(|error| format!("invalid frontmatter: {error}"))?
     };
-    match resolve_binding(value.get(property), default_server) {
-        Ok(note) => Ok(Some(note)),
-        Err(BindingError::Missing) => Ok(None),
-        Err(BindingError::Invalid(message)) => Err(message),
+    frontmatter_route_binding(&value, property, route, default_server)
+}
+
+/// [`read_route_binding`] over frontmatter already parsed (as JSON).
+///
+/// # Errors
+///
+/// As [`read_route_binding`].
+pub fn frontmatter_route_binding(
+    frontmatter: &serde_json::Value,
+    property: &str,
+    route: Option<&str>,
+    default_server: &str,
+) -> Result<Option<NoteRef>, String> {
+    let mut found: Option<NoteRef> =
+        match resolve_binding(frontmatter.get(property), default_server) {
+            Ok(note) => Some(note),
+            Err(BindingError::Missing) => None,
+            Err(BindingError::Invalid(message)) => return Err(message),
+        };
+    let Some(route) = route else {
+        return Ok(found);
+    };
+    let generic = vulcan_core::bindings::parse_note_bindings("", frontmatter);
+    for binding in generic
+        .bindings
+        .iter()
+        .filter(|binding| binding.route == route)
+    {
+        let value = serde_json::Value::String(binding.remote_id.clone());
+        let note = match resolve_binding(Some(&value), default_server) {
+            Ok(note) => note,
+            Err(BindingError::Missing) => continue,
+            Err(BindingError::Invalid(message)) => {
+                return Err(format!("binding on route `{route}`: {message}"))
+            }
+        };
+        match &found {
+            Some(existing) if existing.url() != note.url() => {
+                return Err(format!(
+                    "binds two HedgeDoc notes, {} and {}",
+                    existing.url(),
+                    note.url()
+                ))
+            }
+            Some(_) => {}
+            None => found = Some(note),
+        }
     }
+    Ok(found)
 }
 
 /// The YAML between a frontmatter block's delimiter lines.
@@ -384,7 +447,12 @@ fn bound_notes(
         let Ok(markdown) = String::from_utf8(bytes) else {
             continue;
         };
-        let note = match read_binding(&markdown, request.property, request.server_url) {
+        let note = match read_route_binding(
+            &markdown,
+            request.property,
+            Some(request.route),
+            request.server_url,
+        ) {
             Ok(Some(note)) => note,
             Ok(None) => continue,
             Err(message) => {

@@ -142,7 +142,8 @@ reviewed mirror routes as described under "Connector", with the route state in
 identity (published name and creation time), and the agreed base. Pulling unbound notes in from the
 history (`import_history`, `import_tags`) and `vulcan hedgedoc create|open` followed on
 2026-12-02, as did `integration binding show` and the doctor's `bindings` section. Remaining: live
-sessions and binding `migrate`.
+sessions. `integration binding migrate` and routes reading `vulcan.bindings` entries also followed on
+2026-12-02.
 
 ## Open questions
 

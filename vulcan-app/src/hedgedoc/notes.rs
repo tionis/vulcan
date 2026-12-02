@@ -3,7 +3,7 @@
 //! to.
 
 use super::state::{load_state, save_state, store_base, Mapping, RouteState};
-use super::{read_binding, HedgeDocApi, HedgeDocClient, DEFAULT_PROPERTY};
+use super::{HedgeDocApi, HedgeDocClient, DEFAULT_PROPERTY};
 use crate::AppError;
 use hedgesync_core::note_ref::{split_frontmatter, NoteRef};
 use serde::Serialize;
@@ -153,18 +153,19 @@ pub fn note_link(
     let path = resolve_note(paths, &guard, note)?;
     let note = path.as_str();
     let markdown = read_note(paths, &guard, note)?;
-    let bound = read_binding(&markdown, target.property, &target.server_url)
-        .map_err(|problem| {
-            AppError::operation(format!(
-                "`{note}` has a malformed HedgeDoc binding: {problem}"
-            ))
-        })?
-        .ok_or_else(|| {
-            AppError::operation_with_code(
-                "not_bound",
-                format!("`{note}` has no `{}` binding", target.property),
-            )
-        })?;
+    let bound =
+        super::read_route_binding(&markdown, target.property, target.route, &target.server_url)
+            .map_err(|problem| {
+                AppError::operation(format!(
+                    "`{note}` has a malformed HedgeDoc binding: {problem}"
+                ))
+            })?
+            .ok_or_else(|| {
+                AppError::operation_with_code(
+                    "not_bound",
+                    format!("`{note}` has no `{}` binding", target.property),
+                )
+            })?;
     Ok(HedgeDocNoteLink {
         path: note.to_string(),
         property: target.property.to_string(),
@@ -221,11 +222,12 @@ fn unbound_note(
     let markdown = read_note(paths, &guard, &note)?;
     guard.check_write_path(&note).map_err(AppError::operation)?;
     if let Some(bound) =
-        read_binding(&markdown, target.property, &target.server_url).map_err(|problem| {
-            AppError::operation(format!(
-                "`{note}` has a malformed HedgeDoc binding: {problem}"
-            ))
-        })?
+        super::read_route_binding(&markdown, target.property, target.route, &target.server_url)
+            .map_err(|problem| {
+                AppError::operation(format!(
+                    "`{note}` has a malformed HedgeDoc binding: {problem}"
+                ))
+            })?
     {
         return Err(AppError::operation_with_code(
             "already_bound",

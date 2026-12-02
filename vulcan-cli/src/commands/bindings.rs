@@ -36,33 +36,21 @@ pub(crate) fn handle_binding_command(
                 show_bindings(paths, config, filter.as_ref(), note).map_err(CliError::operation)?;
             print_note_bindings(cli.output, &view)
         }
-        IntegrationBindingCommand::Validate => {
-            let report =
-                validate_bindings(paths, config, filter.as_ref()).map_err(CliError::operation)?;
-            if cli.output == OutputFormat::Json {
-                print_json(&report)?;
-            } else if report.diagnostics.is_empty() {
-                println!(
-                    "{} binding(s) in {} note(s) are valid.",
-                    report.binding_count, report.note_count
-                );
-            } else {
-                for diagnostic in &report.diagnostics {
-                    let index = diagnostic
-                        .index
-                        .map_or_else(String::new, |index| format!("[{index}]"));
-                    println!(
-                        "{:?}\t{}{index}\t{}",
-                        diagnostic.severity, diagnostic.path, diagnostic.message
-                    );
-                }
-            }
-            if report.valid {
-                Ok(())
-            } else {
-                Err(CliError::issues("binding validation failed"))
-            }
-        }
+        IntegrationBindingCommand::Migrate {
+            route_name,
+            keep_property,
+            dry_run,
+            no_commit,
+        } => migrate(
+            cli,
+            paths,
+            config,
+            route_name,
+            *keep_property,
+            *dry_run,
+            *no_commit,
+        ),
+        IntegrationBindingCommand::Validate => validate(cli, paths, config, filter.as_ref()),
         IntegrationBindingCommand::Add {
             note,
             route_name: route,
@@ -111,6 +99,93 @@ pub(crate) fn handle_binding_command(
             )
         }),
     }
+}
+
+fn validate(
+    cli: &Cli,
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    filter: Option<&vulcan_core::permissions::PermissionFilter>,
+) -> Result<(), CliError> {
+    let report = validate_bindings(paths, config, filter).map_err(CliError::operation)?;
+    if cli.output == OutputFormat::Json {
+        print_json(&report)?;
+    } else if report.diagnostics.is_empty() {
+        println!(
+            "{} binding(s) in {} note(s) are valid.",
+            report.binding_count, report.note_count
+        );
+    } else {
+        for diagnostic in &report.diagnostics {
+            let index = diagnostic
+                .index
+                .map_or_else(String::new, |index| format!("[{index}]"));
+            println!(
+                "{:?}\t{}{index}\t{}",
+                diagnostic.severity, diagnostic.path, diagnostic.message
+            );
+        }
+    }
+    if report.valid {
+        Ok(())
+    } else {
+        Err(CliError::issues("binding validation failed"))
+    }
+}
+
+fn migrate(
+    cli: &Cli,
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    route: &str,
+    keep_property: bool,
+    dry_run: bool,
+    no_commit: bool,
+) -> Result<(), CliError> {
+    let auto_commit = AutoCommitPolicy::for_mutation(paths, no_commit);
+    let report = vulcan_app::hedgedoc::migrate::migrate_bindings(
+        paths,
+        config,
+        &vulcan_app::hedgedoc::migrate::MigrateRequest {
+            route,
+            keep_property,
+            dry_run,
+            permissions: cli.permissions.as_deref(),
+        },
+    )
+    .map_err(CliError::operation)?;
+    if !report.changed_paths.is_empty() {
+        auto_commit
+            .commit(
+                paths,
+                "binding migrate",
+                &report.changed_paths,
+                cli.permissions.as_deref(),
+                cli.verbosity(),
+            )
+            .map_err(CliError::operation)?;
+    }
+    if cli.output == OutputFormat::Json {
+        return print_json(&report);
+    }
+    let verb = if dry_run { "would migrate" } else { "migrated" };
+    for note in &report.migrated {
+        println!("{verb}\t{}\t{}", note.path, note.note_url);
+    }
+    for skipped in &report.skipped {
+        println!("skipped\t{}\t{}", skipped.path, skipped.message);
+    }
+    println!(
+        "{} note(s) {verb} to route `{}`{}",
+        report.migrated.len(),
+        report.route,
+        if keep_property {
+            format!(", keeping `{}`", report.property)
+        } else {
+            String::new()
+        }
+    );
+    Ok(())
 }
 
 fn write(

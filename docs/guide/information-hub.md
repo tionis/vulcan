@@ -111,7 +111,7 @@ Important rules:
 - Query-managed bulk publications may keep mappings entirely in durable route state; Vulcan does not insert hidden markers merely to synchronize them.
 - Binding edits use YAML-preserving, dry-run-capable vault mutation workflows.
 
-Connector-native fields remain useful compatibility surfaces. [HedgeSync](https://community.obsidian.md/plugins/hedgesync), for example, maps a note to one HedgeDoc document through a configurable frontmatter property whose value can be a URL, note ID, or object. HedgeDoc routes read that convention and never rewrite it; an explicit migration to generic bindings is planned.
+Connector-native fields remain useful compatibility surfaces. [HedgeSync](https://community.obsidian.md/plugins/hedgesync), for example, maps a note to one HedgeDoc document through a configurable frontmatter property whose value can be a URL, note ID, or object. HedgeDoc routes read that convention and never rewrite it on their own; `vulcan integration binding migrate <route>` converts it to generic bindings on request.
 
 ## Implemented Outline route configuration
 
@@ -280,6 +280,8 @@ With `import_history = true`, pull and mirror routes also bring in the notes in 
 To publish a note that is not bound yet, `vulcan hedgedoc create <note> [route]` creates a HedgeDoc note holding its body (`--alias` names it on servers with FreeURL, `--permission` sets HedgeDoc's permission and needs a signed-in session) and writes the full-URL binding into the note's frontmatter. Given a route, the route's state records the pair as in sync, so its next run has nothing to do for the note. A note that is already bound is refused, and nothing is created when the binding could not be written. `vulcan hedgedoc open <note>` prints the bound HedgeDoc note's URL (`--browser` also opens it). Both use the only HedgeDoc profile, the route's, or `--profile`.
 
 `vulcan integration binding show <note>` lists a note's bindings: its `vulcan.bindings` entries and any HedgeSync binding, resolved to a note URL, with the profiles serving that server and whether each of their routes has synced it yet. `vulcan doctor` reports HedgeSync bindings that routes will refuse or skip under "Integration bindings": values that name no note, bindings to HedgeDoc's bundled pages, bindings to a server no profile serves (once any HedgeDoc profile exists), and HedgeDoc notes bound by several notes.
+
+A HedgeDoc route also syncs notes whose `vulcan.bindings` name the route, with the HedgeDoc note's URL (or ID) as `remote_id`. `vulcan integration binding migrate <route>` rewrites the HedgeSync bindings of the route's notes into such entries (`relation` `import`, `publication`, or `mirror` after the route's direction) in one frontmatter write per note, and removes the HedgeSync property unless `--keep-property` is given. Keep it while you still edit those notes with the HedgeSync plugin in Obsidian, which reads only its own property; the route then reads both forms and refuses a note whose two forms name different HedgeDoc notes. Nothing changes on HedgeDoc or in the route's state. Bindings to other servers, malformed ones, and notes the permissions do not let you write are listed as skipped; check with `--dry-run` first.
 
 Live editing sessions run by the daemon are planned.
 

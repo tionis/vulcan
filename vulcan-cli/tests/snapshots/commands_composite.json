@@ -7591,6 +7591,66 @@
                 "subcommands": []
               },
               {
+                "about": "Rewrite a HedgeDoc route's HedgeSync `hedgedoc` bindings as `vulcan.bindings` entries",
+                "name": "migrate",
+                "options": [
+                  {
+                    "help": "HedgeDoc route whose notes to migrate",
+                    "id": "route_name",
+                    "long": null,
+                    "possible_values": [],
+                    "required": true,
+                    "short": null,
+                    "value_names": [
+                      "ROUTE"
+                    ]
+                  },
+                  {
+                    "help": "Keep the HedgeSync property too, so the Obsidian HedgeSync plugin keeps working",
+                    "id": "keep_property",
+                    "long": "keep-property",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "KEEP_PROPERTY"
+                    ]
+                  },
+                  {
+                    "help": "Show the changes without writing them",
+                    "id": "dry_run",
+                    "long": "dry-run",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "DRY_RUN"
+                    ]
+                  },
+                  {
+                    "help": "Suppress auto-commit for this invocation",
+                    "id": "no_commit",
+                    "long": "no-commit",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "NO_COMMIT"
+                    ]
+                  }
+                ],
+                "subcommands": []
+              },
+              {
                 "about": "Remove a note's bindings to a remote object",
                 "name": "remove",
                 "options": [

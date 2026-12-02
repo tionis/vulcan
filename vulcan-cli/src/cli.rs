@@ -7729,6 +7729,22 @@ pub enum IntegrationBindingCommand {
         #[arg(long, help = "Suppress auto-commit for this invocation")]
         no_commit: bool,
     },
+    #[command(
+        about = "Rewrite a HedgeDoc route's HedgeSync `hedgedoc` bindings as `vulcan.bindings` entries"
+    )]
+    Migrate {
+        #[arg(value_name = "ROUTE", help = "HedgeDoc route whose notes to migrate")]
+        route_name: String,
+        #[arg(
+            long,
+            help = "Keep the HedgeSync property too, so the Obsidian HedgeSync plugin keeps working"
+        )]
+        keep_property: bool,
+        #[arg(long, help = "Show the changes without writing them")]
+        dry_run: bool,
+        #[arg(long, help = "Suppress auto-commit for this invocation")]
+        no_commit: bool,
+    },
     #[command(about = "Remove a note's bindings to a remote object")]
     Remove {
         #[arg(help = "Note to change")]
