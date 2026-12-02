@@ -277,7 +277,9 @@ Writes to HedgeDoc are conditional: a note edited in HedgeDoc while the run was 
 
 With `import_history = true`, pull and mirror routes also bring in the notes in the signed-in account's HedgeDoc history (the notes it has visited) that no note binds yet, optionally only those carrying one of `import_tags`. Each becomes a new note in the route's `local_root` (required for imports), named after the note's title, holding just the binding in its frontmatter and the HedgeDoc text as its body; from then on it syncs like any bound note. A title already taken in the folder gets the HedgeDoc note's ID appended. A note the vault binds under another name or URL is recognized by its identity and not imported twice, and history entries for notes deleted or made private since are passed over. Reading the history needs a signed-in session (`cookie_env` or the cookie store); without one the run fails with `remote_unauthorized`.
 
-Creating HedgeDoc notes for unbound local notes and live editing sessions run by the daemon are planned.
+To publish a note that is not bound yet, `vulcan hedgedoc create <note> [route]` creates a HedgeDoc note holding its body (`--alias` names it on servers with FreeURL, `--permission` sets HedgeDoc's permission and needs a signed-in session) and writes the full-URL binding into the note's frontmatter. Given a route, the route's state records the pair as in sync, so its next run has nothing to do for the note. A note that is already bound is refused, and nothing is created when the binding could not be written. `vulcan hedgedoc open <note>` prints the bound HedgeDoc note's URL (`--browser` also opens it). Both use the only HedgeDoc profile, the route's, or `--profile`.
+
+Live editing sessions run by the daemon are planned.
 
 ### Simple Git-backed wikis
 

@@ -75,6 +75,31 @@ impl HedgeDocClient {
     }
 }
 
+impl HedgeDocClient {
+    /// Creates a HedgeDoc note holding `text`, under `alias` when given
+    /// (HedgeDoc's FreeURL) and with `permission` set when given (which needs
+    /// a signed-in session); returns its note ID.
+    ///
+    /// # Errors
+    ///
+    /// On remote failures.
+    pub fn create(
+        &self,
+        text: &str,
+        alias: Option<&str>,
+        permission: Option<&str>,
+    ) -> Result<String, AppError> {
+        self.client
+            .create(&hedgesync_core::blocking::CreateNote {
+                text,
+                alias,
+                permission,
+            })
+            .map(|note| note.note_id)
+            .map_err(|error| hedgedoc_error(&error))
+    }
+}
+
 impl HedgeDocApi for HedgeDocClient {
     fn identity(&self, note_id: &str) -> Result<RemoteIdentity, AppError> {
         let identity = self

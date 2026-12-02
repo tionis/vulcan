@@ -12,6 +12,8 @@
 
 #[cfg(feature = "web")]
 mod client;
+#[cfg(feature = "web")]
+pub mod notes;
 mod state;
 
 #[cfg(feature = "web")]

@@ -17,6 +17,7 @@ pub(crate) mod edit;
 pub(crate) mod editor;
 pub(crate) mod enroll;
 pub(crate) mod graph;
+pub(crate) mod hedgedoc;
 pub(crate) mod inbox;
 pub(crate) mod index;
 pub(crate) mod integration;

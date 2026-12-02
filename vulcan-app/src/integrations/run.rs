@@ -143,7 +143,7 @@ fn outline_profile<'a>(
         .ok_or_else(|| AppError::operation(format!("unknown Outline profile `{profile}`")))
 }
 
-fn permission_guard(
+pub(crate) fn permission_guard(
     paths: &VaultPaths,
     permissions: Option<&str>,
 ) -> Result<ProfilePermissionGuard, AppError> {

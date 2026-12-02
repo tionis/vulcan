@@ -7587,6 +7587,73 @@ source; `vulcan integration run --scheduled` refreshes the ones that are due.
 `agenda` reads the replicas only: its results depend on when each source was
 last refreshed on this device.";
 
+pub(crate) const HEDGEDOC_COMMAND_AFTER_HELP: &str = "\
+Examples:
+  vulcan hedgedoc create Plan pad
+  vulcan hedgedoc create Plan --alias q1-plan --permission limited
+  vulcan hedgedoc open Plan --browser
+
+Notes bind to HedgeDoc notes with HedgeSync's `hedgedoc` frontmatter property
+(the profile's `property`). `create` publishes an unbound note's body as a new
+HedgeDoc note and writes the binding; given a route, that route's state records
+the pair as in sync. Routes (`vulcan integration run`) keep bound notes in sync
+afterwards. Profiles live under [integrations.hedgedoc.profiles].";
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum HedgedocCommand {
+    #[command(
+        about = "Create a HedgeDoc note from an unbound note's body and bind the note to it"
+    )]
+    Create {
+        #[arg(help = "Note to publish (path, file name, or alias)")]
+        note: String,
+        #[arg(
+            value_name = "ROUTE",
+            help = "HedgeDoc route whose profile to use and whose state records the note"
+        )]
+        route_name: Option<String>,
+        #[arg(
+            long,
+            conflicts_with = "route_name",
+            help = "HedgeDoc profile (when there are several)"
+        )]
+        profile: Option<String>,
+        #[arg(
+            long,
+            help = "Name for the HedgeDoc note (needs FreeURL on the server)"
+        )]
+        alias: Option<String>,
+        #[arg(
+            long,
+            value_parser = ["freely", "editable", "limited", "locked", "protected", "private"],
+            help = "HedgeDoc permission for the new note (needs a signed-in session)"
+        )]
+        permission: Option<String>,
+        #[arg(long, help = "Check the note without creating anything")]
+        dry_run: bool,
+        #[arg(long, help = "Suppress auto-commit for this invocation")]
+        no_commit: bool,
+    },
+    #[command(about = "Print the URL of the HedgeDoc note a note is bound to")]
+    Open {
+        #[arg(help = "Bound note (path, file name, or alias)")]
+        note: String,
+        #[arg(
+            value_name = "ROUTE",
+            help = "HedgeDoc route whose profile to read the binding with"
+        )]
+        route_name: Option<String>,
+        #[arg(
+            long,
+            conflicts_with = "route_name",
+            help = "HedgeDoc profile (when there are several)"
+        )]
+        profile: Option<String>,
+        #[arg(long, help = "Also open it in the default browser")]
+        browser: bool,
+    },
+}
+
 pub(crate) const CONTACT_COMMAND_AFTER_HELP: &str = "\
 Examples:
   vulcan contact search kim
@@ -9505,6 +9572,14 @@ Examples:
     Contact {
         #[command(subcommand)]
         command: ContactCommand,
+    },
+    #[command(
+        about = "Create and open HedgeDoc notes bound to vault notes",
+        after_help = HEDGEDOC_COMMAND_AFTER_HELP
+    )]
+    Hedgedoc {
+        #[command(subcommand)]
+        command: HedgedocCommand,
     },
     #[command(
         about = "Show integrated command and concept documentation",

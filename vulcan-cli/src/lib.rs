@@ -436,11 +436,11 @@ pub use cli::{
     DeviceConfigCommand, EpubTocStyle, ExchangeCommand, ExportArgs, ExportCommand,
     ExportEvaluateArgs, ExportFormat, ExportProfileCommand, ExportProfileFormatArg,
     ExportProfileRuleCommand, ExportQueryArgs, ExportTransformArgs, FolderNotePlacementArg,
-    GitChangesetCommand, GitCommand, GraphCommand, GraphExportFormat, IndexCommand, InitArgs,
-    IntegrationBindingCommand, IntegrationCommand, KanbanCommand, LoginModeArg, McpCommand,
-    McpConnectionsCommand, McpRemoteCommand, McpTransportArg, MdbaseCommand,
-    MdbaseWriteRepairCommand, MetabindCommand, NoteAppendPeriodicArg, NoteCheckboxState,
-    NoteCommand, NoteGetMode, NumeralsCommand, OrdinaryWriteRepairCommand,
+    GitChangesetCommand, GitCommand, GraphCommand, GraphExportFormat, HedgedocCommand,
+    IndexCommand, InitArgs, IntegrationBindingCommand, IntegrationCommand, KanbanCommand,
+    LoginModeArg, McpCommand, McpConnectionsCommand, McpRemoteCommand, McpTransportArg,
+    MdbaseCommand, MdbaseWriteRepairCommand, MetabindCommand, NoteAppendPeriodicArg,
+    NoteCheckboxState, NoteCommand, NoteGetMode, NumeralsCommand, OrdinaryWriteRepairCommand,
     OutlineBlockReferencePolicyArg, OutlineCollectionPermissionArg, OutlineCollectionsCommand,
     OutlineCommand, OutlineExcludedTargetPolicyArg, OutlinePullConflictOperationArg, OutputFormat,
     PeriodicOpenArgs, PeriodicSubcommand, PinTargetArg, PluginCommand, PluginEventArg,
@@ -5830,6 +5830,9 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
         }
         Command::Contact { ref command } => {
             commands::calendar::handle_contact_command(cli, &paths, command)
+        }
+        Command::Hedgedoc { ref command } => {
+            commands::hedgedoc::handle_hedgedoc_command(cli, &paths, command)
         }
         Command::Exchange { ref command } => match command {
             ExchangeCommand::Textbundle { command } => {

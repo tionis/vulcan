@@ -140,8 +140,8 @@ connector descriptor, `[integrations.hedgedoc.profiles]` (`server_url`, `cookie_
 reviewed mirror routes as described under "Connector", with the route state in
 `integrations/hedgedoc/<route>.json` recording per HedgeDoc note URL the vault path, the note's
 identity (published name and creation time), and the agreed base. Pulling unbound notes in from the
-history (`import_history`, `import_tags`) followed on 2026-12-02. Remaining: `create`/`open`, live
-sessions, and binding `show`/`migrate`.
+history (`import_history`, `import_tags`) and `vulcan hedgedoc create|open` followed on
+2026-12-02. Remaining: live sessions, and binding `show`/`migrate`.
 
 ## Open questions
 

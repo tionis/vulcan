@@ -42996,6 +42996,78 @@ missing_archive = "Archive/Wiki"
 }
 
 #[test]
+fn hedgedoc_create_publishes_an_unbound_note_and_open_finds_it() {
+    let server = hedgesync_testserver::TestServer::start_with(hedgesync_testserver::Config {
+        free_url: true,
+        allow_anonymous: true,
+    });
+    let url = server.url().trim_end_matches('/').to_string();
+    let temp = TempDir::new().unwrap();
+    let vault_root = temp.path().join("vault");
+    fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+    fs::write(vault_root.join("Plan.md"), "---\ntags: [q1]\n---\n# Plan\n").unwrap();
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        format!(
+            r#"
+[integrations.hedgedoc.profiles.pad]
+server_url = '{url}'
+cookie_store = false
+
+[integrations.routes.pad]
+connector = "hedgedoc"
+profile = "pad"
+direction = "mirror"
+authority = "review"
+"#
+        ),
+    )
+    .unwrap();
+    let root = vault_root.to_str().unwrap();
+    let vulcan = |args: &[&str]| {
+        Command::cargo_bin("vulcan")
+            .unwrap()
+            .args(["--root", root, "--output", "json"])
+            .args(args)
+            .env("XDG_CONFIG_HOME", temp.path().join("config-home"))
+            .output()
+            .unwrap()
+    };
+    assert!(vulcan(&["scan"]).status.success());
+
+    let planned = vulcan(&["hedgedoc", "create", "Plan", "pad", "--dry-run"]);
+    assert!(planned.status.success(), "{planned:?}");
+    let plan: serde_json::Value = serde_json::from_slice(&planned.stdout).unwrap();
+    assert_eq!(plan["note_url"], serde_json::Value::Null, "{plan}");
+    assert_eq!(server.note_count(), 0);
+
+    let created = vulcan(&["hedgedoc", "create", "Plan", "pad", "--alias", "q1-plan"]);
+    assert!(created.status.success(), "{created:?}");
+    let report: serde_json::Value = serde_json::from_slice(&created.stdout).unwrap();
+    assert_eq!(report["note_url"], format!("{url}/q1-plan"), "{report}");
+    assert_eq!(server.text("q1-plan").unwrap(), "# Plan\n");
+    assert_eq!(
+        fs::read_to_string(vault_root.join("Plan.md")).unwrap(),
+        format!("---\ntags: [q1]\nhedgedoc: {url}/q1-plan\n---\n# Plan\n")
+    );
+
+    let opened = vulcan(&["hedgedoc", "open", "Plan"]);
+    assert!(opened.status.success(), "{opened:?}");
+    let link: serde_json::Value = serde_json::from_slice(&opened.stdout).unwrap();
+    assert_eq!(link["note_url"], format!("{url}/q1-plan"), "{link}");
+
+    // The route already knows the pair, so its run changes nothing.
+    let run = vulcan(&["integration", "run", "pad"]);
+    assert!(run.status.success(), "{run:?}");
+    let run: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(run["actions"][0]["kind"], "unchanged", "{run}");
+
+    let twice = vulcan(&["hedgedoc", "create", "Plan"]);
+    assert!(!twice.status.success());
+    assert_eq!(server.note_count(), 1);
+}
+
+#[test]
 fn hedgedoc_routes_import_notes_from_the_signed_in_history() {
     let server = hedgesync_testserver::TestServer::start();
     server.add_note("ideas", "# Ideas\n");

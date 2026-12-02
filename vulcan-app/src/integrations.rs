@@ -311,6 +311,24 @@ pub fn load_route_runtime_state(
     Ok(Some(state))
 }
 
+/// The lock a route's runs hold, for other workflows that change the
+/// route's durable state (such as `hedgedoc create` recording a new note).
+///
+/// # Errors
+///
+/// `state_locked` while a run (or another holder) has it.
+#[cfg(feature = "web")]
+pub(crate) fn lock_route(
+    paths: &VaultPaths,
+    route: &str,
+) -> Result<crate::state_lock::StateLock, AppError> {
+    let state_path = route_state_path(paths, route)?;
+    let directory = state_path.parent().expect("route state has a parent");
+    crate::state_lock::StateLock::acquire(&directory.join(format!("{route}.lock")), || {
+        format!("integration route `{route}` is running")
+    })
+}
+
 fn route_state_path(paths: &VaultPaths, route: &str) -> Result<PathBuf, AppError> {
     validate_state_route_name(route)?;
     device_state::path(paths, &route_relative_path(route))
