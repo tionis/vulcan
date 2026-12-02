@@ -147,7 +147,11 @@ foreground (`vulcan hedgedoc share|sessions|stop`, `vulcan-app/src/hedgedoc/live
 jobs that start, list, and stop them (`vulcan hedgedoc share --daemon`, REST
 `/{id}/integrations/hedgedoc/sessions`, `vulcan-daemon/src/rest_hedgedoc.rs`). Daemon sessions run
 under the registration's permission profile, end when the daemon shuts down (after flushing,
-before the final synchronization), and are not restarted with it.
+before the final synchronization), and are not restarted with it. Sessions on open buffers in
+editors followed the same day: `vulcan lsp` holds one on each open note bound to a HedgeDoc note a
+profile serves, syncing the buffer rather than the file (`docs/specs/editor-integration.md`, "Live
+sessions"), through the connector-neutral `vulcan_app::integrations::live` interface that the file
+sessions above also run on.
 
 How live sessions are built: a session claims its note with an OS lock under the vault's
 operational state (`integrations/sessions/<hash>.lock`, shared by every connector, released when the process ends,
@@ -160,13 +164,24 @@ texts without a base are a `conflict`. Remote events write the remote text under
 lock when the file still holds the last synced body, otherwise they merge the file's body into the
 session first (`LiveSession::merge(last, body)`); a changed file hash on a tick submits the body the
 same way. Writes are atomic replacements; the index is refreshed incrementally at most every 2
-seconds and when the session ends. Stopping flushes pending operations for up to 5 seconds. The
-session never touches route state: a route's next run finds both sides equal and records the new
-base.
+seconds and when the session ends. Stopping flushes pending operations for up to 5 seconds. When
+a session starts and when it ends (an editor session: at the start and after each save, when the
+file holds what HedgeDoc has), it records that text as the base of every HedgeDoc route whose
+state maps the note to this path, under the route lock, so a route's next run compares later
+changes on either side against what the session left both holding. An editor buffer closed without
+saving therefore leaves only HedgeDoc changed, and the route pulls it rather than pushing the
+older file back.
 
-## Open questions
+## Decisions
 
-- Whether live sessions start automatically for notes with a configured property, or only on
-  request.
-- How a route picks up notes bound in Obsidian with HedgeSync whose server is not configured in a
-  Vulcan profile.
+- Live sessions start automatically only in an editor (decided 2026-12-02): opening a note bound to
+  a HedgeDoc note a profile serves starts one on its buffer, unless `editor.live_sessions = false`
+  or the client turns it off. The editor holds the only copy being written, so syncing its buffer
+  needs no guessing; a session that wrote the file under an open buffer would. Sessions on files
+  (`vulcan hedgedoc share`, `--daemon`, REST) stay on request: starting one for every bound note
+  would hold hundreds of connections and keep routes off those notes for nothing.
+- A note bound in Obsidian to a server no Vulcan profile serves is skipped by routes (decided
+  2026-12-02). Without a profile Vulcan has no credentials for that server, and following URLs found
+  in synced frontmatter would let anyone whose notes reach the vault make the device contact a host
+  of their choosing. `vulcan doctor` lists such bindings under `bindings` and names the profile to
+  add; `integration binding show` shows them meanwhile.

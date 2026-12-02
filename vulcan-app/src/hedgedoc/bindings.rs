@@ -188,13 +188,13 @@ pub fn hedgedoc_binding_issues<'a>(
                 continue;
             }
             if profiles_exist && view.profiles.is_empty() {
+                let server = view.server_url.as_deref().unwrap_or("");
                 issues.push(issue(
                     path,
                     format!(
-                        "`{}` binds {url}, but no HedgeDoc profile with property `{}` serves {}; routes skip it",
+                        "`{}` binds {url}, but no HedgeDoc profile with property `{}` serves {server}; routes skip it until one does (add `[integrations.hedgedoc.profiles.<name>]` with `server_url = \"{server}\"`)",
                         view.property,
                         view.property,
-                        view.server_url.as_deref().unwrap_or("")
                     ),
                 ));
             }
@@ -320,6 +320,11 @@ mod tests {
         );
         assert!(issues[1].message.contains("bundled page"));
         assert!(issues[2].message.contains("no HedgeDoc profile"));
+        assert!(
+            issues[2].message.contains("server_url = \""),
+            "{}",
+            issues[2].message
+        );
         assert!(issues[3].message.contains("2 notes bind"));
 
         // Without profiles, a server nobody configured is not a problem.

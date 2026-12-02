@@ -141,6 +141,30 @@ the daemon, or `vulcan serve`. The others follow it, receive its changes, and
 take over when it exits. Set `initializationOptions.watcher` to `"client"` to rely on the
 editor's file watching instead, or `"off"` to index only saved files.
 
+## Live HedgeDoc notes
+
+A note bound to a HedgeDoc note (the HedgeSync `hedgedoc` property, on a
+server one of the vault's HedgeDoc profiles serves) syncs live while it is
+open: others' edits are merged into the buffer once you pause typing for a
+moment, your edits reach HedgeDoc as you type, and the file changes only when
+you save. Closing the buffer sends your last edits. Saving records the text
+as what the note's routes compare against, so closing without saving is safe.
+The server reports each session with a `vulcan/liveSession` notification.
+
+- **Neovim:** `:Vulcan live` shows the session, `:Vulcan live stop` and
+  `:Vulcan live start` stop and restart it, and `:Vulcan live share` publishes
+  an unbound note and starts one. Add `require('vulcan.live').status()` to
+  your statusline.
+- **Helix:** works with the `vulcan editor helix install` configuration, which
+  declares that Helix refuses edits for an outdated document.
+- **Vim** (yegappan/lsp) and other clients: sessions start the same way. Run
+  `vulcan.live.start` or `vulcan.live.stop` with `[{"uri": "<file URI>"}]` as
+  workspace commands to control them by hand.
+
+Set `editor.live_sessions = false` in `.vulcan/config.toml`, or the
+`liveSessions = false` initialization option, to keep notes from going live
+when they open.
+
 ## Safety
 
 - Unsaved buffer text never reaches the cache; other Vulcan commands see a
