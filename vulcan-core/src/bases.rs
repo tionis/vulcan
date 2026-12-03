@@ -1,3 +1,4 @@
+use crate::bases_calendar::CalendarPlugin;
 use crate::bases_chart_plugins::ChartPlugin;
 use crate::bases_charts::ChartViewContext;
 use crate::expression::eval::EvalContext;
@@ -161,10 +162,28 @@ pub struct BasesEvaluatedView {
     /// from `rows` the way the plugin does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chart: Option<crate::bases_charts::BasesChart>,
+    /// The items of a calendar view (`TaskNotes` calendars, Calendar Bases)
+    /// and the days the plugin opens on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendar: Option<crate::bases_calendar::BasesCalendar>,
     pub rows: Vec<BasesRow>,
     /// The note plan behind `rows`, when explaining (QRY.5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<crate::plan::QueryPlanExplain>,
+}
+
+impl BasesEvaluatedView {
+    /// The view's chart or calendar as text, for Markdown, the CLI, and the
+    /// TUI; `None` for a view that has neither.
+    #[must_use]
+    pub fn text_figure(&self) -> Option<String> {
+        if let Some(chart) = &self.chart {
+            return Some(crate::bases_chart_render::render_chart_text(chart));
+        }
+        self.calendar
+            .as_ref()
+            .map(crate::bases_calendar::render_calendar_text)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1257,6 +1276,8 @@ fn evaluate_base_view(
         None
     } else if chart_plugin.is_some() {
         Some("chart".to_string())
+    } else if CalendarPlugin::from_view_type(&view.view_type).is_some() {
+        Some("calendar".to_string())
     } else {
         diagnostics.push(BasesDiagnostic {
             severity: BasesDiagnosticSeverity::Info,
@@ -1613,6 +1634,41 @@ fn evaluate_base_view(
             diagnostics,
         )
     });
+    let calendar = CalendarPlugin::from_view_type(&view.view_type).and_then(|plugin| {
+        let config = load_vault_config(paths).config;
+        let display_name = |key: &str| {
+            let name = column_display_name(key, property_display_names);
+            if name == key {
+                key.strip_prefix("note.").unwrap_or(key).to_string()
+            } else {
+                name
+            }
+        };
+        let view_name = view.name.clone();
+        let mut warn = |field: &str, message: String| {
+            diagnostics.push(BasesDiagnostic {
+                severity: BasesDiagnosticSeverity::Warning,
+                path: Some(view_name.as_deref().map_or_else(
+                    || format!("views.{field}"),
+                    |name| format!("views.{name}.{field}"),
+                )),
+                message,
+            });
+        };
+        crate::bases_calendar::build_calendar(
+            &crate::bases_calendar::CalendarViewContext {
+                plugin,
+                config: &view.plugin_config,
+                columns: &view.columns,
+                display_name: &display_name,
+                tasknotes: &config.tasknotes,
+                time_zone,
+                today: today_in(time_zone),
+            },
+            &rows,
+            &mut warn,
+        )
+    });
     let ParsedBaseView {
         name,
         view_type,
@@ -1629,6 +1685,7 @@ fn evaluate_base_view(
     // A chart view whose chart cannot be drawn shows its rows as a table.
     let rendered_as = match rendered_as.as_deref() {
         Some("chart") if chart.is_none() => Some("table".to_string()),
+        Some("calendar") if calendar.is_none() => Some("table".to_string()),
         _ => rendered_as,
     };
 
@@ -1647,6 +1704,7 @@ fn evaluate_base_view(
         rendered_as,
         plugin_config,
         chart,
+        calendar,
         rows,
         plan: plan.filter(|_| evaluator.explain),
     }))
@@ -1882,9 +1940,26 @@ fn is_tasknotes_view_key(key: &str) -> bool {
     )
 }
 
+/// Today in the vault's time zone (or `VULCAN_FIXED_NOW`'s): where a
+/// calendar opens.
+fn today_in(time_zone: crate::expression::value::DataviewTimeZone) -> jiff::civil::Date {
+    let now = crate::current_utc_timestamp_ms();
+    jiff::Timestamp::from_millisecond(time_zone.localize_utc_ms(now)).map_or_else(
+        |_| jiff::Zoned::now().date(),
+        |local| local.to_zoned(jiff::tz::TimeZone::UTC).date(),
+    )
+}
+
 impl ParsedBaseView {
     /// The property ids a chart view reads from each row.
     fn chart_value_keys(&self) -> Vec<String> {
+        if let Some(plugin) = CalendarPlugin::from_view_type(&self.view_type) {
+            return crate::bases_calendar::calendar_value_keys(
+                plugin,
+                &self.plugin_config,
+                &self.columns,
+            );
+        }
         ChartPlugin::from_view_type(&self.view_type).map_or_else(Vec::new, |plugin| {
             crate::bases_charts::chart_value_keys(
                 plugin,
@@ -3583,7 +3658,7 @@ mod tests {
         }
         std::fs::write(
             root.join("charts.base"),
-            "properties:\n  note.grade:\n    displayName: Grade\nviews:\n  - type: chart-bar\n    name: Grades\n    filters:\n      and:\n        - '!grade.isEmpty()'\n    x: note.state\n    y:\n      - note.grade\n    \"aggregate:note.grade\": Average\n    min-y-override: \"0\"\n    color-palette: colorful\n  - type: chart-pie\n    name: ECTS\n    x: note.state\n    y: [note.ects]\n  - type: calendar\n    name: Calendar\n    dateProperty: due\n",
+            "properties:\n  note.grade:\n    displayName: Grade\nviews:\n  - type: chart-bar\n    name: Grades\n    filters:\n      and:\n        - '!grade.isEmpty()'\n    x: note.state\n    y:\n      - note.grade\n    \"aggregate:note.grade\": Average\n    min-y-override: \"0\"\n    color-palette: colorful\n  - type: chart-pie\n    name: ECTS\n    x: note.state\n    y: [note.ects]\n  - type: timeline\n    name: Calendar\n    dateProperty: due\n",
         )
         .unwrap();
         let paths = VaultPaths::new(root);
@@ -3619,6 +3694,78 @@ mod tests {
         // reported as unsupported.
         assert_eq!(report.diagnostics.len(), 1, "{:?}", report.diagnostics);
         assert!(report.diagnostics[0].severity.is_info());
+    }
+
+    #[test]
+    fn calendar_views_report_their_items() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let root = temp_dir.path();
+        std::fs::create_dir_all(root.join(".vulcan")).unwrap();
+        for (path, contents) in [
+            (
+                "Trip.md",
+                "---\nstart: 2026-12-18\nend: 2026-12-20\nplace: Berlin\n---\n",
+            ),
+            ("Talk.md", "---\nstart: 2026-12-09T10:00\n---\n"),
+            (
+                "Task.md",
+                "---\ntitle: Write\nscheduled: 2026-12-04\npriority: high\n---\n",
+            ),
+        ] {
+            std::fs::write(root.join(path), contents).unwrap();
+        }
+        std::fs::write(
+            root.join("cal.base"),
+            "views:\n  - type: calendar\n    name: Events\n    startDate: note.start\n    endDate: note.end\n    order: [note.place]\n  - type: tasknotesCalendar\n    name: Tasks\n    calendarView: listWeek\n    initialDate: \"2026-12-01\"\n  - type: calendar\n    name: Unset\n",
+        )
+        .unwrap();
+        let paths = VaultPaths::new(root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let report = evaluate_base_file(&paths, "cal.base").expect("base eval should succeed");
+
+        let events = &report.views[0];
+        assert_eq!(events.rendered_as.as_deref(), Some("calendar"));
+        let calendar = events.calendar.as_ref().expect("calendar items");
+        let items: Vec<(&str, &str, Option<&str>)> = calendar
+            .items
+            .iter()
+            .map(|item| {
+                (
+                    item.title.as_str(),
+                    item.start.as_str(),
+                    item.end.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            items,
+            [
+                ("Talk", "2026-12-09", None),
+                ("Berlin", "2026-12-18", Some("2026-12-20")),
+            ]
+        );
+        assert!(events
+            .rows
+            .iter()
+            .all(|row| row.cells.contains_key("note.start")));
+
+        let tasks = report.views[1].calendar.as_ref().expect("task calendar");
+        assert_eq!(tasks.first_day, "2026-12-01");
+        let write = tasks
+            .items
+            .iter()
+            .find(|item| item.title == "Write")
+            .unwrap();
+        assert_eq!(write.start, "2026-12-04");
+        assert_eq!(write.color.as_deref(), Some("#ff0000"));
+
+        // Without a start property the view is a table, with a warning.
+        assert_eq!(report.views[2].rendered_as.as_deref(), Some("table"));
+        assert!(report.views[2].calendar.is_none());
+        assert!(report
+            .diagnostics
+            .iter()
+            .any(|diagnostic| { diagnostic.path.as_deref() == Some("views.Unset.startDate") }));
     }
 
     #[test]

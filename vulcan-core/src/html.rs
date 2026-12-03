@@ -963,6 +963,13 @@ fn render_bases_view_html(
             view.rows.len(),
             render_bases_table_html(view)
         )
+    } else if let Some(calendar) = &view.calendar {
+        format!(
+            "{}<details class=\"bases-chart-rows\"><summary>{} rows</summary>{}</details>",
+            crate::bases_calendar::render_calendar_html(calendar, href),
+            view.rows.len(),
+            render_bases_table_html(view)
+        )
     } else {
         render_bases_table_html(view)
     };

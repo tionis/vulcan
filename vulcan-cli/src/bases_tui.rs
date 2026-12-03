@@ -224,10 +224,9 @@ fn draw_body(frame: &mut Frame<'_>, state: &BasesTuiState, area: Rect) {
 
     let chart = state
         .active_view()
-        .and_then(|view| view.chart.as_ref())
-        .map(vulcan_core::bases_chart_render::render_chart_text);
+        .and_then(vulcan_core::BasesEvaluatedView::text_figure);
     if let Some(chart) = chart {
-        // A chart view shows its chart above its rows.
+        // A chart or calendar view shows it above its rows.
         let lines = u16::try_from(chart.lines().count())
             .unwrap_or(u16::MAX)
             .saturating_add(2)

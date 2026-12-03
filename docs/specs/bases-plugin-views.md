@@ -64,6 +64,8 @@ Adapters:
 | `chart-ai` | Bases Chart Views 1.3.x, stored ECharts option (§4.1) | `chart` |
 | `chart` | Charts for Bases 0.9.x (§4.2) | `chart` |
 | `agate` | Agate 0.7.x, Vega-Lite subset (§4.3) | `chart` |
+| `tasknotesCalendar`, `tasknotesMiniCalendar` | TaskNotes 5.1 calendars (§6) | `calendar` |
+| `calendar` | Calendar Bases 0.2.x (§6) | `calendar` |
 | `tasknotesTaskList`, `tasknotesKanban` | built in (TaskNotes) | rows |
 
 Every chart adapter reads its plugin's keys into one chart description that
@@ -341,3 +343,79 @@ spec uses.
   character per cell and list the cells, or the largest when there are
   many; panels follow one another under their titles), followed by the
   table of rows.
+
+## 6. Calendars
+
+Read from the plugin sources: TaskNotes 5.1.1 (with `@tasknotes/model`
+0.3.1) and Calendar Bases 0.2.8 (`vulcan-core/src/bases_calendar.rs`). A
+calendar view reports `rendered_as: "calendar"` and a `calendar` object:
+`layout` (`month`, `days`, `list`, `year`, or `heat`), `focus` (the day the
+plugin opens on), `first_day` and `last_day` (the days shown, inclusive),
+`week_start` (0 is Sunday), `week_numbers`, `hide_weekends`, `twelve_hour`,
+`heat_max`, and `items` in calendar order (by day, all-day and longer
+first, then by time and title). Each item has the note's `path`, a `title`,
+a `kind` (`scheduled`, `due`, `span`, `time_entry`, `property`, `note`),
+`start` (`YYYY-MM-DD`, or `YYYY-MM-DDTHH:MM` local time when timed), `end`
+(all day: the last day, inclusive, when it spans several; timed: the end
+time), `all_day`, `color`, `completed`, and `details`. Items cover every row,
+inside the shown days or not.
+
+Dates are `YYYY-MM-DD` (all day), a local `YYYY-MM-DD[T ]HH:MM[:SS]`, an
+instant with `Z` or an offset (placed in the vault's time zone), or a file
+time (`file.ctime`, `file.mtime`). "Today" is the vault's day by the device
+clock (`VULCAN_FIXED_NOW` pins it).
+
+- `calendar` (Calendar Bases): `startDate` (a property id; without it the
+  view is a table with a `warning`), optional `endDate` (inclusive), and
+  `weekStartDay` (`sunday` … `saturday`, default `monday`). Every item is
+  all day on its start's date; the time of day does not place it. A card's
+  title is the first of the view's `order` properties that has a value,
+  else the file name, and the rest are its `details`. The layout is a
+  six-week month grid from the week holding the first of this month.
+- `tasknotesCalendar`: every row is a task (the base's filters decide which
+  notes); its fields come through the vault's TaskNotes field mapping, and
+  its title is the title field, else the file name. View keys are read on
+  the view, else under a legacy `config` or `options` mapping.
+  - `scheduled` items (`showScheduled`, default on) end after
+    `timeEstimate` minutes when timed, or span `ceil(estimate / 1440)` days
+    when all day; `due` items (`showDue`, on) end half an hour later (by
+    midnight) when timed, and a date-only due on the scheduled day is not
+    drawn again. `showScheduledToDueSpan` (off) draws one all-day bar from
+    a date-only scheduled day to a later date-only due day instead.
+    `showTimeEntries` (off) adds each finished `timeEntries` session. With
+    `startDateProperty` (and `showPropertyBasedEvents`, on), every row whose
+    value is a date also gets a `property` item titled by `titleProperty`
+    (else the file name); `endDateProperty` is an exclusive end, as the
+    plugin passes it on.
+  - Colour: the task's priority colour (its priority, else the default
+    priority, from the vault's TaskNotes priorities); `completed` when its
+    status is a completed status.
+  - Layout from `calendarView`: `dayGridMonth` (default; whole weeks
+    around the month), `timeGridWeek` (the week), `timeGridCustom`
+    (`customDayCount` days, 3), `timeGridDay`, `listWeek` (an agenda of
+    `listDayCount` days, 7; `showAllDaySlot: false` drops all-day items),
+    `multiMonthYear` (the year). It opens on `initialDate`, else the
+    `initialDateProperty` date of the first, earliest, or latest row
+    (`initialDateStrategy`), else today. `firstDay` ("0"–"6", default 1),
+    `weekNumbers`, `showWeekends`, and `timeFormat` ("12"/"24") are read.
+  - Not drawn: recurrence instances (a recurring task shows its scheduled
+    item), overdue items copied onto today, timeblocks, ICS, Google, and
+    Microsoft calendars, and the "now" line, which need the plugin's live
+    state.
+- `tasknotesMiniCalendar`: one day per row from `dateProperty` (default
+  `file.ctime`; also `YYYY/MM/DD`, `YYYY.MM.DD`, and the first `YYYY-MM-DD`
+  inside text, such as a file name), titled by the task title, else
+  `titleProperty`, else the file name. A six-week heat grid of this month
+  with ISO week numbers and Monday first (the plugin's default week start);
+  a day's dot is opacity 0.65 up to a sixth of `heatMapMaxCount` (default
+  6), 0.8 up to half, 0.9 below it, and 1 at it.
+
+Drawn: HTML is a table per month (or a column per day, an agenda by day,
+twelve small heat months for a year), with each item's time, title (linked
+to its note where the page knows notes' URLs), details, priority colour as
+its edge, dotted edges for due items, and completed items struck through; a
+heat grid lists each day's notes below it, as the plugin does for a picked
+day; items outside the shown days follow in a collapsed list. No script
+runs. The text form is a month grid marking days with one item (`•`) or
+several (`◆`), then each shown day's items, then how many fall outside.
+

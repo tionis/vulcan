@@ -37891,6 +37891,68 @@ rss = true
 }
 
 #[test]
+fn calendar_views_draw_as_calendars() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    for directory in ["Events", ".vulcan"] {
+        fs::create_dir_all(vault_root.join(directory)).expect("directory");
+    }
+    fs::write(
+        vault_root.join("Events/trip.md"),
+        "---\nstart: 2026-04-08\nend: 2026-04-09\n---\n",
+    )
+    .expect("event");
+    fs::write(
+        vault_root.join("Events/later.md"),
+        "---\nstart: 2026-06-01\n---\n",
+    )
+    .expect("event");
+    fs::write(
+        vault_root.join("cal.base"),
+        "views:\n  - type: calendar\n    name: Events\n    startDate: note.start\n    endDate: note.end\n",
+    )
+    .expect("base");
+    fs::write(vault_root.join("Dash.md"), "# Dash\n\n![[cal.base]]\n").expect("dash");
+    run_scan(&vault_root);
+    let root = vault_root.to_str().expect("utf-8");
+    let run = |args: &[&str]| {
+        let output = cargo_vulcan_fixed_now()
+            .args(["--root", root])
+            .args(args)
+            .output()
+            .expect("vulcan runs");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).expect("utf-8")
+    };
+
+    // The plugin opens on this month (the fixed clock's April 2026).
+    let json: Value =
+        serde_json::from_str(&run(&["--output", "json", "bases", "eval", "cal.base"]))
+            .expect("json");
+    let view = &json["views"][0];
+    assert_eq!(view["rendered_as"], "calendar");
+    assert_eq!(view["calendar"]["first_day"], "2026-03-30");
+    assert_eq!(view["calendar"]["items"][0]["title"], "trip");
+    assert_eq!(view["calendar"]["items"][0]["end"], "2026-04-09");
+
+    let human = run(&["bases", "eval", "cal.base"]);
+    assert!(human.contains("April 2026"), "{human}");
+    assert!(human.contains("Wed 2026-04-08\n         trip"), "{human}");
+    assert!(
+        human.contains("1 more outside 2026-03-30 – 2026-05-10"),
+        "{human}"
+    );
+
+    let html = run(&["note", "get", "Dash", "--mode", "html"]);
+    assert!(
+        html.contains("<div class=\"bases-calendar bases-calendar-month\">"),
+        "{html}"
+    );
+    assert!(html.contains("<caption>April 2026</caption>"), "{html}");
+    assert_eq!(html.matches(">trip</li>").count(), 2, "{html}");
+}
+
+#[test]
 fn site_build_draws_embedded_chart_views() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
     let vault_root = temp_dir.path().join("vault");

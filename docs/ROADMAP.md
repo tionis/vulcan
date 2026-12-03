@@ -8986,6 +8986,10 @@ Design: `docs/specs/editor-integration.md`, sections "`vulcan.vim`" and "Other e
 - [x] Presentation settings drawn as the plugins draw them (`chart.style`: Bases Chart Views `show-labels`, rings, `show-fill`, `sync-y-axes`; every Charts for Bases bar, line, legend, axis-label, grid and reference-line option; `chart-ai` labels, curves, rings, mark lines), dark colours under a dark theme, page-following text and grid colours, rounded ticks, and no-script note lists for marks that stand for several notes. `chart-ai` also reads `dataset`s, radar series, and lines over bars.
 - [x] More of Agate's Vega-Lite: `filter` expressions and predicates, `aggregate`/`timeUnit`/`bin` transforms, bins, quarter and repeating time units (weekday, month, day of month), `rect` heatmaps (Agate's calendar recipe), `tick` marks, `rule` and `text` layers, ring arcs, line curves, and `facet`/`concat`/`repeat` as chart panels.
 
+### 9.44.3 Calendar and canvas views
+
+- [x] Calendars (`docs/specs/bases-plugin-views.md` §6): TaskNotes `tasknotesCalendar` (scheduled, due, scheduled-to-due spans, time entries, property-based events, priority colours; month, week, N-day, day, agenda, and year layouts opening where the view says) and `tasknotesMiniCalendar` (a heat grid with week numbers), and Calendar Bases `calendar` (all-day entries with inclusive ends and card properties), as `view.calendar`, static HTML, and text calendars. Recurrence expansion, timeblocks, and external calendars are not drawn.
+
 ## Phase 9.43: MCP redesign
 
 **Goal:** Rebuild the MCP server in the shape the 2026 protocol and clients call for: a stateless core serving 2025 clients through `initialize` and 2026-07-28 clients statelessly, one stable tool list decided by the permission profile alone, bounded typed results, skills and tasks as extensions, an axum transport, and three auth modes.
