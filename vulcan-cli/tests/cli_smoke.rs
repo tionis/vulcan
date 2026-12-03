@@ -37933,7 +37933,10 @@ fn site_build_draws_embedded_chart_views() {
     );
     // The slice names its note and, standing for one note, links to its page.
     assert!(page.contains("<title>open: 1\nt1</title>"), "{page}");
-    assert!(page.contains("<a href=\"/notes/tasks/t1/\"><path"), "{page}");
+    assert!(
+        page.contains("<a href=\"/notes/tasks/t1/\"><path"),
+        "{page}"
+    );
 }
 
 #[test]
