@@ -189,7 +189,9 @@ older file back.
 
 ## Vault sync: links, attachments, metadata
 
-**Status:** Proposed 2026-12-03, agreed in outline with Eric; not implemented. Extends the
+**Status:** Proposed 2026-12-03, agreed in outline with Eric. Link translation (`links =
+"translate"`) and the session refusal are implemented (2026-12-03); managed metadata,
+`create_unbound`, the run order, and attachments are not yet. Extends the
 bound-note routes above from syncing note bodies verbatim to syncing a vault folder with
 HedgeDoc in both directions. Links between notes and to attachments are rewritten to their
 counterparts on each side, attachments travel along, and titles and tags are kept right on the
@@ -224,8 +226,9 @@ would publish notes nobody chose to share.
 
 ### Two forms of one body
 
-With translation on (`links = "translate"`; `"verbatim"` is today's behavior and stays the
-default for existing profiles), a body has two forms:
+With translation on (`links = "translate"` on the route's HedgeDoc profile, beside
+`import_history`, since route settings are shared by every connector; `"verbatim"` is today's
+behavior and stays the default), a body has two forms:
 
 - **The vault form** is the body as written in the vault. It is canonical.
 - **The remote form** is the body rendered for HedgeDoc: `render(vault body, mappings)`.
@@ -240,8 +243,13 @@ vault form and its range in the remote form. The route state keeps, per note:
 
 All of it stays in route state, never in note content or frontmatter.
 
-**Push:** render the vault body and write it conditionally from the remote base
-(`merge_with(remote base, rendered, current remote)`), as today.
+Decisions are taken in vault terms: the remote text is first translated into vault form
+(below), and the route compares and merges vault forms as it does without translation.
+
+**Push:** render the vault body and write it conditionally on the remote text the run read, as
+today. A note whose vault form is unchanged but whose remote text is not its current rendering
+(a link target gained its HedgeDoc note, or the route just started translating) is pushed too,
+by routes that push.
 
 **Pull:** translate the remote changes into vault terms, then merge as today:
 
@@ -261,6 +269,12 @@ and mapping, pulling an unchanged remote gives the body back unchanged, and a re
 links gives exactly that edit in the vault.
 
 **Mirror:** pull as above, then push the merged result.
+
+When the remote text both sides agree on is not the rendering of the vault base (a pull-only
+route, or HedgeDoc kept a label of its own), the span map records the whole lines where the two
+differ instead. A later change on those lines is unrendered as HedgeDoc has it; changes elsewhere
+map as above. No span is empty on HedgeDoc's side: `hedgesync-core` could not keep its vault text
+when a neighbouring line changes.
 
 ### Rendering
 

@@ -40,6 +40,13 @@ pub(super) struct Mapping {
     pub(super) created: String,
     /// BLAKE3 of the agreed text, which is stored under that name.
     pub(super) base: String,
+    /// With `links = "translate"`: BLAKE3 of the text HedgeDoc held when
+    /// `base` was agreed (stored like it), when it differs from `base`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) remote_base: Option<String>,
+    /// Where the two agreed texts differ (rendered links).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) spans: Vec<hedgesync_core::translate::Span>,
 }
 
 fn state_relative(route: &str) -> PathBuf {
@@ -93,7 +100,8 @@ pub(super) fn save_state(
     let referenced = state
         .notes
         .values()
-        .map(|mapping| mapping.base.clone())
+        .flat_map(|mapping| [Some(mapping.base.clone()), mapping.remote_base.clone()])
+        .flatten()
         .collect::<BTreeSet<_>>();
     if let Ok(entries) = std::fs::read_dir(&bases) {
         for entry in entries.flatten() {

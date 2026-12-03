@@ -13,6 +13,7 @@
 pub mod bindings;
 #[cfg(feature = "web")]
 mod client;
+mod links;
 #[cfg(feature = "web")]
 pub mod live;
 pub mod migrate;
@@ -25,10 +26,13 @@ pub use client::{hedgedoc_error, HedgeDocClient};
 
 use crate::integrations::sessions;
 use crate::AppError;
+use hedgesync_core::markdown::HeaderStyle;
 use hedgesync_core::merge::{merge_with, Granularity};
 use hedgesync_core::note_ref::{
     normalize_server_url, resolve_binding, split_frontmatter, BindingError, NoteRef,
 };
+use hedgesync_core::translate::{Rendering, Span};
+use links::LinkContext;
 use serde::Serialize;
 use state::{load_base, load_state, local_hash, save_state, store_base, Mapping, RouteState};
 use std::collections::{BTreeMap, BTreeSet};
@@ -118,6 +122,15 @@ pub trait HedgeDocApi {
     ///
     /// On remote failures.
     fn history(&self) -> Result<Vec<HistoryNote>, AppError>;
+    /// How the server makes heading ids (`linkifyHeaderStyle` in its
+    /// `/config`), for heading links under `links = "translate"`.
+    ///
+    /// # Errors
+    ///
+    /// On remote failures.
+    fn header_style(&self) -> Result<HeaderStyle, AppError> {
+        Ok(HeaderStyle::default())
+    }
 }
 
 /// Who wins when the note and its HedgeDoc note both changed.
@@ -163,7 +176,19 @@ pub struct HedgeDocRouteRequest<'a> {
     pub max_changes: Option<usize>,
     /// Creates bound notes for history notes no note binds yet.
     pub import: Option<HedgeDocImport<'a>>,
+    /// Translates links (`links = "translate"`); bodies sync verbatim
+    /// without.
+    pub links: Option<HedgeDocLinks<'a>>,
     pub dry_run: bool,
+}
+
+/// What translating links needs from the vault.
+#[derive(Clone, Copy)]
+pub struct HedgeDocLinks<'a> {
+    /// How links resolve and which link style new links take.
+    pub config: &'a vulcan_core::config::VaultConfig,
+    /// The notes the route may read; links to others render as labels.
+    pub filter: Option<&'a vulcan_core::PermissionFilter>,
 }
 
 /// Where and which history notes a route brings in.
@@ -209,6 +234,9 @@ pub struct HedgeDocAction {
     pub kind: HedgeDocActionKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// Links HedgeDoc cannot follow, shown there as their labels.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -289,30 +317,72 @@ struct BoundNote {
     file_hash: String,
 }
 
+/// What both sides agree on after a run: the vault body and HedgeDoc's
+/// text (the same unless links are translated), and where they differ.
+struct Agreed {
+    base: String,
+    remote: String,
+    spans: Vec<Span>,
+}
+
 /// What the route will write for one note.
 enum Planned {
-    /// Record the agreed text without writing.
+    /// Record the agreed texts without writing.
     Agree {
         url: String,
         identity: RemoteIdentity,
-        text: String,
+        agreed: Agreed,
     },
-    /// Write `text` into the note's body and record `base` as agreed.
+    /// Write `text` into the note's body.
     Local {
         url: String,
         identity: RemoteIdentity,
         text: String,
-        base: String,
+        agreed: Agreed,
     },
-    /// Write `text` to HedgeDoc if it still holds `expected`, and into the
-    /// note too when `local` is set.
+    /// Write `write` to HedgeDoc if it still holds `expected`, and `local`
+    /// into the note's body when set.
     Remote {
         url: String,
         identity: RemoteIdentity,
         expected: String,
-        text: String,
-        local: bool,
+        write: String,
+        local: Option<String>,
+        agreed: Agreed,
     },
+}
+
+impl Planned {
+    const fn writes_local(&self) -> bool {
+        matches!(
+            self,
+            Self::Local { .. } | Self::Remote { local: Some(_), .. }
+        )
+    }
+}
+
+/// The state's record of an agreed pair, storing its texts.
+fn record_mapping(
+    paths: &VaultPaths,
+    route: &str,
+    local_path: String,
+    identity: RemoteIdentity,
+    agreed: Agreed,
+) -> Result<Mapping, AppError> {
+    let base = store_base(paths, route, &agreed.base)?;
+    let remote_base = if agreed.remote == agreed.base {
+        None
+    } else {
+        Some(store_base(paths, route, &agreed.remote)?)
+    };
+    Ok(Mapping {
+        local_path,
+        public_id: identity.public_id,
+        created: identity.created,
+        base,
+        remote_base,
+        spans: agreed.spans,
+    })
 }
 
 /// Reads a note's binding: `Ok(None)` when it has none.
@@ -426,6 +496,7 @@ fn action(
         note_url: note_url.map(str::to_string),
         kind,
         message: message.map(str::to_string),
+        warnings: Vec::new(),
     }
 }
 
@@ -538,6 +609,18 @@ pub fn run_route(
     }
     let mut actions = Vec::new();
     let notes = bound_notes(paths, request, &mut actions)?;
+    let links = match request.links {
+        Some(links) => Some(LinkContext::new(
+            paths,
+            links.config,
+            links.filter,
+            request.property,
+            request.route,
+            request.server_url,
+            api.header_style()?,
+        )?),
+        None => None,
+    };
     if notes.len() > request.max_notes {
         return Err(AppError::operation_with_code(
             "work_budget_exceeded",
@@ -578,8 +661,22 @@ pub fn run_route(
             ));
             continue;
         }
-        let (kind, message, plan) = plan_note(paths, api, request, &state, note, &mut known)?;
-        actions.push(action(&note.path, Some(&url), kind, message.as_deref()));
+        let mut warnings = Vec::new();
+        let (kind, message, plan) = plan_note(
+            paths,
+            api,
+            request,
+            &state,
+            note,
+            &mut known,
+            links.as_ref(),
+            &mut warnings,
+        )?;
+        let mut entry = action(&note.path, Some(&url), kind, message.as_deref());
+        if matches!(kind, HedgeDocActionKind::Push | HedgeDocActionKind::Merge) {
+            entry.warnings = warnings;
+        }
+        actions.push(entry);
         if let Some(plan) = plan {
             planned.push((note, plan));
         }
@@ -603,7 +700,16 @@ pub fn run_route(
         ));
     }
     let imports = match request.import {
-        Some(import) => plan_imports(paths, api, request, import, &notes, &known, &mut actions)?,
+        Some(import) => plan_imports(
+            paths,
+            api,
+            request,
+            import,
+            &notes,
+            &known,
+            links.as_ref(),
+            &mut actions,
+        )?,
         None => Vec::new(),
     };
     let mut report = HedgeDocRouteReport {
@@ -635,10 +741,7 @@ pub fn run_route(
         ));
     }
     for (note, plan) in &planned {
-        if matches!(
-            plan,
-            Planned::Local { .. } | Planned::Remote { local: true, .. }
-        ) {
+        if plan.writes_local() {
             authorize_write(&note.path)?;
         }
     }
@@ -650,8 +753,11 @@ pub fn run_route(
     // conflict and its local half is not written.
     let mut lost = BTreeSet::new();
     for (note, plan) in &planned {
-        if let Planned::Remote { expected, text, .. } = plan {
-            if !api.replace_if_unchanged(&note.note.note_id, expected, text)? {
+        if let Planned::Remote {
+            expected, write, ..
+        } = plan
+        {
+            if !api.replace_if_unchanged(&note.note.note_id, expected, write)? {
                 lost.insert(note.path.clone());
             }
         }
@@ -669,11 +775,7 @@ pub fn run_route(
     let _write_lock =
         vulcan_core::write_lock::acquire_write_lock(paths).map_err(AppError::operation)?;
     for (note, plan) in &planned {
-        let writes_local = matches!(
-            plan,
-            Planned::Local { .. } | Planned::Remote { local: true, .. }
-        );
-        if !writes_local || lost.contains(&note.path) {
+        if !plan.writes_local() || lost.contains(&note.path) {
             continue;
         }
         let now = secure_read(paths.vault_root(), Path::new(&note.path))
@@ -702,68 +804,53 @@ pub fn run_route(
     }
     let mut written = false;
     for import in imports {
-        let file = format!(
-            "---\n{}: {}\n---\n{}",
-            yaml_key(request.property),
-            serde_json::Value::String(import.url.clone()),
-            import.text
-        );
+        let file = format!("{}{}", import.head, import.agreed.base);
         secure_write(paths.vault_root(), Path::new(&import.path), file.as_bytes()).map_err(
             |error| AppError::operation(format!("failed to write `{}`: {error}", import.path)),
         )?;
         written = true;
-        let base = store_base(paths, request.route, &import.text)?;
-        state.notes.insert(
-            import.url,
-            Mapping {
-                local_path: import.path,
-                public_id: import.identity.public_id,
-                created: import.identity.created,
-                base,
-            },
-        );
+        let mapping = record_mapping(
+            paths,
+            request.route,
+            import.path,
+            import.identity,
+            import.agreed,
+        )?;
+        state.notes.insert(import.url, mapping);
     }
     for (note, plan) in planned {
         if lost.contains(&note.path) {
             continue;
         }
-        let (url, identity, text, base, write) = match plan {
+        let (url, identity, text, agreed) = match plan {
             Planned::Agree {
                 url,
                 identity,
-                text,
-            } => (url, identity, text.clone(), text, false),
+                agreed,
+            } => (url, identity, None, agreed),
             Planned::Local {
                 url,
                 identity,
                 text,
-                base,
-            } => (url, identity, text, base, true),
+                agreed,
+            } => (url, identity, Some(text), agreed),
             Planned::Remote {
                 url,
                 identity,
-                text,
                 local,
+                agreed,
                 ..
-            } => (url, identity, text.clone(), text, local),
+            } => (url, identity, local, agreed),
         };
-        let file = format!("{}{}", note.head, text);
-        if write {
+        if let Some(text) = text {
+            let file = format!("{}{}", note.head, text);
             secure_write(paths.vault_root(), Path::new(&note.path), file.as_bytes()).map_err(
                 |error| AppError::operation(format!("failed to write `{}`: {error}", note.path)),
             )?;
             written = true;
         }
-        let base = store_base(paths, request.route, &base)?;
-        state.notes.insert(
-            url,
-            Mapping {
-                local_path: note.path.clone(),
-                public_id: identity.public_id,
-                created: identity.created,
-                base,
-            },
-        );
+        let mapping = record_mapping(paths, request.route, note.path.clone(), identity, agreed)?;
+        state.notes.insert(url, mapping);
     }
     for (url, _) in &forgotten {
         state.notes.remove(url);
@@ -785,7 +872,10 @@ struct PlannedImport {
     path: String,
     url: String,
     identity: RemoteIdentity,
-    text: String,
+    /// The new file's frontmatter, holding the binding.
+    head: String,
+    /// The body (in `agreed.base`) and HedgeDoc's text.
+    agreed: Agreed,
 }
 
 /// A frontmatter key as YAML: bare when it is a plain word, quoted otherwise.
@@ -830,6 +920,7 @@ fn free_import_path(
 /// Picks the history notes to bring in: tagged as asked, not bound by any
 /// note (by name or identity), still readable, and within the size limit,
 /// each with a free path under the import folder named after its title.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn plan_imports(
     paths: &VaultPaths,
     api: &dyn HedgeDocApi,
@@ -837,6 +928,7 @@ fn plan_imports(
     import: HedgeDocImport<'_>,
     notes: &[BoundNote],
     known: &BTreeSet<(String, String)>,
+    links: Option<&LinkContext>,
     actions: &mut Vec<HedgeDocAction>,
 ) -> Result<Vec<PlannedImport>, AppError> {
     let bound_ids = notes
@@ -919,18 +1011,88 @@ fn plan_imports(
         }
         taken.insert(path.to_lowercase());
         actions.push(action(&path, Some(&url), HedgeDocActionKind::Import, None));
+        let head = format!(
+            "---\n{}: {}\n---\n",
+            yaml_key(request.property),
+            serde_json::Value::String(url.clone())
+        );
+        let agreed = match links {
+            Some(links) => {
+                let body = links.unrender(&path, &text, &text);
+                agreed_pair(links, &path, &head, body, text)
+            }
+            None => Agreed {
+                base: text.clone(),
+                remote: text,
+                spans: Vec::new(),
+            },
+        };
         imports.push(PlannedImport {
             path,
             url,
             identity,
-            text,
+            head,
+            agreed,
         });
     }
     Ok(imports)
 }
 
+/// The agreed pair of a vault body and HedgeDoc's text under translation:
+/// the spans rendering `base` gives when that is HedgeDoc's text, else the
+/// regions where the two differ.
+fn agreed_pair(
+    links: &LinkContext,
+    path: &str,
+    head: &str,
+    base: String,
+    remote: String,
+) -> Agreed {
+    let (rendering, _) = links.render(path, head, &base);
+    let spans = if rendering.remote() == remote {
+        rendering.spans().to_vec()
+    } else {
+        links::diff_rendering(&base, &remote).spans().to_vec()
+    };
+    Agreed {
+        base,
+        remote,
+        spans,
+    }
+}
+
+/// HedgeDoc's text in vault terms: the agreed vault base where HedgeDoc
+/// still holds the agreed remote text, changes translated through the
+/// spans between them, and everything unrendered without a base.
+fn remote_in_vault_terms(
+    links: &LinkContext,
+    note: &BoundNote,
+    mapping: Option<&Mapping>,
+    base: Option<&str>,
+    remote_base: Option<&str>,
+    remote: &str,
+) -> String {
+    if let (Some(base), Some(remote_base)) = (base, remote_base) {
+        if remote_base == remote {
+            return base.to_string();
+        }
+    }
+    let rendering = match (base, remote_base) {
+        (Some(base), Some(remote_base)) => Rendering::from_parts(
+            base.to_string(),
+            remote_base.to_string(),
+            mapping.map_or_else(Vec::new, |mapping| mapping.spans.clone()),
+        )
+        .unwrap_or_default(),
+        _ => Rendering::default(),
+    };
+    rendering.to_host(remote, |text| links.unrender(&note.path, remote, text))
+}
+
 /// Decides one bound note from its body, the HedgeDoc text, and the base.
-#[allow(clippy::too_many_lines)]
+/// Under translation the decision compares vault forms: HedgeDoc's text is
+/// turned into vault terms first, and what goes to HedgeDoc is rendered.
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 fn plan_note(
     paths: &VaultPaths,
     api: &dyn HedgeDocApi,
@@ -938,6 +1100,8 @@ fn plan_note(
     state: &RouteState,
     note: &BoundNote,
     known: &mut BTreeSet<(String, String)>,
+    links: Option<&LinkContext>,
+    warnings: &mut Vec<String>,
 ) -> Result<NotePlan, AppError> {
     use HedgeDocActionKind as Kind;
     let url = note.note.url();
@@ -986,117 +1150,175 @@ fn plan_note(
         Some(mapping) => load_base(paths, request.route, &mapping.base)?,
         None => None,
     };
+    let remote_vault = match links {
+        Some(links) => {
+            let remote_base = match mapping.and_then(|mapping| mapping.remote_base.as_ref()) {
+                Some(hash) => load_base(paths, request.route, hash)?,
+                None => base.clone(),
+            };
+            remote_in_vault_terms(
+                links,
+                note,
+                mapping,
+                base.as_deref(),
+                remote_base.as_deref(),
+                &remote,
+            )
+        }
+        None => remote.clone(),
+    };
+    let render = |text: &str| match links {
+        Some(links) => {
+            let (rendering, found) = links.render(&note.path, &note.head, text);
+            (rendering.remote().to_string(), found)
+        }
+        None => (text.to_string(), Vec::new()),
+    };
+    let agreed = |base: &str, remote_text: &str| match links {
+        Some(links) => agreed_pair(
+            links,
+            &note.path,
+            &note.head,
+            base.to_string(),
+            remote_text.to_string(),
+        ),
+        None => Agreed {
+            base: base.to_string(),
+            remote: remote_text.to_string(),
+            spans: Vec::new(),
+        },
+    };
     let agree = |text: &str| Planned::Agree {
         url: url.clone(),
         identity: identity.clone(),
-        text: text.to_string(),
+        agreed: agreed(text, &remote),
     };
     let pull = |text: &str| Planned::Local {
         url: url.clone(),
         identity: identity.clone(),
         text: text.to_string(),
-        base: text.to_string(),
+        agreed: agreed(text, &remote),
     };
-    let push = |text: &str, also_local: bool| Planned::Remote {
-        url: url.clone(),
-        identity: identity.clone(),
-        expected: remote.clone(),
-        text: text.to_string(),
-        local: also_local,
+    let mut rendered_warnings = Vec::new();
+    let mut push = |text: &str, also_local: bool| {
+        let (write, found) = render(text);
+        rendered_warnings = found;
+        Planned::Remote {
+            url: url.clone(),
+            identity: identity.clone(),
+            expected: remote.clone(),
+            agreed: agreed(text, &write),
+            write,
+            local: also_local.then(|| text.to_string()),
+        }
     };
-    if local == remote {
-        return Ok(if base.as_deref() == Some(local) {
+    let direction = request.direction;
+    let authority = request.authority;
+    let decided: NotePlan = if local == remote_vault {
+        // The same text in vault terms. Under translation HedgeDoc may still
+        // hold another rendering of it (a link target gained its HedgeDoc
+        // note, or the route just started translating): a pushing route
+        // writes the current one.
+        if links.is_some() && direction.pushes() && render(local).0 != remote {
+            (
+                Kind::Push,
+                Some("renders the note's links for HedgeDoc".to_string()),
+                Some(push(local, false)),
+            )
+        } else if base.as_deref() == Some(local) {
             (Kind::Unchanged, None, Some(agree(local)))
         } else {
             (Kind::Adopt, None, Some(agree(local)))
-        });
-    }
-    let direction = request.direction;
-    let authority = request.authority;
-    let Some(base) = base else {
+        }
+    } else if let Some(base) = base {
+        let local_changed = local != base;
+        let remote_changed = remote_vault != base;
+        let pull_only = "changed in the vault; this pull route leaves it for a push";
+        let push_only = "changed in HedgeDoc; this push route leaves it for a pull";
+        match (local_changed, remote_changed) {
+            (false, false) => (Kind::Unchanged, None, None),
+            (false, true) if direction.pulls() => (Kind::Pull, None, Some(pull(&remote_vault))),
+            (true, false) if direction.pushes() => (Kind::Push, None, Some(push(local, false))),
+            (false, true) => (Kind::Unchanged, Some(push_only.to_string()), None),
+            (true, false) => (Kind::Unchanged, Some(pull_only.to_string()), None),
+            (true, true) => match (direction, authority) {
+                (HedgeDocDirection::Pull, HedgeDocAuthority::Remote) => {
+                    (Kind::Pull, None, Some(pull(&remote_vault)))
+                }
+                (HedgeDocDirection::Push, HedgeDocAuthority::Local) => {
+                    (Kind::Push, None, Some(push(local, false)))
+                }
+                _ => {
+                    let merged = merge_with(&base, local, &remote_vault, Granularity::Line)
+                        .map_err(|error| {
+                            AppError::operation(format!("failed to merge `{}`: {error}", note.path))
+                        })?;
+                    if !merged.conflicts.is_empty() {
+                        let conflict_lines = merged
+                            .conflicts
+                            .iter()
+                            .map(|range| base[..range.start].matches('\n').count() + 1)
+                            .map(|line| line.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        (
+                            Kind::Conflict,
+                            Some(format!(
+                                "the note and its HedgeDoc note both changed the same lines (base line {conflict_lines})"
+                            )),
+                            None,
+                        )
+                    } else if direction == HedgeDocDirection::Mirror {
+                        (Kind::Merge, None, Some(push(&merged.text, true)))
+                    } else if direction == HedgeDocDirection::Pull {
+                        // The note keeps its own edits merged with HedgeDoc's;
+                        // the base becomes HedgeDoc's text, so the local edits
+                        // remain for a push.
+                        (
+                            Kind::Pull,
+                            None,
+                            Some(Planned::Local {
+                                url: url.clone(),
+                                identity: identity.clone(),
+                                text: merged.text,
+                                agreed: agreed(&remote_vault, &remote),
+                            }),
+                        )
+                    } else {
+                        (
+                            Kind::Conflict,
+                            Some("both changed; a push route with `review` authority does not overwrite HedgeDoc edits".to_string()),
+                            None,
+                        )
+                    }
+                }
+            },
+        }
+    } else {
         // First run for this note: no base to tell who changed what.
         let first = "the note and its HedgeDoc note differ and have never been synced; empty one side, or run a route with `local` or `remote` authority once";
-        return Ok(match direction {
+        match direction {
             HedgeDocDirection::Pull
                 if authority == HedgeDocAuthority::Remote || is_blank(local) =>
             {
-                (Kind::Pull, None, Some(pull(&remote)))
+                (Kind::Pull, None, Some(pull(&remote_vault)))
             }
             HedgeDocDirection::Push
                 if authority == HedgeDocAuthority::Local || is_blank(&remote) =>
             {
                 (Kind::Push, None, Some(push(local, false)))
             }
-            HedgeDocDirection::Mirror if is_blank(local) => (Kind::Pull, None, Some(pull(&remote))),
+            HedgeDocDirection::Mirror if is_blank(local) => {
+                (Kind::Pull, None, Some(pull(&remote_vault)))
+            }
             HedgeDocDirection::Mirror if is_blank(&remote) => {
                 (Kind::Push, None, Some(push(local, false)))
             }
             _ => (Kind::Conflict, Some(first.to_string()), None),
-        });
+        }
     };
-    let local_changed = local != base;
-    let remote_changed = remote != base;
-    let pull_only = "changed in the vault; this pull route leaves it for a push";
-    let push_only = "changed in HedgeDoc; this push route leaves it for a pull";
-    Ok(match (local_changed, remote_changed) {
-        (false, false) => (Kind::Unchanged, None, None),
-        (false, true) if direction.pulls() => (Kind::Pull, None, Some(pull(&remote))),
-        (true, false) if direction.pushes() => (Kind::Push, None, Some(push(local, false))),
-        (false, true) => (Kind::Unchanged, Some(push_only.to_string()), None),
-        (true, false) => (Kind::Unchanged, Some(pull_only.to_string()), None),
-        (true, true) => match (direction, authority) {
-            (HedgeDocDirection::Pull, HedgeDocAuthority::Remote) => {
-                (Kind::Pull, None, Some(pull(&remote)))
-            }
-            (HedgeDocDirection::Push, HedgeDocAuthority::Local) => {
-                (Kind::Push, None, Some(push(local, false)))
-            }
-            _ => {
-                let merged =
-                    merge_with(&base, local, &remote, Granularity::Line).map_err(|error| {
-                        AppError::operation(format!("failed to merge `{}`: {error}", note.path))
-                    })?;
-                if !merged.conflicts.is_empty() {
-                    let lines = merged
-                        .conflicts
-                        .iter()
-                        .map(|range| base[..range.start].matches('\n').count() + 1)
-                        .map(|line| line.to_string())
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    (
-                        Kind::Conflict,
-                        Some(format!(
-                            "the note and its HedgeDoc note both changed the same lines (base line {lines})"
-                        )),
-                        None,
-                    )
-                } else if direction == HedgeDocDirection::Mirror {
-                    (Kind::Merge, None, Some(push(&merged.text, true)))
-                } else if direction == HedgeDocDirection::Pull {
-                    // The note keeps its own edits merged with HedgeDoc's; the
-                    // base becomes HedgeDoc's text, so the local edits remain
-                    // for a push.
-                    (
-                        Kind::Pull,
-                        None,
-                        Some(Planned::Local {
-                            url: url.clone(),
-                            identity: identity.clone(),
-                            text: merged.text,
-                            base: remote.clone(),
-                        }),
-                    )
-                } else {
-                    (
-                        Kind::Conflict,
-                        Some("both changed; a push route with `review` authority does not overwrite HedgeDoc edits".to_string()),
-                        None,
-                    )
-                }
-            }
-        },
-    })
+    *warnings = rendered_warnings;
+    Ok(decided)
 }
 
 #[cfg(test)]
@@ -1241,6 +1463,7 @@ mod tests {
                     local_root: "Shared",
                     tags,
                 }),
+                links: None,
                 dry_run,
             },
             &|_| Ok(()),
@@ -1274,6 +1497,7 @@ mod tests {
                 max_content_bytes: 1_000_000,
                 max_changes,
                 import: None,
+                links: None,
                 dry_run: false,
             },
             &|_| Ok(()),
@@ -1755,5 +1979,231 @@ mod tests {
         let report = import(&paths, &api, &[], &[], false);
         assert_eq!(report.imported, 1);
         assert!(read(&paths, "Shared/a.md").ends_with("---\na\n"));
+    }
+
+    fn translated(
+        paths: &VaultPaths,
+        api: &MemoryHedgeDoc,
+        direction: HedgeDocDirection,
+        authority: HedgeDocAuthority,
+        candidates: &[&str],
+    ) -> HedgeDocRouteReport {
+        vulcan_core::scan_vault(paths, vulcan_core::ScanMode::Incremental).expect("scan");
+        let config = vulcan_core::config::VaultConfig::default();
+        let candidates = candidates
+            .iter()
+            .map(|path| (*path).to_string())
+            .collect::<Vec<_>>();
+        run_route(
+            paths,
+            api,
+            &HedgeDocRouteRequest {
+                route: "pad",
+                server_url: SERVER,
+                property: DEFAULT_PROPERTY,
+                direction,
+                authority,
+                candidates: &candidates,
+                max_notes: 100,
+                max_content_bytes: 1_000_000,
+                max_changes: None,
+                import: None,
+                links: Some(HedgeDocLinks {
+                    config: &config,
+                    filter: None,
+                }),
+                dry_run: false,
+            },
+            &|_| Ok(()),
+        )
+        .expect("translated run")
+    }
+
+    fn kind_of(report: &HedgeDocRouteReport, path: &str) -> HedgeDocActionKind {
+        report
+            .actions
+            .iter()
+            .find(|action| action.path == path)
+            .map(|action| action.kind)
+            .expect("an action for the note")
+    }
+
+    #[test]
+    fn translated_links_render_for_hedgedoc_and_come_back_as_written() {
+        use HedgeDocActionKind as Kind;
+        let (_dir, paths) = vault();
+        let api = MemoryHedgeDoc::default();
+        api.add("plan", "");
+        api.add("notes", "");
+        let body = "See [[Notes]], [[Notes#Next steps|the steps]] and [[Missing]].\n\nAn image: ![[chart.png]]\n";
+        write(&paths, "Plan.md", &bound("plan", body));
+        write(
+            &paths,
+            "Notes.md",
+            &bound("notes", "# Notes\n\n## Next steps\n"),
+        );
+        let both = ["Plan.md", "Notes.md"];
+        let mirror = HedgeDocDirection::Mirror;
+        let review = HedgeDocAuthority::Review;
+
+        let report = translated(&paths, &api, mirror, review, &both);
+        let rendered = format!(
+            "See [Notes]({SERVER}/notes), [the steps]({SERVER}/notes#Next-steps) and Missing.\n\nAn image: chart.png (in the vault)\n"
+        );
+        assert_eq!(api.text("plan"), rendered);
+        assert_eq!(api.text("notes"), "# Notes\n\n## Next steps\n");
+        assert_eq!(kind_of(&report, "Plan.md"), Kind::Push);
+        let plan = report.actions.iter().find(|a| a.path == "Plan.md").unwrap();
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|warning| warning.contains("[[Missing]]")),
+            "{:?}",
+            plan.warnings
+        );
+        assert_eq!(
+            read(&paths, "Plan.md"),
+            bound("plan", body),
+            "the vault keeps its links"
+        );
+
+        let again = translated(&paths, &api, mirror, review, &both);
+        assert_eq!(kinds(&again), [Kind::Unchanged, Kind::Unchanged]);
+
+        // In HedgeDoc: a label changed on a line with other links, and a new
+        // line with links typed there.
+        api.set(
+            "plan",
+            &rendered
+                .replace(
+                    &format!("[Notes]({SERVER}/notes),"),
+                    &format!("[the notes]({SERVER}/notes),"),
+                )
+                .replace(
+                    "(in the vault)\n",
+                    &format!("(in the vault)\nMore in [Notes]({SERVER}/notes#Next-steps) and [the web](https://example.org).\n"),
+                ),
+        );
+        let pulled = translated(&paths, &api, mirror, review, &both);
+        assert_eq!(kind_of(&pulled, "Plan.md"), Kind::Pull);
+        assert_eq!(
+            read(&paths, "Plan.md"),
+            bound(
+                "plan",
+                "See [[Notes|the notes]], [[Notes#Next steps|the steps]] and [[Missing]].\n\nAn image: ![[chart.png]]\nMore in [[Notes#Next steps|Notes]] and [the web](https://example.org).\n"
+            ),
+            "untouched links come back exactly as written, changed ones as vault links"
+        );
+        let settled = translated(&paths, &api, mirror, review, &both);
+        assert_eq!(kinds(&settled), [Kind::Unchanged, Kind::Unchanged]);
+    }
+
+    #[test]
+    fn a_translating_pull_writes_vault_links_and_a_switch_renders_once() {
+        use HedgeDocActionKind as Kind;
+        let (_dir, paths) = vault();
+        let api = MemoryHedgeDoc::default();
+        api.add("plan", &format!("Read [Notes]({SERVER}/notes#Next-steps) and [the plan]({SERVER}/plan#Goals).\n\n# Goals\n"));
+        api.add("notes", "# Notes\n\n## Next steps\n");
+        write(&paths, "Plan.md", &bound("plan", ""));
+        write(
+            &paths,
+            "Notes.md",
+            &bound("notes", "# Notes\n\n## Next steps\n"),
+        );
+        let both = ["Plan.md", "Notes.md"];
+        let report = translated(
+            &paths,
+            &api,
+            HedgeDocDirection::Pull,
+            HedgeDocAuthority::Remote,
+            &both,
+        );
+        assert_eq!(kind_of(&report, "Plan.md"), Kind::Pull);
+        assert_eq!(
+            read(&paths, "Plan.md"),
+            bound(
+                "plan",
+                "Read [[Notes#Next steps|Notes]] and [[#Goals|the plan]].\n\n# Goals\n"
+            )
+        );
+
+        // A route that synced verbatim starts translating: one push renders
+        // the links, and the vault does not change.
+        let (_dir, paths) = vault();
+        let api = MemoryHedgeDoc::default();
+        api.add("plan", "");
+        api.add("notes", "");
+        write(&paths, "Plan.md", &bound("plan", "See [[Notes]].\n"));
+        write(&paths, "Notes.md", &bound("notes", "Notes.\n"));
+        run(
+            &paths,
+            &api,
+            HedgeDocDirection::Mirror,
+            HedgeDocAuthority::Review,
+            &both,
+        );
+        assert_eq!(api.text("plan"), "See [[Notes]].\n");
+        let switched = translated(
+            &paths,
+            &api,
+            HedgeDocDirection::Mirror,
+            HedgeDocAuthority::Review,
+            &both,
+        );
+        assert_eq!(kind_of(&switched, "Plan.md"), Kind::Push);
+        assert_eq!(api.text("plan"), format!("See [Notes]({SERVER}/notes).\n"));
+        assert_eq!(read(&paths, "Plan.md"), bound("plan", "See [[Notes]].\n"));
+        let settled = translated(
+            &paths,
+            &api,
+            HedgeDocDirection::Mirror,
+            HedgeDocAuthority::Review,
+            &both,
+        );
+        assert_eq!(kinds(&settled), [Kind::Unchanged, Kind::Unchanged]);
+    }
+
+    #[test]
+    fn every_edit_beside_links_comes_back_as_exactly_that_edit() {
+        use HedgeDocActionKind as Kind;
+        let body = "# Plan\n\nSee [[Notes]], [[Notes#Next steps|steps]], [[Notes#^block]], ![[Notes]].\nPlain line ü.\n[Notes](Notes.md) and [[#Plan|top]] and [[Nowhere]].\n![[chart.png|200]] and [web](https://example.org)\n`[[Notes]]` in code\nLast line.\n";
+        // Every line, links or not: links an edit does not touch come back
+        // exactly as written.
+        for index in 0..body.lines().count() {
+            let (_dir, paths) = vault();
+            let api = MemoryHedgeDoc::default();
+            api.add("plan", "");
+            api.add("notes", "");
+            write(&paths, "Plan.md", &bound("plan", body));
+            write(&paths, "Notes.md", &bound("notes", "## Next steps\n"));
+            let both = ["Plan.md", "Notes.md"];
+            let mirror = HedgeDocDirection::Mirror;
+            let review = HedgeDocAuthority::Review;
+            translated(&paths, &api, mirror, review, &both);
+            let rendered = api.text("plan");
+            assert_eq!(read(&paths, "Plan.md"), bound("plan", body));
+
+            let edit = |text: &str| {
+                text.lines()
+                    .enumerate()
+                    .map(|(at, text)| {
+                        if at == index {
+                            format!("{text} (edited)\n")
+                        } else {
+                            format!("{text}\n")
+                        }
+                    })
+                    .collect::<String>()
+            };
+            api.set("plan", &edit(&rendered));
+            let report = translated(&paths, &api, mirror, review, &both);
+            assert_eq!(kind_of(&report, "Plan.md"), Kind::Pull, "line {index}");
+            assert_eq!(
+                read(&paths, "Plan.md"),
+                bound("plan", &edit(body)),
+                "an edit of line {index} in HedgeDoc"
+            );
+        }
     }
 }

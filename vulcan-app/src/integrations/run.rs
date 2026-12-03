@@ -1298,6 +1298,12 @@ fn run_hedgedoc_route(
         })
         .flatten();
     let max_content_bytes = route.max_content_bytes.unwrap_or(16_777_216);
+    let read_filter = guard.read_filter();
+    let links = (profile.links == Some(vulcan_core::config::HedgeDocLinksConfig::Translate))
+        .then_some(crate::hedgedoc::HedgeDocLinks {
+            config,
+            filter: Some(&read_filter),
+        });
     let client = crate::hedgedoc::HedgeDocClient::for_profile(
         &server_url,
         profile,
@@ -1351,6 +1357,7 @@ fn run_hedgedoc_route(
                     local_root,
                     tags: &profile.import_tags,
                 }),
+            links,
             dry_run: request.dry_run,
         },
         &|path| guard.check_write_path(path).map_err(AppError::operation),

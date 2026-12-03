@@ -194,6 +194,7 @@ pub fn share_note(
     stop: &ShareStop,
     on_event: &mut dyn FnMut(&ShareEvent),
 ) -> Result<ShareSummary, AppError> {
+    refuse_translating(target)?;
     let link = super::notes::note_link(paths, target, request.permissions, request.note)?;
     let guard = crate::integrations::run::permission_guard(
         paths,
@@ -230,6 +231,22 @@ pub fn share_note(
         stop,
         on_event,
     )
+}
+
+/// Live sessions copy text verbatim, which would undo a profile's link
+/// translation (wikilinks into HedgeDoc, URLs into the vault), so they
+/// refuse its notes until sessions translate too.
+fn refuse_translating(target: &HedgeDocTarget<'_>) -> Result<(), AppError> {
+    if target.profile.links == Some(vulcan_core::config::HedgeDocLinksConfig::Translate) {
+        return Err(AppError::operation_with_code(
+            "translating_route",
+            format!(
+                "HedgeDoc profile `{}` translates links (`links = \"translate\"`), and live sessions do not yet; the note syncs through its route instead",
+                target.profile_name
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn record(link: &HedgeDocNoteLink, holder: &str) -> SessionRecord {
@@ -332,6 +349,7 @@ pub fn open_bound(
         }
     }
     let target = resolve_target(&config, chosen.route, Some(chosen.profile))?;
+    refuse_translating(&target)?;
     let guard =
         crate::integrations::run::permission_guard(paths, permissions.or(target.permissions))?;
     guard
@@ -543,6 +561,56 @@ mod tests {
     }
 
     #[test]
+    fn sessions_refuse_notes_of_a_translating_profile() {
+        let mut fixture = fixture("one\n", "one\n");
+        let profile = fixture
+            .config
+            .integrations
+            .hedgedoc
+            .profiles
+            .get_mut("pad")
+            .unwrap();
+        profile.links = Some(vulcan_core::config::HedgeDocLinksConfig::Translate);
+        let target = resolve_target(&fixture.config, None, None).unwrap();
+        let refused = share_note(
+            &fixture.paths,
+            &target,
+            &ShareRequest {
+                note: "Plan",
+                permissions: None,
+                holder: "cli",
+            },
+            &ShareStop::new(),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(refused.code(), Some("translating_route"));
+
+        let url = target.server_url.clone();
+        std::fs::write(
+            fixture.paths.config_file(),
+            format!("[integrations.hedgedoc.profiles.pad]\nserver_url = \"{url}\"\ncookie_store = false\nlinks = \"translate\"\n"),
+        )
+        .unwrap();
+        let markdown = std::fs::read_to_string(fixture.paths.vault_root().join("Plan.md")).unwrap();
+        let refused = open_bound(
+            &fixture.paths,
+            "Plan.md",
+            &markdown,
+            None,
+            "editor",
+            &LiveStop::new(),
+        )
+        .err()
+        .expect("refused");
+        assert_eq!(refused.code(), Some("translating_route"));
+        assert!(!crate::integrations::sessions::is_held(
+            &fixture.paths,
+            "Plan.md"
+        ));
+    }
+
+    #[test]
     fn a_stop_request_ends_the_session_and_different_texts_without_a_base_refuse() {
         let fixture = fixture("mine\n", "theirs\n");
         let target = resolve_target(&fixture.config, None, None).unwrap();
@@ -645,6 +713,8 @@ mod tests {
                 public_id: "plan".into(),
                 created: String::new(),
                 base: store_base(paths, "pads", "one\ntwo\n").unwrap(),
+                remote_base: None,
+                spans: Vec::new(),
             },
         );
         save_state(paths, "pads", &state).unwrap();

@@ -1692,6 +1692,14 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
         &[],
     );
     push(
+        "integrations.hedgedoc.profiles.<name>.links",
+        ConfigValueKind::Enum,
+        ConfigTargetSupport::SharedAndLocal,
+        Some("vulcan config set"),
+        Some(TomlValue::String("verbatim".to_string())),
+        &["verbatim", "translate"],
+    );
+    push(
         "site.profiles.<name>",
         ConfigValueKind::Object,
         ConfigTargetSupport::SharedAndLocal,

@@ -2817,6 +2817,23 @@ pub struct HedgeDocProfileConfig {
     /// HedgeDoc tags; every history note when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub import_tags: Vec<String>,
+    /// How links between notes travel: `verbatim` (the default) syncs the
+    /// body as written; `translate` turns links to notes bound on this
+    /// server into their HedgeDoc URLs, and links in HedgeDoc back into
+    /// vault links.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<HedgeDocLinksConfig>,
+}
+
+/// `integrations.hedgedoc.profiles.<name>.links`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HedgeDocLinksConfig {
+    /// The body syncs as written, links included.
+    #[default]
+    Verbatim,
+    /// Links are rewritten to their counterpart on each side.
+    Translate,
 }
 
 /// `[integrations.gitwiki]`.

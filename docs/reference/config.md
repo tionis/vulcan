@@ -1264,6 +1264,10 @@ Named connector profiles and external-content routes: topology, authority, confl
   Edit `integrations.hedgedoc.profiles.<name>.import_tags` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.hedgedoc.profiles.<name>.import_tags <value>`
+- `integrations.hedgedoc.profiles.<name>.links` — type: `enum`; target: `shared|local|device`; default: `verbatim`; values: `verbatim`, `translate`
+  Edit `integrations.hedgedoc.profiles.<name>.links` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.hedgedoc.profiles.<name>.links <value>`
 - `integrations.hedgedoc.profiles.<name>.permissions` — type: `string`; target: `shared|local|device`
   Edit `integrations.hedgedoc.profiles.<name>.permissions` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Preferred command: `vulcan config set`

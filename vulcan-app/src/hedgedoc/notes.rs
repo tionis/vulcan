@@ -354,6 +354,8 @@ pub fn create_note(
                 public_id: identity.public_id,
                 created: identity.created,
                 base,
+                remote_base: None,
+                spans: Vec::new(),
             },
         );
         save_state(paths, route, &state).map_err(orphaned)?;
@@ -472,6 +474,7 @@ mod tests {
                 max_content_bytes: 1_000_000,
                 max_changes: None,
                 import: None,
+                links: None,
                 dry_run: false,
             },
             &|_| Ok(()),

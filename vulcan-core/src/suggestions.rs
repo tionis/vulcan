@@ -1623,7 +1623,32 @@ fn render_link_for_mention(
     resolution_mode: LinkResolutionMode,
     preferred_style: LinkStylePreference,
 ) -> String {
-    let rendered_target = match resolution_mode {
+    let rendered_target = link_target_text(
+        source_path,
+        target_path,
+        document_paths,
+        resolution_mode,
+        preferred_style,
+    );
+
+    match preferred_style {
+        LinkStylePreference::Wikilink => format!("[[{rendered_target}]]"),
+        LinkStylePreference::Markdown => format!("[{matched_text}]({rendered_target})"),
+    }
+}
+
+/// How a new link from `source_path` names `target_path` under the vault's
+/// resolution mode and link style: the shortest unique name, a relative
+/// path, or the full path, without `.md` for wikilinks.
+#[must_use]
+pub fn link_target_text(
+    source_path: &str,
+    target_path: &str,
+    document_paths: &[String],
+    resolution_mode: LinkResolutionMode,
+    preferred_style: LinkStylePreference,
+) -> String {
+    match resolution_mode {
         LinkResolutionMode::Absolute => format_target_path(target_path, preferred_style),
         LinkResolutionMode::Relative => format_target_path(
             &relative_path_from_source(source_path, target_path),
@@ -1632,11 +1657,6 @@ fn render_link_for_mention(
         LinkResolutionMode::Shortest => {
             shortest_unique_path(target_path, document_paths, preferred_style)
         }
-    };
-
-    match preferred_style {
-        LinkStylePreference::Wikilink => format!("[[{rendered_target}]]"),
-        LinkStylePreference::Markdown => format!("[{matched_text}]({rendered_target})"),
     }
 }
 

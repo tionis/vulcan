@@ -157,6 +157,14 @@ impl HedgeDocApi for HedgeDocClient {
         Ok(written)
     }
 
+    fn header_style(&self) -> Result<hedgesync_core::markdown::HeaderStyle, AppError> {
+        let config = self
+            .client
+            .run(self.client.api().server_config())
+            .map_err(|error| hedgedoc_error(&error))?;
+        Ok(hedgesync_core::markdown::Conventions::from_config(&config).header_style)
+    }
+
     fn history(&self) -> Result<Vec<HistoryNote>, AppError> {
         Ok(self
             .client
@@ -209,6 +217,7 @@ mod tests {
                 max_content_bytes: 1_000_000,
                 max_changes: None,
                 import: None,
+                links: None,
                 dry_run: false,
             },
             &|_| Ok(()),
@@ -240,6 +249,80 @@ mod tests {
         assert_eq!(merged.actions[0].kind, HedgeDocActionKind::Merge);
         assert_eq!(server.text("plan").unwrap(), "ONE\ntwo\nthree\n");
         assert_eq!(read(), note("ONE\ntwo\nthree\n"));
+    }
+
+    #[test]
+    fn translating_routes_render_links_and_pull_edits_back_as_vault_links() {
+        let server = TestServer::start();
+        server.add_note("plan", "");
+        server.add_note("notes", "");
+        let url = hedgesync_core::note_ref::normalize_server_url(server.url()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path());
+        std::fs::create_dir_all(paths.vulcan_dir()).unwrap();
+        let note = |id: &str, body: &str| format!("---\nhedgedoc: {url}/{id}\n---\n{body}");
+        std::fs::write(
+            dir.path().join("Plan.md"),
+            note("plan", "Next: [[Notes#Next steps]]\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("Notes.md"),
+            note("notes", "## Next steps\n"),
+        )
+        .unwrap();
+        let client = HedgeDocClient::for_profile(&url, &profile(), None).unwrap();
+        assert_eq!(
+            client.header_style().unwrap(),
+            hedgesync_core::markdown::HeaderStyle::KeepCase
+        );
+        let config = vulcan_core::config::VaultConfig::default();
+        let candidates = ["Plan.md".to_string(), "Notes.md".to_string()];
+        let run = || {
+            vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Incremental).unwrap();
+            run_route(
+                &paths,
+                &client,
+                &HedgeDocRouteRequest {
+                    route: "pad",
+                    server_url: &url,
+                    property: "hedgedoc",
+                    direction: HedgeDocDirection::Mirror,
+                    authority: HedgeDocAuthority::Review,
+                    candidates: &candidates,
+                    max_notes: 10,
+                    max_content_bytes: 1_000_000,
+                    max_changes: None,
+                    import: None,
+                    links: Some(crate::hedgedoc::HedgeDocLinks {
+                        config: &config,
+                        filter: None,
+                    }),
+                    dry_run: false,
+                },
+                &|_| Ok(()),
+            )
+            .expect("route run")
+        };
+
+        run();
+        let rendered = format!("Next: [Notes > Next steps]({url}/notes#Next-steps)\n");
+        assert_eq!(server.text("plan").unwrap(), rendered);
+
+        server.edit("plan", &format!("{rendered}Also [Notes]({url}/notes).\n"));
+        let pulled = run();
+        assert!(pulled
+            .actions
+            .iter()
+            .any(|action| action.path == "Plan.md" && action.kind == HedgeDocActionKind::Pull));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Plan.md")).unwrap(),
+            note("plan", "Next: [[Notes#Next steps]]\nAlso [[Notes]].\n")
+        );
+        assert!(run()
+            .actions
+            .iter()
+            .all(|action| action.kind == HedgeDocActionKind::Unchanged));
     }
 
     #[test]
@@ -323,6 +406,7 @@ mod tests {
                     local_root: "Pads",
                     tags: &[],
                 }),
+                links: None,
                 dry_run: false,
             },
             &|_| Ok(()),
