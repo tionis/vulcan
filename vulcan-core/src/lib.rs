@@ -124,6 +124,7 @@ pub mod selection;
 pub(crate) mod source;
 pub mod suggestions;
 pub mod tasknotes;
+pub mod tasknotes_calendar;
 pub mod tasks;
 pub mod textbundle;
 pub mod timefmt;

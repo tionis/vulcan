@@ -355,11 +355,14 @@ plugin opens on), `first_day` and `last_day` (the days shown, inclusive),
 `week_start` (0 is Sunday), `week_numbers`, `hide_weekends`, `twelve_hour`,
 `heat_max`, and `items` in calendar order (by day, all-day and longer
 first, then by time and title). Each item has the note's `path`, a `title`,
-a `kind` (`scheduled`, `due`, `span`, `time_entry`, `property`, `note`),
-`start` (`YYYY-MM-DD`, or `YYYY-MM-DDTHH:MM` local time when timed), `end`
-(all day: the last day, inclusive, when it spans several; timed: the end
-time), `all_day`, `color`, `completed`, and `details`. Items cover every row,
-inside the shown days or not.
+a `kind` (`scheduled`, `due`, `span`, `recurring`, `time_entry`,
+`timeblock`, `property`, `note`), `start` (`YYYY-MM-DD`, or
+`YYYY-MM-DDTHH:MM` local time when timed), `end` (all day: the last day,
+inclusive, when it spans several; timed: the end time), `all_day`, `color`,
+`completed`, `skipped`, `recurring` (`next_scheduled`, `pattern`, or
+`recorded`), `overdue`, and `details`. Calendar Bases and the mini calendar
+place every row, inside the shown days or not; the TaskNotes calendar is
+below.
 
 Dates are `YYYY-MM-DD` (all day), a local `YYYY-MM-DD[T ]HH:MM[:SS]`, an
 instant with `Z` or an offset (placed in the vault's time zone), or a file
@@ -376,21 +379,57 @@ clock (`VULCAN_FIXED_NOW` pins it).
 - `tasknotesCalendar`: every row is a task (the base's filters decide which
   notes); its fields come through the vault's TaskNotes field mapping, and
   its title is the title field, else the file name. View keys are read on
-  the view, else under a legacy `config` or `options` mapping.
+  the view, else under a legacy `config` or `options` mapping. A task's
+  entries are those of the plugin's calendar model, `buildCalendarEntries`
+  in `@tasknotes/model` 0.3.1, ported in `vulcan-core/src/tasknotes_calendar/`
+  and checked against the model's conformance scenarios: the entries that
+  fall in the shown days (in the vault's time zone, with the model's
+  handling of daylight-saving gaps and repeats), plus, because a static
+  page cannot move to other days, the task's own scheduled, due, and span
+  dates outside them.
   - `scheduled` items (`showScheduled`, default on) end after
     `timeEstimate` minutes when timed, or span `ceil(estimate / 1440)` days
     when all day; `due` items (`showDue`, on) end half an hour later (by
     midnight) when timed, and a date-only due on the scheduled day is not
-    drawn again. `showScheduledToDueSpan` (off) draws one all-day bar from
-    a date-only scheduled day to a later date-only due day instead.
-    `showTimeEntries` (off) adds each finished `timeEntries` session. With
-    `startDateProperty` (and `showPropertyBasedEvents`, on), every row whose
-    value is a date also gets a `property` item titled by `titleProperty`
-    (else the file name); `endDateProperty` is an exclusive end, as the
-    plugin passes it on.
+    drawn again. `showScheduledToDueSpan` (off) draws a `span` from the
+    scheduled to the due date instead: one all-day bar from a date-only
+    scheduled day, or the scheduled time on each day for a timed one.
+    `showTimeEntries` (off) adds each finished `timeEntries` session.
+  - A recurring task (`recurrence` and `scheduled`) with `showRecurring`
+    (on) shows its scheduled date as `recurring: next_scheduled` (kind
+    `scheduled`), and each other date its rule gives in the shown days as
+    `kind: recurring`, `recurring: pattern`, at the time of the rule's
+    `DTSTART` (else the scheduled time) when the task is timed. The rule is
+    read as rrule.js reads it: its `DTSTART` (else the scheduled date, else
+    `dateCreated`) starts the series and is an occurrence only when the rule
+    matches it, `COUNT` counts occurrences, a `TZID` is dropped so dates
+    stay civil, and multi-line rules may carry `EXDATE` and `RDATE`.
+    `complete_instances` and `skipped_instances` mark their dates
+    `completed` or `skipped` (`showCompletedRecurringInstances` and
+    `showSkippedRecurringInstances`, both on, hide them when off), and an
+    instance off the rule is drawn as `recurring: recorded`. An occurrence
+    note made from the task (its `recurrence_parent` links to the task and
+    its `occurrence_date` names the day, anywhere in the vault) replaces
+    that date; `recurrence_original_date` is the series date a moved next
+    occurrence stands for. With `showRecurring` off, the task's dates are
+    drawn as for any task, with only the recorded instances added.
+  - `showOverdueOnToday` (off; the plugin offers it for `listWeek`) copies a
+    passed scheduled or due date that is not done onto today, marked
+    `overdue`.
+  - `showTimeblocks` (on): each timeblock in the `timeblocks` frontmatter of
+    the shown days' daily notes (an `id`, `startTime`, and `endTime` as
+    `HH:MM`; `title`, `color`, default `#6366f1`, and `description`, as a
+    detail), from its start to its end that day; an end of `24:00`, or
+    `00:00` after a later start, is the next midnight. The item's `path` is
+    the daily note.
+  - With `startDateProperty` (and `showPropertyBasedEvents`, on), every row
+    whose value is a date also gets a `property` item titled by
+    `titleProperty` (else the file name); `endDateProperty` is an exclusive
+    end, as the plugin passes it on.
   - Colour: the task's priority colour (its priority, else the default
     priority, from the vault's TaskNotes priorities); `completed` when its
-    status is a completed status.
+    status is a completed status, or, for an occurrence, when that instance
+    is completed.
   - Layout from `calendarView`: `dayGridMonth` (default; whole weeks
     around the month), `timeGridWeek` (the week), `timeGridCustom`
     (`customDayCount` days, 3), `timeGridDay`, `listWeek` (an agenda of
@@ -399,10 +438,11 @@ clock (`VULCAN_FIXED_NOW` pins it).
     `initialDateProperty` date of the first, earliest, or latest row
     (`initialDateStrategy`), else today. `firstDay` ("0"–"6", default 1),
     `weekNumbers`, `showWeekends`, and `timeFormat` ("12"/"24") are read.
-  - Not drawn: recurrence instances (a recurring task shows its scheduled
-    item), overdue items copied onto today, timeblocks, ICS, Google, and
-    Microsoft calendars, and the "now" line, which need the plugin's live
-    state.
+  - The plugin-wide calendar defaults are the plugin's (Vulcan does not
+    import `calendarViewSettings`), and completed instances stay off the
+    overdue copies (`hideCompletedFromOverdue`).
+  - Not drawn: ICS, Google, and Microsoft calendars, which need the
+    plugin's subscriptions, and the "now" line.
 - `tasknotesMiniCalendar`: one day per row from `dateProperty` (default
   `file.ctime`; also `YYYY/MM/DD`, `YYYY.MM.DD`, and the first `YYYY-MM-DD`
   inside text, such as a file name), titled by the task title, else
@@ -414,7 +454,10 @@ clock (`VULCAN_FIXED_NOW` pins it).
 Drawn: HTML is a table per month (or a column per day, an agenda by day,
 twelve small heat months for a year), with each item's time, title (linked
 to its note where the page knows notes' URLs), details, priority colour as
-its edge, dotted edges for due items, and completed items struck through; a
+its edge, dotted edges for due items, completed items struck through,
+dashed and faded edges for pattern occurrences, skipped occurrences faded
+and in italics, timeblocks tinted with their colour, and overdue copies in
+the error colour; a
 heat grid lists each day's notes below it, as the plugin does for a picked
 day; items outside the shown days follow in a collapsed list. No script
 runs. The text form is a month grid marking days with one item (`•`) or

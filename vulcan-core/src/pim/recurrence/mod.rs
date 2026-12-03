@@ -10,5 +10,5 @@ pub mod rule;
 #[cfg(test)]
 mod corpus_tests;
 
-pub use expand::{expand, Bounds, Expansion, Truncation};
+pub use expand::{expand, expand_matching, Bounds, Expansion, Truncation};
 pub use rule::{Frequency, Rule, WeekdayNum};

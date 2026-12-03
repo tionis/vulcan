@@ -1381,6 +1381,9 @@ pub struct TaskNotesFieldMapping {
     pub time_entries: String,
     pub complete_instances: String,
     pub skipped_instances: String,
+    pub recurrence_parent: String,
+    pub occurrence_date: String,
+    pub recurrence_original_date: String,
     pub blocked_by: String,
     pub pomodoros: String,
     pub reminders: String,
@@ -1406,6 +1409,9 @@ impl Default for TaskNotesFieldMapping {
             time_entries: "timeEntries".to_string(),
             complete_instances: "complete_instances".to_string(),
             skipped_instances: "skipped_instances".to_string(),
+            recurrence_parent: "recurrence_parent".to_string(),
+            occurrence_date: "occurrence_date".to_string(),
+            recurrence_original_date: "recurrence_original_date".to_string(),
             blocked_by: "blockedBy".to_string(),
             pomodoros: "pomodoros".to_string(),
             reminders: "reminders".to_string(),
@@ -1433,6 +1439,9 @@ impl TaskNotesFieldMapping {
             self.time_entries.as_str(),
             self.complete_instances.as_str(),
             self.skipped_instances.as_str(),
+            self.recurrence_parent.as_str(),
+            self.occurrence_date.as_str(),
+            self.recurrence_original_date.as_str(),
             self.blocked_by.as_str(),
             self.pomodoros.as_str(),
             self.reminders.as_str(),
@@ -5172,6 +5181,15 @@ fn apply_obsidian_tasknotes_field_mapping(
     if let Some(skipped_instances) = obsidian.skipped_instances {
         mapping.skipped_instances = skipped_instances;
     }
+    if let Some(recurrence_parent) = obsidian.recurrence_parent {
+        mapping.recurrence_parent = recurrence_parent;
+    }
+    if let Some(occurrence_date) = obsidian.occurrence_date {
+        mapping.occurrence_date = occurrence_date;
+    }
+    if let Some(recurrence_original_date) = obsidian.recurrence_original_date {
+        mapping.recurrence_original_date = recurrence_original_date;
+    }
     if let Some(blocked_by) = obsidian.blocked_by {
         mapping.blocked_by = blocked_by;
     }
@@ -7047,6 +7065,15 @@ fn apply_partial_tasknotes_field_mapping(
     }
     if let Some(skipped_instances) = overrides.skipped_instances {
         mapping.skipped_instances = skipped_instances;
+    }
+    if let Some(recurrence_parent) = overrides.recurrence_parent {
+        mapping.recurrence_parent = recurrence_parent;
+    }
+    if let Some(occurrence_date) = overrides.occurrence_date {
+        mapping.occurrence_date = occurrence_date;
+    }
+    if let Some(recurrence_original_date) = overrides.recurrence_original_date {
+        mapping.recurrence_original_date = recurrence_original_date;
     }
     if let Some(blocked_by) = overrides.blocked_by {
         mapping.blocked_by = blocked_by;

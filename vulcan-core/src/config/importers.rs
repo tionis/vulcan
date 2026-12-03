@@ -2528,6 +2528,24 @@ fn tasknotes_config_import_mappings(
     )?;
     push_config_import_mapping(
         &mut mappings,
+        "fieldMapping.recurrenceParent",
+        "tasknotes.field_mapping.recurrence_parent",
+        &config.field_mapping.recurrence_parent,
+    )?;
+    push_config_import_mapping(
+        &mut mappings,
+        "fieldMapping.occurrenceDate",
+        "tasknotes.field_mapping.occurrence_date",
+        &config.field_mapping.occurrence_date,
+    )?;
+    push_config_import_mapping(
+        &mut mappings,
+        "fieldMapping.recurrenceOriginalDate",
+        "tasknotes.field_mapping.recurrence_original_date",
+        &config.field_mapping.recurrence_original_date,
+    )?;
+    push_config_import_mapping(
+        &mut mappings,
         "fieldMapping.blockedBy",
         "tasknotes.field_mapping.blocked_by",
         &config.field_mapping.blocked_by,

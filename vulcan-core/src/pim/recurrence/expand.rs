@@ -46,7 +46,15 @@ pub struct Bounds {
 /// occurrence, as RFC 5545 requires, even when it does not match the rule.
 #[must_use]
 pub fn expand(rule: &Rule, start: DateTime, bounds: Bounds) -> Expansion {
-    Expander::new(rule, start).run(bounds)
+    Expander::new(rule, start).run(bounds, true)
+}
+
+/// Expand `rule` from `start` as rrule.js does: `DTSTART` anchors the
+/// series but is an occurrence only when the rule matches it, and `COUNT`
+/// counts matching occurrences. `TaskNotes` expands its recurrences so.
+#[must_use]
+pub fn expand_matching(rule: &Rule, start: DateTime, bounds: Bounds) -> Expansion {
+    Expander::new(rule, start).run(bounds, false)
 }
 
 /// The rule with `DTSTART`-derived defaults filled in.
@@ -92,8 +100,12 @@ impl<'a> Expander<'a> {
         }
     }
 
-    fn run(&self, bounds: Bounds) -> Expansion {
-        let mut occurrences = vec![self.start];
+    fn run(&self, bounds: Bounds, start_counts: bool) -> Expansion {
+        let mut occurrences = if start_counts {
+            vec![self.start]
+        } else {
+            Vec::new()
+        };
         let stop = |candidate: DateTime| {
             bounds.until.is_some_and(|until| candidate > until)
                 || bounds.window_end.is_some_and(|end| candidate > end)
@@ -105,7 +117,7 @@ impl<'a> Expander<'a> {
             };
         }
         let count = self.rule.count.map(|count| count as usize);
-        if count == Some(1) || bounds.limit <= 1 {
+        if start_counts && (count == Some(1) || bounds.limit <= 1) {
             let truncated = (bounds.limit <= 1 && count != Some(1)).then_some(Truncation::Limit);
             return Expansion {
                 occurrences,
@@ -134,8 +146,11 @@ impl<'a> Expander<'a> {
             }
             let (candidates, skip) = self.period_candidates(period);
             for candidate in candidates {
-                let last = *occurrences.last().expect("starts with DTSTART");
-                if candidate <= last {
+                let seen = match occurrences.last() {
+                    Some(last) => candidate <= *last,
+                    None => candidate < self.start,
+                };
+                if seen {
                     continue;
                 }
                 if stop(candidate) {
@@ -598,6 +613,46 @@ mod tests {
                 "2026-12-31 09:00:00",
                 "2027-01-01 09:00:00"
             ]
+        );
+    }
+
+    /// rrule.js: an unmatched `DTSTART` is no occurrence and does not use
+    /// up `COUNT`; a matched one is the first.
+    #[test]
+    fn matching_mode_counts_only_matching_occurrences() {
+        let matching = |rule: &str, start: DateTime| -> Vec<String> {
+            expand_matching(
+                &Rule::parse(rule).unwrap(),
+                start,
+                Bounds {
+                    until: None,
+                    window_end: None,
+                    limit: 100,
+                },
+            )
+            .occurrences
+            .iter()
+            .map(|occurrence| occurrence.strftime("%Y-%m-%d").to_string())
+            .collect()
+        };
+        // 2026-03-07 is a Saturday.
+        assert_eq!(
+            matching(
+                "FREQ=WEEKLY;BYDAY=MO;COUNT=2",
+                datetime(2026, 3, 7, 0, 0, 0, 0)
+            ),
+            ["2026-03-09", "2026-03-16"]
+        );
+        assert_eq!(
+            matching(
+                "FREQ=WEEKLY;BYDAY=SA;COUNT=2",
+                datetime(2026, 3, 7, 0, 0, 0, 0)
+            ),
+            ["2026-03-07", "2026-03-14"]
+        );
+        assert_eq!(
+            matching("FREQ=DAILY;COUNT=1", datetime(2026, 3, 7, 9, 0, 0, 0)),
+            ["2026-03-07"]
         );
     }
 

@@ -592,6 +592,9 @@ TaskNotes folders, statuses, NLP, pomodoro, and saved views.
 - `tasknotes.field_mapping.due` — type: `string`; target: `shared|local|device`; default: `due`
   TaskNotes task storage, metadata mapping, automation defaults, and saved view settings.
   Example: `vulcan config set tasknotes.field_mapping.due <value>`
+- `tasknotes.field_mapping.occurrence_date` — type: `string`; target: `shared|local|device`; default: `occurrence_date`
+  TaskNotes task storage, metadata mapping, automation defaults, and saved view settings.
+  Example: `vulcan config set tasknotes.field_mapping.occurrence_date <value>`
 - `tasknotes.field_mapping.pomodoros` — type: `string`; target: `shared|local|device`; default: `pomodoros`
   TaskNotes task storage, metadata mapping, automation defaults, and saved view settings.
   Example: `vulcan config set tasknotes.field_mapping.pomodoros <value>`
@@ -607,6 +610,12 @@ TaskNotes folders, statuses, NLP, pomodoro, and saved views.
 - `tasknotes.field_mapping.recurrence_anchor` — type: `string`; target: `shared|local|device`; default: `recurrence_anchor`
   TaskNotes task storage, metadata mapping, automation defaults, and saved view settings.
   Example: `vulcan config set tasknotes.field_mapping.recurrence_anchor <value>`
+- `tasknotes.field_mapping.recurrence_original_date` — type: `string`; target: `shared|local|device`; default: `recurrence_original_date`
+  TaskNotes task storage, metadata mapping, automation defaults, and saved view settings.
+  Example: `vulcan config set tasknotes.field_mapping.recurrence_original_date <value>`
+- `tasknotes.field_mapping.recurrence_parent` — type: `string`; target: `shared|local|device`; default: `recurrence_parent`
+  TaskNotes task storage, metadata mapping, automation defaults, and saved view settings.
+  Example: `vulcan config set tasknotes.field_mapping.recurrence_parent <value>`
 - `tasknotes.field_mapping.reminders` — type: `string`; target: `shared|local|device`; default: `reminders`
   TaskNotes task storage, metadata mapping, automation defaults, and saved view settings.
   Example: `vulcan config set tasknotes.field_mapping.reminders <value>`

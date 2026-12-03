@@ -522,6 +522,12 @@ pub(super) struct ObsidianTaskNotesFieldMapping {
     pub(super) complete_instances: Option<String>,
     #[serde(rename = "skippedInstances")]
     pub(super) skipped_instances: Option<String>,
+    #[serde(rename = "recurrenceParent")]
+    pub(super) recurrence_parent: Option<String>,
+    #[serde(rename = "occurrenceDate")]
+    pub(super) occurrence_date: Option<String>,
+    #[serde(rename = "recurrenceOriginalDate")]
+    pub(super) recurrence_original_date: Option<String>,
     #[serde(rename = "blockedBy")]
     pub(super) blocked_by: Option<String>,
     pub(super) pomodoros: Option<String>,

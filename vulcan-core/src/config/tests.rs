@@ -2307,7 +2307,8 @@ fn tasknotes_plugin_settings_seed_tasknotes_config() {
               "fieldMapping": {
                 "due": "deadline",
                 "timeEstimate": "estimateMinutes",
-                "archiveTag": "archived-task"
+                "archiveTag": "archived-task",
+                "recurrenceParent": "series"
               },
               "customStatuses": [
                 {
@@ -2448,6 +2449,14 @@ fn tasknotes_plugin_settings_seed_tasknotes_config() {
         loaded.config.tasknotes.field_mapping.archive_tag,
         "archived-task"
     );
+    assert_eq!(
+        loaded.config.tasknotes.field_mapping.recurrence_parent,
+        "series"
+    );
+    assert_eq!(
+        loaded.config.tasknotes.field_mapping.occurrence_date,
+        "occurrence_date"
+    );
     assert_eq!(loaded.config.tasknotes.statuses.len(), 1);
     assert_eq!(loaded.config.tasknotes.statuses[0].value, "blocked");
     assert_eq!(loaded.config.tasknotes.priorities.len(), 1);
@@ -2582,6 +2591,7 @@ nlp_language = "fr"
 due = "deadline"
 time_entries = "tracked"
 pomodoros = "focusSessions"
+occurrence_date = "on"
 
 [[tasknotes.statuses]]
 id = "blocked"
@@ -2671,6 +2681,15 @@ description = "Prep"
     assert_eq!(
         loaded.config.tasknotes.field_mapping.pomodoros,
         "focusSessions"
+    );
+    assert_eq!(loaded.config.tasknotes.field_mapping.occurrence_date, "on");
+    assert_eq!(
+        loaded
+            .config
+            .tasknotes
+            .field_mapping
+            .recurrence_original_date,
+        "recurrence_original_date"
     );
     assert_eq!(loaded.config.tasknotes.statuses[0].auto_archive_delay, 30);
     assert_eq!(loaded.config.tasknotes.priorities[0].weight, 9);

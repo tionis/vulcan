@@ -1663,6 +1663,48 @@ fn evaluate_base_view(
                 message,
             });
         };
+        // TaskNotes reads timeblocks from daily notes, and occurrence notes
+        // made from a recurring task from the whole vault.
+        let mut daily_notes = HashMap::new();
+        let mut materialized: HashMap<String, Vec<String>> = HashMap::new();
+        if plugin == CalendarPlugin::TaskNotes {
+            let mapping = &config.tasknotes.field_mapping;
+            for note in note_index.notes() {
+                if note.periodic_type.as_deref() == Some("daily") {
+                    if let Some(date) = note
+                        .periodic_date
+                        .as_deref()
+                        .and_then(|date| date.get(..10)?.parse::<jiff::civil::Date>().ok())
+                    {
+                        daily_notes.entry(date).or_insert_with(|| {
+                            (note.document_path.clone(), note.frontmatter.clone())
+                        });
+                    }
+                }
+                let read = |field: &str| note.frontmatter.get(field).and_then(Value::as_str);
+                if let (Some(parent), Some(date)) = (
+                    read(&mapping.recurrence_parent),
+                    read(&mapping.occurrence_date),
+                ) {
+                    let target = crate::tasknotes_calendar::link_path(parent);
+                    let parent = note_index
+                        .resolve(&note.document_path, &target)
+                        .map_or(target, |parent| parent.document_path.clone());
+                    materialized
+                        .entry(parent)
+                        .or_default()
+                        .push(date.trim().to_string());
+                }
+            }
+        }
+        let daily_note = |date: jiff::civil::Date| {
+            daily_notes
+                .get(&date)
+                .map(|(path, frontmatter)| crate::bases_calendar::DailyNote {
+                    path: path.clone(),
+                    frontmatter: frontmatter.clone(),
+                })
+        };
         crate::bases_calendar::build_calendar(
             &crate::bases_calendar::CalendarViewContext {
                 plugin,
@@ -1672,6 +1714,9 @@ fn evaluate_base_view(
                 tasknotes: &config.tasknotes,
                 time_zone,
                 today: today_in(time_zone),
+                now_ms: crate::current_utc_timestamp_ms(),
+                daily_note: &daily_note,
+                materialized_occurrences: &materialized,
             },
             &rows,
             &mut warn,

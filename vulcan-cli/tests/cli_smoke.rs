@@ -37992,6 +37992,78 @@ fn calendar_views_draw_as_calendars() {
     assert_eq!(html.matches(">trip</li>").count(), 2, "{html}");
 }
 
+/// A `TaskNotes` calendar finds occurrence notes anywhere in the vault and
+/// timeblocks in daily notes.
+#[test]
+fn tasknotes_calendar_views_draw_recurrences_and_timeblocks() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    for directory in ["Tasks", "Occurrences", "Journal/Daily", ".vulcan"] {
+        fs::create_dir_all(vault_root.join(directory)).expect("directory");
+    }
+    // 2026-04-06 is a Monday.
+    fs::write(
+        vault_root.join("Tasks/water.md"),
+        "---\ntitle: Water plants\nstatus: open\nscheduled: 2026-04-06\nrecurrence: FREQ=WEEKLY;BYDAY=MO\n---\n",
+    )
+    .expect("task");
+    // Outside the view's rows, it still replaces its date.
+    fs::write(
+        vault_root.join("Occurrences/water 2026-04-13.md"),
+        "---\ntitle: Water plants\nstatus: open\nscheduled: 2026-04-13\nrecurrence_parent: \"[[water]]\"\noccurrence_date: 2026-04-13\n---\n",
+    )
+    .expect("occurrence");
+    fs::write(
+        vault_root.join("Journal/Daily/2026-04-07.md"),
+        "---\ntimeblocks:\n  - id: tb-1\n    title: Deep work\n    startTime: \"09:00\"\n    endTime: \"11:00\"\n---\n",
+    )
+    .expect("daily note");
+    fs::write(
+        vault_root.join("tasks.base"),
+        "filters:\n  and:\n    - file.inFolder(\"Tasks\")\nviews:\n  - type: tasknotesCalendar\n    name: Calendar\n",
+    )
+    .expect("base");
+    run_scan(&vault_root);
+    let output = cargo_vulcan_fixed_now()
+        .args(["--root", vault_root.to_str().expect("utf-8")])
+        .args(["--output", "json", "bases", "eval", "tasks.base"])
+        .output()
+        .expect("vulcan runs");
+    assert!(output.status.success(), "{output:?}");
+    let json: Value = serde_json::from_slice(&output.stdout).expect("json");
+    let calendar = &json["views"][0]["calendar"];
+    let items: Vec<String> = calendar["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| {
+            format!(
+                "{} {} {}{}",
+                item["start"].as_str().unwrap_or_default(),
+                item["title"].as_str().unwrap_or_default(),
+                item["kind"].as_str().unwrap_or_default(),
+                item["recurring"]
+                    .as_str()
+                    .map_or_else(String::new, |kind| format!(" {kind}")),
+            )
+        })
+        .collect();
+    assert_eq!(
+        items,
+        [
+            "2026-04-06 Water plants scheduled next_scheduled",
+            "2026-04-07T09:00 Deep work timeblock",
+            "2026-04-20 Water plants recurring pattern",
+            "2026-04-27 Water plants recurring pattern",
+        ],
+        "{calendar}"
+    );
+    assert_eq!(
+        calendar["items"][1]["path"], "Journal/Daily/2026-04-07.md",
+        "{calendar}"
+    );
+}
+
 #[test]
 fn site_build_draws_embedded_chart_views() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
