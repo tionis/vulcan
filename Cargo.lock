@@ -1594,9 +1594,10 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 [[package]]
 name = "hedgesync-core"
 version = "0.1.0"
-source = "git+https://github.com/tionis/hedgesync?rev=a848222f77ef2a60ab4432b8a7a2b6926251395e#a848222f77ef2a60ab4432b8a7a2b6926251395e"
+source = "git+https://github.com/tionis/hedgesync?rev=fb3a02a4bb35de2b5e1a0361eedcb2ba139af00e#fb3a02a4bb35de2b5e1a0361eedcb2ba139af00e"
 dependencies = [
  "reqwest",
+ "ropey",
  "rustls",
  "serde",
  "serde_json",
@@ -1610,7 +1611,7 @@ dependencies = [
 [[package]]
 name = "hedgesync-testserver"
 version = "0.1.0"
-source = "git+https://github.com/tionis/hedgesync?rev=a848222f77ef2a60ab4432b8a7a2b6926251395e#a848222f77ef2a60ab4432b8a7a2b6926251395e"
+source = "git+https://github.com/tionis/hedgesync?rev=fb3a02a4bb35de2b5e1a0361eedcb2ba139af00e#fb3a02a4bb35de2b5e1a0361eedcb2ba139af00e"
 dependencies = [
  "hedgesync-core",
  "httparse",
@@ -3805,6 +3806,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ropey"
+version = "1.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93411e420bcd1a75ddd1dc3caf18c23155eda2c090631a85af21ba19e97093b5"
+dependencies = [
+ "smallvec",
+ "str_indices",
+]
+
+[[package]]
 name = "roxmltree"
 version = "0.21.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4422,6 +4433,12 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
+name = "str_indices"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d08889ec5408683408db66ad89e0e1f93dff55c73a4ccc71c427d5b277ee47e6"
 
 [[package]]
 name = "string_cache"
