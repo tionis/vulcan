@@ -1,3 +1,5 @@
+use crate::bases_chart_plugins::ChartPlugin;
+use crate::bases_charts::ChartViewContext;
 use crate::expression::eval::EvalContext;
 use crate::expression::parse_expression;
 use crate::expression::value::DataviewTimeZone;
@@ -74,8 +76,28 @@ impl From<yaml_serde::Error> for BasesError {
     }
 }
 
+/// How much a base diagnostic matters. `Info` notes something Vulcan shows
+/// differently from Obsidian (a plugin view type shown as a table) without
+/// anything being wrong; `Warning` marks a field Vulcan ignored or could
+/// not evaluate.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BasesDiagnosticSeverity {
+    Info,
+    #[default]
+    Warning,
+}
+
+impl BasesDiagnosticSeverity {
+    #[must_use]
+    pub fn is_info(self) -> bool {
+        self == Self::Info
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BasesDiagnostic {
+    pub severity: BasesDiagnosticSeverity,
     pub path: Option<String>,
     pub message: String,
 }
@@ -118,7 +140,7 @@ pub struct BasesGroupBy {
     pub descending: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct BasesEvaluatedView {
     pub name: Option<String>,
     pub view_type: String,
@@ -127,6 +149,18 @@ pub struct BasesEvaluatedView {
     pub sort_descending: bool,
     pub columns: Vec<BasesColumn>,
     pub group_by: Option<BasesGroupBy>,
+    /// How Vulcan presents a view type it has no native renderer for:
+    /// `table` for plugin view types such as `chart-bar` or `calendar`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendered_as: Option<String>,
+    /// View keys Vulcan does not interpret, as written: a plugin's options
+    /// for its view type, such as a chart's `x` and `y`.
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub plugin_config: serde_json::Map<String, Value>,
+    /// The aggregated data of a chart view (Bases Chart Views), computed
+    /// from `rows` the way the plugin does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chart: Option<crate::bases_charts::BasesChart>,
     pub rows: Vec<BasesRow>,
     /// The note plan behind `rows`, when explaining (QRY.5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -209,7 +243,16 @@ fn read_base_source(paths: &VaultPaths, normalized: &str) -> Result<String, std:
         &paths.vault_root().join(normalized),
         source.as_ref().ok().map(String::as_bytes),
     );
-    source
+    source.map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            std::io::Error::new(
+                error.kind(),
+                format!("base file not found in the vault: {normalized}"),
+            )
+        } else {
+            error
+        }
+    })
 }
 
 fn owned(rows: Vec<Arc<NoteRecord>>) -> Vec<NoteRecord> {
@@ -622,6 +665,7 @@ fn base_reads_row_file_fields(
             view.filters.iter().any(filter_reads)
                 || view.formulas.values().any(|formula| reads(formula))
                 || view.columns.iter().any(|column| reads(column))
+                || view.chart_value_keys().iter().any(|key| reads(key))
                 || view
                     .group_by
                     .as_ref()
@@ -729,7 +773,13 @@ pub struct BaseViewSpec {
     pub sort_descending: bool,
     pub columns: Vec<String>,
     pub group_by: Option<BaseViewGroupBy>,
+    /// Plugin options written as top-level view keys, such as a chart's `x`
+    /// or `aggregate:file.name`; see [`parse_view_option`].
+    pub options: Vec<ViewOption>,
 }
+
+/// A plugin option on a view: its key and YAML value.
+pub type ViewOption = (String, yaml_serde::Value);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BaseViewGroupBy {
@@ -746,6 +796,38 @@ pub struct BaseViewPatch {
     pub set_sort: Option<Option<String>>,
     pub set_sort_descending: Option<bool>,
     pub set_group_by: Option<Option<BaseViewGroupBy>>,
+    pub set_type: Option<String>,
+    /// Plugin options to set (in order) and to remove.
+    pub set_options: Vec<ViewOption>,
+    pub unset_options: Vec<String>,
+}
+
+/// Parse a `key=value` plugin option for a view. The value is read as YAML,
+/// so `y=[file.name]` is a list and `min-y-override=0` a number; quote it to
+/// keep a string. Keys Vulcan interprets (`name`, `filters`, `sort`, ...)
+/// have their own options and are refused here.
+pub fn parse_view_option(text: &str) -> Result<ViewOption, String> {
+    let (key, value) = text
+        .split_once('=')
+        .ok_or_else(|| format!("view option `{text}` must be written as key=value"))?;
+    let key = check_view_option_key(key)?;
+    let value = yaml_serde::from_str::<yaml_serde::Value>(value)
+        .map_err(|error| format!("view option `{key}` has an unreadable value: {error}"))?;
+    Ok((key, value))
+}
+
+/// A plugin option key, refused when Vulcan interprets it itself.
+pub fn check_view_option_key(key: &str) -> Result<String, String> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Err("view option key must not be empty".to_string());
+    }
+    if key == "type" || is_interpreted_view_key(key) {
+        return Err(format!(
+            "`{key}` is not a plugin option; use the view command's own option for it"
+        ));
+    }
+    Ok(key.to_string())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -768,224 +850,193 @@ pub struct BasesCreateContext {
     pub template: Option<String>,
 }
 
-// ── Serializer ───────────────────────────────────────────────────────────────
+// ── In-place edits ───────────────────────────────────────────────────────────
+//
+// View edits change the YAML tree of the `.base` file in place, touching only
+// the keys an edit names. Everything else, including keys Vulcan does not
+// interpret (a chart plugin's `x`, `y`, and `aggregate:<property>`), top-level
+// formulas, and key order, is written back as it was read.
 
-fn serialize_base_file(parsed: &ParsedBaseFile) -> Result<String, BasesError> {
-    let mut root = yaml_serde::Mapping::new();
-
-    if let Some(source) = serialize_base_source(&parsed.source) {
-        root.insert(yaml_serde::Value::String("source".to_string()), source);
-    }
-
-    if let Some(create_template) = &parsed.create_template {
-        root.insert(
-            yaml_serde::Value::String("create_template".to_string()),
-            yaml_serde::Value::String(create_template.clone()),
-        );
-    }
-
-    // filters
-    if !parsed.filters.is_empty() {
-        let seq: yaml_serde::Sequence = parsed
-            .filters
-            .iter()
-            .map(|f| yaml_serde::Value::String(f.clone()))
-            .collect();
-        root.insert(
-            yaml_serde::Value::String("filters".to_string()),
-            yaml_serde::Value::Sequence(seq),
-        );
-    }
-
-    // properties
-    if !parsed.property_display_names.is_empty() {
-        let mut props = yaml_serde::Mapping::new();
-        for (key, display_name) in &parsed.property_display_names {
-            let mut def = yaml_serde::Mapping::new();
-            def.insert(
-                yaml_serde::Value::String("displayName".to_string()),
-                yaml_serde::Value::String(display_name.clone()),
-            );
-            props.insert(
-                yaml_serde::Value::String(key.clone()),
-                yaml_serde::Value::Mapping(def),
-            );
-        }
-        root.insert(
-            yaml_serde::Value::String("properties".to_string()),
-            yaml_serde::Value::Mapping(props),
-        );
-    }
-
-    // views
-    if !parsed.views.is_empty() {
-        let seq: yaml_serde::Sequence = parsed.views.iter().map(serialize_view).collect();
-        root.insert(
-            yaml_serde::Value::String("views".to_string()),
-            yaml_serde::Value::Sequence(seq),
-        );
-    }
-
-    yaml_serde::to_string(&yaml_serde::Value::Mapping(root)).map_err(BasesError::Yaml)
+fn yaml_key(key: &str) -> yaml_serde::Value {
+    yaml_serde::Value::String(key.to_string())
 }
 
-fn serialize_base_source(source: &ParsedBaseSource) -> Option<yaml_serde::Value> {
-    if source.source_type == "file" && source.config.is_none() {
+fn yaml_strings(values: &[String]) -> yaml_serde::Value {
+    yaml_serde::Value::Sequence(
+        values
+            .iter()
+            .map(|value| yaml_serde::Value::String(value.clone()))
+            .collect(),
+    )
+}
+
+fn load_base_yaml(source: &str) -> Result<yaml_serde::Value, BasesError> {
+    let value = yaml_serde::from_str::<yaml_serde::Value>(source)?;
+    match value {
+        yaml_serde::Value::Null => Ok(yaml_serde::Value::Mapping(yaml_serde::Mapping::new())),
+        yaml_serde::Value::Mapping(_) => Ok(value),
+        _ => Err(BasesError::Source(
+            "base file must be a YAML object".to_string(),
+        )),
+    }
+}
+
+fn base_views_mut(root: &mut yaml_serde::Value) -> Result<&mut yaml_serde::Sequence, BasesError> {
+    let mapping = root
+        .as_mapping_mut()
+        .ok_or_else(|| BasesError::Source("base file must be a YAML object".to_string()))?;
+    if mapping
+        .get(yaml_key("views"))
+        .is_none_or(yaml_serde::Value::is_null)
+    {
+        mapping.insert(
+            yaml_key("views"),
+            yaml_serde::Value::Sequence(yaml_serde::Sequence::new()),
+        );
+    }
+    mapping
+        .get_mut(yaml_key("views"))
+        .and_then(yaml_serde::Value::as_sequence_mut)
+        .ok_or_else(|| BasesError::Source("`views` must be a list".to_string()))
+}
+
+fn view_not_found(name: &str) -> BasesError {
+    BasesError::Io(std::io::Error::other(format!("view not found: {name}")))
+}
+
+fn view_position(views: &yaml_serde::Sequence, name: &str) -> Option<usize> {
+    views.iter().position(|view| {
+        view.as_mapping()
+            .and_then(|view| view.get(yaml_key("name")))
+            .and_then(yaml_serde::Value::as_str)
+            == Some(name)
+    })
+}
+
+fn base_view_mut<'a>(
+    root: &'a mut yaml_serde::Value,
+    name: &str,
+) -> Result<&'a mut yaml_serde::Mapping, BasesError> {
+    let views = base_views_mut(root)?;
+    let position = view_position(views, name).ok_or_else(|| view_not_found(name))?;
+    views[position]
+        .as_mapping_mut()
+        .ok_or_else(|| view_not_found(name))
+}
+
+/// Set `key`, keeping its place when the view already has it; `None` removes
+/// it.
+fn set_view_key(view: &mut yaml_serde::Mapping, key: &str, value: Option<yaml_serde::Value>) {
+    match value {
+        Some(value) => {
+            view.insert(yaml_key(key), value);
+        }
+        None => {
+            view.shift_remove(yaml_key(key));
+        }
+    }
+}
+
+/// Filters in Obsidian's form: `and:` over the clauses.
+fn view_filters_yaml(filters: &[String]) -> Option<yaml_serde::Value> {
+    if filters.is_empty() {
         return None;
     }
+    let mut and = yaml_serde::Mapping::new();
+    and.insert(yaml_key("and"), yaml_strings(filters));
+    Some(yaml_serde::Value::Mapping(and))
+}
 
+/// Sort in Obsidian's form: a list of `{property, direction}`.
+fn view_sort_yaml(property: &str, descending: bool) -> yaml_serde::Value {
+    let mut entry = yaml_serde::Mapping::new();
+    entry.insert(yaml_key("property"), yaml_key(property));
+    entry.insert(
+        yaml_key("direction"),
+        yaml_key(if descending { "DESC" } else { "ASC" }),
+    );
+    yaml_serde::Value::Sequence(vec![yaml_serde::Value::Mapping(entry)])
+}
+
+fn view_group_by_yaml(group_by: &BaseViewGroupBy) -> yaml_serde::Value {
     let mut mapping = yaml_serde::Mapping::new();
+    mapping.insert(yaml_key("property"), yaml_key(&group_by.property));
     mapping.insert(
-        yaml_serde::Value::String("type".to_string()),
-        yaml_serde::Value::String(source.source_type.clone()),
+        yaml_key("direction"),
+        yaml_key(if group_by.descending { "DESC" } else { "ASC" }),
     );
-    if let Some(config) = source.config.as_ref() {
-        mapping.insert(
-            yaml_serde::Value::String("config".to_string()),
-            json_to_yaml_value(config),
-        );
-    }
-    Some(yaml_serde::Value::Mapping(mapping))
+    yaml_serde::Value::Mapping(mapping)
 }
 
-fn serialize_view(view: &ParsedBaseView) -> yaml_serde::Value {
-    let mut m = yaml_serde::Mapping::new();
-
-    if let Some(name) = &view.name {
-        m.insert(
-            yaml_serde::Value::String("name".to_string()),
-            yaml_serde::Value::String(name.clone()),
-        );
-    }
-
-    m.insert(
-        yaml_serde::Value::String("type".to_string()),
-        yaml_serde::Value::String(view.view_type.clone()),
-    );
-
-    if !view.filters.is_empty() {
-        let seq: yaml_serde::Sequence = view
-            .filters
-            .iter()
-            .map(|f| yaml_serde::Value::String(f.clone()))
-            .collect();
-        m.insert(
-            yaml_serde::Value::String("filters".to_string()),
-            yaml_serde::Value::Sequence(seq),
-        );
-    }
-
-    if !view.columns.is_empty() {
-        let seq: yaml_serde::Sequence = view
-            .columns
-            .iter()
-            .map(|c| yaml_serde::Value::String(c.clone()))
-            .collect();
-        m.insert(
-            yaml_serde::Value::String("order".to_string()),
-            yaml_serde::Value::Sequence(seq),
-        );
-    }
-
-    if let Some(sort_by) = &view.sort_by {
-        let sort_val = if view.sort_descending {
-            let mut sort_map = yaml_serde::Mapping::new();
-            sort_map.insert(
-                yaml_serde::Value::String("by".to_string()),
-                yaml_serde::Value::String(sort_by.clone()),
-            );
-            sort_map.insert(
-                yaml_serde::Value::String("desc".to_string()),
-                yaml_serde::Value::Bool(true),
-            );
-            yaml_serde::Value::Mapping(sort_map)
+fn spec_to_view_yaml(spec: BaseViewSpec) -> yaml_serde::Value {
+    let mut view = yaml_serde::Mapping::new();
+    view.insert(
+        yaml_key("type"),
+        yaml_key(if spec.view_type.is_empty() {
+            "table"
         } else {
-            yaml_serde::Value::String(sort_by.clone())
-        };
-        m.insert(yaml_serde::Value::String("sort".to_string()), sort_val);
+            &spec.view_type
+        }),
+    );
+    if let Some(name) = spec.name {
+        view.insert(yaml_key("name"), yaml_serde::Value::String(name));
     }
-
-    if let Some(group_by) = &view.group_by {
-        let mut gb_map = yaml_serde::Mapping::new();
-        gb_map.insert(
-            yaml_serde::Value::String("property".to_string()),
-            yaml_serde::Value::String(group_by.property.clone()),
-        );
-        gb_map.insert(
-            yaml_serde::Value::String("direction".to_string()),
-            yaml_serde::Value::String(if group_by.descending {
-                "desc".to_string()
-            } else {
-                "asc".to_string()
-            }),
-        );
-        m.insert(
-            yaml_serde::Value::String("groupBy".to_string()),
-            yaml_serde::Value::Mapping(gb_map),
+    set_view_key(&mut view, "filters", view_filters_yaml(&spec.filters));
+    if !spec.columns.is_empty() {
+        view.insert(yaml_key("order"), yaml_strings(&spec.columns));
+    }
+    if let Some(sort_by) = &spec.sort_by {
+        view.insert(
+            yaml_key("sort"),
+            view_sort_yaml(sort_by, spec.sort_descending),
         );
     }
-
-    if let Some(limit) = view.limit {
-        m.insert(
-            yaml_serde::Value::String("limit".to_string()),
-            yaml_serde::Value::Number(u64::try_from(limit).unwrap_or(u64::MAX).into()),
-        );
+    if let Some(group_by) = &spec.group_by {
+        view.insert(yaml_key("groupBy"), view_group_by_yaml(group_by));
     }
-
-    if !view.formulas.is_empty() {
-        let mut formulas_map = yaml_serde::Mapping::new();
-        for (name, expr) in &view.formulas {
-            formulas_map.insert(
-                yaml_serde::Value::String(name.clone()),
-                yaml_serde::Value::String(expr.clone()),
-            );
-        }
-        m.insert(
-            yaml_serde::Value::String("formulas".to_string()),
-            yaml_serde::Value::Mapping(formulas_map),
-        );
+    for (key, value) in spec.options {
+        view.insert(yaml_key(&key), value);
     }
-
-    yaml_serde::Value::Mapping(m)
+    yaml_serde::Value::Mapping(view)
 }
 
-// ── Conversion helpers ────────────────────────────────────────────────────────
-
-fn spec_to_parsed_view(spec: BaseViewSpec) -> ParsedBaseView {
-    let view_type = if spec.view_type.is_empty() {
-        "table".to_string()
-    } else {
-        spec.view_type
-    };
-    ParsedBaseView {
-        name: spec.name,
-        view_type,
-        filters: spec.filters,
-        sort_by: spec.sort_by,
-        sort_descending: spec.sort_descending,
-        columns: spec.columns,
-        group_by: spec.group_by.map(|g| ParsedBaseGroupBy {
-            property: g.property,
-            descending: g.descending,
-        }),
-        limit: None,
-        formulas: BTreeMap::new(),
+fn apply_view_patch(view: &mut yaml_serde::Mapping, parsed: &ParsedBaseView, patch: BaseViewPatch) {
+    let filters_changed = patch.set_filters.is_some()
+        || !patch.add_filters.is_empty()
+        || !patch.remove_filters.is_empty();
+    if filters_changed {
+        let mut filters = patch.set_filters.unwrap_or_else(|| parsed.filters.clone());
+        filters.extend(patch.add_filters);
+        filters.retain(|filter| !patch.remove_filters.contains(filter));
+        set_view_key(view, "filters", view_filters_yaml(&filters));
     }
-}
-
-#[allow(dead_code)]
-fn parsed_view_to_spec(view: &ParsedBaseView) -> BaseViewSpec {
-    BaseViewSpec {
-        name: view.name.clone(),
-        view_type: view.view_type.clone(),
-        filters: view.filters.clone(),
-        sort_by: view.sort_by.clone(),
-        sort_descending: view.sort_descending,
-        columns: view.columns.clone(),
-        group_by: view.group_by.as_ref().map(|g| BaseViewGroupBy {
-            property: g.property.clone(),
-            descending: g.descending,
-        }),
+    if let Some(columns) = patch.set_columns {
+        set_view_key(
+            view,
+            "order",
+            (!columns.is_empty()).then(|| yaml_strings(&columns)),
+        );
+    }
+    if patch.set_sort.is_some() || patch.set_sort_descending.is_some() {
+        let sort_by = patch.set_sort.unwrap_or_else(|| parsed.sort_by.clone());
+        let descending = patch.set_sort_descending.unwrap_or(parsed.sort_descending);
+        set_view_key(
+            view,
+            "sort",
+            sort_by.map(|sort_by| view_sort_yaml(&sort_by, descending)),
+        );
+    }
+    if let Some(group_by) = patch.set_group_by {
+        set_view_key(view, "groupBy", group_by.as_ref().map(view_group_by_yaml));
+    }
+    if let Some(view_type) = patch.set_type {
+        set_view_key(view, "type", Some(yaml_key(&view_type)));
+    }
+    for key in &patch.unset_options {
+        set_view_key(view, key, None);
+    }
+    for (key, value) in patch.set_options {
+        set_view_key(view, &key, Some(value));
     }
 }
 
@@ -1001,21 +1052,20 @@ fn evaluate_base_from_yaml(
 
 // ── Mutation functions ────────────────────────────────────────────────────────
 
-pub fn bases_view_add(
+/// Apply `edit` to the YAML tree of a `.base` file, write it unless
+/// `dry_run`, and evaluate the result.
+fn edit_base_file(
     paths: &VaultPaths,
     relative_path: &str,
-    spec: BaseViewSpec,
     dry_run: bool,
+    edit: impl FnOnce(&mut yaml_serde::Value, &ParsedBaseFile, &str) -> Result<String, BasesError>,
 ) -> Result<BasesViewEditReport, BasesError> {
     let normalized = normalize_base_path(relative_path)?;
     let source = read_base_source(paths, &normalized)?;
-    let mut parsed = parse_base_file(&source)?;
-
-    let view_name = spec.name.clone().unwrap_or_else(|| "(unnamed)".to_string());
-    let action = format!("Added view '{view_name}' to {normalized}");
-    parsed.views.push(spec_to_parsed_view(spec));
-
-    let yaml = serialize_base_file(&parsed)?;
+    let parsed = parse_base_file(&source)?;
+    let mut root = load_base_yaml(&source)?;
+    let action = edit(&mut root, &parsed, &normalized)?;
+    let yaml = yaml_serde::to_string(&root)?;
 
     if !dry_run {
         let _lock = crate::write_lock::acquire_write_lock(paths).map_err(BasesError::Io)?;
@@ -1031,37 +1081,30 @@ pub fn bases_view_add(
     })
 }
 
+pub fn bases_view_add(
+    paths: &VaultPaths,
+    relative_path: &str,
+    spec: BaseViewSpec,
+    dry_run: bool,
+) -> Result<BasesViewEditReport, BasesError> {
+    edit_base_file(paths, relative_path, dry_run, |root, _, normalized| {
+        let view_name = spec.name.clone().unwrap_or_else(|| "(unnamed)".to_string());
+        base_views_mut(root)?.push(spec_to_view_yaml(spec));
+        Ok(format!("Added view '{view_name}' to {normalized}"))
+    })
+}
+
 pub fn bases_view_delete(
     paths: &VaultPaths,
     relative_path: &str,
     name: &str,
     dry_run: bool,
 ) -> Result<BasesViewEditReport, BasesError> {
-    let normalized = normalize_base_path(relative_path)?;
-    let source = read_base_source(paths, &normalized)?;
-    let mut parsed = parse_base_file(&source)?;
-
-    let pos = parsed
-        .views
-        .iter()
-        .position(|v| v.name.as_deref() == Some(name))
-        .ok_or_else(|| BasesError::Io(std::io::Error::other(format!("view not found: {name}"))))?;
-
-    parsed.views.remove(pos);
-    let action = format!("Deleted view '{name}' from {normalized}");
-    let yaml = serialize_base_file(&parsed)?;
-
-    if !dry_run {
-        let _lock = crate::write_lock::acquire_write_lock(paths).map_err(BasesError::Io)?;
-        secure_write(paths.vault_root(), Path::new(&normalized), &yaml)?;
-    }
-
-    let eval = evaluate_base_from_yaml(paths, &normalized, &yaml)?;
-    Ok(BasesViewEditReport {
-        file: normalized,
-        action,
-        dry_run,
-        eval,
+    edit_base_file(paths, relative_path, dry_run, |root, _, normalized| {
+        let views = base_views_mut(root)?;
+        let position = view_position(views, name).ok_or_else(|| view_not_found(name))?;
+        views.remove(position);
+        Ok(format!("Deleted view '{name}' from {normalized}"))
     })
 }
 
@@ -1072,33 +1115,12 @@ pub fn bases_view_rename(
     new_name: &str,
     dry_run: bool,
 ) -> Result<BasesViewEditReport, BasesError> {
-    let normalized = normalize_base_path(relative_path)?;
-    let source = read_base_source(paths, &normalized)?;
-    let mut parsed = parse_base_file(&source)?;
-
-    let view = parsed
-        .views
-        .iter_mut()
-        .find(|v| v.name.as_deref() == Some(old_name))
-        .ok_or_else(|| {
-            BasesError::Io(std::io::Error::other(format!("view not found: {old_name}")))
-        })?;
-
-    view.name = Some(new_name.to_string());
-    let action = format!("Renamed view '{old_name}' to '{new_name}' in {normalized}");
-    let yaml = serialize_base_file(&parsed)?;
-
-    if !dry_run {
-        let _lock = crate::write_lock::acquire_write_lock(paths).map_err(BasesError::Io)?;
-        secure_write(paths.vault_root(), Path::new(&normalized), &yaml)?;
-    }
-
-    let eval = evaluate_base_from_yaml(paths, &normalized, &yaml)?;
-    Ok(BasesViewEditReport {
-        file: normalized,
-        action,
-        dry_run,
-        eval,
+    edit_base_file(paths, relative_path, dry_run, |root, _, normalized| {
+        let view = base_view_mut(root, old_name)?;
+        view.insert(yaml_key("name"), yaml_key(new_name));
+        Ok(format!(
+            "Renamed view '{old_name}' to '{new_name}' in {normalized}"
+        ))
     })
 }
 
@@ -1109,55 +1131,14 @@ pub fn bases_view_edit(
     patch: BaseViewPatch,
     dry_run: bool,
 ) -> Result<BasesViewEditReport, BasesError> {
-    let normalized = normalize_base_path(relative_path)?;
-    let source = read_base_source(paths, &normalized)?;
-    let mut parsed = parse_base_file(&source)?;
-
-    let view = parsed
-        .views
-        .iter_mut()
-        .find(|v| v.name.as_deref() == Some(name))
-        .ok_or_else(|| BasesError::Io(std::io::Error::other(format!("view not found: {name}"))))?;
-
-    if let Some(filters) = patch.set_filters {
-        view.filters = filters;
-    }
-    if !patch.add_filters.is_empty() {
-        view.filters.extend(patch.add_filters);
-    }
-    if !patch.remove_filters.is_empty() {
-        view.filters.retain(|f| !patch.remove_filters.contains(f));
-    }
-    if let Some(columns) = patch.set_columns {
-        view.columns = columns;
-    }
-    if let Some(sort) = patch.set_sort {
-        view.sort_by = sort;
-    }
-    if let Some(sort_desc) = patch.set_sort_descending {
-        view.sort_descending = sort_desc;
-    }
-    if let Some(group_by) = patch.set_group_by {
-        view.group_by = group_by.map(|g| ParsedBaseGroupBy {
-            property: g.property,
-            descending: g.descending,
-        });
-    }
-
-    let action = format!("Edited view '{name}' in {normalized}");
-    let yaml = serialize_base_file(&parsed)?;
-
-    if !dry_run {
-        let _lock = crate::write_lock::acquire_write_lock(paths).map_err(BasesError::Io)?;
-        secure_write(paths.vault_root(), Path::new(&normalized), &yaml)?;
-    }
-
-    let eval = evaluate_base_from_yaml(paths, &normalized, &yaml)?;
-    Ok(BasesViewEditReport {
-        file: normalized,
-        action,
-        dry_run,
-        eval,
+    edit_base_file(paths, relative_path, dry_run, |root, parsed, normalized| {
+        let parsed_view = parsed
+            .views
+            .iter()
+            .find(|view| view.name.as_deref() == Some(name))
+            .ok_or_else(|| view_not_found(name))?;
+        apply_view_patch(base_view_mut(root, name)?, parsed_view, patch);
+        Ok(format!("Edited view '{name}' in {normalized}"))
     })
 }
 
@@ -1267,16 +1248,30 @@ fn evaluate_base_view(
     let diagnostics = &mut *context.diagnostics;
     let read_filter = context.read_filter;
     let view_filters = combined_filters(base_filters, &view.filters);
-    if !supports_cli_base_view_type(&view.view_type) {
-        diagnostics.push(BasesDiagnostic {
-            path: view.name.as_ref().map(|name| format!("views.{name}.type")),
-            message: format!("unsupported view type `{}`", view.view_type),
-        });
-        return Ok(None);
+    let chart_plugin = ChartPlugin::from_view_type(&view.view_type);
+    let mut view = view;
+    if chart_plugin == Some(ChartPlugin::Agate) {
+        view.chart_source = read_agate_spec_file(paths, &view, context.guard, diagnostics);
     }
+    let rendered_as = if supports_cli_base_view_type(&view.view_type) {
+        None
+    } else if chart_plugin.is_some() {
+        Some("chart".to_string())
+    } else {
+        diagnostics.push(BasesDiagnostic {
+            severity: BasesDiagnosticSeverity::Info,
+            path: Some(view_diagnostic_path(&view, "type")),
+            message: format!(
+                "view type `{}` is not built into Vulcan; its rows are shown as a table",
+                view.view_type
+            ),
+        });
+        Some("table".to_string())
+    };
 
     let Some(source_impl) = evaluator.source(&source.source_type) else {
         diagnostics.push(BasesDiagnostic {
+            severity: BasesDiagnosticSeverity::Warning,
             path: Some("source.type".to_string()),
             message: format!("unsupported base source type `{}`", source.source_type),
         });
@@ -1391,6 +1386,7 @@ fn evaluate_base_view(
         Ok(rows) => rows,
         Err(BasesError::Property(PropertyError::InvalidFilter(filter))) => {
             diagnostics.push(BasesDiagnostic {
+                severity: BasesDiagnosticSeverity::Warning,
                 path: view
                     .name
                     .as_ref()
@@ -1401,6 +1397,7 @@ fn evaluate_base_view(
         }
         Err(BasesError::Source(message)) => {
             diagnostics.push(BasesDiagnostic {
+                severity: BasesDiagnosticSeverity::Warning,
                 path: Some("source".to_string()),
                 message,
             });
@@ -1452,25 +1449,35 @@ fn evaluate_base_view(
 
     let columns = build_view_columns(property_display_names, &view);
     let parsed_formulas = parse_formulas(&view.formulas);
-    let parsed_columns = columns
+    // Cells hold every column, then the values a chart reads.
+    let cell_keys = columns
         .iter()
-        .map(|column| parse_expression(&column.key).ok())
+        .map(|column| column.key.clone())
+        .chain(
+            view.chart_value_keys()
+                .into_iter()
+                .filter(|key| !columns.iter().any(|column| &column.key == key)),
+        )
+        .collect::<Vec<_>>();
+    let parsed_columns = cell_keys
+        .iter()
+        .map(|key| parse_expression(key).ok())
         .collect::<Vec<_>>();
     let parsed_group = view
         .group_by
         .as_ref()
         .and_then(|group_by| parse_expression(&group_by.property).ok());
     let build_row = |note: &NoteRecord, formulas: BTreeMap<String, Value>| {
-        let cells = columns
+        let cells = cell_keys
             .iter()
             .zip(&parsed_columns)
-            .map(|(column, parsed)| {
+            .map(|(key, parsed)| {
                 (
-                    column.key.clone(),
+                    key.clone(),
                     evaluate_base_cell(
                         note,
                         &formulas,
-                        &column.key,
+                        key,
                         parsed.as_ref(),
                         note_index,
                         time_zone,
@@ -1570,6 +1577,42 @@ fn evaluate_base_view(
     if let Some(limit) = view.limit {
         rows.truncate(limit);
     }
+    let chart = chart_plugin.and_then(|plugin| {
+        let property_types = load_vault_config(paths).config.property_types;
+        // Without a display name a property shows as its name, as in
+        // Obsidian: `note.status` as `status`.
+        let display_name = |key: &str| {
+            let name = column_display_name(key, property_display_names);
+            if name == key {
+                key.strip_prefix("note.")
+                    .or_else(|| key.strip_prefix("formula."))
+                    .unwrap_or(key)
+                    .to_string()
+            } else {
+                name
+            }
+        };
+        crate::bases_charts::build_chart(
+            &ChartViewContext {
+                plugin,
+                view_name: view.name.as_deref(),
+                plugin_config: &view.plugin_config,
+                chart_source: view.chart_source.as_ref(),
+                columns: &view.columns,
+                group_by: view
+                    .group_by
+                    .as_ref()
+                    .map(|group_by| group_by.property.as_str()),
+                sort_by: view.sort_by.as_deref(),
+                sort_descending: view.sort_descending,
+                display_name: &display_name,
+                property_types: &property_types,
+                time_zone,
+            },
+            &rows,
+            diagnostics,
+        )
+    });
     let ParsedBaseView {
         name,
         view_type,
@@ -1580,7 +1623,14 @@ fn evaluate_base_view(
         group_by,
         formulas: _,
         limit: _,
+        plugin_config,
+        chart_source: _,
     } = view;
+    // A chart view whose chart cannot be drawn shows its rows as a table.
+    let rendered_as = match rendered_as.as_deref() {
+        Some("chart") if chart.is_none() => Some("table".to_string()),
+        _ => rendered_as,
+    };
 
     Ok(Some(BasesEvaluatedView {
         name,
@@ -1594,6 +1644,9 @@ fn evaluate_base_view(
             property: group_by.property,
             descending: group_by.descending,
         }),
+        rendered_as,
+        plugin_config,
+        chart,
         rows,
         plan: plan.filter(|_| evaluator.explain),
     }))
@@ -1636,6 +1689,11 @@ struct ParsedBaseView {
     formulas: BTreeMap<String, String>,
     /// The most rows the view shows, after sorting (Obsidian `limit`).
     limit: Option<usize>,
+    /// Keys Vulcan does not interpret, kept for plugins (`x`, `y`, ...).
+    plugin_config: serde_json::Map<String, Value>,
+    /// A chart spec the view names in another file (Agate's `specFile`),
+    /// read when the view is evaluated.
+    chart_source: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1655,6 +1713,7 @@ fn parse_base_file(source: &str) -> Result<ParsedBaseFile, BasesError> {
             property_display_names: BTreeMap::new(),
             views: Vec::new(),
             diagnostics: vec![BasesDiagnostic {
+                severity: BasesDiagnosticSeverity::Warning,
                 path: None,
                 message: "base file must be a YAML object".to_string(),
             }],
@@ -1706,6 +1765,7 @@ fn parse_base_file(source: &str) -> Result<ParsedBaseFile, BasesError> {
             "source" | "create_template" | "views" | "filters" | "properties" | "formulas"
         ) {
             diagnostics.push(BasesDiagnostic {
+                severity: BasesDiagnosticSeverity::Warning,
                 path: Some(key.to_string()),
                 message: format!("unsupported top-level base field `{key}`"),
             });
@@ -1729,6 +1789,7 @@ fn parse_view(
 ) -> Option<ParsedBaseView> {
     let Some(mapping) = entry.as_mapping() else {
         diagnostics.push(BasesDiagnostic {
+            severity: BasesDiagnosticSeverity::Warning,
             path: Some(format!("views[{index}]")),
             message: "view entry must be a YAML object".to_string(),
         });
@@ -1755,6 +1816,7 @@ fn parse_view(
             let limit = value.as_u64().and_then(|limit| usize::try_from(limit).ok());
             if limit.is_none() {
                 diagnostics.push(BasesDiagnostic {
+                    severity: BasesDiagnosticSeverity::Warning,
                     path: Some(format!("views[{index}].limit")),
                     message: "view limit must be a non-negative integer".to_string(),
                 });
@@ -1763,30 +1825,23 @@ fn parse_view(
         }
     };
 
-    for key in mapping.keys().filter_map(yaml_serde::Value::as_str) {
-        if !matches!(
-            key,
-            "name"
-                | "type"
-                | "filters"
-                | "sort"
-                | "limit"
-                | "formulas"
-                | "order"
-                | "groupBy"
-                | "columnSize"
-                | "options"
-                | "swimLane"
-                | "explodeListColumns"
-                | "calendarView"
-                | "dateProperty"
-                | "titleProperty"
-        ) {
+    // A plugin view type owns the keys it adds, so they are kept without
+    // complaint; on a table they are likely typos and are reported.
+    let plugin_view = !normalize_source_type(&view_type).eq("table");
+    let mut plugin_config = serde_json::Map::new();
+    for (key, value) in mapping {
+        let key = yaml_key_to_string(key);
+        if is_interpreted_view_key(&key) {
+            continue;
+        }
+        if !plugin_view && !is_tasknotes_view_key(&key) {
             diagnostics.push(BasesDiagnostic {
+                severity: BasesDiagnosticSeverity::Warning,
                 path: Some(format!("views[{index}].{key}")),
                 message: format!("unsupported view field `{key}`"),
             });
         }
+        plugin_config.insert(key, yaml_to_json_value(value));
     }
 
     Some(ParsedBaseView {
@@ -1799,7 +1854,140 @@ fn parse_view(
         group_by,
         formulas,
         limit,
+        plugin_config,
+        chart_source: None,
     })
+}
+
+/// View keys Vulcan evaluates itself.
+fn is_interpreted_view_key(key: &str) -> bool {
+    matches!(
+        key,
+        "name" | "type" | "filters" | "sort" | "limit" | "formulas" | "order" | "groupBy"
+    )
+}
+
+/// Keys Obsidian or `TaskNotes` store on views that Vulcan accepts without
+/// evaluating them (column widths, kanban and calendar options).
+fn is_tasknotes_view_key(key: &str) -> bool {
+    matches!(
+        key,
+        "columnSize"
+            | "options"
+            | "swimLane"
+            | "explodeListColumns"
+            | "calendarView"
+            | "dateProperty"
+            | "titleProperty"
+    )
+}
+
+impl ParsedBaseView {
+    /// The property ids a chart view reads from each row.
+    fn chart_value_keys(&self) -> Vec<String> {
+        ChartPlugin::from_view_type(&self.view_type).map_or_else(Vec::new, |plugin| {
+            crate::bases_charts::chart_value_keys(
+                plugin,
+                &self.plugin_config,
+                &self.columns,
+                self.chart_source.as_ref(),
+            )
+        })
+    }
+}
+
+/// Read the Vega-Lite spec an Agate view names in `specFile`: a vault path,
+/// or the one file of that name. The caller's read permission applies; a
+/// spec that cannot be read is reported and leaves the view without one.
+fn read_agate_spec_file(
+    paths: &VaultPaths,
+    view: &ParsedBaseView,
+    guard: Option<&dyn PermissionGuard>,
+    diagnostics: &mut Vec<BasesDiagnostic>,
+) -> Option<Value> {
+    let path = crate::bases_chart_plugins::agate_spec_file(&view.plugin_config)?;
+    let mut report = |message: String| {
+        diagnostics.push(BasesDiagnostic {
+            severity: BasesDiagnosticSeverity::Warning,
+            path: Some(view_diagnostic_path(view, "specFile")),
+            message,
+        });
+    };
+    let normalized = match normalize_relative_input_path(
+        path,
+        RelativePathOptions {
+            expected_extension: None,
+            append_extension_if_missing: false,
+        },
+    ) {
+        Ok(normalized) => normalized,
+        Err(error) => {
+            report(format!("invalid Agate spec file `{path}`: {error}"));
+            return None;
+        }
+    };
+    let resolved = if paths.vault_root().join(&normalized).is_file() {
+        Some(normalized)
+    } else {
+        indexed_file_named(paths, &normalized)
+    };
+    let Some(resolved) = resolved else {
+        report(format!("Agate spec file `{path}` was not found"));
+        return None;
+    };
+    if let Some(guard) = guard {
+        if let Err(error) = guard.check_read_path(&resolved) {
+            report(format!(
+                "Agate spec file `{resolved}` is not readable: {error}"
+            ));
+            return None;
+        }
+    }
+    let text = secure_read_to_string(paths.vault_root(), Path::new(&resolved));
+    crate::render_inputs::record_file(
+        &paths.vault_root().join(&resolved),
+        text.as_ref().ok().map(String::as_bytes),
+    );
+    match text
+        .map_err(|error| error.to_string())
+        .and_then(|text| crate::bases_chart_plugins::parse_spec_text(&text))
+    {
+        Ok(spec) => Some(spec),
+        Err(error) => {
+            report(format!(
+                "Agate spec file `{resolved}` could not be read: {error}"
+            ));
+            None
+        }
+    }
+}
+
+/// The one indexed file whose name is the last part of `path`.
+fn indexed_file_named(paths: &VaultPaths, path: &str) -> Option<String> {
+    let name = path.rsplit('/').next()?;
+    let database = crate::CacheDatabase::open(paths).ok()?;
+    let mut statement = database
+        .connection()
+        .prepare("SELECT path FROM documents WHERE path = ?1 OR path LIKE ?2 LIMIT 2")
+        .ok()?;
+    let matches = statement
+        .query_map(rusqlite::params![name, format!("%/{name}")], |row| {
+            row.get::<_, String>(0)
+        })
+        .ok()?
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    match matches.as_slice() {
+        [only] => Some(only.clone()),
+        _ => None,
+    }
+}
+
+fn view_diagnostic_path(view: &ParsedBaseView, field: &str) -> String {
+    view.name.as_ref().map_or_else(
+        || format!("views.{field}"),
+        |name| format!("views.{name}.{field}"),
+    )
 }
 
 fn parse_base_source(
@@ -1819,6 +2007,7 @@ fn parse_base_source(
 
     let Some(source_mapping) = source.as_mapping() else {
         diagnostics.push(BasesDiagnostic {
+            severity: BasesDiagnosticSeverity::Warning,
             path: Some("source".to_string()),
             message: "source must be a string or object with `type` and optional `config`"
                 .to_string(),
@@ -1832,6 +2021,7 @@ fn parse_base_source(
         .map_or_else(
             || {
                 diagnostics.push(BasesDiagnostic {
+                    severity: BasesDiagnosticSeverity::Warning,
                     path: Some("source.type".to_string()),
                     message: "source.type must be a string".to_string(),
                 });
@@ -1846,6 +2036,7 @@ fn parse_base_source(
     for key in source_mapping.keys().filter_map(yaml_serde::Value::as_str) {
         if !matches!(key, "type" | "config") {
             diagnostics.push(BasesDiagnostic {
+                severity: BasesDiagnosticSeverity::Warning,
                 path: Some(format!("source.{key}")),
                 message: format!("unsupported source field `{key}`"),
             });
@@ -1866,6 +2057,7 @@ fn parse_create_template(
 
     let Some(template) = template.as_str().map(str::trim) else {
         diagnostics.push(BasesDiagnostic {
+            severity: BasesDiagnosticSeverity::Warning,
             path: Some("create_template".to_string()),
             message: "create_template must be a string".to_string(),
         });
@@ -1873,6 +2065,7 @@ fn parse_create_template(
     };
     if template.is_empty() {
         diagnostics.push(BasesDiagnostic {
+            severity: BasesDiagnosticSeverity::Warning,
             path: Some("create_template".to_string()),
             message: "create_template must not be empty".to_string(),
         });
@@ -1887,6 +2080,10 @@ fn parse_base_filters(
     value: &yaml_serde::Value,
     diagnostics: &mut Vec<BasesDiagnostic>,
 ) -> Vec<String> {
+    // Obsidian accepts a single expression string as well.
+    if let Some(expression) = value.as_str() {
+        return vec![expression.to_string()];
+    }
     if let Some(sequence) = value.as_sequence() {
         return sequence
             .iter()
@@ -1909,6 +2106,7 @@ fn parse_base_filters(
     }
 
     diagnostics.push(BasesDiagnostic {
+        severity: BasesDiagnosticSeverity::Warning,
         path: Some(path.to_string()),
         message: "filters must be a list or an `and:`/`or:` group".to_string(),
     });
@@ -1938,6 +2136,7 @@ fn parse_base_filter_clause(
         }
 
         diagnostics.push(BasesDiagnostic {
+            severity: BasesDiagnosticSeverity::Warning,
             path: Some(path.to_string()),
             message: "filter groups must use `and:` or `or:`".to_string(),
         });
@@ -1958,6 +2157,7 @@ fn parse_base_filter_entry(
         .filter(|value| !value.is_empty())?;
     translate_base_filter_expression(expression).or_else(|| {
         diagnostics.push(BasesDiagnostic {
+            severity: BasesDiagnosticSeverity::Warning,
             path: Some(path.to_string()),
             message: format!("unsupported base filter expression `{expression}`"),
         });
@@ -2110,6 +2310,7 @@ fn join_filter_clauses(
         Ok(sources) => Some(sources.join(&format!(" {operator} "))),
         Err(error) => {
             diagnostics.push(BasesDiagnostic {
+                severity: BasesDiagnosticSeverity::Warning,
                 path: Some(path.to_string()),
                 message: error.to_string(),
             });
@@ -2243,36 +2444,13 @@ fn yaml_key_to_string(value: &yaml_serde::Value) -> String {
     }
 }
 
-fn json_to_yaml_value(value: &Value) -> yaml_serde::Value {
-    match value {
-        Value::Null => yaml_serde::Value::Null,
-        Value::Bool(value_bool) => yaml_serde::Value::Bool(*value_bool),
-        Value::Number(value_number) => yaml_serde::to_value(value_number)
-            .unwrap_or_else(|_| yaml_serde::Value::String(value_number.to_string())),
-        Value::String(value_text) => yaml_serde::Value::String(value_text.clone()),
-        Value::Array(values) => {
-            yaml_serde::Value::Sequence(values.iter().map(json_to_yaml_value).collect())
-        }
-        Value::Object(mapping) => yaml_serde::Value::Mapping(
-            mapping
-                .iter()
-                .map(|(key, value)| {
-                    (
-                        yaml_serde::Value::String(key.clone()),
-                        json_to_yaml_value(value),
-                    )
-                })
-                .collect(),
-        ),
-    }
-}
-
 fn parse_property_display_names(
     value: &yaml_serde::Value,
     diagnostics: &mut Vec<BasesDiagnostic>,
 ) -> BTreeMap<String, String> {
     let Some(mapping) = value.as_mapping() else {
         diagnostics.push(BasesDiagnostic {
+            severity: BasesDiagnosticSeverity::Warning,
             path: Some("properties".to_string()),
             message: "properties must be a mapping".to_string(),
         });
@@ -2283,6 +2461,7 @@ fn parse_property_display_names(
     for (key, value) in mapping {
         let Some(key) = key.as_str() else {
             diagnostics.push(BasesDiagnostic {
+                severity: BasesDiagnosticSeverity::Warning,
                 path: Some("properties".to_string()),
                 message: "property keys must be strings".to_string(),
             });
@@ -2290,6 +2469,7 @@ fn parse_property_display_names(
         };
         let Some(definition) = value.as_mapping() else {
             diagnostics.push(BasesDiagnostic {
+                severity: BasesDiagnosticSeverity::Warning,
                 path: Some(format!("properties.{key}")),
                 message: "property definitions must be objects".to_string(),
             });
@@ -2303,6 +2483,7 @@ fn parse_property_display_names(
         for field in definition.keys().filter_map(yaml_serde::Value::as_str) {
             if field != "displayName" {
                 diagnostics.push(BasesDiagnostic {
+                    severity: BasesDiagnosticSeverity::Warning,
                     path: Some(format!("properties.{key}.{field}")),
                     message: format!("unsupported property field `{field}`"),
                 });
@@ -2351,6 +2532,7 @@ fn parse_view_sort(
                 .is_some_and(|direction| direction.eq_ignore_ascii_case("desc"));
             if sort_by.is_none() {
                 diagnostics.push(BasesDiagnostic {
+                    severity: BasesDiagnosticSeverity::Warning,
                     path: Some(format!("views[{index}].sort[0].column")),
                     message: "sort[0].column must be a string".to_string(),
                 });
@@ -2361,6 +2543,7 @@ fn parse_view_sort(
 
     let Some(sort) = sort.as_mapping() else {
         diagnostics.push(BasesDiagnostic {
+            severity: BasesDiagnosticSeverity::Warning,
             path: Some(format!("views[{index}].sort")),
             message: "sort must be a string, list, or object with `by`/`desc`".to_string(),
         });
@@ -2382,6 +2565,7 @@ fn parse_view_sort(
         });
     if sort_by.is_none() {
         diagnostics.push(BasesDiagnostic {
+            severity: BasesDiagnosticSeverity::Warning,
             path: Some(format!("views[{index}].sort.by")),
             message: "sort.by must be a string".to_string(),
         });
@@ -2400,6 +2584,7 @@ fn parse_view_columns(
     };
     let Some(order) = order.as_sequence() else {
         diagnostics.push(BasesDiagnostic {
+            severity: BasesDiagnosticSeverity::Warning,
             path: Some(format!("views[{index}].order")),
             message: "order must be a list of field keys".to_string(),
         });
@@ -2412,6 +2597,7 @@ fn parse_view_columns(
         .filter_map(|(column_index, column)| {
             column.as_str().map(ToOwned::to_owned).or_else(|| {
                 diagnostics.push(BasesDiagnostic {
+                    severity: BasesDiagnosticSeverity::Warning,
                     path: Some(format!("views[{index}].order[{column_index}]")),
                     message: "order entries must be strings".to_string(),
                 });
@@ -2429,6 +2615,7 @@ fn parse_view_group_by(
     let group_by = mapping.get(yaml_serde::Value::String("groupBy".to_string()))?;
     let Some(group_by) = group_by.as_mapping() else {
         diagnostics.push(BasesDiagnostic {
+            severity: BasesDiagnosticSeverity::Warning,
             path: Some(format!("views[{index}].groupBy")),
             message: "groupBy must be an object with `property` and optional `direction`"
                 .to_string(),
@@ -2446,6 +2633,7 @@ fn parse_view_group_by(
         .is_some_and(|direction| direction.eq_ignore_ascii_case("desc"));
     if property.is_none() {
         diagnostics.push(BasesDiagnostic {
+            severity: BasesDiagnosticSeverity::Warning,
             path: Some(format!("views[{index}].groupBy.property")),
             message: "groupBy.property must be a string".to_string(),
         });
@@ -2463,6 +2651,7 @@ fn parse_top_level_formulas(
 ) -> BTreeMap<String, String> {
     let Some(formulas) = value.as_mapping() else {
         diagnostics.push(BasesDiagnostic {
+            severity: BasesDiagnosticSeverity::Warning,
             path: Some("formulas".to_string()),
             message: "formulas must be a mapping of name -> expression".to_string(),
         });
@@ -2474,6 +2663,7 @@ fn parse_top_level_formulas(
         .filter_map(|(key, value)| {
             let Some(key) = key.as_str() else {
                 diagnostics.push(BasesDiagnostic {
+                    severity: BasesDiagnosticSeverity::Warning,
                     path: Some("formulas".to_string()),
                     message: "formula names must be strings".to_string(),
                 });
@@ -2484,6 +2674,7 @@ fn parse_top_level_formulas(
                 .map(|expression| (key.to_string(), expression.to_string()))
                 .or_else(|| {
                     diagnostics.push(BasesDiagnostic {
+                        severity: BasesDiagnosticSeverity::Warning,
                         path: Some(format!("formulas.{key}")),
                         message: "formula expressions must be strings".to_string(),
                     });
@@ -2503,6 +2694,7 @@ fn parse_view_formulas(
     };
     let Some(formulas) = formulas.as_mapping() else {
         diagnostics.push(BasesDiagnostic {
+            severity: BasesDiagnosticSeverity::Warning,
             path: Some(format!("views[{index}].formulas")),
             message: "formulas must be a mapping of name -> expression".to_string(),
         });
@@ -2514,6 +2706,7 @@ fn parse_view_formulas(
         .filter_map(|(key, value)| {
             let Some(key) = key.as_str() else {
                 diagnostics.push(BasesDiagnostic {
+                    severity: BasesDiagnosticSeverity::Warning,
                     path: Some(format!("views[{index}].formulas")),
                     message: "formula names must be strings".to_string(),
                 });
@@ -2524,6 +2717,7 @@ fn parse_view_formulas(
                 .map(|expression| (key.to_string(), expression.to_string()))
                 .or_else(|| {
                     diagnostics.push(BasesDiagnostic {
+                        severity: BasesDiagnosticSeverity::Warning,
                         path: Some(format!("views[{index}].formulas.{key}")),
                         message: "formula expressions must be strings".to_string(),
                     });
@@ -2570,6 +2764,7 @@ fn evaluate_formulas(
                     }
                     Err(err) => {
                         let diagnostic = BasesDiagnostic {
+                            severity: BasesDiagnosticSeverity::Warning,
                             path: Some(match view_name {
                                 Some(view_name) => {
                                     format!("views.{view_name}.formulas.{name}")
@@ -2586,6 +2781,7 @@ fn evaluate_formulas(
             }
             Err(err) => {
                 let diagnostic = BasesDiagnostic {
+                    severity: BasesDiagnosticSeverity::Warning,
                     path: Some(match view_name {
                         Some(view_name) => format!("views.{view_name}.formulas.{name}"),
                         None => format!("formulas.{name}"),
@@ -2793,7 +2989,18 @@ fn evaluate_base_cell(
                 .with_time_zone(time_zone);
             crate::expression::eval::evaluate(ast, &ctx).unwrap_or(Value::Null)
         }
-        None => Value::Null,
+        // Property ids need not be expressions: `formula.Week label` and
+        // `note.Due date` name a formula and a property with spaces.
+        None => {
+            if let Some(name) = key.strip_prefix("formula.") {
+                formulas.get(name).cloned().unwrap_or(Value::Null)
+            } else {
+                note.properties
+                    .get(key.strip_prefix("note.").unwrap_or(key))
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            }
+        }
     }
 }
 
@@ -2875,6 +3082,12 @@ fn lookup_row_value(row: &BasesRow, key: &str) -> Value {
     }
     if let Some(value) = row.formulas.get(key) {
         return value.clone();
+    }
+    if let Some(name) = key.strip_prefix("formula.") {
+        return row.formulas.get(name).cloned().unwrap_or(Value::Null);
+    }
+    if let Some(name) = key.strip_prefix("note.") {
+        return row.properties.get(name).cloned().unwrap_or(Value::Null);
     }
 
     match key {
@@ -3227,13 +3440,6 @@ mod tests {
                 "{sort}"
             );
         }
-        let parsed = parse_base_file(yaml).unwrap();
-        let serialized = serialize_base_file(&parsed).unwrap();
-        assert!(serialized.contains("limit: 2"), "{serialized}");
-        assert_eq!(
-            parse_base_file(&serialized).unwrap().views[0].limit,
-            Some(2)
-        );
     }
 
     #[test]
@@ -3306,7 +3512,12 @@ mod tests {
         scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
         let report = evaluate_base_file(&paths, "release.base").expect("base eval should succeed");
 
-        assert_eq!(report.views.len(), 1);
+        // The `board` view type is not built in: it still evaluates, shown
+        // as a table.
+        assert_eq!(report.views.len(), 2);
+        assert_eq!(report.views[0].rendered_as, None);
+        assert_eq!(report.views[1].view_type, "board");
+        assert_eq!(report.views[1].rendered_as.as_deref(), Some("table"));
         assert_eq!(report.views[0].rows.len(), 1);
         assert_eq!(
             report.views[0].filters,
@@ -3352,7 +3563,88 @@ mod tests {
         assert!(report
             .diagnostics
             .iter()
-            .any(|diagnostic| diagnostic.message.contains("unsupported view type `board`")));
+            .any(|diagnostic| diagnostic.severity.is_info()
+                && diagnostic
+                    .message
+                    .contains("view type `board` is not built into Vulcan")));
+    }
+
+    #[test]
+    fn plugin_view_types_evaluate_as_tables_and_keep_their_options() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let root = temp_dir.path();
+        std::fs::create_dir_all(root.join(".vulcan")).unwrap();
+        for (path, contents) in [
+            ("A.md", "---\nstate: done\nects: 5\ngrade: 1.3\n---\n"),
+            ("B.md", "---\nstate: open\nects: 10\n---\n"),
+            ("C.md", "---\nstate: done\nects: 6\ngrade: 2.0\n---\n"),
+        ] {
+            std::fs::write(root.join(path), contents).unwrap();
+        }
+        std::fs::write(
+            root.join("charts.base"),
+            "properties:\n  note.grade:\n    displayName: Grade\nviews:\n  - type: chart-bar\n    name: Grades\n    filters:\n      and:\n        - '!grade.isEmpty()'\n    x: note.state\n    y:\n      - note.grade\n    \"aggregate:note.grade\": Average\n    min-y-override: \"0\"\n    color-palette: colorful\n  - type: chart-pie\n    name: ECTS\n    x: note.state\n    y: [note.ects]\n  - type: calendar\n    name: Calendar\n    dateProperty: due\n",
+        )
+        .unwrap();
+        let paths = VaultPaths::new(root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let report = evaluate_base_file(&paths, "charts.base").expect("base eval should succeed");
+
+        assert_eq!(report.views.len(), 3);
+        let grades = &report.views[0];
+        assert_eq!(grades.view_type, "chart-bar");
+        assert_eq!(grades.rendered_as.as_deref(), Some("chart"));
+        assert_eq!(grades.rows.len(), 2);
+        assert_eq!(
+            grades.plugin_config.get("aggregate:note.grade"),
+            Some(&Value::String("Average".into()))
+        );
+        let chart = grades.chart.as_ref().expect("a chart view has chart data");
+        assert_eq!(chart.y_min, Some(0.0));
+        assert_eq!(chart.measures[0].display_name, "Grade");
+        assert_eq!(chart.measures[0].categories, ["done"]);
+        assert_eq!(chart.measures[0].series[0].values, [Some(1.65)]);
+        // Rows carry the values the chart read.
+        assert!(grades.rows[0].cells.contains_key("note.grade"));
+
+        let ects = report.views[1].chart.as_ref().unwrap();
+        assert_eq!(ects.measures[0].categories, ["done", "open"]);
+        assert_eq!(ects.measures[0].series[0].values, [Some(11.0), Some(10.0)]);
+
+        let calendar = &report.views[2];
+        assert_eq!(calendar.rendered_as.as_deref(), Some("table"));
+        assert!(calendar.chart.is_none());
+        assert_eq!(calendar.rows.len(), 3);
+        // Only the calendar's informational note: plugin keys are not
+        // reported as unsupported.
+        assert_eq!(report.diagnostics.len(), 1, "{:?}", report.diagnostics);
+        assert!(report.diagnostics[0].severity.is_info());
+    }
+
+    #[test]
+    fn view_filters_may_be_a_single_expression() {
+        let parsed =
+            parse_base_file("views:\n  - type: table\n    filters: \"note.Week >= 5\"\n").unwrap();
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        assert_eq!(parsed.views[0].filters, ["note.Week >= 5"]);
+    }
+
+    #[test]
+    fn unknown_keys_on_a_table_view_are_still_reported() {
+        let parsed =
+            parse_base_file("views:\n  - type: table\n    name: T\n    colour: red\n").unwrap();
+        assert_eq!(parsed.diagnostics.len(), 1);
+        assert_eq!(
+            parsed.diagnostics[0].severity,
+            BasesDiagnosticSeverity::Warning
+        );
+        assert!(parsed.diagnostics[0]
+            .message
+            .contains("unsupported view field `colour`"));
+        assert_eq!(
+            parsed.views[0].plugin_config.get("colour"),
+            Some(&Value::String("red".into()))
+        );
     }
 
     #[test]
@@ -3564,6 +3856,36 @@ mod tests {
         let paths = VaultPaths::new(&root);
         scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
         (temp_dir, paths)
+    }
+
+    #[test]
+    fn agate_spec_files_need_read_permission() {
+        let (_temp_dir, paths) = guarded_bases_vault();
+        let root = paths.vault_root();
+        let spec = r#"{"mark": "bar", "encoding": {"x": {"field": "file.name", "type": "nominal"}, "y": {"aggregate": "count"}}}"#;
+        fs::write(root.join("Public/spec.vl.json"), spec).unwrap();
+        fs::write(root.join("Private/secret.vl.json"), spec).unwrap();
+        fs::write(
+            root.join("Public/agate.base"),
+            "views:\n  - type: agate\n    name: Open\n    specFile: Public/spec.vl.json\n  - type: agate\n    name: Closed\n    specFile: Private/secret.vl.json\n",
+        )
+        .unwrap();
+        scan_vault(&paths, ScanMode::Incremental).expect("scan should succeed");
+        let guard = PolicyGuard::new(&paths, false);
+
+        let report = evaluate_base_file_with_guard(&paths, "Public/agate.base", &guard)
+            .expect("base should evaluate");
+        assert_eq!(report.views[0].rendered_as.as_deref(), Some("chart"));
+        assert!(report.views[0].chart.is_some());
+        assert_eq!(report.views[1].rendered_as.as_deref(), Some("table"));
+        assert!(report.views[1].chart.is_none());
+        assert!(
+            report.diagnostics.iter().any(|diagnostic| diagnostic
+                .message
+                .contains("Agate spec file `Private/secret.vl.json` is not readable")),
+            "{:?}",
+            report.diagnostics
+        );
     }
 
     #[test]
@@ -3811,41 +4133,6 @@ SORT file.path ASC"#,
     }
 
     #[test]
-    fn serialize_and_round_trip_empty_file() {
-        let minimal = "views:\n  - name: Simple\n    type: table\n";
-        let parsed = parse_base_file(minimal).expect("parse should succeed");
-        let yaml = serialize_base_file(&parsed).expect("serialize should succeed");
-        let re_parsed = parse_base_file(&yaml).expect("re-parse should succeed");
-
-        assert_eq!(parsed.source, re_parsed.source);
-        assert_eq!(parsed.create_template, re_parsed.create_template);
-        assert_eq!(parsed.filters, re_parsed.filters);
-        assert_eq!(parsed.views.len(), re_parsed.views.len());
-        assert_eq!(parsed.views[0].name, re_parsed.views[0].name);
-        assert_eq!(parsed.views[0].view_type, re_parsed.views[0].view_type);
-    }
-
-    #[test]
-    fn serialize_and_round_trip_full_file() {
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../tests/fixtures/vaults/bases/release.base");
-        let source = fs::read_to_string(&fixture).expect("fixture should be readable");
-        let parsed = parse_base_file(&source).expect("parse should succeed");
-        let yaml = serialize_base_file(&parsed).expect("serialize should succeed");
-        let re_parsed = parse_base_file(&yaml).expect("re-parse should succeed");
-
-        assert_eq!(parsed.views.len(), re_parsed.views.len());
-        for (original, roundtripped) in parsed.views.iter().zip(re_parsed.views.iter()) {
-            assert_eq!(original.name, roundtripped.name);
-            assert_eq!(original.filters, roundtripped.filters);
-            assert_eq!(original.columns, roundtripped.columns);
-            assert_eq!(original.group_by, roundtripped.group_by);
-        }
-        assert_eq!(parsed.create_template, re_parsed.create_template);
-        assert_eq!(parsed.filters, re_parsed.filters);
-    }
-
-    #[test]
     fn parser_accepts_structured_source_type_and_config() {
         let parsed = parse_base_file(
             "
@@ -3868,10 +4155,6 @@ SORT file.path ASC"#,
                 "includeArchived": false
             }))
         );
-
-        let yaml = serialize_base_file(&parsed).expect("serialize should succeed");
-        let roundtripped = parse_base_file(&yaml).expect("re-parse should succeed");
-        assert_eq!(parsed.source, roundtripped.source);
     }
 
     #[test]
@@ -3886,10 +4169,6 @@ SORT file.path ASC"#,
         .expect("parse should succeed");
 
         assert_eq!(parsed.create_template.as_deref(), Some("Project"));
-
-        let yaml = serialize_base_file(&parsed).expect("serialize should succeed");
-        let roundtripped = parse_base_file(&yaml).expect("re-parse should succeed");
-        assert_eq!(roundtripped.create_template.as_deref(), Some("Project"));
     }
 
     #[test]
@@ -4367,5 +4646,316 @@ SORT file.path ASC"#,
             on_disk.contains("reviewed = true"),
             "added filter should appear in file"
         );
+    }
+
+    #[test]
+    fn view_edits_keep_plugin_keys_and_other_fields_in_place() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let root = temp_dir.path();
+        std::fs::create_dir_all(root.join(".vulcan")).unwrap();
+        std::fs::write(root.join("A.md"), "---\nstatus: open\n---\n").unwrap();
+        let source = "filters:\n  and:\n    - file.hasTag(\"task\")\nformulas:\n  week: date(due).format(\"W\")\nproperties:\n  note.status:\n    displayName: Status\n    width: 20\nviews:\n  - type: chart-bar\n    name: Completed per month\n    x: note.completedDate\n    y:\n      - file.name\n    order:\n      - file.name\n    \"aggregate:file.name\": Count\n    x-date-grouping:\n      property: note.completedDate\n      unit: month\n    sort:\n      - property: note.completedDate\n        direction: ASC\n      - property: file.name\n        direction: DESC\n    min-y-override: \"0\"\n    color-palette: colorful\n  - type: tasknotesKanban\n    name: Board\n    groupBy:\n      property: status\n      direction: ASC\n    options:\n      columnWidth: 280\n    swimLane: priority\n";
+        std::fs::write(root.join("charts.base"), source).unwrap();
+        let paths = VaultPaths::new(root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let read = || {
+            yaml_serde::from_str::<yaml_serde::Value>(
+                &std::fs::read_to_string(root.join("charts.base")).unwrap(),
+            )
+            .unwrap()
+        };
+        let original = read();
+
+        bases_view_rename(&paths, "charts.base", "Completed per month", "Done", false)
+            .expect("rename should succeed");
+        let renamed = read();
+        let view = renamed["views"][0].as_mapping().unwrap();
+        let keys = view
+            .keys()
+            .map(|key| key.as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            keys,
+            [
+                "type",
+                "name",
+                "x",
+                "y",
+                "order",
+                "aggregate:file.name",
+                "x-date-grouping",
+                "sort",
+                "min-y-override",
+                "color-palette"
+            ]
+        );
+        assert_eq!(view.get(yaml_key("name")), Some(&yaml_key("Done")));
+        assert_eq!(
+            view.get(yaml_key("min-y-override")),
+            Some(&yaml_key("0")),
+            "a quoted number stays a string"
+        );
+        let mut expected = original.clone();
+        expected["views"][0]
+            .as_mapping_mut()
+            .unwrap()
+            .insert(yaml_key("name"), yaml_key("Done"));
+        assert_eq!(renamed, expected, "only the name changed");
+
+        let patch = BaseViewPatch {
+            add_filters: vec!["status != \"done\"".to_string()],
+            set_sort_descending: Some(true),
+            ..BaseViewPatch::default()
+        };
+        bases_view_edit(&paths, "charts.base", "Done", patch, false).expect("edit should succeed");
+        let edited = read();
+        let view = edited["views"][0].as_mapping().unwrap();
+        assert_eq!(
+            view.get(yaml_key("x")),
+            Some(&yaml_key("note.completedDate"))
+        );
+        assert_eq!(
+            view.get(yaml_key("aggregate:file.name")),
+            Some(&yaml_key("Count"))
+        );
+        assert_eq!(
+            edited["views"][0]["filters"]["and"][0],
+            yaml_key("status != \"done\"")
+        );
+        assert_eq!(edited["views"][0]["sort"][0]["direction"], yaml_key("DESC"));
+        assert_eq!(
+            edited["views"][1], original["views"][1],
+            "the kanban view is untouched"
+        );
+        assert_eq!(edited["formulas"], original["formulas"]);
+        assert_eq!(edited["properties"], original["properties"]);
+
+        let report = bases_view_add(
+            &paths,
+            "charts.base",
+            BaseViewSpec {
+                name: Some("Table".to_string()),
+                columns: vec!["file.name".to_string()],
+                ..BaseViewSpec::default()
+            },
+            false,
+        )
+        .expect("add should succeed");
+        assert_eq!(report.eval.views.len(), 3);
+        bases_view_delete(&paths, "charts.base", "Table", false).expect("delete should succeed");
+        let after = read();
+        assert_eq!(after["views"], edited["views"]);
+        // Top-level formulas stay at the top level instead of being copied
+        // into every view.
+        assert!(after["views"][1].get("formulas").is_none());
+    }
+
+    #[test]
+    fn charts_read_the_form_obsidian_writes() {
+        // Obsidian rewrites chart bases with unquoted `aggregate:` keys and
+        // `sort`/`order` entries without the `note.` prefix.
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let root = temp_dir.path();
+        std::fs::create_dir_all(root.join(".vulcan")).unwrap();
+        for (path, contents) in [
+            (
+                "a.md",
+                "---\nname: Lab\ngrade: 1.3\nstate: DONE\nECTS: 6\n---\n",
+            ),
+            (
+                "b.md",
+                "---\nname: Security\ngrade: 2.7\nstate: DONE\nECTS: 5\n---\n",
+            ),
+            (
+                "c.md",
+                "---\nname: Thesis\nstate: NEXT SEMESTER\nECTS: 30\n---\n",
+            ),
+            (
+                "d.md",
+                "---\nname: AI\ngrade: 1.0\nstate: DONE\nECTS: 6\n---\n",
+            ),
+        ] {
+            std::fs::write(root.join(path), contents).unwrap();
+        }
+        std::fs::write(
+            root.join("m.base"),
+            "views:\n  - type: chart-bar\n    name: Grades\n    filters:\n      and:\n        - \"!grade.isEmpty()\"\n    x: note.name\n    y:\n      - note.grade\n    order:\n      - file.name\n      - name\n      - grade\n    aggregate:note.grade: Average\n    sort:\n      - property: grade\n        direction: ASC\n  - type: chart-pie\n    name: ECTS by state\n    x: note.state\n    y:\n      - note.ECTS\n    aggregate:note.ECTS: Sum\n",
+        )
+        .unwrap();
+        let paths = VaultPaths::new(root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let report = evaluate_base_file(&paths, "m.base").expect("base eval should succeed");
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+
+        let grades = &report.views[0].chart.as_ref().unwrap().measures[0];
+        assert_eq!(
+            grades.aggregation,
+            crate::bases_charts::ChartAggregation::Average
+        );
+        assert_eq!(grades.categories, ["AI", "Lab", "Security"]);
+        assert_eq!(grades.series[0].values, [Some(1.0), Some(1.3), Some(2.7)]);
+        let ects = &report.views[1].chart.as_ref().unwrap().measures[0];
+        assert_eq!(ects.categories, ["DONE", "NEXT SEMESTER"]);
+        assert_eq!(ects.series[0].values, [Some(17.0), Some(30.0)]);
+    }
+
+    #[test]
+    fn notes_created_from_a_chart_view_take_its_filters() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let root = temp_dir.path();
+        std::fs::create_dir_all(root.join(".vulcan")).unwrap();
+        std::fs::write(
+            root.join("c.base"),
+            "views:\n  - type: chart-bar\n    name: Open\n    filters:\n      and:\n        - file.inFolder(\"Tasks\")\n        - status == \"open\"\n    x: note.status\n    y: [file.name]\n",
+        )
+        .unwrap();
+        let paths = VaultPaths::new(root);
+        let context = plan_base_note_create(&paths, "c.base", 0).expect("plan should succeed");
+        assert_eq!(context.view_type, "chart-bar");
+        assert_eq!(context.folder.as_deref(), Some("Tasks"));
+        assert_eq!(
+            context.properties.get("status"),
+            Some(&Value::String("open".into()))
+        );
+    }
+
+    #[test]
+    fn view_edit_reports_missing_views() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let root = temp_dir.path();
+        std::fs::create_dir_all(root.join(".vulcan")).unwrap();
+        std::fs::write(
+            root.join("a.base"),
+            "views:\n  - type: table\n    name: A\n",
+        )
+        .unwrap();
+        let paths = VaultPaths::new(root);
+        let error = bases_view_rename(&paths, "a.base", "Missing", "B", true)
+            .expect_err("rename of a missing view should fail");
+        assert!(error.to_string().contains("view not found: Missing"));
+    }
+
+    #[test]
+    fn chart_plugins_views_are_evaluated() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let root = temp_dir.path();
+        std::fs::create_dir_all(root.join(".vulcan")).unwrap();
+        std::fs::create_dir_all(root.join("Sales")).unwrap();
+        std::fs::create_dir_all(root.join("charts")).unwrap();
+        for (name, quarter, region, revenue) in [
+            ("a", "Q1", "North", "10"),
+            ("b", "Q1", "South", "5"),
+            ("c", "Q2", "North", "7kg"),
+            ("d", "Q2", "North", "3"),
+        ] {
+            std::fs::write(
+                root.join(format!("Sales/{name}.md")),
+                format!("---\nquarter: {quarter}\nregion: {region}\nrevenue: {revenue}\n---\n"),
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            root.join("charts/rev.vl.json"),
+            r#"{"mark": "bar", "encoding": {"x": {"field": "note.quarter", "type": "nominal"}, "y": {"aggregate": "sum", "field": "note.revenue"}, "color": {"field": "note.region"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("s.base"),
+            concat!(
+                "filters:\n  and:\n    - file.inFolder(\"Sales\")\n",
+                "views:\n",
+                "  - type: chart\n    name: Sums\n    order: [revenue]\n    xAxis: quarter\n",
+                "    aggregation: sum\n    seriesBy: region\n",
+                "  - type: agate\n    name: File\n    specFile: rev.vl.json\n",
+                "  - type: agate\n    name: Rect\n    spec: {mark: rect}\n",
+                "  - type: chart-ai\n    name: AI\n    echarts-option:\n",
+                "      xAxis: {type: category, data: [Mon, Tue]}\n",
+                "      series: [{type: bar, data: [3, 4]}]\n",
+            ),
+        )
+        .unwrap();
+        let paths = VaultPaths::new(root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let report = evaluate_base_file(&paths, "s.base").expect("base should evaluate");
+
+        // Charts for Bases: digits are read out of `7kg`; series by region.
+        let sums = report.views[0].chart.as_ref().expect("sums chart");
+        let measure = &sums.measures[0];
+        assert_eq!(measure.property, "note.revenue");
+        let north = measure.series.iter().find(|s| s.name == "North").unwrap();
+        let q2 = measure.categories.iter().position(|c| c == "Q2").unwrap();
+        assert_eq!(north.values[q2], Some(10.0));
+        assert_eq!(north.paths[q2].len(), 2);
+
+        // Agate, from its spec file found by name: `7kg` is not a number.
+        let file = report.views[1].chart.as_ref().expect("agate chart");
+        assert_eq!(file.measures[0].categories, ["Q1", "Q2"]);
+        let north = file.measures[0]
+            .series
+            .iter()
+            .find(|s| s.name == "North")
+            .unwrap();
+        assert_eq!(north.values, [Some(10.0), Some(3.0)]);
+        assert_eq!(file.layout, crate::bases_charts::ChartLayout::Stacked);
+
+        assert_eq!(report.views[2].rendered_as.as_deref(), Some("table"));
+        assert_eq!(report.views[2].rows.len(), 4);
+        assert!(report.diagnostics.iter().any(|diagnostic| {
+            diagnostic.severity.is_info() && diagnostic.message.contains("a `rect` mark")
+        }));
+
+        let ai = report.views[3].chart.as_ref().expect("chart-ai chart");
+        assert_eq!(ai.measures[0].series[0].values, [Some(3.0), Some(4.0)]);
+    }
+
+    #[test]
+    fn views_are_added_and_edited_with_plugin_options() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let root = temp_dir.path();
+        std::fs::create_dir_all(root.join(".vulcan")).unwrap();
+        std::fs::write(root.join("t.md"), "---\nstatus: open\n---\n").unwrap();
+        std::fs::write(root.join("c.base"), "views: []\n").unwrap();
+        let paths = VaultPaths::new(root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+
+        let options = [
+            "x=note.status",
+            "y=[file.name]",
+            "aggregate:file.name=Count",
+        ]
+        .map(|option| parse_view_option(option).expect("option should parse"));
+        let report = bases_view_add(
+            &paths,
+            "c.base",
+            BaseViewSpec {
+                name: Some("Status".to_string()),
+                view_type: "chart-bar".to_string(),
+                options: options.to_vec(),
+                ..BaseViewSpec::default()
+            },
+            false,
+        )
+        .expect("add should succeed");
+        let chart = report.eval.views[0].chart.as_ref().expect("a chart");
+        assert_eq!(chart.measures[0].categories, ["open"]);
+
+        let patch = BaseViewPatch {
+            set_type: Some("chart-pie".to_string()),
+            set_options: vec![parse_view_option("ignore-null=false").unwrap()],
+            unset_options: vec!["aggregate:file.name".to_string()],
+            ..BaseViewPatch::default()
+        };
+        bases_view_edit(&paths, "c.base", "Status", patch, false).expect("edit should succeed");
+        let view: yaml_serde::Value =
+            yaml_serde::from_str(&std::fs::read_to_string(root.join("c.base")).unwrap()).unwrap();
+        let view = &view["views"][0];
+        assert_eq!(view["type"], "chart-pie");
+        assert_eq!(view["ignore-null"], false);
+        assert_eq!(view["y"][0], "file.name");
+        assert!(view.get("aggregate:file.name").is_none());
+
+        for refused in ["name=x", "order=[a]", "type=table", "=1", "x"] {
+            assert!(parse_view_option(refused).is_err(), "{refused}");
+        }
     }
 }

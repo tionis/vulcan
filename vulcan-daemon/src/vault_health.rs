@@ -48,6 +48,60 @@ pub struct VaultHealth {
     /// vault or does not index it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheFreshnessState>,
+    /// The newest entry of the sync failure log for this vault, attached
+    /// while it needs attention so the cause shows without another command.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_failure: Option<VaultLastFailure>,
+}
+
+/// The newest recorded sync failure of a vault.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VaultLastFailure {
+    pub recorded_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recorded_at_unix_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category: Option<vulcan_sync::SyncErrorCategory>,
+    pub summary: String,
+}
+
+impl VaultHealth {
+    /// Whether the vault's sync needs someone, so its last failure matters.
+    #[must_use]
+    pub fn sync_needs_attention(&self) -> bool {
+        matches!(
+            self.state,
+            VaultHealthState::Failing
+                | VaultHealthState::RecoveryRequired
+                | VaultHealthState::Offline
+        )
+    }
+
+    /// Attaches the newest failure `records` (oldest first) hold for
+    /// `wiki_id` when the vault needs attention.
+    pub fn attach_last_failure(
+        &mut self,
+        wiki_id: &str,
+        records: &[vulcan_app::sync_failures::SyncFailureRecord],
+    ) {
+        if !self.sync_needs_attention() {
+            return;
+        }
+        self.last_failure = records
+            .iter()
+            .rev()
+            .find(|record| record.wiki_id.as_deref() == Some(wiki_id))
+            .map(|record| VaultLastFailure {
+                recorded_at: record.recorded_at.clone(),
+                recorded_at_unix_ms: record
+                    .recorded_at
+                    .parse::<jiff::Timestamp>()
+                    .ok()
+                    .and_then(|timestamp| u64::try_from(timestamp.as_millisecond()).ok()),
+                category: record.category,
+                summary: record.summary(),
+            });
+    }
 }
 
 /// The health of `wiki`, given its operational status if one was read.
@@ -75,6 +129,7 @@ pub fn vault_health(
         unresolved_conflicts: sync.map_or(0, |sync| sync.status.unresolved_conflicts),
         last_sync_attempt_unix_ms: sync.and_then(|sync| sync.last_attempt_unix_ms),
         cache,
+        last_failure: None,
     };
     let (state, detail) = if !wiki.available {
         (VaultHealthState::Missing, None)
@@ -193,6 +248,49 @@ mod tests {
             sync_error: None,
             cache,
         }
+    }
+
+    fn failure_record(wiki: &str, message: &str) -> vulcan_app::sync_failures::SyncFailureRecord {
+        vulcan_app::sync_failures::SyncFailureRecord::new(
+            vulcan_app::sync_failures::SyncFailureOrigin::Daemon,
+            "failed",
+            "/vault",
+            message,
+        )
+        .with_wiki(Some(wiki))
+    }
+
+    #[test]
+    fn failing_vaults_carry_their_newest_logged_failure() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        std::fs::create_dir_all(root.join(".vulcan")).unwrap();
+        std::fs::write(root.join(".vulcan/cache.db"), b"").unwrap();
+        let indexed = wiki(root, ManagedDirectoryProfile::Knowledge);
+        let failures = [
+            failure_record("notes", "older failure"),
+            failure_record("other", "another vault"),
+            failure_record("notes", "token=hunter2 rejected"),
+        ];
+
+        let mut failing = vault_health(
+            &indexed,
+            Some(&operational(
+                SyncState::Error,
+                0,
+                false,
+                ScanCompletion::unknown(),
+            )),
+        );
+        assert!(failing.sync_needs_attention(), "{:?}", failing.state);
+        failing.attach_last_failure("notes", &failures);
+        let last = failing.last_failure.as_ref().expect("last failure");
+        assert_eq!(last.summary, "token=*** rejected");
+        assert!(last.recorded_at_unix_ms.is_some());
+
+        let mut healthy = vault_health(&indexed, None);
+        healthy.attach_last_failure("notes", &failures);
+        assert!(healthy.last_failure.is_none());
     }
 
     #[test]

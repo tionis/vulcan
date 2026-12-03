@@ -99,6 +99,7 @@ pub struct UpdateCheckRequest<'a> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[allow(clippy::struct_excessive_bools)] // independent report facts
 pub struct UpdateCheckReport {
     pub channel: String,
     pub channel_url: String,
@@ -109,6 +110,9 @@ pub struct UpdateCheckReport {
     pub prerelease: bool,
     pub target: String,
     pub update_available: bool,
+    /// The installed build is newer than the channel's, as a local build
+    /// is; a later published build will still replace it.
+    pub installed_ahead: bool,
     pub signature_verified: bool,
     pub verified_key_id: Option<String>,
     pub artifact: UpdateArtifact,
@@ -211,6 +215,7 @@ pub fn check_for_update(
         prerelease: payload.prerelease,
         target: request.target.to_string(),
         update_available: available > current,
+        installed_ahead: current > available,
         signature_verified: verified_key_id.is_some(),
         verified_key_id,
         artifact,
@@ -856,6 +861,7 @@ mod tests {
     fn signed_channel_checks_and_extracts_the_exact_archive_binary() {
         let (source, request) = fixture(true);
         let report = check_for_update(&source, &request).expect("check signed update");
+        assert!(!report.installed_ahead);
         assert!(report.update_available);
         assert!(report.signature_verified);
         assert_eq!(report.verified_key_id.as_deref(), Some("test-2026"));
@@ -1021,6 +1027,10 @@ mod tests {
         request.current_version = "0.3.0";
         let report = check_for_update(&source, &request).expect("checksum-only check");
         assert!(!report.update_available);
+        assert!(
+            report.installed_ahead,
+            "0.3.0 is newer than the channel's 0.2.0"
+        );
         let error =
             prepare_update(&source, report.clone(), false).expect_err("downgrade must fail");
         assert!(error.to_string().contains("not newer"));

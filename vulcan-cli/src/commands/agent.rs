@@ -36,7 +36,6 @@ struct BundledTextFile {
 enum BundledFileTarget {
     VaultRoot,
     SkillsFolder,
-    PromptsFolder,
 }
 
 const BUNDLED_AGENT_TEMPLATE: BundledTextFile = BundledTextFile {
@@ -60,75 +59,9 @@ static BUNDLED_SKILL_FILES: std::sync::LazyLock<Vec<BundledTextFile>> =
             .collect()
     });
 
-const BUNDLED_PROMPT_FILES: &[BundledTextFile] = &[
-    BundledTextFile {
-        kind: "prompt",
-        relative_path: "summarize-note.md",
-        contents: include_str!("../../../docs/assistant/prompts/summarize-note.md"),
-        target: BundledFileTarget::PromptsFolder,
-    },
-    BundledTextFile {
-        kind: "prompt",
-        relative_path: "daily-review.md",
-        contents: include_str!("../../../docs/assistant/prompts/daily-review.md"),
-        target: BundledFileTarget::PromptsFolder,
-    },
-];
-
-const BUNDLED_TOOL_FILES: &[BundledTextFile] = &[
-    BundledTextFile {
-        kind: "skill",
-        relative_path: "summarize-note/SKILL.md",
-        contents: r"---
-name: summarize-note
-description: Summarize one vault note.
-license: UNLICENSED
-compatibility:
-  - vulcan
-allowed-tools:
-  - note_get
-metadata:
-  vulcan:
-    commands:
-      - id: summarize
-        script: scripts/summarize.js
-        sandbox: fs
-        packs: [custom]
-        expose: true
-        input_schema:
-          type: object
-          required: [note]
-          properties:
-            note:
-              type: string
-        output_schema:
-          type: object
-          required: [note, summary]
-          properties:
-            note:
-              type: string
-            summary:
-              type: string
----
-
-# Summarize Note
-
-Use this skill command as a minimal Agent Skills-compatible executable example.
-",
-        target: BundledFileTarget::SkillsFolder,
-    },
-    BundledTextFile {
-        kind: "skill",
-        relative_path: "summarize-note/scripts/summarize.js",
-        contents: "#!/usr/bin/env -S vulcan skill exec\nfunction main(input) {\n  return {\n    note: input.note,\n    summary: `TODO: summarize ${input.note}`,\n  };\n}\n",
-        target: BundledFileTarget::SkillsFolder,
-    },
-];
-
 pub(crate) fn bundled_support_relative_paths(paths: &VaultPaths) -> Vec<String> {
     std::iter::once(&BUNDLED_AGENT_TEMPLATE)
         .chain(BUNDLED_SKILL_FILES.iter())
-        .chain(BUNDLED_PROMPT_FILES.iter())
         .map(|file| bundled_text_file_display_path(paths, file))
         .collect()
 }
@@ -181,6 +114,10 @@ pub(crate) struct InitReport {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct AgentInstallReport {
+    /// Where the files went: the vault root, or `--target`.
+    root: PathBuf,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    dry_run: bool,
     support_files: Vec<SupportFileReport>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     layout_hints: Vec<String>,
@@ -199,7 +136,7 @@ pub(crate) fn run_init_command(
         .transpose()
         .map_err(CliError::operation)?;
     let support_files = if args.agent_files {
-        write_bundled_support_files(paths, false, &[], args.example_tool)?
+        write_bundled_support_files(paths, false, &[], false)?
     } else {
         Vec::new()
     };
@@ -252,12 +189,29 @@ pub(crate) fn run_agent_install_command(
     paths: &VaultPaths,
     args: &AgentInstallArgs,
 ) -> Result<AgentInstallReport, CliError> {
+    // A target directory is its own install root: its own `.vulcan/`
+    // assistant settings when it has them, the default layout otherwise.
+    let install_paths = match &args.target {
+        Some(target) => {
+            let target = std::path::absolute(target).map_err(|error| CliError::io(&error))?;
+            if !target.is_dir() {
+                return Err(CliError::operation(format!(
+                    "--target `{}` is not a directory",
+                    target.display()
+                )));
+            }
+            VaultPaths::new(target)
+        }
+        None => paths.clone(),
+    };
     Ok(AgentInstallReport {
+        root: install_paths.vault_root().to_path_buf(),
+        dry_run: args.dry_run,
         support_files: write_bundled_support_files(
-            paths,
+            &install_paths,
             args.overwrite,
             &args.reset,
-            args.example_tool,
+            args.dry_run,
         )?,
         layout_hints: inspect_vault_layout(paths).hints,
     })
@@ -345,14 +299,18 @@ pub(crate) fn print_init_summary(
 
 pub(crate) fn print_agent_install_summary(
     output: OutputFormat,
-    paths: &VaultPaths,
     report: &AgentInstallReport,
 ) -> Result<(), CliError> {
     match output {
         OutputFormat::Human | OutputFormat::Markdown => {
             println!(
-                "Installed bundled agent support files for {}",
-                paths.vault_root().display()
+                "{} bundled agent support files for {}",
+                if report.dry_run {
+                    "Would install"
+                } else {
+                    "Installed"
+                },
+                report.root.display()
             );
             print_support_file_reports(&report.support_files);
             print_layout_hints(&report.layout_hints);
@@ -418,28 +376,24 @@ fn write_bundled_support_files(
     paths: &VaultPaths,
     overwrite: bool,
     reset_skills: &[String],
-    include_example_tool: bool,
+    dry_run: bool,
 ) -> Result<Vec<SupportFileReport>, CliError> {
     validate_reset_skills(&BUNDLED_SKILL_FILES, reset_skills)?;
     let mut reports = Vec::new();
-    // AGENTS.md and prompt files are user-editable scaffolds, not managed packages.
+    // AGENTS.md is a user-editable scaffold, not a managed package.
     reports.push(write_bundled_text_file(
         paths,
         &BUNDLED_AGENT_TEMPLATE,
         false,
+        dry_run,
     )?);
     reports.extend(write_bundled_skill_packages(
         paths,
         &BUNDLED_SKILL_FILES,
         overwrite,
         reset_skills,
+        dry_run,
     )?);
-    for file in BUNDLED_PROMPT_FILES {
-        reports.push(write_bundled_text_file(paths, file, false)?);
-    }
-    if include_example_tool {
-        reports.extend(write_create_only_skill_packages(paths, BUNDLED_TOOL_FILES)?);
-    }
     Ok(reports)
 }
 
@@ -448,6 +402,7 @@ fn write_bundled_skill_packages(
     files: &[BundledTextFile],
     overwrite: bool,
     reset_skills: &[String],
+    dry_run: bool,
 ) -> Result<Vec<SupportFileReport>, CliError> {
     let packages = bundled_skill_packages(files)?;
     let resets = reset_skills.iter().cloned().collect::<BTreeSet<_>>();
@@ -468,6 +423,7 @@ fn write_bundled_skill_packages(
                 paths,
                 file,
                 package_exists || force,
+                dry_run,
             )?);
         }
     }
@@ -488,24 +444,6 @@ fn validate_reset_skills(
         )));
     }
     Ok(())
-}
-
-fn write_create_only_skill_packages(
-    paths: &VaultPaths,
-    files: &[BundledTextFile],
-) -> Result<Vec<SupportFileReport>, CliError> {
-    let mut reports = Vec::new();
-    for (name, package_files) in bundled_skill_packages(files)? {
-        let package_root = bundled_skills_root(paths)?.join(name);
-        if path_exists_without_following_symlinks(&package_root)? {
-            reports.extend(preserved_skill_package_reports(paths, &package_files));
-            continue;
-        }
-        for file in package_files {
-            reports.push(write_bundled_text_file(paths, file, false)?);
-        }
-    }
-    Ok(reports)
 }
 
 fn bundled_skill_packages(
@@ -637,6 +575,7 @@ fn write_bundled_text_file(
     paths: &VaultPaths,
     file: &BundledTextFile,
     overwrite: bool,
+    dry_run: bool,
 ) -> Result<SupportFileReport, CliError> {
     let destination = bundled_text_file_destination(paths, file);
     // Installed skills are read by agents with a shell: the CLI rendering.
@@ -650,9 +589,10 @@ fn write_bundled_text_file(
     } else {
         std::borrow::Cow::Borrowed(file.contents)
     };
-    let status = write_bundled_text_contents(&destination, &contents, overwrite)?;
+    let status = write_bundled_text_contents(&destination, &contents, overwrite, dry_run)?;
     #[cfg(unix)]
-    if bundled_text_file_should_be_executable(file, cfg!(target_os = "android"))
+    if !dry_run
+        && bundled_text_file_should_be_executable(file, cfg!(target_os = "android"))
         && destination.exists()
     {
         set_executable_permissions(&destination)?;
@@ -683,10 +623,6 @@ fn bundled_text_file_destination(paths: &VaultPaths, file: &BundledTextFile) -> 
             .vault_root()
             .join(config.skills_folder)
             .join(file.relative_path),
-        BundledFileTarget::PromptsFolder => paths
-            .vault_root()
-            .join(config.prompts_folder)
-            .join(file.relative_path),
     }
 }
 
@@ -703,6 +639,7 @@ fn write_bundled_text_contents(
     path: &Path,
     contents: &str,
     overwrite: bool,
+    dry_run: bool,
 ) -> Result<SupportFileStatus, CliError> {
     let rendered = if contents.ends_with('\n') {
         contents.as_bytes().to_vec()
@@ -749,6 +686,13 @@ fn write_bundled_text_contents(
             )));
         }
     };
+    if dry_run {
+        return Ok(if existed_before {
+            SupportFileStatus::Updated
+        } else {
+            SupportFileStatus::Created
+        });
+    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| {
             CliError::operation(format!(
@@ -902,7 +846,7 @@ pub(crate) fn handle_agent_command(
                 guard.check_write_path(&path).map_err(CliError::operation)?;
             }
             let report = run_agent_install_command(paths, args)?;
-            print_agent_install_summary(cli.output, paths, &report)
+            print_agent_install_summary(cli.output, &report)
         }
         AgentCommand::PrintConfig(args) => {
             let report = build_agent_print_config_report(cli, paths, args.runtime)?;

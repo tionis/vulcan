@@ -4411,6 +4411,7 @@ fn doctor_summary_has_issues(summary: &vulcan_core::DoctorSummary) -> bool {
         || summary.html_links > 0
         || summary.sync_conflict_copies > 0
         || summary.plugin_settings > 0
+        || summary.config > 0
         || summary.audience > 0
         || summary.bindings > 0
 }
@@ -4926,7 +4927,25 @@ fn recover_interrupted_mdbase_write_before_command(cli: &Cli, paths: &VaultPaths
 
 #[allow(clippy::too_many_lines)]
 fn dispatch(cli: &Cli) -> Result<(), CliError> {
-    let vault_discovery = cli.vault_discovery()?;
+    let vault_discovery = match cli.vault_discovery() {
+        Ok(discovery) => discovery,
+        // Shell completion forwards global flags, including a half-typed
+        // `--vault`; vault-free candidates still apply, and nothing else
+        // should surface as an error at the prompt.
+        Err(_) if matches!(cli.command, Command::Complete { .. }) => {
+            if let Command::Complete {
+                ref context,
+                ref prefix,
+            } = cli.command
+            {
+                for candidate in collect_complete_candidates_no_vault(context, prefix.as_deref()) {
+                    println!("{candidate}");
+                }
+            }
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
     require_registered_knowledge_profile(&vault_discovery.root, &cli.command)?;
     // Handle `complete` before vault resolution: vault-independent contexts (e.g.
     // daily-date) must work when invoked from outside a vault by shell completion
@@ -8879,6 +8898,9 @@ fn print_doctor_report(
                 report.summary.sync_conflict_copies
             );
             println!("- plugin settings: {}", report.summary.plugin_settings);
+            if report.summary.config > 0 {
+                println!("- config: {}", report.summary.config);
+            }
             if report.summary.audience > 0 {
                 println!("- audience issues: {}", report.summary.audience);
             }
@@ -8908,6 +8930,7 @@ fn print_doctor_report(
             );
             print_diagnostic_section("Plugin settings", &report.plugin_settings);
             print_diagnostic_section("Integration bindings", &report.bindings);
+            print_diagnostic_section("Config", &report.config);
             if !report.audience.is_empty() {
                 println!();
                 println!("Audience issues (publication rules would refuse these):");
@@ -11099,6 +11122,7 @@ fn zero_summary() -> vulcan_core::DoctorSummary {
         html_links: 0,
         sync_conflict_copies: 0,
         plugin_settings: 0,
+        config: 0,
         audience: 0,
         bindings: 0,
     }

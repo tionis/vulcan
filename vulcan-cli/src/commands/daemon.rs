@@ -368,17 +368,56 @@ fn print_alert_delivery_status(
     println!("Pending deliveries: {}", status.pending_deliveries.len());
     for pending in &status.pending_deliveries {
         println!(
-            "  {} {} -> {} (attempts {}, next retry {} ms{})",
+            "  {} {} -> {} (attempts {}, next retry {}{})",
             pending.event,
             pending.wiki_id,
             pending.sink,
             pending.attempts,
-            pending.next_attempt_unix_ms,
+            format_until(pending.next_attempt_unix_ms),
             pending
                 .last_failure
                 .as_deref()
                 .map_or(String::new(), |reason| format!(", last failure {reason}"))
         );
+    }
+    if !status.recent_events.is_empty() {
+        println!();
+        println!("Recent alerts (newest first):");
+        for event in &status.recent_events {
+            let age = event
+                .recorded_unix_ms
+                .map_or_else(|| "earlier".to_string(), format_age);
+            println!("  {age}  {}  {}", event.wiki_id, event.title);
+            println!("    {}", event.body);
+            let outcomes = if event.targets.is_empty() {
+                "no sink took it".to_string()
+            } else {
+                event
+                    .targets
+                    .iter()
+                    .map(|target| {
+                        let outcome = if target.delivered {
+                            "delivered".to_string()
+                        } else if target.attempts == 0 {
+                            "queued".to_string()
+                        } else {
+                            format!(
+                                "retrying after {} attempt{}{}",
+                                target.attempts,
+                                if target.attempts == 1 { "" } else { "s" },
+                                target
+                                    .last_failure
+                                    .as_deref()
+                                    .map_or(String::new(), |reason| format!(": {reason}"))
+                            )
+                        };
+                        format!("{} {outcome}", sink_label(&target.sink))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            println!("    {outcomes}");
+        }
     }
     Ok(())
 }
@@ -1330,7 +1369,8 @@ fn print_status(output: OutputFormat, status: &DaemonStatusReport) -> Result<(),
                 );
             }
             if let Some(detail) = &sync.status.detail {
-                println!("    Detail: {detail}");
+                // Parse errors quote source lines; keep them inside the block.
+                println!("    Detail: {}", detail.replace('\n', "\n            "));
             }
         } else {
             println!(
@@ -1429,6 +1469,31 @@ fn sync_status_source_name(source: DaemonSyncStatusSource) -> &'static str {
         DaemonSyncStatusSource::Conflict => "conflict records",
         DaemonSyncStatusSource::Registration => "registration",
         DaemonSyncStatusSource::Idle => "no retained activity",
+    }
+}
+
+/// `webhook:n8n` as `n8n (webhook)`, the way the sink list names sinks.
+fn sink_label(sink_id: &str) -> String {
+    match sink_id.split_once(':') {
+        Some((kind, name)) => format!("{name} ({kind})"),
+        None => sink_id.to_string(),
+    }
+}
+
+/// A future unix-millisecond time as `now` or `in 5m`.
+fn format_until(timestamp_ms: u64) -> String {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
+        .unwrap_or(timestamp_ms);
+    let seconds = timestamp_ms.saturating_sub(now_ms) / 1_000;
+    match seconds {
+        0 => "now".to_string(),
+        1..=59 => format!("in {seconds}s"),
+        60..=3_599 => format!("in {}m", seconds / 60),
+        3_600..=86_399 => format!("in {}h", seconds / 3_600),
+        _ => format!("in {}d", seconds / 86_400),
     }
 }
 

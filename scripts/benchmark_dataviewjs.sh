@@ -55,11 +55,11 @@ for days in $DAYS; do
   echo "=== $days days"
   for dashboard in "$vault"/Dashboards/*.md; do
     note="Dashboards/$(basename "$dashboard")"
-    commands=("$BIN --vault $vault-test note get '$note' --evaluate --dataviewjs on")
+    commands=("$BIN --root $vault-test note get '$note' --evaluate --dataviewjs on")
     names=(test)
     memory="test $(peak_mb "$BIN" --root "$vault-test" note get "$note" --evaluate --dataviewjs on) MB"
     if [[ -n "$BASE_BIN" ]]; then
-      commands+=("$BASE_BIN --vault $vault-base note get '$note' --evaluate --dataviewjs on")
+      commands+=("$BASE_BIN --root $vault-base note get '$note' --evaluate --dataviewjs on")
       names+=(base)
       memory+=", base $(peak_mb "$BASE_BIN" --root "$vault-base" note get "$note" --evaluate --dataviewjs on) MB"
       # The rendered output must not change between the binaries.

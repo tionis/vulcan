@@ -297,7 +297,7 @@ fn adapter_matches_native_bases_evaluation_on_the_fixture_corpus() {
             .find(|source| &source.source.path == path)
             .unwrap_or_else(|| panic!("{path} not listed: {:?}", list.diagnostics));
         for evaluated in &native.views {
-            // Native evaluation skips unrendered types; match by name.
+            // Match views by name.
             let named = source
                 .views
                 .iter()
@@ -343,18 +343,22 @@ fn adapter_matches_native_bases_evaluation_on_the_fixture_corpus() {
                     );
                 }
             }
-            assert_eq!(
-                named
-                    .properties
-                    .iter()
-                    .map(|property| property.key.as_str())
-                    .collect::<Vec<_>>(),
-                evaluated
-                    .columns
-                    .iter()
-                    .map(|column| column.key.as_str())
-                    .collect::<Vec<_>>(),
-            );
+            // A view without `order` declares no properties; the evaluator
+            // still shows its default columns.
+            if !named.properties.is_empty() {
+                assert_eq!(
+                    named
+                        .properties
+                        .iter()
+                        .map(|property| property.key.as_str())
+                        .collect::<Vec<_>>(),
+                    evaluated
+                        .columns
+                        .iter()
+                        .map(|column| column.key.as_str())
+                        .collect::<Vec<_>>(),
+                );
+            }
             assert_eq!(
                 adapted.meta.groups.is_some(),
                 evaluated.group_by.is_some(),

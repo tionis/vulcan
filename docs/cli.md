@@ -220,8 +220,8 @@ Behavior:
 
 ### Indexing, cache, and local service commands
 
-- `vulcan index init [--import|--no-import] [--agent-files] [--example-tool]`: create `.vulcan/`, `cache.db`, `config.toml`, and the local ignore rules; optionally import detected Obsidian settings and write bundled AGENTS/skills/prompt files. `--example-tool` scaffolds a starter Agent Skills-compatible skill command.
-- `vulcan agent install [--reset <skill>] [--overwrite] [--example-tool]`: install agent scaffolds and refresh bundled skills marked with `metadata.vulcan.managed: true`. Same-name unmarked skill packages are preserved wholesale. `--reset <skill>` deliberately replaces and enrolls one bundled skill; repeat it for several names. `--overwrite` is the broad compatibility escape hatch for all bundled skill names. `AGENTS.md`, prompts, and the optional example tool are create-only.
+- `vulcan index init [--import|--no-import] [--agent-files]`: create `.vulcan/`, `cache.db`, `config.toml`, and the local ignore rules; optionally import detected Obsidian settings and write the bundled `AGENTS.md` and skills.
+- `vulcan agent install [--reset <skill>] [--overwrite] [--dry-run] [--target <dir>]`: install agent scaffolds and refresh bundled skills marked with `metadata.vulcan.managed: true`. Same-name unmarked skill packages are preserved wholesale. `--reset <skill>` deliberately replaces and enrolls one bundled skill; repeat it for several names. `--overwrite` is the broad compatibility escape hatch for all bundled skill names. `--dry-run` lists what would be created or updated without writing. `--target <dir>` installs into another directory, such as the repository root agents start in when the vault is a subdirectory (`vulcan --root wiki agent install --target .`). `AGENTS.md` is create-only. Vault prompt files for MCP `prompts/*` are yours to write in `assistant.prompts_folder`; nothing is installed there.
 - `vulcan index scan [--full] [--no-commit]`: perform an incremental or full scan and refresh the cache.
 - `vulcan index rebuild [--dry-run]`: rebuild the cache from disk.
 - `vulcan index repair fts [--dry-run]`: rebuild the full-text search index from cached chunks.
@@ -491,10 +491,10 @@ Behavior:
 - A `.base` file may read the vault's calendar and contact sources instead of notes. `source: { type: calendar, config: { from: 2026-12-01, to: 2026-12-31, zone: Europe/Berlin, sources: [team] } }` gives one row per event occurrence (default window: today plus 30 days in the system zone; default sources: every enabled one), with `summary`, `start`, `end`, `all_day`, `location`, `status`, `uid`, `recurrence_id`, `overridden`, and `source`; `file.name` is the summary. `source: { type: contacts }` gives one row per contact with `name`, `email(s)`, `phone(s)`, `organization`, `title`, `birthday` (`YYYY-MM-DD` or `--MM-DD`), `nicknames`, `categories`, `kind`, `uid`, and `source`. View filters, formulas, sorting, and grouping work as for notes. Rows live at `pim://<source>/...`, never in the vault; only sources the profile's `sources` scope names appear, and the report says `non_reproducible: true` because it depends on this device's replicas. Exports and site builds, which must be reproducible, show a notice instead of such an embedded base unless the profile's `sources` scope names the sources explicitly.
 - `vulcan bases create <file.base> [--title <title>] [--dry-run] [--no-commit]`: create a note matching the first view context.
 - `vulcan bases tui <file.base>`: open the interactive Bases TUI.
-- `vulcan bases view-add <file.base> <name> ...`: add a view definition.
+- `vulcan bases view-add <file.base> <name> ...`: add a view definition. `--type` sets the view type (default `table`), and repeatable `--set key=value` writes a plugin option read as YAML, such as `--type chart-bar --set x=note.status --set 'y=[file.name]' --set aggregate:file.name=Count`.
 - `vulcan bases view-delete <file.base> <name> [--dry-run] [--no-commit]`: delete a view.
 - `vulcan bases view-rename <file.base> <old> <new> [--dry-run] [--no-commit]`: rename a view.
-- `vulcan bases view-edit <file.base> <name> ...`: mutate filters, columns, sort, and grouping on an existing view.
+- `vulcan bases view-edit <file.base> <name> ...`: mutate filters, columns, sort, and grouping on an existing view; `--type` changes its type, `--set key=value` sets a plugin option, and `--unset key` removes one. Keys Vulcan reads itself (`name`, `filters`, `sort`, `order`, `groupBy`, `limit`, `formulas`) are refused by `--set` and `--unset`.
 
 Important behavior:
 
@@ -1382,6 +1382,8 @@ profiles, export profiles, Outline publication profiles, site profiles, and
 integration routes. This includes positional profile arguments such as
 `vulcan outline collections list <TAB>` and applicable option values such as
 `--profile`, `--site-profile`, `--permissions`, and `--permission-profile`.
+`--vault <TAB>` and the wiki ID of `vault show|set|remove` and
+`sync run|status|doctor|failures|pause|resume` complete the vaults registered on this device.
 When a skill command declares
 `metadata.vulcan.commands[].cli`, `vulcan tool run <TAB>` completes its projected
 tool name and aliases, and `vulcan tool run <alias> --<TAB>` completes the

@@ -52,19 +52,20 @@ Color:
 
 const AGENT_COMMAND_AFTER_HELP: &str = "\
 Notes:
-  `agent install` writes the bundled `AGENTS.md` template, default Vulcan skills, and prompt files.
+  `agent install` writes the bundled `AGENTS.md` template and the default Vulcan skills.
   `agent print-config` emits runtime-oriented wrapper snippets, command examples, and folder paths.
   `agent import` previews or applies imports from common external harness layouts such as `CLAUDE.md`,
   `.claude/commands/`, `.codex/prompts/`, and `.gemini/skills/`.
   Skills are installed in the harness-friendly layout `.agents/skills/<name>/SKILL.md`.
-  Use `--example-tool` to also scaffold a starter Agent Skills-compatible skill command under `.agents/skills/<example>/scripts/`, with command metadata in `SKILL.md` under `metadata.vulcan.commands`.
   Bundled skills marked with `metadata.vulcan.managed: true` are refreshed automatically.
   Same-name skills without that marker are preserved as user-owned packages; use `--reset <skill>` to replace and enroll one explicitly.
   Remove the marker before customizing a bundled skill to opt out of future refreshes.
-  AGENTS.md, prompt files, and the example tool are create-only scaffolds.
+  AGENTS.md is a create-only scaffold.
   `--overwrite` force-refreshes all bundled skill names and should only be used after reviewing collisions.
 
 Examples:
+  vulcan agent install --dry-run
+  vulcan --root wiki agent install --target .
   vulcan agent install
   vulcan agent install --reset publishing-and-export
   vulcan agent print-config --runtime pi
@@ -887,6 +888,7 @@ Examples:
 const CONFIG_COMMAND_AFTER_HELP: &str = "\
 Notes:
   `config show` merges built-in defaults with `.vulcan/config.toml` and `.vulcan/config.local.toml` when present.
+  A key Vulcan does not know (one a newer Vulcan wrote, or a misspelling) is ignored and reported by `vulcan doctor`; the rest of the file still applies. Permission profiles stay strict: an unknown key there rejects the file.
   `config list` is derived from the schema registry used by config mutation commands and the settings TUI.
   `config edit` requires an interactive terminal, is schema-driven, and can edit shared or local overrides before saving.
   Templater creation-rule rows have structured editors; folder fields suggest vault directories and still accept manual paths.
@@ -1489,6 +1491,18 @@ pub enum BasesCommand {
         group_by: Option<String>,
         #[arg(long, help = "Group descending instead of ascending")]
         group_desc: bool,
+        #[arg(
+            long = "type",
+            default_value = "table",
+            help = "View type, such as table, cards, or a plugin's (chart-bar, chart)"
+        )]
+        view_type: String,
+        #[arg(
+            long = "set",
+            value_name = "KEY=VALUE",
+            help = "Set a plugin option on the view, read as YAML (x=note.status, y=[file.name], aggregate:file.name=Count); repeatable"
+        )]
+        options: Vec<String>,
         #[arg(long, help = "Preview the view without writing changes")]
         dry_run: bool,
         #[arg(long, help = "Suppress auto-commit for this invocation")]
@@ -1538,6 +1552,20 @@ pub enum BasesCommand {
         group_by: Option<String>,
         #[arg(long, help = "Set group-by direction to descending")]
         group_desc: bool,
+        #[arg(long = "type", help = "Change the view type")]
+        view_type: Option<String>,
+        #[arg(
+            long = "set",
+            value_name = "KEY=VALUE",
+            help = "Set a plugin option on the view, read as YAML (x=note.status, y=[file.name], aggregate:file.name=Count); repeatable"
+        )]
+        options: Vec<String>,
+        #[arg(
+            long = "unset",
+            value_name = "KEY",
+            help = "Remove a plugin option from the view; repeatable"
+        )]
+        unset: Vec<String>,
         #[arg(long, help = "Preview changes without writing")]
         dry_run: bool,
         #[arg(long, help = "Suppress auto-commit for this invocation")]
@@ -4117,11 +4145,14 @@ pub struct AgentInstallArgs {
         help = "Replace and mark one same-name skill as Vulcan-managed; repeatable"
     )]
     pub reset: Vec<String>,
+    #[arg(long, help = "Report what would be created or updated without writing")]
+    pub dry_run: bool,
     #[arg(
         long,
-        help = "Also scaffold an example Agent Skills-compatible skill command under .agents/skills/"
+        value_name = "DIR",
+        help = "Install into DIR instead of the vault root, such as the repository root agents start in when the vault is a subdirectory"
     )]
-    pub example_tool: bool,
+    pub target: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -4305,17 +4336,8 @@ pub struct InitArgs {
         help = "Suppress import detection suggestions after initialization"
     )]
     pub no_import: bool,
-    #[arg(
-        long,
-        help = "Write AGENTS.md plus bundled harness skills and prompt files"
-    )]
+    #[arg(long, help = "Write AGENTS.md plus the bundled Vulcan skills")]
     pub agent_files: bool,
-    #[arg(
-        long,
-        requires = "agent_files",
-        help = "Also scaffold an example Agent Skills-compatible skill command under .agents/skills/"
-    )]
-    pub example_tool: bool,
     #[arg(
         long,
         help = "Write .vulcan.toml at the enclosing Git repository root so commands run anywhere in the repository use this nested vault"
@@ -5437,6 +5459,21 @@ pub enum SyncCommand {
         wiki: String,
         #[arg(long, help = "Report the cancellation without changing Android")]
         dry_run: bool,
+    },
+    #[command(
+        about = "Show recent sync failures with their error text",
+        after_help = "Notes:\n  The daemon and `vulcan sync run` (including Termux jobs) record every failed,\n  conflicted, or paused sync in a device-local log under the Vulcan state\n  directory: the newest 500, with credentials redacted. Notifications show one\n  line of it; this shows the whole error, newest first. --limit caps the count\n  (default 10).\n\nExamples:\n  vulcan sync failures\n  vulcan sync failures saga\n  vulcan sync failures --job 01m8ksem1k7vpnhrf1ygzv7saa\n  vulcan sync failures saga --limit 1 --summary"
+    )]
+    Failures {
+        #[arg(help = "Registered wiki ID; omit for every wiki")]
+        wiki: Option<String>,
+        #[arg(long, value_name = "ID", help = "Only the failure of this sync job")]
+        job: Option<String>,
+        #[arg(
+            long,
+            help = "Print one redacted summary line per failure, as notifications show it"
+        )]
+        summary: bool,
     },
     #[command(about = "List actionable sync conflicts or inspect one retained record")]
     Conflicts {

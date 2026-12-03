@@ -134,6 +134,7 @@ pub mod sync;
 pub mod sync_conflicts;
 pub mod sync_device_files;
 pub mod sync_devices;
+pub mod sync_failures;
 pub mod sync_forge;
 pub mod sync_proposals;
 pub mod sync_registration;
@@ -210,6 +211,8 @@ mod contract_tests {
             mkdocs_config: None,
             layout_hints: Vec::new(),
             graph_confidence: None,
+            config_diagnostics: 0,
+            config_parse_failures: 0,
         };
 
         assert_eq!(

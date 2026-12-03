@@ -39,14 +39,21 @@ Part of the [Git synchronization and daemon architecture](../git-sync-architectu
   runtime is stopped, while existing runtime metadata whose probe fails is explicitly unresponsive
   rather than falsely labeled stopped. `--detach` re-executes the same binary with inherited device
   configuration and redirects output to the state-directory log. Quiet daemons emit structured,
-  deduplicated, secret-minimal warning/error records when a job is conflicted, paused, or failed
-  (wiki, job identity, category, retryability, and retained-status guidance), plus the existing
-  specific checked-out-branch failures; full error text stays on authenticated status surfaces,
-  while `--verbose` adds every completed-job summary. Native desktop delivery is an opt-in consumer
+  deduplicated warning/error records when a job is conflicted, paused, or failed (wiki, job
+  identity, category, retryability, a one-line `detail`, and a pointer to `vulcan sync failures`),
+  plus the existing specific checked-out-branch failures, while `--verbose` adds every
+  completed-job summary. `detail` is the error text with credentials redacted (URL user info and
+  query strings, well-known token formats, `token=`/`Bearer` values), the vault path shortened,
+  source-snippet lines dropped, and at most 240 characters. Every attention job, including
+  repeats the deduplication suppresses, is appended with its full redacted error text to the
+  device-local failure log `<state>/vulcan/sync/failures.jsonl` (newest 500 records, owner-only),
+  which direct `vulcan sync run` also writes and `vulcan sync failures` reads. The first successful
+  job after a reported attention state emits `sync_recovered` (severity `info`) through the same
+  sinks; cancelled and held-back jobs neither announce recovery nor clear the reported state. Native desktop delivery is an opt-in consumer
   of the same attention event. A device-local policy can ignore network failures or delay a single
   native alert until a failed-job count or observed duration; operational logs and remote sinks
   retain their independent event policy. Native notices identify the wiki, category, retryability,
-  and job, while full error text stays on authenticated status. It runs on a bounded background
+  and the one-line `detail`; the full error text stays in the failure log. It runs on a bounded background
   queue, invokes the platform helper without a shell, times the helper out, and reports delivery
   failure without delaying or rewriting synchronization results. Remote JSON webhooks, ntfy
   publishing, and local command adapters consume the same versioned event (JSON receivers also get

@@ -507,13 +507,14 @@ fn render_script(
         NetworkNotificationMode::Duration => "duration",
     };
     let mut script = format!(
-        "#!/data/data/com.termux/files/usr/bin/sh\nset -u\numask 077\nstate={}\nmode={}\nlimit_count={}\nlimit_seconds={}\nnotification_id={}\nwiki={}\noutput=$(mktemp \"$state.output.XXXXXX\") || exit 1\n",
+        "#!/data/data/com.termux/files/usr/bin/sh\nset -u\numask 077\nstate={}\nmode={}\nlimit_count={}\nlimit_seconds={}\nnotification_id={}\nwiki={}\nvulcan={}\noutput=$(mktemp \"$state.output.XXXXXX\") || exit 1\n",
         shell_quote(&state_path.to_string_lossy()),
         shell_quote(mode),
         options.network_failure_count,
         u64::from(options.network_failure_minutes) * 60,
         notification_id,
         shell_quote(wiki_id),
+        shell_quote(&executable.to_string_lossy()),
     );
     write!(
         script,
@@ -543,7 +544,9 @@ if grep -F -q '"error_category": "network"' "$output"; then
   esac
   if [ "$alert" -eq 1 ]; then
     elapsed_minutes=$(((now - first) / 60))
-    termux-notification --id "$notification_id" --group vulcan-sync --priority high --title 'Vulcan sync: network unavailable' --content "Wiki $wiki: $count network failure(s) over $elapsed_minutes minute(s). Run vulcan sync status $wiki for details." >/dev/null 2>&1 || :
+    detail=$("$vulcan" sync failures "$wiki" --limit 1 --summary 2>/dev/null) || detail=''
+    detail=${detail%.}
+    termux-notification --id "$notification_id" --group vulcan-sync --priority high --title 'Vulcan sync: network unavailable' --content "Wiki $wiki: $count network failure(s) over $elapsed_minutes minute(s).${detail:+ Last: $detail.} Details: vulcan sync failures $wiki" >/dev/null 2>&1 || :
     notified=1
   elif [ "$notified" -eq 0 ]; then
     termux-notification-remove "$notification_id" >/dev/null 2>&1 || :
@@ -557,7 +560,14 @@ else
   if grep -F -q '"conflicted": 1' "$output"; then reason='sync conflict'; fi
   if grep -F -q '"incomplete": 1' "$output"; then reason='incomplete sync'; fi
   rm -f "$output" "$state"
-  termux-notification --id "$notification_id" --group vulcan-sync --priority high --title "Vulcan sync: $reason" --content "Wiki $wiki: $reason. Run vulcan sync status $wiki for details." >/dev/null 2>&1 || :
+  # A failed run recorded its error; show its one-line summary. Conflicts and
+  # incomplete runs are not failures, so an older entry would mislead.
+  detail=''
+  case "$reason" in
+    *failure) detail=$("$vulcan" sync failures "$wiki" --limit 1 --summary 2>/dev/null) || detail='' ;;
+  esac
+  detail=${detail%.}
+  termux-notification --id "$notification_id" --group vulcan-sync --priority high --title "Vulcan sync: $reason" --content "Wiki $wiki: ${detail:-$reason}. Details: vulcan sync failures $wiki" >/dev/null 2>&1 || :
 fi
 exit "$status"
 "#);
@@ -628,6 +638,8 @@ mod tests {
         let script = plan.script.expect("script");
         assert!(script.contains("vulcan'\\''s binary'"));
         assert!(script.contains("--output json sync run 'personal'"));
+        assert!(script.contains("\"$vulcan\" sync failures \"$wiki\" --limit 1 --summary"));
+        assert!(script.contains("Details: vulcan sync failures $wiki"));
         assert!(script.contains("termux-notification --id"));
         assert!(script.contains("--group vulcan-sync --priority high"));
         assert!(script.contains("termux-notification-remove"));
@@ -955,7 +967,7 @@ mod tests {
         let executable = bin.join("vulcan");
         fs::write(
             &executable,
-            "#!/bin/sh\ncat \"$SYNC_REPORT\"\nexit \"$SYNC_EXIT\"\n",
+            "#!/bin/sh\nif [ \"$1\" = sync ] && [ \"$2\" = failures ]; then printf '%s\\n' 'Permission denied (publickey).'; exit 0; fi\ncat \"$SYNC_REPORT\"\nexit \"$SYNC_EXIT\"\n",
         )
         .expect("vulcan stub");
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).expect("executable");
@@ -1056,7 +1068,9 @@ mod tests {
         );
         let messages = fs::read_to_string(&detail).expect("notice detail");
         assert!(messages.contains("network unavailable"));
+        assert!(messages.contains("Last: Permission denied (publickey)."));
         assert!(messages.contains("authentication failure"));
+        assert!(messages.contains("Wiki personal: Permission denied (publickey). Details"));
         let notification_state = state_root.join("termux-sync/personal.notification-state");
         assert!(!notification_state.exists());
 

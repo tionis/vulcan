@@ -191,7 +191,11 @@ pub(super) fn execute_base_view(
         .diagnostics
         .iter()
         .map(|diagnostic| MdbaseDiagnostic {
-            severity: MdbaseDiagnosticLevel::Warning,
+            severity: if diagnostic.severity.is_info() {
+                MdbaseDiagnosticLevel::Info
+            } else {
+                MdbaseDiagnosticLevel::Warning
+            },
             code: "bases_evaluation".to_string(),
             message: diagnostic.message.clone(),
             path: Some(invocation.source.clone()),
@@ -212,10 +216,9 @@ pub(super) fn execute_base_view(
     ))
 }
 
-/// The source reduced to one view for headless evaluation. A view's `type`
-/// only selects a renderer, so types the evaluator does not render evaluate
-/// as tables; `TaskNotes` types keep their own source semantics. Nothing is
-/// written back: the `.base` file stays authoritative.
+/// The source reduced to one view for headless evaluation. The evaluator
+/// evaluates every view type (a plugin type's rows as a table, keeping its
+/// options). Nothing is written back: the `.base` file stays authoritative.
 fn headless_view_yaml(document: &str, index: usize) -> Result<String, AppError> {
     let mut yaml = yaml_serde::from_str::<yaml_serde::Value>(document)
         .map_err(|error| AppError::operation_with_code("invalid_view", error))?;
@@ -223,18 +226,7 @@ fn headless_view_yaml(document: &str, index: usize) -> Result<String, AppError> 
         .get_mut("views")
         .and_then(yaml_serde::Value::as_sequence_mut)
         .ok_or_else(|| AppError::operation_with_code("invalid_view", "base has no views"))?;
-    let mut view = views.swap_remove(index);
-    let rendered = view
-        .get("type")
-        .and_then(yaml_serde::Value::as_str)
-        .is_some_and(|kind| {
-            kind.eq_ignore_ascii_case("table") || kind.to_ascii_lowercase().starts_with("tasknotes")
-        });
-    if !rendered {
-        if let Some(view) = view.as_mapping_mut() {
-            view.insert("type".into(), "table".into());
-        }
-    }
+    let view = views.swap_remove(index);
     *views = vec![view];
     yaml_serde::to_string(&yaml).map_err(AppError::operation)
 }

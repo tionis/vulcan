@@ -810,6 +810,28 @@ fn assert_executable(path: &Path) {
 #[cfg(any(not(unix), target_os = "android"))]
 fn assert_executable(_path: &Path) {}
 
+/// A minimal skill command, as the removed `--example-tool` scaffold wrote it.
+fn write_summarize_skill_command(skills_root: &Path) {
+    let root = skills_root.join("summarize-note");
+    fs::create_dir_all(root.join("scripts")).expect("skill directory");
+    fs::write(
+        root.join("SKILL.md"),
+        "---\nname: summarize-note\ndescription: Summarize one vault note.\nlicense: UNLICENSED\ncompatibility:\n  - vulcan\nallowed-tools:\n  - note_get\nmetadata:\n  vulcan:\n    commands:\n      - id: summarize\n        script: scripts/summarize.js\n        sandbox: fs\n        packs: [custom]\n        expose: true\n        input_schema:\n          type: object\n          required: [note]\n          properties:\n            note:\n              type: string\n        output_schema:\n          type: object\n          required: [note, summary]\n          properties:\n            note:\n              type: string\n            summary:\n              type: string\n---\n\n# Summarize Note\n",
+    )
+    .expect("skill manifest");
+    let script = root.join("scripts/summarize.js");
+    fs::write(
+        &script,
+        "#!/usr/bin/env -S vulcan skill exec\nfunction main(input) {\n  return {\n    note: input.note,\n    summary: `TODO: summarize ${input.note}`,\n  };\n}\n",
+    )
+    .expect("skill script");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("executable");
+    }
+}
+
 fn path_with_vulcan_bin() -> OsString {
     let vulcan_bin = assert_cmd::cargo::cargo_bin("vulcan");
     let bin_dir = vulcan_bin
@@ -1980,6 +2002,225 @@ fn vault_selection_flags_pick_registered_vaults_roots_and_directories() {
 }
 
 #[test]
+fn failed_direct_sync_runs_are_logged_for_sync_failures() {
+    let temp = TempDir::new().expect("temporary directory");
+    let vault = temp.path().join("notes");
+    fs::create_dir_all(&vault).expect("vault");
+    let vulcan = || {
+        let mut command = vulcan_in(temp.path());
+        command
+            .env("XDG_CONFIG_HOME", temp.path().join("config"))
+            .env("XDG_STATE_HOME", temp.path().join("state"))
+            .env("XDG_DATA_HOME", temp.path().join("data"));
+        command
+    };
+    vulcan()
+        .args(["sync", "failures"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("No recorded sync failures."));
+
+    // Not a Git repository, so the run fails and leaves a record.
+    vulcan()
+        .arg("--root")
+        .arg(&vault)
+        .args(["sync", "run"])
+        .assert()
+        .failure();
+    assert!(temp
+        .path()
+        .join("state/vulcan/sync/failures.jsonl")
+        .is_file());
+
+    let report = parse_stdout_json(
+        &vulcan()
+            .args(["--output", "json", "sync", "failures"])
+            .assert()
+            .success(),
+    );
+    let failures = report["failures"].as_array().expect("failures");
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0]["origin"], "direct");
+    assert_eq!(failures[0]["outcome"], "failed");
+    assert_eq!(
+        fs::canonicalize(failures[0]["vault"].as_str().expect("vault")).expect("vault"),
+        fs::canonicalize(&vault).expect("vault")
+    );
+    let summary = failures[0]["summary"]
+        .as_str()
+        .expect("summary")
+        .to_string();
+    assert!(!summary.is_empty());
+    assert!(!summary.contains('\n'));
+
+    vulcan()
+        .args(["sync", "failures", "--limit", "1", "--summary"])
+        .assert()
+        .success()
+        .stdout(format!("{summary}\n"));
+    vulcan()
+        .args(["sync", "failures", "other-wiki"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("No recorded sync failures."));
+}
+
+#[test]
+fn agent_install_dry_run_reports_without_writing() {
+    let temp = TempDir::new().expect("temporary directory");
+    let vault = temp.path().join("vault");
+    fs::create_dir_all(vault.join(".vulcan")).expect("vault");
+    let install = |dry_run: bool| {
+        let mut command = vulcan_in(temp.path());
+        command
+            .env("XDG_CONFIG_HOME", temp.path().join("config"))
+            .arg("--root")
+            .arg(&vault)
+            .args(["--output", "json", "agent", "install"]);
+        if dry_run {
+            command.arg("--dry-run");
+        }
+        parse_stdout_json(&command.assert().success())
+    };
+
+    let preview = install(true);
+    assert_eq!(preview["dry_run"], true);
+    let files = preview["support_files"].as_array().expect("files");
+    assert!(files
+        .iter()
+        .any(|file| file["path"] == "AGENTS.md" && file["status"] == "created"));
+    assert!(files.iter().any(
+        |file| file["path"] == ".agents/skills/note-operations/SKILL.md"
+            && file["status"] == "created"
+    ));
+    assert!(!vault.join("AGENTS.md").exists());
+    assert!(!vault.join(".agents").exists());
+
+    install(false);
+    let skill = vault.join(".agents/skills/note-operations/SKILL.md");
+    let installed = fs::read_to_string(&skill).expect("skill");
+    fs::write(&skill, installed.replace("# Note Operations", "# Stale")).expect("stale");
+    let preview = install(true);
+    assert!(preview["support_files"]
+        .as_array()
+        .expect("files")
+        .iter()
+        .any(
+            |file| file["path"] == ".agents/skills/note-operations/SKILL.md"
+                && file["status"] == "updated"
+        ));
+    assert!(fs::read_to_string(&skill)
+        .expect("skill")
+        .contains("# Stale"));
+}
+
+#[test]
+fn agent_install_target_writes_beside_a_nested_vault() {
+    let temp = TempDir::new().expect("temporary directory");
+    let repository = temp.path().join("thesis");
+    fs::create_dir_all(repository.join("wiki/.vulcan")).expect("nested vault");
+    let report = parse_stdout_json(
+        &vulcan_in(&repository)
+            .env("XDG_CONFIG_HOME", temp.path().join("config"))
+            .args([
+                "--root", "wiki", "--output", "json", "agent", "install", "--target", ".",
+            ])
+            .assert()
+            .success(),
+    );
+    assert_eq!(
+        fs::canonicalize(report["root"].as_str().expect("root")).expect("root"),
+        fs::canonicalize(&repository).expect("repository")
+    );
+    assert!(repository
+        .join(".agents/skills/note-operations/SKILL.md")
+        .is_file());
+    assert!(repository.join("AGENTS.md").is_file());
+    assert!(!repository.join("wiki/.agents").exists());
+
+    vulcan_in(&repository)
+        .args(["--root", "wiki", "agent", "install", "--target", "missing"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("is not a directory"));
+}
+
+#[test]
+fn completion_offers_registered_vault_ids_even_mid_vault_flag() {
+    let temp = TempDir::new().expect("temporary directory");
+    for id in ["notes", "journal"] {
+        let path = temp.path().join(id);
+        fs::create_dir_all(&path).expect("vault");
+        vulcan_in(temp.path())
+            .env("XDG_CONFIG_HOME", temp.path().join("config"))
+            .env("XDG_STATE_HOME", temp.path().join("state"))
+            .args(["vault", "add", id])
+            .arg(&path)
+            .arg("--no-sync")
+            .assert()
+            .success();
+    }
+    let complete = |args: &[&str]| {
+        let output = vulcan_in(temp.path())
+            .env("XDG_CONFIG_HOME", temp.path().join("config"))
+            .args(args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        String::from_utf8(output).expect("utf-8")
+    };
+    assert_eq!(complete(&["complete", "vault-id"]), "journal\nnotes\n");
+    assert_eq!(complete(&["complete", "vault-id", "no"]), "notes\n");
+    // The shell forwards the half-typed `--vault no`, which names no vault.
+    assert_eq!(
+        complete(&["--vault", "no", "complete", "vault-id", "no"]),
+        "notes\n"
+    );
+}
+
+#[test]
+fn status_points_at_config_problems() {
+    let temp = TempDir::new().expect("temporary directory");
+    let vault = temp.path().join("notes");
+    fs::create_dir_all(&vault).expect("vault");
+    vulcan_in(&vault)
+        .args(["init", "--no-import"])
+        .assert()
+        .success();
+    fs::write(
+        vault.join(".vulcan/config.toml"),
+        "[templates]\ndate_fromat = \"YYYY\"\n",
+    )
+    .expect("config");
+    let json = parse_stdout_json(
+        &vulcan_in(&vault)
+            .args(["--output", "json", "status"])
+            .assert()
+            .success(),
+    );
+    assert_eq!(json["config_diagnostics"], 1);
+    assert!(json.get("config_parse_failures").is_none());
+    vulcan_in(&vault)
+        .arg("status")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Config:     1 warning (see `vulcan doctor`)",
+        ));
+
+    fs::write(vault.join(".vulcan/config.toml"), "[templates\n").expect("broken");
+    vulcan_in(&vault)
+        .arg("status")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "1 file did not parse; its settings are not applied",
+        ));
+}
+
+#[test]
 fn global_options_without_a_subcommand_show_root_help() {
     let temp = TempDir::new().expect("temporary directory");
     for args in [
@@ -2396,17 +2637,7 @@ fn custom_tool_commands_round_trip() {
     fs::create_dir_all(&config_home).expect("config home should exist");
     let vault_root_str = vault_root.to_str().expect("utf-8").to_string();
 
-    cargo_vulcan_fixed_now()
-        .env("XDG_CONFIG_HOME", &config_home)
-        .args([
-            "--root",
-            &vault_root_str,
-            "agent",
-            "install",
-            "--example-tool",
-        ])
-        .assert()
-        .success();
+    write_summarize_skill_command(&vault_root.join(".agents/skills"));
 
     let list_before_assert = cargo_vulcan_fixed_now()
         .env("XDG_CONFIG_HOME", &config_home)
@@ -7809,7 +8040,7 @@ fn vault_list_and_show_report_each_registrations_health_without_a_daemon() {
         .all(|line| line[status_column..].starts_with(|c: char| c.is_ascii_lowercase())));
     assert!(human.contains("4 vaults; daemon not running"), "{human}");
     assert!(
-        human.contains("  unindexed: not indexed yet; run `vulcan --vault "),
+        human.contains("  unindexed: not indexed yet; run `vulcan --vault unindexed scan`"),
         "{human}"
     );
     assert!(human.contains("  gone: its directory is gone"), "{human}");
@@ -18408,8 +18639,10 @@ fn init_agent_files_writes_agents_template_and_default_skills() {
     assert!(vault_root
         .join(".agents/skills/diagnostics-and-repair/SKILL.md")
         .exists());
-    assert!(vault_root.join("AI/Prompts/summarize-note.md").exists());
-    assert!(vault_root.join("AI/Prompts/daily-review.md").exists());
+    assert!(
+        !vault_root.join("AI/Prompts").exists(),
+        "agent files no longer scaffold example prompts"
+    );
     let agents = fs::read_to_string(vault_root.join("AGENTS.md"))
         .expect("agents template should be readable");
     assert!(agents.contains("Use Vulcan as the primary automation surface"));
@@ -18957,55 +19190,10 @@ fn init_agent_files_writes_agents_template_and_default_skills() {
         && items
             .iter()
             .any(|item| item["path"] == ".agents/skills/editor-integration/SKILL.md")
-        && items
-            .iter()
-            .any(|item| item["path"] == "AI/Prompts/summarize-note.md")));
-}
-
-#[test]
-fn init_agent_files_optionally_scaffolds_example_tool() {
-    let temp_dir = TempDir::new().expect("temp dir should be created");
-    let vault_root = temp_dir.path().join("vault");
-    fs::create_dir_all(&vault_root).expect("vault dir should be created");
-
-    let assert = Command::cargo_bin("vulcan")
-        .expect("binary should build")
-        .args([
-            "--root",
-            vault_root
-                .to_str()
-                .expect("vault path should be valid utf-8"),
-            "--output",
-            "json",
-            "init",
-            "--agent-files",
-            "--example-tool",
-        ])
-        .assert()
-        .success();
-    let json = parse_stdout_json(&assert);
-
-    let manifest_path = vault_root.join(".agents/skills/summarize-note/SKILL.md");
-    let entrypoint_path = vault_root.join(".agents/skills/summarize-note/scripts/summarize.js");
-    assert!(manifest_path.exists());
-    assert!(entrypoint_path.exists());
-    assert!(fs::read_to_string(&manifest_path)
-        .expect("example tool manifest should be readable")
-        .contains("metadata:\n  vulcan:\n    commands:"));
-    let entrypoint =
-        fs::read_to_string(&entrypoint_path).expect("example tool entrypoint should be readable");
-    assert!(!fs::read_to_string(&manifest_path)
-        .expect("example tool manifest should be readable")
-        .contains("managed: true"));
-    assert!(entrypoint.starts_with("#!/usr/bin/env -S vulcan skill exec\n"));
-    assert!(entrypoint.contains("function main"));
-    assert_executable(&entrypoint_path);
-    assert!(json["support_files"].as_array().is_some_and(|items| items
-        .iter()
-        .any(|item| item["path"] == ".agents/skills/summarize-note/SKILL.md")
-        && items
-            .iter()
-            .any(|item| item["path"] == ".agents/skills/summarize-note/scripts/summarize.js")));
+        && items.iter().all(|item| !item["path"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("AI/Prompts/"))));
 }
 
 #[cfg(unix)]
@@ -20828,12 +21016,6 @@ fn agent_install_refreshes_managed_skills_and_preserves_unmanaged_scaffolds() {
         .is_some_and(|items| items.iter().any(|item| item["path"]
             == ".agents/skills/sync-workflow/SKILL.md"
             && item["status"] == "created")));
-    assert!(initial_json["support_files"]
-        .as_array()
-        .is_some_and(|items| items
-            .iter()
-            .any(|item| item["path"] == "AI/Prompts/summarize-note.md"
-                && item["status"] == "created")));
 
     let skill_path = vault_root.join(".agents/skills/note-operations/SKILL.md");
     let sync_skill_path = vault_root.join(".agents/skills/sync-workflow/SKILL.md");
@@ -20892,9 +21074,7 @@ fn agent_install_refreshes_managed_skills_and_preserves_unmanaged_scaffolds() {
         .replace("# Note Operations", "# Custom Note Operations");
     fs::write(&skill_path, &opted_out_skill).expect("skill should be editable");
     let agents_path = vault_root.join("AGENTS.md");
-    let prompt_path = vault_root.join("AI/Prompts/summarize-note.md");
     fs::write(&agents_path, "custom agents\n").expect("AGENTS.md should be editable");
-    fs::write(&prompt_path, "custom prompt\n").expect("prompt should be editable");
 
     let kept_assert = Command::cargo_bin("vulcan")
         .expect("binary should build")
@@ -20948,10 +21128,6 @@ fn agent_install_refreshes_managed_skills_and_preserves_unmanaged_scaffolds() {
     assert_eq!(
         fs::read_to_string(agents_path).expect("AGENTS.md should be readable"),
         "custom agents\n"
-    );
-    assert_eq!(
-        fs::read_to_string(prompt_path).expect("prompt should be readable"),
-        "custom prompt\n"
     );
     assert!(reset_json["support_files"]
         .as_array()
@@ -21108,57 +21284,10 @@ fn agent_install_uses_configured_assistant_folders() {
     assert!(vault_root
         .join("Support/Skills/note-operations/SKILL.md")
         .exists());
-    assert!(vault_root
-        .join("Support/Prompts/summarize-note.md")
-        .exists());
+    assert!(!vault_root.join("Support/Prompts").exists());
     assert!(json["support_files"].as_array().is_some_and(|items| items
         .iter()
-        .any(|item| item["path"] == "Support/Skills/note-operations/SKILL.md")
-        && items
-            .iter()
-            .any(|item| item["path"] == "Support/Prompts/summarize-note.md")));
-}
-
-#[test]
-fn agent_install_example_tool_uses_configured_skills_folder() {
-    let temp_dir = TempDir::new().expect("temp dir should be created");
-    let vault_root = temp_dir.path().join("vault");
-    fs::create_dir_all(vault_root.join(".vulcan")).expect("vault dir should be created");
-    fs::write(
-        vault_root.join(".vulcan/config.toml"),
-        "[assistant]\nprompts_folder = \"Support/Prompts\"\nskills_folder = \"Support/Skills\"\n",
-    )
-    .expect("config should be written");
-
-    let assert = Command::cargo_bin("vulcan")
-        .expect("binary should build")
-        .args([
-            "--root",
-            vault_root
-                .to_str()
-                .expect("vault path should be valid utf-8"),
-            "--output",
-            "json",
-            "agent",
-            "install",
-            "--example-tool",
-        ])
-        .assert()
-        .success();
-    let json = parse_stdout_json(&assert);
-
-    assert!(vault_root
-        .join("Support/Skills/summarize-note/SKILL.md")
-        .exists());
-    assert!(vault_root
-        .join("Support/Skills/summarize-note/scripts/summarize.js")
-        .exists());
-    assert!(json["support_files"].as_array().is_some_and(|items| items
-        .iter()
-        .any(|item| item["path"] == "Support/Skills/summarize-note/SKILL.md")
-        && items
-            .iter()
-            .any(|item| item["path"] == "Support/Skills/summarize-note/scripts/summarize.js")));
+        .any(|item| item["path"] == "Support/Skills/note-operations/SKILL.md")));
 }
 
 #[test]
@@ -22649,7 +22778,11 @@ fn bases_eval_json_output_returns_rows_and_diagnostics() {
         .as_array()
         .expect("diagnostics should be an array")
         .iter()
-        .any(|diagnostic| diagnostic["message"] == "unsupported view type `board`"));
+        .any(|diagnostic| diagnostic["severity"] == "info"
+            && diagnostic["message"]
+                == "view type `board` is not built into Vulcan; its rows are shown as a table"));
+    assert_eq!(json["views"][1]["view_type"], "board");
+    assert_eq!(json["views"][1]["rendered_as"], "table");
 }
 
 #[test]
@@ -22678,10 +22811,285 @@ fn bases_eval_json_fields_stream_rows() {
         .success();
     let rows = parse_stdout_json_lines(&assert);
 
-    assert_eq!(rows.len(), 1);
+    // The table view's row, then the `board` view's rows.
+    assert_eq!(rows.len(), 3);
     assert_eq!(rows[0]["document_path"], "Backlog.md");
     assert_eq!(rows[0]["group_value"], "backlog");
     assert_eq!(rows[0]["cells"]["note_name"], "Backlog");
+}
+
+#[test]
+fn bases_eval_of_plugin_view_types_succeeds_with_their_rows() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    copy_fixture_vault("bases", &vault_root);
+    fs::write(
+        vault_root.join("charts.base"),
+        "views:\n  - type: chart-pie\n    name: By status\n    x: note.status\n    y: [file.name]\n    \"aggregate:file.name\": Count\n  - type: tasknotesCalendar\n    name: Calendar\n    calendarView: month\n",
+    )
+    .expect("base should be written");
+    run_scan(&vault_root);
+
+    for output in ["json", "human"] {
+        let assert = Command::cargo_bin("vulcan")
+            .expect("binary should build")
+            .args([
+                "--root",
+                vault_root
+                    .to_str()
+                    .expect("vault path should be valid utf-8"),
+                "--output",
+                output,
+                "bases",
+                "eval",
+                "charts.base",
+            ])
+            .assert()
+            .success();
+        if output == "json" {
+            let json = parse_stdout_json(&assert);
+            assert_eq!(json["views"].as_array().map(Vec::len), Some(2));
+            assert_eq!(json["views"][1]["view_type"], "tasknotesCalendar");
+            assert_eq!(json["views"][1]["plugin_config"]["calendarView"], "month");
+            assert!(json["diagnostics"]
+                .as_array()
+                .expect("diagnostics should be an array")
+                .iter()
+                .all(|diagnostic| diagnostic["severity"] == "info"));
+        }
+    }
+}
+
+#[test]
+fn bases_in_other_folders_resolve_from_embeds_and_the_current_directory() {
+    // `![[charts.base#View]]` names the base by file name, as Obsidian
+    // resolves it, and `bases eval charts.base` run inside the base's folder
+    // finds it there, as note commands do.
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    for directory in ["Views", "Notes", "Tasks", ".vulcan"] {
+        fs::create_dir_all(vault_root.join(directory)).expect("directory");
+    }
+    fs::write(vault_root.join("Tasks/t1.md"), "---\nstatus: open\n---\n").expect("task");
+    fs::write(
+        vault_root.join("Views/charts.base"),
+        "filters:\n  and:\n    - file.inFolder(\"Tasks\")\nviews:\n  - type: chart-pie\n    name: By status\n    x: note.status\n    y: [file.name]\n    \"aggregate:file.name\": Count\n",
+    )
+    .expect("base");
+    fs::write(
+        vault_root.join("Notes/Dash.md"),
+        "# Dash\n\n![[charts.base#By status]]\n",
+    )
+    .expect("dash");
+    let render = || {
+        let html = Command::cargo_bin("vulcan")
+            .expect("binary should build")
+            .arg("--root")
+            .arg(&vault_root)
+            .args(["note", "get", "Notes/Dash.md", "--mode", "html"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        String::from_utf8(html).expect("utf-8 output")
+    };
+    // Before a scan the index cannot find the base by name; say how to fix it.
+    let unindexed = render();
+    assert!(unindexed.contains("run `vulcan scan`"), "{unindexed}");
+    run_scan(&vault_root);
+
+    let html = Command::cargo_bin("vulcan")
+        .expect("binary should build")
+        .arg("--root")
+        .arg(&vault_root)
+        .args(["note", "get", "Notes/Dash.md", "--mode", "html"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let html = String::from_utf8(html).expect("utf-8 output");
+    assert!(html.contains("<svg"), "{html}");
+    assert!(!html.contains("Bases error"), "{html}");
+
+    for argument in ["charts.base", "./charts.base"] {
+        let output = Command::cargo_bin("vulcan")
+            .expect("binary should build")
+            .current_dir(vault_root.join("Views"))
+            .args(["--output", "json", "bases", "eval", argument])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        let json: Value = serde_json::from_slice(&output).expect("json output");
+        assert_eq!(json["file"], "Views/charts.base");
+        assert_eq!(json["views"][0]["rendered_as"], "chart");
+    }
+    let missing = Command::cargo_bin("vulcan")
+        .expect("binary should build")
+        .arg("--root")
+        .arg(&vault_root)
+        .args(["bases", "eval", "nowhere.base"])
+        .assert()
+        .failure()
+        .get_output()
+        .stderr
+        .clone();
+    assert!(
+        String::from_utf8_lossy(&missing)
+            .contains("base file not found in the vault: nowhere.base"),
+        "{}",
+        String::from_utf8_lossy(&missing)
+    );
+}
+
+#[test]
+fn bases_view_add_writes_a_chart_view_from_options() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan");
+    fs::write(vault_root.join("t.md"), "---\nstatus: open\n---\n").expect("note");
+    fs::write(vault_root.join("c.base"), "views: []\n").expect("base");
+    run_scan(&vault_root);
+    let vulcan = || {
+        let mut command = Command::cargo_bin("vulcan").expect("binary should build");
+        command.arg("--root").arg(&vault_root);
+        command
+    };
+
+    let output = vulcan()
+        .args(["--output", "json", "bases", "view-add", "c.base", "Status"])
+        .args(["--type", "chart-pie", "--set", "x=note.status"])
+        .args([
+            "--set",
+            "y=[file.name]",
+            "--set",
+            "aggregate:file.name=Count",
+        ])
+        .args(["--no-commit"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let json: Value = serde_json::from_slice(&output).expect("json output");
+    assert_eq!(json["eval"]["views"][0]["rendered_as"], "chart");
+    assert_eq!(
+        json["eval"]["views"][0]["chart"]["measures"][0]["series"][0]["values"],
+        serde_json::json!([1.0])
+    );
+
+    vulcan()
+        .args([
+            "bases",
+            "view-edit",
+            "c.base",
+            "Status",
+            "--unset",
+            "aggregate:file.name",
+        ])
+        .args(["--set", "show-percentages=true", "--no-commit"])
+        .assert()
+        .success();
+    let base = fs::read_to_string(vault_root.join("c.base")).expect("base");
+    assert!(base.contains("show-percentages: true"), "{base}");
+    assert!(!base.contains("aggregate:file.name"), "{base}");
+
+    vulcan()
+        .args([
+            "bases",
+            "view-edit",
+            "c.base",
+            "Status",
+            "--set",
+            "filters=x",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(
+            "`filters` is not a plugin option",
+        ));
+}
+
+#[test]
+fn chart_views_report_their_data_and_render_as_charts() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    fs::create_dir_all(vault_root.join("Tasks")).expect("tasks dir");
+    for (name, contents) in [
+        ("t1", "---\nstatus: done\ncompletedDate: 2026-09-03\nprojects: [\"[[Alpha]]\", \"[[Beta]]\"]\n---\n"),
+        ("t2", "---\nstatus: done\ncompletedDate: 2026-11-20\nprojects: [\"[[Alpha]]\"]\n---\n"),
+        ("t3", "---\nstatus: open\nprojects: [\"[[Beta]]\"]\n---\n"),
+    ] {
+        fs::write(vault_root.join(format!("Tasks/{name}.md")), contents).expect("task");
+    }
+    fs::write(
+        vault_root.join("charts.base"),
+        "filters:\n  and:\n    - file.inFolder(\"Tasks\")\nproperties:\n  file.name:\n    displayName: Tasks\nviews:\n  - type: chart-bar\n    name: Done per month\n    filters:\n      and:\n        - \"!completedDate.isEmpty()\"\n    x: note.completedDate\n    y: [file.name]\n    \"aggregate:file.name\": Count\n    x-date-grouping:\n      property: note.completedDate\n      unit: month\n    x-date-gaps:\n      property: note.completedDate\n      enabled: true\n  - type: chart-pie\n    name: Per project\n    x: note.projects\n    y: [file.name]\n    \"aggregate:file.name\": Count\n",
+    )
+    .expect("base");
+    fs::write(
+        vault_root.join("Dash.md"),
+        "# Dash\n\n![[charts.base#Per project]]\n",
+    )
+    .expect("dash");
+    fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan");
+    run_scan(&vault_root);
+    let run = |args: &[&str]| {
+        let mut command = Command::cargo_bin("vulcan").expect("binary should build");
+        command.arg("--root").arg(&vault_root).args(args);
+        let output = command.assert().success().get_output().stdout.clone();
+        String::from_utf8(output).expect("utf-8 output")
+    };
+
+    let json: Value =
+        serde_json::from_str(&run(&["--output", "json", "bases", "eval", "charts.base"]))
+            .expect("json output");
+    assert_eq!(json["diagnostics"], serde_json::json!([]));
+    let per_month = &json["views"][0];
+    assert_eq!(per_month["rendered_as"], "chart");
+    assert_eq!(per_month["chart"]["kind"], "bar");
+    assert_eq!(per_month["chart"]["x"]["date_unit"], "month");
+    assert_eq!(
+        per_month["chart"]["measures"][0]["categories"],
+        serde_json::json!(["2026-09", "2026-10", "2026-11"])
+    );
+    assert_eq!(
+        per_month["chart"]["measures"][0]["series"][0]["values"],
+        serde_json::json!([1.0, null, 1.0])
+    );
+    let per_project = &json["views"][1]["chart"]["measures"][0];
+    assert_eq!(per_project["display_name"], "Tasks");
+    assert_eq!(
+        per_project["categories"],
+        serde_json::json!(["Alpha", "Beta"])
+    );
+    assert_eq!(
+        per_project["series"][0]["values"],
+        serde_json::json!([2.0, 2.0])
+    );
+
+    let human = run(&["bases", "eval", "charts.base"]);
+    assert!(human.contains("Tasks by projects (count)"), "{human}");
+    assert!(human.contains("Alpha │"), "{human}");
+
+    let html = run(&["note", "get", "Dash", "--mode", "html"]);
+    assert!(
+        html.contains("<figure class=\"bases-chart bases-chart-pie\">"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<svg xmlns=\"http://www.w3.org/2000/svg\""),
+        "{html}"
+    );
+
+    let markdown = run(&["note", "get", "Dash", "--evaluate"]);
+    assert!(
+        markdown.contains("```text\nTasks by projects (count)"),
+        "{markdown}"
+    );
 }
 
 #[test]
@@ -37476,6 +37884,56 @@ rss = true
         .join(".vulcan/site/public/assets/graph.json")
         .exists());
     assert!(vault_root.join(".vulcan/site/public/rss.xml").exists());
+}
+
+#[test]
+fn site_build_draws_embedded_chart_views() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    for directory in ["Views", "Tasks", ".vulcan"] {
+        fs::create_dir_all(vault_root.join(directory)).expect("directory");
+    }
+    fs::write(vault_root.join("Tasks/t1.md"), "---\nstatus: open\n---\n").expect("task");
+    fs::write(vault_root.join("Tasks/t2.md"), "---\nstatus: done\n---\n").expect("task");
+    fs::write(
+        vault_root.join("Views/charts.base"),
+        "filters:\n  and:\n    - file.inFolder(\"Tasks\")\nviews:\n  - type: chart-pie\n    name: By status\n    x: note.status\n    y: [file.name]\n    \"aggregate:file.name\": Count\n",
+    )
+    .expect("base");
+    fs::write(
+        vault_root.join("Dash.md"),
+        "# Dash\n\n![[charts.base#By status]]\n",
+    )
+    .expect("dash");
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        "[site.profiles.public]\ntitle = \"T\"\nhome = \"Dash\"\noutput_dir = \".vulcan/site/public\"\n",
+    )
+    .expect("site config");
+    run_scan(&vault_root);
+
+    cargo_vulcan_fixed_now()
+        .args(["--root", vault_root.to_str().expect("utf-8")])
+        .args([
+            "--output",
+            "json",
+            "site",
+            "build",
+            "--profile",
+            "public",
+            "--clean",
+        ])
+        .assert()
+        .success();
+    let page = fs::read_to_string(vault_root.join(".vulcan/site/public/notes/dash/index.html"))
+        .expect("page should be written");
+    assert!(
+        page.contains("<figure class=\"bases-chart bases-chart-pie\">"),
+        "{page}"
+    );
+    // The slice names its note and, standing for one note, links to its page.
+    assert!(page.contains("<title>open: 1\nt1</title>"), "{page}");
+    assert!(page.contains("<a href=\"/notes/tasks/t1/\"><path"), "{page}");
 }
 
 #[test]

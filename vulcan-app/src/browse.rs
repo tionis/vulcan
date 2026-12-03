@@ -57,6 +57,18 @@ pub struct VaultStatusReport {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layout_hints: Vec<String>,
     pub graph_confidence: Option<GraphConfidenceBreakdown>,
+    /// Vulcan configuration diagnostics, such as ignored keys; `doctor`
+    /// lists them.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub config_diagnostics: usize,
+    /// Config files that do not parse, so none of their settings apply.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub config_parse_failures: usize,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -784,6 +796,7 @@ pub fn build_vault_status_report(paths: &VaultPaths) -> Result<VaultStatusReport
             (None, false, 0, 0, 0)
         };
 
+    let config_diagnostics = vulcan_core::load_vault_config(paths).diagnostics;
     let layout = crate::vault_layout::inspect_vault_layout(paths);
     let nested_repository = layout
         .repository
@@ -810,6 +823,11 @@ pub fn build_vault_status_report(paths: &VaultPaths) -> Result<VaultStatusReport
         git_unstaged,
         git_untracked,
         graph_confidence: vulcan_core::query_graph_confidence(paths).ok(),
+        config_diagnostics: config_diagnostics.len(),
+        config_parse_failures: config_diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.kind == vulcan_core::ConfigDiagnosticKind::ParseFailure)
+            .count(),
     })
 }
 

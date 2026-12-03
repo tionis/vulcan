@@ -487,9 +487,15 @@ pub fn config_refusal(diagnostics: &[vulcan_core::ConfigDiagnostic]) -> Option<S
         .iter()
         .filter(|diagnostic| {
             diagnostic.kind == vulcan_core::ConfigDiagnosticKind::ParseFailure
-                || SECTIONS
-                    .iter()
-                    .any(|section| diagnostic.message.contains(section))
+                || SECTIONS.iter().any(|section| {
+                    // An ignored key blocks only when it is in one of these
+                    // sections, not when its name merely mentions one.
+                    if diagnostic.message.starts_with("ignored unknown ") {
+                        diagnostic.message.contains(&format!(" key `{section}."))
+                    } else {
+                        diagnostic.message.contains(section)
+                    }
+                })
         })
         .collect::<Vec<_>>();
     if blocking.is_empty() {

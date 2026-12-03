@@ -21,7 +21,7 @@ pub(crate) fn print_status_report(
                 "Notes:      {}  attachments: {}",
                 report.note_count, report.attachment_count
             );
-            println!("Cache:      {} bytes", report.cache_bytes);
+            println!("Cache:      {}", format_bytes(report.cache_bytes));
             if let Some(last_scan) = &report.last_scan {
                 println!("Last scan:  {last_scan}");
             } else {
@@ -60,10 +60,63 @@ pub(crate) fn print_status_report(
             if let Some(config) = &report.mkdocs_config {
                 println!("MkDocs:     {config}");
             }
+            if report.config_parse_failures > 0 {
+                println!(
+                    "Config:     {} (see `vulcan doctor`)",
+                    palette.red(&format!(
+                        "{} file{} did not parse; its settings are not applied",
+                        report.config_parse_failures,
+                        if report.config_parse_failures == 1 {
+                            ""
+                        } else {
+                            "s"
+                        }
+                    ))
+                );
+            } else if report.config_diagnostics > 0 {
+                println!(
+                    "Config:     {} (see `vulcan doctor`)",
+                    palette.yellow(&format!(
+                        "{} warning{}",
+                        report.config_diagnostics,
+                        if report.config_diagnostics == 1 {
+                            ""
+                        } else {
+                            "s"
+                        }
+                    ))
+                );
+            }
             for hint in &report.layout_hints {
                 println!("{} {hint}", palette.yellow("hint:"));
             }
             Ok(())
         }
+    }
+}
+
+/// Bytes as `78.5 MiB`, exact below one KiB.
+fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
+    if bytes < 1024 {
+        return format!("{bytes} bytes");
+    }
+    #[allow(clippy::cast_precision_loss)] // display only
+    let mut value = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS[unit])
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn byte_counts_read_in_binary_units() {
+        assert_eq!(super::format_bytes(512), "512 bytes");
+        assert_eq!(super::format_bytes(4096), "4.0 KiB");
+        assert_eq!(super::format_bytes(82_264_064), "78.5 MiB");
     }
 }

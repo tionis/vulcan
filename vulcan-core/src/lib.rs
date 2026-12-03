@@ -51,6 +51,9 @@
 pub mod artifact;
 pub mod assistant;
 pub mod bases;
+pub mod bases_chart_plugins;
+pub mod bases_chart_render;
+pub mod bases_charts;
 pub mod bindings;
 pub mod cache;
 pub mod chunking;
@@ -147,12 +150,13 @@ pub use assistant::{
     AssistantToolSecretSpec, AssistantToolSummary,
 };
 pub use bases::{
-    bases_view_add, bases_view_delete, bases_view_edit, bases_view_rename, evaluate_base_file,
-    evaluate_base_file_with_filter, evaluate_base_file_with_guard, inspect_base_file,
-    plan_base_note_create, BaseViewGroupBy, BaseViewPatch, BaseViewSpec, BasesColumn,
-    BasesCreateContext, BasesDiagnostic, BasesError, BasesEvalReport, BasesEvaluatedView,
-    BasesEvaluator, BasesFileInfo, BasesFileViewInfo, BasesGroupBy, BasesRow, BasesSource,
-    BasesSourceRequest, BasesViewEditReport, FileSource, TaskNotesSource,
+    bases_view_add, bases_view_delete, bases_view_edit, bases_view_rename, check_view_option_key,
+    evaluate_base_file, evaluate_base_file_with_filter, evaluate_base_file_with_guard,
+    inspect_base_file, parse_view_option, plan_base_note_create, BaseViewGroupBy, BaseViewPatch,
+    BaseViewSpec, BasesColumn, BasesCreateContext, BasesDiagnostic, BasesDiagnosticSeverity,
+    BasesError, BasesEvalReport, BasesEvaluatedView, BasesEvaluator, BasesFileInfo,
+    BasesFileViewInfo, BasesGroupBy, BasesRow, BasesSource, BasesSourceRequest,
+    BasesViewEditReport, FileSource, TaskNotesSource,
 };
 pub use cache::{CacheDatabase, CacheError, Migration, MigrationRegistry, BUSY_TIMEOUT_MS};
 pub use config::{

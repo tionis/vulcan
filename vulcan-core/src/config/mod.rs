@@ -4474,6 +4474,122 @@ fn load_obsidian_kanban_config(
     load_json_file(&path, diagnostics)
 }
 
+/// Parses Vulcan configuration and reports every key it does not apply by its
+/// dotted path. Lenient sections skip unknown keys; strict sections would
+/// reject the whole file, so their unknown keys are dropped one by one instead:
+/// a key a newer Vulcan wrote (or a misspelled one) then costs that key, not
+/// every setting in the file. Permission profiles stay strict, since ignoring
+/// an unknown restriction there could widen access.
+fn parse_partial_vulcan_config(
+    contents: &str,
+) -> Result<(PartialVulcanConfig, Vec<String>), toml::de::Error> {
+    // Lenient sections skip keys they do not know; collect those too, so a
+    // misspelled key is reported instead of silently doing nothing.
+    let mut skipped = Vec::new();
+    let original = match serde_ignored::deserialize(toml::Deserializer::new(contents), |path| {
+        skipped.push(dotted_path(&path.to_string()));
+    }) {
+        Ok(config) => return Ok((config, skipped)),
+        Err(error) => error,
+    };
+    if unknown_field_name(original.message()).is_none() {
+        return Err(original);
+    }
+    let Ok(mut value) = toml::from_str::<toml::Value>(contents) else {
+        return Err(original);
+    };
+    let mut ignored = Vec::new();
+    // Each pass drops one key; the bound only guards against a loop.
+    for _ in 0..64 {
+        let error = match serde_path_to_error::deserialize::<_, PartialVulcanConfig>(value.clone())
+        {
+            Ok(config) => {
+                let _ = serde_ignored::deserialize::<_, _, PartialVulcanConfig>(
+                    value.clone(),
+                    |path| ignored.push(dotted_path(&path.to_string())),
+                );
+                return Ok((config, ignored));
+            }
+            Err(error) => error,
+        };
+        let Some(field) = unknown_field_name(&error.inner().to_string()) else {
+            return Err(original);
+        };
+        let mut segments = error
+            .path()
+            .iter()
+            .map(|segment| match segment {
+                serde_path_to_error::Segment::Map { key } => Some(PathSegment::Key(key.clone())),
+                serde_path_to_error::Segment::Seq { index } => Some(PathSegment::Index(*index)),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| original.clone())?;
+        if segments.last() == Some(&PathSegment::Key(field.clone())) {
+            segments.pop();
+        }
+        if matches!(segments.first(), Some(PathSegment::Key(section)) if section == "permissions")
+            || !remove_toml_key(&mut value, &segments, &field)
+        {
+            return Err(original);
+        }
+        ignored.push(
+            segments
+                .iter()
+                .map(|segment| match segment {
+                    PathSegment::Key(key) => key.clone(),
+                    PathSegment::Index(index) => index.to_string(),
+                })
+                .chain(std::iter::once(field))
+                .collect::<Vec<_>>()
+                .join("."),
+        );
+    }
+    Err(original)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PathSegment {
+    Key(String),
+    Index(usize),
+}
+
+/// A `serde_ignored` path without its `?` segments, which stand for the
+/// `Option` layers of the partial config, not for keys.
+fn dotted_path(path: &str) -> String {
+    path.split('.')
+        .filter(|segment| *segment != "?")
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// The field an `unknown field` deserialization error names.
+fn unknown_field_name(message: &str) -> Option<String> {
+    let rest = message.split("unknown field `").nth(1)?;
+    rest.split('`').next().map(str::to_string)
+}
+
+fn remove_toml_key(value: &mut toml::Value, path: &[PathSegment], field: &str) -> bool {
+    let mut current = value;
+    for segment in path {
+        current = match (segment, current) {
+            (PathSegment::Key(key), toml::Value::Table(table)) => match table.get_mut(key) {
+                Some(next) => next,
+                None => return false,
+            },
+            (PathSegment::Index(index), toml::Value::Array(items)) => match items.get_mut(*index) {
+                Some(next) => next,
+                None => return false,
+            },
+            _ => return false,
+        };
+    }
+    match current {
+        toml::Value::Table(table) => table.remove(field).is_some(),
+        _ => false,
+    }
+}
+
 fn load_vulcan_overrides(
     path: &Path,
     description: &str,
@@ -4484,9 +4600,19 @@ fn load_vulcan_overrides(
     }
 
     match fs::read_to_string(path) {
-        Ok(contents) => match toml::from_str::<PartialVulcanConfig>(&contents) {
-            Ok(config) => match validate_partial_vulcan_config(&config) {
-                Ok(()) => Some(config),
+        Ok(contents) => match parse_partial_vulcan_config(&contents) {
+            Ok((config, ignored)) => match validate_partial_vulcan_config(&config) {
+                Ok(()) => {
+                    for key in ignored {
+                        diagnostics.push(ConfigDiagnostic::message(
+                            path,
+                            format!(
+                                "ignored unknown {description} key `{key}`; a newer Vulcan may have written it (update this device's Vulcan), or it is misspelled"
+                            ),
+                        ));
+                    }
+                    Some(config)
+                }
                 Err(error) => {
                     diagnostics.push(ConfigDiagnostic::parse_failure(
                         path,

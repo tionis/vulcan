@@ -866,6 +866,7 @@ fn sync_alerts_reach_alert_users_of_the_wiki_only() {
         retryable: false,
         reason: None,
         branch_pause: None,
+        detail: None,
     };
     let config = fixture.registry.load().unwrap();
     let telegram = config.bot.telegram.clone().unwrap();

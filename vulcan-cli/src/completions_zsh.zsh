@@ -186,6 +186,10 @@ _vulcan_named_completion_context() {
     local previous="${words[CURRENT - 1]}"
     local joined=" ${(j: :)words[1,CURRENT-1]} "
     case "$previous" in
+        --vault)
+            print -r -- vault-id
+            return
+            ;;
         --permissions|--clone|--permission-profile)
             print -r -- permission-profile
             return
@@ -206,7 +210,9 @@ _vulcan_named_completion_context() {
             ;;
     esac
 
-    if [[ "$previous" == outline && "$joined" =~ ' (publish|pull) outline $' ]]; then
+    if [[ "$joined" =~ ' vault (show|set|remove) $' || "$joined" =~ ' sync (run|status|doctor|failures|pause|resume) $' ]]; then
+        print -r -- vault-id
+    elif [[ "$previous" == outline && "$joined" =~ ' (publish|pull) outline $' ]]; then
         print -r -- outline-profile
     elif [[ "$joined" == *" outline collections "* && "$previous" =~ '^(list|show|create|update|archive|restore|bind)$' ]]; then
         print -r -- outline-profile
@@ -224,7 +230,7 @@ _vulcan_named_completion_context() {
         print -r -- plugin
     elif [[ "$joined" == *" saved "* && "$previous" =~ '^(show|delete|run)$' ]]; then
         print -r -- saved-report
-    elif [[ "$joined" == *" automation run "* && "${words[CURRENT]}" != -* && ! "$previous" =~ '^--(vault|output|refresh|fields|provider|permissions|limit|offset|color)$' ]]; then
+    elif [[ "$joined" == *" automation run "* && "${words[CURRENT]}" != -* && ! "$previous" =~ '^(--(vault|root|directory|output|refresh|fields|provider|permissions|limit|offset|color)|-C)$' ]]; then
         print -r -- saved-report
     elif [[ "$joined" == *" template "* && "$previous" =~ '^(show|insert|preview)$' ]]; then
         print -r -- template

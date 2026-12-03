@@ -604,6 +604,8 @@ pub struct RegisteredSyncItemReport {
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_category: Option<SyncErrorCategory>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub error_retryable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retained_conflicts: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -832,10 +834,14 @@ fn sync_registration_observed(
                     cancellation,
                 )
             } else {
-                Err(vulcan_app::AppError::operation(format!(
-                    "wiki `{}` uses unsupported sync backend `{}`",
-                    wiki.id,
-                    wiki.sync_backend.as_deref().unwrap_or_default()
+                Err(vulcan_app::AppError::sync(SyncError::new(
+                    SyncErrorCategory::Configuration,
+                    format!(
+                        "wiki `{}` uses unsupported sync backend `{}`",
+                        wiki.id,
+                        wiki.sync_backend.as_deref().unwrap_or_default()
+                    ),
+                    false,
                 )))
             }
         });
@@ -851,6 +857,7 @@ fn sync_registration_observed(
                 report: Some(report),
                 error: None,
                 error_category: None,
+                error_retryable: false,
                 retained_conflicts,
                 retained_conflicts_error,
             }
@@ -868,6 +875,7 @@ fn failed_registered_sync_item(
         path: wiki.path.clone(),
         report: None,
         error_category: error.sync_error().map(|sync| sync.category),
+        error_retryable: error.sync_error().is_some_and(|sync| sync.retryable),
         error: Some(error.to_string()),
         retained_conflicts: None,
         retained_conflicts_error: None,

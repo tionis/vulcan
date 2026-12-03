@@ -98,7 +98,12 @@ pub(crate) fn print_bases_view_edit_report(
             );
             for diag in &report.eval.diagnostics {
                 let path = diag.path.as_deref().unwrap_or("(root)");
-                println!("  warning [{path}]: {}", diag.message);
+                let level = if diag.severity.is_info() {
+                    "note"
+                } else {
+                    "warning"
+                };
+                println!("  {level} [{path}]: {}", diag.message);
             }
             Ok(())
         }
@@ -218,10 +223,15 @@ pub(crate) fn render_bases_markdown(
     if !report.diagnostics.is_empty() {
         let mut diagnostics = vec!["## Diagnostics".to_string()];
         diagnostics.extend(report.diagnostics.iter().map(|diagnostic| {
-            if let Some(path) = diagnostic.path.as_deref() {
-                format!("- {path}: {}", diagnostic.message)
+            let note = if diagnostic.severity.is_info() {
+                "note: "
             } else {
-                format!("- {}", diagnostic.message)
+                ""
+            };
+            if let Some(path) = diagnostic.path.as_deref() {
+                format!("- {note}{path}: {}", diagnostic.message)
+            } else {
+                format!("- {note}{}", diagnostic.message)
             }
         }));
         sections.push(diagnostics.join("\n"));
@@ -256,6 +266,12 @@ fn render_bases_view_markdown(
             "Grouped by: {}{}",
             group_by.display_name,
             if group_by.descending { " (desc)" } else { "" }
+        ));
+    }
+    if let Some(chart) = view.chart.as_ref() {
+        lines.push(format!(
+            "```text\n{}```",
+            vulcan_core::bases_chart_render::render_chart_text(chart)
         ));
     }
     lines.push(render_bases_table_markdown(view, rows));
@@ -363,6 +379,33 @@ fn bases_value_for_key(row: &vulcan_core::BasesRow, key: &str) -> Option<Value> 
     }
 }
 
+fn parse_view_options(options: &[String]) -> Result<Vec<vulcan_core::bases::ViewOption>, CliError> {
+    options
+        .iter()
+        .map(|option| vulcan_core::parse_view_option(option))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(CliError::operation)
+}
+
+/// The vault path of a `.base` argument. A vault-relative path wins; a path
+/// relative to the current directory, or an absolute one, inside the vault
+/// is turned into its vault path, as note commands accept.
+fn vault_base_path(paths: &VaultPaths, file: &str) -> String {
+    if std::path::Path::new(file).is_relative() && paths.vault_root().join(file).is_file() {
+        return file.to_string();
+    }
+    std::env::current_dir()
+        .ok()
+        .map(|current| current.join(file))
+        .filter(|candidate| candidate.is_file())
+        .and_then(|candidate| std::fs::canonicalize(candidate).ok())
+        .and_then(|absolute| paths.resolve_relative_to_vault(&absolute))
+        .map_or_else(
+            || file.to_string(),
+            |relative| relative.to_string_lossy().replace('\\', "/"),
+        )
+}
+
 pub(crate) fn handle_bases_command(
     cli: &Cli,
     paths: &VaultPaths,
@@ -377,6 +420,7 @@ pub(crate) fn handle_bases_command(
             explain,
             export,
         } => {
+            let file = &vault_base_path(paths, file);
             let guard = crate::selected_permission_guard(cli, paths)?;
             let report = vulcan_app::browse::evaluate_base_file_with_guard_and_plan(
                 paths, file, &guard, *explain,
@@ -399,6 +443,7 @@ pub(crate) fn handle_bases_command(
             dry_run,
             no_commit,
         } => {
+            let file = &vault_base_path(paths, file);
             let guard = crate::selected_permission_guard(cli, paths)?;
             let auto_commit = AutoCommitPolicy::for_mutation(paths, *no_commit);
             warn_auto_commit_if_needed(&auto_commit, cli.verbosity());
@@ -425,6 +470,7 @@ pub(crate) fn handle_bases_command(
             print_bases_create_report(cli.output, &report)
         }
         BasesCommand::Tui { file } => {
+            let file = &vault_base_path(paths, file);
             let guard = crate::selected_permission_guard(cli, paths)?;
             let report =
                 evaluate_base_file_with_guard(paths, file, &guard).map_err(CliError::operation)?;
@@ -451,9 +497,13 @@ pub(crate) fn handle_bases_command(
             sort_desc,
             group_by,
             group_desc,
+            view_type,
+            options,
             dry_run,
             no_commit,
         } => {
+            let file = &vault_base_path(paths, file);
+            let options = parse_view_options(options)?;
             crate::selected_permission_guard(cli, paths)?
                 .check_write_path(file)
                 .map_err(CliError::operation)?;
@@ -461,7 +511,8 @@ pub(crate) fn handle_bases_command(
             warn_auto_commit_if_needed(&auto_commit, cli.verbosity());
             let spec = BaseViewSpec {
                 name: Some(name.clone()),
-                view_type: "table".to_string(),
+                view_type: view_type.clone(),
+                options,
                 filters: filters.clone(),
                 sort_by: sort.clone(),
                 sort_descending: *sort_desc,
@@ -492,6 +543,7 @@ pub(crate) fn handle_bases_command(
             dry_run,
             no_commit,
         } => {
+            let file = &vault_base_path(paths, file);
             crate::selected_permission_guard(cli, paths)?
                 .check_write_path(file)
                 .map_err(CliError::operation)?;
@@ -519,6 +571,7 @@ pub(crate) fn handle_bases_command(
             dry_run,
             no_commit,
         } => {
+            let file = &vault_base_path(paths, file);
             crate::selected_permission_guard(cli, paths)?
                 .check_write_path(file)
                 .map_err(CliError::operation)?;
@@ -549,15 +602,28 @@ pub(crate) fn handle_bases_command(
             sort_desc,
             group_by,
             group_desc,
+            view_type,
+            options,
+            unset,
             dry_run,
             no_commit,
         } => {
+            let file = &vault_base_path(paths, file);
+            let set_options = parse_view_options(options)?;
+            let unset_options = unset
+                .iter()
+                .map(|key| vulcan_core::check_view_option_key(key))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(CliError::operation)?;
             crate::selected_permission_guard(cli, paths)?
                 .check_write_path(file)
                 .map_err(CliError::operation)?;
             let auto_commit = AutoCommitPolicy::for_mutation(paths, *no_commit);
             warn_auto_commit_if_needed(&auto_commit, cli.verbosity());
             let patch = BaseViewPatch {
+                set_type: view_type.clone(),
+                set_options,
+                unset_options,
                 add_filters: add_filters.clone(),
                 remove_filters: remove_filters.clone(),
                 set_columns: if column.is_empty() {

@@ -36,6 +36,7 @@ rquickjs.workspace = true
 rs-trafilatura = { workspace = true, optional = true }
 rusqlite.workspace = true
 serde.workspace = true
+serde_path_to_error.workspace = true
 serde_json.workspace = true
 serde_json_canonicalizer.workspace = true
 sha2.workspace = true
@@ -47,6 +48,7 @@ vulcan-embed = { path = "../vulcan-embed", version = "0.4.0", optional = true }
 vulcan-sync = { path = "../vulcan-sync", version = "0.4.0" }
 yaml_serde.workspace = true
 zip.workspace = true
+serde_ignored.workspace = true
 
 [build-dependencies]
 # Compiles the Numerals engine (mathjs) to QuickJS bytecode; see build.rs.

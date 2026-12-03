@@ -453,7 +453,17 @@ fn render_dynamic_outcome_html(
         DynamicOutcome::Tasks(result) => {
             render_tasks_query_html(paths, result, source_path, env, state, diagnostics)
         }
-        DynamicOutcome::Base(report) => render_bases_report_html(report),
+        DynamicOutcome::Base(report) => {
+            // Chart marks that stand for one note link to its page.
+            let note_hrefs = &env.link_targets.note_hrefs;
+            let href = |path: &str| {
+                note_hrefs
+                    .get(path)
+                    .or_else(|| note_hrefs.get(path.strip_suffix(".md").unwrap_or(path)))
+                    .cloned()
+            };
+            render_bases_report_html(report, &href)
+        }
         DynamicOutcome::Numerals(outcome) => render_numerals_html(outcome),
         DynamicOutcome::MetaBind(field) => crate::metabind::field_html(field, escape_html_text)
             .unwrap_or_else(|| {
@@ -905,14 +915,23 @@ fn render_tasks_query_html(
 }
 
 #[allow(clippy::format_collect)]
-fn render_bases_report_html(report: &BasesEvalReport) -> String {
+fn render_bases_report_html(
+    report: &BasesEvalReport,
+    href: &dyn Fn(&str) -> Option<String>,
+) -> String {
     let mut sections = Vec::new();
     for view in &report.views {
-        sections.push(render_bases_view_html(view));
+        sections.push(render_bases_view_html(view, href));
     }
-    if !report.diagnostics.is_empty() {
-        let items = report
-            .diagnostics
+    // Informational notes (a plugin view shown as a table) stay out of
+    // rendered pages.
+    let warnings = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| !diagnostic.severity.is_info())
+        .collect::<Vec<_>>();
+    if !warnings.is_empty() {
+        let items = warnings
             .iter()
             .map(|diagnostic| format!("<li>{}</li>", escape_html_text(&diagnostic.message)))
             .collect::<String>();
@@ -923,7 +942,10 @@ fn render_bases_report_html(report: &BasesEvalReport) -> String {
     sections.join("\n")
 }
 
-fn render_bases_view_html(view: &BasesEvaluatedView) -> String {
+fn render_bases_view_html(
+    view: &BasesEvaluatedView,
+    href: &dyn Fn(&str) -> Option<String>,
+) -> String {
     let title = view
         .name
         .as_deref()
@@ -933,6 +955,14 @@ fn render_bases_view_html(view: &BasesEvaluatedView) -> String {
         render_bases_kanban_html(view)
     } else if view.view_type.eq_ignore_ascii_case("tasknotestasklist") {
         render_bases_task_list_html(view)
+    } else if let Some(chart) = &view.chart {
+        // The chart, with its rows a click away.
+        format!(
+            "{}<details class=\"bases-chart-rows\"><summary>{} rows</summary>{}</details>",
+            crate::bases_chart_render::render_chart_svg_linked(chart, href),
+            view.rows.len(),
+            render_bases_table_html(view)
+        )
     } else {
         render_bases_table_html(view)
     };

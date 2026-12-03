@@ -24,6 +24,7 @@ use vulcan_app::sync_devices::{
     SyncDeviceOptions, SyncDeviceRecoveryStatus, SyncDeviceRelation,
     SyncDeviceRemoteObservationState, SyncDeviceRemoveReport,
 };
+use vulcan_app::sync_failures::{SyncFailureLog, SyncFailureOrigin, SyncFailureRecord};
 use vulcan_app::sync_registration::{
     register_placeholder, revoke_registration, unregister_registration, RegistrationAction,
     RegistrationChangeReport, RegistrationListReport, RegistrationObservation, RegistrationStatus,
@@ -113,6 +114,9 @@ pub(crate) fn handle_sync_command(
         let report =
             sync_registered_wikis(&registry, &selection, &options, cli.permissions.as_deref())
                 .map_err(CliError::operation)?;
+        if !options.dry_run {
+            record_registered_failures(&report);
+        }
         print_registered_sync_report(cli.output, &report)?;
         if report.failed > 0 || report.conflicted > 0 || report.incomplete > 0 {
             return Err(CliError::issues(format!(
@@ -135,6 +139,9 @@ pub(crate) fn handle_sync_command(
     };
     let result = sync_git_vault_with_profile_and_progress(paths, &options, &mut observer, profile);
     observer.finish();
+    if let (Err(error), false) = (&result, options.dry_run) {
+        record_direct_failure(paths, error);
+    }
     let report = result.map_err(CliError::operation)?;
     print_sync_report(cli.output, cli.verbosity(), &report)
 }
@@ -714,8 +721,11 @@ fn handle_non_cycle_sync_command(
         }
         SyncCommand::TermuxInstall { .. }
         | SyncCommand::TermuxUninstall { .. }
-        | SyncCommand::Schedule { .. } => {
-            unreachable!("Termux commands are dispatched before the general sync match")
+        | SyncCommand::Schedule { .. }
+        | SyncCommand::Failures { .. } => {
+            unreachable!(
+                "Termux and failure-log commands are dispatched before the general sync match"
+            )
         }
         SyncCommand::Transport { .. } | SyncCommand::Forge { .. } => {
             unreachable!(
@@ -728,6 +738,12 @@ fn handle_non_cycle_sync_command(
 
 fn handle_termux_sync_command(cli: &Cli, command: &SyncCommand) -> Option<Result<(), CliError>> {
     match command {
+        SyncCommand::Failures { wiki, job, summary } => Some(handle_sync_failures(
+            cli,
+            wiki.as_deref(),
+            job.as_deref(),
+            *summary,
+        )),
         SyncCommand::Schedule { command } => Some(handle_sync_schedule(cli, command)),
         SyncCommand::TermuxInstall {
             wiki,
@@ -3496,6 +3512,132 @@ fn print_forge_sync(
             "{} key change(s) failed; re-run to converge.",
             report.failed
         );
+    }
+    Ok(())
+}
+
+/// Logs a failed direct run of the vault at `paths`.
+fn record_direct_failure(paths: &VaultPaths, error: &vulcan_app::AppError) {
+    let wiki = crate::registered_directory_for_path(paths.vault_root())
+        .ok()
+        .flatten()
+        .map(|registration| registration.id.to_string());
+    let sync_error = error.sync_error();
+    record_failure(
+        &SyncFailureRecord::new(
+            SyncFailureOrigin::Direct,
+            "failed",
+            paths.vault_root(),
+            &error.to_string(),
+        )
+        .with_wiki(wiki.as_deref())
+        .with_category(
+            sync_error.map(|sync| sync.category),
+            sync_error.is_some_and(|sync| sync.retryable),
+        ),
+    );
+}
+
+/// Logs the failed items of a direct registered run, as the daemon logs its
+/// jobs, so Termux and terminal runs leave the same trail.
+fn record_registered_failures(report: &RegisteredSyncReport) {
+    for item in &report.items {
+        let Some(error) = item.error.as_deref() else {
+            continue;
+        };
+        record_failure(
+            &SyncFailureRecord::new(SyncFailureOrigin::Direct, "failed", &item.path, error)
+                .with_wiki(Some(item.wiki_id.as_str()))
+                .with_category(item.error_category, item.error_retryable),
+        );
+    }
+}
+
+fn record_failure(record: &SyncFailureRecord) {
+    if let Some(warning) = vulcan_app::sync_failures::record_sync_failure(record) {
+        eprintln!("warning: {warning}");
+    }
+}
+
+#[derive(Serialize)]
+struct SyncFailureEntry<'a> {
+    #[serde(flatten)]
+    record: &'a SyncFailureRecord,
+    summary: String,
+}
+
+#[derive(Serialize)]
+struct SyncFailuresReport<'a> {
+    path: &'a std::path::Path,
+    failures: Vec<SyncFailureEntry<'a>>,
+}
+
+/// `sync failures`: the newest recorded failures, filtered by wiki or job.
+fn handle_sync_failures(
+    cli: &Cli,
+    wiki: Option<&str>,
+    job: Option<&str>,
+    summary: bool,
+) -> Result<(), CliError> {
+    let log = SyncFailureLog::user_default().ok_or_else(|| {
+        CliError::operation(
+            "cannot determine the Vulcan user state directory; set XDG_STATE_HOME or HOME",
+        )
+    })?;
+    let mut records = log.read().map_err(CliError::operation)?;
+    records.retain(|record| {
+        wiki.is_none_or(|wiki| record.wiki_id.as_deref() == Some(wiki))
+            && job.is_none_or(|job| record.job_id.as_deref() == Some(job))
+    });
+    records.reverse();
+    records.truncate(cli.limit.unwrap_or(10));
+    if cli.output == OutputFormat::Json {
+        return print_json(&SyncFailuresReport {
+            path: log.path(),
+            failures: records
+                .iter()
+                .map(|record| SyncFailureEntry {
+                    record,
+                    summary: record.summary(),
+                })
+                .collect(),
+        });
+    }
+    if summary {
+        for record in &records {
+            println!("{}", record.summary());
+        }
+        return Ok(());
+    }
+    if records.is_empty() {
+        println!("No recorded sync failures.");
+        return Ok(());
+    }
+    for (index, record) in records.iter().enumerate() {
+        if index > 0 {
+            println!();
+        }
+        let category = record.category.map_or(String::new(), |category| {
+            format!(" ({})", format!("{category:?}").to_ascii_lowercase())
+        });
+        let origin = match record.origin {
+            SyncFailureOrigin::Daemon => "daemon",
+            SyncFailureOrigin::Direct => "sync run",
+        };
+        let job = record
+            .job_id
+            .as_deref()
+            .map_or(String::new(), |job| format!(", job {job}"));
+        println!(
+            "{}  {}  {}{category}  [{origin}{job}]",
+            record.recorded_at,
+            record.wiki_id.as_deref().unwrap_or("<unregistered>"),
+            record.outcome,
+        );
+        println!("  vault: {}", record.vault.display());
+        for line in record.message.lines() {
+            println!("  {line}");
+        }
     }
     Ok(())
 }

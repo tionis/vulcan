@@ -361,6 +361,32 @@ pub struct AlertDeliveryStatus {
     pub configured_sinks: Vec<AlertSinkStatus>,
     pub retained_events: usize,
     pub pending_deliveries: Vec<PendingAlertDelivery>,
+    /// The newest retained events, newest first, with each sink's outcome.
+    pub recent_events: Vec<RecentAlertEvent>,
+}
+
+/// How many retained events `daemon alert-status` lists.
+pub const RECENT_ALERT_EVENTS: usize = 10;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RecentAlertEvent {
+    pub key: String,
+    pub wiki_id: String,
+    pub event: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recorded_unix_ms: Option<u64>,
+    pub title: String,
+    pub body: String,
+    pub targets: Vec<RecentAlertTarget>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RecentAlertTarget {
+    pub sink: String,
+    pub delivered: bool,
+    pub attempts: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_failure: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -448,6 +474,31 @@ pub fn alert_delivery_status(
             .collect(),
         retained_events: ledger.state.records.len(),
         pending_deliveries,
+        recent_events: ledger
+            .state
+            .records
+            .iter()
+            .rev()
+            .take(RECENT_ALERT_EVENTS)
+            .map(|record| RecentAlertEvent {
+                key: record.event.key(),
+                wiki_id: record.event.wiki_id().to_string(),
+                event: record.event.name().to_string(),
+                recorded_unix_ms: record.recorded_unix_ms,
+                title: record.event.title(),
+                body: record.event.body(),
+                targets: record
+                    .targets
+                    .iter()
+                    .map(|target| RecentAlertTarget {
+                        sink: target.sink_id.clone(),
+                        delivered: target.delivered,
+                        attempts: target.attempts,
+                        last_failure: target.last_failure.clone(),
+                    })
+                    .collect(),
+            })
+            .collect(),
     })
 }
 
@@ -915,7 +966,12 @@ pub(crate) fn deliver_telegram(
         crate::telegram_bot::telegram_bot_token(telegram).ok_or("credential_unavailable")?;
     let client = crate::telegram_api::TelegramClient::new(telegram.api_base.as_deref(), token)
         .map_err(|_| "http_client_unavailable")?;
-    let text = format!("⚠️ {}\n{}", alert.desktop_title(), alert.desktop_body());
+    let icon = if alert.severity == crate::alerts::AlertSeverity::Info {
+        "✅"
+    } else {
+        "⚠️"
+    };
+    let text = format!("{icon} {}\n{}", alert.desktop_title(), alert.desktop_body());
     for chat_id in recipients {
         match client.send_message(chat_id, &text, &[]) {
             // A user who blocked the bot must not hold back everyone else.
@@ -955,6 +1011,11 @@ fn deliver_webhook(
             let tags = match event {
                 DeliveryEvent::Route(route)
                     if route.kind() == NotificationEvent::IntegrationRouteCompleted =>
+                {
+                    "white_check_mark,vulcan"
+                }
+                DeliveryEvent::Sync(alert)
+                    if alert.severity == crate::alerts::AlertSeverity::Info =>
                 {
                     "white_check_mark,vulcan"
                 }
@@ -1068,6 +1129,9 @@ struct DeliveryRecord {
     #[serde(flatten)]
     event: DeliveryEvent,
     targets: Vec<DeliveryTarget>,
+    /// When the event was queued; absent in records older ledgers kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recorded_unix_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1220,6 +1284,7 @@ impl DeliveryLedger {
         }
         self.state.records.push(DeliveryRecord {
             event,
+            recorded_unix_ms: unix_time_ms().ok(),
             targets: sink_ids
                 .iter()
                 .map(|sink_id| DeliveryTarget {
@@ -1403,7 +1468,18 @@ fn validate_ledger_state(
                 vulcan_sync::SyncJobState::Paused,
                 crate::alerts::AlertSeverity::Warning
             )
-        );
+        ) || (
+            // Reason alerts accompany a job in any finished state.
+            matches!(
+                alert.event.as_str(),
+                "sync_branch_paused"
+                    | "sync_mirror_behind"
+                    | "sync_device_identity_shared"
+                    | "sync_branch_deferred"
+            ) && alert.severity == crate::alerts::AlertSeverity::Warning
+        ) || (alert.event == crate::alerts::SYNC_RECOVERED
+            && alert.state == vulcan_sync::SyncJobState::Succeeded
+            && alert.severity == crate::alerts::AlertSeverity::Info);
         let valid_wiki =
             alert.wiki_id == "<unregistered>" || WikiId::parse(alert.wiki_id.clone()).is_ok();
         if alert.version != 1
@@ -1525,6 +1601,7 @@ mod tests {
             retryable: true,
             reason: None,
             branch_pause: None,
+            detail: None,
         }
     }
 
@@ -1683,6 +1760,7 @@ mod tests {
                 ..alert("job-1")
             }),
             targets: Vec::new(),
+            recorded_unix_ms: None,
         });
         fs::write(&path, serde_json::to_vec(&state).expect("serialize")).expect("forged ledger");
         assert!(matches!(
@@ -1902,6 +1980,46 @@ mod tests {
     }
 
     #[test]
+    fn every_sync_alert_kind_survives_a_ledger_reload() {
+        let temporary = tempdir().expect("temporary directory");
+        let path = temporary.path().join("daemon").join(LEDGER_FILE);
+        let mut ledger = DeliveryLedger::load(path.clone()).expect("ledger");
+        let mut alerts = vec![alert("job-failed")];
+        for (index, event) in [
+            "sync_branch_paused",
+            "sync_mirror_behind",
+            "sync_device_identity_shared",
+            "sync_branch_deferred",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            alerts.push(SyncAlert {
+                event: event.to_string(),
+                severity: crate::alerts::AlertSeverity::Warning,
+                state: SyncJobState::Succeeded,
+                category: None,
+                retryable: false,
+                ..alert(&format!("job-{index}"))
+            });
+        }
+        alerts.push(SyncAlert {
+            event: crate::alerts::SYNC_RECOVERED.to_string(),
+            severity: crate::alerts::AlertSeverity::Info,
+            state: SyncJobState::Succeeded,
+            category: None,
+            retryable: false,
+            ..alert("job-recovered")
+        });
+        for alert in alerts {
+            ledger
+                .record(DeliveryEvent::Sync(alert), &["webhook:phone".to_string()])
+                .expect("record");
+        }
+        DeliveryLedger::load(path).expect("a ledger holding every alert kind reloads");
+    }
+
+    #[test]
     fn status_exposes_health_without_endpoint_or_program_details() {
         let temporary = tempdir().expect("temporary directory");
         let config = DaemonNotificationConfig {
@@ -1931,6 +2049,24 @@ mod tests {
         assert_eq!(status.network_failure_minutes, 15);
         assert!(!json.contains("secret-endpoint"));
         assert!(!json.contains("SECRET_TOKEN"));
+
+        ledger
+            .record(sync("job-2"), &["webhook:phone".to_string()])
+            .expect("second record");
+        let status = alert_delivery_status(&config, None, temporary.path()).expect("status");
+        let keys = status
+            .recent_events
+            .iter()
+            .map(|event| event.key.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(keys, ["job-2", "job-1"], "newest first");
+        let newest = &status.recent_events[0];
+        assert!(newest.recorded_unix_ms.is_some());
+        assert_eq!(newest.title, "Vulcan sync failed");
+        assert!(newest.body.contains("Wiki `alpha` sync failed (network)"));
+        assert_eq!(newest.targets.len(), 1);
+        assert_eq!(newest.targets[0].sink, "webhook:phone");
+        assert!(!newest.targets[0].delivered);
     }
 
     #[cfg(unix)]
@@ -1978,7 +2114,7 @@ mod tests {
         assert!(lower.contains("priority: high"));
         assert!(lower.contains("tags: warning,vulcan"));
         assert!(lower.contains("x-sequence-id: vulcan-job-1"));
-        assert!(request.contains("Wiki `alpha` needs attention"));
+        assert!(request.contains("Wiki `alpha` sync failed (network)"));
         assert!(!request.contains("\"job_id\""));
     }
 
@@ -2209,6 +2345,7 @@ mod tests {
                 ..route_event("completed")
             }),
             targets: Vec::new(),
+            recorded_unix_ms: None,
         });
         fs::write(&path, serde_json::to_vec(&state).expect("serialize")).expect("forged");
         assert!(matches!(
