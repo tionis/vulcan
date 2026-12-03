@@ -52,6 +52,7 @@ pub mod artifact;
 pub mod assistant;
 pub mod bases;
 pub mod bases_calendar;
+pub mod bases_canvas;
 pub mod bases_chart_plugins;
 pub mod bases_chart_render;
 pub mod bases_chart_svg;

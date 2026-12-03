@@ -963,6 +963,13 @@ fn render_bases_view_html(
             view.rows.len(),
             render_bases_table_html(view)
         )
+    } else if let Some(canvas) = &view.canvas {
+        format!(
+            "{}<details class=\"bases-chart-rows\"><summary>{} rows</summary>{}</details>",
+            crate::bases_canvas::render_canvas_svg(canvas, href),
+            view.rows.len(),
+            render_bases_table_html(view)
+        )
     } else if let Some(calendar) = &view.calendar {
         format!(
             "{}<details class=\"bases-chart-rows\"><summary>{} rows</summary>{}</details>",

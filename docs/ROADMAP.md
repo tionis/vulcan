@@ -8989,6 +8989,7 @@ Design: `docs/specs/editor-integration.md`, sections "`vulcan.vim`" and "Other e
 ### 9.44.3 Calendar and canvas views
 
 - [x] Calendars (`docs/specs/bases-plugin-views.md` §6): TaskNotes `tasknotesCalendar` (scheduled, due, scheduled-to-due spans, time entries, property-based events, priority colours; month, week, N-day, day, agenda, and year layouts opening where the view says) and `tasknotesMiniCalendar` (a heat grid with week numbers), and Calendar Bases `calendar` (all-day entries with inclusive ends and card properties), as `view.calendar`, static HTML, and text calendars. Recurrence expansion, timeblocks, and external calendars are not drawn.
+- [x] Canvas Bases boards (§7): cards with their properties, group frames, text cards and manual frames, stored positions and colours by the plugin's node ids, its columns, rows, and grid layouts, and link and property edges, as `view.canvas`, a static SVG board, and a text outline.
 
 ## Phase 9.43: MCP redesign
 

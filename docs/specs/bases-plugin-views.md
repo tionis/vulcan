@@ -66,6 +66,7 @@ Adapters:
 | `agate` | Agate 0.7.x, Vega-Lite subset (§4.3) | `chart` |
 | `tasknotesCalendar`, `tasknotesMiniCalendar` | TaskNotes 5.1 calendars (§6) | `calendar` |
 | `calendar` | Calendar Bases 0.2.x (§6) | `calendar` |
+| `canvas-bases` | Canvas Bases 0.1.x (§7) | `canvas` |
 | `tasknotesTaskList`, `tasknotesKanban` | built in (TaskNotes) | rows |
 
 Every chart adapter reads its plugin's keys into one chart description that
@@ -418,4 +419,57 @@ heat grid lists each day's notes below it, as the plugin does for a picked
 day; items outside the shown days follow in a collapsed list. No script
 runs. The text form is a month grid marking days with one item (`•`) or
 several (`◆`), then each shown day's items, then how many fall outside.
+
+## 7. Canvas boards
+
+Read from Canvas Bases 0.1.5 (`vulcan-core/src/bases_canvas.rs`). A
+`canvas-bases` view reports `rendered_as: "canvas"` and a `canvas` object:
+`nodes` (frames first, then cards) and `edges`. A node has the plugin's
+`id`, a `kind` (`file`, `group`, `text`), the note's `path` for a card, a
+`title` (the file name without `.md`, a frame's label, a text card's text),
+`x`, `y`, `width`, `height`, a `color`, the card's `properties`, a frame's
+`count`, and `stored` when its geometry came from the view. An edge has
+`from`, `to` (node ids), and a `label` (the property it came from).
+
+- Cards: one per row, `canvasBasesNodeWidth` × `canvasBasesNodeHeight`
+  (320 × 160; 160–520 and 80–320). Their properties are the view's `order`
+  columns except `file.name`, `file.basename`, `file.fullname`, and
+  `file.path`, with display names; an empty one reads `Empty`.
+- Ids: `canvas-bases-file-` plus FNV-1a 32-bit over the path's UTF-16 code
+  units in base 36; frames hash `<view name>:<group label>` (the view name
+  defaults to `Canvas Bases`), manual frames their id, text cards theirs.
+- Stored geometry: `canvasBasesNodePositions` maps node ids to `x`, `y`
+  (at least 0), `width`, `height` (at least 48), and `color` (`1`–`6`: red,
+  orange, yellow, green, cyan, purple as the plugin's fallbacks
+  `#e93147 #ec7500 #e0ac00 #08b94e #00bfbc #8b5cf6`, or `#rrggbb`). It wins
+  over the layout node by node.
+- Layout (`canvasBasesLayout`): grouped `columns` (default) puts one frame
+  per group side by side (`x = i · (width + 36 + 48)`), cards stacked
+  inside at padding 18 below a 42 header with 16 gaps; grouped `rows`
+  stacks frames, up to four cards a row (stepping by a four-column frame's
+  height, as the plugin does); `grid`, or no `groupBy`, draws no frames and
+  places cards in one column (`columns`), up to four (`rows`), or up to
+  `min(4, ceil(√n))` (`grid`). Groups are labelled with their value,
+  `Empty` without one. `canvasBasesManualGroups` frames, then
+  `canvasBasesTextCards` (at least 220 × 120), are stacked below at the
+  left edge, 48 apart.
+- Edges (`canvasBasesEdgeMode`: `none` default, `wikilinks`, `properties`,
+  `all`): `wikilinks` from the note's links (`file.links`, which here
+  includes frontmatter links), `properties` from the values of
+  `canvasBasesEdgeProperties` (comma-separated; wikilinks in text or lists,
+  or bare note names), labelled with the property. A target is a card by
+  path or by unique file name; one edge per source, target, and label;
+  self-links are dropped.
+- Not drawn: pinned notes outside the view's rows
+  (`canvasBasesManualNotePaths`), zones, TaskNotes badges and relationship
+  edges, the body editor, and the viewport.
+
+Drawn: an SVG board with frames (label and card count), cards (title, path,
+and as many properties as fit, linked to the note where the page knows its
+URL), text cards, and arrows between the facing sides' midpoints (left and
+right when the cards are further apart across than down), parallel arrows
+spread apart, labels where an arrow has room and in every arrow's tooltip,
+following the page's theme colours. The text form lists each frame's cards
+with their properties, then the cards outside frames and text cards, then
+the links.
 

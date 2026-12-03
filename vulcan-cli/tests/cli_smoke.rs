@@ -37891,6 +37891,46 @@ rss = true
 }
 
 #[test]
+fn canvas_views_draw_as_boards() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("directory");
+    fs::write(
+        vault_root.join("Plan.md"),
+        "---\nstatus: todo\n---\n[[Ship]]\n",
+    )
+    .expect("note");
+    fs::write(vault_root.join("Ship.md"), "---\nstatus: todo\n---\n").expect("note");
+    fs::write(
+        vault_root.join("board.base"),
+        "views:\n  - type: canvas-bases\n    name: Board\n    order: [note.status]\n    canvasBasesEdgeMode: wikilinks\n    canvasBasesTextCards: [{id: t, text: Goal}]\n",
+    )
+    .expect("base");
+    fs::write(vault_root.join("Dash.md"), "![[board.base]]\n").expect("dash");
+    run_scan(&vault_root);
+    let root = vault_root.to_str().expect("utf-8");
+    let run = |args: &[&str]| {
+        let output = cargo_vulcan_fixed_now()
+            .args(["--root", root])
+            .args(args)
+            .output()
+            .expect("vulcan runs");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).expect("utf-8")
+    };
+    let human = run(&["bases", "eval", "board.base"]);
+    assert!(human.contains("- Plan (status: todo)"), "{human}");
+    assert!(human.contains("- [text] Goal"), "{human}");
+    assert!(human.contains("Links:\n  Plan → Ship"), "{human}");
+    let html = run(&["note", "get", "Dash", "--mode", "html"]);
+    assert!(
+        html.contains("<figure class=\"bases-canvas\"><svg"),
+        "{html}"
+    );
+    assert!(html.contains("<title>Plan → Ship</title>"), "{html}");
+}
+
+#[test]
 fn calendar_views_draw_as_calendars() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
     let vault_root = temp_dir.path().join("vault");

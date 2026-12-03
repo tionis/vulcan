@@ -166,6 +166,9 @@ pub struct BasesEvaluatedView {
     /// and the days the plugin opens on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calendar: Option<crate::bases_calendar::BasesCalendar>,
+    /// A Canvas Bases board: its cards, frames, and links, laid out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canvas: Option<crate::bases_canvas::BasesCanvas>,
     pub rows: Vec<BasesRow>,
     /// The note plan behind `rows`, when explaining (QRY.5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -180,9 +183,12 @@ impl BasesEvaluatedView {
         if let Some(chart) = &self.chart {
             return Some(crate::bases_chart_render::render_chart_text(chart));
         }
-        self.calendar
+        if let Some(calendar) = &self.calendar {
+            return Some(crate::bases_calendar::render_calendar_text(calendar));
+        }
+        self.canvas
             .as_ref()
-            .map(crate::bases_calendar::render_calendar_text)
+            .map(crate::bases_canvas::render_canvas_text)
     }
 }
 
@@ -1278,6 +1284,8 @@ fn evaluate_base_view(
         Some("chart".to_string())
     } else if CalendarPlugin::from_view_type(&view.view_type).is_some() {
         Some("calendar".to_string())
+    } else if crate::bases_canvas::is_canvas_view_type(&view.view_type) {
+        Some("canvas".to_string())
     } else {
         diagnostics.push(BasesDiagnostic {
             severity: BasesDiagnosticSeverity::Info,
@@ -1669,6 +1677,26 @@ fn evaluate_base_view(
             &mut warn,
         )
     });
+    let canvas = crate::bases_canvas::is_canvas_view_type(&view.view_type).then(|| {
+        let display_name = |key: &str| {
+            let name = column_display_name(key, property_display_names);
+            if name == key {
+                key.strip_prefix("note.").unwrap_or(key).to_string()
+            } else {
+                name
+            }
+        };
+        crate::bases_canvas::build_canvas(
+            &crate::bases_canvas::CanvasViewContext {
+                view_name: view.name.as_deref(),
+                config: &view.plugin_config,
+                columns: &view.columns,
+                grouped: view.group_by.is_some(),
+                display_name: &display_name,
+            },
+            &rows,
+        )
+    });
     let ParsedBaseView {
         name,
         view_type,
@@ -1705,6 +1733,7 @@ fn evaluate_base_view(
         plugin_config,
         chart,
         calendar,
+        canvas,
         rows,
         plan: plan.filter(|_| evaluator.explain),
     }))
@@ -1953,6 +1982,9 @@ fn today_in(time_zone: crate::expression::value::DataviewTimeZone) -> jiff::civi
 impl ParsedBaseView {
     /// The property ids a chart view reads from each row.
     fn chart_value_keys(&self) -> Vec<String> {
+        if crate::bases_canvas::is_canvas_view_type(&self.view_type) {
+            return crate::bases_canvas::canvas_value_keys(&self.plugin_config, &self.columns);
+        }
         if let Some(plugin) = CalendarPlugin::from_view_type(&self.view_type) {
             return crate::bases_calendar::calendar_value_keys(
                 plugin,
@@ -3694,6 +3726,49 @@ mod tests {
         // reported as unsupported.
         assert_eq!(report.diagnostics.len(), 1, "{:?}", report.diagnostics);
         assert!(report.diagnostics[0].severity.is_info());
+    }
+
+    #[test]
+    fn canvas_views_lay_out_their_cards_and_links() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let root = temp_dir.path();
+        std::fs::create_dir_all(root.join(".vulcan")).unwrap();
+        for (path, contents) in [
+            ("Plan.md", "---\nstatus: todo\n---\nSee [[Ship]].\n"),
+            ("Ship.md", "---\nstatus: doing\n---\n"),
+        ] {
+            std::fs::write(root.join(path), contents).unwrap();
+        }
+        std::fs::write(
+            root.join("board.base"),
+            "views:\n  - type: canvas-bases\n    name: Board\n    groupBy:\n      property: note.status\n      direction: ASC\n    order: [file.name, note.status]\n    canvasBasesEdgeMode: wikilinks\n",
+        )
+        .unwrap();
+        let paths = VaultPaths::new(root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let report = evaluate_base_file(&paths, "board.base").expect("base eval should succeed");
+        let view = &report.views[0];
+        assert_eq!(view.rendered_as.as_deref(), Some("canvas"));
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        let canvas = view.canvas.as_ref().expect("a board");
+        let frames: Vec<&str> = canvas
+            .nodes
+            .iter()
+            .filter(|node| node.kind == crate::bases_canvas::CanvasNodeKind::Group)
+            .map(|node| node.title.as_str())
+            .collect();
+        assert_eq!(frames, ["doing", "todo"]);
+        assert_eq!(canvas.edges.len(), 1);
+        let plan = canvas
+            .nodes
+            .iter()
+            .find(|node| node.path.as_deref() == Some("Plan.md"))
+            .unwrap();
+        assert_eq!(canvas.edges[0].from, plan.id);
+        assert!(view
+            .rows
+            .iter()
+            .all(|row| row.cells.contains_key("file.links")));
     }
 
     #[test]
