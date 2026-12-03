@@ -37931,6 +37931,76 @@ fn canvas_views_draw_as_boards() {
 }
 
 #[test]
+fn canvas_views_pin_notes_and_draw_tasknotes_tasks() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    for directory in ["Tasks", "Notes", ".vulcan"] {
+        fs::create_dir_all(vault_root.join(directory)).expect("directory");
+    }
+    fs::write(
+        vault_root.join("Tasks/Write.md"),
+        "---\ntags: [task]\nstatus: in-progress\npriority: high\nblockedBy: [\"[[Research]]\"]\n---\n",
+    )
+    .expect("task");
+    fs::write(
+        vault_root.join("Tasks/Research.md"),
+        "---\ntags: [task]\nstatus: open\npriority: normal\ntitle: Do the research\n---\n",
+    )
+    .expect("task");
+    fs::write(vault_root.join("Notes/Pin.md"), "# Pin\n\n[[Write]]\n").expect("note");
+    fs::write(
+        vault_root.join("board.base"),
+        concat!(
+            "filters: 'file.inFolder(\"Tasks\")'\n",
+            "views:\n  - type: canvas-bases\n    name: Board\n    order: [note.status]\n",
+            "    canvasBasesEdgeMode: wikilinks\n",
+            "    canvasBasesManualNotePaths: [Notes/Pin.md, Tasks/Write.md, Notes/Missing.md]\n",
+            "    canvasBasesZones: [{origin: custom, id: done, label: Finished, action: completeTask}]\n",
+        ),
+    )
+    .expect("base");
+    run_scan(&vault_root);
+    let root = vault_root.to_str().expect("utf-8");
+    let run = |args: &[&str]| {
+        let output = cargo_vulcan_fixed_now()
+            .args(["--root", root])
+            .args(args)
+            .output()
+            .expect("vulcan runs");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).expect("utf-8")
+    };
+    let human = run(&["bases", "eval", "board.base"]);
+    // Status badges stand in for the status column.
+    assert!(
+        human.contains("- Write [In progress]\n- Do the research [Open]\n"),
+        "{human}"
+    );
+    assert!(
+        human.contains("Pinned notes (1)\n  - Pin [pinned]\nFinished (0) [zone]\n"),
+        "{human}"
+    );
+    assert!(human.contains("  Pin → Write\n"), "{human}");
+    assert!(
+        human.contains("  Do the research → Write (blocks)\n"),
+        "{human}"
+    );
+    let json: Value =
+        serde_json::from_str(&run(&["--output", "json", "bases", "eval", "board.base"]))
+            .expect("json");
+    let nodes = json["views"][0]["canvas"]["nodes"]
+        .as_array()
+        .expect("nodes");
+    let write = nodes
+        .iter()
+        .find(|node| node["path"] == "Tasks/Write.md")
+        .expect("task card");
+    assert_eq!(write["task"]["badges"][0]["label"], "In progress");
+    assert_eq!(write["task"]["blocked"], true);
+    assert!(nodes.iter().all(|node| node["path"] != "Notes/Missing.md"));
+}
+
+#[test]
 fn calendar_views_draw_as_calendars() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
     let vault_root = temp_dir.path().join("vault");

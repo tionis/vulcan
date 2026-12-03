@@ -8,6 +8,11 @@
 
 use crate::bases::BasesRow;
 use crate::bases_charts::value_text;
+use crate::config::TaskNotesConfig;
+use crate::tasknotes::{
+    extract_tasknote, parse_tasknote_time_entries, tasknotes_status_definition,
+};
+use jiff::civil::Date;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -66,6 +71,91 @@ pub struct CanvasNode {
     /// Whether the position came from the view rather than the layout.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stored: bool,
+    /// A card pinned to the board (`canvasBasesManualNotePaths`) rather
+    /// than one of the view's rows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    /// A frame that is an assignment zone (`canvasBasesZones`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub zone: bool,
+    /// A zone's colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone_color: Option<String>,
+    /// A `TaskNotes` task card's status, badges, and state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<CanvasTaskCard>,
+}
+
+/// What a `TaskNotes` task badge shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TaskBadgeKind {
+    ActiveTimeTracking,
+    Due,
+    HasSubtasks,
+    IsBlocked,
+    IsBlocking,
+    Priority,
+    Recurrence,
+    Scheduled,
+    Status,
+    TimeEstimate,
+    TotalTrackedTime,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BadgeTone {
+    Danger,
+    Muted,
+    Success,
+    Warning,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CanvasBadge {
+    pub kind: TaskBadgeKind,
+    pub label: String,
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<BadgeTone>,
+}
+
+/// A `TaskNotes` task as the plugin reads it for its cards and edges.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // the plugin's task card flags
+pub struct CanvasTask {
+    pub title: String,
+    pub status: CanvasBadge,
+    pub priority: CanvasBadge,
+    /// The detail badges, in the plugin's order.
+    pub badges: Vec<CanvasBadge>,
+    pub completed: bool,
+    pub archived: bool,
+    pub blocked: bool,
+    pub blocking: bool,
+    pub tracking: bool,
+    /// The notes this task depends on (`blockedBy`), resolved.
+    pub depends_on: Vec<String>,
+    /// The tasks its `projects` name, resolved.
+    pub parents: Vec<String>,
+}
+
+/// What a task card shows: the badges for the properties the view shows
+/// (status and priority first) and the task's state.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::struct_excessive_bools)] // the plugin's task card flags
+pub struct CanvasTaskCard {
+    pub badges: Vec<CanvasBadge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_color: Option<String>,
+    pub completed: bool,
+    pub archived: bool,
+    pub blocked: bool,
+    pub blocking: bool,
+    pub tracking: bool,
 }
 
 /// A link from one card to another.
@@ -90,8 +180,16 @@ pub struct CanvasViewContext<'a> {
     pub view_name: Option<&'a str>,
     pub config: &'a Map<String, Value>,
     pub columns: &'a [String],
-    pub grouped: bool,
+    /// The property the view groups by.
+    pub group_by: Option<&'a str>,
     pub display_name: &'a dyn Fn(&str) -> String,
+    /// The pinned notes that are not among the rows, as rows (see
+    /// [`pinned_note_paths`]).
+    pub pinned: &'a [BasesRow],
+    /// `TaskNotes` tasks by path (see [`canvas_tasks`]); empty when the view
+    /// turns `TaskNotes` off.
+    pub tasks: &'a HashMap<String, CanvasTask>,
+    pub tasknotes: &'a TaskNotesConfig,
 }
 
 /// Whether a view type is a Canvas Bases board.
@@ -152,6 +250,410 @@ fn edge_properties(config: &Map<String, Value>) -> Vec<String> {
             }
         })
         .collect()
+}
+
+/// `canvasBasesManualNotePaths`: a list, or text split on commas and
+/// newlines, trimmed and without repeats.
+#[must_use]
+pub fn pinned_note_paths(config: &Map<String, Value>) -> Vec<String> {
+    let paths: Vec<&str> = match config.get("canvasBasesManualNotePaths") {
+        Some(Value::String(text)) => text.split([',', '\n']).collect(),
+        Some(Value::Array(paths)) => paths.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    let mut seen = HashSet::new();
+    paths
+        .into_iter()
+        .map(str::trim)
+        .filter(|path| !path.is_empty() && seen.insert(*path))
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+fn config_flag(config: &Map<String, Value>, key: &str, default: bool) -> bool {
+    match config.get(key) {
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::String(text)) => match text.trim() {
+            "true" => true,
+            "false" => false,
+            _ => default,
+        },
+        _ => default,
+    }
+}
+
+/// Whether the view reads `TaskNotes` tasks: `canvasBasesTaskNotesMode` is
+/// `auto` unless set to `off`.
+#[must_use]
+pub fn tasknotes_on(config: &Map<String, Value>) -> bool {
+    config
+        .get("canvasBasesTaskNotesMode")
+        .and_then(Value::as_str)
+        .is_none_or(|mode| mode != "off")
+}
+
+/// `canvasBasesTaskNotesRelationships`: `none`, `dependencies` (the
+/// default), or `all`.
+fn task_relationships(config: &Map<String, Value>) -> &str {
+    match config
+        .get("canvasBasesTaskNotesRelationships")
+        .and_then(Value::as_str)
+    {
+        Some(mode @ ("none" | "all")) => mode,
+        _ => "dependencies",
+    }
+}
+
+/// A note the `TaskNotes` model reads.
+pub struct TaskSource<'a> {
+    pub path: &'a str,
+    pub file_name: &'a str,
+    pub frontmatter: &'a Value,
+}
+
+fn format_minutes(minutes: i64) -> String {
+    if minutes < 60 {
+        return format!("{minutes}m");
+    }
+    let (hours, rest) = (minutes / 60, minutes % 60);
+    if rest == 0 {
+        format!("{hours}h")
+    } else {
+        format!("{hours}h {rest}m")
+    }
+}
+
+fn badge(kind: TaskBadgeKind, label: &str, value: String, tone: Option<BadgeTone>) -> CanvasBadge {
+    CanvasBadge {
+        kind,
+        label: label.to_string(),
+        value,
+        color: None,
+        tone,
+    }
+}
+
+/// The vault's `TaskNotes` tasks as the plugin's task cards read them: status
+/// and priority from the configured catalogue, detail badges, blocked and
+/// blocking state from dependencies on incomplete notes, and the
+/// dependencies and parent tasks relationship edges come from. `resolve`
+/// finds the note a link written in a note names.
+#[must_use]
+#[allow(clippy::too_many_lines)] // the plugin's task card, field by field
+pub fn canvas_tasks<'a>(
+    config: &TaskNotesConfig,
+    notes: impl Iterator<Item = TaskSource<'a>>,
+    resolve: &dyn Fn(&str, &str) -> Option<String>,
+    today: Date,
+    now_ms: i64,
+) -> HashMap<String, CanvasTask> {
+    let mut indexed = Vec::new();
+    for note in notes {
+        if let Some(task) = extract_tasknote(note.path, note.file_name, note.frontmatter, config) {
+            indexed.push((note.path.to_string(), task));
+        }
+    }
+    let status_completed = |status: &str| {
+        tasknotes_status_definition(config, status).is_some_and(|status| status.is_completed)
+    };
+    let completed: HashMap<&str, bool> = indexed
+        .iter()
+        .map(|(path, task)| {
+            (
+                path.as_str(),
+                status_completed(&task.status) || task.completed_date.is_some(),
+            )
+        })
+        .collect();
+    let references = |path: &str, values: Vec<&str>| -> Vec<String> {
+        let mut seen = HashSet::new();
+        values
+            .into_iter()
+            .map(crate::tasknotes_calendar::link_path)
+            .filter(|target| !target.is_empty())
+            .filter_map(|target| resolve(path, &target))
+            .filter(|target| seen.insert(target.clone()))
+            .collect()
+    };
+    let mut tasks: HashMap<String, CanvasTask> = HashMap::new();
+    let mut blocking = HashSet::new();
+    let mut with_subtasks = HashSet::new();
+    for (path, task) in &indexed {
+        let uids: Vec<&str> = task
+            .blocked_by
+            .iter()
+            .filter_map(|entry| match entry {
+                Value::String(uid) => Some(uid.as_str()),
+                Value::Object(entry) => entry.get("uid").and_then(Value::as_str),
+                _ => None,
+            })
+            .collect();
+        let depends_on = references(path, uids);
+        let parents: Vec<String> =
+            references(path, task.projects.iter().map(String::as_str).collect())
+                .into_iter()
+                .filter(|parent| completed.contains_key(parent.as_str()))
+                .collect();
+        // Only an incomplete dependency blocks.
+        let active: Vec<&String> = depends_on
+            .iter()
+            .filter(|dependency| !completed.get(dependency.as_str()).copied().unwrap_or(false))
+            .collect();
+        for dependency in &active {
+            blocking.insert((*dependency).clone());
+        }
+        with_subtasks.extend(parents.iter().cloned());
+        let status = tasknotes_status_definition(config, &task.status);
+        let priority = config
+            .priorities
+            .iter()
+            .find(|priority| priority.value.eq_ignore_ascii_case(&task.priority));
+        let entries = parse_tasknote_time_entries(&task.time_entries, now_ms);
+        let tracking = entries.iter().any(|entry| entry.is_active);
+        let tracked: i64 = entries
+            .iter()
+            .filter(|entry| !entry.is_active)
+            .map(|entry| entry.duration_minutes)
+            .sum();
+        let mut badges = Vec::new();
+        if tracking {
+            badges.push(badge(
+                TaskBadgeKind::ActiveTimeTracking,
+                "Tracking",
+                "Active".into(),
+                Some(BadgeTone::Success),
+            ));
+        }
+        if let Some(due) = &task.due {
+            let past = due.parse::<Date>().is_ok_and(|due| due < today);
+            badges.push(badge(
+                TaskBadgeKind::Due,
+                "Due",
+                due.clone(),
+                past.then_some(BadgeTone::Danger),
+            ));
+        }
+        if let Some(scheduled) = &task.scheduled {
+            badges.push(badge(
+                TaskBadgeKind::Scheduled,
+                "Scheduled",
+                scheduled.clone(),
+                None,
+            ));
+        }
+        if task.recurrence.is_some() {
+            badges.push(badge(
+                TaskBadgeKind::Recurrence,
+                "Repeats",
+                "Recurring".into(),
+                Some(BadgeTone::Muted),
+            ));
+        }
+        if !active.is_empty() {
+            badges.push(badge(
+                TaskBadgeKind::IsBlocked,
+                "Blocked",
+                "Blocked".into(),
+                Some(BadgeTone::Warning),
+            ));
+        }
+        if let Some(estimate) = task.time_estimate.filter(|estimate| *estimate > 0.0) {
+            #[allow(clippy::cast_possible_truncation)]
+            badges.push(badge(
+                TaskBadgeKind::TimeEstimate,
+                "Estimate",
+                format_minutes(estimate.round() as i64),
+                None,
+            ));
+        }
+        if tracked > 0 {
+            badges.push(badge(
+                TaskBadgeKind::TotalTrackedTime,
+                "Tracked",
+                format_minutes(tracked),
+                None,
+            ));
+        }
+        let is_completed = completed.get(path.as_str()).copied().unwrap_or(false);
+        tasks.insert(
+            path.clone(),
+            CanvasTask {
+                title: task.title.clone(),
+                status: CanvasBadge {
+                    kind: TaskBadgeKind::Status,
+                    label: status
+                        .map_or_else(|| task.status.clone(), |status| status.label.clone()),
+                    value: task.status.clone(),
+                    color: status.map(|status| status.color.clone()),
+                    tone: status
+                        .filter(|status| status.is_completed)
+                        .map(|_| BadgeTone::Success),
+                },
+                priority: CanvasBadge {
+                    kind: TaskBadgeKind::Priority,
+                    label: priority
+                        .map_or_else(|| task.priority.clone(), |priority| priority.label.clone()),
+                    value: task.priority.clone(),
+                    color: priority.map(|priority| priority.color.clone()),
+                    tone: None,
+                },
+                badges,
+                completed: is_completed,
+                archived: task.archived,
+                blocked: !active.is_empty(),
+                blocking: false,
+                tracking,
+                depends_on,
+                parents,
+            },
+        );
+    }
+    // Blocking and subtask badges follow the blocked and subtask ones.
+    for (path, task) in &mut tasks {
+        if blocking.contains(path) && !task.completed {
+            task.blocking = true;
+            let at = task
+                .badges
+                .iter()
+                .position(|badge| {
+                    matches!(
+                        badge.kind,
+                        TaskBadgeKind::TimeEstimate | TaskBadgeKind::TotalTrackedTime
+                    )
+                })
+                .unwrap_or(task.badges.len());
+            task.badges.insert(
+                at,
+                badge(
+                    TaskBadgeKind::IsBlocking,
+                    "Blocking",
+                    "Blocking".into(),
+                    Some(BadgeTone::Warning),
+                ),
+            );
+        }
+        if with_subtasks.contains(path) {
+            let at = task
+                .badges
+                .iter()
+                .position(|badge| {
+                    matches!(
+                        badge.kind,
+                        TaskBadgeKind::TimeEstimate | TaskBadgeKind::TotalTrackedTime
+                    )
+                })
+                .unwrap_or(task.badges.len());
+            task.badges.insert(
+                at,
+                badge(
+                    TaskBadgeKind::HasSubtasks,
+                    "Subtasks",
+                    "Subtasks".into(),
+                    Some(BadgeTone::Muted),
+                ),
+            );
+        }
+    }
+    tasks
+}
+
+/// The task badge a column shows: a property `TaskNotes` maps a task field
+/// to, compared as the plugin does (without `note.`, case, or punctuation).
+fn column_task_kind(config: &TaskNotesConfig, column: &str) -> Option<TaskBadgeKind> {
+    let normalize = |id: &str| -> String {
+        let id = id.trim();
+        let lower = id.to_lowercase();
+        let id = ["note.", "task.", "properties."]
+            .iter()
+            .find_map(|prefix| lower.strip_prefix(prefix))
+            .unwrap_or(&lower);
+        id.chars().filter(char::is_ascii_alphanumeric).collect()
+    };
+    let column = normalize(column);
+    let mapping = &config.field_mapping;
+    [
+        (&mapping.status, TaskBadgeKind::Status),
+        (&mapping.priority, TaskBadgeKind::Priority),
+        (&mapping.due, TaskBadgeKind::Due),
+        (&mapping.scheduled, TaskBadgeKind::Scheduled),
+        (&mapping.recurrence, TaskBadgeKind::Recurrence),
+        (&mapping.blocked_by, TaskBadgeKind::IsBlocked),
+        (&mapping.time_estimate, TaskBadgeKind::TimeEstimate),
+        (&mapping.time_entries, TaskBadgeKind::TotalTrackedTime),
+    ]
+    .into_iter()
+    .find(|(key, _)| normalize(key) == column)
+    .map(|(_, kind)| kind)
+}
+
+/// `canvasBasesZones`: (`bases` zones by property and value, `custom`
+/// zones by id), each with its colour.
+struct Zones {
+    bases: Vec<(String, String, Option<String>)>,
+    custom: Vec<(String, String, Option<String>)>,
+}
+
+fn zones(config: &Map<String, Value>) -> Zones {
+    let mut zones = Zones {
+        bases: Vec::new(),
+        custom: Vec::new(),
+    };
+    let Some(Value::Array(entries)) = config.get("canvasBasesZones") else {
+        return zones;
+    };
+    let mut seen = HashSet::new();
+    for entry in entries {
+        let Some(entry) = entry.as_object() else {
+            continue;
+        };
+        let text = |key: &str| entry.get(key).and_then(Value::as_str).map(str::trim);
+        let custom = text("origin") == Some("custom");
+        let id = text("id").unwrap_or("");
+        if custom && id.is_empty() {
+            continue;
+        }
+        let property = text("property").map_or_else(String::new, |property| {
+            if property.is_empty()
+                || ["note.", "file.", "formula.", "task."]
+                    .iter()
+                    .any(|prefix| property.to_lowercase().starts_with(prefix))
+            {
+                property.to_string()
+            } else {
+                format!("note.{property}")
+            }
+        });
+        let value = match entry.get("value") {
+            Some(Value::String(text)) => Some(text.clone()),
+            Some(Value::Number(number)) => Some(number.to_string()),
+            Some(Value::Bool(flag)) => Some(flag.to_string()),
+            None | Some(Value::Null) => Some(String::new()),
+            Some(_) => None,
+        };
+        // A zone that sets a property needs one and a value.
+        let action = text("action").unwrap_or("setProperty");
+        let sets = !custom || !matches!(action, "completeTask" | "uncompleteTask" | "archiveTask");
+        if sets && (property.is_empty() || value.is_none()) {
+            continue;
+        }
+        let value = value.unwrap_or_default();
+        let color = text("color").filter(|color| {
+            color.len() == 7
+                && color.starts_with('#')
+                && color[1..].chars().all(|c| c.is_ascii_hexdigit())
+        });
+        let color = color.map(str::to_lowercase);
+        if custom {
+            if seen.insert(format!("custom\0{id}")) {
+                let label = text("label").filter(|label| !label.is_empty());
+                let label = label.unwrap_or("Zone").to_string();
+                zones.custom.push((id.to_string(), label, color));
+            }
+        } else if seen.insert(format!("bases\0{property}\0{value}")) {
+            zones.bases.push((property, value, color));
+        }
+    }
+    zones
 }
 
 /// FNV-1a over UTF-16 code units, in base 36: the plugin's node id hash.
@@ -271,28 +773,32 @@ pub fn build_canvas(context: &CanvasViewContext<'_>, rows: &[BasesRow]) -> Bases
         .get("canvasBasesNodePositions")
         .and_then(Value::as_object);
     let view_name = context.view_name.unwrap_or("Canvas Bases");
+    let grouped = context.group_by.is_some();
+    let zones = zones(config);
+    let task_badges = tasknotes_on(config)
+        && config_flag(config, "canvasBasesTaskNotesShowBadges", true)
+        && !context.tasks.is_empty();
 
-    // Groups in row order.
-    let mut groups: Vec<(String, Vec<&BasesRow>)> = Vec::new();
+    // Groups in row order, each with its label and value.
+    let mut groups: Vec<(String, String, Vec<&BasesRow>)> = Vec::new();
     for row in rows {
-        let label = if context.grouped {
-            match &row.group_value {
-                None | Some(Value::Null) => "Empty".to_string(),
-                Some(value) => {
-                    let text = value_text(value);
-                    if text.is_empty() {
-                        "Empty".to_string()
-                    } else {
-                        text
-                    }
-                }
-            }
+        let (label, value) = if grouped {
+            let value = match &row.group_value {
+                None | Some(Value::Null) => String::new(),
+                Some(value) => value_text(value),
+            };
+            let label = if value.is_empty() {
+                "Empty".to_string()
+            } else {
+                value.clone()
+            };
+            (label, value)
         } else {
-            "All notes".to_string()
+            ("All notes".to_string(), String::new())
         };
-        match groups.iter_mut().find(|(name, _)| *name == label) {
-            Some((_, members)) => members.push(row),
-            None => groups.push((label, vec![row])),
+        match groups.iter_mut().find(|(name, _, _)| *name == label) {
+            Some((_, _, members)) => members.push(row),
+            None => groups.push((label, value, vec![row])),
         }
     }
 
@@ -306,32 +812,103 @@ pub fn build_canvas(context: &CanvasViewContext<'_>, rows: &[BasesRow]) -> Bases
             )
         })
         .collect();
-    let card = |row: &BasesRow, x: f64, y: f64| CanvasNode {
-        id: node_id("file", &row.document_path),
-        kind: CanvasNodeKind::File,
-        path: Some(row.document_path.clone()),
-        title: row.file_name.clone(),
+    let kinds: Vec<Option<TaskBadgeKind>> = properties
+        .iter()
+        .map(|column| column_task_kind(context.tasknotes, column))
+        .collect();
+    let card = |row: &BasesRow, x: f64, y: f64, pinned: bool| {
+        let task = task_badges
+            .then(|| context.tasks.get(&row.document_path))
+            .flatten();
+        // A task card shows the badges of the task properties the view
+        // shows, in their place, and the tracking badge always.
+        let task_card = task.map(|task| {
+            let shown = |kind: TaskBadgeKind| kinds.contains(&Some(kind));
+            let mut badges = Vec::new();
+            if shown(TaskBadgeKind::Status) {
+                badges.push(task.status.clone());
+            }
+            if shown(TaskBadgeKind::Priority) {
+                badges.push(task.priority.clone());
+            }
+            badges.extend(
+                task.badges
+                    .iter()
+                    .filter(|badge| {
+                        badge.kind == TaskBadgeKind::ActiveTimeTracking || shown(badge.kind)
+                    })
+                    .cloned(),
+            );
+            CanvasTaskCard {
+                badges,
+                status_color: task.status.color.clone(),
+                completed: task.completed,
+                archived: task.archived,
+                blocked: task.blocked,
+                blocking: task.blocking,
+                tracking: task.tracking,
+            }
+        });
+        let rendered: HashSet<TaskBadgeKind> = task_card
+            .iter()
+            .flat_map(|card| card.badges.iter().map(|badge| badge.kind))
+            .collect();
+        CanvasNode {
+            id: node_id("file", &row.document_path),
+            kind: CanvasNodeKind::File,
+            path: Some(row.document_path.clone()),
+            title: task.map_or_else(|| row.file_name.clone(), |task| task.title.clone()),
+            x,
+            y,
+            width,
+            height,
+            color: None,
+            // Pinned cards show no properties.
+            properties: if pinned {
+                Vec::new()
+            } else {
+                properties
+                    .iter()
+                    .zip(&kinds)
+                    .filter(|(_, kind)| !kind.is_some_and(|kind| rendered.contains(&kind)))
+                    .map(|(key, _)| {
+                        let text = value_text(&row_value(row, key));
+                        CanvasProperty {
+                            name: (context.display_name)(key),
+                            value: if text.is_empty() {
+                                "Empty".to_string()
+                            } else {
+                                text
+                            },
+                        }
+                    })
+                    .collect()
+            },
+            count: None,
+            stored: false,
+            pinned,
+            zone: false,
+            zone_color: None,
+            task: task_card,
+        }
+    };
+    let frame = |id: String, title: String, x: f64, y: f64, size: (f64, f64)| CanvasNode {
+        id,
+        kind: CanvasNodeKind::Group,
+        path: None,
+        title,
         x,
         y,
-        width,
-        height,
+        width: size.0,
+        height: size.1,
         color: None,
-        properties: properties
-            .iter()
-            .map(|key| {
-                let text = value_text(&row_value(row, key));
-                CanvasProperty {
-                    name: (context.display_name)(key),
-                    value: if text.is_empty() {
-                        "Empty".to_string()
-                    } else {
-                        text
-                    },
-                }
-            })
-            .collect(),
+        properties: Vec::new(),
         count: None,
         stored: false,
+        pinned: false,
+        zone: false,
+        zone_color: None,
+        task: None,
     };
     let frame_size = |columns: usize, rows: usize| {
         #[allow(clippy::cast_precision_loss)]
@@ -344,9 +921,9 @@ pub fn build_canvas(context: &CanvasViewContext<'_>, rows: &[BasesRow]) -> Bases
 
     let mut frames = Vec::new();
     let mut cards = Vec::new();
-    if context.grouped && layout != "grid" {
+    if grouped && layout != "grid" {
         let mut y = 0.0;
-        for (index, (label, members)) in groups.iter().enumerate() {
+        for (index, (label, value, members)) in groups.iter().enumerate() {
             let (columns, frame_x, frame_y) = if layout == "rows" {
                 (GRID_COLUMNS.min(members.len()).max(1), 0.0, y)
             } else {
@@ -355,26 +932,27 @@ pub fn build_canvas(context: &CanvasViewContext<'_>, rows: &[BasesRow]) -> Bases
                 (1, x, 0.0)
             };
             let card_rows = members.len().div_ceil(columns);
-            let (frame_width, frame_height) = frame_size(columns, card_rows);
             if layout == "rows" {
                 // The plugin steps by a four-column frame's height.
                 let (_, step) = frame_size(GRID_COLUMNS, members.len().div_ceil(GRID_COLUMNS));
                 y += step + GROUP_GAP;
             }
-            frames.push(CanvasNode {
-                id: node_id("group", &format!("{view_name}:{label}")),
-                kind: CanvasNodeKind::Group,
-                path: None,
-                title: label.clone(),
-                x: frame_x,
-                y: frame_y,
-                width: frame_width,
-                height: frame_height,
-                color: None,
-                properties: Vec::new(),
-                count: Some(members.len()),
-                stored: false,
-            });
+            let mut node = frame(
+                node_id("group", &format!("{view_name}:{label}")),
+                label.clone(),
+                frame_x,
+                frame_y,
+                frame_size(columns, card_rows),
+            );
+            node.count = Some(members.len());
+            // A group is a zone when one names its property and value.
+            if let Some((_, _, color)) = zones.bases.iter().find(|(property, zone_value, _)| {
+                Some(property.as_str()) == context.group_by && zone_value == value
+            }) {
+                node.zone = true;
+                node.zone_color.clone_from(color);
+            }
+            frames.push(node);
             for (position, row) in members.iter().enumerate() {
                 #[allow(clippy::cast_precision_loss)]
                 let (column, line) = ((position % columns) as f64, (position / columns) as f64);
@@ -382,13 +960,14 @@ pub fn build_canvas(context: &CanvasViewContext<'_>, rows: &[BasesRow]) -> Bases
                     row,
                     frame_x + PADDING + column * (width + GAP),
                     frame_y + HEADER + PADDING + line * (height + GAP),
+                    false,
                 ));
             }
         }
     } else {
         let members: Vec<&BasesRow> = groups
             .iter()
-            .flat_map(|(_, rows)| rows.iter().copied())
+            .flat_map(|(_, _, rows)| rows.iter().copied())
             .collect();
         let count = members.len();
         let columns = match layout {
@@ -408,68 +987,116 @@ pub fn build_canvas(context: &CanvasViewContext<'_>, rows: &[BasesRow]) -> Bases
         for (position, row) in members.iter().enumerate() {
             #[allow(clippy::cast_precision_loss)]
             let (column, line) = ((position % columns) as f64, (position / columns) as f64);
-            cards.push(card(row, column * (width + GAP), line * (height + GAP)));
+            cards.push(card(
+                row,
+                column * (width + GAP),
+                line * (height + GAP),
+                false,
+            ));
         }
     }
 
-    // Manual frames and text cards go below, at the left edge.
-    let mut extra = Vec::new();
-    if let Some(Value::Array(manual)) = config.get("canvasBasesManualGroups") {
-        for group in manual {
-            let Some(id) = group.get("id").and_then(Value::as_str) else {
-                continue;
-            };
-            let label = group.get("label").and_then(Value::as_str).unwrap_or(id);
-            let (frame_width, frame_height) = frame_size(1, 1);
-            extra.push(CanvasNode {
-                id: node_id("manual-group", id),
-                kind: CanvasNodeKind::Group,
-                path: None,
-                title: label.to_string(),
-                x: 0.0,
-                y: 0.0,
-                width: frame_width,
-                height: frame_height,
-                color: None,
-                properties: Vec::new(),
-                count: Some(0),
-                stored: false,
-            });
+    // Below the board, at its left edge: manual frames (a "Pinned notes"
+    // frame when notes are pinned and the view lists none, then custom
+    // zones), the pinned cards in the first of them, then text cards.
+    let below = |nodes: &[&CanvasNode]| {
+        if nodes.is_empty() {
+            return (0.0, 0.0);
+        }
+        let left = nodes
+            .iter()
+            .map(|node| node.x)
+            .fold(f64::INFINITY, f64::min);
+        let bottom = nodes
+            .iter()
+            .map(|node| node.y + node.height)
+            .fold(f64::NEG_INFINITY, f64::max);
+        (left, bottom + GROUP_GAP)
+    };
+    let mut manual: Vec<(String, String)> = Vec::new();
+    match config.get("canvasBasesManualGroups") {
+        Some(Value::Array(groups)) => {
+            for group in groups {
+                let Some(id) = group.get("id").and_then(Value::as_str).map(str::trim) else {
+                    continue;
+                };
+                if id.is_empty() || manual.iter().any(|(seen, _)| seen == id) {
+                    continue;
+                }
+                let label = group
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|label| !label.is_empty())
+                    .unwrap_or("Pinned notes");
+                manual.push((id.to_string(), label.to_string()));
+            }
+        }
+        _ if !context.pinned.is_empty() => {
+            manual.push(("pinned".to_string(), "Pinned notes".to_string()));
+        }
+        _ => {}
+    }
+    for (id, label, _) in &zones.custom {
+        match manual.iter_mut().find(|(seen, _)| seen == id) {
+            Some(group) => group.1.clone_from(label),
+            None => manual.push((id.clone(), label.clone())),
         }
     }
+    let data: Vec<&CanvasNode> = frames.iter().chain(&cards).collect();
+    let origin = below(&data);
+    let manual_size = (
+        (width + 2.0 * PADDING).max(320.0),
+        HEADER + 2.0 * PADDING + height + GAP,
+    );
+    let mut extra = Vec::new();
+    for (index, (id, label)) in manual.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let y = origin.1 + index as f64 * (manual_size.1 + GROUP_GAP);
+        let mut node = frame(
+            node_id("manual-group", id),
+            label.clone(),
+            origin.0,
+            y,
+            manual_size,
+        );
+        if let Some((_, _, color)) = zones.custom.iter().find(|(zone, _, _)| zone == id) {
+            node.zone = true;
+            node.zone_color.clone_from(color);
+        }
+        extra.push(node);
+    }
+    let pinned_origin = extra.first().map_or(origin, |first| {
+        (first.x + PADDING, first.y + HEADER + PADDING)
+    });
+    for (index, row) in context.pinned.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let y = pinned_origin.1 + index as f64 * (height + GAP);
+        extra.push(card(row, pinned_origin.0, y, true));
+    }
+    let laid: Vec<&CanvasNode> = frames.iter().chain(&cards).chain(&extra).collect();
+    let text_origin = below(&laid);
     if let Some(Value::Array(texts)) = config.get("canvasBasesTextCards") {
+        let mut index = 0.0;
         for text in texts {
             let Some(id) = text.get("id").and_then(Value::as_str) else {
                 continue;
             };
-            extra.push(CanvasNode {
-                id: node_id("text", id),
-                kind: CanvasNodeKind::Text,
-                path: None,
-                title: text
-                    .get("text")
+            let (text_width, text_height) = (width.max(220.0), height.max(120.0));
+            let mut node = frame(
+                node_id("text", id),
+                text.get("text")
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string(),
-                x: 0.0,
-                y: 0.0,
-                width: width.max(220.0),
-                height: height.max(120.0),
-                color: None,
-                properties: Vec::new(),
-                count: None,
-                stored: false,
-            });
+                text_origin.0,
+                text_origin.1 + index * (text_height + GAP),
+                (text_width, text_height),
+            );
+            node.kind = CanvasNodeKind::Text;
+            extra.push(node);
+            index += 1.0;
         }
-    }
-    let mut bottom = frames
-        .iter()
-        .chain(&cards)
-        .map(|node| node.y + node.height)
-        .fold(0.0_f64, f64::max);
-    for node in &mut extra {
-        node.y = bottom + GROUP_GAP;
-        bottom = node.y + node.height;
     }
 
     let mut nodes: Vec<CanvasNode> = frames.into_iter().chain(cards).chain(extra).collect();
@@ -494,16 +1121,93 @@ pub fn build_canvas(context: &CanvasViewContext<'_>, rows: &[BasesRow]) -> Bases
             node.color = node_color(stored.get("color"));
         }
     }
+    // A manual frame counts the cards inside it.
+    let centres: Vec<(f64, f64)> = nodes
+        .iter()
+        .filter(|node| node.kind == CanvasNodeKind::File)
+        .map(|node| (node.x + node.width / 2.0, node.y + node.height / 2.0))
+        .collect();
+    for node in &mut nodes {
+        if node.kind == CanvasNodeKind::Group && node.count.is_none() {
+            node.count = Some(
+                centres
+                    .iter()
+                    .filter(|(x, y)| {
+                        node.x <= *x
+                            && *x <= node.x + node.width
+                            && node.y <= *y
+                            && *y <= node.y + node.height
+                    })
+                    .count(),
+            );
+        }
+    }
     // Groups behind cards.
     nodes.sort_by_key(|node| node.kind != CanvasNodeKind::Group);
 
-    let edges = canvas_edges(config, rows);
+    let mut edges = canvas_edges(config, rows, context.pinned);
+    let mut seen: HashSet<(String, String, Option<String>)> = edges
+        .iter()
+        .map(|edge| (edge.from.clone(), edge.to.clone(), edge.label.clone()))
+        .collect();
+    for edge in task_edges(context, rows) {
+        if seen.insert((edge.from.clone(), edge.to.clone(), edge.label.clone())) {
+            edges.push(edge);
+        }
+    }
     BasesCanvas { nodes, edges }
+}
+
+/// `TaskNotes` relationship edges between the board's cards: from each
+/// dependency to the task it blocks, and with `all` from a subtask to its
+/// parent task.
+fn task_edges(context: &CanvasViewContext<'_>, rows: &[BasesRow]) -> Vec<CanvasEdge> {
+    let mode = task_relationships(context.config);
+    if mode == "none" || !tasknotes_on(context.config) {
+        return Vec::new();
+    }
+    let visible: HashSet<&str> = rows
+        .iter()
+        .chain(context.pinned)
+        .map(|row| row.document_path.as_str())
+        .collect();
+    let mut edges = Vec::new();
+    for row in rows.iter().chain(context.pinned) {
+        let Some(task) = context.tasks.get(&row.document_path) else {
+            continue;
+        };
+        let path = row.document_path.as_str();
+        for dependency in &task.depends_on {
+            if dependency != path && visible.contains(dependency.as_str()) {
+                edges.push(CanvasEdge {
+                    from: node_id("file", dependency),
+                    to: node_id("file", path),
+                    label: Some("blocks".to_string()),
+                });
+            }
+        }
+        if mode == "all" {
+            for parent in &task.parents {
+                if parent != path && visible.contains(parent.as_str()) {
+                    edges.push(CanvasEdge {
+                        from: node_id("file", path),
+                        to: node_id("file", parent),
+                        label: Some("subtask".to_string()),
+                    });
+                }
+            }
+        }
+    }
+    edges
 }
 
 /// Edges between the board's cards from links or link properties, one per
 /// source, target, and label; self-links are dropped.
-fn canvas_edges(config: &Map<String, Value>, rows: &[BasesRow]) -> Vec<CanvasEdge> {
+fn canvas_edges(
+    config: &Map<String, Value>,
+    rows: &[BasesRow],
+    pinned: &[BasesRow],
+) -> Vec<CanvasEdge> {
     let mode = edge_mode(config);
     if mode == "none" {
         return Vec::new();
@@ -511,7 +1215,7 @@ fn canvas_edges(config: &Map<String, Value>, rows: &[BasesRow]) -> Vec<CanvasEdg
     // A link target names a card by path or by file name.
     let mut by_name: HashMap<String, Option<&str>> = HashMap::new();
     let mut by_path: HashMap<String, &str> = HashMap::new();
-    for row in rows {
+    for row in rows.iter().chain(pinned) {
         let path = row.document_path.trim_end_matches(".md").to_string();
         by_path.insert(path.to_lowercase(), &row.document_path);
         by_name
@@ -538,7 +1242,7 @@ fn canvas_edges(config: &Map<String, Value>, rows: &[BasesRow]) -> Vec<CanvasEdg
     }
     let mut seen = HashSet::new();
     let mut edges = Vec::new();
-    for row in rows {
+    for row in rows.iter().chain(pinned) {
         for (key, label) in &sources {
             for target in link_targets(&row_value(row, key)) {
                 let Some(target) = resolve(&target) else {
@@ -623,17 +1327,42 @@ pub fn render_canvas_svg(canvas: &BasesCanvas, href: &dyn Fn(&str) -> Option<Str
             .map_or_else(String::new, |color| format!(" style=\"stroke:{color}\""));
         let _ = write!(
             out,
-            "<g><rect x=\"{:.0}\" y=\"{:.0}\" width=\"{:.0}\" height=\"{:.0}\" rx=\"10\" class=\"cb-frame\" fill=\"#f6f6f6\" stroke=\"#ccc\"{stroke}/><text x=\"{:.0}\" y=\"{:.0}\" class=\"cb-title\" fill=\"#222\">{}</text><text x=\"{:.0}\" y=\"{:.0}\" text-anchor=\"end\" class=\"cb-muted\" fill=\"#666\">{}</text></g>",
-            node.x,
-            node.y,
-            node.width,
-            node.height,
+            "<g><rect x=\"{:.0}\" y=\"{:.0}\" width=\"{:.0}\" height=\"{:.0}\" rx=\"10\" class=\"cb-frame\" fill=\"#f6f6f6\" stroke=\"#ccc\"{stroke}/>",
+            node.x, node.y, node.width, node.height,
+        );
+        // A zone is tinted with its colour, or the accent colour.
+        let count = node.count.unwrap_or(0).to_string();
+        let count_x = node.x + node.width - PADDING;
+        if node.zone {
+            let tint = node
+                .zone_color
+                .as_deref()
+                .map_or_else(String::new, |color| {
+                    format!(" style=\"fill:{color};stroke:{color}\"")
+                });
+            let _ = write!(
+                out,
+                "<rect x=\"{:.0}\" y=\"{:.0}\" width=\"{:.0}\" height=\"{:.0}\" rx=\"10\" class=\"cb-zone\" fill=\"#7f6df2\" stroke=\"#7f6df2\" fill-opacity=\"0.12\" stroke-opacity=\"0.6\"{tint}/>",
+                node.x, node.y, node.width, node.height,
+            );
+            #[allow(clippy::cast_precision_loss)]
+            let right = count_x - 7.0 * count.chars().count() as f64 - 8.0;
+            pill(
+                &mut out,
+                right - pill_width("Zone"),
+                node.y + 27.0,
+                "Zone",
+                node.zone_color.as_deref(),
+                true,
+            );
+        }
+        let _ = write!(
+            out,
+            "<text x=\"{:.0}\" y=\"{:.0}\" class=\"cb-title\" fill=\"#222\">{}</text><text x=\"{count_x:.0}\" y=\"{:.0}\" text-anchor=\"end\" class=\"cb-muted\" fill=\"#666\">{count}</text></g>",
             node.x + PADDING,
             node.y + 27.0,
             escape(&clip(&node.title, 40)),
-            node.x + node.width - PADDING,
             node.y + 27.0,
-            node.count.unwrap_or(0)
         );
     }
     // Edges between the same two cards, either way, are spread apart.
@@ -706,25 +1435,53 @@ pub fn render_canvas_svg(canvas: &BasesCanvas, href: &dyn Fn(&str) -> Option<Str
         } else {
             "cb-card"
         };
-        let stroke = node.color.as_deref().map_or_else(String::new, |color| {
-            format!(" style=\"stroke:{color};stroke-width:3\"")
-        });
+        let task = node.task.as_ref();
+        // A tracked task's card is outlined green unless it has a colour.
+        let stroke = node
+            .color
+            .as_deref()
+            .or_else(|| task.filter(|task| task.tracking).map(|_| "#08b94e"))
+            .map_or_else(String::new, |color| {
+                format!(" style=\"stroke:{color};stroke-width:3\"")
+            });
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let chars = ((node.width - 24.0) / 7.0).max(4.0) as usize;
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let lines = ((node.height - 50.0) / 17.0).max(0.0) as usize;
         let mut body = format!(
             "<rect x=\"{:.0}\" y=\"{:.0}\" width=\"{:.0}\" height=\"{:.0}\" rx=\"8\" class=\"{class}\" fill=\"#fff\" stroke=\"#bbb\"{stroke}/>",
             node.x, node.y, node.width, node.height
         );
         let text_x = node.x + 12.0;
         if node.kind == CanvasNodeKind::File {
+            let title_chars = if node.pinned {
+                chars.saturating_sub(9)
+            } else {
+                chars
+            };
+            // A completed task's title is struck through.
+            let (title_class, title_style) = if task.is_some_and(|task| task.completed) {
+                (
+                    "cb-muted",
+                    " fill=\"#666\" font-weight=\"600\" text-decoration=\"line-through\"",
+                )
+            } else {
+                ("cb-title", " fill=\"#222\"")
+            };
             let _ = write!(
                 body,
-                "<text x=\"{text_x:.0}\" y=\"{:.0}\" class=\"cb-title\" fill=\"#222\">{}</text>",
+                "<text x=\"{text_x:.0}\" y=\"{:.0}\" class=\"{title_class}\"{title_style}>{}</text>",
                 node.y + 22.0,
-                escape(&clip(&node.title, chars))
+                escape(&clip(&node.title, title_chars))
             );
+            if node.pinned {
+                pill(
+                    &mut body,
+                    node.x + node.width - 12.0 - pill_width("Pinned"),
+                    node.y + 22.0,
+                    "Pinned",
+                    None,
+                    false,
+                );
+            }
             let path = node.path.as_deref().unwrap_or("");
             let _ = write!(
                     body,
@@ -732,9 +1489,39 @@ pub fn render_canvas_svg(canvas: &BasesCanvas, href: &dyn Fn(&str) -> Option<Str
                     node.y + 38.0,
                     escape(&clip(path, chars + 2))
                 );
+            // Task badges, wrapped, then the properties.
+            let mut top = node.y + 58.0;
+            if let Some(task) = task.filter(|task| !task.badges.is_empty()) {
+                let mut x = text_x;
+                for badge in &task.badges {
+                    let text = if badge.value == badge.label {
+                        badge.label.clone()
+                    } else {
+                        format!("{} {}", badge.label, badge.value)
+                    };
+                    let text = clip(&text, chars.saturating_sub(2));
+                    let width = pill_width(&text);
+                    if x > text_x && x + width > node.x + node.width - 12.0 {
+                        x = text_x;
+                        top += 20.0;
+                    }
+                    let color = badge.color.as_deref().unwrap_or(match badge.tone {
+                        Some(BadgeTone::Danger) => "#e93147",
+                        Some(BadgeTone::Muted) => "#999999",
+                        Some(BadgeTone::Success) => "#08b94e",
+                        Some(BadgeTone::Warning) => "#e0ac00",
+                        None => "#888888",
+                    });
+                    pill(&mut body, x, top, &text, Some(color), false);
+                    x += width + 5.0;
+                }
+                top += 22.0;
+            }
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let lines = ((node.y + node.height - top + 8.0) / 17.0).max(0.0) as usize;
             for (index, property) in node.properties.iter().take(lines).enumerate() {
                 #[allow(clippy::cast_precision_loss)]
-                let y = node.y + 58.0 + 17.0 * index as f64;
+                let y = top + 17.0 * index as f64;
                 let _ = write!(
                         body,
                         "<text x=\"{text_x:.0}\" y=\"{y:.0}\" font-size=\"12\"><tspan class=\"cb-muted\" fill=\"#666\">{}: </tspan><tspan class=\"cb-body\" fill=\"#222\">{}</tspan></text>",
@@ -750,6 +1537,8 @@ pub fn render_canvas_svg(canvas: &BasesCanvas, href: &dyn Fn(&str) -> Option<Str
                 None => out.push_str(&card),
             }
         } else {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let lines = ((node.height - 50.0) / 17.0).max(0.0) as usize;
             for (index, line) in node.title.lines().take(lines + 2).enumerate() {
                 #[allow(clippy::cast_precision_loss)]
                 let y = node.y + 24.0 + 17.0 * index as f64;
@@ -764,6 +1553,29 @@ pub fn render_canvas_svg(canvas: &BasesCanvas, href: &dyn Fn(&str) -> Option<Str
     }
     out.push_str("</svg></figure>");
     out
+}
+
+/// A pill's width for `text` at 11px.
+fn pill_width(text: &str) -> f64 {
+    #[allow(clippy::cast_precision_loss)]
+    let chars = text.chars().count() as f64;
+    chars * 6.2 + 16.0
+}
+
+/// A rounded badge with a coloured dot, its text's baseline at `y`.
+fn pill(out: &mut String, x: f64, y: f64, text: &str, color: Option<&str>, zone: bool) {
+    let width = pill_width(text);
+    let color = color.unwrap_or(if zone { "#7f6df2" } else { "#888888" });
+    let _ = write!(
+        out,
+        "<g class=\"cb-pill\"><rect x=\"{x:.0}\" y=\"{:.0}\" width=\"{width:.0}\" height=\"16\" rx=\"8\" fill=\"{color}\" fill-opacity=\"0.12\" stroke=\"{color}\" stroke-opacity=\"0.4\"/><circle cx=\"{:.0}\" cy=\"{:.0}\" r=\"3\" fill=\"{color}\"/><text x=\"{:.0}\" y=\"{:.0}\" font-size=\"11\" class=\"cb-body\" fill=\"#222\">{}</text></g>",
+        y - 12.0,
+        x + 7.0,
+        y - 4.0,
+        x + 13.0,
+        y,
+        escape(text)
+    );
 }
 
 /// An edge's ends: the facing sides' midpoints, left and right when the
@@ -813,10 +1625,27 @@ pub fn render_canvas_text(canvas: &BasesCanvas) -> String {
         .filter(|node| node.kind != CanvasNodeKind::Group)
         .collect();
     let write_card = |out: &mut String, node: &CanvasNode, indent: &str| {
-        let line = match node.kind {
+        let mut line = match node.kind {
             CanvasNodeKind::Text => format!("[text] {}", node.title.lines().next().unwrap_or("")),
             _ => node.title.clone(),
         };
+        if node.pinned {
+            line.push_str(" [pinned]");
+        }
+        if let Some(task) = &node.task {
+            if task.completed {
+                line.push_str(" [done]");
+            }
+            for badge in &task.badges {
+                if badge.value == badge.label
+                    || matches!(badge.kind, TaskBadgeKind::Status | TaskBadgeKind::Priority)
+                {
+                    let _ = write!(line, " [{}]", badge.label);
+                } else {
+                    let _ = write!(line, " [{}: {}]", badge.label, badge.value);
+                }
+            }
+        }
         let properties: Vec<String> = node
             .properties
             .iter()
@@ -830,7 +1659,8 @@ pub fn render_canvas_text(canvas: &BasesCanvas) -> String {
     };
     let mut placed = HashSet::new();
     for frame in &frames {
-        let _ = writeln!(out, "{} ({})", frame.title, frame.count.unwrap_or(0));
+        let zone = if frame.zone { " [zone]" } else { "" };
+        let _ = writeln!(out, "{} ({}){zone}", frame.title, frame.count.unwrap_or(0));
         for card in cards.iter().filter(|card| inside(frame, card)) {
             if placed.insert(card.id.as_str()) {
                 write_card(&mut out, card, "  ");
@@ -888,6 +1718,17 @@ mod tests {
     }
 
     fn board(config: &Value, columns: &[String], grouped: bool, rows: &[BasesRow]) -> BasesCanvas {
+        board_with(config, columns, grouped, rows, &[], &HashMap::new())
+    }
+
+    fn board_with(
+        config: &Value,
+        columns: &[String],
+        grouped: bool,
+        rows: &[BasesRow],
+        pinned: &[BasesRow],
+        tasks: &HashMap<String, CanvasTask>,
+    ) -> BasesCanvas {
         let Value::Object(config) = config else {
             panic!("config must be an object")
         };
@@ -897,8 +1738,11 @@ mod tests {
                 view_name: Some("Board"),
                 config,
                 columns,
-                grouped,
+                group_by: grouped.then_some("note.status"),
                 display_name: &display,
+                pinned,
+                tasks,
+                tasknotes: &TaskNotesConfig::default(),
             },
             rows,
         )
@@ -1005,10 +1849,15 @@ mod tests {
             .iter()
             .find(|node| node.kind == CanvasNodeKind::Group)
             .unwrap();
-        assert_eq!((group.title.as_str(), group.y), ("Later", 208.0));
+        // Manual frames hold one card and the gap below it.
+        assert_eq!(
+            (group.title.as_str(), group.y, group.width, group.height),
+            ("Later", 208.0, 356.0, 254.0)
+        );
+        assert_eq!(group.count, Some(0));
         assert_eq!(
             (text.y, text.width, text.height),
-            (208.0 + 238.0 + 48.0, 320.0, 160.0)
+            (208.0 + 254.0 + 48.0, 320.0, 160.0)
         );
         assert_eq!(text.id, node_id("text", "t1"));
     }
@@ -1062,5 +1911,281 @@ mod tests {
         // Stacked in one column, so the edges run bottom to top.
         let none = board(&json!({}), &[], false, &rows);
         assert!(none.edges.is_empty());
+    }
+
+    #[test]
+    fn pinned_notes_and_zones_join_the_board() {
+        assert_eq!(
+            pinned_note_paths(
+                json!({"canvasBasesManualNotePaths": "p.md, a.md\np.md,"})
+                    .as_object()
+                    .unwrap()
+            ),
+            ["p.md", "a.md"]
+        );
+        let rows = [
+            row("a.md", json!({}), Some(json!("todo"))),
+            row("b.md", json!({}), Some(json!("todo"))),
+            row("c.md", json!({}), Some(json!("doing"))),
+        ];
+        let pinned = [row("p.md", json!({"file.links": ["[[a]]"]}), None)];
+        let config = json!({
+            "canvasBasesEdgeMode": "wikilinks",
+            "canvasBasesZones": [
+                {"origin": "bases", "property": "status", "value": "todo", "color": "#FF0000"},
+                {"origin": "custom", "id": "review", "action": "completeTask", "color": "#00ff00"},
+                {"origin": "custom", "action": "completeTask"}
+            ]
+        });
+        let canvas = board_with(
+            &config,
+            &["note.status".to_string()],
+            true,
+            &rows,
+            &pinned,
+            &HashMap::new(),
+        );
+        let frame = |title: &str| {
+            canvas
+                .nodes
+                .iter()
+                .find(|node| node.kind == CanvasNodeKind::Group && node.title == title)
+                .unwrap_or_else(|| panic!("no frame {title}"))
+        };
+        assert!(frame("todo").zone);
+        assert_eq!(frame("todo").zone_color.as_deref(), Some("#ff0000"));
+        assert!(!frame("doing").zone);
+        // Below the tallest frame (414): the default pinned frame, then the
+        // custom zone, labelled "Zone" without a label of its own.
+        let pins = frame("Pinned notes");
+        assert_eq!((pins.x, pins.y, pins.count), (0.0, 462.0, Some(1)));
+        assert!(!pins.zone);
+        let review = frame("Zone");
+        assert_eq!((review.y, review.count), (462.0 + 254.0 + 48.0, Some(0)));
+        assert_eq!(review.zone_color.as_deref(), Some("#00ff00"));
+        let card = canvas
+            .nodes
+            .iter()
+            .find(|node| node.path.as_deref() == Some("p.md"))
+            .unwrap();
+        assert_eq!((card.x, card.y, card.pinned), (18.0, 522.0, true));
+        assert!(card.properties.is_empty());
+        assert_eq!(
+            canvas.edges,
+            [CanvasEdge {
+                from: node_id("file", "p.md"),
+                to: node_id("file", "a.md"),
+                label: None
+            }]
+        );
+        let text = render_canvas_text(&canvas);
+        assert!(text.starts_with("todo (2) [zone]\n"), "{text}");
+        assert!(
+            text.contains("Pinned notes (1)\n  - p [pinned]\nZone (0) [zone]\n"),
+            "{text}"
+        );
+        let svg = render_canvas_svg(&canvas, &|_| None);
+        assert_eq!(
+            svg.matches(">Zone</text>").count(),
+            3,
+            "two zone badges and a title: {svg}"
+        );
+        assert!(svg.contains(">Pinned</text>"), "{svg}");
+        assert!(
+            svg.contains("style=\"fill:#ff0000;stroke:#ff0000\""),
+            "{svg}"
+        );
+
+        // Listing manual frames replaces the default one.
+        let config = json!({"canvasBasesManualGroups": [{"id": "later", "label": " "}]});
+        let canvas = board_with(&config, &[], false, &rows[..1], &pinned, &HashMap::new());
+        let frames: Vec<&str> = canvas
+            .nodes
+            .iter()
+            .filter(|node| node.kind == CanvasNodeKind::Group)
+            .map(|node| node.title.as_str())
+            .collect();
+        assert_eq!(frames, ["Pinned notes"]);
+        assert_eq!(canvas.nodes[0].id, node_id("manual-group", "later"));
+    }
+
+    fn tasks() -> HashMap<String, CanvasTask> {
+        let notes = [
+            (
+                "t/a.md",
+                json!({"tags": ["task"], "status": "in-progress", "priority": "high",
+                "due": "2026-01-01", "blockedBy": ["[[b]]"], "projects": ["[[p]]"],
+                "timeEntries": [{"startTime": "2026-06-01T08:00:00Z"},
+                    {"startTime": "2026-05-01T08:00:00Z", "endTime": "2026-05-01T09:30:00Z"}]}),
+            ),
+            (
+                "t/b.md",
+                json!({"tags": ["task"], "status": "open", "priority": "normal",
+                "title": "Bee task", "timeEstimate": 45}),
+            ),
+            (
+                "t/p.md",
+                json!({"tags": ["task"], "status": "done", "priority": "low"}),
+            ),
+            (
+                "t/c.md",
+                json!({"tags": ["task"], "status": "open", "priority": "low",
+                "blockedBy": [{"uid": "[[p]]", "reltype": "FINISHTOSTART"}]}),
+            ),
+            ("notes/n.md", json!({"status": "open"})),
+        ];
+        let sources: Vec<(String, String, Value)> = notes
+            .iter()
+            .map(|(path, frontmatter)| {
+                let name = path.rsplit('/').next().unwrap().trim_end_matches(".md");
+                ((*path).to_string(), name.to_string(), frontmatter.clone())
+            })
+            .collect();
+        let resolve = |_: &str, target: &str| {
+            sources
+                .iter()
+                .find(|(_, name, _)| name == target)
+                .map(|(path, _, _)| path.clone())
+        };
+        canvas_tasks(
+            &TaskNotesConfig::default(),
+            sources.iter().map(|(path, name, frontmatter)| TaskSource {
+                path,
+                file_name: name,
+                frontmatter,
+            }),
+            &resolve,
+            Date::constant(2026, 6, 1),
+            1_780_311_600_000, // 2026-06-01T11:00:00Z
+        )
+    }
+
+    #[test]
+    fn tasknotes_tasks_read_state_from_the_vault() {
+        let tasks = tasks();
+        assert_eq!(tasks.len(), 4, "only task notes");
+        let a = &tasks["t/a.md"];
+        assert!(a.blocked && a.tracking && !a.completed);
+        assert_eq!(
+            (a.status.label.as_str(), a.status.color.as_deref()),
+            ("In progress", Some("#0066cc"))
+        );
+        assert_eq!(a.priority.label, "High");
+        let kinds: Vec<(TaskBadgeKind, &str, Option<BadgeTone>)> = a
+            .badges
+            .iter()
+            .map(|badge| (badge.kind, badge.value.as_str(), badge.tone))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (
+                    TaskBadgeKind::ActiveTimeTracking,
+                    "Active",
+                    Some(BadgeTone::Success)
+                ),
+                (TaskBadgeKind::Due, "2026-01-01", Some(BadgeTone::Danger)),
+                (
+                    TaskBadgeKind::IsBlocked,
+                    "Blocked",
+                    Some(BadgeTone::Warning)
+                ),
+                (TaskBadgeKind::TotalTrackedTime, "1h 30m", None),
+            ]
+        );
+        assert_eq!(a.depends_on, ["t/b.md"]);
+        assert_eq!(a.parents, ["t/p.md"]);
+        let b = &tasks["t/b.md"];
+        assert_eq!(b.title, "Bee task");
+        assert!(b.blocking && !b.blocked);
+        assert_eq!(
+            b.badges.iter().map(|badge| badge.kind).collect::<Vec<_>>(),
+            [TaskBadgeKind::IsBlocking, TaskBadgeKind::TimeEstimate]
+        );
+        assert_eq!(b.badges[1].value, "45m");
+        let p = &tasks["t/p.md"];
+        assert!(p.completed && !p.blocking);
+        assert_eq!(p.status.tone, Some(BadgeTone::Success));
+        assert_eq!(p.badges[0].kind, TaskBadgeKind::HasSubtasks);
+        // A completed dependency does not block.
+        assert!(!tasks["t/c.md"].blocked);
+    }
+
+    #[test]
+    fn tasknotes_cards_show_badges_in_place_of_their_properties() {
+        let tasks = tasks();
+        let rows = [
+            row(
+                "t/a.md",
+                json!({"note.status": "in-progress", "note.due": "2026-01-01", "note.other": "x"}),
+                None,
+            ),
+            row(
+                "t/b.md",
+                json!({"note.status": "open", "note.due": null, "note.other": "y"}),
+                None,
+            ),
+            row("t/p.md", json!({"note.status": "done"}), None),
+            row("notes/n.md", json!({"note.status": "open"}), None),
+        ];
+        let columns = [
+            "note.status".to_string(),
+            "note.due".to_string(),
+            "note.other".to_string(),
+        ];
+        let canvas = board_with(&json!({}), &columns, false, &rows, &[], &tasks);
+        let text = render_canvas_text(&canvas);
+        assert!(
+            text.starts_with(concat!(
+                "- a [In progress] [Tracking: Active] [Due: 2026-01-01] (other: x)\n",
+                "- Bee task [Open] (due: Empty, other: y)\n",
+                "- p [done] [Done] (due: Empty, other: Empty)\n",
+                "- n (status: open, due: Empty, other: Empty)\n",
+            )),
+            "{text}"
+        );
+        // Dependencies by default: the blocking task points at the blocked one.
+        assert!(
+            text.ends_with("Links:\n  Bee task → a (blocks)\n"),
+            "{text}"
+        );
+        let all = board_with(
+            &json!({"canvasBasesTaskNotesRelationships": "all"}),
+            &columns,
+            false,
+            &rows,
+            &[],
+            &tasks,
+        );
+        assert!(render_canvas_text(&all).ends_with("  Bee task → a (blocks)\n  a → p (subtask)\n"));
+        let svg = render_canvas_svg(&canvas, &|_| None);
+        assert!(svg.contains("text-decoration=\"line-through\""), "{svg}");
+        assert!(svg.contains(">Due 2026-01-01</text>"), "{svg}");
+        assert!(
+            svg.contains("style=\"stroke:#08b94e;stroke-width:3\""),
+            "tracking: {svg}"
+        );
+
+        // Off: plain cards, no task edges.
+        let off = board_with(
+            &json!({"canvasBasesTaskNotesMode": "off"}),
+            &columns,
+            false,
+            &rows,
+            &[],
+            &tasks,
+        );
+        assert!(off.edges.is_empty());
+        assert!(off.nodes.iter().all(|node| node.task.is_none()));
+        let no_badges = board_with(
+            &json!({"canvasBasesTaskNotesShowBadges": false}),
+            &columns,
+            false,
+            &rows,
+            &[],
+            &tasks,
+        );
+        assert!(no_badges.nodes.iter().all(|node| node.task.is_none()));
+        assert_eq!(no_badges.edges.len(), 1);
     }
 }

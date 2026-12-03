@@ -1731,13 +1731,50 @@ fn evaluate_base_view(
                 name
             }
         };
+        let config = load_vault_config(paths).config;
+        // Pinned notes not among the rows, as rows of their own.
+        let pinned: Vec<BasesRow> = crate::bases_canvas::pinned_note_paths(&view.plugin_config)
+            .into_iter()
+            .filter(|path| !rows.iter().any(|row| &row.document_path == path))
+            .filter_map(|path| note_index.note_at(&path))
+            .filter(|note| note.file_ext == "md")
+            .map(|note| build_row(&note_index.hydrated(note), BTreeMap::new()))
+            .collect();
+        let tasks = if crate::bases_canvas::tasknotes_on(&view.plugin_config) {
+            let resolve = |source: &str, target: &str| {
+                note_index
+                    .resolve(source, target)
+                    .map(|note| note.document_path.clone())
+            };
+            crate::bases_canvas::canvas_tasks(
+                &config.tasknotes,
+                note_index
+                    .notes()
+                    .map(|note| crate::bases_canvas::TaskSource {
+                        path: &note.document_path,
+                        file_name: &note.file_name,
+                        frontmatter: &note.frontmatter,
+                    }),
+                &resolve,
+                today_in(time_zone),
+                crate::current_utc_timestamp_ms(),
+            )
+        } else {
+            HashMap::new()
+        };
         crate::bases_canvas::build_canvas(
             &crate::bases_canvas::CanvasViewContext {
                 view_name: view.name.as_deref(),
                 config: &view.plugin_config,
                 columns: &view.columns,
-                grouped: view.group_by.is_some(),
+                group_by: view
+                    .group_by
+                    .as_ref()
+                    .map(|group_by| group_by.property.as_str()),
                 display_name: &display_name,
+                pinned: &pinned,
+                tasks: &tasks,
+                tasknotes: &config.tasknotes,
             },
             &rows,
         )

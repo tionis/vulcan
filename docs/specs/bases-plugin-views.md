@@ -471,8 +471,12 @@ Read from Canvas Bases 0.1.5 (`vulcan-core/src/bases_canvas.rs`). A
 `id`, a `kind` (`file`, `group`, `text`), the note's `path` for a card, a
 `title` (the file name without `.md`, a frame's label, a text card's text),
 `x`, `y`, `width`, `height`, a `color`, the card's `properties`, a frame's
-`count`, and `stored` when its geometry came from the view. An edge has
-`from`, `to` (node ids), and a `label` (the property it came from).
+`count`, and `stored` when its geometry came from the view; `pinned` marks
+a pinned card, `zone` and `zone_color` an assignment zone's frame, and
+`task` a TaskNotes card (`badges`, each with `kind`, `label`, `value`,
+`color`, and `tone`; `status_color`; and `completed`, `archived`,
+`blocked`, `blocking`, `tracking`). An edge has `from`, `to` (node ids),
+and a `label` (the property it came from, or `blocks` and `subtask`).
 
 - Cards: one per row, `canvasBasesNodeWidth` × `canvasBasesNodeHeight`
   (320 × 160; 160–520 and 80–320). Their properties are the view's `order`
@@ -493,26 +497,58 @@ Read from Canvas Bases 0.1.5 (`vulcan-core/src/bases_canvas.rs`). A
   height, as the plugin does); `grid`, or no `groupBy`, draws no frames and
   places cards in one column (`columns`), up to four (`rows`), or up to
   `min(4, ceil(√n))` (`grid`). Groups are labelled with their value,
-  `Empty` without one. `canvasBasesManualGroups` frames, then
-  `canvasBasesTextCards` (at least 220 × 120), are stacked below at the
-  left edge, 48 apart.
+  `Empty` without one. Below the board at its left edge, 48 down: manual
+  frames (`max(320, width + 36)` wide, `42 + 36 + height + 16` high, 48
+  apart), the pinned cards stacked in the first of them (16 apart, at its
+  padding below its header), then `canvasBasesTextCards` (at least
+  220 × 120, 16 apart) below everything. A manual frame counts the cards
+  whose centres are inside it.
+- Pinned notes: `canvasBasesManualNotePaths` (a list, or text split on
+  commas and newlines; trimmed, repeats dropped) adds a card without
+  properties for each readable Markdown note not among the rows. The
+  frames are `canvasBasesManualGroups` (id trimmed and unique, label
+  trimmed or `Pinned notes`) or, when that is not a list and notes are
+  pinned, one `pinned` frame labelled `Pinned notes`.
+- Zones (`canvasBasesZones`): a `bases` zone (the default origin) whose
+  property (`note.` added to a bare name) and value match the view's
+  `groupBy` and a group's value marks that frame; a `custom` zone with an
+  `id` adds a manual frame (or relabels the one with its id) labelled with
+  its `label` or `Zone`. A zone that sets a property needs one and a
+  value; `color` is `#rrggbb`, lower-cased. Zones are tinted with their
+  colour, or the accent colour, and carry a `Zone` badge.
+- TaskNotes (`canvasBasesTaskNotesMode`: `auto` default, `off`): a card
+  whose note is a TaskNotes task (the vault's identification settings)
+  takes the task's title and, with `canvasBasesTaskNotesShowBadges` (on
+  by default), badges in the plugin's order for the task properties the
+  view shows, matched to the field mapping without `note.`, case, or
+  punctuation: status and priority (label and colour from the configured
+  catalogue), then Tracking (always, while a time entry runs), Due (red
+  when before today), Scheduled, Repeats, Blocked (`blockedBy` names an
+  incomplete note), Blocking, Subtasks, Estimate, and Tracked (finished
+  entries, `1h 30m`); those columns' plain properties are dropped. A
+  completed task's title is struck through and a tracked card outlined
+  green. `canvasBasesTaskNotesRelationships` (`none`, `dependencies`
+  default, `all`) adds `blocks` edges from each dependency to the task it
+  blocks and, with `all`, `subtask` edges from a task to the tasks its
+  `projects` name, between visible cards, after the link edges and without
+  repeating them.
 - Edges (`canvasBasesEdgeMode`: `none` default, `wikilinks`, `properties`,
   `all`): `wikilinks` from the note's links (`file.links`, which here
   includes frontmatter links), `properties` from the values of
   `canvasBasesEdgeProperties` (comma-separated; wikilinks in text or lists,
   or bare note names), labelled with the property. A target is a card by
   path or by unique file name; one edge per source, target, and label;
-  self-links are dropped.
-- Not drawn: pinned notes outside the view's rows
-  (`canvasBasesManualNotePaths`), zones, TaskNotes badges and relationship
-  edges, the body editor, and the viewport.
+  self-links are dropped. Pinned cards take part in both directions.
+- Not drawn: the body editor, task actions, and the viewport.
 
-Drawn: an SVG board with frames (label and card count), cards (title, path,
-and as many properties as fit, linked to the note where the page knows its
+Drawn: an SVG board with frames (label, card count, and a zone's tint and
+badge), cards (title, a `Pinned` badge, path, task badges as pills, and as
+many properties as fit, linked to the note where the page knows its
 URL), text cards, and arrows between the facing sides' midpoints (left and
 right when the cards are further apart across than down), parallel arrows
 spread apart, labels where an arrow has room and in every arrow's tooltip,
 following the page's theme colours. The text form lists each frame's cards
-with their properties, then the cards outside frames and text cards, then
+(`[pinned]`, `[done]`, and task badges in brackets; zones `[zone]`) with
+their properties, then the cards outside frames and text cards, then
 the links.
 
