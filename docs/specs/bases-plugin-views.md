@@ -74,6 +74,12 @@ is computed the same way (§4 Data). When a view's chart uses something Vulcan
 cannot draw, the view is shown as a table (`rendered_as: "table"`) with an
 `info` diagnostic naming what it uses.
 
+Notes an adapter reads beyond the view's rows (pinned notes, the TaskNotes
+tasks that block, depend on, or are subtasks of a card, daily notes with
+timeblocks, and occurrence notes) are looked up among every note the caller
+may read, whatever the view's filters select. An unguarded evaluation
+without a cache has only the rows to look in.
+
 ## 4. Chart semantics (Bases Chart Views 1.3.1)
 
 Read from the plugin source at tag 1.3.1 (`src/dataCharts/`,

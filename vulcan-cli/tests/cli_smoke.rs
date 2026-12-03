@@ -37934,7 +37934,7 @@ fn canvas_views_draw_as_boards() {
 fn canvas_views_pin_notes_and_draw_tasknotes_tasks() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
     let vault_root = temp_dir.path().join("vault");
-    for directory in ["Tasks", "Notes", ".vulcan"] {
+    for directory in ["Tasks", "Notes", "Inbox", ".vulcan"] {
         fs::create_dir_all(vault_root.join(directory)).expect("directory");
     }
     fs::write(
@@ -37944,7 +37944,13 @@ fn canvas_views_pin_notes_and_draw_tasknotes_tasks() {
     .expect("task");
     fs::write(
         vault_root.join("Tasks/Research.md"),
-        "---\ntags: [task]\nstatus: open\npriority: normal\ntitle: Do the research\n---\n",
+        "---\ntags: [task]\nstatus: open\npriority: normal\ntitle: Do the research\nblockedBy: [\"[[Inbox/Spec]]\"]\n---\n",
+    )
+    .expect("task");
+    // Outside the view's rows, it still blocks Research.
+    fs::write(
+        vault_root.join("Inbox/Spec.md"),
+        "---\ntags: [task]\nstatus: open\n---\n",
     )
     .expect("task");
     fs::write(vault_root.join("Notes/Pin.md"), "# Pin\n\n[[Write]]\n").expect("note");
@@ -37999,6 +38005,13 @@ fn canvas_views_pin_notes_and_draw_tasknotes_tasks() {
         .expect("task card");
     assert_eq!(write["task"]["badges"][0]["label"], "In progress");
     assert_eq!(write["task"]["blocked"], true);
+    let research = nodes
+        .iter()
+        .find(|node| node["path"] == "Tasks/Research.md")
+        .expect("task card");
+    assert_eq!(research["task"]["blocked"], true);
+    assert_eq!(research["task"]["blocking"], true);
+    assert!(nodes.iter().all(|node| node["path"] != "Inbox/Spec.md"));
     assert!(nodes.iter().all(|node| node["path"] != "Notes/Missing.md"));
 }
 
