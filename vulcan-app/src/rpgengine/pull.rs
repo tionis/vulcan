@@ -1,0 +1,1633 @@
+//! Pulling an rpg-engine wiki into a vault review folder (roadmap 15.8).
+//!
+//! The route follows the wiki's change feed from the cursor it stored; the
+//! first run, and any run the server answers 410 `sync.resync`, lists the
+//! wiki instead and follows from the listing's first cursor. The pages the
+//! token reads are kept in route state, so a run fetches only pages whose
+//! canonical hash changed: a title, type, audience, or parent change
+//! re-renders from the stored body.
+//!
+//! Each page becomes a note at `<local_root>/<shelf>/<ancestors…>/<title>.md`,
+//! so a page with children sits beside the folder holding them. Links by id
+//! become wikilinks to the notes pulled, and the note's audience tag comes
+//! from the page's computed readers. Local edits since the last pull are
+//! merged by diff3; edits that overlap stop a review route before anything
+//! is written, and a remote-authority route overwrites them. Remote
+//! renames move the note with a link-rewriting move.
+
+use super::state::{
+    load_state, load_text, local_hash, read_local, save_state, store_text, Mapping, RemotePage,
+    RouteState,
+};
+use super::transform::{
+    headings_by_slug, links_to_wikilinks, path_segment, render_note, LinkTarget,
+};
+use super::{
+    check_capabilities, FeedEvent, FeedResult, PageResult, RpgDiagnostic, RpgEngineApi, RpgError,
+    Shelf,
+};
+use crate::AppError;
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use unicode_normalization::UnicodeNormalization;
+use vulcan_core::paths::secure_write;
+use vulcan_core::VaultPaths;
+
+/// The most listing or feed requests one run makes before it gives up.
+const MAX_PAGES_OF_RESULTS: usize = 10_000;
+
+/// Who wins when rpg-engine and the vault both changed a note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RpgPullAuthority {
+    /// rpg-engine's version replaces local edits that do not merge.
+    Remote,
+    /// Overlapping edits stop the run before anything is written.
+    Review,
+}
+
+/// What happens to a pulled note whose page is gone or out of view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RpgMissingPolicy {
+    /// Keep the note and forget the mapping.
+    Retain,
+    /// Move an unedited note under this vault folder.
+    Archive(String),
+}
+
+/// One pull of one route.
+#[derive(Debug, Clone)]
+pub struct RpgPullRequest<'a> {
+    /// The route, which names the state.
+    pub route: &'a str,
+    /// The normalized base URL the state is bound to.
+    pub base_url: &'a str,
+    pub wiki: &'a str,
+    /// The vault folder notes land in.
+    pub local_root: &'a str,
+    /// Page ids left out, each with the pages below it.
+    pub excluded: &'a [String],
+    pub authority: RpgPullAuthority,
+    pub missing: RpgMissingPolicy,
+    /// The most pages a route pulls.
+    pub max_pages: usize,
+    /// The most Markdown bytes one run fetches.
+    pub max_content_bytes: u64,
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RpgPullActionKind {
+    /// A new page is written as a note.
+    Create,
+    /// A remote change replaces an unedited note.
+    Update,
+    /// A remote change merged cleanly with local edits.
+    Merge,
+    /// The note already matches; only the mapping is recorded.
+    Adopt,
+    /// A remote rename or move is followed locally.
+    Move,
+    /// Both sides changed and the edits overlap, or a file is in the way;
+    /// nothing is written for it.
+    Conflict,
+    /// Under remote authority, a conflicting note is replaced.
+    Overwrite,
+    /// The page is gone or out of view; the note stays.
+    Retain,
+    /// The page is gone; the unedited note moves to the archive.
+    Archive,
+    /// The page was detached from the route's integration; the note stays
+    /// and the page is never pulled again.
+    Detach,
+}
+
+/// One planned or applied change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RpgPullAction {
+    pub kind: RpgPullActionKind,
+    /// The page's id.
+    pub page: String,
+    pub local_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from_local_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// What a pull planned or did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RpgPullReport {
+    pub route: String,
+    pub base_url: String,
+    pub wiki: String,
+    /// The integration the token belongs to.
+    pub integration: String,
+    pub dry_run: bool,
+    /// Whether the vault and the route state were changed.
+    pub applied: bool,
+    /// Whether the wiki was listed (first run or 410) instead of followed.
+    pub relisted: bool,
+    /// Feed events read.
+    pub events: usize,
+    /// Of those, events the route's own integration caused.
+    pub echoes: usize,
+    /// Pages fetched with their body.
+    pub fetched: usize,
+    /// Pages the route pulls.
+    pub remote_pages: usize,
+    pub unchanged: usize,
+    pub created: usize,
+    pub updated: usize,
+    pub merged: usize,
+    pub adopted: usize,
+    pub moved: usize,
+    pub conflicts: usize,
+    pub overwritten: usize,
+    pub retained: usize,
+    pub archived: usize,
+    pub detached: usize,
+    pub actions: Vec<RpgPullAction>,
+    pub diagnostics: Vec<RpgDiagnostic>,
+}
+
+impl RpgPullReport {
+    /// The vault paths a live run wrote, moved, or archived.
+    #[must_use]
+    pub fn changed_paths(&self) -> Vec<String> {
+        let mut changed = BTreeSet::new();
+        for action in &self.actions {
+            match action.kind {
+                RpgPullActionKind::Create
+                | RpgPullActionKind::Update
+                | RpgPullActionKind::Merge
+                | RpgPullActionKind::Overwrite => {
+                    changed.insert(action.local_path.clone());
+                }
+                RpgPullActionKind::Move | RpgPullActionKind::Archive => {
+                    changed.insert(action.local_path.clone());
+                    changed.extend(action.from_local_path.clone());
+                }
+                RpgPullActionKind::Adopt
+                | RpgPullActionKind::Conflict
+                | RpgPullActionKind::Retain
+                | RpgPullActionKind::Detach => {}
+            }
+        }
+        changed.into_iter().collect()
+    }
+
+    /// How many notes the run writes, moves, or archives.
+    #[must_use]
+    pub fn changes(&self) -> usize {
+        self.created + self.updated + self.merged + self.moved + self.overwritten + self.archived
+    }
+}
+
+/// The wiki's pages after following the feed or listing it.
+struct Synced {
+    remote: BTreeMap<String, RemotePage>,
+    cursor: String,
+    relisted: bool,
+    events: usize,
+    echoes: usize,
+    detached: BTreeSet<String>,
+}
+
+fn list_wiki(
+    api: &dyn RpgEngineApi,
+    wiki: &str,
+    limit: u32,
+) -> Result<(BTreeMap<String, RemotePage>, String), AppError> {
+    let mut remote = BTreeMap::new();
+    let mut cursor = None;
+    let mut after: Option<String> = None;
+    for _ in 0..MAX_PAGES_OF_RESULTS {
+        let listing = api.list_pages(wiki, after.as_deref(), limit)?;
+        // The first page's cursor predates everything listed, so changes
+        // made during the listing are replayed from the feed.
+        cursor.get_or_insert(listing.cursor);
+        for entry in &listing.pages {
+            remote.insert(entry.id.clone(), RemotePage::from(entry));
+        }
+        match listing.next {
+            Some(next) => after = Some(next),
+            None => {
+                return Ok((remote, cursor.unwrap_or_default()));
+            }
+        }
+    }
+    Err(RpgError::Protocol("rpg-engine's listing did not end".to_string()).into())
+}
+
+/// Applies one feed event to the known pages. Returns whether the page was
+/// detached from an integration.
+fn apply_event(remote: &mut BTreeMap<String, RemotePage>, event: &FeedEvent) -> bool {
+    let set_revision = |page: &mut RemotePage, event: &FeedEvent| {
+        if let Some(rev) = &event.rev {
+            page.rev.clone_from(rev);
+        }
+        if let Some(hash) = &event.hash {
+            page.hash.clone_from(hash);
+        }
+    };
+    match event.kind.as_str() {
+        "create" | "restore" | "added" | "update" | "audience" if event.entry.is_some() => {
+            if let Some(entry) = &event.entry {
+                remote.insert(event.page.clone(), RemotePage::from(entry));
+            }
+        }
+        "update" | "mode" => {
+            if let Some(page) = remote.get_mut(&event.page) {
+                set_revision(page, event);
+            }
+        }
+        "audience" => {
+            if let Some(page) = remote.get_mut(&event.page) {
+                if let Some(audience) = &event.audience {
+                    page.audience.clone_from(audience);
+                }
+                if let Some(readers) = &event.readers {
+                    page.readers.clone_from(readers);
+                }
+                set_revision(page, event);
+            }
+        }
+        "move" => {
+            if let Some(page) = remote.get_mut(&event.page) {
+                if let Some(parent) = &event.parent {
+                    page.parent.clone_from(parent);
+                }
+                page.shelf.clone_from(&event.shelf);
+                set_revision(page, event);
+            }
+        }
+        "detach" => {
+            if let Some(page) = remote.get_mut(&event.page) {
+                set_revision(page, event);
+            }
+            return true;
+        }
+        "delete" | "removed" => {
+            remote.remove(&event.page);
+        }
+        // `conflict` and `settled` concern pushes; anything newer is
+        // ignored until the connector learns it.
+        _ => {}
+    }
+    false
+}
+
+fn sync_pages(
+    api: &dyn RpgEngineApi,
+    request: &RpgPullRequest<'_>,
+    state: &RouteState,
+    integration: &str,
+    list_limit: u32,
+    feed_limit: u32,
+) -> Result<Synced, AppError> {
+    let mut synced = Synced {
+        remote: state.remote.clone(),
+        cursor: String::new(),
+        relisted: false,
+        events: 0,
+        echoes: 0,
+        detached: BTreeSet::new(),
+    };
+    if let Some(start) = &state.cursor {
+        let mut cursor = start.clone();
+        let mut followed = false;
+        for _ in 0..MAX_PAGES_OF_RESULTS {
+            match api.changes(request.wiki, &cursor, feed_limit)? {
+                FeedResult::Resync => break,
+                FeedResult::Events(page) => {
+                    for event in &page.events {
+                        synced.events += 1;
+                        if event.by.as_ref().and_then(|by| by.integration.as_deref())
+                            == Some(integration)
+                        {
+                            synced.echoes += 1;
+                        }
+                        if apply_event(&mut synced.remote, event) {
+                            synced.detached.insert(event.page.clone());
+                        }
+                    }
+                    cursor = page.cursor;
+                    if !page.more {
+                        followed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if followed {
+            synced.cursor = cursor;
+            return Ok(synced);
+        }
+    }
+    let (remote, cursor) = list_wiki(api, request.wiki, list_limit)?;
+    synced.remote = remote;
+    synced.cursor = cursor;
+    synced.relisted = true;
+    Ok(synced)
+}
+
+/// A change the apply phase makes.
+enum Planned {
+    Write {
+        id: String,
+        local_path: String,
+        bytes: Vec<u8>,
+        /// The page's canonical Markdown and the note it renders to.
+        body: String,
+        rendered: String,
+        rev: String,
+        hash: String,
+        /// What the note must still be when the change applies; `None`
+        /// when it must not exist, and not checked after a move.
+        expected_local: Option<String>,
+        after_move: bool,
+    },
+    Move {
+        from: String,
+        to: String,
+        expected_local: String,
+    },
+    Archive {
+        id: String,
+        from: String,
+        to: String,
+        expected_local: String,
+    },
+    Forget {
+        id: String,
+    },
+    Refresh {
+        id: String,
+        rev: String,
+        hash: String,
+    },
+}
+
+struct Plan {
+    report: RpgPullReport,
+    changes: Vec<Planned>,
+    state: RouteState,
+    synced: Synced,
+}
+
+fn collision_key(path: &str) -> String {
+    path.nfc().collect::<String>().to_lowercase()
+}
+
+/// `<stem>-<hash of the id>.md`, stable for the page.
+fn collision_path(path: &str, id: &str) -> String {
+    let suffix = &local_hash(id.as_bytes())[..8];
+    let stem = path.strip_suffix(".md").unwrap_or(path);
+    format!("{stem}-{suffix}.md")
+}
+
+/// The note path for a page from its shelf and ancestors' titles, and
+/// whether its whole chain was known.
+fn page_path(
+    id: &str,
+    remote: &BTreeMap<String, RemotePage>,
+    shelves: &BTreeMap<String, &Shelf>,
+    local_root: &str,
+) -> (String, bool) {
+    let mut segments = Vec::new();
+    let mut current = id;
+    let mut known = false;
+    for _ in 0..64 {
+        let Some(page) = remote.get(current) else {
+            break;
+        };
+        segments.push(path_segment(&page.title));
+        if let Some(shelf) = shelves.get(&page.parent) {
+            segments.push(path_segment(&shelf.title));
+            known = true;
+            break;
+        }
+        if page.parent == id || !remote.contains_key(&page.parent) {
+            break;
+        }
+        current = &page.parent;
+    }
+    segments.reverse();
+    let root = local_root.trim_matches('/');
+    let relative = segments.join("/");
+    let path = if root.is_empty() {
+        format!("{relative}.md")
+    } else {
+        format!("{root}/{relative}.md")
+    };
+    (path, known)
+}
+
+fn is_excluded(id: &str, remote: &BTreeMap<String, RemotePage>, excluded: &BTreeSet<&str>) -> bool {
+    let mut current = id;
+    for _ in 0..64 {
+        if excluded.contains(current) {
+            return true;
+        }
+        match remote.get(current) {
+            Some(page) if page.parent != current => current = &page.parent,
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn stem_of(path: &str) -> &str {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.strip_suffix(".md").unwrap_or(name)
+}
+
+#[allow(clippy::too_many_lines)]
+fn plan_pull(
+    paths: &VaultPaths,
+    api: &dyn RpgEngineApi,
+    request: &RpgPullRequest<'_>,
+) -> Result<Plan, AppError> {
+    let capabilities = api.capabilities()?;
+    check_capabilities(&capabilities, request.wiki)?;
+    let integration = capabilities
+        .token
+        .as_ref()
+        .map_or_else(String::new, |token| token.integration.clone());
+    let state = load_state(paths, request.route)?
+        .unwrap_or_else(|| super::state::RouteState::new(request.base_url, request.wiki));
+    if (state.base_url != request.base_url || state.wiki != request.wiki) && !state.pages.is_empty()
+    {
+        return Err(AppError::operation_with_code(
+            "route_state_invalid",
+            format!(
+                "route `{}` was pulled from wiki `{}` at {}, not wiki `{}` at {}; remove its state to bind it to the new wiki",
+                request.route, state.wiki, state.base_url, request.wiki, request.base_url
+            ),
+        ));
+    }
+    let wiki = api.wiki(request.wiki)?;
+    let shelves = wiki
+        .shelves
+        .iter()
+        .map(|shelf| (shelf.id.clone(), shelf))
+        .collect::<BTreeMap<_, _>>();
+    let list_limit = capabilities.limits.list_max.unwrap_or(200).clamp(1, 500);
+    let feed_limit = capabilities.limits.feed_max.unwrap_or(500).clamp(1, 1000);
+    let mut synced = sync_pages(api, request, &state, &integration, list_limit, feed_limit)?;
+
+    let mut report = RpgPullReport {
+        route: request.route.to_string(),
+        base_url: request.base_url.to_string(),
+        wiki: request.wiki.to_string(),
+        integration: integration.clone(),
+        dry_run: request.dry_run,
+        applied: false,
+        relisted: synced.relisted,
+        events: synced.events,
+        echoes: synced.echoes,
+        fetched: 0,
+        remote_pages: 0,
+        unchanged: 0,
+        created: 0,
+        updated: 0,
+        merged: 0,
+        adopted: 0,
+        moved: 0,
+        conflicts: 0,
+        overwritten: 0,
+        retained: 0,
+        archived: 0,
+        detached: 0,
+        actions: Vec::new(),
+        diagnostics: Vec::new(),
+    };
+
+    let excluded = request
+        .excluded
+        .iter()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    let detached = state
+        .detached
+        .iter()
+        .chain(&synced.detached)
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let selected = synced
+        .remote
+        .keys()
+        .filter(|id| {
+            !shelves.contains_key(*id)
+                && !detached.contains(*id)
+                && !is_excluded(id, &synced.remote, &excluded)
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    if selected.len() > request.max_pages {
+        return Err(AppError::operation_with_code(
+            "remote_too_large",
+            format!(
+                "the rpg-engine wiki holds {} pages for this route, more than its limit of {}",
+                selected.len(),
+                request.max_pages
+            ),
+        ));
+    }
+    report.remote_pages = selected.len();
+
+    // Paths: mapped pages keep theirs when it still fits; new ones that
+    // would collide on a case-insensitive or normalizing file system get a
+    // suffix.
+    let mut wanted = BTreeMap::new();
+    for id in &selected {
+        let (path, known) = page_path(id, &synced.remote, &shelves, request.local_root);
+        if !known {
+            report.diagnostics.push(RpgDiagnostic {
+                page: id.clone(),
+                kind: "parent-unknown".to_string(),
+                message: format!(
+                    "its parent is not a shelf or page this route reads; pulled as `{path}`"
+                ),
+            });
+        }
+        wanted.insert(id.clone(), path);
+    }
+    let mut claimed = BTreeSet::new();
+    let mut local_paths = BTreeMap::new();
+    let mapped_first = selected
+        .iter()
+        .filter(|id| {
+            state
+                .pages
+                .get(*id)
+                .is_some_and(|mapping| mapping.local_path == wanted[*id])
+        })
+        .chain(selected.iter().filter(|id| {
+            state
+                .pages
+                .get(*id)
+                .is_none_or(|mapping| mapping.local_path != wanted[*id])
+        }));
+    for id in mapped_first {
+        let mut path = wanted[id].clone();
+        if !claimed.insert(collision_key(&path)) {
+            path = collision_path(&path, id);
+            claimed.insert(collision_key(&path));
+            report.diagnostics.push(RpgDiagnostic {
+                page: id.clone(),
+                kind: "path-collision".to_string(),
+                message: format!("another page claims the same note name; pulled as `{path}`"),
+            });
+        }
+        local_paths.insert(id.clone(), path);
+    }
+
+    // Bodies: stored when the canonical hash is unchanged, else fetched.
+    let mut bodies = BTreeMap::new();
+    let mut unavailable = BTreeSet::new();
+    let mut fetched_bytes = 0_u64;
+    for id in &selected {
+        let remote = &synced.remote[id];
+        let stored = match state.pages.get(id) {
+            Some(mapping) if mapping.hash == remote.hash => {
+                load_text(paths, request.route, &mapping.body)?
+            }
+            _ => None,
+        };
+        if let Some(body) = stored {
+            bodies.insert(id.clone(), body);
+            continue;
+        }
+        match api.page(request.wiki, id)? {
+            PageResult::Found(page) => {
+                report.fetched += 1;
+                fetched_bytes = fetched_bytes.saturating_add(page.markdown.len() as u64);
+                if fetched_bytes > request.max_content_bytes {
+                    return Err(RpgError::TooLarge {
+                        limit: request.max_content_bytes,
+                    }
+                    .into());
+                }
+                // The page as fetched is newer than the feed's view of it.
+                synced
+                    .remote
+                    .insert(id.clone(), RemotePage::from(&page.entry));
+                bodies.insert(id.clone(), page.markdown);
+            }
+            PageResult::Missing | PageResult::Replaced { .. } => {
+                // Gone since the feed was read; the next run's feed says so.
+                unavailable.insert(id.clone());
+                report.diagnostics.push(RpgDiagnostic {
+                    page: id.clone(),
+                    kind: "page-unavailable".to_string(),
+                    message: "the page could not be read; left as it is until the next run"
+                        .to_string(),
+                });
+            }
+        }
+    }
+
+    let targets = bodies
+        .iter()
+        .map(|(id, body)| {
+            (
+                id.clone(),
+                LinkTarget {
+                    path: local_paths[id].clone(),
+                    headings: headings_by_slug(body),
+                },
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+
+    let mut changes = Vec::new();
+    for id in &selected {
+        let Some(body) = bodies.get(id) else {
+            continue;
+        };
+        let remote = &synced.remote[id];
+        let target_path = local_paths[id].clone();
+        let (linked, kept) = links_to_wikilinks(body, &targets);
+        if !kept.is_empty() {
+            report.diagnostics.push(RpgDiagnostic {
+                page: id.clone(),
+                kind: "link-kept".to_string(),
+                message: format!(
+                    "{} link(s) to pages this route does not pull stay as `rpg:page:` links",
+                    kept.len()
+                ),
+            });
+        }
+        if remote.files > 0 {
+            report.diagnostics.push(RpgDiagnostic {
+                page: id.clone(),
+                kind: "files-not-pulled".to_string(),
+                message: format!(
+                    "the page names {} file(s); files are not pulled yet (rpg-engine step 13d)",
+                    remote.files
+                ),
+            });
+        }
+        if remote.readers != "all" && remote.readers != "restricted" {
+            report.diagnostics.push(RpgDiagnostic {
+                page: id.clone(),
+                kind: "restricted-readers".to_string(),
+                message: "named members read the page; it is tagged `audience/gm`".to_string(),
+            });
+        }
+        let rendered = render_note(
+            &remote.title,
+            stem_of(&target_path),
+            &remote.page_type,
+            &remote.readers,
+            &linked,
+        );
+        let mapping = state.pages.get(id);
+        let base_text = match mapping {
+            Some(mapping) => load_text(paths, request.route, &mapping.base)?,
+            None => None,
+        };
+        if mapping.is_some_and(|mapping| mapping.local_path == target_path)
+            && base_text.as_deref() == Some(rendered.as_str())
+        {
+            report.unchanged += 1;
+            changes.push(Planned::Refresh {
+                id: id.clone(),
+                rev: remote.rev.clone(),
+                hash: remote.hash.clone(),
+            });
+            continue;
+        }
+        let action =
+            |kind, local_path: &str, from: Option<String>, reason: Option<&str>| RpgPullAction {
+                kind,
+                page: id.clone(),
+                local_path: local_path.to_string(),
+                from_local_path: from,
+                reason: reason.map(ToString::to_string),
+            };
+
+        // A remote rename or move: the note follows when nothing is in
+        // the way.
+        let mut moved_from = None;
+        let mut local = read_local(paths, &target_path)?;
+        if let Some(mapping) = mapping.filter(|mapping| mapping.local_path != target_path) {
+            let old = read_local(paths, &mapping.local_path)?;
+            match (&old, &local) {
+                (Some(old_bytes), None) => {
+                    report.moved += 1;
+                    report.actions.push(action(
+                        RpgPullActionKind::Move,
+                        &target_path,
+                        Some(mapping.local_path.clone()),
+                        Some("renamed or moved in rpg-engine"),
+                    ));
+                    changes.push(Planned::Move {
+                        from: mapping.local_path.clone(),
+                        to: target_path.clone(),
+                        expected_local: local_hash(old_bytes),
+                    });
+                    moved_from = Some(mapping.local_path.clone());
+                    local = old;
+                }
+                (None, _) => {}
+                (Some(_), Some(_)) => {
+                    report.conflicts += 1;
+                    report.actions.push(action(
+                        RpgPullActionKind::Conflict,
+                        &target_path,
+                        Some(mapping.local_path.clone()),
+                        Some("renamed or moved in rpg-engine, but a file is in the way"),
+                    ));
+                    continue;
+                }
+            }
+        }
+        let local_digest = local.as_deref().map(local_hash);
+        let write = |bytes: Vec<u8>| Planned::Write {
+            id: id.clone(),
+            local_path: target_path.clone(),
+            bytes,
+            body: body.clone(),
+            rendered: rendered.clone(),
+            rev: remote.rev.clone(),
+            hash: remote.hash.clone(),
+            expected_local: local_digest.clone(),
+            after_move: moved_from.is_some(),
+        };
+        if local.as_deref() == Some(rendered.as_bytes()) {
+            if mapping.is_none() {
+                report.adopted += 1;
+                report
+                    .actions
+                    .push(action(RpgPullActionKind::Adopt, &target_path, None, None));
+            }
+            changes.push(write(rendered.clone().into_bytes()));
+            continue;
+        }
+        let (kind, reason, bytes): (RpgPullActionKind, Option<&str>, Option<Vec<u8>>) =
+            match (mapping, &local) {
+                (None, None) => (
+                    RpgPullActionKind::Create,
+                    None,
+                    Some(rendered.clone().into_bytes()),
+                ),
+                (Some(_), None) => (
+                    RpgPullActionKind::Conflict,
+                    Some("deleted locally but changed in rpg-engine"),
+                    None,
+                ),
+                (None, Some(_)) => (
+                    RpgPullActionKind::Conflict,
+                    Some("a local file the route does not manage is in the way"),
+                    None,
+                ),
+                (Some(mapping), Some(_))
+                    if local_digest.as_deref() == Some(mapping.local_hash.as_str()) =>
+                {
+                    (
+                        RpgPullActionKind::Update,
+                        None,
+                        Some(rendered.clone().into_bytes()),
+                    )
+                }
+                (Some(_), Some(local_bytes)) => {
+                    match (&base_text, std::str::from_utf8(local_bytes)) {
+                        (Some(base), Ok(local_text)) => {
+                            let merge = crate::text_merge::three_way_merge(
+                                local_text,
+                                base,
+                                &rendered,
+                                &format!("RPG-ENGINE {id}"),
+                            )?;
+                            if merge.has_conflicts {
+                                (
+                                    RpgPullActionKind::Conflict,
+                                    Some("local and remote edits overlap"),
+                                    None,
+                                )
+                            } else {
+                                (
+                                    RpgPullActionKind::Merge,
+                                    None,
+                                    Some(merge.content.into_bytes()),
+                                )
+                            }
+                        }
+                        _ => (
+                            RpgPullActionKind::Conflict,
+                            Some("changed on both sides and cannot be merged"),
+                            None,
+                        ),
+                    }
+                }
+            };
+        match (kind, bytes) {
+            (RpgPullActionKind::Conflict, _) if request.authority == RpgPullAuthority::Remote => {
+                report.overwritten += 1;
+                report.actions.push(action(
+                    RpgPullActionKind::Overwrite,
+                    &target_path,
+                    None,
+                    reason,
+                ));
+                changes.push(write(rendered.clone().into_bytes()));
+            }
+            (RpgPullActionKind::Conflict, _) => {
+                report.conflicts += 1;
+                report.actions.push(action(
+                    RpgPullActionKind::Conflict,
+                    &target_path,
+                    None,
+                    reason,
+                ));
+            }
+            (kind, Some(bytes)) => {
+                match kind {
+                    RpgPullActionKind::Create => report.created += 1,
+                    RpgPullActionKind::Merge => report.merged += 1,
+                    _ => report.updated += 1,
+                }
+                report
+                    .actions
+                    .push(action(kind, &target_path, None, reason));
+                changes.push(write(bytes));
+            }
+            (_, None) => unreachable!("only conflicts carry no bytes"),
+        }
+    }
+
+    // Mapped pages that are gone, out of view, excluded, or detached.
+    let selected_set = selected.iter().collect::<BTreeSet<_>>();
+    for (id, mapping) in &state.pages {
+        if selected_set.contains(id) || unavailable.contains(id) {
+            continue;
+        }
+        let local = read_local(paths, &mapping.local_path)?;
+        let unedited = local.as_deref().map(local_hash).as_deref() == Some(&mapping.local_hash);
+        let action = |kind, local_path: String, from: Option<String>, reason: &str| RpgPullAction {
+            kind,
+            page: id.clone(),
+            local_path,
+            from_local_path: from,
+            reason: Some(reason.to_string()),
+        };
+        if detached.contains(id) {
+            report.detached += 1;
+            report.actions.push(action(
+                RpgPullActionKind::Detach,
+                mapping.local_path.clone(),
+                None,
+                "detached from the route's integration in rpg-engine; the note stays",
+            ));
+            changes.push(Planned::Forget { id: id.clone() });
+            continue;
+        }
+        match (&request.missing, unedited) {
+            (RpgMissingPolicy::Archive(directory), true) => {
+                let relative = mapping
+                    .local_path
+                    .strip_prefix(request.local_root.trim_matches('/'))
+                    .map_or(mapping.local_path.as_str(), |rest| {
+                        rest.trim_start_matches('/')
+                    });
+                let to = format!("{}/{relative}", directory.trim_matches('/'));
+                report.archived += 1;
+                report.actions.push(action(
+                    RpgPullActionKind::Archive,
+                    to.clone(),
+                    Some(mapping.local_path.clone()),
+                    "gone from rpg-engine or out of the token's view",
+                ));
+                changes.push(Planned::Archive {
+                    id: id.clone(),
+                    from: mapping.local_path.clone(),
+                    to,
+                    expected_local: mapping.local_hash.clone(),
+                });
+            }
+            (_, unedited) => {
+                report.retained += 1;
+                report.actions.push(action(
+                    RpgPullActionKind::Retain,
+                    mapping.local_path.clone(),
+                    None,
+                    if unedited || local.is_none() {
+                        "gone from rpg-engine or out of the token's view; the note stays"
+                    } else {
+                        "gone from rpg-engine or out of the token's view but edited locally; the note stays"
+                    },
+                ));
+                changes.push(Planned::Forget { id: id.clone() });
+            }
+        }
+    }
+    let mut state = state;
+    state.integration = Some(integration);
+    Ok(Plan {
+        report,
+        changes,
+        state,
+        synced,
+    })
+}
+
+fn ensure_local(paths: &VaultPaths, path: &str, expected: Option<&str>) -> Result<(), AppError> {
+    let current = read_local(paths, path)?.map(|bytes| local_hash(&bytes));
+    if current.as_deref() == expected {
+        Ok(())
+    } else {
+        Err(AppError::operation_with_code(
+            "local_changed",
+            format!("`{path}` changed while the pull was planned; nothing more was written, rerun the route"),
+        ))
+    }
+}
+
+fn move_note(paths: &VaultPaths, from: &str, to: &str) -> Result<(), AppError> {
+    if read_local(paths, to)?.is_some() {
+        return Err(AppError::operation(format!(
+            "cannot move `{from}` to `{to}`: the destination exists"
+        )));
+    }
+    vulcan_core::move_rewrite::move_note_unlocked(paths, from, to, false)
+        .map(|_| ())
+        .map_err(AppError::operation)
+}
+
+/// Pulls a route's rpg-engine wiki into its vault folder: follows the feed
+/// (or lists the wiki), plans, and unless the request is a dry run or stops
+/// at conflicts under review, applies the plan under the vault write lock,
+/// saves the route state with the new cursor, and rescans.
+/// `authorize_write` sees every vault path before it is written.
+///
+/// # Errors
+///
+/// On rpg-engine failures (an unknown API or missing feature fails closed),
+/// malformed state, a local note that changed while the pull was planned,
+/// or a write the permission profile refuses.
+#[allow(clippy::too_many_lines)]
+pub fn pull_rpgengine(
+    paths: &VaultPaths,
+    api: &dyn RpgEngineApi,
+    request: &RpgPullRequest<'_>,
+    authorize_write: &dyn Fn(&str) -> Result<(), AppError>,
+) -> Result<RpgPullReport, AppError> {
+    let Plan {
+        mut report,
+        changes,
+        mut state,
+        synced,
+    } = plan_pull(paths, api, request)?;
+    if request.dry_run || (report.conflicts > 0 && request.authority == RpgPullAuthority::Review) {
+        return Ok(report);
+    }
+    for action in &report.actions {
+        if !matches!(
+            action.kind,
+            RpgPullActionKind::Retain | RpgPullActionKind::Adopt | RpgPullActionKind::Detach
+        ) {
+            authorize_write(&action.local_path)?;
+            if let Some(from) = &action.from_local_path {
+                authorize_write(from)?;
+            }
+        }
+    }
+    let _write_lock =
+        vulcan_core::write_lock::acquire_write_lock(paths).map_err(AppError::operation)?;
+    for change in &changes {
+        match change {
+            Planned::Write {
+                local_path,
+                expected_local,
+                after_move: false,
+                ..
+            } => ensure_local(paths, local_path, expected_local.as_deref())?,
+            Planned::Move {
+                from,
+                expected_local,
+                ..
+            }
+            | Planned::Archive {
+                from,
+                expected_local,
+                ..
+            } => ensure_local(paths, from, Some(expected_local))?,
+            Planned::Write { .. } | Planned::Forget { .. } | Planned::Refresh { .. } => {}
+        }
+    }
+    if changes
+        .iter()
+        .any(|change| matches!(change, Planned::Move { .. } | Planned::Archive { .. }))
+    {
+        // Link-rewriting moves resolve notes through the index.
+        vulcan_core::scan::scan_vault_unlocked(paths, vulcan_core::ScanMode::Incremental)
+            .map_err(AppError::operation)?;
+    }
+    let mut written = false;
+    // Moves first, so writes land on the moved notes.
+    for change in &changes {
+        if let Planned::Move { from, to, .. } = change {
+            move_note(paths, from, to)?;
+            written = true;
+        }
+    }
+    for change in changes {
+        match change {
+            Planned::Write {
+                id,
+                local_path,
+                bytes,
+                body,
+                rendered,
+                rev,
+                hash,
+                ..
+            } => {
+                let current = read_local(paths, &local_path)?;
+                if current.as_deref() != Some(bytes.as_slice()) {
+                    secure_write(paths.vault_root(), Path::new(&local_path), &bytes).map_err(
+                        |error| {
+                            AppError::operation(format!("failed to write `{local_path}`: {error}"))
+                        },
+                    )?;
+                    written = true;
+                }
+                let body = store_text(paths, request.route, &body)?;
+                let base = store_text(paths, request.route, &rendered)?;
+                state.pages.insert(
+                    id,
+                    Mapping {
+                        local_path,
+                        rev,
+                        hash,
+                        body,
+                        base,
+                        local_hash: local_hash(&bytes),
+                    },
+                );
+            }
+            Planned::Move { .. } => {}
+            Planned::Archive { id, from, to, .. } => {
+                move_note(paths, &from, &to)?;
+                written = true;
+                state.pages.remove(&id);
+            }
+            Planned::Forget { id } => {
+                state.pages.remove(&id);
+            }
+            Planned::Refresh { id, rev, hash } => {
+                if let Some(mapping) = state.pages.get_mut(&id) {
+                    mapping.rev = rev;
+                    mapping.hash = hash;
+                }
+            }
+        }
+    }
+    state.base_url = request.base_url.to_string();
+    state.wiki = request.wiki.to_string();
+    state.remote = synced.remote;
+    state.cursor = Some(synced.cursor);
+    state.detached.extend(synced.detached);
+    save_state(paths, request.route, &state)?;
+    if written {
+        vulcan_core::scan::scan_vault_unlocked(paths, vulcan_core::ScanMode::Incremental)
+            .map_err(AppError::operation)?;
+    }
+    report.applied = true;
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::state::state_relative;
+    use super::super::{By, FeedEvent, MemoryRpgEngine, Page, PageEntry, PageFile, Shelf};
+    use super::*;
+
+    const WIKI: &str = "w1";
+    const ME: &str = "int_me";
+
+    fn vault() -> (tempfile::TempDir, VaultPaths) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = VaultPaths::new(dir.path());
+        std::fs::create_dir_all(paths.vulcan_dir()).expect("vulcan dir");
+        (dir, paths)
+    }
+
+    fn shelves() -> Vec<Shelf> {
+        vec![
+            Shelf {
+                id: "s-people".to_string(),
+                role: "people".to_string(),
+                title: "People & places".to_string(),
+                audience: "inherit".to_string(),
+                readers: "all".to_string(),
+            },
+            Shelf {
+                id: "s-gm".to_string(),
+                role: "gm".to_string(),
+                title: "GMs only".to_string(),
+                audience: "restricted".to_string(),
+                readers: "restricted".to_string(),
+            },
+        ]
+    }
+
+    fn entry(id: &str, parent: &str, title: &str, readers: &str, markdown: &str) -> PageEntry {
+        PageEntry {
+            id: id.to_string(),
+            parent: parent.to_string(),
+            shelf: None,
+            title: title.to_string(),
+            page_type: "article".to_string(),
+            order: None,
+            audience: if readers == "all" {
+                "inherit"
+            } else {
+                "restricted"
+            }
+            .to_string(),
+            readers: readers.to_string(),
+            rev: format!(
+                "r-{}",
+                local_hash(format!("{title}{parent}{readers}{markdown}").as_bytes())
+            ),
+            hash: format!("sha256:{}", local_hash(markdown.as_bytes())),
+            mode: None,
+            integration: None,
+            modified: None,
+            by: None,
+            files: Vec::new(),
+        }
+    }
+
+    fn page(id: &str, parent: &str, title: &str, readers: &str, markdown: &str) -> Page {
+        Page {
+            entry: entry(id, parent, title, readers, markdown),
+            markdown: markdown.to_string(),
+        }
+    }
+
+    fn engine() -> MemoryRpgEngine {
+        let engine = MemoryRpgEngine::new(WIKI, ME, shelves());
+        engine.put(page(
+            "p1",
+            "s-people",
+            "Redmond Barrens",
+            "all",
+            "## Gangs\n\nThe Ancients ride here.\n",
+        ));
+        engine.put(page(
+            "p2",
+            "p1",
+            "Ancients",
+            "all",
+            "A gang of the [Barrens](rpg:page:p1#gangs).\n",
+        ));
+        engine.put(page("p3", "s-gm", "Secret", "restricted", "Hidden.\n"));
+        engine
+    }
+
+    fn request(dry_run: bool) -> RpgPullRequest<'static> {
+        RpgPullRequest {
+            route: "wiki",
+            base_url: "https://rpg.example",
+            wiki: WIKI,
+            local_root: "Review",
+            excluded: &[],
+            authority: RpgPullAuthority::Review,
+            missing: RpgMissingPolicy::Retain,
+            max_pages: 100,
+            max_content_bytes: 1_000_000,
+            dry_run,
+        }
+    }
+
+    fn pull(paths: &VaultPaths, engine: &MemoryRpgEngine) -> RpgPullReport {
+        pull_rpgengine(paths, engine, &request(false), &|_| Ok(())).expect("pull")
+    }
+
+    fn read(paths: &VaultPaths, path: &str) -> String {
+        std::fs::read_to_string(paths.vault_root().join(path)).expect(path)
+    }
+
+    fn event(kind: &str, page: &str) -> FeedEvent {
+        FeedEvent {
+            at: None,
+            page: page.to_string(),
+            kind: kind.to_string(),
+            parts: Vec::new(),
+            rev: None,
+            hash: None,
+            entry: None,
+            parent: None,
+            order: None,
+            shelf: None,
+            audience: None,
+            readers: None,
+            mode: None,
+            integration: None,
+            replaced_by: None,
+            cause: None,
+            by: None,
+        }
+    }
+
+    fn update(engine: &MemoryRpgEngine, page: Page) {
+        let mut event = event("update", &page.entry.id);
+        event.parts = vec!["body".to_string()];
+        event.rev = Some(page.entry.rev.clone());
+        event.hash = Some(page.entry.hash.clone());
+        event.entry = Some(page.entry.clone());
+        engine.put(page);
+        engine.push_event(event);
+    }
+
+    #[test]
+    fn a_first_pull_lists_the_wiki_and_writes_notes_with_links_and_audience() {
+        let (_dir, paths) = vault();
+        let engine = engine();
+        let report = pull(&paths, &engine);
+        assert!(report.applied && report.relisted);
+        assert_eq!((report.created, report.conflicts), (3, 0));
+        assert_eq!(
+            read(&paths, "Review/People & places/Redmond Barrens.md"),
+            "---\nkind: article\ntags:\n- audience/players\n---\n\n## Gangs\n\nThe Ancients ride here.\n"
+        );
+        assert_eq!(
+            read(&paths, "Review/People & places/Redmond Barrens/Ancients.md"),
+            "---\nkind: article\ntags:\n- audience/players\n---\n\n\
+             A gang of the [[Review/People & places/Redmond Barrens#Gangs|Barrens]].\n"
+        );
+        assert!(read(&paths, "Review/GMs only/Secret.md").contains("- audience/gm\n"));
+        // No rpg-engine id reaches a note.
+        for path in [
+            "Review/People & places/Redmond Barrens.md",
+            "Review/People & places/Redmond Barrens/Ancients.md",
+            "Review/GMs only/Secret.md",
+        ] {
+            assert!(!read(&paths, path).contains("p1"), "{path}");
+        }
+        let state = load_state(&paths, "wiki").expect("state").expect("saved");
+        assert_eq!(state.cursor.as_deref(), Some("c0"));
+        assert_eq!(state.pages.len(), 3);
+        assert_eq!(state.integration.as_deref(), Some(ME));
+    }
+
+    #[test]
+    fn a_dry_run_writes_nothing_and_keeps_no_state() {
+        let (_dir, paths) = vault();
+        let engine = engine();
+        let report = pull_rpgengine(&paths, &engine, &request(true), &|_| Ok(())).expect("pull");
+        assert!(!report.applied);
+        assert_eq!(report.created, 3);
+        assert!(!paths
+            .vault_root()
+            .join("Review/People & places/Redmond Barrens.md")
+            .exists());
+        assert!(load_state(&paths, "wiki").expect("state").is_none());
+    }
+
+    #[test]
+    fn later_runs_follow_the_feed_and_fetch_only_changed_bodies() {
+        let (_dir, paths) = vault();
+        let engine = engine();
+        pull(&paths, &engine);
+        let reads = engine.page_reads();
+        let lists = engine.list_reads();
+
+        let report = pull(&paths, &engine);
+        assert!(!report.relisted);
+        assert_eq!(report.unchanged, 3);
+        assert_eq!(engine.page_reads(), reads);
+        assert_eq!(engine.list_reads(), lists);
+
+        update(
+            &engine,
+            page("p3", "s-gm", "Secret", "restricted", "Hidden, and more.\n"),
+        );
+        let report = pull(&paths, &engine);
+        assert_eq!((report.events, report.updated, report.fetched), (1, 1, 1));
+        assert!(read(&paths, "Review/GMs only/Secret.md").ends_with("Hidden, and more.\n"));
+        assert_eq!(engine.list_reads(), lists);
+    }
+
+    #[test]
+    fn a_title_change_moves_the_note_and_rerenders_without_a_fetch() {
+        let (_dir, paths) = vault();
+        let engine = engine();
+        pull(&paths, &engine);
+        let reads = engine.page_reads();
+        let renamed = page(
+            "p1",
+            "s-people",
+            "The Barrens",
+            "all",
+            "## Gangs\n\nThe Ancients ride here.\n",
+        );
+        let mut event = event("update", "p1");
+        event.parts = vec!["title".to_string()];
+        event.entry = Some(renamed.entry.clone());
+        engine.put(renamed);
+        engine.push_event(event);
+        let report = pull(&paths, &engine);
+        assert_eq!(engine.page_reads(), reads, "the body hash did not change");
+        // The page and its child move; the child's link follows.
+        assert_eq!(report.moved, 2);
+        assert!(paths
+            .vault_root()
+            .join("Review/People & places/The Barrens.md")
+            .exists());
+        assert!(
+            read(&paths, "Review/People & places/The Barrens/Ancients.md")
+                .contains("[[Review/People & places/The Barrens#Gangs|Barrens]]")
+        );
+        assert!(!paths
+            .vault_root()
+            .join("Review/People & places/Redmond Barrens.md")
+            .exists());
+    }
+
+    #[test]
+    fn local_edits_merge_and_overlapping_ones_stop_a_review_route() {
+        let (_dir, paths) = vault();
+        let engine = engine();
+        pull(&paths, &engine);
+        let path = "Review/GMs only/Secret.md";
+        let note = read(&paths, path);
+        std::fs::write(
+            paths.vault_root().join(path),
+            note.replace("kind: article\n", "kind: article\nstatus: my own line\n"),
+        )
+        .expect("edit");
+        update(
+            &engine,
+            page("p3", "s-gm", "Secret", "restricted", "Hidden, remotely.\n"),
+        );
+        let report = pull(&paths, &engine);
+        assert_eq!(report.merged, 1);
+        let merged = read(&paths, path);
+        assert!(merged.contains("Hidden, remotely.") && merged.contains("status: my own line"));
+
+        std::fs::write(
+            paths.vault_root().join(path),
+            merged.replace("Hidden, remotely.", "Hidden, locally."),
+        )
+        .expect("edit");
+        update(
+            &engine,
+            page(
+                "p3",
+                "s-gm",
+                "Secret",
+                "restricted",
+                "Hidden, remotely again.\n",
+            ),
+        );
+        let before = read(&paths, path);
+        let report = pull(&paths, &engine);
+        assert_eq!(report.conflicts, 1);
+        assert!(!report.applied);
+        assert_eq!(read(&paths, path), before, "nothing written on conflict");
+        // The cursor did not move, so the next run sees the change again.
+        let state = load_state(&paths, "wiki").expect("state").expect("saved");
+        assert_eq!(state.cursor.as_deref(), Some("c1"));
+    }
+
+    #[test]
+    fn remote_authority_overwrites_a_conflicting_note() {
+        let (_dir, paths) = vault();
+        let engine = engine();
+        pull(&paths, &engine);
+        let path = "Review/GMs only/Secret.md";
+        std::fs::write(paths.vault_root().join(path), "mine\n").expect("edit");
+        update(
+            &engine,
+            page("p3", "s-gm", "Secret", "restricted", "Theirs.\n"),
+        );
+        let report = pull_rpgengine(
+            &paths,
+            &engine,
+            &RpgPullRequest {
+                authority: RpgPullAuthority::Remote,
+                ..request(false)
+            },
+            &|_| Ok(()),
+        )
+        .expect("pull");
+        assert_eq!(report.overwritten, 1);
+        assert!(read(&paths, path).ends_with("Theirs.\n"));
+    }
+
+    #[test]
+    fn a_deleted_or_removed_page_keeps_its_note_or_archives_it_unedited() {
+        let (_dir, paths) = vault();
+        let engine = engine();
+        pull(&paths, &engine);
+        engine.remove("p3");
+        engine.push_event(event("removed", "p3"));
+        let report = pull(&paths, &engine);
+        assert_eq!(report.retained, 1);
+        assert!(paths
+            .vault_root()
+            .join("Review/GMs only/Secret.md")
+            .exists());
+        assert_eq!(load_state(&paths, "wiki").unwrap().unwrap().pages.len(), 2);
+
+        engine.remove("p2");
+        engine.push_event(event("delete", "p2"));
+        let report = pull_rpgengine(
+            &paths,
+            &engine,
+            &RpgPullRequest {
+                missing: RpgMissingPolicy::Archive("Archive/rpg".to_string()),
+                ..request(false)
+            },
+            &|_| Ok(()),
+        )
+        .expect("pull");
+        assert_eq!(report.archived, 1);
+        assert!(paths
+            .vault_root()
+            .join("Archive/rpg/People & places/Redmond Barrens/Ancients.md")
+            .exists());
+    }
+
+    #[test]
+    fn a_detached_page_keeps_its_note_and_is_never_pulled_again() {
+        let (_dir, paths) = vault();
+        let engine = engine();
+        pull(&paths, &engine);
+        let mut detach = event("detach", "p3");
+        detach.rev = Some("r-new".to_string());
+        detach.hash = Some("sha256:new".to_string());
+        engine.push_event(detach);
+        let report = pull(&paths, &engine);
+        assert_eq!(report.detached, 1);
+        assert!(paths
+            .vault_root()
+            .join("Review/GMs only/Secret.md")
+            .exists());
+        update(
+            &engine,
+            page(
+                "p3",
+                "s-gm",
+                "Secret",
+                "restricted",
+                "Changed in the app.\n",
+            ),
+        );
+        let report = pull(&paths, &engine);
+        assert_eq!(report.updated, 0);
+        assert!(!read(&paths, "Review/GMs only/Secret.md").contains("Changed in the app"));
+        assert!(load_state(&paths, "wiki")
+            .unwrap()
+            .unwrap()
+            .detached
+            .contains("p3"));
+    }
+
+    #[test]
+    fn a_page_made_the_gms_changes_its_audience_tag() {
+        let (_dir, paths) = vault();
+        let engine = engine();
+        pull(&paths, &engine);
+        let restricted = page(
+            "p1",
+            "s-people",
+            "Redmond Barrens",
+            "restricted",
+            "## Gangs\n\nThe Ancients ride here.\n",
+        );
+        let mut event = event("audience", "p1");
+        event.audience = Some("restricted".to_string());
+        event.readers = Some("restricted".to_string());
+        event.rev = Some(restricted.entry.rev.clone());
+        event.hash = Some(restricted.entry.hash.clone());
+        engine.put(restricted);
+        engine.push_event(event);
+        pull(&paths, &engine);
+        assert!(
+            read(&paths, "Review/People & places/Redmond Barrens.md").contains("- audience/gm\n")
+        );
+    }
+
+    #[test]
+    fn a_resync_lists_again_and_echoes_are_counted() {
+        let (_dir, paths) = vault();
+        let engine = engine();
+        pull(&paths, &engine);
+        let lists = engine.list_reads();
+        let mut echo = event("mode", "p1");
+        echo.by = Some(By {
+            user: None,
+            integration: Some(ME.to_string()),
+        });
+        engine.push_event(echo);
+        let report = pull(&paths, &engine);
+        assert_eq!((report.events, report.echoes), (1, 1));
+
+        engine.raise_floor();
+        let mut state = load_state(&paths, "wiki").unwrap().unwrap();
+        state.cursor = Some("c0".to_string());
+        save_state(&paths, "wiki", &state).unwrap();
+        let report = pull(&paths, &engine);
+        assert!(report.relisted);
+        assert_eq!(engine.list_reads(), lists + 1);
+        assert_eq!(report.unchanged, 3);
+    }
+
+    #[test]
+    fn listings_are_followed_page_by_page_from_the_first_cursor() {
+        let (_dir, paths) = vault();
+        let engine = engine();
+        engine.set_list_limit(1);
+        let report = pull(&paths, &engine);
+        assert_eq!(report.created, 3);
+        assert_eq!(engine.list_reads(), 3);
+    }
+
+    #[test]
+    fn an_unknown_server_fails_closed_before_anything_is_read() {
+        let (_dir, paths) = vault();
+        let engine = engine();
+        engine.set_features(&["canonical", "links:id"]);
+        let error = pull_rpgengine(&paths, &engine, &request(false), &|_| Ok(())).unwrap_err();
+        assert!(error.message().contains("feed"), "{error:?}");
+        assert_eq!(engine.list_reads(), 0);
+        assert!(!paths.vault_root().join(state_relative("wiki")).exists());
+    }
+
+    #[test]
+    fn an_unmanaged_file_in_the_way_is_a_conflict_and_excluded_subtrees_stay_out() {
+        let (_dir, paths) = vault();
+        let engine = engine();
+        std::fs::create_dir_all(paths.vault_root().join("Review/GMs only")).unwrap();
+        std::fs::write(
+            paths.vault_root().join("Review/GMs only/Secret.md"),
+            "mine\n",
+        )
+        .unwrap();
+        let excluded = vec!["p1".to_string()];
+        let report = pull_rpgengine(
+            &paths,
+            &engine,
+            &RpgPullRequest {
+                excluded: &excluded,
+                ..request(false)
+            },
+            &|_| Ok(()),
+        )
+        .expect("pull");
+        assert_eq!(report.remote_pages, 1, "p1 and its child p2 are excluded");
+        assert_eq!(report.conflicts, 1);
+        assert!(!report.applied);
+    }
+
+    #[test]
+    fn files_and_links_to_unpulled_pages_are_reported() {
+        let (_dir, paths) = vault();
+        let engine = engine();
+        let mut with_files = page(
+            "p4",
+            "s-people",
+            "Map",
+            "all",
+            "![[map.jpg|300]] and [elsewhere](rpg:page:zz9).\n",
+        );
+        with_files.entry.files = vec![PageFile {
+            hash: "blake3:aa".to_string(),
+            name: "map.jpg".to_string(),
+            content_type: "image/jpeg".to_string(),
+            size: 3,
+        }];
+        engine.put(with_files);
+        let report = pull(&paths, &engine);
+        let kinds = report
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.page == "p4")
+            .map(|diagnostic| diagnostic.kind.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(kinds, vec!["link-kept", "files-not-pulled"]);
+        assert!(read(&paths, "Review/People & places/Map.md").contains("(rpg:page:zz9)"));
+    }
+
+    #[test]
+    fn colliding_titles_get_a_stable_suffix() {
+        let (_dir, paths) = vault();
+        let engine = engine();
+        engine.put(page("p5", "s-people", "redmond barrens", "all", "Twin.\n"));
+        let report = pull(&paths, &engine);
+        assert!(report
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.kind == "path-collision"));
+        assert_eq!(report.created, 4);
+    }
+}

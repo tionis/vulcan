@@ -1,0 +1,580 @@
+//! The blocking HTTP client for rpg-engine's sync API (`/v1/sync`).
+
+use super::{
+    is_valid_id, normalize_base_url, Capabilities, FeedPage, FeedResult, Listing, Page, PageResult,
+    RpgEngineApi, RpgError, Wiki,
+};
+use crate::http_retry::{exponential_backoff, retry_after_delay};
+use reqwest::blocking::{Client, RequestBuilder, Response};
+use reqwest::header::CONTENT_LENGTH;
+use reqwest::{Method, StatusCode};
+use serde::de::DeserializeOwned;
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::io::Read;
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Limits for one client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RpgEngineClientOptions {
+    pub timeout: Duration,
+    pub max_retries: u32,
+    /// The largest response body accepted.
+    pub max_response_bytes: u64,
+    /// Reads a minute the client keeps to; the server's own limit (600)
+    /// when the capability document gives none.
+    pub reads_per_minute: u32,
+}
+
+impl Default for RpgEngineClientOptions {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(30),
+            max_retries: 3,
+            max_response_bytes: 16 * 1024 * 1024,
+            reads_per_minute: 600,
+        }
+    }
+}
+
+/// A sync API at `base_url`, authenticated with an integration token.
+pub struct HttpRpgEngineClient {
+    client: Client,
+    base_url: String,
+    token: String,
+    options: RpgEngineClientOptions,
+    /// When the reads of the last minute were sent, to stay inside the
+    /// server's read budget instead of meeting its 429s.
+    sent: RefCell<VecDeque<Instant>>,
+}
+
+impl std::fmt::Debug for HttpRpgEngineClient {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("HttpRpgEngineClient")
+            .field("base_url", &self.base_url)
+            .field("options", &self.options)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The error body the API sends (`{error, params, message}`).
+#[derive(serde::Deserialize)]
+struct ErrorBody {
+    #[serde(default)]
+    error: String,
+}
+
+impl HttpRpgEngineClient {
+    /// A client for `base_url`.
+    ///
+    /// # Errors
+    ///
+    /// When the URL is unusable, the token is empty, or the HTTP client
+    /// cannot be built.
+    pub fn new(
+        base_url: &str,
+        token: String,
+        options: RpgEngineClientOptions,
+    ) -> Result<Self, RpgError> {
+        let base_url = normalize_base_url(base_url).map_err(RpgError::Protocol)?;
+        if token.trim().is_empty() {
+            return Err(RpgError::Unauthorized);
+        }
+        let client = Client::builder()
+            .timeout(options.timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| RpgError::Transport("failed to build the HTTP client".to_string()))?;
+        Ok(Self {
+            client,
+            base_url,
+            token,
+            options: RpgEngineClientOptions {
+                max_retries: options.max_retries.min(10),
+                reads_per_minute: options.reads_per_minute.max(1),
+                ..options
+            },
+            sent: RefCell::new(VecDeque::new()),
+        })
+    }
+
+    /// The normalized base URL, which identifies the server in route state.
+    #[must_use]
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    /// Keeps to `reads_per_minute` from now on, such as the limit the
+    /// capability document announced.
+    pub fn set_reads_per_minute(&mut self, reads_per_minute: u32) {
+        self.options.reads_per_minute = reads_per_minute.max(1);
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}/v1/sync{path}", self.base_url)
+    }
+
+    /// Waits until one more read fits in the last minute's budget.
+    fn pace(&self) {
+        let window = Duration::from_secs(60);
+        let mut sent = self.sent.borrow_mut();
+        let now = Instant::now();
+        while sent
+            .front()
+            .is_some_and(|first| now.duration_since(*first) >= window)
+        {
+            sent.pop_front();
+        }
+        if sent.len() >= self.options.reads_per_minute as usize {
+            if let Some(first) = sent.front().copied() {
+                let wait = window.saturating_sub(now.duration_since(first));
+                thread::sleep(wait);
+            }
+            sent.pop_front();
+        }
+        sent.push_back(Instant::now());
+    }
+
+    /// Sends what `build` makes, retrying rate limits, server errors, and
+    /// connection failures with backoff (`Retry-After` when given).
+    fn send(
+        &self,
+        operation: &str,
+        build: impl Fn() -> RequestBuilder,
+    ) -> Result<Response, RpgError> {
+        let mut attempt = 0;
+        loop {
+            self.pace();
+            let retry_delay = match build().send() {
+                Ok(response)
+                    if attempt < self.options.max_retries
+                        && (response.status() == StatusCode::TOO_MANY_REQUESTS
+                            || response.status().is_server_error()) =>
+                {
+                    retry_after_delay(response.headers())
+                        .unwrap_or_else(|| exponential_backoff(attempt))
+                }
+                Ok(response) => return Ok(response),
+                Err(error)
+                    if attempt < self.options.max_retries
+                        && (error.is_timeout() || error.is_connect()) =>
+                {
+                    exponential_backoff(attempt)
+                }
+                Err(error) => return Err(transport_error(operation, &error)),
+            };
+            thread::sleep(retry_delay);
+            attempt += 1;
+        }
+    }
+
+    fn get(&self, operation: &str, url: &str, authorized: bool) -> Result<Response, RpgError> {
+        self.send(operation, || {
+            let request = self
+                .client
+                .request(Method::GET, url)
+                .header("Accept", "application/json");
+            if authorized {
+                request.bearer_auth(&self.token)
+            } else {
+                request
+            }
+        })
+    }
+
+    fn json<T: DeserializeOwned>(
+        &self,
+        operation: &str,
+        response: Response,
+    ) -> Result<T, RpgError> {
+        let bytes = bounded_body(response, self.options.max_response_bytes)?;
+        serde_json::from_slice(&bytes).map_err(|_| {
+            RpgError::Protocol(format!(
+                "rpg-engine returned a malformed {operation} answer"
+            ))
+        })
+    }
+
+    /// The `error` code of a refusal, if its body says one.
+    fn error_code(response: Response) -> String {
+        bounded_body(response, 64 * 1024)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<ErrorBody>(&bytes).ok())
+            .map_or_else(String::new, |body| body.error)
+    }
+}
+
+fn transport_error(operation: &str, error: &reqwest::Error) -> RpgError {
+    let reason = if error.is_timeout() {
+        "timed out"
+    } else if error.is_connect() {
+        "could not connect"
+    } else if error.is_redirect() {
+        "was redirected, which the connector does not follow"
+    } else {
+        "failed"
+    };
+    RpgError::Transport(format!("rpg-engine {operation} {reason}"))
+}
+
+/// Maps a non-success status to an error. Bodies are never echoed.
+fn status_error(operation: &str, status: StatusCode) -> RpgError {
+    match status {
+        StatusCode::UNAUTHORIZED => RpgError::Unauthorized,
+        StatusCode::FORBIDDEN => RpgError::Forbidden,
+        StatusCode::NOT_FOUND => RpgError::NotFound,
+        status if status.is_redirection() => RpgError::Protocol(format!(
+            "rpg-engine {operation} answered {status}: check `base_url`"
+        )),
+        status => RpgError::Transport(format!("rpg-engine {operation} returned {status}")),
+    }
+}
+
+/// Reads at most `limit` bytes of `response`, refusing anything longer.
+fn bounded_body(response: Response, limit: u64) -> Result<Vec<u8>, RpgError> {
+    if response
+        .headers()
+        .get(CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .is_some_and(|length| length > limit)
+    {
+        return Err(RpgError::TooLarge { limit });
+    }
+    let mut bytes = Vec::new();
+    response
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|_| RpgError::Transport("rpg-engine response body failed".to_string()))?;
+    if bytes.len() as u64 > limit {
+        return Err(RpgError::TooLarge { limit });
+    }
+    Ok(bytes)
+}
+
+/// Percent-encodes an opaque query value (a cursor or `after`).
+fn encode_query(value: &str) -> String {
+    value.bytes().fold(String::new(), |mut encoded, byte| {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+        encoded
+    })
+}
+
+fn checked_id(kind: &str, id: &str) -> Result<(), RpgError> {
+    if is_valid_id(id) {
+        Ok(())
+    } else {
+        Err(RpgError::Protocol(format!(
+            "`{}` is not a valid rpg-engine {kind} id",
+            id.escape_debug()
+        )))
+    }
+}
+
+impl RpgEngineApi for HttpRpgEngineClient {
+    fn capabilities(&self) -> Result<Capabilities, RpgError> {
+        let response = self.get("capability check", &self.url(""), true)?;
+        if !response.status().is_success() {
+            return Err(status_error("capability check", response.status()));
+        }
+        self.json("capability", response)
+    }
+
+    fn wiki(&self, wiki: &str) -> Result<Wiki, RpgError> {
+        checked_id("wiki", wiki)?;
+        let response = self.get("wiki read", &self.url(&format!("/wikis/{wiki}")), true)?;
+        if !response.status().is_success() {
+            return Err(status_error("wiki read", response.status()));
+        }
+        self.json("wiki", response)
+    }
+
+    fn list_pages(&self, wiki: &str, after: Option<&str>, limit: u32) -> Result<Listing, RpgError> {
+        checked_id("wiki", wiki)?;
+        let mut url = self.url(&format!(
+            "/wikis/{wiki}/pages?limit={}",
+            limit.clamp(1, 500)
+        ));
+        if let Some(after) = after {
+            url.push_str("&after=");
+            url.push_str(&encode_query(after));
+        }
+        let response = self.get("listing", &url, true)?;
+        if !response.status().is_success() {
+            return Err(status_error("listing", response.status()));
+        }
+        self.json("listing", response)
+    }
+
+    fn page(&self, wiki: &str, id: &str) -> Result<PageResult, RpgError> {
+        checked_id("wiki", wiki)?;
+        checked_id("page", id)?;
+        let response = self.get(
+            "page read",
+            &self.url(&format!("/wikis/{wiki}/pages/{id}")),
+            true,
+        )?;
+        match response.status() {
+            status if status.is_success() => {
+                let page: Page = self.json("page", response)?;
+                if page.entry.id != id {
+                    return Err(RpgError::Protocol(format!(
+                        "rpg-engine answered page `{id}` with another page"
+                    )));
+                }
+                Ok(PageResult::Found(Box::new(page)))
+            }
+            StatusCode::NOT_FOUND => Ok(PageResult::Missing),
+            StatusCode::GONE => {
+                #[derive(serde::Deserialize, Default)]
+                struct Params {
+                    #[serde(default)]
+                    replaced_by: String,
+                }
+                #[derive(serde::Deserialize)]
+                struct Replaced {
+                    #[serde(default)]
+                    params: Params,
+                }
+                let bytes = bounded_body(response, 64 * 1024)?;
+                let replaced_by = serde_json::from_slice::<Replaced>(&bytes)
+                    .map_or_else(|_| String::new(), |body| body.params.replaced_by);
+                Ok(PageResult::Replaced { replaced_by })
+            }
+            status => Err(status_error("page read", status)),
+        }
+    }
+
+    fn changes(&self, wiki: &str, cursor: &str, limit: u32) -> Result<FeedResult, RpgError> {
+        checked_id("wiki", wiki)?;
+        let url = self.url(&format!(
+            "/wikis/{wiki}/changes?cursor={}&limit={}",
+            encode_query(cursor),
+            limit.clamp(1, 1000)
+        ));
+        let response = self.get("feed read", &url, true)?;
+        match response.status() {
+            status if status.is_success() => {
+                let page: FeedPage = self.json("feed", response)?;
+                if page.cursor.is_empty() {
+                    return Err(RpgError::Protocol(
+                        "rpg-engine answered the feed without a cursor".to_string(),
+                    ));
+                }
+                Ok(FeedResult::Events(page))
+            }
+            StatusCode::GONE => Ok(FeedResult::Resync),
+            StatusCode::BAD_REQUEST => {
+                if Self::error_code(response) == "sync.invalid" {
+                    Err(RpgError::InvalidCursor)
+                } else {
+                    Err(RpgError::Protocol(
+                        "rpg-engine refused the feed request (400)".to_string(),
+                    ))
+                }
+            }
+            status => Err(status_error("feed read", status)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    /// Answers each connection with the next canned response and records
+    /// the request lines and authorization headers.
+    fn serve(responses: Vec<String>) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&requests);
+        thread::spawn(move || {
+            for response in responses {
+                let (stream, _) = listener.accept().expect("accept");
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut request = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if line.starts_with("GET")
+                        || line.to_ascii_lowercase().starts_with("authorization")
+                    {
+                        request.push_str(line.trim_end());
+                        request.push('|');
+                    }
+                }
+                seen.lock().unwrap().push(request);
+                let mut stream = stream;
+                stream.write_all(response.as_bytes()).expect("response");
+            }
+        });
+        (format!("http://{address}"), requests)
+    }
+
+    fn answer(status: &str, body: &str, extra: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n{extra}\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn client(url: &str) -> HttpRpgEngineClient {
+        HttpRpgEngineClient::new(
+            url,
+            "secret-token".to_string(),
+            RpgEngineClientOptions {
+                timeout: Duration::from_secs(5),
+                max_retries: 2,
+                ..RpgEngineClientOptions::default()
+            },
+        )
+        .expect("client")
+    }
+
+    #[test]
+    fn reads_send_the_bearer_token_and_parse_the_listing() {
+        let listing = r#"{"pages":[{"id":"p1","parent":"s1","shelf":"people","title":"T","type":"article",
+            "order":"a0","audience":"inherit","readers":"all","rev":"rA","hash":"sha256:aa","mode":null,
+            "integration":null,"declined":null,"conflict":null,"modified":"2026-12-03T10:00:00Z",
+            "by":{"user":null,"integration":null},"files":[],"files_missing":0}],"next":"cDE","cursor":"k1"}"#;
+        let (url, requests) = serve(vec![answer("200 OK", listing, "")]);
+        let listing = client(&url)
+            .list_pages("w1", Some("a b"), 2)
+            .expect("listing");
+        assert_eq!(listing.pages[0].title, "T");
+        assert_eq!(listing.next.as_deref(), Some("cDE"));
+        let seen = requests.lock().unwrap();
+        assert!(
+            seen[0].starts_with("GET /v1/sync/wikis/w1/pages?limit=2&after=a%20b HTTP/1.1|"),
+            "{}",
+            seen[0]
+        );
+        assert!(seen[0].contains("Bearer secret-token"), "{}", seen[0]);
+    }
+
+    #[test]
+    fn a_rate_limit_is_retried_after_the_servers_delay() {
+        let wiki = r#"{"id":"w1","name":"W","kind":null,"home":{"kind":"campaign","id":"c"},
+            "shelves":[{"id":"s1","role":"people","title":"People","audience":"inherit","readers":"all"}],
+            "cursor":"k0"}"#;
+        let (url, requests) = serve(vec![
+            answer("429 Too Many Requests", "{}", "retry-after: 0\r\n"),
+            answer("200 OK", wiki, ""),
+        ]);
+        let wiki = client(&url).wiki("w1").expect("wiki");
+        assert_eq!(wiki.shelves[0].title, "People");
+        assert_eq!(requests.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn feed_answers_map_to_events_resync_and_invalid_cursor() {
+        let (url, _) = serve(vec![
+            answer(
+                "200 OK",
+                r#"{"events":[{"at":"t","page":"p1","kind":"removed"}],"cursor":"k2","more":false}"#,
+                "",
+            ),
+            answer(
+                "410 Gone",
+                r#"{"error":"sync.resync","params":{},"message":"list again"}"#,
+                "",
+            ),
+            answer(
+                "400 Bad Request",
+                r#"{"error":"sync.invalid","params":{"field":"cursor"},"message":"no"}"#,
+                "",
+            ),
+        ]);
+        let client = client(&url);
+        match client.changes("w1", "k1", 500).expect("feed") {
+            FeedResult::Events(page) => {
+                assert_eq!(page.events[0].kind, "removed");
+                assert_eq!(page.cursor, "k2");
+            }
+            FeedResult::Resync => panic!("events expected"),
+        }
+        assert_eq!(client.changes("w1", "k1", 500), Ok(FeedResult::Resync));
+        assert_eq!(
+            client.changes("w1", "bad", 500),
+            Err(RpgError::InvalidCursor)
+        );
+    }
+
+    #[test]
+    fn page_reads_map_404_and_410_and_refuse_unsafe_ids() {
+        let (url, _) = serve(vec![
+            answer("404 Not Found", r#"{"error":"not_found"}"#, ""),
+            answer(
+                "410 Gone",
+                r#"{"error":"sync.replaced","params":{"replaced_by":"p9"}}"#,
+                "",
+            ),
+            answer("401 Unauthorized", "{}", ""),
+        ]);
+        let client = client(&url);
+        assert_eq!(client.page("w1", "p1"), Ok(PageResult::Missing));
+        assert_eq!(
+            client.page("w1", "p2"),
+            Ok(PageResult::Replaced {
+                replaced_by: "p9".to_string()
+            })
+        );
+        assert_eq!(client.page("w1", "p3"), Err(RpgError::Unauthorized));
+        assert!(matches!(
+            client.page("w1", "../x"),
+            Err(RpgError::Protocol(_))
+        ));
+    }
+
+    #[test]
+    fn an_empty_token_or_bad_url_is_refused_up_front() {
+        assert_eq!(
+            HttpRpgEngineClient::new(
+                "https://x",
+                " ".to_string(),
+                RpgEngineClientOptions::default()
+            )
+            .unwrap_err(),
+            RpgError::Unauthorized
+        );
+        assert!(HttpRpgEngineClient::new(
+            "ftp://x",
+            "t".to_string(),
+            RpgEngineClientOptions::default()
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn the_read_budget_paces_requests() {
+        let mut client = client("http://127.0.0.1:9");
+        client.set_reads_per_minute(2);
+        client.pace();
+        client.pace();
+        assert_eq!(client.sent.borrow().len(), 2);
+        // A third read within the minute would wait; pretend the first one
+        // is old instead of sleeping.
+        if let Some(old) = Instant::now().checked_sub(Duration::from_secs(61)) {
+            client.sent.borrow_mut()[0] = old;
+        } else {
+            return;
+        }
+        let started = Instant::now();
+        client.pace();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(client.sent.borrow().len(), 2);
+    }
+}

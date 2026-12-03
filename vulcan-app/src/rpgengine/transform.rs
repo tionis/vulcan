@@ -1,0 +1,404 @@
+//! Turning an rpg-engine page into a vault note: file names from titles,
+//! links by id into wikilinks, and the frontmatter a pulled note carries.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use unicode_normalization::UnicodeNormalization;
+
+/// A heading's slug as rpg-engine makes it (`headingSlug` in its
+/// `richtext.ts`): trimmed, lower case, whitespace as `-`, only letters,
+/// digits, marks, `_` and `-` kept, at most 100 characters.
+#[must_use]
+pub fn heading_slug(text: &str) -> String {
+    text.trim()
+        .to_lowercase()
+        .chars()
+        .map(|character| {
+            if character.is_whitespace() {
+                '-'
+            } else {
+                character
+            }
+        })
+        .filter(|character| {
+            character.is_alphanumeric()
+                || *character == '_'
+                || *character == '-'
+                || is_combining_mark(*character)
+        })
+        .take(100)
+        .collect()
+}
+
+fn is_combining_mark(character: char) -> bool {
+    matches!(
+        u32::from(character),
+        0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F
+    )
+}
+
+/// A file or folder name for a page or shelf title: NFC, characters that
+/// file systems or wikilinks cannot carry replaced by `_`, no leading or
+/// trailing dots and spaces, at most 120 characters; `Untitled` when nothing
+/// is left.
+#[must_use]
+pub(super) fn path_segment(title: &str) -> String {
+    let cleaned = title
+        .nfc()
+        .map(|character| match character {
+            '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*' | '#' | '^' | '[' | ']' => '_',
+            character if character.is_control() => '_',
+            character => character,
+        })
+        .take(120)
+        .collect::<String>();
+    let trimmed =
+        cleaned.trim_matches(|character: char| character == '.' || character.is_whitespace());
+    if trimmed.is_empty() {
+        "Untitled".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// What a link needs to know about a page pulled in the same route.
+#[derive(Debug, Clone)]
+pub(super) struct LinkTarget {
+    /// The vault path, with `.md`.
+    pub(super) path: String,
+    /// Heading texts by slug, from the page's canonical Markdown.
+    pub(super) headings: BTreeMap<String, String>,
+}
+
+impl LinkTarget {
+    fn stem(&self) -> &str {
+        let name = self.path.rsplit('/').next().unwrap_or(&self.path);
+        name.strip_suffix(".md").unwrap_or(name)
+    }
+}
+
+/// The headings of `markdown` by slug, outside fenced code. The first of
+/// several headings with one slug wins, as in a browser.
+pub(super) fn headings_by_slug(markdown: &str) -> BTreeMap<String, String> {
+    let mut headings = BTreeMap::new();
+    let mut fence: Option<String> = None;
+    for line in markdown.lines() {
+        if let Some(marker) = fence_marker(line) {
+            match &fence {
+                Some(open) if marker.starts_with(open.as_str()) => fence = None,
+                Some(_) => {}
+                None => fence = Some(marker),
+            }
+            continue;
+        }
+        if fence.is_some() {
+            continue;
+        }
+        let hashes = line.bytes().take_while(|byte| *byte == b'#').count();
+        if (1..=6).contains(&hashes) && line[hashes..].starts_with(' ') {
+            let text = line[hashes..]
+                .trim()
+                .trim_end_matches('#')
+                .trim()
+                .to_string();
+            let slug = heading_slug(&text);
+            if !slug.is_empty() {
+                headings.entry(slug).or_insert(text);
+            }
+        }
+    }
+    headings
+}
+
+/// The fence a line opens or closes (its run of backticks or tildes).
+fn fence_marker(line: &str) -> Option<String> {
+    let trimmed = line.trim_start();
+    let character = trimmed.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let run = trimmed.chars().take_while(|c| *c == character).count();
+    (run >= 3).then(|| character.to_string().repeat(run))
+}
+
+/// Rewrites `[text](rpg:page:<id>#slug)` links to pages in `targets` into
+/// wikilinks (`[[path#Heading|text]]`), outside code. Links to pages the
+/// route does not pull stay as they are, so nothing is lost. Returns the
+/// text and the ids of the links kept.
+pub(super) fn links_to_wikilinks(
+    markdown: &str,
+    targets: &BTreeMap<String, LinkTarget>,
+) -> (String, Vec<String>) {
+    let mut out = String::with_capacity(markdown.len());
+    let mut kept = Vec::new();
+    let mut fence: Option<String> = None;
+    for line in markdown.split_inclusive('\n') {
+        if let Some(marker) = fence_marker(line) {
+            match &fence {
+                Some(open) if marker.starts_with(open.as_str()) => fence = None,
+                Some(_) => {}
+                None => fence = Some(marker),
+            }
+            out.push_str(line);
+            continue;
+        }
+        if fence.is_some() {
+            out.push_str(line);
+            continue;
+        }
+        rewrite_line(line, targets, &mut out, &mut kept);
+    }
+    (out, kept)
+}
+
+/// One line, with inline code spans left alone.
+fn rewrite_line(
+    line: &str,
+    targets: &BTreeMap<String, LinkTarget>,
+    out: &mut String,
+    kept: &mut Vec<String>,
+) {
+    let bytes = line.as_bytes();
+    let mut index = 0;
+    let mut plain_start = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' => index += 2,
+            b'`' => {
+                let run = bytes[index..]
+                    .iter()
+                    .take_while(|byte| **byte == b'`')
+                    .count();
+                let ticks = "`".repeat(run);
+                match line[index + run..].find(&ticks) {
+                    Some(close) => index = index + run + close + run,
+                    None => index += run,
+                }
+            }
+            b'[' => {
+                if let Some((end, replacement, kept_id)) = link_at(line, index, targets) {
+                    out.push_str(&line[plain_start..index]);
+                    out.push_str(&replacement);
+                    kept.extend(kept_id);
+                    index = end;
+                    plain_start = end;
+                } else {
+                    index += 1;
+                }
+            }
+            _ => index += 1,
+        }
+    }
+    out.push_str(&line[plain_start..line.len().min(bytes.len())]);
+}
+
+/// The `rpg:page:` link starting at `start`, if one does: where it ends and
+/// what replaces it (itself, when its page is not pulled).
+fn link_at(
+    line: &str,
+    start: usize,
+    targets: &BTreeMap<String, LinkTarget>,
+) -> Option<(usize, String, Option<String>)> {
+    let bytes = line.as_bytes();
+    // The link text: up to the first `]` not escaped.
+    let mut index = start + 1;
+    while index < bytes.len() && bytes[index] != b']' {
+        index += if bytes[index] == b'\\' { 2 } else { 1 };
+    }
+    if index >= bytes.len() {
+        return None;
+    }
+    let text = &line[start + 1..index];
+    let rest = &line[index + 1..];
+    let target = rest.strip_prefix("(rpg:page:")?;
+    let close = target.find(')')?;
+    let address = &target[..close];
+    let (id, slug) = match address.split_once('#') {
+        Some((id, slug)) => (id, Some(slug)),
+        None => (address, None),
+    };
+    if !super::is_valid_id(id) {
+        return None;
+    }
+    let end = index + 1 + "(rpg:page:".len() + close + 1;
+    let Some(page) = targets.get(id) else {
+        return Some((end, line[start..end].to_string(), Some(id.to_string())));
+    };
+    let heading = slug.map(|slug| {
+        page.headings
+            .get(slug)
+            .cloned()
+            .unwrap_or_else(|| slug.to_string())
+    });
+    let target_path = page.path.strip_suffix(".md").unwrap_or(&page.path);
+    let shown = unescape_markdown(text);
+    let wikilink_safe =
+        |value: &str| !value.contains(['|', '[', ']', '#', '^']) && !value.contains('\n');
+    let mut replacement = String::new();
+    if wikilink_safe(&shown) && heading.as_deref().is_none_or(wikilink_safe) {
+        replacement.push_str("[[");
+        replacement.push_str(target_path);
+        if let Some(heading) = &heading {
+            let _ = write!(replacement, "#{heading}");
+        }
+        if heading.is_some() || shown != page.stem() {
+            let _ = write!(replacement, "|{shown}");
+        }
+        replacement.push_str("]]");
+    } else {
+        // Text a wikilink cannot carry: a Markdown link to the note.
+        let _ = write!(replacement, "[{text}](<{}", page.path);
+        if let Some(slug) = slug {
+            let _ = write!(replacement, "#{slug}");
+        }
+        replacement.push_str(">)");
+    }
+    Some((end, replacement, None))
+}
+
+/// Link text without Markdown's backslash escapes.
+fn unescape_markdown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character == '\\' {
+            if let Some(next) = characters.peek().copied() {
+                if next.is_ascii_punctuation() {
+                    out.push(next);
+                    characters.next();
+                    continue;
+                }
+            }
+        }
+        out.push(character);
+    }
+    out
+}
+
+/// The audience tag a pulled note carries, from the page's computed readers:
+/// only a page every reader of the wiki reads is the players'. A page for
+/// GMs or for named members is the GMs', so it can never be published to
+/// players by accident.
+#[must_use]
+pub(super) fn audience_tag(readers: &str) -> &'static str {
+    if readers == "all" {
+        "audience/players"
+    } else {
+        "audience/gm"
+    }
+}
+
+/// The note for a page: frontmatter (`title` when the file name cannot
+/// carry it, `kind` from the page type, the audience tag) and the body.
+pub(super) fn render_note(
+    title: &str,
+    stem: &str,
+    page_type: &str,
+    readers: &str,
+    body: &str,
+) -> String {
+    let mut frontmatter = yaml_serde::Mapping::new();
+    if title != stem {
+        frontmatter.insert("title".into(), title.into());
+    }
+    if !page_type.is_empty() {
+        frontmatter.insert("kind".into(), page_type.into());
+    }
+    frontmatter.insert(
+        "tags".into(),
+        yaml_serde::Value::Sequence(vec![audience_tag(readers).into()]),
+    );
+    let yaml = yaml_serde::to_string(&frontmatter).unwrap_or_default();
+    let mut note = format!("---\n{yaml}---\n");
+    if !body.is_empty() {
+        note.push('\n');
+        note.push_str(body);
+        if !body.ends_with('\n') {
+            note.push('\n');
+        }
+    }
+    note
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn targets() -> BTreeMap<String, LinkTarget> {
+        let mut targets = BTreeMap::new();
+        targets.insert(
+            "p1".to_string(),
+            LinkTarget {
+                path: "Review/People & places/Redmond Barrens.md".to_string(),
+                headings: headings_by_slug("## Gangs\n\nText.\n\n### Die Straße\n"),
+            },
+        );
+        targets
+    }
+
+    #[test]
+    fn slugs_match_rpg_engines_heading_slug() {
+        assert_eq!(heading_slug("  Gangs "), "gangs");
+        assert_eq!(heading_slug("Die Straße ist groß!"), "die-straße-ist-groß");
+        assert_eq!(heading_slug("A/B: c_d-e"), "ab-c_d-e");
+        assert_eq!(heading_slug(&"x".repeat(150)).len(), 100);
+    }
+
+    #[test]
+    fn titles_become_portable_names() {
+        assert_eq!(path_segment("People & places"), "People & places");
+        assert_eq!(path_segment("A/B: c?"), "A_B_ c_");
+        assert_eq!(path_segment("[[x]] #tag ^id"), "__x__ _tag _id");
+        assert_eq!(path_segment(" .hidden. "), "hidden");
+        assert_eq!(path_segment("..."), "Untitled");
+    }
+
+    #[test]
+    fn links_to_pulled_pages_become_wikilinks_with_headings() {
+        let (text, kept) = links_to_wikilinks(
+            "See [Redmond Barrens](rpg:page:p1) and its [gangs](rpg:page:p1#gangs).\n\
+             Also [the street](rpg:page:p1#die-straße) and [Other](rpg:page:p9#x).\n",
+            &targets(),
+        );
+        assert_eq!(
+            text,
+            "See [[Review/People & places/Redmond Barrens]] and its \
+             [[Review/People & places/Redmond Barrens#Gangs|gangs]].\n\
+             Also [[Review/People & places/Redmond Barrens#Die Straße|the street]] and \
+             [Other](rpg:page:p9#x).\n"
+        );
+        assert_eq!(kept, vec!["p9".to_string()]);
+    }
+
+    #[test]
+    fn renamed_text_gets_an_alias_and_unsafe_text_a_markdown_link() {
+        let (text, _) = links_to_wikilinks(
+            "[the Barrens](rpg:page:p1) [a \\| b](rpg:page:p1) [x](rpg:page:p1#unknown-heading)\n",
+            &targets(),
+        );
+        assert_eq!(
+            text,
+            "[[Review/People & places/Redmond Barrens|the Barrens]] \
+             [a \\| b](<Review/People & places/Redmond Barrens.md>) \
+             [[Review/People & places/Redmond Barrens#unknown-heading|x]]\n"
+        );
+    }
+
+    #[test]
+    fn code_and_other_links_are_left_alone() {
+        let source = "`[x](rpg:page:p1)` [rule](rpg:rule:sr5:weapon/x) [web](https://x)\n\
+                      ```\n[x](rpg:page:p1)\n```\n";
+        let (text, kept) = links_to_wikilinks(source, &targets());
+        assert_eq!(text, source);
+        assert!(kept.is_empty());
+    }
+
+    #[test]
+    fn notes_carry_title_kind_and_a_safe_audience_tag() {
+        let note = render_note("A/B", "A_B", "recap", "all", "Body.\n");
+        assert_eq!(
+            note,
+            "---\ntitle: A/B\nkind: recap\ntags:\n- audience/players\n---\n\nBody.\n"
+        );
+        let gm = render_note("Secret", "Secret", "article", "restricted", "");
+        assert_eq!(gm, "---\nkind: article\ntags:\n- audience/gm\n---\n");
+        assert_eq!(audience_tag("some"), "audience/gm");
+    }
+}
