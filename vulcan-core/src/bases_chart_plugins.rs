@@ -7,16 +7,15 @@
 //!   drawn as stored ([`echarts_chart`]).
 //! - Charts for Bases 0.9.2 (`chart`): bar and line charts whose measures are
 //!   the view's columns ([`charts_for_bases_spec`]).
-//! - Agate 0.7.2 (`agate`): a Vega-Lite spec, inline or in a file; the common
-//!   single-mark subset is read ([`vega_lite_spec`]).
+//! - Agate 0.7.2 (`agate`): a Vega-Lite spec, inline or in a file, read in
+//!   [`crate::bases_chart_vega`].
 //!
 //! `docs/specs/bases-plugin-views.md` is the contract.
 
 use crate::bases_charts::{
     chart_views_spec, value_text, BasesChart, BasesChartMeasure, BasesChartPoint, BasesChartSeries,
-    BasesChartX, CategoryOrder, ChartAggregation, ChartAxis, ChartCurve, ChartDateUnit, ChartKind,
-    ChartLayout, ChartLegend, ChartSpec, ChartStyle, GridLine, LineDash, MeasureSpec,
-    ReferenceLine, SeriesSource,
+    BasesChartX, ChartAggregation, ChartAxis, ChartCurve, ChartKind, ChartLayout, ChartLegend,
+    ChartSpec, ChartStyle, GridLine, LineDash, MeasureSpec, ReferenceLine, SeriesSource,
 };
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -54,6 +53,9 @@ impl ChartPlugin {
 pub(crate) enum ChartPlan {
     /// Computed over the view's rows.
     Rows(Box<ChartSpec>),
+    /// Several charts, each computed over the view's rows (Vega-Lite
+    /// `concat` and `repeat`).
+    Panels(Vec<ChartSpec>),
     /// Stored whole in the view (`chart-ai`).
     Fixed(Box<BasesChart>),
     /// The view's chart uses something Vulcan cannot draw; the reason.
@@ -104,8 +106,9 @@ pub(crate) fn plan_chart(
                     return None;
                 }
             };
-            Some(match vega_lite_spec(&spec) {
-                Ok(spec) => ChartPlan::Rows(Box::new(spec)),
+            Some(match crate::bases_chart_vega::vega_lite_specs(&spec) {
+                Ok(mut specs) if specs.len() == 1 => ChartPlan::Rows(Box::new(specs.remove(0))),
+                Ok(specs) => ChartPlan::Panels(specs),
                 Err(reason) => ChartPlan::Unsupported(format!("its Vega-Lite spec uses {reason}")),
             })
         }
@@ -980,6 +983,17 @@ pub(crate) fn echarts_chart(option: &Value) -> Result<BasesChart, String> {
         dark_palette,
         dark_series_colors: BTreeMap::new(),
         style,
+        // ECharts' `title`, one or the first of several.
+        title: match option.get("title") {
+            Some(Value::Array(titles)) => titles.first(),
+            other => other,
+        }
+        .and_then(|title| title.get("text"))
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
+        .map(ToOwned::to_owned),
+        y_title: None,
+        panels: Vec::new(),
     })
 }
 
@@ -1073,17 +1087,6 @@ fn echarts_series_style(style: &mut ChartStyle, series: &EchartsSeries<'_>) {
 
 // ── Agate: Vega-Lite ─────────────────────────────────────────────────────────
 
-/// Agate's default (`auto` theme) category colours with Obsidian's default
-/// theme, light.
-const AGATE_PALETTE: [&str; 8] = [
-    "#705fc3", "#d87429", "#019391", "#ca5558", "#b98e06", "#c35483", "#2f70c7", "#2c9849",
-];
-
-/// The same, dark.
-const AGATE_DARK_PALETTE: [&str; 8] = [
-    "#9084dd", "#ea9258", "#0bb5b2", "#e47b7b", "#e2b850", "#dd7aa1", "#5b93e0", "#5fb470",
-];
-
 /// The spec file an Agate view names, to be read by the caller.
 pub(crate) fn agate_spec_file(config: &Map<String, Value>) -> Option<&str> {
     config
@@ -1121,290 +1124,6 @@ pub(crate) fn parse_spec_text(text: &str) -> Result<Value, String> {
         yaml_serde::from_str::<Value>(text)
             .map_err(|error| format!("Agate spec is neither JSON nor YAML: {error}"))
     })
-}
-
-/// A Vega-Lite encoding channel.
-struct Channel<'a> {
-    map: &'a Map<String, Value>,
-}
-
-impl Channel<'_> {
-    fn field(&self) -> Result<Option<String>, String> {
-        match self.map.get("field") {
-            None => Ok(None),
-            Some(Value::String(field)) => {
-                if field == "group"
-                    || ["file.", "note.", "formula."]
-                        .iter()
-                        .any(|prefix| field.starts_with(prefix))
-                {
-                    Ok(Some(field.clone()))
-                } else {
-                    Err(format!("the field `{field}`, which is not a base property"))
-                }
-            }
-            Some(_) => Err("a field that is not a name".to_string()),
-        }
-    }
-
-    fn kind(&self) -> Option<&str> {
-        self.map.get("type").and_then(Value::as_str)
-    }
-
-    fn aggregate(&self) -> Option<&str> {
-        self.map.get("aggregate").and_then(Value::as_str)
-    }
-
-    fn title(&self) -> Option<String> {
-        self.map
-            .get("title")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned)
-    }
-
-    fn is_category(&self) -> bool {
-        matches!(self.kind(), Some("nominal" | "ordinal"))
-    }
-}
-
-fn mark_type(mark: Option<&Value>) -> Option<String> {
-    match mark? {
-        Value::String(mark) => Some(mark.clone()),
-        Value::Object(mark) => mark
-            .get("type")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned),
-        _ => None,
-    }
-}
-
-/// Read the common single-mark Vega-Lite subset into a spec: a `bar`,
-/// `line`, `area`, `arc`, or `point` mark (or layers of one mark plus
-/// decoration), with `x`/`y` (or `theta`/`color`) fields of the base,
-/// `count`/`sum`/`mean`/`min`/`max` aggregates, year-based time units, a
-/// `color` series, `stack`, a measure `scale.domain`, and `sort`. Anything
-/// else is refused with what it uses.
-#[allow(clippy::too_many_lines)] // one pass over the encoding
-pub(crate) fn vega_lite_spec(spec: &Value) -> Result<ChartSpec, String> {
-    let spec = spec
-        .as_object()
-        .ok_or_else(|| "a value that is not a mapping".to_string())?;
-    let schema = spec.get("$schema").and_then(Value::as_str).unwrap_or("");
-    if schema.contains("/schema/vega/")
-        || ["marks", "scales", "signals", "axes"]
-            .iter()
-            .any(|key| spec.contains_key(*key))
-    {
-        return Err("Vega rather than Vega-Lite".to_string());
-    }
-    for key in ["facet", "repeat", "concat", "hconcat", "vconcat"] {
-        if spec.contains_key(key) {
-            return Err(format!("`{key}`"));
-        }
-    }
-    if let Some(steps) = spec.get("transform").and_then(Value::as_array) {
-        for step in steps {
-            const TRANSFORMS: [&str; 19] = [
-                "filter",
-                "aggregate",
-                "bin",
-                "calculate",
-                "density",
-                "extent",
-                "flatten",
-                "fold",
-                "impute",
-                "joinaggregate",
-                "loess",
-                "lookup",
-                "pivot",
-                "quantile",
-                "regression",
-                "timeUnit",
-                "sample",
-                "stack",
-                "window",
-            ];
-            let kind = step
-                .as_object()
-                .and_then(|step| TRANSFORMS.iter().find(|name| step.contains_key(**name)))
-                .copied()
-                .unwrap_or("unknown");
-            if kind != "filter" {
-                return Err(format!("a `{kind}` transform"));
-            }
-        }
-    }
-    let top_encoding = spec.get("encoding").and_then(Value::as_object);
-    let (mark, layer_encoding) = match spec.get("layer").and_then(Value::as_array) {
-        Some(layers) => {
-            let layer = layers
-                .iter()
-                .find(|layer| {
-                    matches!(
-                        mark_type(layer.get("mark")).as_deref(),
-                        Some("bar" | "line" | "area" | "arc")
-                    )
-                })
-                .or_else(|| layers.first())
-                .ok_or_else(|| "an empty `layer`".to_string())?;
-            (
-                mark_type(layer.get("mark")),
-                layer.get("encoding").and_then(Value::as_object),
-            )
-        }
-        None => (mark_type(spec.get("mark")), None),
-    };
-    let mut encoding = top_encoding.cloned().unwrap_or_default();
-    if let Some(layer) = layer_encoding {
-        encoding.extend(layer.clone());
-    }
-    let mark = mark.ok_or_else(|| "no `mark`".to_string())?;
-    let kind = match mark.as_str() {
-        "bar" => ChartKind::Bar,
-        "line" => ChartKind::Line,
-        "area" => ChartKind::Area,
-        "arc" => ChartKind::Pie,
-        "point" | "circle" | "square" => ChartKind::Scatter,
-        other => return Err(format!("a `{other}` mark")),
-    };
-    for key in ["row", "column", "facet"] {
-        if encoding.contains_key(key) {
-            return Err(format!("a `{key}` channel"));
-        }
-    }
-    let channel = |key: &str| {
-        encoding
-            .get(key)
-            .and_then(Value::as_object)
-            .map(|map| Channel { map })
-    };
-
-    let measure_of = |channel: &Channel<'_>, kind: ChartKind| -> Result<MeasureSpec, String> {
-        let field = channel.field()?;
-        let aggregation = match channel.aggregate() {
-            Some("count") => ChartAggregation::Count,
-            Some("sum") => ChartAggregation::Sum,
-            Some("mean" | "average") => ChartAggregation::Average,
-            Some("min") => ChartAggregation::Min,
-            Some("max") => ChartAggregation::Max,
-            Some(other) => return Err(format!("the `{other}` aggregate")),
-            None if kind == ChartKind::Scatter => ChartAggregation::None,
-            None => ChartAggregation::Sum,
-        };
-        let title = channel.title().or_else(|| {
-            (aggregation == ChartAggregation::Count && field.is_none())
-                .then(|| "Count of Records".to_string())
-        });
-        let property = match field {
-            Some(field) => field,
-            None if aggregation == ChartAggregation::Count => "file.name".to_string(),
-            None => return Err("a measure without a field".to_string()),
-        };
-        Ok(MeasureSpec {
-            property,
-            aggregation,
-            title,
-        })
-    };
-
-    let mut chart;
-    if kind == ChartKind::Pie {
-        let theta = channel("theta").ok_or_else(|| "an arc without `theta`".to_string())?;
-        let color = channel("color").ok_or_else(|| "an arc without `color`".to_string())?;
-        let x = color
-            .field()?
-            .ok_or_else(|| "an arc whose `color` has no field".to_string())?;
-        chart = ChartSpec::new(kind, x, vec![measure_of(&theta, kind)?]);
-        chart.x_title = color.title();
-        chart.series = SeriesSource::Measure;
-        chart.ignore_null = true;
-    } else {
-        let x = channel("x").ok_or_else(|| "no `x` channel".to_string())?;
-        let y = channel("y").ok_or_else(|| "no `y` channel".to_string())?;
-        let horizontal = kind != ChartKind::Scatter
-            && (x.aggregate().is_some() || (y.is_category() && x.kind() == Some("quantitative")));
-        let (category, measure) = if horizontal { (&y, &x) } else { (&x, &y) };
-        let x_property = category
-            .field()?
-            .ok_or_else(|| "an axis without a field".to_string())?;
-        chart = ChartSpec::new(kind, x_property, vec![measure_of(measure, kind)?]);
-        chart.horizontal = horizontal;
-        chart.x_title = category.title();
-        match category.kind() {
-            Some("quantitative") => chart.axis = Some(ChartAxis::Value),
-            Some("temporal") => {
-                chart.axis = Some(ChartAxis::Time);
-                let unit = match category.map.get("timeUnit") {
-                    Some(Value::String(unit)) => Some(unit.as_str()),
-                    Some(Value::Object(unit)) => unit.get("unit").and_then(Value::as_str),
-                    _ => None,
-                };
-                chart.date_unit = match unit {
-                    None => None,
-                    Some("yearmonthdate") => Some(ChartDateUnit::Day),
-                    Some("yearweek") => Some(ChartDateUnit::Week),
-                    Some("yearmonth") => Some(ChartDateUnit::Month),
-                    Some("year") => Some(ChartDateUnit::Year),
-                    Some(other) => return Err(format!("the time unit `{other}`")),
-                };
-            }
-            _ => chart.axis = Some(ChartAxis::Category),
-        }
-        let measure_key = if horizontal { "x" } else { "y" };
-        chart.category_order = match category.map.get("sort") {
-            Some(Value::String(sort)) => match sort.as_str() {
-                "ascending" => CategoryOrder::Label { descending: false },
-                "descending" => CategoryOrder::Label { descending: true },
-                sort if sort.strip_prefix('-') == Some(measure_key) => {
-                    CategoryOrder::Value { descending: true }
-                }
-                sort if sort == measure_key => CategoryOrder::Value { descending: false },
-                _ => CategoryOrder::Natural,
-            },
-            Some(Value::Object(sort)) => CategoryOrder::Value {
-                descending: sort.get("order").and_then(Value::as_str) == Some("descending"),
-            },
-            None if category.is_category() => CategoryOrder::Label { descending: false },
-            // `sort: null` keeps row order; so does anything unreadable.
-            Some(_) | None => CategoryOrder::Natural,
-        };
-        if let Some(domain) = measure
-            .map
-            .get("scale")
-            .and_then(|scale| scale.get("domain"))
-            .and_then(Value::as_array)
-        {
-            chart.y_min = domain.first().and_then(Value::as_f64);
-            chart.y_max = domain.get(1).and_then(Value::as_f64);
-        }
-        let color_field = match channel("color") {
-            Some(color) => color.field()?,
-            None => None,
-        };
-        chart.series = match color_field.as_deref() {
-            Some("group") => SeriesSource::GroupBy,
-            Some(field) => SeriesSource::Property(field.to_string()),
-            None => SeriesSource::Measure,
-        };
-        chart.layout = match kind {
-            ChartKind::Area => ChartLayout::Stacked,
-            ChartKind::Bar if color_field.is_some() => {
-                let offset = encoding.contains_key("xOffset") || encoding.contains_key("yOffset");
-                match measure.map.get("stack") {
-                    _ if offset => ChartLayout::Grouped,
-                    Some(Value::Null | Value::Bool(false)) => ChartLayout::Grouped,
-                    Some(Value::String(stack)) if stack == "normalize" => ChartLayout::Percent,
-                    _ => ChartLayout::Stacked,
-                }
-            }
-            _ => ChartLayout::Grouped,
-        };
-    }
-    chart.explode_lists = false;
-    chart.palette = strings(&AGATE_PALETTE);
-    chart.dark_palette = strings(&AGATE_DARK_PALETTE);
-    Ok(chart)
 }
 
 #[cfg(test)]
@@ -1644,71 +1363,5 @@ mod tests {
         let error = echarts_chart(&json!({"dataset": {"source": [["a", 1]], "transform": {}},
             "series": [{"type": "bar"}]}));
         assert_eq!(error.unwrap_err(), "a `dataset` transform");
-    }
-
-    #[test]
-    fn vega_lite_bars_lines_pies_and_points_read_into_specs() {
-        // Agate's "bars" recipe: categories down the side, counted.
-        let spec = vega_lite_spec(&json!({
-            "mark": {"type": "bar", "tooltip": true},
-            "encoding": {
-                "y": {"field": "note.status", "type": "nominal", "sort": "-x"},
-                "x": {"aggregate": "count", "title": "Notes"},
-                "color": {"field": "note.priority", "type": "nominal"}
-            }
-        }))
-        .expect("bars");
-        assert_eq!(spec.kind, ChartKind::Bar);
-        assert!(spec.horizontal);
-        assert_eq!(spec.x, "note.status");
-        assert_eq!(spec.measures[0].aggregation, ChartAggregation::Count);
-        assert_eq!(spec.measures[0].title.as_deref(), Some("Notes"));
-        assert_eq!(
-            spec.category_order,
-            CategoryOrder::Value { descending: true }
-        );
-        assert_eq!(
-            spec.series,
-            SeriesSource::Property("note.priority".to_string())
-        );
-        assert_eq!(spec.layout, ChartLayout::Stacked);
-
-        let line = vega_lite_spec(&json!({"layer": [
-            {"mark": {"type": "line"}, "encoding": {
-                "x": {"field": "note.date", "type": "temporal", "timeUnit": "yearmonth"},
-                "y": {"field": "note.value", "type": "quantitative", "aggregate": "mean"}}},
-            {"mark": "circle"}
-        ]}))
-        .expect("line");
-        assert_eq!(line.kind, ChartKind::Line);
-        assert_eq!(line.date_unit, Some(ChartDateUnit::Month));
-        assert_eq!(line.measures[0].aggregation, ChartAggregation::Average);
-
-        let pie = vega_lite_spec(&json!({"mark": "arc", "encoding": {
-            "theta": {"aggregate": "count"}, "color": {"field": "note.status"}}}))
-        .expect("pie");
-        assert_eq!((pie.kind, pie.x.as_str()), (ChartKind::Pie, "note.status"));
-
-        let points = vega_lite_spec(&json!({"mark": "point", "encoding": {
-            "x": {"field": "note.pages", "type": "quantitative"},
-            "y": {"field": "note.rating", "type": "quantitative"}}}))
-        .expect("points");
-        assert_eq!(points.kind, ChartKind::Scatter);
-        assert_eq!(points.measures[0].aggregation, ChartAggregation::None);
-
-        for (spec, reason) in [
-            (json!({"marks": []}), "Vega rather than Vega-Lite"),
-            (json!({"mark": "rect"}), "a `rect` mark"),
-            (
-                json!({"mark": "bar", "transform": [{"calculate": "1", "as": "x"}]}),
-                "a `calculate` transform",
-            ),
-            (
-                json!({"mark": "bar", "encoding": {"x": {"field": "rating"}, "y": {"aggregate": "count"}}}),
-                "the field `rating`, which is not a base property",
-            ),
-        ] {
-            assert_eq!(vega_lite_spec(&spec).unwrap_err(), reason);
-        }
     }
 }

@@ -8984,6 +8984,7 @@ Design: `docs/specs/editor-integration.md`, sections "`vulcan.vim`" and "Other e
 - [x] `chart-ai`: its stored `echarts-option` drawn as stored (bar, line, area, pie, scatter series) without a chart script.
 - [x] Plugin palettes and per-group colours (`color-palette`, `group-colors`, Charts for Bases `colors`), horizontal bars, tooltips naming each mark's notes and links from one-note marks, sparklines and scatter grids in text charts, and `bases view-add|view-edit --type/--set/--unset` for chart options; static site builds draw charts.
 - [x] Presentation settings drawn as the plugins draw them (`chart.style`: Bases Chart Views `show-labels`, rings, `show-fill`, `sync-y-axes`; every Charts for Bases bar, line, legend, axis-label, grid and reference-line option; `chart-ai` labels, curves, rings, mark lines), dark colours under a dark theme, page-following text and grid colours, rounded ticks, and no-script note lists for marks that stand for several notes. `chart-ai` also reads `dataset`s, radar series, and lines over bars.
+- [x] More of Agate's Vega-Lite: `filter` expressions and predicates, `aggregate`/`timeUnit`/`bin` transforms, bins, quarter and repeating time units (weekday, month, day of month), `rect` heatmaps (Agate's calendar recipe), `tick` marks, `rule` and `text` layers, ring arcs, line curves, and `facet`/`concat`/`repeat` as chart panels.
 
 ## Phase 9.43: MCP redesign
 

@@ -54,6 +54,7 @@ pub mod bases;
 pub mod bases_chart_plugins;
 pub mod bases_chart_render;
 pub mod bases_chart_svg;
+pub(crate) mod bases_chart_vega;
 pub mod bases_charts;
 pub mod bindings;
 pub mod cache;

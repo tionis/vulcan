@@ -257,31 +257,68 @@ or `spec`, as JSON or YAML text or as a mapping. Fields name base properties
 as Agate's rows nest them (`note.status`, `file.name`, `formula.x`; `group`
 is the view's group).
 
-Read: one `mark` (`bar`, `line`, `area`, `arc`, `point`, `circle`, `square`),
-or a `layer` whose first bar, line, area, or arc layer is the chart (points
-over a line are decoration); `x` and `y`, with the category on `y` when the
-other is aggregated or quantitative (horizontal bars); `arc` takes `theta` as
-the measure and `color` as the category; axis types `nominal`/`ordinal`
-(category), `quantitative` (value), `temporal` (time) with `timeUnit`
-`yearmonthdate`, `yearweek`, `yearmonth`, `year` as date buckets; aggregates
-`count` (of rows when it has no field), `sum`, `mean`/`average`, `min`,
-`max` (none: points for a scatter, a sum per category otherwise); a `color`
-field as series; bars with a colour stack unless `stack` is `null`/`false`
-or an `xOffset` groups them, and `stack: "normalize"` is a percent layout;
-a measure `scale.domain` as the Y range; `sort` (`-x`/`-y` by value
-descending, `x`/`y` ascending, `ascending`/`descending` by label, `null` row
-order; nominal axes default to label order); encoding `title`s; `filter`
-transforms are ignored. Lists read as one label. Colours are Agate's default
-theme palette. Anything else (full Vega, `facet`/`repeat`/`concat`, other
-transforms, other marks or time units, fields that are not base properties)
-is not drawn (table and `info`).
+Read (`vulcan-core/src/bases_chart_vega.rs`):
+
+- Marks: one data mark (`bar`, `line`, `area`, `arc`, `point`, `circle`,
+  `square`, `tick` as points, `rect` as a heatmap), or a `layer` whose first
+  data-mark layer is the chart. Other layers decorate it: a `rule` at a
+  constant (`y`/`x` `datum`) is a reference line (its `color`, `strokeDash`,
+  `strokeWidth`), a `text` layer writes the values, and points over a line
+  are left to the line.
+- Channels: `x` and `y`, with the category on `y` when the other is
+  aggregated or quantitative (horizontal bars); `arc` takes `theta` as the
+  measure and `color` as the category (labels in order; `innerRadius` makes
+  a ring); `rect` takes `x` as the category, `y` as the rows (series), and
+  `color` as the measure, shaded from the colour scheme's darkest colour
+  (`greens`, `blues`, `oranges`, `reds`, `purples`, `greys`, `viridis` and
+  kin) or Agate's first colour. A `color` field on other marks is the series.
+- Axis types `nominal`/`ordinal` (category), `quantitative` (value),
+  `temporal` (time). A `timeUnit` on any category axis or heatmap row axis
+  buckets dates: `yearmonthdate`, `yearweek` (weeks from Sunday, named by
+  their Sunday), `yearmonth`, `yearquarter`, `year`, and the repeating parts
+  `month` (`Jan`…), `day` (weekday, `Sun`…), `date` (day of the month), in
+  calendar order; `utc` prefixes are accepted. `bin` (`true`, `maxbins`,
+  `step`) counts numbers in equal ranges labelled `0–2`, at Vega-Lite's round
+  widths (1, 2, or 5 times a power of ten), empty bins included.
+- Aggregates `count` (of rows when it has no field), `sum`,
+  `mean`/`average`, `min`, `max` (none: points for a scatter, a sum per
+  category otherwise); bars with a colour stack unless `stack` is
+  `null`/`false` or an `xOffset` groups them, and `stack: "normalize"` is a
+  percent layout; a measure `scale.domain` as the Y range; `sort` (`-x`/`-y`
+  by value descending, `x`/`y` ascending, `ascending`/`descending` by label,
+  `null` row order; nominal axes default to label order); encoding and spec
+  `title`s. Line and area marks: `interpolate` as the curve, `strokeWidth`,
+  and points only when `point` asks.
+- Transforms: `filter` keeps the rows that pass, as an expression over
+  `datum` (comparisons of fields such as `datum.note.rating` or
+  `datum["note"]["my rating"]` with literals, `isValid(…)`, bare fields as
+  truthiness tests, `!`, `&&`, `||`, parentheses; JavaScript's comparison,
+  with number strings compared as numbers) or a field predicate (`equal`,
+  `lt`, `lte`, `gt`, `gte`, `oneOf`, `range`, `valid`, and `and`/`or`/`not`).
+  `aggregate`, `timeUnit`, and `bin` transforms name a field the encoding then
+  reads: the channel reads the base field with that aggregate, unit, or bin.
+  A spec's transforms apply to the specs inside it.
+- Several charts: `facet` (or a `row`, `column`, or `facet` channel) draws
+  one panel per value of its field, titled with the value, under the spec's
+  title; `concat`, `hconcat`, `vconcat`, and `repeat` (a list, or `row` and
+  `column` lists, substituted for `{"repeat": …}` fields; each chart titled
+  with its field unless it has a title) draw their charts one after another.
+  The `chart` then has no measures of its own, and `chart.panels` holds the
+  charts.
+
+Lists read as one label. Colours are Agate's default theme palette. Anything
+else (full Vega, other marks, transforms, and time units, expressions that
+call functions or compare two fields, two-way facets, layer repeats, fields
+that are not base properties) is not drawn (table and `info`), with what the
+spec uses.
 
 ## 5. Rendering
 
 - HTML (`note get --mode html`, embedded `![[x.base#View]]`, static sites
   and exports): a server-side SVG written by Vulcan (bar, stacked and
   percent bar, horizontal bar, line, area, ring and pie, scatter, radar,
-  and lines over bars) with the presentation the view sets (`chart.style`:
+  heatmap, and lines over bars; panels one figure each, captioned with
+  their titles) with the presentation the view sets (`chart.style`:
   value labels, bar width, curves, line width, points, legend placement,
   axis labels, grid lines, reference lines, synced ranges) and rounded axis
   ticks.
@@ -300,5 +337,7 @@ is not drawn (table and `info`).
   and portable.
 - Markdown, the CLI, and the TUI: a text chart with Unicode bars per category
   and series (line and area charts first show a sparkline per series;
-  scatter charts plot their points on a character grid), followed by the
+  scatter charts plot their points on a character grid; heatmaps shade a
+  character per cell and list the cells, or the largest when there are
+  many; panels follow one another under their titles), followed by the
   table of rows.

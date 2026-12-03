@@ -47,7 +47,22 @@ fn layout_values(chart: &BasesChart, measure: &BasesChartMeasure) -> Vec<Vec<Opt
 #[allow(clippy::too_many_lines)]
 pub fn render_chart_text(chart: &BasesChart) -> String {
     const BAR: usize = 30;
+    if !chart.panels.is_empty() {
+        let panels = chart
+            .panels
+            .iter()
+            .map(render_chart_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        return match &chart.title {
+            Some(title) => format!("{title}\n{panels}"),
+            None => panels,
+        };
+    }
     let mut out = String::new();
+    if let Some(title) = &chart.title {
+        let _ = writeln!(out, "{title}");
+    }
     for measure in &chart.measures {
         let aggregation = format!("{:?}", measure.aggregation).to_ascii_lowercase();
         if chart.x.display_name.is_empty() {
@@ -58,6 +73,10 @@ pub fn render_chart_text(chart: &BasesChart) -> String {
                 "{} by {} ({aggregation})",
                 measure.display_name, chart.x.display_name
             );
+        }
+        if chart.kind == ChartKind::Heatmap {
+            write_heatmap(&mut out, measure);
+            continue;
         }
         let points: Vec<_> = measure
             .series
@@ -148,6 +167,71 @@ pub fn render_chart_text(chart: &BasesChart) -> String {
     }
     out
 }
+
+/// A heatmap as shaded cells: a row per series, a column per category,
+/// then each non-empty cell's value.
+fn write_heatmap(out: &mut String, measure: &BasesChartMeasure) {
+    const SHADES: [char; 5] = ['·', '░', '▒', '▓', '█'];
+    let max = measure
+        .series
+        .iter()
+        .flat_map(|series| series.values.iter().flatten())
+        .fold(0.0_f64, |max, value| max.max(value.abs()));
+    let width = measure
+        .series
+        .iter()
+        .map(|series| series.name.chars().count())
+        .max()
+        .unwrap_or(0)
+        .min(20);
+    for series in &measure.series {
+        let cells: String = series
+            .values
+            .iter()
+            .map(|value| match value {
+                None => ' ',
+                Some(value) => {
+                    let share = if max > 0.0 { value.abs() / max } else { 0.0 };
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let level = (share * 4.0).round() as usize;
+                    SHADES[level.min(4)]
+                }
+            })
+            .collect();
+        let name: String = series.name.chars().take(width).collect();
+        let _ = writeln!(out, "  {name:<width$} │{cells}");
+    }
+    if let (Some(first), Some(last)) = (measure.categories.first(), measure.categories.last()) {
+        let _ = writeln!(out, "  {:width$}  {first} … {last}", "");
+    }
+    // Each value when there are few; otherwise the largest.
+    let cells: Vec<(&str, &str, f64)> = measure
+        .series
+        .iter()
+        .flat_map(|series| {
+            measure
+                .categories
+                .iter()
+                .zip(&series.values)
+                .filter_map(|(category, value)| {
+                    value.map(|value| (series.name.as_str(), category.as_str(), value))
+                })
+        })
+        .collect();
+    if cells.len() <= HEATMAP_CELLS_LISTED {
+        for (row, category, value) in cells {
+            let _ = writeln!(out, "  {row} · {category}: {}", number(value));
+        }
+    } else if let Some((row, category, value)) = cells
+        .into_iter()
+        .max_by(|left, right| left.2.total_cmp(&right.2))
+    {
+        let _ = writeln!(out, "  largest: {row} · {category}: {}", number(value));
+    }
+}
+
+/// A heatmap's text chart lists every cell up to this many.
+const HEATMAP_CELLS_LISTED: usize = 24;
 
 /// A line or area chart's trend, one sparkline per series, written before
 /// its values.
@@ -301,6 +385,9 @@ pub(crate) mod tests {
             dark_palette: Vec::new(),
             dark_series_colors: std::collections::BTreeMap::new(),
             style: crate::bases_charts::ChartStyle::default(),
+            title: None,
+            y_title: None,
+            panels: Vec::new(),
             measures: vec![BasesChartMeasure {
                 property: "file.name".to_string(),
                 display_name: "Tasks".to_string(),
@@ -328,6 +415,30 @@ pub(crate) mod tests {
                 ],
             }],
         }
+    }
+
+    #[test]
+    fn heatmaps_and_panels_draw_as_text() {
+        let mut heatmap = sample(ChartKind::Heatmap, ChartLayout::Grouped);
+        heatmap.title = Some("Calendar".to_string());
+        let text = render_chart_text(&heatmap);
+        assert!(text.starts_with("Calendar\n"), "{text}");
+        assert!(text.contains("done │▒ █"), "{text}");
+        assert!(text.contains("open │▒░ "), "{text}");
+        assert!(text.contains("2026-09 … <b>"), "{text}");
+        assert!(text.contains("open · 2026-10: 1"), "{text}");
+
+        let mut first = sample(ChartKind::Bar, ChartLayout::Grouped);
+        first.title = Some("Alpha".to_string());
+        let mut second = first.clone();
+        second.title = Some("Beta".to_string());
+        let mut panels = first.clone();
+        panels.measures.clear();
+        panels.title = None;
+        panels.panels = vec![first, second];
+        let text = render_chart_text(&panels);
+        assert!(text.starts_with("Alpha\n"), "{text}");
+        assert!(text.contains("\nBeta\n"), "{text}");
     }
 
     #[test]

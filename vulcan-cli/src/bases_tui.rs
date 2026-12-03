@@ -1228,6 +1228,9 @@ mod tests {
             dark_palette: Vec::new(),
             dark_series_colors: std::collections::BTreeMap::new(),
             style: vulcan_core::bases_charts::ChartStyle::default(),
+            title: None,
+            y_title: None,
+            panels: Vec::new(),
             measures: vec![BasesChartMeasure {
                 property: "note.rating".to_string(),
                 display_name: "Rating".to_string(),

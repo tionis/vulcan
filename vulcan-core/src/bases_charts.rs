@@ -29,6 +29,8 @@ pub enum ChartKind {
     Pie,
     Radar,
     Scatter,
+    /// A grid of cells, one per category and series, shaded by value.
+    Heatmap,
 }
 
 impl ChartKind {
@@ -100,9 +102,29 @@ pub enum ChartDateUnit {
     Week,
     Month,
     Year,
+    /// `2026-Q1`.
+    Quarter,
+    /// Weeks from Sunday (Vega-Lite's `yearweek`), named by their Sunday.
+    SundayWeek,
+    /// The month whatever the year: `Jan` to `Dec`.
+    MonthOfYear,
+    /// The day of the week: `Sun` to `Sat`.
+    Weekday,
+    /// The day of the month: `1` to `31`.
+    DayOfMonth,
 }
 
+const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
 impl ChartDateUnit {
+    /// A part of the date that repeats (a weekday), not a stretch of time.
+    fn is_part(self) -> bool {
+        matches!(self, Self::MonthOfYear | Self::Weekday | Self::DayOfMonth)
+    }
+
     fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "day" => Some(Self::Day),
@@ -160,6 +182,16 @@ pub struct BasesChart {
     /// How the chart is drawn, as the view sets it.
     #[serde(default, skip_serializing_if = "ChartStyle::is_default")]
     pub style: ChartStyle,
+    /// The chart's own title, which the view sets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// A heatmap's row axis (its series), named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y_title: Option<String>,
+    /// Several charts drawn one after another (Vega-Lite `facet`, `concat`,
+    /// `repeat`): this chart then has no measures of its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panels: Vec<BasesChart>,
 }
 
 impl BasesChart {
@@ -421,21 +453,17 @@ pub fn chart_value_keys(
     columns: &[String],
     chart_source: Option<&Value>,
 ) -> Vec<String> {
-    let Some(ChartPlan::Rows(spec)) = crate::bases_chart_plugins::plan_chart(
+    let mut keys = match crate::bases_chart_plugins::plan_chart(
         plugin,
         plugin_config,
         columns,
         chart_source,
         &mut |_, _| {},
-    ) else {
-        return Vec::new();
+    ) {
+        Some(ChartPlan::Rows(spec)) => spec.value_keys(),
+        Some(ChartPlan::Panels(specs)) => specs.iter().flat_map(ChartSpec::value_keys).collect(),
+        _ => return Vec::new(),
     };
-    let mut keys = vec![spec.x.clone()];
-    keys.extend(spec.measures.iter().map(|measure| measure.property.clone()));
-    keys.extend(spec.label_property.clone());
-    if let SeriesSource::Property(property) = &spec.series {
-        keys.push(property.clone());
-    }
     let mut seen = std::collections::HashSet::new();
     keys.retain(|key| seen.insert(key.clone()));
     keys
@@ -590,6 +618,140 @@ pub(crate) struct ChartSpec {
     pub dark_palette: Vec<String>,
     pub dark_series_colors: BTreeMap<String, String>,
     pub style: ChartStyle,
+    pub title: Option<String>,
+    pub y_title: Option<String>,
+    /// Series property values bucketed by this date unit (a heatmap's rows).
+    pub series_date_unit: Option<ChartDateUnit>,
+    /// X numbers counted in equal ranges (a histogram).
+    pub bin: Option<ChartBin>,
+    /// Only rows that pass count.
+    pub row_filter: Option<RowFilter>,
+    /// One panel per value of this property, each over its rows.
+    pub facet: Option<String>,
+}
+
+/// How X numbers are binned.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ChartBin {
+    /// At most this many bins, at a round width; Vega-Lite's default is 10.
+    pub max_bins: usize,
+    /// A fixed bin width instead.
+    pub step: Option<f64>,
+}
+
+/// A test on a row's values (a Vega-Lite filter).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum RowFilter {
+    All(Vec<RowFilter>),
+    Any(Vec<RowFilter>),
+    Not(Box<RowFilter>),
+    /// The property has a value: not missing, null, or NaN.
+    Valid(String),
+    Compare {
+        property: String,
+        op: FilterOp,
+        value: Value,
+    },
+    OneOf {
+        property: String,
+        values: Vec<Value>,
+    },
+    Range {
+        property: String,
+        low: Option<f64>,
+        high: Option<f64>,
+    },
+    /// A constant (`true`).
+    Constant(bool),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FilterOp {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+impl RowFilter {
+    fn passes(&self, row: &BasesRow) -> bool {
+        match self {
+            Self::All(filters) => filters.iter().all(|filter| filter.passes(row)),
+            Self::Any(filters) => filters.iter().any(|filter| filter.passes(row)),
+            Self::Not(filter) => !filter.passes(row),
+            Self::Valid(property) => match row_value(row, property) {
+                Value::Null => false,
+                Value::Number(number) => number.as_f64().is_some_and(|number| !number.is_nan()),
+                _ => true,
+            },
+            Self::Compare {
+                property,
+                op,
+                value,
+            } => compare_values(&row_value(row, property), *op, value),
+            Self::OneOf { property, values } => {
+                let value = row_value(row, property);
+                values
+                    .iter()
+                    .any(|candidate| compare_values(&value, FilterOp::Eq, candidate))
+            }
+            Self::Range {
+                property,
+                low,
+                high,
+            } => as_number(&row_value(row, property)).is_some_and(|number| {
+                low.is_none_or(|low| number >= low) && high.is_none_or(|high| number <= high)
+            }),
+            Self::Constant(value) => *value,
+        }
+    }
+
+    /// The properties the filter reads.
+    fn properties<'a>(&'a self, out: &mut Vec<&'a str>) {
+        match self {
+            Self::All(filters) | Self::Any(filters) => {
+                for filter in filters {
+                    filter.properties(out);
+                }
+            }
+            Self::Not(filter) => filter.properties(out),
+            Self::Valid(property)
+            | Self::Compare { property, .. }
+            | Self::OneOf { property, .. }
+            | Self::Range { property, .. } => out.push(property),
+            Self::Constant(_) => {}
+        }
+    }
+}
+
+/// JavaScript's comparison, for the values notes hold: numbers (and
+/// number strings against numbers) by value, everything else by its text;
+/// null equals only null and orders nowhere.
+fn compare_values(left: &Value, op: FilterOp, right: &Value) -> bool {
+    use std::cmp::Ordering;
+    let ordering = match (left, right) {
+        (Value::Null, Value::Null) => Some(Ordering::Equal),
+        (Value::Null, _) | (_, Value::Null) => None,
+        (Value::Bool(left), Value::Bool(right)) => Some(left.cmp(right)),
+        (Value::Number(_), _) | (_, Value::Number(_)) => {
+            match (as_number(left), as_number(right)) {
+                (Some(left), Some(right)) => left.partial_cmp(&right),
+                _ => None,
+            }
+        }
+        _ => Some(value_text(left).cmp(&value_text(right))),
+    };
+    match (op, ordering) {
+        (FilterOp::Ne, ordering) => ordering != Some(Ordering::Equal),
+        (_, None) => false,
+        (FilterOp::Eq, Some(ordering)) => ordering == Ordering::Equal,
+        (FilterOp::Lt, Some(ordering)) => ordering == Ordering::Less,
+        (FilterOp::Le, Some(ordering)) => ordering != Ordering::Greater,
+        (FilterOp::Gt, Some(ordering)) => ordering == Ordering::Greater,
+        (FilterOp::Ge, Some(ordering)) => ordering != Ordering::Less,
+    }
 }
 
 impl ChartSpec {
@@ -625,7 +787,30 @@ impl ChartSpec {
             dark_palette: Vec::new(),
             dark_series_colors: BTreeMap::new(),
             style: ChartStyle::default(),
+            title: None,
+            y_title: None,
+            series_date_unit: None,
+            bin: None,
+            row_filter: None,
+            facet: None,
         }
+    }
+
+    /// The property ids the spec reads from each row, besides its group.
+    pub(crate) fn value_keys(&self) -> Vec<String> {
+        let mut keys = vec![self.x.clone()];
+        keys.extend(self.measures.iter().map(|measure| measure.property.clone()));
+        keys.extend(self.label_property.clone());
+        if let SeriesSource::Property(property) = &self.series {
+            keys.push(property.clone());
+        }
+        keys.extend(self.facet.clone());
+        if let Some(filter) = &self.row_filter {
+            let mut properties = Vec::new();
+            filter.properties(&mut properties);
+            keys.extend(properties.into_iter().map(ToOwned::to_owned));
+        }
+        keys
     }
 }
 
@@ -739,7 +924,18 @@ pub fn build_chart(
     )?;
     match plan {
         ChartPlan::Fixed(chart) => Some(*chart),
-        ChartPlan::Rows(spec) => Some(compute_chart(context, &spec, rows, &mut warn)),
+        ChartPlan::Rows(spec) => Some(compute_panels(context, &spec, rows, &mut warn)),
+        ChartPlan::Panels(specs) => {
+            let mut panels: Vec<BasesChart> = specs
+                .iter()
+                .map(|spec| compute_panels(context, spec, rows, &mut warn))
+                .collect();
+            let mut chart = panels.first().cloned()?;
+            chart.measures.clear();
+            chart.title = None;
+            chart.panels = std::mem::take(&mut panels);
+            Some(chart)
+        }
         ChartPlan::Unsupported(reason) => {
             diagnostics.push(BasesDiagnostic {
                 severity: BasesDiagnosticSeverity::Info,
@@ -756,6 +952,50 @@ pub fn build_chart(
     }
 }
 
+/// A spec's chart, filtered, and split into one panel per facet value.
+fn compute_panels(
+    context: &ChartViewContext<'_>,
+    spec: &ChartSpec,
+    rows: &[BasesRow],
+    warn: &mut dyn FnMut(&str, String),
+) -> BasesChart {
+    let filtered: Vec<BasesRow>;
+    let rows = match &spec.row_filter {
+        Some(filter) => {
+            filtered = rows
+                .iter()
+                .filter(|row| filter.passes(row))
+                .cloned()
+                .collect();
+            filtered.as_slice()
+        }
+        None => rows,
+    };
+    let Some(facet) = &spec.facet else {
+        return compute_chart(context, spec, rows, warn);
+    };
+    let mut groups = BTreeMap::<String, Vec<BasesRow>>::new();
+    for row in rows {
+        let text = value_text(&row_value(row, facet));
+        groups.entry(text).or_default().push(row.clone());
+    }
+    let mut chart = compute_chart(context, spec, rows, warn);
+    chart.measures.clear();
+    chart.panels = groups
+        .into_iter()
+        .map(|(value, rows)| {
+            let mut panel = compute_chart(context, spec, &rows, warn);
+            panel.title = Some(if value.is_empty() {
+                "No value".to_string()
+            } else {
+                value
+            });
+            panel
+        })
+        .collect();
+    chart
+}
+
 fn compute_chart(
     context: &ChartViewContext<'_>,
     spec: &ChartSpec,
@@ -770,13 +1010,15 @@ fn compute_chart(
         rows.iter().map(|row| row_value(row, x)),
     );
     let date_unit = spec.date_unit.filter(|_| date_axis);
-    let axis = if date_unit.is_some() {
+    let bins = spec.bin.and_then(|bin| chart_bins(bin, rows, x));
+    let axis = if date_unit.is_some() || bins.is_some() {
         ChartAxis::Category
     } else {
         spec.axis
             .unwrap_or_else(|| base_axis(x, context.property_types))
     };
-    let fill_gaps = date_unit.is_some() && kind.fills_date_gaps() && spec.fill_gaps;
+    let fill_gaps =
+        date_unit.is_some_and(|unit| !unit.is_part()) && kind.fills_date_gaps() && spec.fill_gaps;
     let x_descending = context.sort_descending
         && context
             .sort_by
@@ -807,6 +1049,7 @@ fn compute_chart(
                 x_descending,
                 ignore_null: spec.ignore_null,
                 time_zone: context.time_zone,
+                bins,
                 spec,
             },
             rows,
@@ -853,7 +1096,64 @@ fn compute_chart(
         dark_palette: spec.dark_palette.clone(),
         dark_series_colors: spec.dark_series_colors.clone(),
         style: spec.style.clone(),
+        title: spec.title.clone(),
+        y_title: spec.y_title.clone(),
+        panels: Vec::new(),
     }
+}
+
+/// Equal X ranges over the rows' numbers: the first's start, the width,
+/// and how many.
+#[derive(Debug, Clone, Copy)]
+struct Bins {
+    start: f64,
+    step: f64,
+    count: usize,
+}
+
+impl Bins {
+    fn index(&self, number: f64) -> usize {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let index = ((number - self.start) / self.step).floor().max(0.0) as usize;
+        index.min(self.count - 1)
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn label(&self, index: usize) -> String {
+        let low = self.start + self.step * index as f64;
+        format!(
+            "{}–{}",
+            value_text_number(low),
+            value_text_number(low + self.step)
+        )
+    }
+}
+
+/// Vega-Lite's binning: a round width (1, 2, or 5 times a power of ten)
+/// giving at most `max_bins` bins, starting at a multiple of it.
+fn chart_bins(bin: ChartBin, rows: &[BasesRow], x: &str) -> Option<Bins> {
+    let (low, high) = rows
+        .iter()
+        .filter_map(|row| as_number(&row_value(row, x)))
+        .fold(None, |range: Option<(f64, f64)>, number| {
+            Some(range.map_or((number, number), |(low, high)| {
+                (low.min(number), high.max(number))
+            }))
+        })?;
+    let step = bin.step.filter(|step| *step > 0.0).unwrap_or_else(|| {
+        #[allow(clippy::cast_precision_loss)]
+        let raw = ((high - low) / bin.max_bins.max(1) as f64).max(f64::EPSILON);
+        let power = 10_f64.powf(raw.log10().floor());
+        [1.0, 2.0, 5.0, 10.0]
+            .into_iter()
+            .map(|factor| factor * power)
+            .find(|step| *step >= raw)
+            .unwrap_or(10.0 * power)
+    });
+    let start = (low / step).floor() * step;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let count = (((high - start) / step).floor() as usize + 1).min(MAX_DATE_PERIODS);
+    Some(Bins { start, step, count })
 }
 
 /// What a category chart's X needs, shared by its measures.
@@ -868,6 +1168,7 @@ struct CategoryPlan<'a> {
     x_descending: bool,
     ignore_null: bool,
     time_zone: DataviewTimeZone,
+    bins: Option<Bins>,
 }
 
 /// Each row's series and the series names, in row order: the view's
@@ -887,7 +1188,13 @@ fn chart_series(
                 group_label(row.group_value.as_ref()),
             ),
             (SeriesSource::Property(property), _) => {
-                let text = value_text(&row_value(row, property));
+                let value = row_value(row, property);
+                let text = match spec.series_date_unit {
+                    Some(unit) => whole_x_label(&value, property, Some(unit), context.time_zone)
+                        .pop()
+                        .unwrap_or_default(),
+                    None => value_text(&value),
+                };
                 let name = if text.is_empty() {
                     "No value".to_string()
                 } else {
@@ -902,6 +1209,25 @@ fn chart_series(
             series_names.len() - 1
         });
         row_series.push(index);
+    }
+    if let Some(unit) = spec.series_date_unit {
+        // Date buckets in time order, `No value` last.
+        let mut order: Vec<usize> = (0..series_names.len()).collect();
+        order.sort_by_key(|index| {
+            let name = &series_names[*index];
+            (name == "No value", bucket_sort_key(name, unit))
+        });
+        let mut position = vec![0; order.len()];
+        for (new, old) in order.iter().enumerate() {
+            position[*old] = new;
+        }
+        for series in &mut row_series {
+            *series = position[*series];
+        }
+        series_names = order
+            .into_iter()
+            .map(|index| series_names[index].clone())
+            .collect();
     }
     dedupe_labels(&mut series_names);
     (row_series, series_names)
@@ -922,6 +1248,14 @@ fn category_measure(
     let mut categories = Vec::<String>::new();
     let mut category_index = HashMap::<String, usize>::new();
     let mut buckets = HashMap::<(usize, usize), Bucket>::new();
+    if let Some(bins) = plan.bins {
+        // Every bin is a category, empty ones too.
+        for index in 0..bins.count {
+            let label = bins.label(index);
+            category_index.insert(label.clone(), index);
+            categories.push(label);
+        }
+    }
     for (row_index, (row, series)) in rows.iter().zip(row_series).enumerate() {
         let raw = row_value(row, property);
         let number = if spec.loose_numbers {
@@ -935,7 +1269,12 @@ fn category_measure(
             continue;
         }
         let x_value = row_value(row, plan.x);
-        let mut labels = if spec.explode_lists {
+        let mut labels = if let Some(bins) = plan.bins {
+            as_number(&x_value)
+                .map(|number| bins.label(bins.index(number)))
+                .into_iter()
+                .collect()
+        } else if spec.explode_lists {
             x_labels(&x_value, plan.x, plan.date_unit, plan.time_zone)
         } else {
             whole_x_label(&x_value, plan.x, plan.date_unit, plan.time_zone)
@@ -971,8 +1310,10 @@ fn category_measure(
 
     let mut order: Vec<usize> = (0..categories.len()).collect();
     match spec.category_order {
+        CategoryOrder::Natural if plan.bins.is_some() => {}
         CategoryOrder::Natural if plan.date_unit.is_some() => {
-            order.sort_by(|left, right| categories[*left].cmp(&categories[*right]));
+            let unit = plan.date_unit.unwrap_or(ChartDateUnit::Day);
+            order.sort_by_key(|index| bucket_sort_key(&categories[*index], unit));
             if plan.x_descending {
                 order.reverse();
             }
@@ -1514,14 +1855,47 @@ fn bucket_label(date: jiff::civil::Date, unit: ChartDateUnit) -> String {
         }
         ChartDateUnit::Month => date.strftime("%Y-%m").to_string(),
         ChartDateUnit::Year => date.strftime("%Y").to_string(),
+        ChartDateUnit::Quarter => format!("{}-Q{}", date.year(), (date.month() - 1) / 3 + 1),
+        ChartDateUnit::SundayWeek => {
+            let offset = i64::from(date.weekday().to_sunday_zero_offset());
+            date.checked_sub(jiff::Span::new().days(offset))
+                .unwrap_or(date)
+                .strftime("%Y-%m-%d")
+                .to_string()
+        }
+        ChartDateUnit::MonthOfYear => {
+            MONTHS[usize::try_from(date.month() - 1).unwrap_or(0)].to_string()
+        }
+        ChartDateUnit::Weekday => {
+            WEEKDAYS[usize::from(date.weekday().to_sunday_zero_offset().unsigned_abs())].to_string()
+        }
+        ChartDateUnit::DayOfMonth => date.day().to_string(),
     }
+}
+
+/// A bucket label's place in time order: parts of the date (weekdays,
+/// months, days of the month) in their calendar order.
+fn bucket_sort_key(label: &str, unit: ChartDateUnit) -> String {
+    let position = match unit {
+        ChartDateUnit::Weekday => WEEKDAYS.iter().position(|day| *day == label),
+        ChartDateUnit::MonthOfYear => MONTHS.iter().position(|month| *month == label),
+        ChartDateUnit::DayOfMonth => label.parse().ok(),
+        _ => return label.to_string(),
+    };
+    position.map_or_else(|| format!("~{label}"), |position| format!("{position:04}"))
 }
 
 fn bucket_start(label: &str, unit: ChartDateUnit) -> Option<jiff::civil::Date> {
     let full = match unit {
-        ChartDateUnit::Day | ChartDateUnit::Week => label.to_string(),
+        ChartDateUnit::Day | ChartDateUnit::Week | ChartDateUnit::SundayWeek => label.to_string(),
         ChartDateUnit::Month => format!("{label}-01"),
         ChartDateUnit::Year => format!("{label}-01-01"),
+        ChartDateUnit::Quarter => {
+            let (year, quarter) = label.split_once("-Q")?;
+            let month = (quarter.parse::<u8>().ok()?.checked_sub(1)?) * 3 + 1;
+            format!("{year}-{month:02}-01")
+        }
+        _ => return None,
     };
     full.parse().ok()
 }
@@ -1529,9 +1903,11 @@ fn bucket_start(label: &str, unit: ChartDateUnit) -> Option<jiff::civil::Date> {
 fn next_bucket(date: jiff::civil::Date, unit: ChartDateUnit) -> Option<jiff::civil::Date> {
     let span = match unit {
         ChartDateUnit::Day => jiff::Span::new().days(1),
-        ChartDateUnit::Week => jiff::Span::new().weeks(1),
+        ChartDateUnit::Week | ChartDateUnit::SundayWeek => jiff::Span::new().weeks(1),
         ChartDateUnit::Month => jiff::Span::new().months(1),
         ChartDateUnit::Year => jiff::Span::new().years(1),
+        ChartDateUnit::Quarter => jiff::Span::new().months(3),
+        _ => return None,
     };
     date.checked_add(span).ok()
 }
@@ -1619,6 +1995,214 @@ mod tests {
         let mut diagnostics = Vec::new();
         let chart = build_chart(&context, rows, &mut diagnostics);
         (chart, diagnostics)
+    }
+
+    #[allow(clippy::needless_pass_by_value)] // called with `json!` literals
+    fn agate(spec: Value, rows: &[BasesRow]) -> BasesChart {
+        let config = json!({"spec": spec});
+        let Value::Object(config) = config else {
+            unreachable!()
+        };
+        let types = BTreeMap::new();
+        let display = |key: &str| key.to_string();
+        let context = ChartViewContext {
+            plugin: ChartPlugin::Agate,
+            view_name: Some("v"),
+            plugin_config: &config,
+            chart_source: None,
+            columns: &[],
+            group_by: None,
+            sort_by: None,
+            sort_descending: false,
+            display_name: &display,
+            property_types: &types,
+            time_zone: DataviewTimeZone::FixedOffsetMinutes(0),
+        };
+        let mut diagnostics = Vec::new();
+        let chart = build_chart(&context, rows, &mut diagnostics);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        chart.expect("a chart")
+    }
+
+    fn agate_rows() -> Vec<BasesRow> {
+        vec![
+            row(
+                "a.md",
+                json!({"note.date": "2026-11-30", "note.rating": 1, "note.status": "done",
+                    "note.project": "A"}),
+                None,
+            ),
+            row(
+                "b.md",
+                json!({"note.date": "2026-12-01", "note.rating": 3.5, "note.status": "open",
+                    "note.project": "B"}),
+                None,
+            ),
+            row(
+                "c.md",
+                json!({"note.date": "2026-12-06", "note.rating": 7, "note.status": "done",
+                    "note.project": "A"}),
+                None,
+            ),
+            row(
+                "d.md",
+                json!({"note.date": null, "note.rating": null, "note.status": "",
+                    "note.project": "A"}),
+                None,
+            ),
+        ]
+    }
+
+    #[test]
+    fn agate_filters_bins_and_heatmaps_are_computed() {
+        let rows = agate_rows();
+        let bars = agate(
+            json!({
+                "mark": "bar",
+                "encoding": {"x": {"field": "note.status", "type": "nominal"},
+                    "y": {"aggregate": "count"}},
+                "transform": [{"filter": "isValid(datum.note.status) && datum.note.status !== ''"}]
+            }),
+            &rows,
+        );
+        assert_eq!(bars.measures[0].categories, ["done", "open"]);
+        assert_eq!(bars.measures[0].series[0].values, [Some(2.0), Some(1.0)]);
+
+        let histogram = agate(
+            json!({"mark": "bar", "encoding": {
+                "x": {"field": "note.rating", "type": "quantitative", "bin": {"maxbins": 3}},
+                "y": {"aggregate": "count"}}}),
+            &rows,
+        );
+        let measure = &histogram.measures[0];
+        assert_eq!(measure.categories, ["0–2", "2–4", "4–6", "6–8"]);
+        assert_eq!(
+            measure.series[0].values,
+            [Some(1.0), Some(1.0), None, Some(1.0)]
+        );
+        assert_eq!(measure.series[0].paths[3], ["c.md"]);
+
+        let calendar = agate(
+            json!({
+                "transform": [{"filter": "isValid(datum[\"note\"][\"date\"])"}],
+                "mark": "rect",
+                "encoding": {
+                    "x": {"field": "note.date", "timeUnit": "yearweek", "type": "ordinal"},
+                    "y": {"field": "note.date", "timeUnit": "day", "type": "ordinal"},
+                    "color": {"aggregate": "count", "type": "quantitative"}
+                }
+            }),
+            &rows,
+        );
+        assert_eq!(calendar.kind, ChartKind::Heatmap);
+        let measure = &calendar.measures[0];
+        // Weeks start on Sunday, as in Vega-Lite.
+        assert_eq!(measure.categories, ["2026-11-29", "2026-12-06"]);
+        let days: Vec<&str> = measure.series.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(days, ["Sun", "Mon", "Tue"]);
+        assert_eq!(measure.series[0].values, [None, Some(1.0)]);
+        assert_eq!(measure.series[1].values, [Some(1.0), None]);
+    }
+
+    #[test]
+    fn agate_facets_and_concats_make_panels() {
+        let rows = agate_rows();
+        let faceted = agate(
+            json!({
+                "facet": {"field": "note.project"},
+                "spec": {"mark": "bar", "encoding": {
+                    "x": {"field": "note.status", "type": "nominal"},
+                    "y": {"aggregate": "count"}}},
+                "transform": [{"filter": {"field": "note.status", "oneOf": ["done", "open"]}}]
+            }),
+            &rows,
+        );
+        assert!(faceted.measures.is_empty());
+        let titles: Vec<_> = faceted
+            .panels
+            .iter()
+            .map(|panel| panel.title.as_deref().unwrap_or(""))
+            .collect();
+        assert_eq!(titles, ["A", "B"]);
+        assert_eq!(faceted.panels[0].measures[0].categories, ["done"]);
+        assert_eq!(faceted.panels[0].measures[0].series[0].values, [Some(2.0)]);
+
+        let concat = agate(
+            json!({"vconcat": [
+                {"mark": "bar", "encoding": {"x": {"field": "note.project", "type": "nominal"},
+                    "y": {"aggregate": "count"}}},
+                {"mark": "line", "encoding": {
+                    "x": {"field": "note.date", "type": "temporal", "timeUnit": "yearmonth"},
+                    "y": {"field": "note.rating", "aggregate": "sum"}}}
+            ]}),
+            &rows,
+        );
+        assert_eq!(concat.panels.len(), 2);
+        assert_eq!(concat.panels[1].kind, ChartKind::Line);
+        assert_eq!(
+            concat.panels[1].measures[0].categories,
+            ["2026-11", "2026-12"]
+        );
+
+        let config = json!({"spec": {
+            "facet": {"field": "note.project"},
+            "spec": {"mark": "bar", "encoding": {"x": {"field": "note.status", "type": "nominal"},
+                "y": {"aggregate": "count"}}},
+            "transform": [{"filter": "datum.note.rating > 2"}]}});
+        let Value::Object(config) = config else {
+            unreachable!()
+        };
+        let keys = chart_value_keys(ChartPlugin::Agate, &config, &[], None);
+        for key in ["note.status", "note.project", "note.rating"] {
+            assert!(keys.iter().any(|k| k == key), "{key} in {keys:?}");
+        }
+    }
+
+    #[test]
+    fn date_parts_and_quarters_bucket_in_calendar_order() {
+        let date = jiff::civil::date(2026, 12, 6);
+        assert_eq!(bucket_label(date, ChartDateUnit::Weekday), "Sun");
+        assert_eq!(bucket_label(date, ChartDateUnit::MonthOfYear), "Dec");
+        assert_eq!(bucket_label(date, ChartDateUnit::DayOfMonth), "6");
+        assert_eq!(bucket_label(date, ChartDateUnit::Quarter), "2026-Q4");
+        assert_eq!(bucket_label(date, ChartDateUnit::SundayWeek), "2026-12-06");
+        assert_eq!(
+            bucket_label(jiff::civil::date(2026, 12, 5), ChartDateUnit::SundayWeek),
+            "2026-11-29"
+        );
+        assert_eq!(
+            bucket_start("2026-Q4", ChartDateUnit::Quarter),
+            Some(jiff::civil::date(2026, 10, 1))
+        );
+        let mut months = vec!["Oct", "Feb", "Dec"];
+        months.sort_by_key(|label| bucket_sort_key(label, ChartDateUnit::MonthOfYear));
+        assert_eq!(months, ["Feb", "Oct", "Dec"]);
+        let mut days = vec!["10", "9", "1"];
+        days.sort_by_key(|label| bucket_sort_key(label, ChartDateUnit::DayOfMonth));
+        assert_eq!(days, ["1", "9", "10"]);
+    }
+
+    #[test]
+    fn row_filters_compare_like_javascript() {
+        let filter = |op, value: Value| RowFilter::Compare {
+            property: "note.n".to_string(),
+            op,
+            value,
+        };
+        let with = |value: Value| row("a.md", json!({ "note.n": value }), None);
+        assert!(filter(FilterOp::Gt, json!(2)).passes(&with(json!(3))));
+        assert!(filter(FilterOp::Gt, json!(2)).passes(&with(json!("3"))));
+        assert!(!filter(FilterOp::Gt, json!(2)).passes(&with(Value::Null)));
+        assert!(filter(FilterOp::Ne, json!("")).passes(&with(Value::Null)));
+        assert!(filter(FilterOp::Eq, json!("done")).passes(&with(json!("done"))));
+        assert!(!RowFilter::Valid("note.n".to_string()).passes(&with(Value::Null)));
+        let range = RowFilter::Range {
+            property: "note.n".to_string(),
+            low: Some(1.0),
+            high: None,
+        };
+        assert!(range.passes(&with(json!(5))));
+        assert!(!range.passes(&with(json!(0))));
     }
 
     #[test]

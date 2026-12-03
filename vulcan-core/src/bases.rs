@@ -4867,7 +4867,7 @@ SORT file.path ASC"#,
                 "  - type: chart\n    name: Sums\n    order: [revenue]\n    xAxis: quarter\n",
                 "    aggregation: sum\n    seriesBy: region\n",
                 "  - type: agate\n    name: File\n    specFile: rev.vl.json\n",
-                "  - type: agate\n    name: Rect\n    spec: {mark: rect}\n",
+                "  - type: agate\n    name: Geo\n    spec: {mark: geoshape}\n",
                 "  - type: chart-ai\n    name: AI\n    echarts-option:\n",
                 "      xAxis: {type: category, data: [Mon, Tue]}\n",
                 "      series: [{type: bar, data: [3, 4]}]\n",
@@ -4901,7 +4901,7 @@ SORT file.path ASC"#,
         assert_eq!(report.views[2].rendered_as.as_deref(), Some("table"));
         assert_eq!(report.views[2].rows.len(), 4);
         assert!(report.diagnostics.iter().any(|diagnostic| {
-            diagnostic.severity.is_info() && diagnostic.message.contains("a `rect` mark")
+            diagnostic.severity.is_info() && diagnostic.message.contains("a `geoshape` mark")
         }));
 
         let ai = report.views[3].chart.as_ref().expect("chart-ai chart");

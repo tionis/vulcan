@@ -71,7 +71,21 @@ pub fn render_chart_svg_linked(chart: &BasesChart, href: &NoteHref<'_>) -> Strin
 }
 
 fn render(chart: &BasesChart, href: Option<&NoteHref<'_>>) -> String {
-    let id = chart_id(chart);
+    render_with_id(chart, href, &chart_id(chart))
+}
+
+fn render_with_id(chart: &BasesChart, href: Option<&NoteHref<'_>>, id: &str) -> String {
+    if !chart.panels.is_empty() {
+        let mut out = String::from("<div class=\"bases-chart-panels\">");
+        if let Some(title) = &chart.title {
+            let _ = write!(out, "<p class=\"bases-chart-title\">{}</p>", escape(title));
+        }
+        for (index, panel) in chart.panels.iter().enumerate() {
+            out.push_str(&render_with_id(panel, href, &format!("{id}p{index}")));
+        }
+        out.push_str("</div>");
+        return out;
+    }
     let range = SharedRange::new(chart);
     let mut out = String::new();
     if chart.kind == ChartKind::Radar {
@@ -86,6 +100,7 @@ fn render(chart: &BasesChart, href: Option<&NoteHref<'_>>) -> String {
             ChartKind::Line | ChartKind::Area => line_svg(&canvas, measure),
             ChartKind::Pie => pie_svg(&canvas, measure),
             ChartKind::Scatter => scatter_svg(&canvas, measure),
+            ChartKind::Heatmap => heatmap_svg(&canvas, measure),
             ChartKind::Radar => String::new(),
         };
         out.push_str(&canvas.figure(&body));
@@ -209,6 +224,21 @@ impl<'a> Canvas<'a> {
                 };
             }
         }
+        if self.chart.kind == ChartKind::Heatmap {
+            let longest = self
+                .series_names()
+                .iter()
+                .map(|name| name.chars().count().min(22))
+                .max()
+                .unwrap_or(0);
+            #[allow(clippy::cast_precision_loss)]
+            let labels = 6.5 * longest as f64 + 12.0;
+            frame.left = if style.hide_y_labels {
+                16.0
+            } else {
+                labels.clamp(24.0, BAR_LABELS)
+            };
+        }
         match self.legend() {
             Some(ChartLegend::Top) => frame.top += LEGEND_ROW,
             Some(ChartLegend::Left) => frame.left += LEGEND_COLUMN,
@@ -221,7 +251,7 @@ impl<'a> Canvas<'a> {
 
     /// Where the legend goes, if the figure has one.
     fn legend(&self) -> Option<ChartLegend> {
-        if self.chart.kind == ChartKind::Pie {
+        if matches!(self.chart.kind, ChartKind::Pie | ChartKind::Heatmap) {
             // A pie lists its slices beside it instead.
             return None;
         }
@@ -318,6 +348,15 @@ impl<'a> Canvas<'a> {
     }
 
     fn caption(&self) -> String {
+        let caption = self.measure_caption();
+        match &self.chart.title {
+            Some(title) if caption.is_empty() => title.clone(),
+            Some(title) => format!("{title}: {caption}"),
+            None => caption,
+        }
+    }
+
+    fn measure_caption(&self) -> String {
         match self.measure {
             None => self
                 .chart
@@ -1464,6 +1503,75 @@ fn ring_path((cx, cy): (f64, f64), outer: f64, inner: f64, start: f64, end: f64)
 
 // ── Scatter ──────────────────────────────────────────────────────────────────
 
+/// A heatmap: one cell per category (across) and series (down), darker
+/// for larger values; an empty cell is left blank.
+fn heatmap_svg(canvas: &Canvas<'_>, measure: &BasesChartMeasure) -> String {
+    let frame = canvas.frame;
+    let mut out = String::new();
+    let columns = measure.categories.len().max(1);
+    let rows = measure.series.len().max(1);
+    #[allow(clippy::cast_precision_loss)]
+    let (cell_width, cell_height) = (frame.width() / columns as f64, frame.height() / rows as f64);
+    let max = measure
+        .series
+        .iter()
+        .flat_map(|series| series.values.iter().flatten())
+        .fold(0.0_f64, |max, value| max.max(value.abs()));
+    let (color, class) = canvas.color(0, "");
+    let gap = if cell_width.min(cell_height) > 6.0 {
+        1.0
+    } else {
+        0.0
+    };
+    for (row, series) in measure.series.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let y = frame.top + cell_height * row as f64;
+        if !canvas.chart.style.hide_y_labels {
+            let name: String = series.name.chars().take(22).collect();
+            let _ = write!(
+                out,
+                "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"end\" fill=\"{TEXT}\" class=\"vt\">{}</text>",
+                frame.left - 6.0,
+                y + cell_height / 2.0 + 4.0,
+                escape(&name)
+            );
+        }
+        for (column, value) in series.values.iter().enumerate() {
+            let Some(value) = value else { continue };
+            #[allow(clippy::cast_precision_loss)]
+            let x = frame.left + cell_width * column as f64;
+            let share = if max > 0.0 { value.abs() / max } else { 0.0 };
+            let category = measure.categories.get(column).map_or("", String::as_str);
+            out.push_str(&canvas.mark(
+                "rect",
+                &format!(
+                    "x=\"{x:.1}\" y=\"{y:.1}\" width=\"{:.1}\" height=\"{:.1}\" fill=\"{color}\"{class} fill-opacity=\"{:.2}\" rx=\"2\"",
+                    (cell_width - gap).max(0.5),
+                    (cell_height - gap).max(0.5),
+                    0.12 + 0.88 * share
+                ),
+                &format!(
+                    "{} · {category}: {}",
+                    series.name,
+                    canvas.value_label(*value)
+                ),
+                series.paths.get(column).map_or(&[][..], Vec::as_slice),
+            ));
+            if canvas.chart.style.value_labels && cell_width > 18.0 && cell_height > 12.0 {
+                let _ = write!(
+                    out,
+                    "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" fill=\"{TEXT}\" class=\"vt\">{}</text>",
+                    x + cell_width / 2.0,
+                    y + cell_height / 2.0 + 4.0,
+                    escape(&canvas.value_label(*value))
+                );
+            }
+        }
+    }
+    canvas.draw_categories(&mut out, &measure.categories, cell_width);
+    out
+}
+
 fn scatter_svg(canvas: &Canvas<'_>, measure: &BasesChartMeasure) -> String {
     let points: Vec<(usize, &crate::bases_charts::BasesChartPoint)> = measure
         .series
@@ -1781,6 +1889,7 @@ mod tests {
             ChartKind::Pie,
             ChartKind::Radar,
             ChartKind::Scatter,
+            ChartKind::Heatmap,
         ] {
             let svg = render_chart_svg(&sample(kind, ChartLayout::Grouped));
             assert!(
@@ -1796,6 +1905,52 @@ mod tests {
             assert!(!svg.contains("NaN"), "{kind:?}: {svg}");
             assert!(!svg.contains("inf"), "{kind:?}: {svg}");
         }
+    }
+
+    #[test]
+    fn heatmaps_shade_cells_by_value() {
+        let mut chart = sample(ChartKind::Heatmap, ChartLayout::Grouped);
+        chart.palette = vec!["#00441b".to_string()];
+        let svg = render_chart_svg(&chart);
+        // Three values in two rows; the empty cells are left out.
+        assert_eq!(svg.matches("<rect ").count(), 4, "{svg}");
+        assert!(
+            svg.contains("fill=\"#00441b\" fill-opacity=\"1.00\""),
+            "{svg}"
+        );
+        assert!(svg.contains("fill-opacity=\"0.34\""), "{svg}");
+        assert!(svg.contains("<title>open · 2026-10: 1</title>"), "{svg}");
+        assert!(svg.contains(">done</text>"), "row labels: {svg}");
+        assert!(!svg.contains("class=\"vg\""), "no value grid: {svg}");
+    }
+
+    #[test]
+    fn panels_draw_one_titled_figure_each() {
+        let mut first = sample(ChartKind::Bar, ChartLayout::Grouped);
+        first.title = Some("Alpha".to_string());
+        let mut second = first.clone();
+        second.title = Some("Beta".to_string());
+        let mut chart = first.clone();
+        chart.measures.clear();
+        chart.panels = vec![first, second];
+        let svg = render_chart_svg(&chart);
+        assert!(
+            svg.starts_with("<div class=\"bases-chart-panels\">"),
+            "{svg}"
+        );
+        assert_eq!(svg.matches("<figure ").count(), 2, "{svg}");
+        assert!(
+            svg.contains("<figcaption>Alpha: Tasks by Month</figcaption>"),
+            "{svg}"
+        );
+        assert!(
+            svg.contains("<figcaption>Beta: Tasks by Month</figcaption>"),
+            "{svg}"
+        );
+        assert!(
+            svg.contains("p0-0\"") && svg.contains("p1-0\""),
+            "distinct ids: {svg}"
+        );
     }
 
     #[test]
