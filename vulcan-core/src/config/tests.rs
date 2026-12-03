@@ -6010,6 +6010,62 @@ cookie_env = "HEDGEDOC_COOKIE"
 }
 
 #[test]
+fn rpgengine_profiles_parse_and_local_profiles_replace_shared_ones() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path();
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir should exist");
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        r#"
+[integrations.rpgengine.profiles.campaign]
+base_url = "https://rpg.example.invalid"
+wiki = "w1"
+
+[integrations.rpgengine.profiles.world]
+base_url = "https://rpg.example.invalid"
+wiki = "w2"
+token_env = "RPG_WORLD_TOKEN"
+timeout_seconds = 5
+max_retries = 1
+
+[integrations.routes.campaign]
+connector = "rpgengine"
+profile = "campaign"
+direction = "pull"
+authority = "review"
+local_root = "Review"
+"#,
+    )
+    .expect("config should be written");
+    fs::write(
+        vault_root.join(".vulcan/config.local.toml"),
+        r#"
+[integrations.rpgengine.profiles.campaign]
+base_url = "https://rpg.example.invalid"
+wiki = "w1"
+token_env = "RPG_ENGINE_TOKEN"
+"#,
+    )
+    .expect("local config should be written");
+
+    let loaded = load_vault_config(&VaultPaths::new(vault_root));
+    assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+    let campaign = &loaded.config.integrations.rpgengine.profiles["campaign"];
+    assert_eq!(campaign.token_env.as_deref(), Some("RPG_ENGINE_TOKEN"));
+    assert_eq!(campaign.timeout_seconds, None, "the client default applies");
+    assert_eq!(campaign.max_retries, None);
+    let world = &loaded.config.integrations.rpgengine.profiles["world"];
+    assert_eq!(world.wiki.as_deref(), Some("w2"));
+    assert_eq!(world.timeout_seconds, Some(5));
+    assert_eq!(world.max_retries, Some(1));
+    let route = &loaded.config.integrations.routes["campaign"];
+    assert_eq!(route.connector, IntegrationConnectorConfig::RpgEngine);
+    assert_eq!(route.connector.as_str(), "rpgengine");
+    assert!(!route.connector.is_reference_source());
+    assert!(VaultConfig::default().integrations.rpgengine.is_empty());
+}
+
+#[test]
 fn unknown_keys_in_strict_sections_are_dropped_with_a_diagnostic() {
     let temp = TempDir::new().expect("temp dir");
     let vault = temp.path();

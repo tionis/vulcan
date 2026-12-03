@@ -143,6 +143,12 @@ pub(super) struct PartialIntegrationsConfig {
     pub(super) silverbullet: Option<PartialSilverBulletIntegrationConfig>,
     pub(super) gitwiki: Option<PartialGitWikiIntegrationConfig>,
     pub(super) hedgedoc: Option<PartialHedgeDocIntegrationConfig>,
+    pub(super) rpgengine: Option<PartialRpgEngineIntegrationConfig>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub(super) struct PartialRpgEngineIntegrationConfig {
+    pub(super) profiles: Option<BTreeMap<String, RpgEngineProfileConfig>>,
 }
 
 #[derive(Debug, Deserialize, Default)]

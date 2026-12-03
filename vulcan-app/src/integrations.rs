@@ -422,6 +422,9 @@ pub fn route_status(
         None if route.connector == IntegrationConnectorConfig::HedgeDoc => {
             Some(crate::hedgedoc::bound_note_count(paths, name)?)
         }
+        None if route.connector == IntegrationConnectorConfig::RpgEngine => {
+            Some(crate::rpgengine::mapped_page_count(paths, name)?)
+        }
         None => None,
     };
     if let Some(binding_count) = folder_count {
@@ -610,6 +613,11 @@ fn validate_route(
                 return;
             }
         }
+        IntegrationConnectorConfig::RpgEngine => {
+            if !validate_rpgengine_route(config, name, route, diagnostics) {
+                return;
+            }
+        }
     }
 
     // HedgeDoc routes work on bound notes wherever they are; `local_root`
@@ -736,6 +744,10 @@ fn validate_route_mode(
             format!(
                 "`{}` routes are read-only reference sources: use `direction = \"pull\"`",
                 descriptor.connector.as_str()
+            )
+        } else if descriptor.connector == IntegrationConnectorConfig::RpgEngine {
+            format!(
+                "rpg-engine {direction} routes wait for rpg-engine's sync writes (its step 13d); use `direction = \"pull\"` for now"
             )
         } else {
             let supported = descriptor
@@ -1147,6 +1159,79 @@ fn validate_gitwiki_route(
     true
 }
 
+/// An rpg-engine route: a profile with a base URL, a wiki id, and the
+/// environment variable holding the integration token.
+fn validate_rpgengine_route(
+    config: &VaultConfig,
+    name: &str,
+    route: &IntegrationRouteConfig,
+    diagnostics: &mut Vec<RouteDiagnostic>,
+) -> bool {
+    let Some(profile) = config.integrations.rpgengine.profiles.get(&route.profile) else {
+        error(
+            diagnostics,
+            name,
+            "profile",
+            format!("rpg-engine profile `{}` does not exist", route.profile),
+        );
+        return false;
+    };
+    match profile.base_url.as_deref() {
+        None | Some("") => error(
+            diagnostics,
+            name,
+            "profile.base_url",
+            "rpg-engine route profile requires `base_url`",
+        ),
+        Some(url) => {
+            if let Err(problem) = crate::rpgengine::normalize_base_url(url) {
+                error(diagnostics, name, "profile.base_url", problem);
+            }
+        }
+    }
+    match profile.wiki.as_deref() {
+        None | Some("") => error(
+            diagnostics,
+            name,
+            "profile.wiki",
+            "rpg-engine route profile requires `wiki`",
+        ),
+        Some(wiki) if !crate::rpgengine::is_valid_id(wiki) => error(
+            diagnostics,
+            name,
+            "profile.wiki",
+            "`wiki` must be an rpg-engine id (letters, digits, `_`, `-`)",
+        ),
+        Some(_) => {}
+    }
+    if profile.token_env.as_deref().is_none_or(str::is_empty) {
+        error(
+            diagnostics,
+            name,
+            "profile.token_env",
+            "rpg-engine route profile requires `token_env`",
+        );
+    }
+    validate_environment_name(
+        name,
+        "profile.token_env",
+        profile.token_env.as_deref(),
+        "RPG_ENGINE_TOKEN",
+        diagnostics,
+    );
+    for excluded in &route.excluded_documents {
+        if !crate::rpgengine::is_valid_id(excluded) {
+            error(
+                diagnostics,
+                name,
+                "excluded_documents",
+                format!("`{excluded}` is not an rpg-engine page id"),
+            );
+        }
+    }
+    true
+}
+
 fn validate_hedgedoc_route(
     config: &VaultConfig,
     name: &str,
@@ -1348,6 +1433,7 @@ pub fn space_kind(connector: IntegrationConnectorConfig) -> Option<SpaceKind> {
     match connector {
         IntegrationConnectorConfig::Outline
         | IntegrationConnectorConfig::HedgeDoc
+        | IntegrationConnectorConfig::RpgEngine
         | IntegrationConnectorConfig::Webcal
         | IntegrationConnectorConfig::Caldav
         | IntegrationConnectorConfig::Carddav => None,
@@ -2147,6 +2233,79 @@ mod tests {
             fields(&validate_routes(&config)),
             ["authority", "max_depth", "profile"]
         );
+    }
+
+    #[test]
+    fn rpgengine_routes_pull_into_a_folder_and_refuse_push_until_13d() {
+        let mut config = VaultConfig::default();
+        config.integrations.rpgengine.profiles.insert(
+            "campaign".into(),
+            vulcan_core::config::RpgEngineProfileConfig {
+                base_url: Some("https://rpg.example/".into()),
+                wiki: Some("w1".into()),
+                token_env: Some("RPG_ENGINE_TOKEN".into()),
+                ..Default::default()
+            },
+        );
+        let mut route = route("Review/Campaign");
+        route.connector = IntegrationConnectorConfig::RpgEngine;
+        route.profile = "campaign".into();
+        route.direction = IntegrationRouteDirectionConfig::Pull;
+        route.authority = IntegrationRouteAuthorityConfig::Review;
+        route.remote_roots.clear();
+        config.integrations.routes.insert("campaign".into(), route);
+        let report = validate_routes(&config);
+        assert!(report.valid, "{report:?}");
+        let dir = tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path());
+        initialize_vulcan_dir(&paths).unwrap();
+        assert_eq!(
+            super::route_status(&paths, &config, "campaign")
+                .map(|status| status.binding_count)
+                .ok(),
+            Some(0)
+        );
+
+        let route = config.integrations.routes.get_mut("campaign").unwrap();
+        route.direction = IntegrationRouteDirectionConfig::Push;
+        route.authority = IntegrationRouteAuthorityConfig::Local;
+        let report = validate_routes(&config);
+        assert!(!report.valid);
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("step 13d")),
+            "{report:?}"
+        );
+
+        let route = config.integrations.routes.get_mut("campaign").unwrap();
+        route.direction = IntegrationRouteDirectionConfig::Pull;
+        route.authority = IntegrationRouteAuthorityConfig::Remote;
+        route.local_root = None;
+        route.excluded_documents = vec!["../x".into()];
+        let profile = config
+            .integrations
+            .rpgengine
+            .profiles
+            .get_mut("campaign")
+            .unwrap();
+        profile.base_url = Some("https://user@rpg.example".into());
+        profile.wiki = Some("w/1".into());
+        profile.token_env = None;
+        assert_eq!(
+            fields(&validate_routes(&config)),
+            [
+                "profile.base_url",
+                "profile.wiki",
+                "profile.token_env",
+                "excluded_documents",
+                "local_root",
+            ]
+        );
+
+        config.integrations.rpgengine.profiles.clear();
+        assert_eq!(fields(&validate_routes(&config)), ["profile"]);
     }
 
     #[test]

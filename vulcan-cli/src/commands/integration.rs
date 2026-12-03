@@ -67,6 +67,7 @@ fn connector_name(connector: IntegrationConnectorConfig) -> &'static str {
         IntegrationConnectorConfig::Carddav => "CardDAV",
         IntegrationConnectorConfig::GitWiki => "the Git wiki",
         IntegrationConnectorConfig::HedgeDoc => "HedgeDoc",
+        IntegrationConnectorConfig::RpgEngine => "rpg-engine",
     }
 }
 
@@ -552,6 +553,78 @@ pub(crate) fn render_hedgedoc_route(
 }
 
 #[cfg(feature = "web")]
+/// An rpg-engine pull: one line per change, the diagnostics, then a summary.
+pub(crate) fn render_rpgengine_pull(
+    report: &vulcan_app::rpgengine::RpgPullReport,
+    palette: AnsiPalette,
+) -> String {
+    use vulcan_app::rpgengine::RpgPullActionKind as Kind;
+    let mut out = String::new();
+    let planned = !report.applied;
+    for action in &report.actions {
+        let (verb, done) = match action.kind {
+            Kind::Create => ("create", "created"),
+            Kind::Update => ("update", "updated"),
+            Kind::Merge => ("merge", "merged"),
+            Kind::Adopt => ("adopt", "adopted"),
+            Kind::Move => ("move", "moved"),
+            Kind::Conflict => ("conflict", "conflict"),
+            Kind::Overwrite => ("overwrite", "overwrote"),
+            Kind::Retain => ("retain", "retained"),
+            Kind::Archive => ("archive", "archived"),
+            Kind::Detach => ("detach", "detached"),
+        };
+        let label = if action.kind == Kind::Conflict {
+            palette.red(verb)
+        } else if planned {
+            format!("would {verb}")
+        } else {
+            done.to_string()
+        };
+        let _ = write!(out, "{label}\t{}", action.local_path);
+        if let Some(from) = &action.from_local_path {
+            let _ = write!(out, "\t(from {from})");
+        }
+        if let Some(reason) = &action.reason {
+            let _ = write!(out, "\t{reason}");
+        }
+        out.push('\n');
+    }
+    for diagnostic in &report.diagnostics {
+        let _ = writeln!(
+            out,
+            "{}\t{}\t{}",
+            palette.yellow(&diagnostic.kind),
+            diagnostic.page,
+            diagnostic.message
+        );
+    }
+    let _ = writeln!(
+        out,
+        "rpg-engine wiki {} at {}: {} page(s), {} unchanged, {} created, {} updated, {} merged, {} moved, {} conflict(s), {} overwritten, {} retained, {} archived, {} detached; {} event(s) ({} echo(es)), {} fetched{}{}",
+        report.wiki,
+        report.base_url,
+        report.remote_pages,
+        report.unchanged,
+        report.created,
+        report.updated,
+        report.merged,
+        report.moved,
+        report.conflicts,
+        report.overwritten,
+        report.retained,
+        report.archived,
+        report.detached,
+        report.events,
+        report.echoes,
+        report.fetched,
+        if report.relisted { ", listed" } else { "" },
+        if report.dry_run { " (dry run)" } else { "" }
+    );
+    out
+}
+
+#[cfg(feature = "web")]
 /// A SilverBullet pull: one line per change, then a summary and what the
 /// inbound transforms converted or kept.
 pub(crate) fn render_silverbullet_pull(
@@ -951,6 +1024,67 @@ mod tests {
         report.applied = true;
         report.dry_run = false;
         assert!(render_silverbullet_pull(&report, plain()).starts_with("created\tGarden/A.md"));
+    }
+
+    #[cfg(feature = "web")]
+    #[test]
+    fn rpgengine_pulls_list_changes_diagnostics_and_a_summary() {
+        use vulcan_app::rpgengine::{RpgDiagnostic, RpgPullAction, RpgPullActionKind};
+        let action = |kind, local: &str, from: Option<&str>, reason: Option<&str>| RpgPullAction {
+            kind,
+            page: "p1".into(),
+            local_path: local.to_string(),
+            from_local_path: from.map(str::to_string),
+            reason: reason.map(str::to_string),
+        };
+        let mut report = vulcan_app::rpgengine::RpgPullReport {
+            route: "campaign".into(),
+            base_url: "https://rpg.example".into(),
+            wiki: "w1".into(),
+            integration: "int_1".into(),
+            dry_run: true,
+            applied: false,
+            relisted: true,
+            events: 0,
+            echoes: 0,
+            fetched: 2,
+            remote_pages: 2,
+            unchanged: 0,
+            created: 1,
+            updated: 0,
+            merged: 0,
+            adopted: 0,
+            moved: 0,
+            conflicts: 1,
+            overwritten: 0,
+            retained: 0,
+            archived: 0,
+            detached: 0,
+            actions: vec![
+                action(RpgPullActionKind::Create, "In/People/A.md", None, None),
+                action(
+                    RpgPullActionKind::Conflict,
+                    "In/People/B.md",
+                    None,
+                    Some("local and remote edits overlap"),
+                ),
+            ],
+            diagnostics: vec![RpgDiagnostic {
+                page: "p1".into(),
+                kind: "files-not-pulled".into(),
+                message: "the page names 1 file(s)".into(),
+            }],
+        };
+        assert_eq!(
+            render_rpgengine_pull(&report, plain()),
+            "would create\tIn/People/A.md\n\
+             conflict\tIn/People/B.md\tlocal and remote edits overlap\n\
+             files-not-pulled\tp1\tthe page names 1 file(s)\n\
+             rpg-engine wiki w1 at https://rpg.example: 2 page(s), 0 unchanged, 1 created, 0 updated, 0 merged, 0 moved, 1 conflict(s), 0 overwritten, 0 retained, 0 archived, 0 detached; 0 event(s) (0 echo(es)), 2 fetched, listed (dry run)\n"
+        );
+        report.applied = true;
+        report.dry_run = false;
+        assert!(render_rpgengine_pull(&report, plain()).starts_with("created\tIn/People/A.md"));
     }
 
     #[test]

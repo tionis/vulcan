@@ -19429,6 +19429,8 @@ fn skill_list_and_get_surface_bundled_skills() {
     let installed_skills = vault_root.join(".agents/skills");
     let publishing = fs::read_to_string(installed_skills.join("publishing-and-export/SKILL.md"))
         .expect("publishing skill should be installed");
+    assert!(publishing.contains("connector = \"rpgengine\""));
+    assert!(publishing.contains("never retag a pulled `audience/gm` note"));
     assert!(publishing.contains("outline-zip --profile <name>"));
     assert!(publishing.contains("API report `projections`"));
     assert!(publishing.contains("vulcan publish outline <profile> --dry-run"));

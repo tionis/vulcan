@@ -25,6 +25,10 @@ use crate::pull::outline::{
     OutlinePullOptions, OutlinePullProgress, OutlinePullReport, OutlinePullScope,
     OutlinePullStaleAttachmentPolicy,
 };
+use crate::rpgengine::{
+    pull_rpgengine, HttpRpgEngineClient, RpgEngineApi, RpgEngineClientOptions, RpgMissingPolicy,
+    RpgPullAuthority, RpgPullReport, RpgPullRequest,
+};
 use crate::silverbullet::{
     collect_push_sources, pull_space, push_space, HttpSpaceClient, PushSelection, SpaceApi,
     SpaceClientOptions, SpaceKind, SpaceLinks, SpaceMissingPolicy, SpacePullAuthority,
@@ -806,6 +810,9 @@ pub struct RouteRunReport {
     /// A HedgeDoc route's per-note sync.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hedgedoc: Option<HedgeDocRouteReport>,
+    /// An rpg-engine route's pull.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rpgengine: Option<RpgPullReport>,
     /// Why the route stopped early, such as conflicts nobody decided.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stopped: Option<String>,
@@ -826,7 +833,8 @@ impl RouteRunReport {
                 + self
                     .hedgedoc
                     .as_ref()
-                    .map_or(0, HedgeDocRouteReport::local_changes),
+                    .map_or(0, HedgeDocRouteReport::local_changes)
+                + self.rpgengine.as_ref().map_or(0, RpgPullReport::changes),
             publish_changes: self.publish.as_ref().map_or(0, publish_changes)
                 + self
                     .folder_push
@@ -843,7 +851,8 @@ impl RouteRunReport {
                 + self
                     .hedgedoc
                     .as_ref()
-                    .map_or(0, |hedgedoc| hedgedoc.conflicts),
+                    .map_or(0, |hedgedoc| hedgedoc.conflicts)
+                + self.rpgengine.as_ref().map_or(0, |pull| pull.conflicts),
         }
     }
 }
@@ -937,6 +946,7 @@ pub fn run_outline_route(
         folder_push: None,
         gitwiki: None,
         hedgedoc: None,
+        rpgengine: None,
         stopped: None,
         steps: Vec::new(),
     };
@@ -1015,6 +1025,12 @@ pub fn route_secrets(config: &VaultConfig, route: &IntegrationRouteConfig) -> Ve
             .profiles
             .get(&route.profile)
             .and_then(|profile| profile.cookie_env.as_deref()),
+        IntegrationConnectorConfig::RpgEngine => config
+            .integrations
+            .rpgengine
+            .profiles
+            .get(&route.profile)
+            .and_then(|profile| profile.token_env.as_deref()),
     };
     token_env
         .and_then(|name| std::env::var(name).ok())
@@ -1089,6 +1105,9 @@ fn run_route_steps(
     }
     if route.connector == IntegrationConnectorConfig::HedgeDoc {
         return run_hedgedoc_route(paths, config, name, route, request, hooks, report);
+    }
+    if route.connector == IntegrationConnectorConfig::RpgEngine {
+        return run_rpgengine_route(paths, config, name, route, request, hooks, report);
     }
     let folder = FolderClient::open(paths, config, name, route)?;
     run_route_step_list(
@@ -1237,6 +1256,191 @@ fn run_route_step_list(
         }
     }
     Ok(())
+}
+
+/// The client and wiki an rpg-engine profile configures, with the token
+/// from the environment.
+///
+/// # Errors
+///
+/// When the profile is missing or incomplete, or its token is not set.
+pub fn rpgengine_profile_client(
+    config: &VaultConfig,
+    profile: &str,
+) -> Result<(HttpRpgEngineClient, String), AppError> {
+    let profile_config = config
+        .integrations
+        .rpgengine
+        .profiles
+        .get(profile)
+        .ok_or_else(|| AppError::operation(format!("unknown rpg-engine profile `{profile}`")))?;
+    let base_url = profile_config
+        .base_url
+        .as_deref()
+        .filter(|url| !url.trim().is_empty())
+        .ok_or_else(|| AppError::operation("rpg-engine route profile requires `base_url`"))?;
+    let wiki = profile_config
+        .wiki
+        .clone()
+        .filter(|wiki| !wiki.trim().is_empty())
+        .ok_or_else(|| AppError::operation("rpg-engine route profile requires `wiki`"))?;
+    let token_env = profile_config
+        .token_env
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .ok_or_else(|| AppError::operation("rpg-engine route profile requires `token_env`"))?;
+    let token = std::env::var(token_env)
+        .ok()
+        .filter(|token| !token.trim().is_empty())
+        .ok_or_else(|| {
+            AppError::operation(format!(
+                "rpg-engine token environment variable `{token_env}` is not set"
+            ))
+        })?;
+    let defaults = RpgEngineClientOptions::default();
+    let client = HttpRpgEngineClient::new(
+        base_url,
+        token,
+        RpgEngineClientOptions {
+            timeout: profile_config
+                .timeout_seconds
+                .map_or(defaults.timeout, Duration::from_secs),
+            max_retries: profile_config.max_retries.unwrap_or(defaults.max_retries),
+            ..defaults
+        },
+    )?;
+    Ok((client, wiki))
+}
+
+/// An rpg-engine route: its pull, planned first, then, unless it is a dry
+/// run, over its change or removal budget, or stopped at conflicts under
+/// review, applied under the selected permission profile and auto-committed.
+fn run_rpgengine_route(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    name: &str,
+    route: &IntegrationRouteConfig,
+    request: RouteRunRequest<'_>,
+    hooks: &mut dyn OutlineRunHooks,
+    report: &mut RouteRunReport,
+) -> Result<(), AppError> {
+    if route.direction != IntegrationRouteDirectionConfig::Pull {
+        return Err(AppError::operation(
+            "rpg-engine push and mirror routes wait for rpg-engine's sync writes (its step 13d)",
+        ));
+    }
+    let (mut client, wiki) = rpgengine_profile_client(config, &route.profile)?;
+    if let Some(reads) = client.capabilities()?.limits.reads_per_minute {
+        client.set_reads_per_minute(reads);
+    }
+    report.steps.push(RouteStep::Pull);
+    hooks.route_step(name, "rpg-engine", RouteStep::Pull, request.dry_run);
+    let base_url = client.base_url().to_string();
+    let pull = run_rpgengine_pull(
+        paths, &client, &base_url, &wiki, name, route, request, hooks,
+    )?;
+    if pull.conflicts > 0 && !pull.applied && !request.dry_run {
+        report.stopped = Some(format!(
+            "rpg-engine pull stopped with {} conflict(s); nothing was written",
+            pull.conflicts
+        ));
+    }
+    report.rpgengine = Some(pull);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+/// The pull of an rpg-engine route against `api`: a dry run first, then the
+/// live run when the plan passes the route's budgets and has no conflicts
+/// under review.
+///
+/// # Errors
+///
+/// On rpg-engine failures, budgets exceeded, or refused writes.
+pub fn run_rpgengine_pull(
+    paths: &VaultPaths,
+    api: &dyn RpgEngineApi,
+    base_url: &str,
+    wiki: &str,
+    name: &str,
+    route: &IntegrationRouteConfig,
+    request: RouteRunRequest<'_>,
+    hooks: &mut dyn OutlineRunHooks,
+) -> Result<RpgPullReport, AppError> {
+    let local_root = route
+        .local_root
+        .as_deref()
+        .and_then(Path::to_str)
+        .ok_or_else(|| AppError::operation("an rpg-engine pull route requires `local_root`"))?
+        .replace('\\', "/");
+    let missing = match (route.missing_policy, route.missing_archive.as_deref()) {
+        (IntegrationMissingPolicyConfig::Archive, Some(directory)) => {
+            RpgMissingPolicy::Archive(directory.to_string_lossy().replace('\\', "/"))
+        }
+        _ => RpgMissingPolicy::Retain,
+    };
+    let pull_request = RpgPullRequest {
+        route: name,
+        base_url,
+        wiki,
+        local_root: &local_root,
+        excluded: &route.excluded_documents,
+        authority: if route.authority == IntegrationRouteAuthorityConfig::Remote {
+            RpgPullAuthority::Remote
+        } else {
+            RpgPullAuthority::Review
+        },
+        missing,
+        max_pages: route.max_documents.unwrap_or(10_000),
+        max_content_bytes: route
+            .max_content_bytes
+            .map_or(268_435_456, |bytes| bytes as u64),
+        dry_run: true,
+    };
+    let plan = pull_rpgengine(paths, api, &pull_request, &|_| Ok(()))?;
+    check_removals(
+        "pull",
+        plan.archived,
+        Some(route_removal_limit(route)),
+        request.dry_run,
+        hooks,
+    )?;
+    if request.dry_run {
+        return Ok(plan);
+    }
+    if let Some(error) = work_budget_error("pull", plan.changes(), route.max_changes) {
+        return Err(error);
+    }
+    if plan.conflicts > 0 && pull_request.authority == RpgPullAuthority::Review {
+        return Ok(plan);
+    }
+    let guard = permission_guard(paths, request.permissions)?;
+    let auto_commit = AutoCommitPolicy::for_mutation(paths, request.no_commit);
+    if let Some(message) = auto_commit.warning() {
+        hooks.warning(&message);
+    }
+    let report = pull_rpgengine(
+        paths,
+        api,
+        &RpgPullRequest {
+            dry_run: false,
+            ..pull_request
+        },
+        &|path| guard.check_write_path(path).map_err(AppError::operation),
+    )?;
+    let changed = report.changed_paths();
+    if report.applied && !changed.is_empty() {
+        auto_commit
+            .commit(
+                paths,
+                "pull-rpgengine",
+                &changed,
+                request.permissions,
+                request.verbosity,
+            )
+            .map_err(AppError::operation)?;
+    }
+    Ok(report)
 }
 
 /// A HedgeDoc route: one pass over its bound notes, pulling, pushing, or
@@ -1643,7 +1847,8 @@ impl FolderClient {
             | IntegrationConnectorConfig::Webcal
             | IntegrationConnectorConfig::Caldav
             | IntegrationConnectorConfig::Carddav
-            | IntegrationConnectorConfig::HedgeDoc => None,
+            | IntegrationConnectorConfig::HedgeDoc
+            | IntegrationConnectorConfig::RpgEngine => None,
             IntegrationConnectorConfig::SilverBullet => Some(Self::SilverBullet(
                 silverbullet_profile_client(config, &route.profile)?,
             )),

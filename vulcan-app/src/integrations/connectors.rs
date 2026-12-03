@@ -419,6 +419,45 @@ pub const CONNECTORS: &[ConnectorDescriptor] = &[
         versions: Some("1.10.4+"),
     },
     ConnectorDescriptor {
+        connector: Connector::RpgEngine,
+        label: "rpg-engine",
+        family: ConnectorFamily::Documents,
+        profile_table: "integrations.rpgengine.profiles",
+        // Push and mirror wait for rpg-engine's sync writes (its step 13d).
+        modes: &[RouteMode {
+            direction: Direction::Pull,
+            authorities: &[Authority::Remote, Authority::Review],
+        }],
+        fields: &[
+            RouteField::LocalRoot,
+            RouteField::ExcludedDocuments,
+            RouteField::MissingPolicy,
+            RouteField::MissingArchive,
+            RouteField::MaxDocuments,
+            RouteField::MaxContentBytes,
+            RouteField::MaxRemovals,
+        ],
+        capabilities: ConnectorCapabilities {
+            enumerate: true,
+            get: true,
+            create: false,
+            update: false,
+            move_objects: false,
+            archive: false,
+            delete: false,
+            hierarchy: true,
+            attachments: false,
+            stable_ids: true,
+            revisions: RevisionFidelity::Server,
+            incremental: true,
+            link_translation: true,
+            server_search: false,
+            native_webhooks: false,
+        },
+        formats: &["Markdown (rpg-engine canonical, links by page id)"],
+        versions: Some("wiki-sync API v1"),
+    },
+    ConnectorDescriptor {
         connector: Connector::Webcal,
         label: "webcal",
         family: ConnectorFamily::ReferenceSource,
@@ -634,6 +673,7 @@ mod tests {
             Connector::SilverBullet,
             Connector::GitWiki,
             Connector::HedgeDoc,
+            Connector::RpgEngine,
         ];
         // An exhaustive match keeps `every` complete when a connector is added.
         for connector in every {
@@ -644,7 +684,8 @@ mod tests {
                 | Connector::Carddav
                 | Connector::SilverBullet
                 | Connector::GitWiki
-                | Connector::HedgeDoc => {}
+                | Connector::HedgeDoc
+                | Connector::RpgEngine => {}
             }
             let count = CONNECTORS
                 .iter()

@@ -2938,6 +2938,9 @@ fn run_configured_integration_route(
     if let Some(hedgedoc) = report.hedgedoc.as_ref() {
         return print_hedgedoc_route_report(cli, hedgedoc);
     }
+    if let Some(pull) = report.rpgengine.as_ref() {
+        return print_rpgengine_pull_report(cli, pull);
+    }
     for step in &report.steps {
         match step {
             RouteStep::Pull => {
@@ -3547,6 +3550,37 @@ fn print_silverbullet_pull_report(
         Err(CliError::operation(format!(
             "{} pull stopped with {} local/remote conflict(s); nothing was written",
             report.system.label(),
+            report.conflicts
+        )))
+    }
+}
+
+#[cfg(feature = "web")]
+fn print_rpgengine_pull_report(
+    cli: &Cli,
+    report: &vulcan_app::rpgengine::RpgPullReport,
+) -> Result<(), CliError> {
+    let output = cli.output;
+    match output {
+        OutputFormat::Json => print_json(report)?,
+        OutputFormat::Human | OutputFormat::Markdown => print!(
+            "{}",
+            commands::integration::render_rpgengine_pull(
+                report,
+                AnsiPalette::new(
+                    output == OutputFormat::Human
+                        && resolve_use_color(cli.color, io::stdout().is_terminal())
+                ),
+            )
+        ),
+    }
+    if report.conflicts == 0 || report.applied || report.dry_run {
+        Ok(())
+    } else if output == OutputFormat::Json {
+        Err(CliError::reported_failure())
+    } else {
+        Err(CliError::operation(format!(
+            "rpg-engine pull stopped with {} conflict(s); nothing was written",
             report.conflicts
         )))
     }

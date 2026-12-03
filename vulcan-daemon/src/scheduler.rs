@@ -310,18 +310,7 @@ fn run_route_job(
             if push.applied { "" } else { " planned" }
         );
     }
-    if let Some(hedgedoc) = &report.hedgedoc {
-        let _ = write!(
-            summary,
-            ": HedgeDoc {} pulled, {} pushed, {} merged, {} imported, {} conflict(s){}",
-            hedgedoc.pulled,
-            hedgedoc.pushed,
-            hedgedoc.merged,
-            hedgedoc.imported,
-            hedgedoc.conflicts,
-            if hedgedoc.applied { "" } else { " planned" }
-        );
-    }
+    summary.push_str(&per_note_connector_summary(&report));
     if let Some(publish) = &report.publish {
         let _ = write!(
             summary,
@@ -337,6 +326,37 @@ fn run_route_job(
         )),
         None => Ok(summary),
     }
+}
+
+/// The HedgeDoc or rpg-engine part of a route job's summary, if the route
+/// is one of theirs.
+#[cfg(feature = "web")]
+fn per_note_connector_summary(report: &vulcan_app::integrations::run::RouteRunReport) -> String {
+    use std::fmt::Write as _;
+    let planned = |applied: bool| if applied { "" } else { " planned" };
+    let mut summary = String::new();
+    if let Some(hedgedoc) = &report.hedgedoc {
+        let _ = write!(
+            summary,
+            ": HedgeDoc {} pulled, {} pushed, {} merged, {} imported, {} conflict(s){}",
+            hedgedoc.pulled,
+            hedgedoc.pushed,
+            hedgedoc.merged,
+            hedgedoc.imported,
+            hedgedoc.conflicts,
+            planned(hedgedoc.applied)
+        );
+    }
+    if let Some(pull) = &report.rpgengine {
+        let _ = write!(
+            summary,
+            ": rpg-engine {} change(s), {} conflict(s){}",
+            pull.changes(),
+            pull.conflicts,
+            planned(pull.applied)
+        );
+    }
+    summary
 }
 
 #[cfg(not(feature = "web"))]

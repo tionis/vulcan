@@ -2758,6 +2758,44 @@ pub struct IntegrationsConfig {
     /// Connection profiles for HedgeDoc routes.
     #[serde(default, skip_serializing_if = "HedgeDocIntegrationConfig::is_empty")]
     pub hedgedoc: HedgeDocIntegrationConfig,
+    /// Connection profiles for rpg-engine wiki routes.
+    #[serde(default, skip_serializing_if = "RpgEngineIntegrationConfig::is_empty")]
+    pub rpgengine: RpgEngineIntegrationConfig,
+}
+
+/// `[integrations.rpgengine]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RpgEngineIntegrationConfig {
+    #[serde(default)]
+    pub profiles: BTreeMap<String, RpgEngineProfileConfig>,
+}
+
+impl RpgEngineIntegrationConfig {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.profiles.is_empty()
+    }
+}
+
+/// `[integrations.rpgengine.profiles.<name>]`: one written wiki in
+/// rpg-engine and the integration token a route reads it with. A GM mints
+/// the token in rpg-engine for this one wiki; its audiences decide which
+/// pages the route sees. Non-secret: the token stays in the environment
+/// variable `token_env` names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct RpgEngineProfileConfig {
+    /// The server's URL, such as `https://sync.rpg.example`; the API is
+    /// below it at `/v1/sync`.
+    pub base_url: Option<String>,
+    /// The wiki's id, as rpg-engine shows it with the token.
+    pub wiki: Option<String>,
+    /// The environment variable holding the integration token.
+    pub token_env: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_retries: Option<u32>,
 }
 
 /// `[integrations.hedgedoc]`.
@@ -2973,6 +3011,10 @@ pub enum IntegrationConnectorConfig {
     /// with a profile from `[integrations.hedgedoc.profiles]`.
     #[serde(rename = "hedgedoc")]
     HedgeDoc,
+    /// A written wiki in rpg-engine, read over its sync API with a profile
+    /// from `[integrations.rpgengine.profiles]`.
+    #[serde(rename = "rpgengine")]
+    RpgEngine,
 }
 
 impl IntegrationConnectorConfig {
@@ -2994,6 +3036,7 @@ impl IntegrationConnectorConfig {
             Self::SilverBullet => "silverbullet",
             Self::GitWiki => "gitwiki",
             Self::HedgeDoc => "hedgedoc",
+            Self::RpgEngine => "rpgengine",
         }
     }
 }
@@ -6635,6 +6678,14 @@ fn apply_vulcan_overrides(config: &mut VaultConfig, overrides: PartialVulcanConf
         if let Some(profiles) = integrations.hedgedoc.and_then(|hedgedoc| hedgedoc.profiles) {
             for (name, profile) in profiles {
                 config.integrations.hedgedoc.profiles.insert(name, profile);
+            }
+        }
+        if let Some(profiles) = integrations
+            .rpgengine
+            .and_then(|rpgengine| rpgengine.profiles)
+        {
+            for (name, profile) in profiles {
+                config.integrations.rpgengine.profiles.insert(name, profile);
             }
         }
     }
