@@ -1,6 +1,7 @@
 # HedgeDoc connector
 
 **Status:** Decided 2026-12-01; implemented 2026-12-02 (see "Implemented"). Roadmap 15.8 (HedgeDoc).
+Vault sync with link and attachment translation is proposed below ("Vault sync", 2026-12-03).
 
 Eric uses HedgeDoc heavily. Vulcan supports all four ways of working with it: publishing vault
 notes to HedgeDoc, pulling HedgeDoc notes into a vault, two-way sync of individual notes, and live
@@ -185,3 +186,227 @@ older file back.
   in synced frontmatter would let anyone whose notes reach the vault make the device contact a host
   of their choosing. `vulcan doctor` lists such bindings under `bindings` and names the profile to
   add; `integration binding show` shows them meanwhile.
+
+## Vault sync: links, attachments, metadata
+
+**Status:** Proposed 2026-12-03, agreed in outline with Eric; not implemented. Extends the
+bound-note routes above from syncing note bodies verbatim to syncing a vault folder with
+HedgeDoc in both directions. Links between notes and to attachments are rewritten to their
+counterparts on each side, attachments travel along, and titles and tags are kept right on the
+HedgeDoc side.
+
+Notes are written on both sides. Notes and links that start in HedgeDoc must arrive in the vault
+as ordinary vault notes and links. They must not only survive a round trip of vault text.
+
+### Scope and the order of a run
+
+A route still selects bound notes by folder or query. Three additions make a folder a whole
+synced space:
+
+- `create_unbound = true` (push and mirror routes): every note in the route's selection that no
+  binding names gets a HedgeDoc note, created with `create_permission` (default `private`). The
+  binding is written as `vulcan hedgedoc create` writes it.
+- `import_history` (existing) brings notes that start in HedgeDoc into the route's folder.
+- Links are translated (below), so every note must have its counterpart before any body is
+  written.
+
+A run therefore goes in a fixed order:
+
+1. Plan, under the route lock: list what to import, create, pull and push. Dry runs stop here.
+2. Import history notes no binding names (existing behavior).
+3. Create remote notes for unbound vault notes. Their initial text is the rendered body, with
+   links to notes that don't have a counterpart yet rendered as plain labels. The state records
+   each pair as soon as HedgeDoc answers, so an interrupted run adopts it on retry.
+4. Every note now has its counterpart: translate and pull or push each note.
+
+Notes outside the route are never created remotely as a side effect of being linked to. That
+would publish notes nobody chose to share.
+
+### Two forms of one body
+
+With translation on (`links = "translate"`; `"verbatim"` is today's behavior and stays the
+default for existing profiles), a body has two forms:
+
+- **The vault form** is the body as written in the vault. It is canonical.
+- **The remote form** is the body rendered for HedgeDoc: `render(vault body, mappings)`.
+
+`render` returns the remote text and a *span map*: for every rendered link, its range in the
+vault form and its range in the remote form. The route state keeps, per note:
+
+- the vault base: the vault form both sides last agreed on;
+- the remote base: the remote form HedgeDoc held at that moment;
+- the span map between the two bases;
+- remote-only metadata (see "Metadata").
+
+All of it stays in route state, never in note content or frontmatter.
+
+**Push:** render the vault body and write it conditionally from the remote base
+(`merge_with(remote base, rendered, current remote)`), as today.
+
+**Pull:** translate the remote changes into vault terms, then merge as today:
+
+1. Diff the remote base against the current remote text.
+2. Map each changed range into the vault base through the span map:
+   - A change entirely outside rendered links shifts by the offsets of the spans before it, and
+     its new text is unrendered (below).
+   - A change that touches a rendered link is widened to the whole span or spans it touches. Its
+     replacement is the unrendered new remote text of the widened range.
+3. Applying the mapped changes to the vault base gives the remote text in vault form. Then
+   `merge_with(vault base, vault body, remote in vault form)` decides, as today.
+
+This round-trips: a link nobody touched in HedgeDoc comes back exactly as written, whether it was
+a wikilink, an alias, an embed, a block reference or a plain-label fallback. Only text someone
+actually changed in HedgeDoc goes through the default unrendering. Property test: for any body
+and mapping, pulling an unchanged remote gives the body back unchanged, and a remote edit outside
+links gives exactly that edit in the vault.
+
+**Mirror:** pull as above, then push the merged result.
+
+### Rendering
+
+`render` uses Vulcan's resolved links: the cache stores raw and resolved forms, so no second
+resolver is needed.
+
+| In the vault | In HedgeDoc |
+|---|---|
+| link (wikilink or Markdown) to a note bound to this server | `[label](note URL)`; label from the alias, else the note's title |
+| `[[Note#Heading]]` | note URL with `#anchor`, using HedgeDoc 1's own heading-id rules |
+| `[[Note#^block]]` | link to the note without an anchor (HedgeDoc has no block ids) |
+| `![[Note]]` (note embed) | an ordinary link (HedgeDoc has no transclusion) |
+| link to a heading in the same note | `#anchor` |
+| link to a note with no counterpart (outside the route, or not yet created) | its label as plain text; a diagnostic names it |
+| image or attachment embed | see "Attachments" |
+| `^block` markers at line ends | left visible, so editing that line in HedgeDoc can't lose them |
+| external URLs, code spans and blocks | untouched |
+
+A link to a note that a different route binds to the same server renders as that note's URL, like
+the Outline publication's links to documents another route pulled. Unresolved and ambiguous links
+render as plain labels and are reported, never guessed.
+
+### Unrendering
+
+These defaults apply only to remote text that changed (see "Pull"):
+
+- A link to the URL of a note bound in the vault becomes a link to that note, in the vault's style
+  for new links (the setting move and rename rewriting already use). A `#anchor` that matches a
+  heading of the target under HedgeDoc's rules becomes a heading link; otherwise the link points
+  at the note and a diagnostic names the anchor.
+- A link to a note in the account's history that isn't in the vault yet: with `import_history` on,
+  step 2 of the run imported it, so it resolves. Otherwise it stays a URL.
+- An upload URL of this server becomes a local embed (see "Attachments").
+- Any other URL stays a URL.
+
+### Metadata
+
+`remote_metadata = "managed"` (the default stays `"body"`, today's behavior: HedgeDoc's YAML block
+is part of the body) gives HedgeDoc a generated YAML block and keeps it out of the vault body:
+
+- **On push**, the remote block holds:
+  - `title`: from the note's name, unless the body begins with a level-1 heading (HedgeDoc then
+    takes that);
+  - `tags`: from the note's `tags` property;
+  - every remote-only key the state holds (`type: slide`, `breaks`, `GA`, ...), so slides and
+    other HedgeDoc settings survive pushes.
+- **On pull**, the remote block is split off:
+  - `tags` merge three-way as a set (base, vault, remote) into the note's `tags` property, because
+    HedgeDoc uses tags to filter the history;
+  - a changed `title` is reported and doesn't rename the file;
+  - other keys go to the state.
+
+Switching an existing route to `managed`: on the first run, a body that begins with a YAML block
+moves that block's keys into the state, as a planned change the dry run shows. The vault's own
+frontmatter stays local in both modes.
+
+### Attachments
+
+`attachments = "pull"` (default with translation), `"both"`, or `"off"`.
+
+**Pull.** Images in a remote note whose URL is under the profile server's `/uploads/` are
+downloaded into the vault's attachment folder (the attachment settings Vulcan already honors).
+They are named after the upload, deduplicated by content hash, and become local embeds. The
+state records upload URL and hash, so pushing doesn't upload them again. Downloads:
+- only from the profile's origin;
+- under a size limit;
+- go through the vault write lock like every other write.
+
+External image URLs stay as they are.
+
+**Push (`"both"`, an explicit choice per route).** Embedded attachments the server accepts are
+uploaded through `upload_image` (HedgeDoc 1 takes images by default) and linked by their upload
+URL. The state maps content hash to upload URL, so each file is uploaded once. A changed file is a
+new upload.
+
+Push is opt-in because an upload can be read by anyone with its URL, whatever the note's
+permission, and HedgeDoc's API can't delete uploads. The dry run lists every file that would be
+uploaded, and uploads that are no longer referenced are reported, not deleted.
+
+**Not uploaded.** Attachments the server refuses, and every attachment under `"pull"`, render as
+their label followed by "(in the vault)". The span map restores the embed on pull.
+
+**Image sizes.** Obsidian's `![[a.png|200]]` and `|200x100` translate to and from HedgeDoc's
+`![](url =200x)` and `=200x100`.
+
+### Live sessions
+
+A live session that copied text verbatim would undo the translation: wikilinks would go into
+HedgeDoc and URLs into the vault. Sessions on notes of a translating route therefore use the same
+machinery, character-level as sessions merge now:
+- each remote event maps the change from the last remote text through the span map, as a pull
+  does;
+- each local change is rendered and submitted from the last remote text.
+
+Until that is built, sessions (including the automatic editor sessions) refuse notes on a
+translating route and say why. Translation and live sessions should therefore ship close together.
+
+### Other clients of the same notes
+
+The HedgeSync Obsidian plugin syncs bound notes verbatim. If it held a session on a note that a
+translating Vulcan route also syncs, it would write URLs into the vault file and wikilinks into
+HedgeDoc. To let it translate the same way, the generic part goes into `hedgesync-core`, which the
+plugin runs as WASM:
+- `hedgesync-core` gets the span-map translation of a remote change into a host-form change: a
+  pure function over the two bases, their spans, the new remote text and an unrender callback;
+- each host keeps what is host-specific: parsing links, resolving them, and its vault's link
+  style.
+
+Until the plugin uses it, a note should be synced by one of the two. This is documented, since
+neither side can detect the other.
+
+### Deletions and renames
+
+- Deleting a vault note never deletes the HedgeDoc note. The route drops the pair from its state
+  and reports it. Deleting remotely stays an explicit `vulcan hedgedoc delete`.
+- A note deleted or made unreadable in HedgeDoc keeps its vault copy, reported as `unavailable`
+  (existing behavior).
+- A rename in the vault keeps the binding. The remote title follows on the next push under
+  `managed` metadata.
+
+### What hedgesync-core adds
+
+- HedgeDoc 1's heading-id function, verified against 1.10.x, so heading links translate both ways.
+- The span-map translation described under "Other clients".
+- Already there: conditional downloads by ETag (`download_if_changed`, an empty 304 for an
+  unchanged note) and HTTP/2. With them, a route over hundreds of notes checks every note without
+  transferring it. This needs moving Vulcan's pin past a848222.
+
+### Order of work
+
+1. `hedgesync-core`: heading ids, the span-map translation, and moving Vulcan's pin up.
+2. Vault side: `render` and unrendering over the resolved-link index, the per-note state, `links =
+   "translate"`, `remote_metadata = "managed"`, `create_unbound`, the run order. Tests against
+   `hedgesync-testserver`, including round-trip property tests.
+3. Live sessions over the same translation (until then they refuse translating routes).
+4. Attachments: pull, then push under `"both"`.
+5. The Obsidian plugin translating through the core.
+
+### Decided (2026-12-03)
+
+- Both directions are first-class; the vault form is canonical, and untouched text round-trips
+  exactly through the span map.
+- The new behavior is opt-in per route (`links`, `remote_metadata`, `attachments`), so existing
+  routes and their bases keep working. Switching `links` to `translate` on a synced route causes
+  one push that renders the links. Remote text that never contained URLs unrenders to itself, so
+  the first pull changes nothing.
+- No automatic remote creation outside a route, no automatic remote deletion, no automatic
+  renames from remote titles.
+- Attachments are pulled by default and pushed only on request.
