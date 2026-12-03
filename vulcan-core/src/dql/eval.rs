@@ -1505,6 +1505,7 @@ pub(crate) fn synthetic_group_note(fields: &Map<String, Value>) -> NoteRecord {
         properties: Value::Object(fields.clone()),
         tags: Vec::new(),
         links: Vec::new(),
+        body_links: Vec::new(),
         starred: false,
         inlinks: Vec::new(),
         aliases: Vec::new(),

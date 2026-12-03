@@ -780,7 +780,7 @@ fn extract_metadata_links(
     let mut parsed = crate::parser::parse_document(raw_text, config);
     for link in &mut parsed.links {
         link.byte_offset += byte_offset_start;
-        link.origin_context = OriginContext::Property;
+        link.origin_context = OriginContext::Frontmatter;
     }
 
     parsed.links

@@ -47,6 +47,7 @@ fn empty_note() -> NoteRecord {
         properties: serde_json::json!({}),
         tags: Vec::new(),
         links: Vec::new(),
+        body_links: Vec::new(),
         starred: false,
         inlinks: Vec::new(),
         aliases: Vec::new(),

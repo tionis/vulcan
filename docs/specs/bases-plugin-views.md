@@ -533,12 +533,14 @@ and a `label` (the property it came from, or `blocks` and `subtask`).
   `projects` name, between visible cards, after the link edges and without
   repeating them.
 - Edges (`canvasBasesEdgeMode`: `none` default, `wikilinks`, `properties`,
-  `all`): `wikilinks` from the note's links (`file.links`, which here
-  includes frontmatter links), `properties` from the values of
-  `canvasBasesEdgeProperties` (comma-separated; wikilinks in text or lists,
-  or bare note names), labelled with the property. A target is a card by
-  path or by unique file name; one edge per source, target, and label;
-  self-links are dropped. Pinned cards take part in both directions.
+  `all`): `wikilinks` from the resolved links and embeds in the note's
+  body (wikilinks, Markdown links, and inline fields, as Obsidian's `links`
+  and `embeds` list them; not frontmatter links, which `file.links` does
+  include), `properties` from the values of `canvasBasesEdgeProperties`
+  (comma-separated; wikilinks in text or lists, or bare note names),
+  labelled with the property, whose target is a card by path or by unique
+  file name. One edge per source, target, and label; self-links are
+  dropped. Pinned cards take part in both directions.
 - Not drawn: the body editor, task actions, and the viewport.
 
 Drawn: an SVG board with frames (label, card count, and a zone's tint and

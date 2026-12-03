@@ -217,6 +217,7 @@ mod tests {
                 properties: Value::Object(serde_json::Map::new()),
                 tags: Vec::new(),
                 links: Vec::new(),
+                body_links: Vec::new(),
                 starred: false,
                 inlinks: Vec::new(),
                 aliases: Vec::new(),

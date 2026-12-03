@@ -276,6 +276,7 @@ fn row(path: String, file_name: String, file_ext: &str, properties: Value) -> No
         properties,
         tags: Vec::new(),
         links: Vec::new(),
+        body_links: Vec::new(),
         starred: false,
         inlinks: Vec::new(),
         aliases: Vec::new(),

@@ -1762,6 +1762,22 @@ fn evaluate_base_view(
         } else {
             HashMap::new()
         };
+        // Each card's body links, hydrated from the cache on demand.
+        let body_links: HashMap<String, Vec<String>> =
+            if crate::bases_canvas::draws_link_edges(&view.plugin_config) {
+                rows.iter()
+                    .chain(&pinned)
+                    .filter_map(|row| note_index.note_at(&row.document_path))
+                    .map(|note| {
+                        (
+                            note.document_path.clone(),
+                            note_index.hydrated(note).body_links.clone(),
+                        )
+                    })
+                    .collect()
+            } else {
+                HashMap::new()
+            };
         crate::bases_canvas::build_canvas(
             &crate::bases_canvas::CanvasViewContext {
                 view_name: view.name.as_deref(),
@@ -1775,6 +1791,7 @@ fn evaluate_base_view(
                 pinned: &pinned,
                 tasks: &tasks,
                 tasknotes: &config.tasknotes,
+                body_links: &body_links,
             },
             &rows,
         )
@@ -3817,7 +3834,15 @@ mod tests {
         std::fs::create_dir_all(root.join(".vulcan")).unwrap();
         for (path, contents) in [
             ("Plan.md", "---\nstatus: todo\n---\nSee [[Ship]].\n"),
-            ("Ship.md", "---\nstatus: doing\n---\n"),
+            // Links in frontmatter draw no edge; inline fields are body text.
+            (
+                "Ship.md",
+                "---\nstatus: doing\nup: \"[[Plan]]\"\n---\nnext:: [[Draft]]\n",
+            ),
+            (
+                "Draft.md",
+                "---\nstatus: todo\n---\n![[Plan]]\n\n[the ship](Ship.md)\n",
+            ),
         ] {
             std::fs::write(root.join(path), contents).unwrap();
         }
@@ -3840,17 +3865,25 @@ mod tests {
             .map(|node| node.title.as_str())
             .collect();
         assert_eq!(frames, ["doing", "todo"]);
-        assert_eq!(canvas.edges.len(), 1);
-        let plan = canvas
-            .nodes
+        let name = |id: &str| {
+            let node = canvas.nodes.iter().find(|node| node.id == id).unwrap();
+            node.path.clone().unwrap()
+        };
+        let mut edges: Vec<(String, String)> = canvas
+            .edges
             .iter()
-            .find(|node| node.path.as_deref() == Some("Plan.md"))
-            .unwrap();
-        assert_eq!(canvas.edges[0].from, plan.id);
-        assert!(view
-            .rows
-            .iter()
-            .all(|row| row.cells.contains_key("file.links")));
+            .map(|edge| (name(&edge.from), name(&edge.to)))
+            .collect();
+        edges.sort();
+        assert_eq!(
+            edges,
+            [
+                ("Draft.md".to_string(), "Plan.md".to_string()),
+                ("Draft.md".to_string(), "Ship.md".to_string()),
+                ("Plan.md".to_string(), "Ship.md".to_string()),
+                ("Ship.md".to_string(), "Draft.md".to_string()),
+            ]
+        );
     }
 
     #[test]
@@ -4624,6 +4657,7 @@ SORT file.path ASC"#,
             properties,
             tags: vec![],
             links: vec![],
+            body_links: Vec::new(),
             starred: false,
             inlinks: vec![],
             aliases: vec![],

@@ -15,6 +15,7 @@ fn note(path: &str) -> NoteRecord {
         properties: json!({}),
         tags: Vec::new(),
         links: Vec::new(),
+        body_links: Vec::new(),
         starred: false,
         inlinks: Vec::new(),
         aliases: Vec::new(),

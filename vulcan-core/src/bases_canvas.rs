@@ -190,6 +190,10 @@ pub struct CanvasViewContext<'a> {
     /// turns `TaskNotes` off.
     pub tasks: &'a HashMap<String, CanvasTask>,
     pub tasknotes: &'a TaskNotesConfig,
+    /// The notes each card's body links to or embeds, by card path, as
+    /// paths (see [`crate::NoteRecord::body_links`]); read when
+    /// [`draws_link_edges`].
+    pub body_links: &'a HashMap<String, Vec<String>>,
 }
 
 /// Whether a view type is a Canvas Bases board.
@@ -198,15 +202,20 @@ pub fn is_canvas_view_type(view_type: &str) -> bool {
     view_type.eq_ignore_ascii_case("canvas-bases")
 }
 
+/// Whether a board draws edges for the links in its notes' bodies, which
+/// the plugin reads from Obsidian's `links` and `embeds`: frontmatter links
+/// are not among them.
+#[must_use]
+pub fn draws_link_edges(config: &Map<String, Value>) -> bool {
+    matches!(edge_mode(config), "wikilinks" | "all")
+}
+
 /// The property ids a board reads from each row: its card properties and
-/// what its edges come from.
+/// the link properties its edges come from.
 #[must_use]
 pub fn canvas_value_keys(config: &Map<String, Value>, columns: &[String]) -> Vec<String> {
     let mut keys: Vec<String> = columns.to_vec();
     let mode = edge_mode(config);
-    if matches!(mode, "wikilinks" | "all") {
-        keys.push("file.links".to_string());
-    }
     if matches!(mode, "properties" | "all") {
         keys.extend(edge_properties(config));
     }
@@ -1145,7 +1154,7 @@ pub fn build_canvas(context: &CanvasViewContext<'_>, rows: &[BasesRow]) -> Bases
     // Groups behind cards.
     nodes.sort_by_key(|node| node.kind != CanvasNodeKind::Group);
 
-    let mut edges = canvas_edges(config, rows, context.pinned);
+    let mut edges = canvas_edges(config, rows, context.pinned, context.body_links);
     let mut seen: HashSet<(String, String, Option<String>)> = edges
         .iter()
         .map(|edge| (edge.from.clone(), edge.to.clone(), edge.label.clone()))
@@ -1201,12 +1210,13 @@ fn task_edges(context: &CanvasViewContext<'_>, rows: &[BasesRow]) -> Vec<CanvasE
     edges
 }
 
-/// Edges between the board's cards from links or link properties, one per
-/// source, target, and label; self-links are dropped.
+/// Edges between the board's cards from body links or link properties, one
+/// per source, target, and label; self-links are dropped.
 fn canvas_edges(
     config: &Map<String, Value>,
     rows: &[BasesRow],
     pinned: &[BasesRow],
+    body_links: &HashMap<String, Vec<String>>,
 ) -> Vec<CanvasEdge> {
     let mode = edge_mode(config);
     if mode == "none" {
@@ -1231,18 +1241,37 @@ fn canvas_edges(
             .or_else(|| by_name.get(&key).copied().flatten())
     };
     let mut sources: Vec<(String, Option<String>)> = Vec::new();
-    if matches!(mode, "wikilinks" | "all") {
-        sources.push(("file.links".to_string(), None));
-    }
     if matches!(mode, "properties" | "all") {
         for key in edge_properties(config) {
             let label = key.strip_prefix("note.").unwrap_or(&key).to_string();
             sources.push((key, Some(label)));
         }
     }
+    let cards: HashSet<&str> = rows
+        .iter()
+        .chain(pinned)
+        .map(|row| row.document_path.as_str())
+        .collect();
     let mut seen = HashSet::new();
     let mut edges = Vec::new();
+    let mut push = |edge: CanvasEdge| {
+        if seen.insert((edge.from.clone(), edge.to.clone(), edge.label.clone())) {
+            edges.push(edge);
+        }
+    };
     for row in rows.iter().chain(pinned) {
+        if draws_link_edges(config) {
+            let targets = body_links.get(&row.document_path).into_iter().flatten();
+            for target in targets {
+                if target != &row.document_path && cards.contains(target.as_str()) {
+                    push(CanvasEdge {
+                        from: node_id("file", &row.document_path),
+                        to: node_id("file", target),
+                        label: None,
+                    });
+                }
+            }
+        }
         for (key, label) in &sources {
             for target in link_targets(&row_value(row, key)) {
                 let Some(target) = resolve(&target) else {
@@ -1251,14 +1280,11 @@ fn canvas_edges(
                 if target == row.document_path {
                     continue;
                 }
-                let edge = CanvasEdge {
+                push(CanvasEdge {
                     from: node_id("file", &row.document_path),
                     to: node_id("file", target),
                     label: label.clone(),
-                };
-                if seen.insert((edge.from.clone(), edge.to.clone(), edge.label.clone())) {
-                    edges.push(edge);
-                }
+                });
             }
         }
     }
@@ -1733,6 +1759,16 @@ mod tests {
             panic!("config must be an object")
         };
         let display = |key: &str| key.trim_start_matches("note.").to_string();
+        // A test row lists its body links' paths in a `body_links` cell.
+        let body_links = rows
+            .iter()
+            .chain(pinned)
+            .filter_map(|row| {
+                let links = row.cells.get("body_links")?.as_array()?;
+                let paths = links.iter().filter_map(Value::as_str).map(String::from);
+                Some((row.document_path.clone(), paths.collect()))
+            })
+            .collect();
         build_canvas(
             &CanvasViewContext {
                 view_name: Some("Board"),
@@ -1743,6 +1779,7 @@ mod tests {
                 pinned,
                 tasks,
                 tasknotes: &TaskNotesConfig::default(),
+                body_links: &body_links,
             },
             rows,
         )
@@ -1867,20 +1904,16 @@ mod tests {
         let rows = [
             row(
                 "Board/Plan.md",
-                json!({"file.links": ["[[Board/Ship]]", "[[Design]]", "[[Ship|the ship]]", "[[Plan]]"],
+                json!({"body_links": ["Board/Ship.md", "Board/Design.md", "Board/Ship.md", "Board/Plan.md", "Elsewhere.md"],
                 "note.blocks": "[[Board/Ship]]"}),
                 None,
             ),
-            row(
-                "Board/Design.md",
-                json!({"file.links": ["[[Missing]]"]}),
-                None,
-            ),
+            row("Board/Design.md", json!({"body_links": []}), None),
             row("Board/Ship.md", json!({"note.blocks": ["Design"]}), None),
         ];
         let config = json!({"canvasBasesEdgeMode": "all", "canvasBasesEdgeProperties": "blocks"});
         let keys = canvas_value_keys(config.as_object().unwrap(), &[]);
-        assert_eq!(keys, ["file.links", "note.blocks"]);
+        assert_eq!(keys, ["note.blocks"]);
         let canvas = board(&config, &[], false, &rows);
         let text = render_canvas_text(&canvas);
         assert!(text.ends_with("Links:\n  Plan → Ship\n  Plan → Design\n  Plan → Ship (blocks)\n  Ship → Design (blocks)\n"), "{text}");
@@ -1928,7 +1961,7 @@ mod tests {
             row("b.md", json!({}), Some(json!("todo"))),
             row("c.md", json!({}), Some(json!("doing"))),
         ];
-        let pinned = [row("p.md", json!({"file.links": ["[[a]]"]}), None)];
+        let pinned = [row("p.md", json!({"body_links": ["a.md"]}), None)];
         let config = json!({
             "canvasBasesEdgeMode": "wikilinks",
             "canvasBasesZones": [

@@ -221,7 +221,7 @@ mod tests {
         assert!(parsed
             .links
             .iter()
-            .all(|link| link.origin_context == OriginContext::Property));
+            .all(|link| link.origin_context == OriginContext::Frontmatter));
         assert_eq!(parsed.links[0].raw_text, "[[Projects/Alpha]]");
         assert_eq!(
             parsed.links[1].raw_text,

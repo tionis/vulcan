@@ -37985,6 +37985,8 @@ fn canvas_views_pin_notes_and_draw_tasknotes_tasks() {
         human.contains("  Do the research → Write (blocks)\n"),
         "{human}"
     );
+    // `blockedBy` is a frontmatter link, so it draws no plain link edge.
+    assert!(!human.contains("  Write → Do the research\n"), "{human}");
     let json: Value =
         serde_json::from_str(&run(&["--output", "json", "bases", "eval", "board.base"]))
             .expect("json");

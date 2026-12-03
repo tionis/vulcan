@@ -916,6 +916,7 @@ mod tests {
             properties: serde_json::json!({"status": "done", "reviewed": true}),
             tags: vec!["#project/alpha".to_string()],
             links: vec!["[[Other]]".to_string()],
+            body_links: Vec::new(),
             starred: false,
             inlinks: vec!["[[Home]]".to_string()],
             aliases: vec!["Sprint Note".to_string()],

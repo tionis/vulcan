@@ -17,6 +17,7 @@ fn note(properties: Value, path: &str, name: &str, ext: &str) -> NoteRecord {
         properties,
         tags: Vec::new(),
         links: Vec::new(),
+        body_links: Vec::new(),
         starred: false,
         inlinks: Vec::new(),
         aliases: Vec::new(),

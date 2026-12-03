@@ -191,6 +191,10 @@ pub struct NoteRecord {
     pub properties: Value,
     pub tags: Vec<String>,
     pub links: Vec<String>,
+    /// The paths of the notes the body links to or embeds (frontmatter links
+    /// excluded), as Obsidian's metadata cache lists `links` and `embeds`.
+    #[serde(skip)]
+    pub body_links: Vec<String>,
     #[serde(skip)]
     pub starred: bool,
     #[serde(skip)]
@@ -1883,6 +1887,7 @@ fn stored_note_record(
             properties,
             tags: vec![],
             links: vec![],
+            body_links: Vec::new(),
             starred: bookmarked_paths.contains(&path),
             inlinks: vec![],
             aliases: vec![],
@@ -2140,6 +2145,25 @@ fn hydrate_note_records(
         link_map.entry(doc_id).or_default().push(raw_text);
     }
 
+    // What Canvas Bases draws link edges from: Obsidian's `links` and
+    // `embeds`, which hold the body's internal links, not frontmatter's.
+    let mut body_link_map: HashMap<String, Vec<String>> = HashMap::new();
+    let body_link_sql = "SELECT links.source_document_id, target.path
+         FROM links
+         JOIN documents target ON target.id = links.resolved_target_id
+         WHERE links.link_kind IN ('wikilink', 'markdown', 'embed')
+           AND links.origin_context <> 'frontmatter'
+           AND links.source_document_id IN (SELECT value FROM json_each(?1))
+         ORDER BY links.source_document_id, links.byte_offset";
+    let mut body_link_stmt = connection.prepare(body_link_sql)?;
+    let body_link_rows = body_link_stmt.query_map([&id_list], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for body_link_row in body_link_rows {
+        let (doc_id, target_path) = body_link_row?;
+        body_link_map.entry(doc_id).or_default().push(target_path);
+    }
+
     let mut alias_map: HashMap<String, Vec<String>> = HashMap::new();
     let alias_sql = "SELECT document_id, alias_text FROM aliases
          WHERE document_id IN (SELECT value FROM json_each(?1))";
@@ -2301,6 +2325,9 @@ fn hydrate_note_records(
         }
         if let Some(links) = link_map.remove(doc_id.as_str()) {
             note.links = links;
+        }
+        if let Some(body_links) = body_link_map.remove(doc_id.as_str()) {
+            note.body_links = body_links;
         }
         if let Some(aliases) = alias_map.remove(doc_id.as_str()) {
             note.aliases = aliases;
