@@ -625,6 +625,84 @@ pub(crate) fn render_rpgengine_pull(
 }
 
 #[cfg(feature = "web")]
+/// An rpg-engine push: one line per change, the diagnostics, then a summary.
+pub(crate) fn render_rpgengine_push(
+    report: &vulcan_app::rpgengine::RpgPushReport,
+    palette: AnsiPalette,
+) -> String {
+    use vulcan_app::rpgengine::RpgPushActionKind as Kind;
+    let mut out = String::new();
+    let planned = !report.applied;
+    for action in &report.actions {
+        let (verb, done) = match action.kind {
+            Kind::Create => ("create", "created"),
+            Kind::Update => ("update", "updated"),
+            Kind::Replace => ("replace", "replaced"),
+            Kind::Link => ("link", "linked"),
+            Kind::Tighten => ("tighten", "tightened"),
+            Kind::Delete => ("delete", "deleted"),
+            Kind::Retain => ("retain", "retained"),
+            Kind::Rebind => ("rebind", "rebound"),
+            Kind::Conflict => ("conflict", "conflict"),
+            Kind::Refused => ("refused", "refused"),
+            Kind::Skip => ("skip", "skipped"),
+        };
+        let label = match action.kind {
+            Kind::Conflict | Kind::Refused => palette.red(verb),
+            _ if planned => format!("would {verb}"),
+            _ => done.to_string(),
+        };
+        let _ = write!(out, "{label}\t{}", action.local_path);
+        if !action.page.is_empty() {
+            let _ = write!(out, "\t{}", action.page);
+        }
+        if let Some(old) = &action.replaced {
+            let _ = write!(out, "\t(replaces {old})");
+        }
+        if let Some(reason) = &action.reason {
+            let _ = write!(out, "\t{reason}");
+        }
+        out.push('\n');
+        for diagnostic in &action.diagnostics {
+            let _ = writeln!(out, "\t{diagnostic}");
+        }
+    }
+    for diagnostic in &report.diagnostics {
+        let _ = writeln!(
+            out,
+            "{}\t{}\t{}",
+            palette.yellow(&diagnostic.kind),
+            diagnostic.path,
+            diagnostic.message
+        );
+    }
+    let _ = writeln!(
+        out,
+        "rpg-engine wiki {} at {}: {} note(s), {} unchanged, {} created, {} updated, {} replaced, {} linked, {} deleted, {} retained, {} conflict(s), {} refused, {} skipped, {} file(s) uploaded; {} event(s) ({} echo(es), {} agreed){}{}",
+        report.wiki,
+        report.base_url,
+        report.selected,
+        report.unchanged,
+        report.created,
+        report.updated,
+        report.replaced,
+        report.linked,
+        report.deleted,
+        report.retained,
+        report.conflicts,
+        report.refused,
+        report.skipped,
+        report.uploaded,
+        report.events,
+        report.echoes,
+        report.rebased,
+        if report.relisted { ", listed" } else { "" },
+        if report.dry_run { " (dry run)" } else { "" }
+    );
+    out
+}
+
+#[cfg(feature = "web")]
 /// A SilverBullet pull: one line per change, then a summary and what the
 /// inbound transforms converted or kept.
 pub(crate) fn render_silverbullet_pull(
@@ -1086,6 +1164,72 @@ mod tests {
         report.applied = true;
         report.dry_run = false;
         assert!(render_rpgengine_pull(&report, plain()).starts_with("created\tIn/People/A.md"));
+    }
+
+    #[cfg(feature = "web")]
+    #[test]
+    fn rpgengine_pushes_list_writes_refusals_and_a_summary() {
+        use vulcan_app::rpgengine::{RpgPushAction, RpgPushActionKind, RpgPushDiagnostic};
+        let mut report = vulcan_app::rpgengine::RpgPushReport {
+            route: "lore".into(),
+            base_url: "https://rpg.example".into(),
+            wiki: "w1".into(),
+            integration: "int_1".into(),
+            dry_run: false,
+            applied: true,
+            relisted: false,
+            events: 3,
+            echoes: 2,
+            rebased: 1,
+            selected: 3,
+            unchanged: 1,
+            created: 0,
+            updated: 0,
+            replaced: 1,
+            linked: 0,
+            deleted: 0,
+            retained: 0,
+            conflicts: 0,
+            refused: 1,
+            skipped: 0,
+            uploaded: 0,
+            actions: vec![
+                RpgPushAction {
+                    kind: RpgPushActionKind::Replace,
+                    local_path: "Lore/Hidden.md".into(),
+                    page: "p2".into(),
+                    replaced: Some("p1".into()),
+                    reason: None,
+                    diagnostics: Vec::new(),
+                },
+                RpgPushAction {
+                    kind: RpgPushActionKind::Refused,
+                    local_path: "Lore/Alpha.md".into(),
+                    page: "p3".into(),
+                    replaced: None,
+                    reason: Some("rpg-engine refused the write (422 sync.diagnostics)".into()),
+                    diagnostics: vec!["line 1: embed.note notes are not embedded".into()],
+                },
+            ],
+            diagnostics: vec![RpgPushDiagnostic {
+                path: "Lore/Alpha.md".into(),
+                kind: "link-dropped".into(),
+                message: "sent as its text".into(),
+            }],
+            permissions: None,
+            gate: None,
+        };
+        assert_eq!(
+            render_rpgengine_push(&report, plain()),
+            "replaced\tLore/Hidden.md\tp2\t(replaces p1)\n\
+             refused\tLore/Alpha.md\tp3\trpg-engine refused the write (422 sync.diagnostics)\n\
+             \tline 1: embed.note notes are not embedded\n\
+             link-dropped\tLore/Alpha.md\tsent as its text\n\
+             rpg-engine wiki w1 at https://rpg.example: 3 note(s), 1 unchanged, 0 created, 0 updated, 1 replaced, 0 linked, 0 deleted, 0 retained, 0 conflict(s), 1 refused, 0 skipped, 0 file(s) uploaded; 3 event(s) (2 echo(es), 1 agreed)\n"
+        );
+        report.applied = false;
+        report.dry_run = true;
+        assert!(render_rpgengine_push(&report, plain()).starts_with("would replace\t"));
     }
 
     #[test]

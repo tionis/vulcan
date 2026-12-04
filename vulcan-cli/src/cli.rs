@@ -3277,6 +3277,38 @@ pub enum IntegrationCommand {
         #[arg(long, help = "Preview without changing identity state")]
         dry_run: bool,
     },
+    #[command(
+        about = "Hand an rpg-engine page a pull route maps to a push route: the page becomes Vault leads"
+    )]
+    Adopt {
+        #[arg(help = "Configured rpg-engine push route")]
+        name: String,
+        #[arg(help = "The note the push route pushes the page from, beneath its local_root")]
+        local_path: String,
+        #[arg(
+            long,
+            value_name = "PULL_ROUTE",
+            help = "The rpg-engine pull route that maps the page"
+        )]
+        from: String,
+        #[arg(
+            long,
+            value_name = "PAGE_ID",
+            help = "The page's id, when the pulled note is not at LOCAL_PATH"
+        )]
+        page: Option<String>,
+        #[arg(long, help = "Check without changing rpg-engine or route state")]
+        dry_run: bool,
+    },
+    #[command(about = "Give the page an rpg-engine push route maps to a note to the app for good")]
+    Detach {
+        #[arg(help = "Configured rpg-engine push route")]
+        name: String,
+        #[arg(help = "The pushed note")]
+        local_path: String,
+        #[arg(long, help = "Check without changing rpg-engine or route state")]
+        dry_run: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

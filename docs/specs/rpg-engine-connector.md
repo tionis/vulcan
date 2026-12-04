@@ -1,7 +1,8 @@
 # rpg-engine connector
 
-**Status:** Read half implemented 2026-12-03 (pull routes). Push and mirror wait for
-rpg-engine's sync writes (its step 13d). Roadmap 15.8 (rpg-engine wikis).
+**Status:** Pull routes implemented 2026-12-03; push routes, adopting, and detaching
+implemented 2026-12-04 against rpg-engine's step 13d (protocol 18). A two-way mirror is not
+built. Roadmap 15.8 (rpg-engine wikis).
 
 rpg-engine is Eric's tabletop app. Its written wikis (a campaign wiki now, a world wiki later)
 are exposed to integrations over a sync API, `/v1/sync`, agreed with rpg-engine as its step 13
@@ -27,12 +28,31 @@ authority = "review"                   # or "remote"
 local_root = "Inbox/Campaign"          # a review folder, not the vault's canon
 missing_policy = "retain"              # or "archive" with missing_archive
 # excluded_documents = ["<page id>"]   # each with the pages below it
+
+[integrations.rpgengine.profiles.lore]
+base_url = "https://rpg.example"
+wiki = "01JF…"
+token_env = "RPG_LORE_TOKEN"           # a token whose integration may write
+shelf = "people"                       # the shelf top-level notes go under (role or id)
+# query = "from notes where …"         # the notes pushed; default: all under local_root
+# permissions = "players"              # the 9.41 audience the push publishes as
+
+[integrations.routes.lore-push]
+connector = "rpgengine"
+profile = "lore"
+direction = "push"
+authority = "review"                   # the only authority: app edits are never overwritten
+local_root = "Lore"                    # its notes are pushed; its folder notes become parents
+# remote_roots = ["people"]            # overrides the profile's shelf
+missing_policy = "retain"              # or "archive": trash the pages of removed notes
 ```
 
 The token never enters the vault or config; `token_env` names the variable holding it. The
 token's audiences decide what the route sees: a players' token (`all`) reads player pages, a GM
-token (`all` and `restricted`) also reads GM pages. A route with `direction = "push"` or
-`"mirror"` is refused at validation with a message naming rpg-engine's step 13d.
+token (`all` and `restricted`) also reads GM pages. Push routes need `local_root`, one shelf
+(`remote_roots` or the profile's `shelf`), and `authority = "review"`; `"mirror"` routes are
+refused at validation. A pull route and a push route over different folders give both
+directions.
 
 ## Fail closed
 
@@ -40,13 +60,17 @@ Every run starts with `GET /v1/sync` and refuses to go on unless:
 
 - `api` is `rpg-engine/wiki-sync` and `version` is 1;
 - `features` include `canonical`, `links:id`, `anchors`, `strict-codes`, and `feed`;
-- the token is bound to the configured wiki and can read.
+- the token is bound to the configured wiki and can read;
+- for push, adopt, and detach also: `features` include `write`, `modes`, `idempotency`,
+  `dry-run`, `replace`, `redirects`, `conflicts`, and `files`, and the token can write.
 
 The base URL is normalized (scheme and host lowercased, no trailing slash) and must not carry
 credentials, a query, or a fragment. The client sends the bearer token, follows no redirects,
 retries 429 and 5xx (honoring `Retry-After`) and connection failures with backoff, keeps to the
-capability document's `reads_per_minute` (600 by default) with a sliding window, and bounds
-response bodies.
+capability document's `reads_per_minute` (600 by default) and `writes_per_minute` (300) with
+separate sliding windows, and bounds response bodies. Every write carries an
+`Idempotency-Key` derived from the method, URL, `If-Match`, and body, so a retried request
+replays instead of applying twice.
 
 ## Reading the wiki
 
@@ -60,8 +84,10 @@ shelf, title, type, audience, readers, revision, canonical hash, file count).
   `added`, and entry-carrying `update`/`audience` events replace the page; `update` and `mode`
   without an entry update revision and hash; `move` updates parent and shelf; `delete` and
   players' `removed` drop the page; `detach` marks the page detached from the route's
-  integration. `conflict` and `settled` concern pushes and are ignored by pulls. Events whose
-  `by.integration` is the token's own integration are counted as echoes.
+  integration; a `delete` with `replaced_by` moves the page's note to the replacing page, whose
+  new body is merged as any update is. `conflict` and `settled` concern pushes and are ignored
+  by pulls. Events whose `by.integration` is the token's own integration are counted as
+  echoes, and updates with a `cause` (the server re-rendered with no one editing) as `caused`.
 - **Bodies:** a page is fetched (`GET …/pages/{id}`) only when its canonical hash differs from
   the one last pulled. A title, type, audience, or parent change re-renders from the stored
   canonical Markdown. A 404 or 410 `sync.replaced` on fetch is reported (`page-unavailable`)
@@ -91,9 +117,99 @@ The note is frontmatter plus the page's canonical Markdown:
   dropped when it equals the note name); text or headings that cannot sit in a wikilink become
   `[text](<path.md#slug>)`. Links to pages the route does not pull stay as `rpg:page:` links,
   reported as `link-kept`. Code is left alone.
-- Pages that name files get `files-not-pulled`: files wait for 13d.
+- Pages that name files get `files-not-pulled`: pulls do not fetch files yet.
 
 **No rpg-engine id is written into a note.** Identity lives in the route state.
+
+## Pushing notes
+
+A push route makes the vault lead the pages it creates (`mode = "vault"`, bound to the token's
+integration). It never edits a page the app leads.
+
+**Selection, failing closed.** The route selects the notes under `local_root` (or the profile's
+`query`, restricted to `local_root`), through the 9.41 publication gate when a permission
+profile is bound, which refuses the run on any violation. Then every selected note must say who
+reads it, or the whole run is refused before anything is read or written remotely:
+
+| Note tags                    | Page `audience`                                          |
+| ---------------------------- | -------------------------------------------------------- |
+| `audience/gm` (wins)         | `restricted`; refused outright on a players' token       |
+| `audience/players`           | `inherit`                                                |
+| neither                      | refused                                                  |
+| `rating/explicit`            | refused, whatever else it carries                        |
+
+Notes a pull route of the vault maps are skipped (`pulled-note`): handing an app-led page to the
+vault takes `integration adopt`. Notes whose pages were detached are skipped (`detached`).
+
+**Pages.** The title is the `title` property or the file name; the type comes from `kind`
+(`article`, `recap`, `notes`; `log` maps to `recap`). A note's parent is the nearest folder note
+above it that the route pushes (the `local_root` folder note included); notes with none go under
+the shelf. Parents are written before children. Each new page gets a UUIDv7 chosen by the route
+and saved in the route state **before** the create is sent, so a run cut short replays the same
+create (`replayed`) instead of making a duplicate. `audience` is sent on every create.
+
+**Body.** Frontmatter and a leading `# <title>` are dropped. Links become id links
+`[text](rpg:page:<id>#slug)` when the target note is pushed by the route and its readers can
+open it; otherwise they become their text (`link-redacted` for the audience's redaction or a GM
+target from a players' page, `link-dropped` for notes the route does not push, detached ones
+included, `link-unresolved`). Embedded attachments become `![[<name>|<size>]]` with the file
+named in the page's `files` (BLAKE3 hash, name, MIME type, size); embedded notes become links
+(`embed-linked`).
+
+**Writes.** Creates and updates are strict, allowing `link.forward` and `file.missing` only:
+any other diagnostic refuses the page, with the server's diagnostics listed. A link to a page
+made later in the same run is cut by the server (`link.forward`); the route sends that body
+again once the run's creates are done (the second pass, `link`). Updates send only what changed
+and name the revision last agreed with `If-Match`:
+
+- **412** carrying the agreed hash (only metadata moved) or the route's own integration (a run
+  cut short before saving): retried once from the current revision. Otherwise a `conflict`:
+  nothing is overwritten, and the conflict waits, without further writes, until a GM settles it
+  in the app.
+- **`sync.widen`**, or a note now readable by more people than its page: the page is
+  **replaced** by a create with a new id and `replaces`, after which the server redirects the
+  old id, moves its children, trashes it, and re-renders the pages linking to it. When children
+  would widen (`sync.widen.children`), the route first narrows each child it pushes
+  (`tighten`), retries, and replaces those children in turn. A `sync.replaced` answer naming
+  the route's own new id takes that page (the replace landed before a crash).
+- **`sync.declined`** ("Keep mine"): skipped until the note changes. **`sync.appLeads`**: the
+  page is the app's now, skipped. **`sync.detached`** / **`sync.otherIntegration`**: the mapping
+  is dropped and the note is never pushed again by this route. **410 `sync.replaced`**: the
+  mapping follows `replaced_by` and the write is retried.
+- A **partial** answer (a narrowing landed, the rest was refused) re-baselines revision, hash,
+  parent, audience, and readers from the returned page.
+
+After a page names files, `files/missing` says which bytes the server lacks, and each is
+uploaded by BLAKE3; a failed upload is retried next run.
+
+**Feed.** Before deciding, the route follows the feed from its cursor (the wiki's cursor on a
+first run; a relisting after 410). Updates with a `cause` are agreed (revision and hash taken)
+unless an app edit is pending; the route's own echoes are skipped; other updates mark the page
+edited in the app; `mode = "app"` stops pushing; `detach` drops the mapping; `delete` with
+`replaced_by` rebinds; `settled` clears the conflict (`app` declines the vault's version until
+the note changes, `vault` takes the event's revision).
+
+**Removed notes.** A note that leaves the selection keeps its page, which is forgotten
+(`retain`), unless `missing_policy = "archive"`: then its page goes to rpg-engine's trash
+(deepest first, with `If-Match`; an edited page is a conflict and stays).
+
+**Renames.** A note whose body equals what an unselected mapping last sent takes that mapping,
+so a note moved or renamed in the vault keeps its page.
+
+Push routes write no vault files, so nothing is committed. Budgets apply to the planned writes
+(`max_changes`) and deletes (`max_removals`).
+
+## Adopting and detaching
+
+`vulcan integration adopt <push-route> <note> --from <pull-route> [--page <id>]` hands a page a
+pull route maps to the push route: `PUT …/mode {"mode":"vault"}` against the revision last
+pulled (a 412 means "pull first"), then the pull route forgets the page (as detached) and the
+push route maps the note, whose body is sent on its next run.
+
+`vulcan integration detach <push-route> <note>` gives a pushed page to the app for good
+(`DELETE …/binding`): the page keeps its text, and the route never pushes the note again.
+
+Both take `--dry-run`.
 
 ## Reconciliation
 
@@ -127,17 +243,17 @@ incremental scan and an opt-in auto-commit (`pull-rpgengine`). Route budgets
 ## State
 
 `integrations/rpgengine/<route>.json` in the device-local state directory, with texts in
-`<route>.bases/`, bound to base URL and wiki; a route pointed at another wiki is refused until its
+`<route>.bases/`, bound to base URL and wiki. Push routes keep, per note, the page id (and the
+id a pending replace retires), the revision and hash last agreed, what was sent (BLAKE3 of the
+body), title, type, parent, audience, readers, file hashes, and the conflict, declined, and
+App-leads marks; a route pointed at another wiki is refused until its
 state is removed. `vulcan integration status` reports the mapped page count.
 
 ## Tests
 
-Unit tests run the engine against `MemoryRpgEngine` (listing pages, feed cursors, 410 floors, read
-counters) and the HTTP client against a canned TCP server. An env-gated conformance test runs
-against rpg-engine's `sync:seed` (`VULCAN_RPGENGINE_SEED` holding the seed's JSON line).
-
-## Waiting for 13d
-
-Push and mirror routes (vault-led pages with UUIDv7 ids, `audience` on every create, If-Match,
-`replaced_by` re-baselining, two-pass forward links), adopting app-led pages, and files by
-BLAKE3.
+Unit tests run the engines against `MemoryRpgEngine` (listing pages, feed cursors, 410 floors,
+read counters, and writes with revisions, readers, strict diagnostics, replaces, redirects,
+conflicts, modes, and files) and the HTTP client against a canned TCP server. An env-gated
+conformance test runs against rpg-engine's `sync:seed` (`VULCAN_RPGENGINE_SEED` holding the
+seed's JSON line): it pulls, then creates, updates, provokes a 412, replaces, and uploads a
+file.

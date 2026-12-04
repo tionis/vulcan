@@ -8156,6 +8156,114 @@
               }
             ],
             "subcommands": []
+          },
+          {
+            "about": "Hand an rpg-engine page a pull route maps to a push route: the page becomes Vault leads",
+            "name": "adopt",
+            "options": [
+              {
+                "help": "Configured rpg-engine push route",
+                "id": "name",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "The note the push route pushes the page from, beneath its local_root",
+                "id": "local_path",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "LOCAL_PATH"
+                ]
+              },
+              {
+                "help": "The rpg-engine pull route that maps the page",
+                "id": "from",
+                "long": "from",
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "PULL_ROUTE"
+                ]
+              },
+              {
+                "help": "The page's id, when the pulled note is not at LOCAL_PATH",
+                "id": "page",
+                "long": "page",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "PAGE_ID"
+                ]
+              },
+              {
+                "help": "Check without changing rpg-engine or route state",
+                "id": "dry_run",
+                "long": "dry-run",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DRY_RUN"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "Give the page an rpg-engine push route maps to a note to the app for good",
+            "name": "detach",
+            "options": [
+              {
+                "help": "Configured rpg-engine push route",
+                "id": "name",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "The pushed note",
+                "id": "local_path",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "LOCAL_PATH"
+                ]
+              },
+              {
+                "help": "Check without changing rpg-engine or route state",
+                "id": "dry_run",
+                "long": "dry-run",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DRY_RUN"
+                ]
+              }
+            ],
+            "subcommands": []
           }
         ]
       },

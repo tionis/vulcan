@@ -2658,6 +2658,26 @@ fn run_integration_command(
             local_path,
             *dry_run,
         ),
+        IntegrationCommand::Adopt {
+            name,
+            local_path,
+            from,
+            page,
+            dry_run,
+        } => run_rpgengine_bind(
+            cli,
+            paths,
+            &loaded.config,
+            name,
+            local_path,
+            Some((from.as_str(), page.as_deref())),
+            *dry_run,
+        ),
+        IntegrationCommand::Detach {
+            name,
+            local_path,
+            dry_run,
+        } => run_rpgengine_bind(cli, paths, &loaded.config, name, local_path, None, *dry_run),
         IntegrationCommand::Unbind {
             name,
             remote_document_id,
@@ -2690,6 +2710,101 @@ fn run_integration_command(
             }
         }
     }
+}
+
+#[cfg(feature = "web")]
+/// `integration adopt` (with a pull route) and `integration detach`.
+fn run_rpgengine_bind(
+    cli: &Cli,
+    paths: &VaultPaths,
+    config: &vulcan_core::VaultConfig,
+    name: &str,
+    local_path: &str,
+    adopt: Option<(&str, Option<&str>)>,
+    dry_run: bool,
+) -> Result<(), CliError> {
+    use vulcan_core::config::{IntegrationConnectorConfig, IntegrationRouteDirectionConfig};
+    let route = config
+        .integrations
+        .routes
+        .get(name)
+        .ok_or_else(|| CliError::operation(format!("unknown integration route `{name}`")))?;
+    if route.connector != IntegrationConnectorConfig::RpgEngine
+        || route.direction != IntegrationRouteDirectionConfig::Push
+    {
+        return Err(CliError::operation(format!(
+            "`{name}` is not an rpg-engine push route"
+        )));
+    }
+    let local_path = local_path.trim_start_matches("./").replace('\\', "/");
+    let (client, wiki) =
+        vulcan_app::integrations::run::rpgengine_profile_client(config, &route.profile)
+            .map_err(CliError::operation)?;
+    let base_url = client.base_url().to_string();
+    let report = match adopt {
+        Some((from, page)) => {
+            let pull = config.integrations.routes.get(from).filter(|pull| {
+                pull.connector == IntegrationConnectorConfig::RpgEngine
+                    && pull.direction == IntegrationRouteDirectionConfig::Pull
+                    && pull.profile == route.profile
+            });
+            if pull.is_none() {
+                return Err(CliError::operation(format!(
+                    "`{from}` is not an rpg-engine pull route of profile `{}`",
+                    route.profile
+                )));
+            }
+            vulcan_app::rpgengine::adopt_rpgengine_page(
+                paths,
+                &client,
+                &base_url,
+                &wiki,
+                from,
+                name,
+                &local_path,
+                page,
+                dry_run,
+            )
+        }
+        None => vulcan_app::rpgengine::detach_rpgengine_page(
+            paths,
+            &client,
+            &base_url,
+            &wiki,
+            name,
+            &local_path,
+            dry_run,
+        ),
+    }
+    .map_err(CliError::operation)?;
+    match cli.output {
+        OutputFormat::Json => print_json(&report),
+        OutputFormat::Human | OutputFormat::Markdown => {
+            let verb = match (report.action.as_str(), report.dry_run) {
+                ("adopt", true) => "would adopt",
+                ("adopt", false) => "adopted",
+                (_, true) => "would detach",
+                _ => "detached",
+            };
+            println!("{verb}\t{}\t{}", report.page, report.local_path);
+            Ok(())
+        }
+    }
+}
+
+#[cfg(not(feature = "web"))]
+fn run_rpgengine_bind(
+    _cli: &Cli,
+    _paths: &VaultPaths,
+    _config: &vulcan_core::VaultConfig,
+    _name: &str,
+    _local_path: &str,
+    _adopt: Option<(&str, Option<&str>)>,
+    _dry_run: bool,
+) -> Result<(), CliError> {
+    Err(CliError::operation(
+        "rpg-engine routes require the `web` feature",
+    ))
 }
 
 fn configured_outline_route<'a>(
@@ -2940,6 +3055,9 @@ fn run_configured_integration_route(
     }
     if let Some(pull) = report.rpgengine.as_ref() {
         return print_rpgengine_pull_report(cli, pull);
+    }
+    if let Some(push) = report.rpgengine_push.as_ref() {
+        return print_rpgengine_push_report(cli, push);
     }
     for step in &report.steps {
         match step {
@@ -3583,6 +3701,30 @@ fn print_rpgengine_pull_report(
             "rpg-engine pull stopped with {} conflict(s); nothing was written",
             report.conflicts
         )))
+    }
+}
+
+#[cfg(feature = "web")]
+fn print_rpgengine_push_report(
+    cli: &Cli,
+    report: &vulcan_app::rpgengine::RpgPushReport,
+) -> Result<(), CliError> {
+    let output = cli.output;
+    match output {
+        OutputFormat::Json => print_json(report),
+        OutputFormat::Human | OutputFormat::Markdown => {
+            print!(
+                "{}",
+                commands::integration::render_rpgengine_push(
+                    report,
+                    AnsiPalette::new(
+                        output == OutputFormat::Human
+                            && resolve_use_color(cli.color, io::stdout().is_terminal())
+                    ),
+                )
+            );
+            Ok(())
+        }
     }
 }
 
