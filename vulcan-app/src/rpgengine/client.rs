@@ -29,6 +29,10 @@ pub struct RpgEngineClientOptions {
     /// Writes a minute the client keeps to; rpg-engine's (120) when the
     /// capability document gives none.
     pub writes_per_minute: u32,
+    /// Writes the server lets through at once before pacing them at
+    /// `writes_per_minute`; rpg-engine's (10) when the capability document
+    /// gives none.
+    pub write_burst: u32,
 }
 
 impl Default for RpgEngineClientOptions {
@@ -39,6 +43,7 @@ impl Default for RpgEngineClientOptions {
             max_response_bytes: 16 * 1024 * 1024,
             reads_per_minute: 600,
             writes_per_minute: 120,
+            write_burst: 10,
         }
     }
 }
@@ -52,8 +57,9 @@ pub struct HttpRpgEngineClient {
     /// When the reads of the last minute were sent, to stay inside the
     /// server's read budget instead of meeting its 429s.
     sent: RefCell<VecDeque<Instant>>,
-    /// The same for writes, which have their own budget.
-    written: RefCell<VecDeque<Instant>>,
+    /// The writes' own budget: a bucket of `write_burst` refilled at
+    /// `writes_per_minute`, as the server keeps it.
+    written: RefCell<WriteBucket>,
 }
 
 impl std::fmt::Debug for HttpRpgEngineClient {
@@ -102,16 +108,24 @@ impl HttpRpgEngineClient {
                 max_retries: options.max_retries.min(10),
                 reads_per_minute: options.reads_per_minute.max(1),
                 writes_per_minute: options.writes_per_minute.max(1),
+                write_burst: options.write_burst.max(1),
                 ..options
             },
             sent: RefCell::new(VecDeque::new()),
-            written: RefCell::new(VecDeque::new()),
+            written: RefCell::new(WriteBucket::full(options.write_burst.max(1))),
         })
     }
 
     /// Keeps to `writes_per_minute` from now on.
     pub fn set_writes_per_minute(&mut self, writes_per_minute: u32) {
         self.options.writes_per_minute = writes_per_minute.max(1);
+    }
+
+    /// Sends at most `write_burst` writes at once from now on.
+    pub fn set_write_burst(&mut self, write_burst: u32) {
+        self.options.write_burst = write_burst.max(1);
+        let mut bucket = self.written.borrow_mut();
+        bucket.tokens = bucket.tokens.min(f64::from(self.options.write_burst));
     }
 
     /// The normalized base URL, which identifies the server in route state.
@@ -148,7 +162,12 @@ impl HttpRpgEngineClient {
         let mut attempt = 0;
         loop {
             if write {
-                pace_window(&self.written, self.options.writes_per_minute);
+                let wait = self.written.borrow_mut().take(
+                    Instant::now(),
+                    self.options.writes_per_minute,
+                    self.options.write_burst,
+                );
+                thread::sleep(wait);
             } else {
                 self.pace();
             }
@@ -205,7 +224,10 @@ impl HttpRpgEngineClient {
         hasher.update(b"\n");
         hasher.update(&bytes);
         let key = hasher.finalize().to_hex().to_string();
-        self.send(operation, true, || {
+        // Dry runs and canonicalisation change nothing: rpg-engine counts
+        // them as reads.
+        let budgeted = !(url.contains("dry_run=1") || url.ends_with("/canonical"));
+        self.send(operation, budgeted, || {
             let mut request = self
                 .client
                 .request(method.clone(), url)
@@ -382,6 +404,44 @@ fn page_list<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<St
 }
 
 /// Waits until one more request fits in the last minute's `limit`.
+/// A token bucket: `burst` writes at once, refilled at `per_minute`.
+#[derive(Debug)]
+struct WriteBucket {
+    tokens: f64,
+    at: Option<Instant>,
+}
+
+impl WriteBucket {
+    fn full(burst: u32) -> Self {
+        Self {
+            tokens: f64::from(burst),
+            at: None,
+        }
+    }
+
+    /// Takes one write at `now`, returning how long to wait before sending
+    /// it.
+    fn take(&mut self, now: Instant, per_minute: u32, burst: u32) -> Duration {
+        let rate = f64::from(per_minute.max(1)) / 60.0;
+        let burst = f64::from(burst.max(1));
+        if let Some(at) = self.at {
+            let elapsed = now.saturating_duration_since(at).as_secs_f64();
+            self.tokens = (self.tokens + elapsed * rate).min(burst);
+        }
+        self.tokens -= 1.0;
+        if self.tokens >= 0.0 {
+            self.at = Some(now);
+            Duration::ZERO
+        } else {
+            // Owe the missing part; the bucket is empty when the wait ends.
+            let wait = Duration::from_secs_f64(-self.tokens / rate);
+            self.tokens = 0.0;
+            self.at = Some(now + wait);
+            wait
+        }
+    }
+}
+
 fn pace_window(window: &RefCell<VecDeque<Instant>>, limit: u32) {
     let minute = Duration::from_secs(60);
     let mut sent = window.borrow_mut();
@@ -1193,6 +1253,28 @@ mod tests {
         assert!(seen[2].starts_with(&format!(
             "DELETE /v1/sync/wikis/w1/pages/{id}/binding HTTP/1.1|"
         )));
+    }
+
+    #[test]
+    fn the_write_bucket_allows_a_burst_then_paces_at_the_rate() {
+        let start = Instant::now();
+        let mut bucket = WriteBucket::full(10);
+        for _ in 0..10 {
+            assert_eq!(bucket.take(start, 120, 10), Duration::ZERO);
+        }
+        // The eleventh waits half a second at 2 a second, and the one after
+        // that another half.
+        let wait = bucket.take(start, 120, 10);
+        assert!((wait.as_secs_f64() - 0.5).abs() < 1e-6, "{wait:?}");
+        let later = start + wait;
+        let next = bucket.take(later, 120, 10);
+        assert!((next.as_secs_f64() - 0.5).abs() < 1e-6, "{next:?}");
+        // After a long pause the bucket is full again, never more.
+        let rested = later + next + Duration::from_secs(60);
+        for _ in 0..10 {
+            assert_eq!(bucket.take(rested, 120, 10), Duration::ZERO);
+        }
+        assert!(bucket.take(rested, 120, 10) > Duration::ZERO);
     }
 
     #[test]

@@ -1054,6 +1054,7 @@ impl RpgEngineApi for MemoryRpgEngine {
                 markdown_chars: Some(200_000),
                 request_bytes: Some(524_288),
                 file_bytes: Some(52_428_800),
+                write_burst: Some(10),
             },
             token: Some(TokenInfo {
                 integration: inner.integration.clone(),

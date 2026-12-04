@@ -110,6 +110,9 @@ pub struct Limits {
     pub request_bytes: Option<u64>,
     #[serde(default)]
     pub file_bytes: Option<u64>,
+    /// Writes let through at once before the per-minute pacing applies.
+    #[serde(default)]
+    pub write_burst: Option<u32>,
 }
 
 impl Limits {

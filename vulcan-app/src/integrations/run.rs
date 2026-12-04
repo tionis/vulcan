@@ -1345,6 +1345,9 @@ fn run_rpgengine_route(
     if let Some(writes) = limits.write_budget() {
         client.set_writes_per_minute(writes);
     }
+    if let Some(burst) = limits.write_burst {
+        client.set_write_burst(burst);
+    }
     match route.direction {
         IntegrationRouteDirectionConfig::Pull => {}
         IntegrationRouteDirectionConfig::Push => {
