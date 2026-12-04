@@ -14,6 +14,10 @@
 //! players route's integration tokens. The push test publishes a synthetic
 //! vault with the GM route's token: creates, a second pass for links, files,
 //! an update, a stale write (412), a replace, and a delete.
+//!
+//! The conflict test also needs `VULCAN_RPGENGINE_DIR`, the rpg-engine
+//! checkout, whose `sync:seed-edit` and `sync:seed-settle` helpers make an app
+//! edit and settle the conflict as the seed's GM (run through `mise`).
 #![cfg(feature = "web")]
 
 use std::collections::BTreeSet;
@@ -26,6 +30,8 @@ use vulcan_app::rpgengine::{
 use vulcan_core::VaultPaths;
 
 struct Seed {
+    /// The seed's JSON line, for rpg-engine's seed helpers.
+    line: String,
     url: String,
     wiki: String,
     campaign: String,
@@ -51,6 +57,7 @@ fn seed() -> Option<Seed> {
             .to_string()
     };
     Some(Seed {
+        line: line.clone(),
         url: field(&value, "url"),
         wiki: field(&value, "wiki"),
         campaign: field(&value, "campaign"),
@@ -506,4 +513,100 @@ fn a_gm_parent_made_public_is_replaced_with_its_children() {
     assert_eq!(cult_page.entry.readers, "all");
     let after = push(&paths, &api, &seed, false).expect("after");
     assert_eq!((after.changes(), after.conflicts), (0, 0), "{after:#?}");
+}
+
+/// Runs one of rpg-engine's local seed helpers (`sync:seed-edit` or
+/// `sync:seed-settle`) as the seed's GM, or `None` when
+/// `VULCAN_RPGENGINE_DIR` is not set.
+fn seed_helper(seed: &Seed, script: &str, args: &[&str]) -> Option<()> {
+    let dir = std::env::var("VULCAN_RPGENGINE_DIR").ok()?;
+    let output = std::process::Command::new("mise")
+        .current_dir(&dir)
+        .args(["x", "node@24.22.1", "pnpm@12.11.2", "--", "pnpm"])
+        .args(["--silent", "--filter", "@rpg/server", script])
+        .args(args)
+        .env("SYNC_SEED", &seed.line)
+        .output()
+        .expect("mise");
+    assert!(
+        output.status.success(),
+        "{script} {args:?}: {}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Some(())
+}
+
+#[test]
+fn an_app_edit_conflicts_and_both_settles_are_followed() {
+    let Some(seed) = seed() else {
+        return;
+    };
+    if std::env::var("VULCAN_RPGENGINE_DIR").is_err() {
+        eprintln!("VULCAN_RPGENGINE_DIR is not set; skipping");
+        return;
+    }
+    let (_dir, paths) = vault();
+    let note = |body: &str| format!("---\ntags: [audience/players]\n---\n{body}");
+    write_note(&paths, "Lore/Duel.md", &note("The duel at dawn.\n"));
+    let api = client(&seed, &seed.token);
+    let first = push(&paths, &api, &seed, false).expect("push");
+    assert_eq!(first.created, 1, "{first:#?}");
+    let duel = pushed_id(&paths, "Lore/Duel.md");
+
+    // An app edit, then a vault edit: a conflict, and the GM's text stays.
+    seed_helper(
+        &seed,
+        "sync:seed-edit",
+        &[&duel, "A GM rewrote the duel.\n"],
+    )
+    .expect("edit");
+    write_note(
+        &paths,
+        "Lore/Duel.md",
+        &note("The vault rewrote the duel.\n"),
+    );
+    let conflict = push(&paths, &api, &seed, false).expect("conflict");
+    assert_eq!(conflict.conflicts, 1, "{conflict:#?}");
+    assert_eq!(
+        found(&api, &seed.wiki, &duel).markdown,
+        "A GM rewrote the duel.\n"
+    );
+    let waiting = push(&paths, &api, &seed, false).expect("waiting");
+    assert_eq!(waiting.conflicts, 1, "{waiting:#?}");
+
+    // "Keep mine": the vault's version is declined until the note changes.
+    seed_helper(&seed, "sync:seed-settle", &[&duel, "mine"]).expect("settle mine");
+    let declined = push(&paths, &api, &seed, false).expect("declined");
+    assert_eq!(
+        (declined.skipped, declined.conflicts, declined.updated),
+        (1, 0, 0),
+        "{declined:#?}"
+    );
+    assert_eq!(
+        found(&api, &seed.wiki, &duel).markdown,
+        "A GM rewrote the duel.\n"
+    );
+    write_note(&paths, "Lore/Duel.md", &note("The vault tries again.\n"));
+    let again = push(&paths, &api, &seed, false).expect("again");
+    assert_eq!((again.updated, again.conflicts), (1, 0), "{again:#?}");
+    assert_eq!(
+        found(&api, &seed.wiki, &duel).markdown,
+        "The vault tries again.\n"
+    );
+
+    // "Use the vault's": the next push goes through on the settled revision.
+    seed_helper(&seed, "sync:seed-edit", &[&duel, "The GM again.\n"]).expect("edit");
+    write_note(&paths, "Lore/Duel.md", &note("The vault's final word.\n"));
+    let conflict = push(&paths, &api, &seed, false).expect("conflict");
+    assert_eq!(conflict.conflicts, 1, "{conflict:#?}");
+    seed_helper(&seed, "sync:seed-settle", &[&duel, "vault"]).expect("settle vault");
+    let used = push(&paths, &api, &seed, false).expect("used");
+    assert_eq!((used.updated, used.conflicts), (1, 0), "{used:#?}");
+    assert_eq!(
+        found(&api, &seed.wiki, &duel).markdown,
+        "The vault's final word.\n"
+    );
+    let quiet = push(&paths, &api, &seed, false).expect("quiet");
+    assert_eq!((quiet.changes(), quiet.conflicts), (0, 0), "{quiet:#?}");
 }
