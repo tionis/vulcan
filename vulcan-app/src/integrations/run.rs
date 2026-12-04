@@ -1342,7 +1342,7 @@ fn run_rpgengine_route(
     if let Some(reads) = limits.reads_per_minute {
         client.set_reads_per_minute(reads);
     }
-    if let Some(writes) = limits.writes_per_minute {
+    if let Some(writes) = limits.write_budget() {
         client.set_writes_per_minute(writes);
     }
     match route.direction {

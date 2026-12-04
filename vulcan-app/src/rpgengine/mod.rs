@@ -112,6 +112,19 @@ pub struct Limits {
     pub file_bytes: Option<u64>,
 }
 
+impl Limits {
+    /// The writes a minute one client keeps to: the lower of its own budget
+    /// and the campaign's, which all its integrations share (so this client
+    /// can never count on more than that), or `None` when neither is given.
+    #[must_use]
+    pub fn write_budget(&self) -> Option<u32> {
+        match (self.writes_per_minute, self.campaign_writes_per_minute) {
+            (Some(own), Some(campaign)) => Some(own.min(campaign)),
+            (own, campaign) => own.or(campaign),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenInfo {
     /// The integration the token belongs to; events it caused carry it in
@@ -837,6 +850,21 @@ pub fn is_valid_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_write_budget_is_the_lower_of_the_integrations_and_the_campaigns() {
+        let limits = |own, campaign| Limits {
+            writes_per_minute: own,
+            campaign_writes_per_minute: campaign,
+            ..Limits::default()
+        };
+        assert_eq!(limits(Some(120), Some(120)).write_budget(), Some(120));
+        assert_eq!(limits(Some(300), Some(120)).write_budget(), Some(120));
+        assert_eq!(limits(Some(60), Some(120)).write_budget(), Some(60));
+        assert_eq!(limits(None, Some(120)).write_budget(), Some(120));
+        assert_eq!(limits(Some(120), None).write_budget(), Some(120));
+        assert_eq!(limits(None, None).write_budget(), None);
+    }
 
     fn capabilities() -> Capabilities {
         serde_json::from_value(serde_json::json!({

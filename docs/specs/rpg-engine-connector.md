@@ -67,8 +67,9 @@ Every run starts with `GET /v1/sync` and refuses to go on unless:
 The base URL is normalized (scheme and host lowercased, no trailing slash) and must not carry
 credentials, a query, or a fragment. The client sends the bearer token, follows no redirects,
 retries 429 and 5xx (honoring `Retry-After`) and connection failures with backoff, keeps to the
-capability document's `reads_per_minute` (600 by default) and `writes_per_minute` (300) with
-separate sliding windows, and bounds response bodies. Every write carries an
+capability document's `reads_per_minute` (600 by default) and the lower of `writes_per_minute`
+and `campaign_writes_per_minute` (120 by default; the campaign budget is shared by all of its
+integrations) with separate sliding windows, and bounds response bodies. Every write carries an
 `Idempotency-Key` derived from the method, URL, `If-Match`, and body, so a retried request
 replays instead of applying twice.
 

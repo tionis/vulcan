@@ -26,7 +26,8 @@ pub struct RpgEngineClientOptions {
     /// Reads a minute the client keeps to; the server's own limit (600)
     /// when the capability document gives none.
     pub reads_per_minute: u32,
-    /// Writes a minute the client keeps to; the server's (300) by default.
+    /// Writes a minute the client keeps to; rpg-engine's (120) when the
+    /// capability document gives none.
     pub writes_per_minute: u32,
 }
 
@@ -37,7 +38,7 @@ impl Default for RpgEngineClientOptions {
             max_retries: 3,
             max_response_bytes: 16 * 1024 * 1024,
             reads_per_minute: 600,
-            writes_per_minute: 300,
+            writes_per_minute: 120,
         }
     }
 }
