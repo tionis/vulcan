@@ -16,6 +16,7 @@ mod client;
 mod links;
 #[cfg(feature = "web")]
 pub mod live;
+mod metadata;
 pub mod migrate;
 #[cfg(feature = "web")]
 pub mod notes;
@@ -189,6 +190,9 @@ pub struct HedgeDocRouteRequest<'a> {
     /// Creates HedgeDoc notes for candidates no binding names yet
     /// (`create_unbound`); pushing routes only.
     pub create: Option<HedgeDocCreate<'a>>,
+    /// Keeps HedgeDoc's metadata block out of the vault and writes a
+    /// generated one (`remote_metadata = "managed"`).
+    pub managed_metadata: bool,
     pub dry_run: bool,
 }
 
@@ -344,6 +348,8 @@ struct Agreed {
     base: String,
     remote: String,
     spans: Vec<Span>,
+    /// HedgeDoc's block under managed metadata, which neither text holds.
+    metadata: Option<metadata::ManagedMetadata>,
 }
 
 /// What the route will write for one note.
@@ -354,11 +360,12 @@ enum Planned {
         identity: RemoteIdentity,
         agreed: Agreed,
     },
-    /// Write `text` into the note's body.
+    /// Write `text` into the note's body, under `head` when set.
     Local {
         url: String,
         identity: RemoteIdentity,
         text: String,
+        head: Option<String>,
         agreed: Agreed,
     },
     /// Write `write` to HedgeDoc if it still holds `expected`, and `local`
@@ -369,6 +376,7 @@ enum Planned {
         expected: String,
         write: String,
         local: Option<String>,
+        head: Option<String>,
         agreed: Agreed,
     },
 }
@@ -403,6 +411,7 @@ fn record_mapping(
         base,
         remote_base,
         spans: agreed.spans,
+        metadata: agreed.metadata,
     })
 }
 
@@ -883,28 +892,30 @@ pub fn run_route(
         if lost.contains(&note.path) {
             continue;
         }
-        let (url, identity, text, agreed) = match plan {
+        let (url, identity, text, head, agreed) = match plan {
             Planned::Agree {
                 url,
                 identity,
                 agreed,
-            } => (url, identity, None, agreed),
+            } => (url, identity, None, None, agreed),
             Planned::Local {
                 url,
                 identity,
                 text,
+                head,
                 agreed,
-            } => (url, identity, Some(text), agreed),
+            } => (url, identity, Some(text), head, agreed),
             Planned::Remote {
                 url,
                 identity,
                 local,
+                head,
                 agreed,
                 ..
-            } => (url, identity, local, agreed),
+            } => (url, identity, local, head, agreed),
         };
         if let Some(text) = text {
-            let file = format!("{}{}", note.head, text);
+            let file = format!("{}{}", head.as_deref().unwrap_or(&note.head), text);
             secure_write(paths.vault_root(), Path::new(&note.path), file.as_bytes()).map_err(
                 |error| AppError::operation(format!("failed to write `{}`: {error}", note.path)),
             )?;
@@ -1072,11 +1083,37 @@ fn plan_imports(
         }
         taken.insert(path.to_lowercase());
         actions.push(action(&path, Some(&url), HedgeDocActionKind::Import, None));
-        let head = format!(
+        let mut head = format!(
             "---\n{}: {}\n---\n",
             yaml_key(request.property),
             serde_json::Value::String(url.clone())
         );
+        // Under managed metadata HedgeDoc's block stays out of the body:
+        // its tags become the note's, the rest goes to the route's state.
+        let (text, managed) = match request
+            .managed_metadata
+            .then(|| metadata::split(&text))
+            .flatten()
+        {
+            Some((block, body)) => {
+                let tags = block.tags.unwrap_or_default();
+                if !tags.is_empty() {
+                    head = metadata::with_tags(&head, &path, &tags)?;
+                }
+                let managed = metadata::ManagedMetadata {
+                    tags,
+                    title: block.title,
+                    keys: block.keys,
+                };
+                (body.to_string(), Some(managed))
+            }
+            None => (
+                text.clone(),
+                request
+                    .managed_metadata
+                    .then(metadata::ManagedMetadata::default),
+            ),
+        };
         if let Some(links) = links.as_deref_mut() {
             links.bind(
                 &path,
@@ -1095,6 +1132,7 @@ fn plan_imports(
                 base: text.clone(),
                 remote: text,
                 spans: Vec::new(),
+                metadata: managed,
             },
         });
     }
@@ -1104,7 +1142,9 @@ fn plan_imports(
         for import in &mut imports {
             let text = std::mem::take(&mut import.agreed.remote);
             let body = links.unrender(&import.path, &text, &text);
+            let managed = import.agreed.metadata.take();
             import.agreed = agreed_pair(links, &import.path, &import.head, body, text);
+            import.agreed.metadata = managed;
         }
     }
     Ok(imports)
@@ -1235,7 +1275,16 @@ fn write_counterparts(
                 }
                 None => (create.body.clone(), Vec::new()),
             };
-            let note_id = api.create_note(&remote, permission)?;
+            // Under managed metadata the new note starts with its block.
+            let managed = request.managed_metadata.then(|| metadata::ManagedMetadata {
+                tags: metadata::vault_tags(&create.head),
+                title: metadata::title_for(&create.path, &create.body),
+                keys: serde_json::Map::new(),
+            });
+            let block = managed.as_ref().map_or_else(String::new, |managed| {
+                metadata::render(managed.title.as_deref(), &managed.tags, &managed.keys)
+            });
+            let note_id = api.create_note(&format!("{block}{remote}"), permission)?;
             let url = NoteRef {
                 server_url: request.server_url.to_string(),
                 note_id: note_id.clone(),
@@ -1259,6 +1308,7 @@ fn write_counterparts(
                     base: create.body.clone(),
                     remote,
                     spans,
+                    metadata: managed,
                 },
             )
             .map_err(orphaned)?;
@@ -1390,6 +1440,7 @@ fn agreed_pair(
         base,
         remote,
         spans,
+        metadata: None,
     }
 }
 
@@ -1462,12 +1513,12 @@ fn plan_note(
             ));
         }
     }
-    let remote = match api.download(&note.note.note_id) {
+    let full_remote = match api.download(&note.note.note_id) {
         Ok(remote) => remote,
         Err(error) => return unavailable(error),
     };
     let limit = usize::try_from(request.max_content_bytes).unwrap_or(usize::MAX);
-    if remote.len() > limit || note.body.len() > limit {
+    if full_remote.len() > limit || note.body.len() > limit {
         return Ok((
             Kind::Unavailable,
             Some(format!(
@@ -1477,15 +1528,33 @@ fn plan_note(
             None,
         ));
     }
-    let local = note.body.as_str();
+    // Under managed metadata the bodies are compared without HedgeDoc's
+    // block, on either side and in the bases (a route switching to managed
+    // still has it in both).
+    let managed = request.managed_metadata;
+    let strip = |text: String| {
+        if managed {
+            metadata::strip(&text).to_string()
+        } else {
+            text
+        }
+    };
+    let (remote_block, remote) = match managed.then(|| metadata::split(&full_remote)).flatten() {
+        Some((block, body)) => (Some(block), body.to_string()),
+        None => (None, full_remote.clone()),
+    };
+    let (vault_block, local) = match managed.then(|| metadata::split(&note.body)).flatten() {
+        Some((block, body)) => (Some(block), body),
+        None => (None, note.body.as_str()),
+    };
     let base = match mapping {
-        Some(mapping) => load_base(paths, request.route, &mapping.base)?,
+        Some(mapping) => load_base(paths, request.route, &mapping.base)?.map(strip),
         None => None,
     };
     let remote_vault = match links {
         Some(links) => {
             let remote_base = match mapping.and_then(|mapping| mapping.remote_base.as_ref()) {
-                Some(hash) => load_base(paths, request.route, hash)?,
+                Some(hash) => load_base(paths, request.route, hash)?.map(strip),
                 None => base.clone(),
             };
             remote_in_vault_terms(
@@ -1518,6 +1587,7 @@ fn plan_note(
             base: base.to_string(),
             remote: remote_text.to_string(),
             spans: Vec::new(),
+            metadata: None,
         },
     };
     let agree = |text: &str| Planned::Agree {
@@ -1529,6 +1599,7 @@ fn plan_note(
         url: url.clone(),
         identity: identity.clone(),
         text: text.to_string(),
+        head: None,
         agreed: agreed(text, &remote),
     };
     let mut rendered_warnings = Vec::new();
@@ -1538,10 +1609,11 @@ fn plan_note(
         Planned::Remote {
             url: url.clone(),
             identity: identity.clone(),
-            expected: remote.clone(),
+            expected: full_remote.clone(),
             agreed: agreed(text, &write),
             write,
             local: also_local.then(|| text.to_string()),
+            head: None,
         }
     };
     let direction = request.direction;
@@ -1613,6 +1685,7 @@ fn plan_note(
                                 url: url.clone(),
                                 identity: identity.clone(),
                                 text: merged.text,
+                                head: None,
                                 agreed: agreed(&remote_vault, &remote),
                             }),
                         )
@@ -1650,7 +1723,185 @@ fn plan_note(
         }
     };
     *warnings = rendered_warnings;
+    if managed {
+        return manage_metadata(
+            request,
+            note,
+            mapping.and_then(|mapping| mapping.metadata.as_ref()),
+            decided,
+            &full_remote,
+            remote_block,
+            &remote,
+            vault_block,
+            local,
+        );
+    }
     Ok(decided)
+}
+
+/// Adds HedgeDoc's metadata block to a note's plan under managed metadata:
+/// tags merged three-way between the note's `tags` property and HedgeDoc's
+/// block, the block regenerated for routes that push, a block left in the
+/// vault body moved into the state, and a changed HedgeDoc title reported.
+/// Notes the route leaves alone (conflicts, edits waiting for the other
+/// direction) stay as they are.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn manage_metadata(
+    request: &HedgeDocRouteRequest<'_>,
+    note: &BoundNote,
+    state: Option<&metadata::ManagedMetadata>,
+    decided: NotePlan,
+    full_remote: &str,
+    remote_block: Option<metadata::Block>,
+    remote_body: &str,
+    vault_block: Option<metadata::Block>,
+    local_body: &str,
+) -> Result<NotePlan, AppError> {
+    use HedgeDocActionKind as Kind;
+    let (kind, message, Some(plan)) = decided else {
+        return Ok(decided);
+    };
+    let (url, identity, local_text, body_write, mut agreed) = match plan {
+        Planned::Agree {
+            url,
+            identity,
+            agreed,
+        } => (url, identity, None, None, agreed),
+        Planned::Local {
+            url,
+            identity,
+            text,
+            agreed,
+            ..
+        } => (url, identity, Some(text), None, agreed),
+        Planned::Remote {
+            url,
+            identity,
+            write,
+            local,
+            agreed,
+            ..
+        } => (url, identity, local, Some(write), agreed),
+    };
+    let pulls = request.direction.pulls();
+    let pushes = request.direction.pushes();
+    let moved = vault_block.is_some();
+    // HedgeDoc's block, completed by a block a route switching to managed
+    // still finds at the top of the vault body.
+    let held_title = remote_block.as_ref().and_then(|block| block.title.clone());
+    let current = remote_block.clone().unwrap_or_default();
+    let mut remote = remote_block.unwrap_or_default();
+    if let Some(block) = vault_block {
+        for (key, value) in block.keys {
+            remote.keys.entry(key).or_insert(value);
+        }
+        if remote.tags.is_none() {
+            remote.tags = block.tags;
+        }
+    }
+    let remote_tags = remote.tags.clone().unwrap_or_default();
+    let vault_tags = metadata::vault_tags(&note.head);
+    let merged = metadata::merge_tags(
+        state.map(|state| state.tags.as_slice()),
+        &vault_tags,
+        &remote_tags,
+    );
+
+    let new_vault_tags = if pulls { &merged } else { &vault_tags };
+    let head = if *new_vault_tags == vault_tags {
+        None
+    } else {
+        Some(metadata::with_tags(&note.head, &note.path, new_vault_tags)?)
+    };
+    let local_write = local_text
+        .clone()
+        .or_else(|| (head.is_some() || moved).then(|| local_body.to_string()));
+    let final_body = local_write.as_deref().unwrap_or(local_body);
+
+    let title = metadata::title_for(&note.path, final_body);
+    let new_remote_tags = if pushes { &merged } else { &remote_tags };
+    // A block that already says the same is left as HedgeDoc has it.
+    let same_block = current.title == title
+        && current.tags.as_deref().unwrap_or_default() == new_remote_tags.as_slice()
+        && current.keys == remote.keys;
+    let remote_write = (pushes && (body_write.is_some() || !same_block)).then(|| {
+        let block = metadata::render(title.as_deref(), new_remote_tags, &remote.keys);
+        format!("{block}{}", body_write.as_deref().unwrap_or(remote_body))
+    });
+    let remote_write = remote_write.filter(|written| written != full_remote);
+
+    let mut notes = message.into_iter().collect::<Vec<_>>();
+    if let (Some(state), Some(now)) = (state, held_title.as_ref()) {
+        if state.title.as_ref() != Some(now) && title.as_ref() != Some(now) {
+            notes.push(format!(
+                "HedgeDoc's title changed to \"{now}\"; the note keeps its name{}",
+                if pushes {
+                    " and HedgeDoc gets it back"
+                } else {
+                    ""
+                }
+            ));
+        }
+    }
+    if moved {
+        notes.push(
+            "moves HedgeDoc's metadata block out of the body into the route's state".to_string(),
+        );
+    }
+    let kind = match (local_write.is_some(), remote_write.is_some()) {
+        (true, true) => Kind::Merge,
+        (true, false) if kind != Kind::Pull => {
+            if !moved {
+                notes.push("takes HedgeDoc's tags into the note's `tags`".to_string());
+            }
+            Kind::Pull
+        }
+        (false, true) if kind != Kind::Push => {
+            notes.push("writes HedgeDoc's metadata block".to_string());
+            Kind::Push
+        }
+        _ => kind,
+    };
+    agreed.metadata = Some(metadata::ManagedMetadata {
+        // What the side the route does not write holds stays the base, so
+        // its tag edits are not mistaken for removals on the next run.
+        tags: match (pulls, pushes) {
+            (true, false) => remote_tags,
+            (false, true) => vault_tags,
+            _ => merged,
+        },
+        title: if remote_write.is_some() {
+            title
+        } else {
+            held_title
+        },
+        keys: remote.keys,
+    });
+    let plan = match (local_write, remote_write) {
+        (local, Some(write)) => Planned::Remote {
+            url,
+            identity,
+            expected: full_remote.to_string(),
+            write,
+            local,
+            head,
+            agreed,
+        },
+        (Some(text), None) => Planned::Local {
+            url,
+            identity,
+            text,
+            head,
+            agreed,
+        },
+        (None, None) => Planned::Agree {
+            url,
+            identity,
+            agreed,
+        },
+    };
+    let message = (!notes.is_empty()).then(|| notes.join("; "));
+    Ok((kind, message, Some(plan)))
 }
 
 #[cfg(test)]
@@ -1808,6 +2059,7 @@ mod tests {
                 }),
                 links: None,
                 create: None,
+                managed_metadata: false,
                 dry_run,
             },
             &|_| Ok(()),
@@ -1843,6 +2095,7 @@ mod tests {
                 import: None,
                 links: None,
                 create: None,
+                managed_metadata: false,
                 dry_run: false,
             },
             &|_| Ok(()),
@@ -2374,6 +2627,7 @@ mod tests {
                 create: create.then_some(HedgeDocCreate {
                     permission: Some("private"),
                 }),
+                managed_metadata: false,
                 dry_run,
             },
             &|_| Ok(()),
@@ -2713,5 +2967,199 @@ mod tests {
         assert!(pull.actions.is_empty() && off.actions.is_empty());
         assert!(api.created.borrow().is_empty());
         assert_eq!(read(&paths, "Shared/Notes.md"), "# Notes\n");
+    }
+
+    /// A run with managed metadata and no link translation.
+    fn managed_run(
+        paths: &VaultPaths,
+        api: &MemoryHedgeDoc,
+        direction: HedgeDocDirection,
+        candidates: &[&str],
+        dry_run: bool,
+    ) -> HedgeDocRouteReport {
+        let candidates = candidates
+            .iter()
+            .map(|path| (*path).to_string())
+            .collect::<Vec<_>>();
+        run_route(
+            paths,
+            api,
+            &HedgeDocRouteRequest {
+                route: "pad",
+                server_url: SERVER,
+                property: DEFAULT_PROPERTY,
+                direction,
+                authority: HedgeDocAuthority::Review,
+                candidates: &candidates,
+                max_notes: 100,
+                max_content_bytes: 1_000_000,
+                max_changes: None,
+                import: None,
+                links: None,
+                create: None,
+                managed_metadata: true,
+                dry_run,
+            },
+            &|_| Ok(()),
+        )
+        .expect("managed run")
+    }
+
+    #[test]
+    fn managed_metadata_generates_hedgedocs_block_and_merges_tags() {
+        use HedgeDocActionKind as Kind;
+        let (_dir, paths) = vault();
+        let api = MemoryHedgeDoc::default();
+        api.add(
+            "plan",
+            "---\ntitle: Old\ntags: [b]\ntype: slide\n---\nText\n",
+        );
+        let head = |tags: &str| format!("---\nhedgedoc: {SERVER}/plan\ntags: {tags}\n---\n");
+        write(&paths, "Shared/Plan.md", &format!("{}Text\n", head("[a]")));
+        let plan = ["Shared/Plan.md"];
+        let mirror = HedgeDocDirection::Mirror;
+
+        // The bodies agree; the tags of both sides are kept, and HedgeDoc
+        // gets the note's name as its title and keeps `type: slide`.
+        let report = managed_run(&paths, &api, mirror, &plan, false);
+        assert_eq!(kinds(&report), [Kind::Merge], "{:?}", report.actions);
+        assert_eq!(
+            api.text("plan"),
+            "---\ntitle: Plan\ntags:\n- a\n- b\ntype: slide\n---\nText\n"
+        );
+        assert_eq!(
+            metadata::vault_tags(&read(&paths, "Shared/Plan.md")),
+            ["a", "b"]
+        );
+        assert!(read(&paths, "Shared/Plan.md").ends_with("---\nText\n"));
+        let again = managed_run(&paths, &api, mirror, &plan, false);
+        assert_eq!(kinds(&again), [Kind::Unchanged], "{:?}", again.actions);
+
+        // HedgeDoc drops a tag, renames the note, and edits the body.
+        api.set(
+            "plan",
+            "---\ntitle: New\ntags:\n- b\ntype: slide\n---\nText, edited\n",
+        );
+        let report = managed_run(&paths, &api, mirror, &plan, false);
+        assert_eq!(kinds(&report), [Kind::Merge], "{:?}", report.actions);
+        let message = report.actions[0].message.clone().unwrap_or_default();
+        assert!(message.contains("title changed to \"New\""), "{message}");
+        let file = read(&paths, "Shared/Plan.md");
+        assert_eq!(metadata::vault_tags(&file), ["b"]);
+        assert!(file.ends_with("---\nText, edited\n"), "{file}");
+        assert_eq!(
+            api.text("plan"),
+            "---\ntitle: Plan\ntags:\n- b\ntype: slide\n---\nText, edited\n",
+            "the title follows the note's name"
+        );
+
+        // A vault edit to the body leaves HedgeDoc's keys alone.
+        write(
+            &paths,
+            "Shared/Plan.md",
+            &format!("{}Text, edited again\n", head("[b]")),
+        );
+        let report = managed_run(&paths, &api, mirror, &plan, false);
+        assert_eq!(kinds(&report), [Kind::Push], "{:?}", report.actions);
+        assert_eq!(
+            api.text("plan"),
+            "---\ntitle: Plan\ntags:\n- b\ntype: slide\n---\nText, edited again\n"
+        );
+        let again = managed_run(&paths, &api, mirror, &plan, false);
+        assert_eq!(kinds(&again), [Kind::Unchanged], "{:?}", again.actions);
+    }
+
+    #[test]
+    fn switching_to_managed_moves_the_block_out_of_the_vault_body() {
+        use HedgeDocActionKind as Kind;
+        let (_dir, paths) = vault();
+        let api = MemoryHedgeDoc::default();
+        let text = "---\ntype: slide\n---\n# Slides\n";
+        api.add("plan", text);
+        write(&paths, "Plan.md", &bound("plan", text));
+        let mirror = HedgeDocDirection::Mirror;
+        let review = HedgeDocAuthority::Review;
+        run(&paths, &api, mirror, review, &["Plan.md"]);
+
+        let planned = managed_run(&paths, &api, mirror, &["Plan.md"], true);
+        assert_eq!(kinds(&planned), [Kind::Pull], "{:?}", planned.actions);
+        assert!(planned.actions[0]
+            .message
+            .as_deref()
+            .is_some_and(|message| message.contains("moves HedgeDoc's metadata block")));
+        assert_eq!(read(&paths, "Plan.md"), bound("plan", text), "a dry run");
+
+        let report = managed_run(&paths, &api, mirror, &["Plan.md"], false);
+        assert_eq!(kinds(&report), [Kind::Pull], "{:?}", report.actions);
+        assert_eq!(read(&paths, "Plan.md"), bound("plan", "# Slides\n"));
+        assert_eq!(api.text("plan"), text, "a leading heading is the title");
+        let again = managed_run(&paths, &api, mirror, &["Plan.md"], false);
+        assert_eq!(kinds(&again), [Kind::Unchanged], "{:?}", again.actions);
+    }
+
+    #[test]
+    fn imports_and_creations_keep_hedgedocs_block_out_of_the_vault() {
+        use HedgeDocActionKind as Kind;
+        let (_dir, paths) = vault();
+        let mut api = MemoryHedgeDoc::default();
+        api.add(
+            "talk",
+            "---\ntitle: Talk\ntags: [share]\ntype: slide\n---\nSlides\n",
+        );
+        api.history = vec![visited("talk", "Talk", &["share"])];
+        write(
+            &paths,
+            "Shared/Draft.md",
+            "---\ntags: [share]\n---\nDraft\n",
+        );
+        let candidates = vec!["Shared/Draft.md".to_string()];
+        let report = run_route(
+            &paths,
+            &api,
+            &HedgeDocRouteRequest {
+                route: "pad",
+                server_url: SERVER,
+                property: DEFAULT_PROPERTY,
+                direction: HedgeDocDirection::Mirror,
+                authority: HedgeDocAuthority::Review,
+                candidates: &candidates,
+                max_notes: 100,
+                max_content_bytes: 1_000_000,
+                max_changes: None,
+                import: Some(HedgeDocImport {
+                    local_root: "Shared",
+                    tags: &[],
+                }),
+                links: None,
+                create: Some(HedgeDocCreate { permission: None }),
+                managed_metadata: true,
+                dry_run: false,
+            },
+            &|_| Ok(()),
+        )
+        .expect("run");
+        assert_eq!(report.imported, 1, "{:?}", report.actions);
+        assert_eq!(report.created, 1, "{:?}", report.actions);
+        assert!(
+            report
+                .actions
+                .iter()
+                .all(|action| matches!(action.kind, Kind::Import | Kind::Create)),
+            "nothing to do once both exist: {:?}",
+            report.actions
+        );
+        let talk = read(&paths, "Shared/Talk.md");
+        assert_eq!(metadata::vault_tags(&talk), ["share"]);
+        assert!(talk.ends_with("---\nSlides\n"), "{talk}");
+        let created = api.created.borrow()[0].0.clone();
+        assert_eq!(
+            api.text(&created),
+            "---\ntitle: Draft\ntags:\n- share\n---\nDraft\n"
+        );
+        assert_eq!(
+            api.text("talk"),
+            "---\ntitle: Talk\ntags: [share]\ntype: slide\n---\nSlides\n",
+            "an imported note's block is left as HedgeDoc has it until something changes"
+        );
     }
 }

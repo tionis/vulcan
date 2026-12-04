@@ -1700,6 +1700,8 @@ fn run_hedgedoc_route(
             create: creates.then(|| crate::hedgedoc::HedgeDocCreate {
                 permission: Some(profile.create_permission.as_deref().unwrap_or("private")),
             }),
+            managed_metadata: profile.remote_metadata
+                == Some(vulcan_core::config::HedgeDocRemoteMetadataConfig::Managed),
             dry_run: request.dry_run,
         },
         &|path| guard.check_write_path(path).map_err(AppError::operation),

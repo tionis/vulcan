@@ -47,6 +47,10 @@ pub(super) struct Mapping {
     /// Where the two agreed texts differ (rendered links).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) spans: Vec<hedgesync_core::translate::Span>,
+    /// With `remote_metadata = "managed"`: HedgeDoc's block, kept out of
+    /// both bases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) metadata: Option<super::metadata::ManagedMetadata>,
 }
 
 fn state_relative(route: &str) -> PathBuf {

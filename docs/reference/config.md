@@ -1288,6 +1288,10 @@ Named connector profiles and external-content routes: topology, authority, confl
   Edit `integrations.hedgedoc.profiles.<name>.query` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.hedgedoc.profiles.<name>.query <value>`
+- `integrations.hedgedoc.profiles.<name>.remote_metadata` — type: `enum`; target: `shared|local|device`; default: `body`; values: `body`, `managed`
+  Edit `integrations.hedgedoc.profiles.<name>.remote_metadata` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.hedgedoc.profiles.<name>.remote_metadata <value>`
 - `integrations.hedgedoc.profiles.<name>.server_url` — type: `string`; target: `shared|local|device`
   Edit `integrations.hedgedoc.profiles.<name>.server_url` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Preferred command: `vulcan config set`

@@ -234,9 +234,21 @@ pub fn share_note(
 }
 
 /// Live sessions copy text verbatim, which would undo a profile's link
-/// translation (wikilinks into HedgeDoc, URLs into the vault), so they
-/// refuse its notes until sessions translate too.
+/// translation (wikilinks into HedgeDoc, URLs into the vault) or its managed
+/// metadata (HedgeDoc's block into the body), so they refuse its notes until
+/// sessions translate too.
 fn refuse_translating(target: &HedgeDocTarget<'_>) -> Result<(), AppError> {
+    if target.profile.remote_metadata
+        == Some(vulcan_core::config::HedgeDocRemoteMetadataConfig::Managed)
+    {
+        return Err(AppError::operation_with_code(
+            "translating_route",
+            format!(
+                "HedgeDoc profile `{}` manages HedgeDoc's metadata block (`remote_metadata = \"managed\"`), and live sessions do not yet; the note syncs through its route instead",
+                target.profile_name
+            ),
+        ));
+    }
     if target.profile.links == Some(vulcan_core::config::HedgeDocLinksConfig::Translate) {
         return Err(AppError::operation_with_code(
             "translating_route",
@@ -585,6 +597,30 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(refused.code(), Some("translating_route"));
+        let mut managed = fixture.config.clone();
+        let profile = managed
+            .integrations
+            .hedgedoc
+            .profiles
+            .get_mut("pad")
+            .unwrap();
+        profile.links = None;
+        profile.remote_metadata = Some(vulcan_core::config::HedgeDocRemoteMetadataConfig::Managed);
+        let managed_target = resolve_target(&managed, None, None).unwrap();
+        let refused = share_note(
+            &fixture.paths,
+            &managed_target,
+            &ShareRequest {
+                note: "Plan",
+                permissions: None,
+                holder: "cli",
+            },
+            &ShareStop::new(),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(refused.code(), Some("translating_route"));
+        assert!(refused.message().contains("remote_metadata"));
 
         let url = target.server_url.clone();
         std::fs::write(
@@ -715,6 +751,7 @@ mod tests {
                 base: store_base(paths, "pads", "one\ntwo\n").unwrap(),
                 remote_base: None,
                 spans: Vec::new(),
+                metadata: None,
             },
         );
         save_state(paths, "pads", &state).unwrap();

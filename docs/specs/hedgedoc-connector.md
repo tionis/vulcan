@@ -190,8 +190,8 @@ older file back.
 ## Vault sync: links, attachments, metadata
 
 **Status:** Proposed 2026-12-03, agreed in outline with Eric. Link translation (`links =
-"translate"`) and the session refusal are implemented (2026-12-03), and so are `create_unbound`
-and the run order (2026-12-04); managed metadata and attachments are not yet. Extends the
+"translate"`) and the session refusal are implemented (2026-12-03), and so are `create_unbound`,
+the run order and managed metadata (2026-12-04); attachments are not yet. Extends the
 bound-note routes above from syncing note bodies verbatim to syncing a vault folder with
 HedgeDoc in both directions. Links between notes and to attachments are rewritten to their
 counterparts on each side, attachments travel along, and titles and tags are kept right on the
@@ -341,6 +341,17 @@ is part of the body) gives HedgeDoc a generated YAML block and keeps it out of t
 Switching an existing route to `managed`: on the first run, a body that begins with a YAML block
 moves that block's keys into the state, as a planned change the dry run shows. The vault's own
 frontmatter stays local in both modes.
+
+As implemented (2026-12-04, `vulcan-app/src/hedgedoc/metadata.rs`): `remote_metadata` sits on the
+profile. The leading block is split off HedgeDoc's text, the vault body and both stored bases. The
+body is decided as before, and the metadata is added to that plan. A note the route leaves alone
+(a conflict, or edits waiting for the other direction) keeps its metadata as it is. The state keeps
+per note the agreed tags, the title HedgeDoc held, and HedgeDoc's other keys. The agreed tags are
+what the side the route does not write holds (HedgeDoc's for pull routes, the vault's for push
+routes, the merge for mirrors), so its edits are not mistaken for removals. A block whose title,
+tags and keys already match is not rewritten for formatting alone. Imports take the block's tags
+into the new note's `tags` and its other keys into the state. Creations start with a generated
+block. Live sessions refuse notes of a managed profile with `translating_route`.
 
 ### Attachments
 

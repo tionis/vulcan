@@ -356,6 +356,7 @@ pub fn create_note(
                 base,
                 remote_base: None,
                 spans: Vec::new(),
+                metadata: None,
             },
         );
         save_state(paths, route, &state).map_err(orphaned)?;
@@ -476,6 +477,7 @@ mod tests {
                 import: None,
                 links: None,
                 create: None,
+                managed_metadata: false,
                 dry_run: false,
             },
             &|_| Ok(()),

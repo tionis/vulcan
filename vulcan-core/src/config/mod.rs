@@ -2884,6 +2884,23 @@ pub struct HedgeDocProfileConfig {
     /// session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub create_permission: Option<String>,
+    /// HedgeDoc's YAML metadata block: `body` (the default) syncs it as
+    /// part of the body; `managed` keeps it out of the vault, writing a
+    /// generated one from the note's name and `tags` property, with the
+    /// keys only HedgeDoc uses (`type: slide`, ...) kept by the route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_metadata: Option<HedgeDocRemoteMetadataConfig>,
+}
+
+/// `integrations.hedgedoc.profiles.<name>.remote_metadata`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HedgeDocRemoteMetadataConfig {
+    /// HedgeDoc's block is part of the body.
+    #[default]
+    Body,
+    /// The route writes HedgeDoc's block and keeps it out of the vault.
+    Managed,
 }
 
 /// `integrations.hedgedoc.profiles.<name>.links`.

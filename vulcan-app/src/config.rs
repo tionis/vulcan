@@ -1700,6 +1700,14 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
         &["verbatim", "translate"],
     );
     push(
+        "integrations.hedgedoc.profiles.<name>.remote_metadata",
+        ConfigValueKind::Enum,
+        ConfigTargetSupport::SharedAndLocal,
+        Some("vulcan config set"),
+        Some(TomlValue::String("body".to_string())),
+        &["body", "managed"],
+    );
+    push(
         "integrations.hedgedoc.profiles.<name>.create_unbound",
         ConfigValueKind::Boolean,
         ConfigTargetSupport::SharedAndLocal,
