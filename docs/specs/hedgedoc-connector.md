@@ -427,6 +427,12 @@ plugin runs as WASM:
 Until the plugin uses it, a note should be synced by one of the two. This is documented, since
 neither side can detect the other.
 
+As implemented (2026-12-05): the rendering rules themselves moved too, so both hosts write the
+same HedgeDoc form. `hedgesync_core::links` parses a body's links and renders and unrenders them;
+the host answers resolution, bindings, other notes' headings, how it names a new link, and
+uploads through `LinkHost`. Vulcan's `LinkContext` is such a host, over its resolver and route
+state, and the WASM build exports the same translation for the plugin.
+
 ### Deletions and renames
 
 - Deleting a vault note never deletes the HedgeDoc note. The route drops the pair from its state

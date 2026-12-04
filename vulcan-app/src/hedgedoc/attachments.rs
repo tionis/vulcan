@@ -118,35 +118,6 @@ pub(super) fn images(text: &str) -> Vec<Image> {
     found
 }
 
-/// Obsidian's size after an embed's `|`: `200` or `200x100`.
-pub(super) fn obsidian_size(text: &str) -> Option<ImageSize> {
-    let (width, height) = text.trim().split_once('x').unwrap_or((text.trim(), ""));
-    let number = |value: &str| -> Option<Option<u32>> {
-        if value.is_empty() {
-            Some(None)
-        } else {
-            value.parse::<u32>().ok().filter(|v| *v > 0).map(Some)
-        }
-    };
-    let size = ImageSize {
-        width: number(width)?,
-        height: number(height)?,
-    };
-    (size.width.is_some() || size.height.is_some()).then_some(size)
-}
-
-/// Obsidian's form of a size: `200` or `200x100`.
-pub(super) fn obsidian_size_text(size: ImageSize) -> String {
-    match (size.width, size.height) {
-        (Some(width), None) => width.to_string(),
-        (width, height) => format!(
-            "{}x{}",
-            width.map_or_default(|v| v.to_string()),
-            height.map_or_default(|v| v.to_string())
-        ),
-    }
-}
-
 /// The type HedgeDoc accepts a file of this name as, for the image types
 /// it takes by default.
 fn image_type(path: &str) -> Option<&'static str> {
@@ -467,16 +438,5 @@ mod tests {
             "![one](http://h/uploads/a.png =200x)"
         );
         assert_eq!(found[1].url, "x.png");
-    }
-
-    #[test]
-    fn obsidian_sizes_parse_and_print() {
-        let size = obsidian_size("200").unwrap();
-        assert_eq!((size.width, size.height), (Some(200), None));
-        let size = obsidian_size("200x100").unwrap();
-        assert_eq!(obsidian_size_text(size), "200x100");
-        assert_eq!(obsidian_size_text(obsidian_size("200").unwrap()), "200");
-        assert!(obsidian_size("wide").is_none());
-        assert!(obsidian_size("Caption").is_none());
     }
 }
