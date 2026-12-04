@@ -265,11 +265,19 @@ impl HttpRpgEngineClient {
         if status == StatusCode::UNAUTHORIZED {
             return Err(RpgError::Unauthorized);
         }
-        if status.is_server_error() || status.is_redirection() {
+        if status.is_redirection()
+            || (status.is_server_error() && status != StatusCode::SERVICE_UNAVAILABLE)
+        {
             return Err(status_error(operation, status));
         }
         let bytes = bounded_body(response, self.options.max_response_bytes)?;
         let body: RefusalBody = serde_json::from_slice(&bytes).unwrap_or_default();
+        // A 503 still busy after the retries is an error, except when a
+        // split update's narrowing landed first (`sync.busy` with
+        // `partial`): its page as it is now must reach the route state.
+        if status.is_server_error() && !body.partial {
+            return Err(status_error(operation, status));
+        }
         if status == StatusCode::PRECONDITION_FAILED {
             return Ok(Some(WriteResult::Stale {
                 rev: body.params.rev.unwrap_or_default(),
@@ -1129,6 +1137,53 @@ mod tests {
         };
         assert!(key(&seen[0]).is_some());
         assert_eq!(key(&seen[0]), key(&seen[1]));
+    }
+
+    #[test]
+    fn a_busy_server_after_a_landed_narrowing_hands_back_the_page() {
+        let busy = format!(
+            r#"{{"error":"sync.busy","params":{{"seconds":5}},"message":"busy","partial":true,"page":{ENTRY},"markdown":"Old.\n"}}"#
+        );
+        // Every attempt (the first and two retries) is still busy.
+        let (url, requests) = serve(vec![
+            answer("503 Service Unavailable", &busy, "retry-after: 0\r\n"),
+            answer("503 Service Unavailable", &busy, "retry-after: 0\r\n"),
+            answer("503 Service Unavailable", &busy, "retry-after: 0\r\n"),
+            answer("503 Service Unavailable", "{}", "retry-after: 0\r\n"),
+            answer("503 Service Unavailable", "{}", "retry-after: 0\r\n"),
+            answer("503 Service Unavailable", "{}", "retry-after: 0\r\n"),
+        ]);
+        let client = client(&url);
+        let update = UpdatePage {
+            markdown: Some("New.\n".to_string()),
+            audience: Some("restricted".to_string()),
+            ..UpdatePage::default()
+        };
+        let id = "0193b000-0000-7000-8000-000000000001";
+        let WriteResult::Refused(refusal) =
+            client.update_page("w1", id, "rA", &update, false).unwrap()
+        else {
+            panic!("refusal expected");
+        };
+        assert_eq!(refusal.code, "sync.busy");
+        assert_eq!(
+            refusal.partial.as_ref().map(|page| page.page.rev.as_str()),
+            Some("rB")
+        );
+        // Without a narrowing that landed, a server still busy is an error.
+        assert!(client.update_page("w1", id, "rA", &update, false).is_err());
+        let seen = requests.lock().unwrap();
+        assert_eq!(seen.len(), 6);
+        // Every retry carried the same key and the original If-Match.
+        let key = |request: &str| {
+            request
+                .split('|')
+                .find(|line| line.starts_with("idempotency-key:"))
+                .map(str::to_string)
+        };
+        assert!(key(&seen[0]).is_some());
+        assert_eq!(key(&seen[0]), key(&seen[2]));
+        assert!(seen[2].contains("if-match: \"rA\"|"), "{}", seen[2]);
     }
 
     #[test]

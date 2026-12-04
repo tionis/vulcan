@@ -66,13 +66,20 @@ Every run starts with `GET /v1/sync` and refuses to go on unless:
 
 The base URL is normalized (scheme and host lowercased, no trailing slash) and must not carry
 credentials, a query, or a fragment. The client sends the bearer token, follows no redirects,
-retries 429 and 5xx (honoring `Retry-After`) and connection failures with backoff, keeps to the
-capability document's `reads_per_minute` (600 by default) and the lower of `writes_per_minute`
-and `campaign_writes_per_minute` (120 by default; the campaign budget is shared by all of its
-integrations): reads in a sliding window, writes in a bucket of `write_burst` (10 by default)
-refilled at that rate, as the server keeps it, with dry runs and `/canonical` counted as reads.
-It bounds response bodies. Every write carries an `Idempotency-Key` derived from the method, URL, `If-Match`, and body, so a retried request
-replays instead of applying twice.
+and bounds response bodies.
+
+It keeps to the capability document's `reads_per_minute` (600 by default) in a sliding window,
+and to the lower of `writes_per_minute` and `campaign_writes_per_minute` (120 by default; the
+campaign budget is shared by all of its integrations) in a bucket of `write_burst` writes (10 by
+default) refilled at that rate, as the server keeps it. Dry runs and `/canonical` count as reads.
+
+It retries 429 and 5xx (honoring `Retry-After`) and connection failures with backoff. That
+includes 503 `sync.busy`, which the server answers when its one-at-a-time sync writes are queued
+too long. Every write carries an `Idempotency-Key` derived from the method, URL, `If-Match`, and
+body, so a retry sends the same key and the original `If-Match` and replays instead of applying
+twice; a split update whose narrowing already landed runs only its remaining step. A 503 still
+carrying `partial` after the retries is a refusal with the page as it now is, which the route
+takes.
 
 ## Reading the wiki
 
