@@ -191,7 +191,8 @@ older file back.
 
 **Status:** Proposed 2026-12-03, agreed in outline with Eric. Link translation (`links =
 "translate"`) and the session refusal are implemented (2026-12-03), and so are `create_unbound`,
-the run order and managed metadata (2026-12-04); attachments are not yet. Extends the
+the run order, managed metadata and translating live sessions (2026-12-04); attachments are not
+yet. Extends the
 bound-note routes above from syncing note bodies verbatim to syncing a vault folder with
 HedgeDoc in both directions. Links between notes and to attachments are rewritten to their
 counterparts on each side, attachments travel along, and titles and tags are kept right on the
@@ -351,7 +352,7 @@ what the side the route does not write holds (HedgeDoc's for pull routes, the va
 routes, the merge for mirrors), so its edits are not mistaken for removals. A block whose title,
 tags and keys already match is not rewritten for formatting alone. Imports take the block's tags
 into the new note's `tags` and its other keys into the state. Creations start with a generated
-block. Live sessions refuse notes of a managed profile with `translating_route`.
+block. Live sessions sync only the body and leave the block as HedgeDoc has it.
 `vulcan hedgedoc create` follows the profile the same way: it renders links, writes the managed
 block, uses `create_permission` unless `--permission` is given, and records both forms in the
 route's state.
@@ -394,8 +395,13 @@ machinery, character-level as sessions merge now:
   does;
 - each local change is rendered and submitted from the last remote text.
 
-Until that is built, sessions (including the automatic editor sessions) refuse notes on a
-translating route and say why. Translation and live sessions should therefore ship close together.
+As implemented (2026-12-04): `HedgeDocDocument` keeps, for a translating or managing profile, the
+pair the route last agreed on (both forms and their spans), and shows the live loop the vault form
+of HedgeDoc's text. A remote event is mapped through the pair (`Rendering::to_host`). A local
+change is merged from the pair's HedgeDoc form of the last shared text to the rendering of the new
+one, below HedgeDoc's metadata block, which sessions leave as it is. Stopping records both forms
+and the spans in the route's state, so the next run finds the pair in sync. Links to notes bound
+while a session runs render as labels until it restarts.
 
 ### Other clients of the same notes
 
@@ -434,7 +440,7 @@ neither side can detect the other.
 2. Vault side: `render` and unrendering over the resolved-link index, the per-note state, `links =
    "translate"`, `remote_metadata = "managed"`, `create_unbound`, the run order. Tests against
    `hedgesync-testserver`, including round-trip property tests.
-3. Live sessions over the same translation (until then they refuse translating routes).
+3. Live sessions over the same translation.
 4. Attachments: pull, then push under `"both"`.
 5. The Obsidian plugin translating through the core.
 

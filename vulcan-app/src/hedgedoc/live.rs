@@ -4,12 +4,17 @@
 //! connection. A dropped connection reconnects and catches up (inside
 //! `hedgesync-core`); a session that cannot (the note deleted, permission
 //! revoked) stops with the error. Only the body is synced: frontmatter
-//! stays local. [`share_note`] holds a session on the vault file (a
+//! stays local. Under a profile that translates links or manages HedgeDoc's
+//! metadata block, the document shows the live loop the vault form of
+//! HedgeDoc's text, kept as the routes keep it: both forms and the spans
+//! between them, so untouched links come back exactly as written. [`share_note`] holds a session on the vault file (a
 //! terminal or the daemon); [`open_bound`] connects the note an editor
 //! opened, for `vulcan lsp` to hold on the buffer.
 
+use super::links::LinkContext;
 use super::notes::{resolve_target, HedgeDocNoteLink, HedgeDocTarget};
 use super::state::{load_base, load_state, save_state, store_base};
+use super::HedgeDocApi;
 use super::{hedgedoc_error, HedgeDocClient};
 use crate::integrations::live::{
     now_unix_ms, run_file_session, BoundSession, LiveDocument, LiveMerge, LiveOpen, LiveStop,
@@ -20,11 +25,14 @@ use crate::AppError;
 use hedgesync_core::blocking::{CancelHandle, LiveSession};
 use hedgesync_core::note_ref::split_frontmatter;
 use hedgesync_core::session::Event;
+use hedgesync_core::translate::{Rendering, Span};
 use hedgesync_core::ErrorKind;
 use serde::Serialize;
 use std::time::{Duration, Instant};
-use vulcan_core::config::{IntegrationConnectorConfig, VaultConfig};
-use vulcan_core::{PermissionGuard, VaultPaths};
+use vulcan_core::config::{
+    HedgeDocLinksConfig, HedgeDocRemoteMetadataConfig, IntegrationConnectorConfig, VaultConfig,
+};
+use vulcan_core::{PermissionFilter, PermissionGuard, VaultPaths};
 
 pub use crate::integrations::live::{ShareEvent, ShareSummary};
 
@@ -45,6 +53,72 @@ pub struct HedgeDocDocument {
     session: LiveSession,
     url: String,
     server_url: String,
+    translation: Option<Translation>,
+}
+
+/// What a session of a translating or managing profile keeps to show the
+/// vault form of HedgeDoc's text.
+struct Translation {
+    path: String,
+    links: Option<LinkContext>,
+    managed: bool,
+    /// The vault form (host) and HedgeDoc's body (remote) of the text the
+    /// session holds, with the spans between them.
+    pair: Rendering,
+}
+
+impl Translation {
+    /// `full` split into HedgeDoc's metadata block, under managed metadata,
+    /// and the body.
+    fn split<'a>(&self, full: &'a str) -> (&'a str, &'a str) {
+        let body = if self.managed {
+            super::metadata::strip(full)
+        } else {
+            full
+        };
+        (&full[..full.len() - body.len()], body)
+    }
+
+    /// A vault body as HedgeDoc should hold it.
+    fn render(&self, text: &str) -> String {
+        match &self.links {
+            Some(links) => links.render(&self.path, "", text).0.remote().to_string(),
+            None => text.to_string(),
+        }
+    }
+
+    /// The pair of a vault body and HedgeDoc's body agreed on now.
+    fn agree(&self, host: &str, remote: &str) -> Rendering {
+        if let Some(links) = &self.links {
+            let (rendering, _) = links.render(&self.path, "", host);
+            if rendering.remote() == remote {
+                return rendering;
+            }
+        }
+        if host == remote {
+            let mut same = Rendering::new();
+            same.push_same(host);
+            same
+        } else {
+            super::links::diff_rendering(host, remote)
+        }
+    }
+
+    /// Follows HedgeDoc's text to `full`: changes since the pair come back
+    /// through its spans, and only changed text is unrendered.
+    fn refresh(&mut self, full: &str) {
+        let (_, body) = self.split(full);
+        if body == self.pair.remote() {
+            return;
+        }
+        let host = match &self.links {
+            Some(links) => self
+                .pair
+                .to_host(body, |text| links.unrender(&self.path, body, text)),
+            None => body.to_string(),
+        };
+        self.pair = self.agree(&host, body);
+    }
 }
 
 impl LiveDocument for HedgeDocDocument {
@@ -57,7 +131,10 @@ impl LiveDocument for HedgeDocDocument {
     }
 
     fn text(&self) -> &str {
-        self.session.text()
+        match &self.translation {
+            Some(translation) => translation.pair.host(),
+            None => self.session.text(),
+        }
     }
 
     fn revision(&self) -> u64 {
@@ -70,6 +147,31 @@ impl LiveDocument for HedgeDocDocument {
     }
 
     fn merge(&mut self, base: &str, local: &str) -> Result<LiveMerge, AppError> {
+        if let Some(translation) = &mut self.translation {
+            // The edits from `base` to `local`, in HedgeDoc's terms, on top
+            // of HedgeDoc's block.
+            let full = self.session.text().to_string();
+            let (block, _) = translation.split(&full);
+            let base_remote = if base == translation.pair.host() {
+                translation.pair.remote().to_string()
+            } else {
+                translation.render(base)
+            };
+            let local_remote = translation.render(local);
+            let merge = self
+                .session
+                .merge(
+                    &format!("{block}{base_remote}"),
+                    &format!("{block}{local_remote}"),
+                )
+                .map_err(|error| stopped(&error))?;
+            translation.pair = translation.agree(local, &local_remote);
+            translation.refresh(&merge.text);
+            return Ok(LiveMerge {
+                text: translation.pair.host().to_string(),
+                merged_others: merge.merged_others,
+            });
+        }
         self.session
             .merge(base, local)
             .map(|merge| LiveMerge {
@@ -80,11 +182,27 @@ impl LiveDocument for HedgeDocDocument {
     }
 
     fn replace(&mut self, text: &str) -> Result<(), AppError> {
-        self.session.set_text(text).map_err(|error| stopped(&error))
+        let Some(translation) = &mut self.translation else {
+            return self.session.set_text(text).map_err(|error| stopped(&error));
+        };
+        let full = self.session.text().to_string();
+        let (block, _) = translation.split(&full);
+        let rendered = translation.render(text);
+        self.session
+            .set_text(&format!("{block}{rendered}"))
+            .map_err(|error| stopped(&error))?;
+        translation.pair = translation.agree(text, &rendered);
+        Ok(())
     }
 
     fn next_event(&mut self, deadline: Instant) -> Result<Option<RemoteEvent>, AppError> {
-        match self.session.next_event(Some(deadline)) {
+        let event = self.session.next_event(Some(deadline));
+        if let (Some(translation), Ok(Some(Event::Remote { .. } | Event::Resynced(_)))) =
+            (&mut self.translation, &event)
+        {
+            translation.refresh(self.session.text());
+        }
+        match event {
             Ok(Some(Event::Remote { .. })) => Ok(Some(RemoteEvent::Changed)),
             Ok(Some(Event::Resynced(_))) => Ok(Some(RemoteEvent::Resynced)),
             Ok(Some(Event::Disconnected { error, .. })) => Ok(Some(RemoteEvent::Disconnected {
@@ -100,19 +218,26 @@ impl LiveDocument for HedgeDocDocument {
     }
 
     fn record_agreed(&self, paths: &VaultPaths, path: &str, text: &str) -> Result<(), AppError> {
-        record_agreed(paths, &self.server_url, &self.url, path, text)
+        let remote = self
+            .translation
+            .as_ref()
+            .filter(|translation| translation.pair.host() == text)
+            .map(|translation| (translation.pair.remote(), translation.pair.spans()));
+        record_agreed(paths, &self.server_url, &self.url, path, text, remote)
     }
 }
 
 /// Records `text` as the base of every HedgeDoc route whose state maps the
 /// note `url` to `path`, so the route sees later changes on either side
-/// against what the session left both holding.
+/// against what the session left both holding; with `remote`, HedgeDoc's
+/// form of it and the spans between the two.
 fn record_agreed(
     paths: &VaultPaths,
     server_url: &str,
     url: &str,
     path: &str,
     text: &str,
+    remote: Option<(&str, &[Span])>,
 ) -> Result<(), AppError> {
     let config = vulcan_core::load_vault_config(paths).config;
     for (route, _) in config
@@ -145,37 +270,91 @@ fn record_agreed(
             continue;
         };
         let base = store_base(paths, route, text)?;
-        if mapping.base != base {
+        let (remote_base, spans) = match remote.filter(|(remote, _)| *remote != text) {
+            Some((remote, spans)) => (Some(store_base(paths, route, remote)?), spans.to_vec()),
+            None => (None, Vec::new()),
+        };
+        if mapping.base != base || mapping.remote_base != remote_base || mapping.spans != spans {
             mapping.base = base;
+            mapping.remote_base = remote_base;
+            mapping.spans = spans;
             save_state(paths, route, &state)?;
         }
     }
     Ok(())
 }
 
-/// Connects to the note `link` names over the target's profile. `None` when
+/// Connects to the note `link` names over the target's profile, which
+/// translates through the notes `filter` lets the session read. `None` when
 /// `stop` was used while connecting.
 fn connect(
+    paths: &VaultPaths,
     target: &HedgeDocTarget<'_>,
     link: &HedgeDocNoteLink,
+    filter: &PermissionFilter,
     stop: &LiveStop,
 ) -> Result<Option<HedgeDocDocument>, AppError> {
     let client = HedgeDocClient::for_profile(&target.server_url, target.profile, None)?;
+    let translation = translation(paths, target, link, filter, &client)?;
     let cancel = CancelHandle::default();
     let hook = cancel.clone();
     stop.on_cancel(move || hook.cancel());
     match client.open_live(&link.note_id, cancel) {
         Ok(session) => {
             stop.started();
+            let mut translation = translation;
+            if let Some(translation) = &mut translation {
+                translation.refresh(session.text());
+            }
             Ok(Some(HedgeDocDocument {
                 session,
                 url: link.note_url.clone(),
                 server_url: link.server_url.clone(),
+                translation,
             }))
         }
         Err(_) if stop.requested() => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// What a session of the target's profile translates with, starting from
+/// the pair the route last agreed on for the note. `None` when the profile
+/// neither translates links nor manages metadata.
+fn translation(
+    paths: &VaultPaths,
+    target: &HedgeDocTarget<'_>,
+    link: &HedgeDocNoteLink,
+    filter: &PermissionFilter,
+    client: &HedgeDocClient,
+) -> Result<Option<Translation>, AppError> {
+    let translates = target.profile.links == Some(HedgeDocLinksConfig::Translate);
+    let managed = target.profile.remote_metadata == Some(HedgeDocRemoteMetadataConfig::Managed);
+    if !translates && !managed {
+        return Ok(None);
+    }
+    let links = if translates {
+        Some(LinkContext::new(
+            paths,
+            target.config,
+            Some(filter),
+            target.property,
+            target.route.unwrap_or_default(),
+            &target.server_url,
+            client.header_style()?,
+        )?)
+    } else {
+        None
+    };
+    let pair = synced_pair(paths, target.route, &link.note_url, &link.path, managed)?
+        .and_then(|(base, remote, spans)| Rendering::from_parts(base, remote, spans).ok())
+        .unwrap_or_default();
+    Ok(Some(Translation {
+        path: link.path.clone(),
+        links,
+        managed,
+        pair,
+    }))
 }
 
 /// Holds a live session for one bound note until `stop` is used, a stop
@@ -194,7 +373,6 @@ pub fn share_note(
     stop: &ShareStop,
     on_event: &mut dyn FnMut(&ShareEvent),
 ) -> Result<ShareSummary, AppError> {
-    refuse_translating(target)?;
     let link = super::notes::note_link(paths, target, request.permissions, request.note)?;
     let guard = crate::integrations::run::permission_guard(
         paths,
@@ -210,8 +388,14 @@ pub fn share_note(
         )));
     }
     let claim = claim(paths, &record(&link, request.holder))?;
-    let agreed = synced_base(paths, target.route, &link.note_url, &link.path)?;
-    let Some(document) = connect(target, &link, stop)? else {
+    let agreed = synced_base(
+        paths,
+        target.route,
+        &link.note_url,
+        &link.path,
+        managed(target),
+    )?;
+    let Some(document) = connect(paths, target, &link, &guard.read_filter(), stop)? else {
         return Ok(ShareSummary {
             path: link.path,
             note_url: link.note_url,
@@ -233,32 +417,9 @@ pub fn share_note(
     )
 }
 
-/// Live sessions copy text verbatim, which would undo a profile's link
-/// translation (wikilinks into HedgeDoc, URLs into the vault) or its managed
-/// metadata (HedgeDoc's block into the body), so they refuse its notes until
-/// sessions translate too.
-fn refuse_translating(target: &HedgeDocTarget<'_>) -> Result<(), AppError> {
-    if target.profile.remote_metadata
-        == Some(vulcan_core::config::HedgeDocRemoteMetadataConfig::Managed)
-    {
-        return Err(AppError::operation_with_code(
-            "translating_route",
-            format!(
-                "HedgeDoc profile `{}` manages HedgeDoc's metadata block (`remote_metadata = \"managed\"`), and live sessions do not yet; the note syncs through its route instead",
-                target.profile_name
-            ),
-        ));
-    }
-    if target.profile.links == Some(vulcan_core::config::HedgeDocLinksConfig::Translate) {
-        return Err(AppError::operation_with_code(
-            "translating_route",
-            format!(
-                "HedgeDoc profile `{}` translates links (`links = \"translate\"`), and live sessions do not yet; the note syncs through its route instead",
-                target.profile_name
-            ),
-        ));
-    }
-    Ok(())
+/// Whether the target's profile keeps HedgeDoc's block out of the vault.
+fn managed(target: &HedgeDocTarget<'_>) -> bool {
+    target.profile.remote_metadata == Some(HedgeDocRemoteMetadataConfig::Managed)
 }
 
 fn record(link: &HedgeDocNoteLink, holder: &str) -> SessionRecord {
@@ -351,17 +512,15 @@ pub fn open_bound(
         )));
     }
     let url = first.note.url();
-    let mut agreed = None;
     let mut chosen = first;
     for candidate in &candidates {
-        if let Some(base) = synced_base(paths, candidate.route, &url, path)? {
-            agreed = Some(base);
+        if synced_base(paths, candidate.route, &url, path, false)?.is_some() {
             chosen = candidate;
             break;
         }
     }
     let target = resolve_target(&config, chosen.route, Some(chosen.profile))?;
-    refuse_translating(&target)?;
+    let agreed = synced_base(paths, chosen.route, &url, path, managed(&target))?;
     let guard =
         crate::integrations::run::permission_guard(paths, permissions.or(target.permissions))?;
     guard
@@ -376,7 +535,7 @@ pub fn open_bound(
         note_url: url,
     };
     let claim = claim(paths, &record(&link, holder))?;
-    let Some(document) = connect(&target, &link, stop)? else {
+    let Some(document) = connect(paths, &target, &link, &guard.read_filter(), stop)? else {
         return Ok(None);
     };
     Ok(Some(BoundSession {
@@ -422,12 +581,28 @@ pub fn stop_session(
 
 /// The text `route` last agreed on for this note, if its state maps the
 /// note to `path`.
+/// The vault text the route last agreed on for the note, without a
+/// metadata block when `managed`.
 fn synced_base(
     paths: &VaultPaths,
     route: Option<&str>,
     url: &str,
     path: &str,
+    managed: bool,
 ) -> Result<Option<String>, AppError> {
+    Ok(synced_pair(paths, route, url, path, managed)?.map(|(base, _, _)| base))
+}
+
+/// The vault text and HedgeDoc's text the route last agreed on for the
+/// note, with the spans between them; without metadata blocks when
+/// `managed`.
+fn synced_pair(
+    paths: &VaultPaths,
+    route: Option<&str>,
+    url: &str,
+    path: &str,
+    managed: bool,
+) -> Result<Option<(String, String, Vec<Span>)>, AppError> {
     let Some(route) = route else {
         return Ok(None);
     };
@@ -438,7 +613,21 @@ fn synced_base(
     if mapping.local_path != path {
         return Ok(None);
     }
-    load_base(paths, route, &mapping.base)
+    let strip = |text: String| {
+        if managed {
+            super::metadata::strip(&text).to_string()
+        } else {
+            text
+        }
+    };
+    let Some(base) = load_base(paths, route, &mapping.base)?.map(strip) else {
+        return Ok(None);
+    };
+    let remote = match &mapping.remote_base {
+        Some(hash) => load_base(paths, route, hash)?.map(strip),
+        None => Some(base.clone()),
+    };
+    Ok(remote.map(|remote| (base, remote, mapping.spans)))
 }
 
 fn stopped(error: &hedgesync_core::Error) -> AppError {
@@ -572,9 +761,52 @@ mod tests {
         ));
     }
 
+    /// One run of the fixture's translating, managing mirror route over
+    /// `Plan.md` and `Notes.md`.
+    fn route_run(
+        fixture: &Fixture,
+        client: &HedgeDocClient,
+        url: &str,
+    ) -> crate::hedgedoc::HedgeDocRouteReport {
+        let candidates = ["Plan.md".to_string(), "Notes.md".to_string()];
+        crate::hedgedoc::run_route(
+            &fixture.paths,
+            client,
+            &crate::hedgedoc::HedgeDocRouteRequest {
+                route: "pad",
+                server_url: url,
+                property: "hedgedoc",
+                direction: crate::hedgedoc::HedgeDocDirection::Mirror,
+                authority: crate::hedgedoc::HedgeDocAuthority::Review,
+                candidates: &candidates,
+                max_notes: 10,
+                max_content_bytes: 1_000_000,
+                max_changes: None,
+                import: None,
+                links: Some(crate::hedgedoc::HedgeDocLinks {
+                    config: &fixture.config,
+                    filter: None,
+                }),
+                create: None,
+                managed_metadata: true,
+                dry_run: false,
+            },
+            &|_| Ok(()),
+        )
+        .unwrap()
+    }
+
     #[test]
-    fn sessions_refuse_notes_of_a_translating_profile() {
-        let mut fixture = fixture("one\n", "one\n");
+    fn sessions_of_a_translating_profile_sync_the_vault_form() {
+        let mut fixture = fixture("See [[Notes]].\n", "");
+        let url = crate::hedgedoc::profile_server_url(fixture.server.url()).unwrap();
+        fixture.server.add_note("notes", "# Notes\n");
+        std::fs::write(
+            fixture.paths.vault_root().join("Notes.md"),
+            format!("---\nhedgedoc: {url}/notes\n---\n# Notes\n"),
+        )
+        .unwrap();
+        vulcan_core::scan_vault(&fixture.paths, vulcan_core::ScanMode::Incremental).unwrap();
         let profile = fixture
             .config
             .integrations
@@ -582,68 +814,97 @@ mod tests {
             .profiles
             .get_mut("pad")
             .unwrap();
-        profile.links = Some(vulcan_core::config::HedgeDocLinksConfig::Translate);
-        let target = resolve_target(&fixture.config, None, None).unwrap();
-        let refused = share_note(
-            &fixture.paths,
-            &target,
-            &ShareRequest {
-                note: "Plan",
-                permissions: None,
-                holder: "cli",
-            },
-            &ShareStop::new(),
-            &mut |_| {},
-        )
-        .unwrap_err();
-        assert_eq!(refused.code(), Some("translating_route"));
-        let mut managed = fixture.config.clone();
-        let profile = managed
-            .integrations
-            .hedgedoc
-            .profiles
-            .get_mut("pad")
-            .unwrap();
-        profile.links = None;
-        profile.remote_metadata = Some(vulcan_core::config::HedgeDocRemoteMetadataConfig::Managed);
-        let managed_target = resolve_target(&managed, None, None).unwrap();
-        let refused = share_note(
-            &fixture.paths,
-            &managed_target,
-            &ShareRequest {
-                note: "Plan",
-                permissions: None,
-                holder: "cli",
-            },
-            &ShareStop::new(),
-            &mut |_| {},
-        )
-        .unwrap_err();
-        assert_eq!(refused.code(), Some("translating_route"));
-        assert!(refused.message().contains("remote_metadata"));
-
-        let url = target.server_url.clone();
-        std::fs::write(
-            fixture.paths.config_file(),
-            format!("[integrations.hedgedoc.profiles.pad]\nserver_url = \"{url}\"\ncookie_store = false\nlinks = \"translate\"\n"),
+        profile.links = Some(HedgeDocLinksConfig::Translate);
+        profile.remote_metadata = Some(HedgeDocRemoteMetadataConfig::Managed);
+        let route: vulcan_core::config::IntegrationRouteConfig = toml::from_str(
+            "connector = \"hedgedoc\"\nprofile = \"pad\"\ndirection = \"mirror\"\nauthority = \"review\"\n",
         )
         .unwrap();
-        let markdown = std::fs::read_to_string(fixture.paths.vault_root().join("Plan.md")).unwrap();
-        let refused = open_bound(
-            &fixture.paths,
-            "Plan.md",
-            &markdown,
-            None,
-            "editor",
-            &LiveStop::new(),
+        fixture
+            .config
+            .integrations
+            .routes
+            .insert("pad".into(), route);
+        // Sessions find the routes to record in through the config file.
+        std::fs::write(
+            fixture.paths.config_file(),
+            format!(
+                "[integrations.hedgedoc.profiles.pad]\nserver_url = \"{url}\"\ncookie_store = false\nlinks = \"translate\"\nremote_metadata = \"managed\"\n\n[integrations.routes.pad]\nconnector = \"hedgedoc\"\nprofile = \"pad\"\ndirection = \"mirror\"\nauthority = \"review\"\n"
+            ),
         )
-        .err()
-        .expect("refused");
-        assert_eq!(refused.code(), Some("translating_route"));
-        assert!(!crate::integrations::sessions::is_held(
-            &fixture.paths,
-            "Plan.md"
-        ));
+        .unwrap();
+
+        // The route renders the note once, so the session starts in sync.
+        let target = resolve_target(&fixture.config, Some("pad"), None).unwrap();
+        let client = HedgeDocClient::for_profile(&url, target.profile, None).unwrap();
+        route_run(&fixture, &client, &url);
+        let block = "---\ntitle: Plan\n---\n";
+        let rendered = format!("{block}See [Notes]({url}/notes).\n");
+        assert_eq!(
+            fixture.server.text("plan").as_deref(),
+            Some(rendered.as_str())
+        );
+
+        let stop = ShareStop::new();
+        std::thread::scope(|scope| {
+            let session = scope.spawn(|| {
+                share_note(
+                    &fixture.paths,
+                    &target,
+                    &ShareRequest {
+                        note: "Plan",
+                        permissions: None,
+                        holder: "cli",
+                    },
+                    &stop,
+                    &mut |_| {},
+                )
+            });
+            wait_for("the session", || {
+                crate::integrations::sessions::is_held(&fixture.paths, "Plan.md")
+            });
+
+            // A line added in HedgeDoc arrives in vault terms; the line
+            // nobody touched keeps its wikilink.
+            fixture.server.edit(
+                "plan",
+                &format!("{rendered}More in [Notes]({url}/notes).\n"),
+            );
+            wait_for("the remote edit", || body(&fixture).contains("More in"));
+            let pulled = body(&fixture);
+            assert!(pulled.starts_with("See [[Notes]].\nMore in "), "{pulled}");
+            assert!(!pulled.contains("http"), "{pulled}");
+
+            // A save goes to HedgeDoc rendered, below HedgeDoc's block.
+            let file = std::fs::read_to_string(fixture.paths.vault_root().join("Plan.md")).unwrap();
+            std::fs::write(
+                fixture.paths.vault_root().join("Plan.md"),
+                format!("{file}Also [[Notes]].\n"),
+            )
+            .unwrap();
+            wait_for("the local save", || {
+                fixture
+                    .server
+                    .text("plan")
+                    .is_some_and(|text| text.contains("Also [Notes]("))
+            });
+            let remote = fixture.server.text("plan").unwrap();
+            assert!(remote.starts_with(&rendered), "{remote}");
+
+            stop.stop();
+            session.join().unwrap().unwrap();
+        });
+
+        // The route agrees with what the session left.
+        let report = route_run(&fixture, &client, &url);
+        assert!(
+            report
+                .actions
+                .iter()
+                .all(|action| action.kind == crate::hedgedoc::HedgeDocActionKind::Unchanged),
+            "{:?}",
+            report.actions
+        );
     }
 
     #[test]

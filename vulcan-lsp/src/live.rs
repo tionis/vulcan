@@ -337,9 +337,6 @@ impl Session {
                 );
                 return;
             }
-            // Notes whose route translates links sync through the route; an
-            // automatic start leaves them alone.
-            Err(error) if !self.explicit && error.code() == Some("translating_route") => return,
             Err(error) => {
                 self.failed(&error, None);
                 return;
