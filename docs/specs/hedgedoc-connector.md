@@ -352,6 +352,9 @@ routes, the merge for mirrors), so its edits are not mistaken for removals. A bl
 tags and keys already match is not rewritten for formatting alone. Imports take the block's tags
 into the new note's `tags` and its other keys into the state. Creations start with a generated
 block. Live sessions refuse notes of a managed profile with `translating_route`.
+`vulcan hedgedoc create` follows the profile the same way: it renders links, writes the managed
+block, uses `create_permission` unless `--permission` is given, and records both forms in the
+route's state.
 
 ### Attachments
 

@@ -16,6 +16,22 @@ fn load_config(paths: &VaultPaths) -> Result<VaultConfig, CliError> {
     Ok(loaded.config)
 }
 
+/// `hedgedoc create` in text: what was (or would be) created, and links
+/// HedgeDoc cannot follow.
+#[cfg(feature = "web")]
+fn print_created(report: &vulcan_app::hedgedoc::notes::CreateNoteReport) {
+    match &report.note_url {
+        Some(url) => println!("created {url} and bound {} to it", report.path),
+        None => println!(
+            "would create a HedgeDoc note on {} from {} and bind it with `{}`",
+            report.server_url, report.path, report.property
+        ),
+    }
+    for warning in &report.warnings {
+        eprintln!("warning: {warning}");
+    }
+}
+
 #[cfg(not(feature = "web"))]
 pub(crate) fn handle_hedgedoc_command(
     _cli: &Cli,
@@ -78,13 +94,7 @@ pub(crate) fn handle_hedgedoc_command(
             if cli.output == OutputFormat::Json {
                 return print_json(&report);
             }
-            match &report.note_url {
-                Some(url) => println!("created {url} and bound {} to it", report.path),
-                None => println!(
-                    "would create a HedgeDoc note on {} from {} and bind it with `{}`",
-                    report.server_url, report.path, report.property
-                ),
-            }
+            print_created(&report);
             Ok(())
         }
         HedgedocCommand::Open {

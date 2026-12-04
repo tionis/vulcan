@@ -2,13 +2,16 @@
 //! vault note and bind it, and find the HedgeDoc note a vault note is bound
 //! to.
 
-use super::state::{load_state, save_state, store_base, Mapping, RouteState};
+use super::state::{load_state, save_state, RouteState};
 use super::{HedgeDocApi, HedgeDocClient, DEFAULT_PROPERTY};
 use crate::AppError;
 use hedgesync_core::note_ref::{split_frontmatter, NoteRef};
 use serde::Serialize;
 use std::path::Path;
-use vulcan_core::config::{HedgeDocProfileConfig, IntegrationConnectorConfig, VaultConfig};
+use vulcan_core::config::{
+    HedgeDocLinksConfig, HedgeDocProfileConfig, HedgeDocRemoteMetadataConfig,
+    IntegrationConnectorConfig, VaultConfig,
+};
 use vulcan_core::paths::secure_read;
 use vulcan_core::permissions::PermissionGuard;
 use vulcan_core::VaultPaths;
@@ -17,6 +20,8 @@ use vulcan_core::VaultPaths;
 /// command works with.
 #[derive(Debug)]
 pub struct HedgeDocTarget<'a> {
+    /// The vault's configuration, for link translation.
+    pub config: &'a VaultConfig,
     pub route: Option<&'a str>,
     pub profile_name: &'a str,
     pub profile: &'a HedgeDocProfileConfig,
@@ -91,6 +96,7 @@ pub fn resolve_target<'a>(
             })
         })?;
     Ok(HedgeDocTarget {
+        config,
         route,
         profile_name,
         profile,
@@ -202,6 +208,10 @@ pub struct CreateNoteReport {
     pub dry_run: bool,
     /// The files written (the bound note), for auto-commit.
     pub changed_paths: Vec<String>,
+    /// Links HedgeDoc cannot follow, shown there as their labels (with
+    /// `links = "translate"`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// Resolves and reads the note `create` publishes, refusing a bound one;
@@ -261,9 +271,75 @@ fn route_state(
     Ok(Some(state))
 }
 
+/// A note's body as the profile's routes write it to HedgeDoc.
+struct RemoteForm {
+    /// With `links = "translate"`: both forms and their spans.
+    rendering: Option<hedgesync_core::translate::Rendering>,
+    /// Links HedgeDoc cannot follow.
+    warnings: Vec<String>,
+    /// With `remote_metadata = "managed"`: the generated block's contents.
+    managed: Option<super::metadata::ManagedMetadata>,
+    /// The whole text for HedgeDoc.
+    text: String,
+}
+
+/// Renders `body` (of the note `note`, whose file begins with `head`) as
+/// the target profile's routes would write it.
+fn remote_form(
+    paths: &VaultPaths,
+    target: &HedgeDocTarget<'_>,
+    client: &HedgeDocClient,
+    permissions: Option<&str>,
+    note: &str,
+    head: &str,
+    body: &str,
+) -> Result<RemoteForm, AppError> {
+    let mut warnings = Vec::new();
+    let rendering = if target.profile.links == Some(HedgeDocLinksConfig::Translate) {
+        let guard = crate::integrations::run::permission_guard(paths, permissions)?;
+        let links = super::links::LinkContext::new(
+            paths,
+            target.config,
+            Some(&guard.read_filter()),
+            target.property,
+            target.route.unwrap_or_default(),
+            &target.server_url,
+            client.header_style()?,
+        )?;
+        let (rendering, found) = links.render(note, head, body);
+        warnings = found;
+        Some(rendering)
+    } else {
+        None
+    };
+    let remote_body = rendering
+        .as_ref()
+        .map_or(body, |rendering| rendering.remote());
+    let managed = (target.profile.remote_metadata == Some(HedgeDocRemoteMetadataConfig::Managed))
+        .then(|| super::metadata::ManagedMetadata {
+            tags: super::metadata::vault_tags(head),
+            title: super::metadata::title_for(note, body),
+            keys: serde_json::Map::new(),
+        });
+    let block = managed.as_ref().map_or_else(String::new, |managed| {
+        super::metadata::render(managed.title.as_deref(), &managed.tags, &managed.keys)
+    });
+    let text = format!("{block}{remote_body}");
+    Ok(RemoteForm {
+        rendering,
+        warnings,
+        managed,
+        text,
+    })
+}
+
 /// Creates a HedgeDoc note holding `note`'s body and binds the vault note
-/// to it with the full-URL form. With a route, the route's state records the
-/// pair as in sync, so the route's next run has nothing to do for it.
+/// to it with the full-URL form. The body goes to HedgeDoc as the profile's
+/// routes would write it: links rendered under `links = "translate"`, a
+/// generated metadata block first under `remote_metadata = "managed"`, and
+/// the profile's `create_permission` unless `permission` is given. With a
+/// route, the route's state records the pair as in sync, so the route's
+/// next run has nothing to do for it.
 ///
 /// # Errors
 ///
@@ -280,6 +356,7 @@ pub fn create_note(
     let (path, markdown) = unbound_note(paths, target, request, permissions)?;
     let note = path.as_str();
     let (_, body) = split_frontmatter(&markdown);
+    let head = &markdown[..markdown.len() - body.len()];
     let mut report = CreateNoteReport {
         path: note.to_string(),
         server_url: target.server_url.clone(),
@@ -288,6 +365,7 @@ pub fn create_note(
         route: target.route.map(str::to_string),
         dry_run: request.dry_run,
         changed_paths: Vec::new(),
+        warnings: Vec::new(),
     };
     // Plan the binding before HedgeDoc has the note, so a note the property
     // write cannot handle fails here and leaves no orphaned HedgeDoc note.
@@ -300,6 +378,20 @@ pub fn create_note(
         true,
         permissions,
     )?;
+    let client = HedgeDocClient::for_profile(&target.server_url, target.profile, None)?;
+    let RemoteForm {
+        rendering,
+        warnings,
+        managed,
+        text,
+    } = remote_form(paths, target, &client, permissions, note, head, body)?;
+    report.warnings = warnings;
+    let remote_body = rendering
+        .as_ref()
+        .map_or(body, |rendering| rendering.remote());
+    let permission = request
+        .permission
+        .or(target.profile.create_permission.as_deref());
     if request.dry_run {
         return Ok(report);
     }
@@ -310,9 +402,8 @@ pub fn create_note(
         .map(|route| crate::integrations::lock_route(paths, route))
         .transpose()?;
     let state = route_state(paths, target)?;
-    let client = HedgeDocClient::for_profile(&target.server_url, target.profile, None)?;
     let note_id = client
-        .create(body, request.alias, request.permission)
+        .create(&text, request.alias, permission)
         .map_err(|error| match (request.alias, error.code()) {
             (Some(alias), Some("remote_forbidden")) => crate::remote_error::RemoteErrorKind::Forbidden.error(format!(
                 "{} (creating a note named `{alias}` needs a server with FreeURL enabled, and signing in unless it allows anonymous notes)",
@@ -346,19 +437,17 @@ pub fn create_note(
     .map_err(orphaned)?;
     report.changed_paths = written.files.iter().map(|file| file.path.clone()).collect();
     if let (Some(route), Some(mut state)) = (target.route, state) {
-        let base = store_base(paths, route, body).map_err(orphaned)?;
-        state.notes.insert(
-            url.clone(),
-            Mapping {
-                local_path: note.to_string(),
-                public_id: identity.public_id,
-                created: identity.created,
-                base,
-                remote_base: None,
-                spans: Vec::new(),
-                metadata: None,
-            },
-        );
+        let agreed = super::Agreed {
+            base: body.to_string(),
+            remote: remote_body.to_string(),
+            spans: rendering
+                .as_ref()
+                .map_or_else(Vec::new, |rendering| rendering.spans().to_vec()),
+            metadata: managed,
+        };
+        let mapping = super::record_mapping(paths, route, note.to_string(), identity, agreed)
+            .map_err(orphaned)?;
+        state.notes.insert(url.clone(), mapping);
         save_state(paths, route, &state).map_err(orphaned)?;
     }
     report.note_url = Some(url);
@@ -558,5 +647,106 @@ mod tests {
         )
         .unwrap_err();
         assert!(bad.to_string().contains("not a HedgeDoc permission"));
+    }
+
+    #[test]
+    fn created_notes_follow_the_profiles_translation_and_metadata() {
+        let server = TestServer::start_with(hedgesync_testserver::Config {
+            free_url: false,
+            allow_anonymous: true,
+        });
+        server.add_note("notes", "# Notes\n");
+        let url = super::super::profile_server_url(server.url()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path());
+        vulcan_core::initialize_vulcan_dir(&paths).unwrap();
+        std::fs::write(
+            dir.path().join("Notes.md"),
+            format!("---\nhedgedoc: {url}/notes\n---\n# Notes\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("Plan.md"),
+            "---\ntags: [x]\n---\nSee [[Notes]] and [[Missing]].\n",
+        )
+        .unwrap();
+        vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Full).unwrap();
+        let mut config = config(&url, true);
+        let profile = config
+            .integrations
+            .hedgedoc
+            .profiles
+            .get_mut("pad")
+            .unwrap();
+        profile.links = Some(HedgeDocLinksConfig::Translate);
+        profile.remote_metadata = Some(HedgeDocRemoteMetadataConfig::Managed);
+        let target = resolve_target(&config, Some("pad"), None).unwrap();
+        let report = create_note(
+            &paths,
+            &target,
+            &CreateNoteRequest {
+                note: "Plan.md",
+                alias: None,
+                permission: None,
+                permissions: None,
+                dry_run: false,
+            },
+        )
+        .unwrap();
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("[[Missing]]")),
+            "{:?}",
+            report.warnings
+        );
+        let note_url = report.note_url.unwrap();
+        let client = HedgeDocClient::for_profile(&url, target.profile, None).unwrap();
+        assert_eq!(
+            client
+                .download(note_url.rsplit('/').next().unwrap())
+                .unwrap(),
+            format!("---\ntitle: Plan\ntags:\n- x\n---\nSee [Notes]({url}/notes) and Missing.\n")
+        );
+
+        // The route's next run finds the pair in sync.
+        let candidates = ["Notes.md".to_string(), "Plan.md".to_string()];
+        let report = super::super::run_route(
+            &paths,
+            &client,
+            &super::super::HedgeDocRouteRequest {
+                route: "pad",
+                server_url: &url,
+                property: "hedgedoc",
+                direction: super::super::HedgeDocDirection::Mirror,
+                authority: super::super::HedgeDocAuthority::Review,
+                candidates: &candidates,
+                max_notes: 10,
+                max_content_bytes: 1_000_000,
+                max_changes: None,
+                import: None,
+                links: Some(super::super::HedgeDocLinks {
+                    config: &config,
+                    filter: None,
+                }),
+                create: None,
+                managed_metadata: true,
+                dry_run: false,
+            },
+            &|_| Ok(()),
+        )
+        .unwrap();
+        let plan = report
+            .actions
+            .iter()
+            .find(|action| action.path == "Plan.md")
+            .unwrap();
+        assert_eq!(
+            plan.kind,
+            super::super::HedgeDocActionKind::Unchanged,
+            "{:?}",
+            report.actions
+        );
     }
 }
