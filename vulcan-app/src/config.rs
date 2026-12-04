@@ -1700,6 +1700,22 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
         &["verbatim", "translate"],
     );
     push(
+        "integrations.hedgedoc.profiles.<name>.create_unbound",
+        ConfigValueKind::Boolean,
+        ConfigTargetSupport::SharedAndLocal,
+        Some("vulcan config set"),
+        Some(TomlValue::Boolean(false)),
+        &[],
+    );
+    push(
+        "integrations.hedgedoc.profiles.<name>.create_permission",
+        ConfigValueKind::Enum,
+        ConfigTargetSupport::SharedAndLocal,
+        Some("vulcan config set"),
+        Some(TomlValue::String("private".to_string())),
+        &hedgesync_core::session::PERMISSIONS,
+    );
+    push(
         "site.profiles.<name>",
         ConfigValueKind::Object,
         ConfigTargetSupport::SharedAndLocal,

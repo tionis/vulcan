@@ -1378,6 +1378,27 @@ fn validate_hedgedoc_route(
             "`local_root` must be a non-internal relative vault directory",
         );
     }
+    validate_hedgedoc_counterparts(profile, name, route, diagnostics);
+    if profile.import_tags.iter().any(|tag| tag.trim().is_empty()) {
+        error(
+            diagnostics,
+            name,
+            "profile.import_tags",
+            "`import_tags` must not contain blank tags",
+        );
+    }
+    true
+}
+
+/// The rules for routes that bring in or create notes: imports need a
+/// pulling route with a folder, creations a pushing route with a narrower
+/// selection than the whole vault, and a HedgeDoc permission.
+fn validate_hedgedoc_counterparts(
+    profile: &vulcan_core::config::HedgeDocProfileConfig,
+    name: &str,
+    route: &IntegrationRouteConfig,
+    diagnostics: &mut Vec<RouteDiagnostic>,
+) {
     if profile.import_history == Some(true) {
         if !route.direction.pulls() {
             error(
@@ -1395,15 +1416,38 @@ fn validate_hedgedoc_route(
             );
         }
     }
-    if profile.import_tags.iter().any(|tag| tag.trim().is_empty()) {
+    if profile.create_unbound == Some(true) {
+        if !route.direction.pushes() {
+            error(
+                diagnostics,
+                name,
+                "profile.create_unbound",
+                "`create_unbound` creates HedgeDoc notes from vault notes, so it needs a push or mirror route",
+            );
+        } else if route.local_root.is_none() && profile.query.is_none() {
+            error(
+                diagnostics,
+                name,
+                "profile.create_unbound",
+                "`create_unbound` publishes every note the route selects, so it needs a `local_root` or a `query` to select them",
+            );
+        }
+    }
+    if profile
+        .create_permission
+        .as_deref()
+        .is_some_and(|permission| !hedgesync_core::session::PERMISSIONS.contains(&permission))
+    {
         error(
             diagnostics,
             name,
-            "profile.import_tags",
-            "`import_tags` must not contain blank tags",
+            "profile.create_permission",
+            format!(
+                "`create_permission` must be a HedgeDoc permission: {}",
+                hedgesync_core::session::PERMISSIONS.join(", ")
+            ),
         );
     }
-    true
 }
 
 /// What a folder route's profile chooses, whichever connector it is for.
@@ -2513,6 +2557,54 @@ mod tests {
         let route = config.integrations.routes.get_mut("pad").unwrap();
         route.direction = IntegrationRouteDirectionConfig::Mirror;
         assert!(validate_routes(&config).valid);
+    }
+
+    #[test]
+    fn hedgedoc_creations_need_a_pushing_route_a_selection_and_a_permission() {
+        let mut config = VaultConfig::default();
+        config.integrations.hedgedoc.profiles.insert(
+            "pad".into(),
+            vulcan_core::config::HedgeDocProfileConfig {
+                server_url: Some("https://md.example/".into()),
+                create_unbound: Some(true),
+                create_permission: Some("secret".into()),
+                ..Default::default()
+            },
+        );
+        let mut route = route("Wiki");
+        route.connector = IntegrationConnectorConfig::HedgeDoc;
+        route.profile = "pad".into();
+        route.direction = IntegrationRouteDirectionConfig::Mirror;
+        route.authority = IntegrationRouteAuthorityConfig::Review;
+        route.remote_roots.clear();
+        route.local_root = None;
+        config.integrations.routes.insert("pad".into(), route);
+        assert_eq!(
+            fields(&validate_routes(&config)),
+            ["profile.create_unbound", "profile.create_permission"]
+        );
+        let route = config.integrations.routes.get_mut("pad").unwrap();
+        route.direction = IntegrationRouteDirectionConfig::Pull;
+        route.local_root = Some(PathBuf::from("Shared"));
+        let profile = config
+            .integrations
+            .hedgedoc
+            .profiles
+            .get_mut("pad")
+            .unwrap();
+        profile.create_permission = Some("limited".into());
+        assert_eq!(
+            fields(&validate_routes(&config)),
+            ["profile.create_unbound"]
+        );
+        let route = config.integrations.routes.get_mut("pad").unwrap();
+        route.direction = IntegrationRouteDirectionConfig::Push;
+        route.authority = IntegrationRouteAuthorityConfig::Local;
+        assert!(
+            validate_routes(&config).valid,
+            "{:?}",
+            validate_routes(&config)
+        );
     }
 
     #[test]

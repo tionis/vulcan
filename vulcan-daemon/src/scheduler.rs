@@ -338,11 +338,12 @@ fn per_note_connector_summary(report: &vulcan_app::integrations::run::RouteRunRe
     if let Some(hedgedoc) = &report.hedgedoc {
         let _ = write!(
             summary,
-            ": HedgeDoc {} pulled, {} pushed, {} merged, {} imported, {} conflict(s){}",
+            ": HedgeDoc {} pulled, {} pushed, {} merged, {} imported, {} created, {} conflict(s){}",
             hedgedoc.pulled,
             hedgedoc.pushed,
             hedgedoc.merged,
             hedgedoc.imported,
+            hedgedoc.created,
             hedgedoc.conflicts,
             planned(hedgedoc.applied)
         );

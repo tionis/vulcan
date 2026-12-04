@@ -1615,12 +1615,13 @@ fn run_hedgedoc_route(
         .or(route.permissions.as_deref())
         .or(profile.permissions.as_deref());
     let guard = permission_guard(paths, permissions)?;
+    let creates = profile.create_unbound == Some(true) && route.direction.pushes();
     let candidates = hedgedoc_candidates(
         paths,
         name,
         route,
         profile.query.as_deref(),
-        property,
+        (!creates).then_some(property),
         &guard,
     )?;
     // Validation requires a local_root and a pulling direction for imports.
@@ -1693,6 +1694,9 @@ fn run_hedgedoc_route(
                     tags: &profile.import_tags,
                 }),
             links,
+            create: creates.then(|| crate::hedgedoc::HedgeDocCreate {
+                permission: Some(profile.create_permission.as_deref().unwrap_or("private")),
+            }),
             dry_run: request.dry_run,
         },
         &|path| guard.check_write_path(path).map_err(AppError::operation),
@@ -1710,10 +1714,17 @@ fn run_hedgedoc_route(
             .map_err(AppError::operation)?;
     }
     if hedgedoc.conflicts > 0 {
-        report.stopped = Some(format!(
-            "HedgeDoc route stopped with {} conflict(s); nothing was written",
-            hedgedoc.conflicts
-        ));
+        report.stopped = Some(if hedgedoc.counterparts_written {
+            format!(
+                "HedgeDoc route stopped with {} conflict(s); new notes were imported or created, no bound note was written",
+                hedgedoc.conflicts
+            )
+        } else {
+            format!(
+                "HedgeDoc route stopped with {} conflict(s); nothing was written",
+                hedgedoc.conflicts
+            )
+        });
     } else if hedgedoc.unavailable > 0 {
         report.stopped = Some(format!(
             "{} bound HedgeDoc note(s) could not be read; the others were synced",
@@ -1725,14 +1736,15 @@ fn run_hedgedoc_route(
 }
 
 /// The vault notes a HedgeDoc route considers: the profile's query, or the
-/// notes under `local_root` (the whole vault without one) that set the
-/// binding property, as the permission profile may read them.
+/// notes under `local_root` (the whole vault without one), as the
+/// permission profile may read them; only those that set the binding
+/// `property` when one is given.
 fn hedgedoc_candidates(
     paths: &VaultPaths,
     name: &str,
     route: &IntegrationRouteConfig,
     query: Option<&str>,
-    property: &str,
+    property: Option<&str>,
     guard: &ProfilePermissionGuard,
 ) -> Result<Vec<String>, AppError> {
     vulcan_core::scan_vault(paths, vulcan_core::ScanMode::Incremental)
@@ -1745,10 +1757,11 @@ fn hedgedoc_candidates(
         .filter(|root| !root.is_empty() && root != ".");
     let default_query = {
         let mut predicates = Vec::new();
-        if property
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-        {
+        if let Some(property) = property.filter(|property| {
+            property
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        }) {
             predicates.push(format!("{property} != null"));
         }
         if let Some(root) = &root {

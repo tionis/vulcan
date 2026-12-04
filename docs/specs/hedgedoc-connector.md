@@ -190,8 +190,8 @@ older file back.
 ## Vault sync: links, attachments, metadata
 
 **Status:** Proposed 2026-12-03, agreed in outline with Eric. Link translation (`links =
-"translate"`) and the session refusal are implemented (2026-12-03); managed metadata,
-`create_unbound`, the run order, and attachments are not yet. Extends the
+"translate"`) and the session refusal are implemented (2026-12-03), and so are `create_unbound`
+and the run order (2026-12-04); managed metadata and attachments are not yet. Extends the
 bound-note routes above from syncing note bodies verbatim to syncing a vault folder with
 HedgeDoc in both directions. Links between notes and to attachments are rewritten to their
 counterparts on each side, attachments travel along, and titles and tags are kept right on the
@@ -223,6 +223,17 @@ A run therefore goes in a fixed order:
 
 Notes outside the route are never created remotely as a side effect of being linked to. That
 would publish notes nobody chose to share.
+
+As implemented (2026-12-04): `create_unbound` and `create_permission` sit on the HedgeDoc profile
+beside `import_history`. Validation requires a push or mirror route and a `local_root` or profile
+`query`, so the whole vault is never published by default. With `create_unbound` the route's
+candidates are every note of its selection, not only those setting the property. When a plan
+has imports or creations and no conflict, they are carried out first. Then the bound notes are
+planned afresh against an updated index, so links to the new notes render in the same run, and
+the report merges both passes. A created note is saved in route state before its binding is
+written. An unbound note the state still records is bound again (a `create` action naming the
+existing URL), not created twice. As a result, a binding removed by hand comes back while the
+note stays in the selection.
 
 ### Two forms of one body
 

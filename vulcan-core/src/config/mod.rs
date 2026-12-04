@@ -2874,6 +2874,16 @@ pub struct HedgeDocProfileConfig {
     /// vault links.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub links: Option<HedgeDocLinksConfig>,
+    /// Whether push and mirror routes create a HedgeDoc note for every
+    /// note in their selection that no binding names yet, and bind it.
+    /// Defaults to `false`; the route needs a `local_root` or a `query`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create_unbound: Option<bool>,
+    /// The HedgeDoc permission notes `create_unbound` creates get, such as
+    /// `private` (the default) or `limited`; setting one needs a signed-in
+    /// session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create_permission: Option<String>,
 }
 
 /// `integrations.hedgedoc.profiles.<name>.links`.

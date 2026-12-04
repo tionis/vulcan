@@ -475,6 +475,7 @@ mod tests {
                 max_changes: None,
                 import: None,
                 links: None,
+                create: None,
                 dry_run: false,
             },
             &|_| Ok(()),

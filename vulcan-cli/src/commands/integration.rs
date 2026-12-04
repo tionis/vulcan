@@ -517,6 +517,7 @@ pub(crate) fn render_hedgedoc_route(
             Kind::Skipped => ("skip", "skipped"),
             Kind::Forget => ("forget", "forgot"),
             Kind::Import => ("import", "imported"),
+            Kind::Create => ("create", "created"),
         };
         let label = match action.kind {
             Kind::Conflict | Kind::Unavailable => palette.red(verb),
@@ -537,13 +538,14 @@ pub(crate) fn render_hedgedoc_route(
     }
     let _ = writeln!(
         out,
-        "HedgeDoc at {}: {} bound note(s), {} pulled, {} pushed, {} merged, {} imported, {} conflict(s), {} unavailable, {} skipped{}",
+        "HedgeDoc at {}: {} bound note(s), {} pulled, {} pushed, {} merged, {} imported, {} created, {} conflict(s), {} unavailable, {} skipped{}",
         report.server_url,
         report.bound,
         report.pulled,
         report.pushed,
         report.merged,
         report.imported,
+        report.created,
         report.conflicts,
         report.unavailable,
         report.skipped,

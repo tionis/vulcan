@@ -1256,6 +1256,14 @@ Named connector profiles and external-content routes: topology, authority, confl
   Edit `integrations.hedgedoc.profiles.<name>.cookie_store` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.hedgedoc.profiles.<name>.cookie_store <value>`
+- `integrations.hedgedoc.profiles.<name>.create_permission` — type: `enum`; target: `shared|local|device`; default: `private`; values: `freely`, `editable`, `limited`, `locked`, `protected`, `private`
+  Edit `integrations.hedgedoc.profiles.<name>.create_permission` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.hedgedoc.profiles.<name>.create_permission <value>`
+- `integrations.hedgedoc.profiles.<name>.create_unbound` — type: `boolean`; target: `shared|local|device`; default: `false`
+  Edit `integrations.hedgedoc.profiles.<name>.create_unbound` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.hedgedoc.profiles.<name>.create_unbound <value>`
 - `integrations.hedgedoc.profiles.<name>.import_history` — type: `boolean`; target: `shared|local|device`; default: `false`
   Edit `integrations.hedgedoc.profiles.<name>.import_history` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Preferred command: `vulcan config set`

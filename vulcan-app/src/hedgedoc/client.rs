@@ -157,6 +157,10 @@ impl HedgeDocApi for HedgeDocClient {
         Ok(written)
     }
 
+    fn create_note(&self, text: &str, permission: Option<&str>) -> Result<String, AppError> {
+        self.create(text, None, permission)
+    }
+
     fn header_style(&self) -> Result<hedgesync_core::markdown::HeaderStyle, AppError> {
         let config = self
             .client
@@ -218,6 +222,7 @@ mod tests {
                 max_changes: None,
                 import: None,
                 links: None,
+                create: None,
                 dry_run: false,
             },
             &|_| Ok(()),
@@ -298,6 +303,7 @@ mod tests {
                         config: &config,
                         filter: None,
                     }),
+                    create: None,
                     dry_run: false,
                 },
                 &|_| Ok(()),
@@ -407,6 +413,7 @@ mod tests {
                     tags: &[],
                 }),
                 links: None,
+                create: None,
                 dry_run: false,
             },
             &|_| Ok(()),
@@ -424,5 +431,71 @@ mod tests {
             anonymous.history().unwrap_err().code(),
             Some("remote_unauthorized")
         );
+    }
+
+    #[test]
+    fn signed_in_routes_create_private_notes_for_unbound_notes() {
+        let server = TestServer::start();
+        server.sign_in("good", "u1");
+        let url = hedgesync_core::note_ref::normalize_server_url(server.url()).unwrap();
+        let variable = "VULCAN_TEST_HEDGEDOC_COOKIE_CREATE";
+        std::env::set_var(variable, "connect.sid=good");
+        let client = HedgeDocClient::for_profile(
+            &url,
+            &HedgeDocProfileConfig {
+                cookie_env: Some(variable.to_string()),
+                ..profile()
+            },
+            None,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path());
+        std::fs::create_dir_all(paths.vulcan_dir()).unwrap();
+        std::fs::write(dir.path().join("Plan.md"), "# Plan\n").unwrap();
+        let run = || {
+            run_route(
+                &paths,
+                &client,
+                &HedgeDocRouteRequest {
+                    route: "pad",
+                    server_url: &url,
+                    property: "hedgedoc",
+                    direction: HedgeDocDirection::Push,
+                    authority: HedgeDocAuthority::Local,
+                    candidates: &["Plan.md".to_string()],
+                    max_notes: 10,
+                    max_content_bytes: 1_000_000,
+                    max_changes: None,
+                    import: None,
+                    links: None,
+                    create: Some(crate::hedgedoc::HedgeDocCreate {
+                        permission: Some("private"),
+                    }),
+                    dry_run: false,
+                },
+                &|_| Ok(()),
+            )
+            .expect("route run")
+        };
+        let report = run();
+        assert_eq!(report.created, 1, "{:?}", report.actions);
+        let note_url = report.actions[0].note_url.clone().unwrap();
+        let note_id = note_url.rsplit('/').next().unwrap();
+        assert_eq!(client.download(note_id).unwrap(), "# Plan\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Plan.md")).unwrap(),
+            format!("---\nhedgedoc: {note_url}\n---\n# Plan\n")
+        );
+        let anonymous = HedgeDocClient::for_profile(&url, &profile(), None).unwrap();
+        assert_eq!(
+            anonymous.identity(note_id).unwrap_err().code(),
+            Some("remote_forbidden"),
+            "the new note is private"
+        );
+        assert!(run()
+            .actions
+            .iter()
+            .all(|action| action.kind == HedgeDocActionKind::Unchanged));
     }
 }

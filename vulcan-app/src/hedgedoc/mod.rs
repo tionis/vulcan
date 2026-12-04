@@ -122,6 +122,13 @@ pub trait HedgeDocApi {
     ///
     /// On remote failures.
     fn history(&self) -> Result<Vec<HistoryNote>, AppError>;
+    /// Creates a HedgeDoc note holding `text`, with `permission` set when
+    /// given (which needs a signed-in session); returns its note ID.
+    ///
+    /// # Errors
+    ///
+    /// On remote failures.
+    fn create_note(&self, text: &str, permission: Option<&str>) -> Result<String, AppError>;
     /// How the server makes heading ids (`linkifyHeaderStyle` in its
     /// `/config`), for heading links under `links = "translate"`.
     ///
@@ -179,7 +186,17 @@ pub struct HedgeDocRouteRequest<'a> {
     /// Translates links (`links = "translate"`); bodies sync verbatim
     /// without.
     pub links: Option<HedgeDocLinks<'a>>,
+    /// Creates HedgeDoc notes for candidates no binding names yet
+    /// (`create_unbound`); pushing routes only.
+    pub create: Option<HedgeDocCreate<'a>>,
     pub dry_run: bool,
+}
+
+/// How a route creates HedgeDoc notes for unbound notes.
+#[derive(Debug, Clone, Copy)]
+pub struct HedgeDocCreate<'a> {
+    /// The new notes' HedgeDoc permission; the server's default when unset.
+    pub permission: Option<&'a str>,
 }
 
 /// What translating links needs from the vault.
@@ -223,6 +240,8 @@ pub enum HedgeDocActionKind {
     Forget,
     /// A history note no note binds yet becomes a new bound note.
     Import,
+    /// A note no binding names gets a new HedgeDoc note and is bound to it.
+    Create,
 }
 
 /// What a route does, or did, for one bound note.
@@ -251,9 +270,14 @@ pub struct HedgeDocRouteReport {
     pub pushed: usize,
     pub merged: usize,
     pub imported: usize,
+    pub created: usize,
     pub conflicts: usize,
     pub unavailable: usize,
     pub skipped: usize,
+    /// Whether imports and creations were carried out, even though the
+    /// bound notes then stopped at a conflict.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub counterparts_written: bool,
     pub actions: Vec<HedgeDocAction>,
 }
 
@@ -261,33 +285,29 @@ impl HedgeDocRouteReport {
     /// Vault paths whose files the run wrote.
     #[must_use]
     pub fn changed_paths(&self) -> Vec<String> {
-        if !self.applied {
-            return Vec::new();
-        }
         self.actions
             .iter()
-            .filter(|action| {
-                matches!(
-                    action.kind,
-                    HedgeDocActionKind::Pull
-                        | HedgeDocActionKind::Merge
-                        | HedgeDocActionKind::Import
-                )
+            .filter(|action| match action.kind {
+                HedgeDocActionKind::Pull | HedgeDocActionKind::Merge => self.applied,
+                HedgeDocActionKind::Import | HedgeDocActionKind::Create => {
+                    self.applied || self.counterparts_written
+                }
+                _ => false,
             })
             .map(|action| action.path.clone())
             .collect()
     }
 
-    /// Notes written into the vault.
+    /// Notes written into the vault, a new binding included.
     #[must_use]
     pub const fn local_changes(&self) -> usize {
-        self.pulled + self.merged + self.imported
+        self.pulled + self.merged + self.imported + self.created
     }
 
-    /// Notes written to HedgeDoc.
+    /// Notes written to HedgeDoc, new ones included.
     #[must_use]
     pub const fn remote_changes(&self) -> usize {
-        self.pushed + self.merged
+        self.pushed + self.merged + self.created
     }
 
     fn count(&mut self) {
@@ -301,6 +321,7 @@ impl HedgeDocRouteReport {
         self.pushed = count(HedgeDocActionKind::Push);
         self.merged = count(HedgeDocActionKind::Merge);
         self.imported = count(HedgeDocActionKind::Import);
+        self.created = count(HedgeDocActionKind::Create);
         self.conflicts = count(HedgeDocActionKind::Conflict);
         self.unavailable = count(HedgeDocActionKind::Unavailable);
         self.skipped = count(HedgeDocActionKind::Skipped);
@@ -500,13 +521,23 @@ fn action(
     }
 }
 
-/// Finds the bound notes among `candidates`, recording skipped bindings.
+/// A note in the route's selection that no binding names.
+struct UnboundNote {
+    path: String,
+    head: String,
+    body: String,
+}
+
+/// Finds the bound notes among `candidates`, recording skipped bindings,
+/// and the unbound ones when the route creates HedgeDoc notes for them.
 fn bound_notes(
     paths: &VaultPaths,
     request: &HedgeDocRouteRequest<'_>,
     actions: &mut Vec<HedgeDocAction>,
-) -> Result<Vec<BoundNote>, AppError> {
+) -> Result<(Vec<BoundNote>, Vec<UnboundNote>), AppError> {
+    let creates = request.create.is_some() && request.direction.pushes();
     let mut notes = Vec::new();
+    let mut unbound = Vec::new();
     let candidates = request.candidates.iter().collect::<BTreeSet<_>>();
     for path in candidates {
         let bytes = match secure_read(paths.vault_root(), Path::new(path)) {
@@ -528,7 +559,17 @@ fn bound_notes(
             request.server_url,
         ) {
             Ok(Some(note)) => note,
-            Ok(None) => continue,
+            Ok(None) => {
+                if creates {
+                    let (_, body) = split_frontmatter(&markdown);
+                    unbound.push(UnboundNote {
+                        path: path.clone(),
+                        head: markdown[..markdown.len() - body.len()].to_string(),
+                        body: body.to_string(),
+                    });
+                }
+                continue;
+            }
             Err(message) => {
                 actions.push(action(
                     path,
@@ -577,7 +618,7 @@ fn bound_notes(
             note,
         });
     }
-    Ok(notes)
+    Ok((notes, unbound))
 }
 
 /// Plans and, unless the request is a dry run or the plan has conflicts,
@@ -608,8 +649,22 @@ pub fn run_route(
         ));
     }
     let mut actions = Vec::new();
-    let notes = bound_notes(paths, request, &mut actions)?;
-    let links = match request.links {
+    // What imports and creations report, kept apart: they are carried out
+    // first, and the bound notes are then planned again.
+    let mut counterpart_actions = Vec::new();
+    let (notes, unbound) = bound_notes(paths, request, &mut actions)?;
+    let bound_now = notes
+        .iter()
+        .map(|note| note.note.url())
+        .collect::<BTreeSet<_>>();
+    let creations = plan_creations(
+        request,
+        &state,
+        &bound_now,
+        unbound,
+        &mut counterpart_actions,
+    );
+    let mut links = match request.links {
         Some(links) => Some(LinkContext::new(
             paths,
             links.config,
@@ -621,11 +676,16 @@ pub fn run_route(
         )?),
         None => None,
     };
-    if notes.len() > request.max_notes {
+    if notes.len() + creations.len() > request.max_notes {
+        let unbound = if creations.is_empty() {
+            String::new()
+        } else {
+            format!(" and {} unbound notes to create", creations.len())
+        };
         return Err(AppError::operation_with_code(
             "work_budget_exceeded",
             format!(
-                "the route selects {} bound notes, more than its `max_documents = {}`; nothing was changed",
+                "the route selects {} bound notes{unbound}, more than its `max_documents = {}`; nothing was changed",
                 notes.len(),
                 request.max_notes
             ),
@@ -685,10 +745,14 @@ pub fn run_route(
         .iter()
         .map(|note| note.note.url())
         .collect::<BTreeSet<_>>();
+    let rebound = creations
+        .iter()
+        .filter_map(|create| create.existing.as_ref())
+        .collect::<BTreeSet<_>>();
     let forgotten = state
         .notes
         .iter()
-        .filter(|(url, _)| !bound_urls.contains(*url))
+        .filter(|(url, _)| !bound_urls.contains(*url) && !rebound.contains(url))
         .map(|(url, mapping)| (url.clone(), mapping.local_path.clone()))
         .collect::<Vec<_>>();
     for (url, path) in &forgotten {
@@ -707,11 +771,12 @@ pub fn run_route(
             import,
             &notes,
             &known,
-            links.as_ref(),
-            &mut actions,
+            links.as_mut(),
+            &mut counterpart_actions,
         )?,
         None => Vec::new(),
     };
+    actions.extend(counterpart_actions.iter().cloned());
     let mut report = HedgeDocRouteReport {
         route: request.route.to_string(),
         server_url: request.server_url.to_string(),
@@ -722,9 +787,11 @@ pub fn run_route(
         pushed: 0,
         merged: 0,
         imported: 0,
+        created: 0,
         conflicts: 0,
         unavailable: 0,
         skipped: 0,
+        counterparts_written: false,
         actions,
     };
     report.count();
@@ -747,6 +814,26 @@ pub fn run_route(
     }
     for import in &imports {
         authorize_write(&import.path)?;
+    }
+    for create in &creations {
+        authorize_write(&create.path)?;
+    }
+    if !imports.is_empty() || !creations.is_empty() {
+        let created = write_counterparts(
+            paths,
+            api,
+            request,
+            &mut state,
+            imports,
+            creations,
+            links.as_mut(),
+        )?;
+        for entry in &mut counterpart_actions {
+            if entry.kind == HedgeDocActionKind::Create && entry.note_url.is_none() {
+                entry.note_url = created.get(&entry.path).cloned();
+            }
+        }
+        return follow_counterparts(paths, api, request, authorize_write, counterpart_actions);
     }
 
     // Remote writes first: one that finds the note changed becomes a
@@ -791,33 +878,7 @@ pub fn run_route(
             ));
         }
     }
-    for import in &imports {
-        if paths.vault_root().join(&import.path).exists() {
-            return Err(AppError::operation_with_code(
-                "local_changed",
-                format!(
-                    "`{}` appeared while the HedgeDoc route was planned; rerun the route",
-                    import.path
-                ),
-            ));
-        }
-    }
     let mut written = false;
-    for import in imports {
-        let file = format!("{}{}", import.head, import.agreed.base);
-        secure_write(paths.vault_root(), Path::new(&import.path), file.as_bytes()).map_err(
-            |error| AppError::operation(format!("failed to write `{}`: {error}", import.path)),
-        )?;
-        written = true;
-        let mapping = record_mapping(
-            paths,
-            request.route,
-            import.path,
-            import.identity,
-            import.agreed,
-        )?;
-        state.notes.insert(import.url, mapping);
-    }
     for (note, plan) in planned {
         if lost.contains(&note.path) {
             continue;
@@ -928,7 +989,7 @@ fn plan_imports(
     import: HedgeDocImport<'_>,
     notes: &[BoundNote],
     known: &BTreeSet<(String, String)>,
-    links: Option<&LinkContext>,
+    mut links: Option<&mut LinkContext>,
     actions: &mut Vec<HedgeDocAction>,
 ) -> Result<Vec<PlannedImport>, AppError> {
     let bound_ids = notes
@@ -1016,26 +1077,297 @@ fn plan_imports(
             yaml_key(request.property),
             serde_json::Value::String(url.clone())
         );
-        let agreed = match links {
-            Some(links) => {
-                let body = links.unrender(&path, &text, &text);
-                agreed_pair(links, &path, &head, body, text)
-            }
-            None => Agreed {
-                base: text.clone(),
-                remote: text,
-                spans: Vec::new(),
-            },
-        };
+        if let Some(links) = links.as_deref_mut() {
+            links.bind(
+                &path,
+                NoteRef {
+                    server_url: request.server_url.to_string(),
+                    note_id: entry.id.clone(),
+                },
+            );
+        }
         imports.push(PlannedImport {
             path,
             url,
             identity,
             head,
-            agreed,
+            agreed: Agreed {
+                base: text.clone(),
+                remote: text,
+                spans: Vec::new(),
+            },
         });
     }
+    // With every import bound, links between imported notes come back as
+    // vault links too.
+    if let Some(links) = links {
+        for import in &mut imports {
+            let text = std::mem::take(&mut import.agreed.remote);
+            let body = links.unrender(&import.path, &text, &text);
+            import.agreed = agreed_pair(links, &import.path, &import.head, body, text);
+        }
+    }
     Ok(imports)
+}
+
+/// An unbound note the route will create a HedgeDoc note for.
+struct PlannedCreate {
+    path: String,
+    /// The file's bytes before the body.
+    head: String,
+    body: String,
+    /// The HedgeDoc note the state already records for this note, left by
+    /// a run interrupted before it wrote the binding: it is bound, not
+    /// created again.
+    existing: Option<String>,
+}
+
+/// Picks the unbound notes to create HedgeDoc notes for: those within the
+/// size limit, and those the state already records a HedgeDoc note for
+/// that no other note binds now (`bound`).
+fn plan_creations(
+    request: &HedgeDocRouteRequest<'_>,
+    state: &RouteState,
+    bound: &BTreeSet<String>,
+    unbound: Vec<UnboundNote>,
+    actions: &mut Vec<HedgeDocAction>,
+) -> Vec<PlannedCreate> {
+    let limit = usize::try_from(request.max_content_bytes).unwrap_or(usize::MAX);
+    let mut creations = Vec::new();
+    for note in unbound {
+        let existing = state
+            .notes
+            .iter()
+            .find(|(url, mapping)| mapping.local_path == note.path && !bound.contains(*url))
+            .map(|(url, _)| url.clone());
+        if let Some(url) = &existing {
+            actions.push(action(
+                &note.path,
+                Some(url),
+                HedgeDocActionKind::Create,
+                Some("the route's state records this note's HedgeDoc note; its binding is written back"),
+            ));
+        } else if note.body.len() > limit {
+            actions.push(action(
+                &note.path,
+                None,
+                HedgeDocActionKind::Unavailable,
+                Some(&format!(
+                    "larger than the route's `max_content_bytes = {}`; no HedgeDoc note is created",
+                    request.max_content_bytes
+                )),
+            ));
+            continue;
+        } else {
+            actions.push(action(&note.path, None, HedgeDocActionKind::Create, None));
+        }
+        creations.push(PlannedCreate {
+            path: note.path,
+            head: note.head,
+            body: note.body,
+            existing,
+        });
+    }
+    creations
+}
+
+/// Writes a run's imports, then creates its HedgeDoc notes, recording each
+/// pair in the state as soon as both sides exist: a created note is saved
+/// before its binding is written, so a run interrupted in between binds it
+/// on retry instead of creating it again. Returns the new notes' URLs by
+/// vault path.
+///
+/// # Errors
+///
+/// When an import's path was taken meanwhile, on remote failures, and when
+/// a file or the state cannot be written.
+fn write_counterparts(
+    paths: &VaultPaths,
+    api: &dyn HedgeDocApi,
+    request: &HedgeDocRouteRequest<'_>,
+    state: &mut RouteState,
+    imports: Vec<PlannedImport>,
+    creations: Vec<PlannedCreate>,
+    mut links: Option<&mut LinkContext>,
+) -> Result<BTreeMap<String, String>, AppError> {
+    let mut created = BTreeMap::new();
+    if !imports.is_empty() {
+        let _write_lock =
+            vulcan_core::write_lock::acquire_write_lock(paths).map_err(AppError::operation)?;
+        for import in &imports {
+            if paths.vault_root().join(&import.path).exists() {
+                return Err(AppError::operation_with_code(
+                    "local_changed",
+                    format!(
+                        "`{}` appeared while the HedgeDoc route was planned; rerun the route",
+                        import.path
+                    ),
+                ));
+            }
+        }
+        for import in imports {
+            let file = format!("{}{}", import.head, import.agreed.base);
+            secure_write(paths.vault_root(), Path::new(&import.path), file.as_bytes()).map_err(
+                |error| AppError::operation(format!("failed to write `{}`: {error}", import.path)),
+            )?;
+            let mapping = record_mapping(
+                paths,
+                request.route,
+                import.path,
+                import.identity,
+                import.agreed,
+            )?;
+            state.notes.insert(import.url, mapping);
+        }
+        save_state(paths, request.route, state)?;
+    }
+    let permission = request.create.and_then(|create| create.permission);
+    for create in creations {
+        let url = if let Some(url) = create.existing {
+            url
+        } else {
+            // Links to notes without a counterpart yet render as labels;
+            // the bound notes' pass renders them once every note has one.
+            let (remote, spans) = match links.as_deref() {
+                Some(links) => {
+                    let (rendering, _) = links.render(&create.path, &create.head, &create.body);
+                    (rendering.remote().to_string(), rendering.spans().to_vec())
+                }
+                None => (create.body.clone(), Vec::new()),
+            };
+            let note_id = api.create_note(&remote, permission)?;
+            let url = NoteRef {
+                server_url: request.server_url.to_string(),
+                note_id: note_id.clone(),
+            }
+            .url();
+            let orphaned = |error: AppError| {
+                AppError::operation(format!(
+                    "HedgeDoc created {url} for `{}`, but recording it failed: {}; bind it by hand with `{}: {url}`",
+                    create.path,
+                    error.message(),
+                    request.property
+                ))
+            };
+            let identity = api.identity(&note_id).map_err(orphaned)?;
+            let mapping = record_mapping(
+                paths,
+                request.route,
+                create.path.clone(),
+                identity,
+                Agreed {
+                    base: create.body.clone(),
+                    remote,
+                    spans,
+                },
+            )
+            .map_err(orphaned)?;
+            state.notes.insert(url.clone(), mapping);
+            save_state(paths, request.route, state).map_err(orphaned)?;
+            url
+        };
+        write_binding(paths, request, &create.path, &url).map_err(|error| {
+            AppError::operation(format!(
+                "`{}` could not be bound to {url}: {}; the route's next run binds it",
+                create.path,
+                error.message()
+            ))
+        })?;
+        if let Some(links) = links.as_deref_mut() {
+            if let Ok(note) = hedgesync_core::note_ref::parse_note_url(&url) {
+                links.bind(&create.path, note);
+            }
+        }
+        created.insert(create.path, url);
+    }
+    vulcan_core::scan_vault(paths, vulcan_core::ScanMode::Incremental)
+        .map_err(AppError::operation)?;
+    Ok(created)
+}
+
+/// Writes the binding to `url` into the note at `path` as `vulcan hedgedoc
+/// create` does, keeping the rest of the file as it is now.
+fn write_binding(
+    paths: &VaultPaths,
+    request: &HedgeDocRouteRequest<'_>,
+    path: &str,
+    url: &str,
+) -> Result<(), AppError> {
+    let _write_lock =
+        vulcan_core::write_lock::acquire_write_lock(paths).map_err(AppError::operation)?;
+    let bytes = secure_read(paths.vault_root(), Path::new(path))
+        .map_err(|error| AppError::operation(format!("failed to read `{path}`: {error}")))?;
+    let markdown = String::from_utf8(bytes)
+        .map_err(|_| AppError::operation(format!("`{path}` is no longer UTF-8 text")))?;
+    match read_route_binding(
+        &markdown,
+        request.property,
+        Some(request.route),
+        request.server_url,
+    ) {
+        Ok(None) => {}
+        Ok(Some(note)) if note.url() == url => return Ok(()),
+        Ok(Some(note)) => {
+            return Err(AppError::operation_with_code(
+                "local_changed",
+                format!("`{path}` was bound to {} while the route ran", note.url()),
+            ))
+        }
+        Err(message) => {
+            return Err(AppError::operation(format!(
+                "`{path}` has a malformed binding: {message}"
+            )))
+        }
+    }
+    let updated = vulcan_core::refactor::patch_frontmatter_source(
+        &markdown,
+        path,
+        &[(
+            request.property.to_string(),
+            Some(crate::templates::YamlValue::String(url.to_string())),
+        )],
+    )
+    .map_err(AppError::operation)?;
+    secure_write(paths.vault_root(), Path::new(path), updated.as_bytes())
+        .map_err(|error| AppError::operation(format!("failed to write `{path}`: {error}")))
+}
+
+/// Syncs the bound notes once imports and creations gave every note its
+/// counterpart, so links to the new notes render at once, and reports the
+/// imports and creations with them.
+fn follow_counterparts(
+    paths: &VaultPaths,
+    api: &dyn HedgeDocApi,
+    request: &HedgeDocRouteRequest<'_>,
+    authorize_write: &dyn Fn(&str) -> Result<(), AppError>,
+    counterpart_actions: Vec<HedgeDocAction>,
+) -> Result<HedgeDocRouteReport, AppError> {
+    let new = counterpart_actions
+        .iter()
+        .filter(|action| {
+            matches!(
+                action.kind,
+                HedgeDocActionKind::Import | HedgeDocActionKind::Create
+            )
+        })
+        .map(|action| action.path.clone())
+        .collect::<BTreeSet<_>>();
+    let mut candidates = request.candidates.to_vec();
+    candidates.extend(new.iter().cloned());
+    let follow = HedgeDocRouteRequest {
+        candidates: &candidates,
+        import: None,
+        create: None,
+        ..*request
+    };
+    let mut report = run_route(paths, api, &follow, authorize_write)?;
+    report.actions.retain(|action| {
+        !(action.kind == HedgeDocActionKind::Unchanged && new.contains(&action.path))
+    });
+    report.actions.extend(counterpart_actions);
+    report.counterparts_written = true;
+    report.count();
+    Ok(report)
 }
 
 /// The agreed pair of a vault body and HedgeDoc's text under translation:
@@ -1335,6 +1667,8 @@ mod tests {
         /// Text another editor writes just before our conditional write.
         race: RefCell<Option<(String, String)>>,
         history: Vec<HistoryNote>,
+        /// Notes `create_note` made, with the permission asked for.
+        created: RefCell<Vec<(String, Option<String>)>>,
     }
 
     impl MemoryHedgeDoc {
@@ -1393,6 +1727,15 @@ mod tests {
 
         fn history(&self) -> Result<Vec<HistoryNote>, AppError> {
             Ok(self.history.clone())
+        }
+
+        fn create_note(&self, text: &str, permission: Option<&str>) -> Result<String, AppError> {
+            let id = format!("new{}", self.notes.borrow().len());
+            self.add(&id, text);
+            self.created
+                .borrow_mut()
+                .push((id.clone(), permission.map(str::to_string)));
+            Ok(id)
         }
     }
 
@@ -1464,6 +1807,7 @@ mod tests {
                     tags,
                 }),
                 links: None,
+                create: None,
                 dry_run,
             },
             &|_| Ok(()),
@@ -1498,6 +1842,7 @@ mod tests {
                 max_changes,
                 import: None,
                 links: None,
+                create: None,
                 dry_run: false,
             },
             &|_| Ok(()),
@@ -1988,6 +2333,20 @@ mod tests {
         authority: HedgeDocAuthority,
         candidates: &[&str],
     ) -> HedgeDocRouteReport {
+        translated_with(paths, api, direction, authority, candidates, false, false)
+    }
+
+    /// A translating run that creates HedgeDoc notes for unbound notes
+    /// when `create` is set.
+    fn translated_with(
+        paths: &VaultPaths,
+        api: &MemoryHedgeDoc,
+        direction: HedgeDocDirection,
+        authority: HedgeDocAuthority,
+        candidates: &[&str],
+        create: bool,
+        dry_run: bool,
+    ) -> HedgeDocRouteReport {
         vulcan_core::scan_vault(paths, vulcan_core::ScanMode::Incremental).expect("scan");
         let config = vulcan_core::config::VaultConfig::default();
         let candidates = candidates
@@ -2012,7 +2371,10 @@ mod tests {
                     config: &config,
                     filter: None,
                 }),
-                dry_run: false,
+                create: create.then_some(HedgeDocCreate {
+                    permission: Some("private"),
+                }),
+                dry_run,
             },
             &|_| Ok(()),
         )
@@ -2205,5 +2567,151 @@ mod tests {
                 "an edit of line {index} in HedgeDoc"
             );
         }
+    }
+
+    #[test]
+    fn unbound_notes_get_hedgedoc_notes_and_links_to_them_render_at_once() {
+        use HedgeDocActionKind as Kind;
+        let (_dir, paths) = vault();
+        let api = MemoryHedgeDoc::default();
+        api.add("plan", "");
+        write(&paths, "Shared/Plan.md", &bound("plan", "See [[Notes]].\n"));
+        write(&paths, "Shared/Notes.md", "# Notes\n\nBack to [[Plan]].\n");
+        write(
+            &paths,
+            "Shared/Ideas.md",
+            "---\ntitle: Ideas\n---\nLike [[Notes]].\n",
+        );
+        let all = ["Shared/Plan.md", "Shared/Notes.md", "Shared/Ideas.md"];
+        let mirror = HedgeDocDirection::Mirror;
+        let review = HedgeDocAuthority::Review;
+
+        let planned = translated_with(&paths, &api, mirror, review, &all, true, true);
+        assert_eq!(kind_of(&planned, "Shared/Notes.md"), Kind::Create);
+        assert_eq!(kind_of(&planned, "Shared/Ideas.md"), Kind::Create);
+        assert_eq!(planned.created, 2);
+        assert!(planned.changed_paths().is_empty());
+        assert!(api.created.borrow().is_empty(), "a dry run creates nothing");
+        assert_eq!(
+            read(&paths, "Shared/Notes.md"),
+            "# Notes\n\nBack to [[Plan]].\n"
+        );
+
+        let report = translated_with(&paths, &api, mirror, review, &all, true, false);
+        assert!(report.applied, "{:?}", report.actions);
+        assert_eq!(report.created, 2, "{:?}", report.actions);
+        let created = api.created.borrow().clone();
+        assert_eq!(created.len(), 2);
+        assert!(created
+            .iter()
+            .all(|(_, permission)| permission.as_deref() == Some("private")));
+        let url_of = |path: &str| {
+            let text = read(&paths, path);
+            let line = text
+                .lines()
+                .find(|line| line.starts_with("hedgedoc: "))
+                .unwrap_or_else(|| panic!("`{path}` is bound: {text}"));
+            line["hedgedoc: ".len()..]
+                .trim_matches(['"', '\''])
+                .to_string()
+        };
+        let notes_url = url_of("Shared/Notes.md");
+        let ideas_url = url_of("Shared/Ideas.md");
+        assert_eq!(
+            read(&paths, "Shared/Ideas.md"),
+            format!("---\ntitle: Ideas\nhedgedoc: {ideas_url}\n---\nLike [[Notes]].\n"),
+            "the binding joins the frontmatter and the body stays"
+        );
+        let id_of = |url: &str| url.rsplit('/').next().unwrap().to_string();
+        assert_eq!(
+            api.text("plan"),
+            format!("See [Notes]({notes_url}).\n"),
+            "a link to a note created in the same run renders at once"
+        );
+        assert_eq!(
+            api.text(&id_of(&notes_url)),
+            format!("# Notes\n\nBack to [Plan]({SERVER}/plan).\n")
+        );
+        assert_eq!(
+            api.text(&id_of(&ideas_url)),
+            format!("Like [Notes]({notes_url}).\n")
+        );
+        let mut changed = report.changed_paths();
+        changed.sort();
+        assert_eq!(
+            changed,
+            ["Shared/Ideas.md", "Shared/Notes.md"],
+            "{:?}",
+            report.actions
+        );
+        let creation = report
+            .actions
+            .iter()
+            .find(|action| action.kind == Kind::Create && action.path == "Shared/Notes.md")
+            .unwrap();
+        assert_eq!(creation.note_url.as_deref(), Some(notes_url.as_str()));
+
+        let again = translated_with(&paths, &api, mirror, review, &all, true, false);
+        assert!(
+            again
+                .actions
+                .iter()
+                .all(|action| action.kind == Kind::Unchanged),
+            "{:?}",
+            again.actions
+        );
+        assert_eq!(api.created.borrow().len(), 2);
+    }
+
+    #[test]
+    fn a_created_note_whose_binding_was_lost_is_bound_again_not_created_twice() {
+        use HedgeDocActionKind as Kind;
+        let (_dir, paths) = vault();
+        let api = MemoryHedgeDoc::default();
+        write(&paths, "Shared/Notes.md", "# Notes\n");
+        let notes = ["Shared/Notes.md"];
+        let push = HedgeDocDirection::Push;
+        let local = HedgeDocAuthority::Local;
+        translated_with(&paths, &api, push, local, &notes, true, false);
+        let bound_file = read(&paths, "Shared/Notes.md");
+        assert_ne!(bound_file, "# Notes\n");
+
+        // As if the run stopped after the state recorded the new note but
+        // before the binding was written.
+        write(&paths, "Shared/Notes.md", "# Notes\n");
+        let report = translated_with(&paths, &api, push, local, &notes, true, false);
+        assert_eq!(kinds(&report), [Kind::Create], "{:?}", report.actions);
+        assert_eq!(api.created.borrow().len(), 1, "nothing is created twice");
+        assert_eq!(read(&paths, "Shared/Notes.md"), bound_file);
+    }
+
+    #[test]
+    fn pulling_routes_and_routes_without_create_leave_unbound_notes_alone() {
+        let (_dir, paths) = vault();
+        let api = MemoryHedgeDoc::default();
+        write(&paths, "Shared/Notes.md", "# Notes\n");
+        let notes = ["Shared/Notes.md"];
+        let review = HedgeDocAuthority::Review;
+        let pull = translated_with(
+            &paths,
+            &api,
+            HedgeDocDirection::Pull,
+            review,
+            &notes,
+            true,
+            false,
+        );
+        let off = translated_with(
+            &paths,
+            &api,
+            HedgeDocDirection::Mirror,
+            review,
+            &notes,
+            false,
+            false,
+        );
+        assert!(pull.actions.is_empty() && off.actions.is_empty());
+        assert!(api.created.borrow().is_empty());
+        assert_eq!(read(&paths, "Shared/Notes.md"), "# Notes\n");
     }
 }
