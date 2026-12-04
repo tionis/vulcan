@@ -8,17 +8,22 @@
 //! `sha256:` hash of their canonical Markdown, whose links name pages by id
 //! (`[text](rpg:page:<id>#slug)`).
 //!
-//! This module implements the read half: the capability check, the listing,
-//! single pages, the change feed, and a pull route into a vault review
-//! folder. Push and mirror routes wait for rpg-engine's writes (its step 13d).
+//! Pull routes follow the change feed into a vault review folder. Push routes
+//! publish vault notes as pages the vault leads (rpg-engine's step 13d
+//! writes): created with client `UUIDv7` ids and an audience, updated with
+//! `If-Match`, widened only by replacing, files uploaded by BLAKE3.
 
+mod bind;
 #[cfg(feature = "web")]
 mod client;
 mod memory;
+mod outbound;
 mod pull;
+mod push;
 mod state;
 mod transform;
 
+pub use bind::{adopt_rpgengine_page, detach_rpgengine_page, RpgBindReport};
 #[cfg(feature = "web")]
 pub use client::{HttpRpgEngineClient, RpgEngineClientOptions};
 pub use memory::MemoryRpgEngine;
@@ -26,7 +31,11 @@ pub use pull::{
     pull_rpgengine, RpgMissingPolicy, RpgPullAction, RpgPullActionKind, RpgPullAuthority,
     RpgPullReport, RpgPullRequest,
 };
-pub use state::mapped_page_count;
+pub use push::{
+    push_rpgengine, RpgPushAction, RpgPushActionKind, RpgPushDiagnostic, RpgPushReport,
+    RpgPushRequest,
+};
+pub use state::{mapped_page_count, pulled_note_paths, pushed_page_ids};
 pub use transform::heading_slug;
 
 use serde::{Deserialize, Serialize};
@@ -39,6 +48,21 @@ pub const API_VERSION: u32 = 1;
 /// Features the read half relies on; a server missing one is refused.
 pub const REQUIRED_FEATURES: &[&str] =
     &["canonical", "links:id", "anchors", "strict-codes", "feed"];
+/// Features a push route relies on beyond [`REQUIRED_FEATURES`] (rpg-engine's
+/// step 13d writes).
+pub const PUSH_FEATURES: &[&str] = &[
+    "write",
+    "modes",
+    "idempotency",
+    "files",
+    "dry-run",
+    "replace",
+    "redirects",
+    "conflicts",
+];
+/// What a push sends as `allow` beside `strict: true`: a link to a page made
+/// later in the same run, and a file whose bytes go up after its page.
+pub const PUSH_ALLOWED_CODES: &[&str] = &["link.forward", "file.missing"];
 
 /// `GET /v1/sync`, the capability document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +98,18 @@ pub struct Limits {
     pub feed_max: Option<u32>,
     #[serde(default)]
     pub feed_days: Option<u32>,
+    /// Writes a minute for this integration.
+    #[serde(default)]
+    pub writes_per_minute: Option<u32>,
+    /// Writes a minute for all integrations of the wiki's home together.
+    #[serde(default)]
+    pub campaign_writes_per_minute: Option<u32>,
+    #[serde(default)]
+    pub markdown_chars: Option<u64>,
+    #[serde(default)]
+    pub request_bytes: Option<u64>,
+    #[serde(default)]
+    pub file_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,6 +169,34 @@ pub fn check_capabilities(capabilities: &Capabilities, wiki: &str) -> Result<(),
     Ok(())
 }
 
+/// [`check_capabilities`] plus what a push needs: the write features and a
+/// token that may write.
+///
+/// # Errors
+///
+/// [`RpgError::Incompatible`] naming what is missing.
+pub fn check_push_capabilities(capabilities: &Capabilities, wiki: &str) -> Result<(), RpgError> {
+    check_capabilities(capabilities, wiki)?;
+    let missing = PUSH_FEATURES
+        .iter()
+        .filter(|feature| !capabilities.features.iter().any(|have| have == *feature))
+        .copied()
+        .collect::<Vec<_>>();
+    if !missing.is_empty() {
+        return Err(RpgError::Incompatible(format!(
+            "the server lacks the sync write feature(s) {}",
+            missing.join(", ")
+        )));
+    }
+    if !capabilities.token.as_ref().is_some_and(|token| token.write) {
+        return Err(RpgError::Incompatible(
+            "the integration token may not write; a push route needs a token minted with write access"
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// `GET /v1/sync/wikis/{wiki}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wiki {
@@ -181,7 +245,7 @@ pub struct PageFile {
 }
 
 /// One page as the listing and the feed show it, without its body.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageEntry {
     pub id: String,
     /// A shelf's or another page's id.
@@ -212,6 +276,13 @@ pub struct PageEntry {
     pub by: Option<By>,
     #[serde(default)]
     pub files: Vec<PageFile>,
+    /// How many of `files` have no bytes up yet.
+    #[serde(default)]
+    pub files_missing: u64,
+    /// The vault hash the app declined ("Keep mine"), on pages bound to the
+    /// token's integration.
+    #[serde(default)]
+    pub declined: Option<String>,
 }
 
 /// `GET …/pages/{id}`: an entry and its canonical Markdown.
@@ -264,10 +335,145 @@ pub struct FeedEvent {
     pub integration: Option<String>,
     #[serde(default)]
     pub replaced_by: Option<String>,
+    /// The old id, on an `update` a replace caused.
+    #[serde(default)]
+    pub replaced: Option<String>,
+    /// Set on an `update` the server made with no one editing: `readers`,
+    /// `replaced`, `redirect`, or `form`. An update without one is an edit.
     #[serde(default)]
     pub cause: Option<String>,
+    /// A `settled` event's `app` ("Keep mine") or `vault`.
+    #[serde(default)]
+    pub resolution: Option<String>,
+    /// The vault hash the app declined, on `settled` with `app`.
+    #[serde(default)]
+    pub declined: Option<String>,
     #[serde(default)]
     pub by: Option<By>,
+}
+
+/// A canonicalisation diagnostic (`{code, text, line}`), `fatal` when a
+/// strict write was refused for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WriteDiagnostic {
+    pub code: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fatal: bool,
+}
+
+/// `POST …/pages`: a page made by the token's integration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CreatePage {
+    /// The client's `UUIDv7`.
+    pub id: String,
+    pub parent: String,
+    pub title: String,
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub page_type: Option<String>,
+    /// `inherit` or `restricted`; always sent (no shelf default).
+    pub audience: String,
+    pub mode: String,
+    pub markdown: String,
+    pub files: Vec<PageFile>,
+    pub strict: bool,
+    pub allow: Vec<String>,
+    /// The page this one replaces, widening it (§3.9 3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
+}
+
+/// `PUT …/pages/{id}`: the fields to change; absent ones stay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
+pub struct UpdatePage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub markdown: Option<String>,
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub page_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<PageFile>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audience: Option<String>,
+    pub strict: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<String>,
+}
+
+impl UpdatePage {
+    /// Whether the update changes nothing but would still be sent.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.title.is_none()
+            && self.markdown.is_none()
+            && self.page_type.is_none()
+            && self.files.is_none()
+            && self.parent.is_none()
+            && self.audience.is_none()
+    }
+}
+
+/// A write's answer: the page as it is now, its canonical Markdown, and the
+/// canonicalisation's diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Written {
+    pub page: PageEntry,
+    #[serde(default)]
+    pub markdown: String,
+    #[serde(default)]
+    pub diagnostics: Vec<WriteDiagnostic>,
+    #[serde(default)]
+    pub replayed: bool,
+}
+
+/// What a write gave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WriteResult {
+    Written(Box<Written>),
+    /// 412 `sync.stale`: the page changed since the revision named.
+    Stale {
+        rev: String,
+        hash: String,
+        modified: Option<String>,
+        by: Option<By>,
+    },
+    /// Any other refusal, with its catalogue code.
+    Refused(Box<Refusal>),
+}
+
+/// A refusal the API answered (`{error, params, message}`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Refusal {
+    pub status: u16,
+    /// `sync.widen`, `sync.widen.children`, `sync.declined`,
+    /// `sync.diagnostics`, `sync.replaced`, `taken`, `sync.appLeads`, …
+    pub code: String,
+    pub message: String,
+    /// `params.pages` of a widening refusal.
+    pub pages: Vec<String>,
+    /// `params.replaced_by` of `sync.replaced`.
+    pub replaced_by: Option<String>,
+    /// The strict refusal's diagnostics.
+    pub diagnostics: Vec<WriteDiagnostic>,
+    /// A tighten-first update whose second step failed: the page as the
+    /// first left it.
+    pub partial: Option<Box<Written>>,
+}
+
+/// `POST …/canonical`: a body's canonical form as a page there would keep
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Canonical {
+    pub markdown: String,
+    pub hash: String,
+    #[serde(default)]
+    pub diagnostics: Vec<WriteDiagnostic>,
 }
 
 /// One page of `GET …/changes`.
@@ -339,6 +545,173 @@ pub trait RpgEngineApi {
     /// [`RpgError::InvalidCursor`] for a cursor the server does not accept,
     /// and transport, auth, or protocol failures.
     fn changes(&self, wiki: &str, cursor: &str, limit: u32) -> Result<FeedResult, RpgError>;
+
+    /// Creates a page (`POST …/pages`). Every write carries an
+    /// `Idempotency-Key` derived from the request, so a retry replays.
+    ///
+    /// # Errors
+    ///
+    /// On transport, auth, or protocol failures; refusals are a
+    /// [`WriteResult`].
+    fn create_page(
+        &self,
+        wiki: &str,
+        page: &CreatePage,
+        dry_run: bool,
+    ) -> Result<WriteResult, RpgError>;
+
+    /// Updates a page against `if_match` (`PUT …/pages/{id}`).
+    ///
+    /// # Errors
+    ///
+    /// On transport, auth, or protocol failures; refusals are a
+    /// [`WriteResult`].
+    fn update_page(
+        &self,
+        wiki: &str,
+        id: &str,
+        if_match: &str,
+        update: &UpdatePage,
+        dry_run: bool,
+    ) -> Result<WriteResult, RpgError>;
+
+    /// Moves a page the vault leads to the trash (`DELETE …/pages/{id}`).
+    /// The answer names no page, so a success is `Ok(None)`; a refusal is
+    /// the [`WriteResult`] it gave.
+    ///
+    /// # Errors
+    ///
+    /// On transport, auth, or protocol failures.
+    fn delete_page(
+        &self,
+        wiki: &str,
+        id: &str,
+        if_match: &str,
+    ) -> Result<Option<WriteResult>, RpgError>;
+
+    /// Binds a page to the integration in `mode` (`vault` adopts it) or
+    /// changes its mode (`PUT …/pages/{id}/mode`). The answer's `markdown`
+    /// is empty.
+    ///
+    /// # Errors
+    ///
+    /// On transport, auth, or protocol failures.
+    fn set_mode(
+        &self,
+        wiki: &str,
+        id: &str,
+        if_match: &str,
+        mode: &str,
+    ) -> Result<WriteResult, RpgError>;
+
+    /// Detaches a page from the integration (`DELETE …/pages/{id}/binding`).
+    ///
+    /// # Errors
+    ///
+    /// On transport, auth, or protocol failures.
+    fn detach(&self, wiki: &str, id: &str, if_match: &str) -> Result<WriteResult, RpgError>;
+
+    /// The canonical form of `markdown` as a page under `parent` with
+    /// `audience` would keep it (`POST …/canonical`); nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// On transport, auth, or protocol failures.
+    fn canonical(
+        &self,
+        wiki: &str,
+        markdown: &str,
+        parent: Option<&str>,
+        audience: Option<&str>,
+    ) -> Result<Canonical, RpgError>;
+
+    /// Which of `hashes` (`blake3:<hex>`) the page names but has no bytes
+    /// for (`POST …/pages/{id}/files/missing`).
+    ///
+    /// # Errors
+    ///
+    /// On transport, auth, or protocol failures.
+    fn files_missing(
+        &self,
+        wiki: &str,
+        id: &str,
+        hashes: &[String],
+    ) -> Result<Vec<String>, RpgError>;
+
+    /// Uploads a file's bytes (`PUT …/pages/{id}/files/{hash}`); the server
+    /// checks them against the hash.
+    ///
+    /// # Errors
+    ///
+    /// On transport, auth, or protocol failures, or a refusal.
+    fn put_file(&self, wiki: &str, id: &str, hash: &str, bytes: &[u8]) -> Result<(), RpgError>;
+
+    /// A file's bytes (`GET …/pages/{id}/files/{hash}`), checked against the
+    /// hash; `None` when the page names no such file or has no bytes yet.
+    ///
+    /// # Errors
+    ///
+    /// On transport, auth, or protocol failures.
+    fn get_file(&self, wiki: &str, id: &str, hash: &str) -> Result<Option<Vec<u8>>, RpgError>;
+}
+
+/// The file hash the API names: `blake3:<lowercase hex>`.
+#[must_use]
+pub fn file_hash(bytes: &[u8]) -> String {
+    format!("blake3:{}", blake3::hash(bytes).to_hex())
+}
+
+/// The canonical hash of `markdown`: `sha256:` over its UTF-8 bytes.
+#[must_use]
+pub fn canonical_hash(markdown: &str) -> String {
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(markdown.as_bytes());
+    let mut hex = String::with_capacity(71);
+    hex.push_str("sha256:");
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// A new page id: a `UUIDv7` (48 bits of Unix milliseconds, then random).
+#[must_use]
+pub fn new_page_id() -> String {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis());
+    let mut bytes = [0_u8; 16];
+    if getrandom::fill(&mut bytes[6..]).is_err() {
+        // No system randomness: the clock's nanoseconds, the process, and a
+        // counter, hashed, still keep ids from colliding.
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seed = format!(
+            "{:?}{}{}",
+            std::time::SystemTime::now(),
+            std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        bytes[6..].copy_from_slice(&blake3::hash(seed.as_bytes()).as_bytes()[..10]);
+    }
+    let millis = u64::try_from(millis).unwrap_or(u64::MAX).to_be_bytes();
+    bytes[..6].copy_from_slice(&millis[2..]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x70;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex = bytes
+        .iter()
+        .fold(String::with_capacity(32), |mut hex, byte| {
+            let _ = std::fmt::Write::write_fmt(&mut hex, format_args!("{byte:02x}"));
+            hex
+        });
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
 }
 
 /// Why a request to rpg-engine failed.

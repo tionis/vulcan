@@ -10,7 +10,7 @@ Generated from the connector descriptors in `vulcan-app/src/integrations/connect
 | `silverbullet` | folder | remote, review | local, review | review | `integrations.silverbullet.profiles` | 3.0 |
 | `gitwiki` | folder | remote, review | local, review | review | `integrations.gitwiki.profiles` | any |
 | `hedgedoc` | documents | remote, review | local, review | review | `integrations.hedgedoc.profiles` | 1.10.4+ |
-| `rpgengine` | documents | remote, review | - | - | `integrations.rpgengine.profiles` | wiki-sync API v1 |
+| `rpgengine` | documents | remote, review | review | - | `integrations.rpgengine.profiles` | wiki-sync API v1 |
 | `webcal` | reference-source | remote | - | - | `integrations.profiles` | any |
 | `caldav` | reference-source | remote | - | - | `integrations.profiles` | any |
 | `carddav` | reference-source | remote | - | - | `integrations.profiles` | any |
@@ -25,7 +25,7 @@ The Pull, Push, and Mirror columns list the `authority` values a route in that d
 | `silverbullet` | yes | yes | yes | yes | - | yes | - | yes | yes | - | server | - | yes | - | - |
 | `gitwiki` | yes | yes | yes | yes | - | yes | - | yes | yes | - | content | - | - | - | - |
 | `hedgedoc` | - | yes | - | yes | - | - | - | - | - | yes | content | - | - | - | - |
-| `rpgengine` | yes | yes | - | - | - | - | - | yes | - | yes | server | yes | yes | - | - |
+| `rpgengine` | yes | yes | yes | yes | yes | yes | - | yes | yes | yes | server | yes | yes | - | - |
 | `webcal` | yes | - | - | - | - | - | - | - | - | yes | server | - | - | - | - |
 | `caldav` | yes | yes | - | - | - | - | - | - | - | yes | server | yes | - | - | - |
 | `carddav` | yes | yes | - | - | - | - | - | - | - | yes | server | yes | - | - | - |
@@ -37,7 +37,7 @@ Revisions: `server` means a server-issued revision or `ETag` conditions writes o
 | Field | `outline` | `silverbullet` | `gitwiki` | `hedgedoc` | `rpgengine` | `webcal` | `caldav` | `carddav` |
 |---|---|---|---|---|---|---|---|---|
 | `local_root` | yes | yes | yes | yes | yes | - | - | - |
-| `remote_roots` | yes | - | - | - | - | - | - | - |
+| `remote_roots` | yes | - | - | - | yes | - | - | - |
 | `max_depth` | yes | - | - | - | - | - | - | - |
 | `excluded_documents` | yes | yes | yes | - | yes | - | - | - |
 | `document_bindings` | yes | - | - | - | - | - | - | - |
@@ -53,7 +53,7 @@ Revisions: `server` means a server-issued revision or `ETag` conditions writes o
 | `max_total_attachment_bytes` | yes | - | - | - | - | - | - | - |
 | `pull_properties` | yes | - | - | - | - | - | - | - |
 | `shared_bindings` | yes | - | - | - | - | - | - | - |
-| `permissions` | yes | yes | yes | yes | - | - | - | - |
+| `permissions` | yes | yes | yes | yes | yes | - | - | - |
 | `max_removals` | yes | yes | yes | - | yes | - | - | - |
 
 A route that sets a field its connector does not take is invalid. `connector`, `profile`, `direction`, `authority`, `enabled`, `schedule`, `depends_on`, `on_dependency_failure`, `owner_device`, `max_changes`, `max_runtime_seconds`, and the webhook fields apply to every connector.

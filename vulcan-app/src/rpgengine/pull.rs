@@ -134,6 +134,9 @@ pub struct RpgPullReport {
     pub events: usize,
     /// Of those, events the route's own integration caused.
     pub echoes: usize,
+    /// Of those, updates the server made with no one editing (links shown
+    /// or cut, a replace's redirects); pulled like any update.
+    pub caused: usize,
     /// Pages fetched with their body.
     pub fetched: usize,
     /// Pages the route pulls.
@@ -194,6 +197,10 @@ struct Synced {
     events: usize,
     echoes: usize,
     detached: BTreeSet<String>,
+    /// Pages a replace retired, with the pages that replaced them.
+    replaced: BTreeMap<String, String>,
+    /// Updates the server made with no one editing (events with a cause).
+    caused: usize,
 }
 
 fn list_wiki(
@@ -295,6 +302,8 @@ fn sync_pages(
         events: 0,
         echoes: 0,
         detached: BTreeSet::new(),
+        replaced: BTreeMap::new(),
+        caused: 0,
     };
     if let Some(start) = &state.cursor {
         let mut cursor = start.clone();
@@ -309,6 +318,14 @@ fn sync_pages(
                             == Some(integration)
                         {
                             synced.echoes += 1;
+                        }
+                        if event.cause.is_some() {
+                            synced.caused += 1;
+                        }
+                        if let (Some(new), "delete" | "removed") =
+                            (&event.replaced_by, event.kind.as_str())
+                        {
+                            synced.replaced.insert(event.page.clone(), new.clone());
                         }
                         if apply_event(&mut synced.remote, event) {
                             synced.detached.insert(event.page.clone());
@@ -457,7 +474,7 @@ fn plan_pull(
         .token
         .as_ref()
         .map_or_else(String::new, |token| token.integration.clone());
-    let state = load_state(paths, request.route)?
+    let mut state = load_state(paths, request.route)?
         .unwrap_or_else(|| super::state::RouteState::new(request.base_url, request.wiki));
     if (state.base_url != request.base_url || state.wiki != request.wiki) && !state.pages.is_empty()
     {
@@ -478,6 +495,17 @@ fn plan_pull(
     let list_limit = capabilities.limits.list_max.unwrap_or(200).clamp(1, 500);
     let feed_limit = capabilities.limits.feed_max.unwrap_or(500).clamp(1, 1000);
     let mut synced = sync_pages(api, request, &state, &integration, list_limit, feed_limit)?;
+    // A page replaced under a new id (made visible to more readers) keeps
+    // its note: the mapping follows the new id, and the new body is merged
+    // into the note as any update is.
+    for (old, new) in &synced.replaced {
+        if state.pages.contains_key(new) || !synced.remote.contains_key(new) {
+            continue;
+        }
+        if let Some(mapping) = state.pages.remove(old) {
+            state.pages.insert(new.clone(), mapping);
+        }
+    }
 
     let mut report = RpgPullReport {
         route: request.route.to_string(),
@@ -489,6 +517,7 @@ fn plan_pull(
         relisted: synced.relisted,
         events: synced.events,
         echoes: synced.echoes,
+        caused: synced.caused,
         fetched: 0,
         remote_pages: 0,
         unchanged: 0,
@@ -667,7 +696,7 @@ fn plan_pull(
                 page: id.clone(),
                 kind: "files-not-pulled".to_string(),
                 message: format!(
-                    "the page names {} file(s); files are not pulled yet (rpg-engine step 13d)",
+                    "the page names {} file(s); files are not pulled yet",
                     remote.files
                 ),
             });
@@ -926,7 +955,6 @@ fn plan_pull(
             }
         }
     }
-    let mut state = state;
     state.integration = Some(integration);
     Ok(Plan {
         report,
@@ -1162,6 +1190,8 @@ mod tests {
             modified: None,
             by: None,
             files: Vec::new(),
+            files_missing: 0,
+            declined: None,
         }
     }
 
@@ -1232,7 +1262,10 @@ mod tests {
             mode: None,
             integration: None,
             replaced_by: None,
+            replaced: None,
             cause: None,
+            resolution: None,
+            declined: None,
             by: None,
         }
     }
@@ -1455,6 +1488,32 @@ mod tests {
             .vault_root()
             .join("Archive/rpg/People & places/Redmond Barrens/Ancients.md")
             .exists());
+    }
+
+    #[test]
+    fn a_replaced_page_keeps_its_note_under_the_new_id() {
+        let (_dir, paths) = vault();
+        let engine = engine();
+        pull(&paths, &engine);
+        let before = load_state(&paths, "wiki").unwrap().unwrap();
+        let old_path = before.pages["p3"].local_path.clone();
+        let replacement = page("p9", "s-gm", "Secret", "restricted", "Now told.\n");
+        engine.remove("p3");
+        engine.put(replacement.clone());
+        let mut create = event("create", "p9");
+        create.entry = Some(replacement.entry.clone());
+        create.rev = Some(replacement.entry.rev.clone());
+        create.hash = Some(replacement.entry.hash.clone());
+        engine.push_event(create);
+        let mut retired = event("delete", "p3");
+        retired.replaced_by = Some("p9".to_string());
+        engine.push_event(retired);
+        let report = pull(&paths, &engine);
+        assert_eq!((report.created, report.retained), (0, 0), "{report:#?}");
+        let after = load_state(&paths, "wiki").unwrap().unwrap();
+        assert!(!after.pages.contains_key("p3"));
+        assert_eq!(after.pages["p9"].local_path, old_path);
+        assert!(read(&paths, &old_path).contains("Now told."));
     }
 
     #[test]

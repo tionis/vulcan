@@ -1,8 +1,9 @@
 //! The blocking HTTP client for rpg-engine's sync API (`/v1/sync`).
 
 use super::{
-    is_valid_id, normalize_base_url, Capabilities, FeedPage, FeedResult, Listing, Page, PageResult,
-    RpgEngineApi, RpgError, Wiki,
+    file_hash, is_valid_id, normalize_base_url, By, Canonical, Capabilities, CreatePage, FeedPage,
+    FeedResult, Listing, Page, PageResult, Refusal, RpgEngineApi, RpgError, UpdatePage, Wiki,
+    WriteDiagnostic, WriteResult, Written,
 };
 use crate::http_retry::{exponential_backoff, retry_after_delay};
 use reqwest::blocking::{Client, RequestBuilder, Response};
@@ -25,6 +26,8 @@ pub struct RpgEngineClientOptions {
     /// Reads a minute the client keeps to; the server's own limit (600)
     /// when the capability document gives none.
     pub reads_per_minute: u32,
+    /// Writes a minute the client keeps to; the server's (300) by default.
+    pub writes_per_minute: u32,
 }
 
 impl Default for RpgEngineClientOptions {
@@ -34,6 +37,7 @@ impl Default for RpgEngineClientOptions {
             max_retries: 3,
             max_response_bytes: 16 * 1024 * 1024,
             reads_per_minute: 600,
+            writes_per_minute: 300,
         }
     }
 }
@@ -47,6 +51,8 @@ pub struct HttpRpgEngineClient {
     /// When the reads of the last minute were sent, to stay inside the
     /// server's read budget instead of meeting its 429s.
     sent: RefCell<VecDeque<Instant>>,
+    /// The same for writes, which have their own budget.
+    written: RefCell<VecDeque<Instant>>,
 }
 
 impl std::fmt::Debug for HttpRpgEngineClient {
@@ -94,10 +100,17 @@ impl HttpRpgEngineClient {
             options: RpgEngineClientOptions {
                 max_retries: options.max_retries.min(10),
                 reads_per_minute: options.reads_per_minute.max(1),
+                writes_per_minute: options.writes_per_minute.max(1),
                 ..options
             },
             sent: RefCell::new(VecDeque::new()),
+            written: RefCell::new(VecDeque::new()),
         })
+    }
+
+    /// Keeps to `writes_per_minute` from now on.
+    pub fn set_writes_per_minute(&mut self, writes_per_minute: u32) {
+        self.options.writes_per_minute = writes_per_minute.max(1);
     }
 
     /// The normalized base URL, which identifies the server in route state.
@@ -118,35 +131,26 @@ impl HttpRpgEngineClient {
 
     /// Waits until one more read fits in the last minute's budget.
     fn pace(&self) {
-        let window = Duration::from_secs(60);
-        let mut sent = self.sent.borrow_mut();
-        let now = Instant::now();
-        while sent
-            .front()
-            .is_some_and(|first| now.duration_since(*first) >= window)
-        {
-            sent.pop_front();
-        }
-        if sent.len() >= self.options.reads_per_minute as usize {
-            if let Some(first) = sent.front().copied() {
-                let wait = window.saturating_sub(now.duration_since(first));
-                thread::sleep(wait);
-            }
-            sent.pop_front();
-        }
-        sent.push_back(Instant::now());
+        pace_window(&self.sent, self.options.reads_per_minute);
     }
 
     /// Sends what `build` makes, retrying rate limits, server errors, and
-    /// connection failures with backoff (`Retry-After` when given).
+    /// connection failures with backoff (`Retry-After` when given). Writes
+    /// keep to their own budget; retrying them is safe because each carries
+    /// an `Idempotency-Key`, so a write the server already did replays.
     fn send(
         &self,
         operation: &str,
+        write: bool,
         build: impl Fn() -> RequestBuilder,
     ) -> Result<Response, RpgError> {
         let mut attempt = 0;
         loop {
-            self.pace();
+            if write {
+                pace_window(&self.written, self.options.writes_per_minute);
+            } else {
+                self.pace();
+            }
             let retry_delay = match build().send() {
                 Ok(response)
                     if attempt < self.options.max_retries
@@ -170,8 +174,115 @@ impl HttpRpgEngineClient {
         }
     }
 
+    /// A write: `method` on `url` with a JSON `body` (or raw `bytes`),
+    /// `If-Match` when given, and an `Idempotency-Key` made from the whole
+    /// request, so the same request is the same key and a retry replays.
+    fn write(
+        &self,
+        operation: &str,
+        method: &Method,
+        url: &str,
+        if_match: Option<&str>,
+        body: WriteBody<'_>,
+    ) -> Result<Response, RpgError> {
+        let (bytes, content_type): (Vec<u8>, &str) = match body {
+            WriteBody::None => (Vec::new(), ""),
+            WriteBody::Json(value) => (
+                serde_json::to_vec(value).map_err(|_| {
+                    RpgError::Protocol(format!("the {operation} request could not be encoded"))
+                })?,
+                "application/json; charset=utf-8",
+            ),
+            WriteBody::Bytes(bytes) => (bytes.to_vec(), "application/octet-stream"),
+        };
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(method.as_str().as_bytes());
+        hasher.update(b"\n");
+        hasher.update(url.as_bytes());
+        hasher.update(b"\n");
+        hasher.update(if_match.unwrap_or("").as_bytes());
+        hasher.update(b"\n");
+        hasher.update(&bytes);
+        let key = hasher.finalize().to_hex().to_string();
+        self.send(operation, true, || {
+            let mut request = self
+                .client
+                .request(method.clone(), url)
+                .bearer_auth(&self.token)
+                .header("Accept", "application/json")
+                .header("Idempotency-Key", &key);
+            if let Some(rev) = if_match {
+                request = request.header("If-Match", format!("\"{rev}\""));
+            }
+            if !content_type.is_empty() {
+                request = request
+                    .header("Content-Type", content_type)
+                    .body(bytes.clone());
+            }
+            request
+        })
+    }
+
+    /// A write's answer as a [`WriteResult`]; `None` for a success whose
+    /// body is not a page (a delete).
+    fn write_result(
+        &self,
+        operation: &str,
+        response: Response,
+        page_answer: bool,
+    ) -> Result<Option<WriteResult>, RpgError> {
+        let status = response.status();
+        if status.is_success() {
+            if !page_answer {
+                return Ok(None);
+            }
+            let written: Written = self.json(operation, response)?;
+            return Ok(Some(WriteResult::Written(Box::new(written))));
+        }
+        if status == StatusCode::UNAUTHORIZED {
+            return Err(RpgError::Unauthorized);
+        }
+        if status.is_server_error() || status.is_redirection() {
+            return Err(status_error(operation, status));
+        }
+        let bytes = bounded_body(response, self.options.max_response_bytes)?;
+        let body: RefusalBody = serde_json::from_slice(&bytes).unwrap_or_default();
+        if status == StatusCode::PRECONDITION_FAILED {
+            return Ok(Some(WriteResult::Stale {
+                rev: body.params.rev.unwrap_or_default(),
+                hash: body.params.hash.unwrap_or_default(),
+                modified: body.params.modified,
+                by: body.params.by,
+            }));
+        }
+        let partial = if body.partial {
+            serde_json::from_slice::<Written>(&bytes).ok().map(Box::new)
+        } else {
+            None
+        };
+        Ok(Some(WriteResult::Refused(Box::new(Refusal {
+            status: status.as_u16(),
+            code: if body.error.is_empty() {
+                format!("http.{}", status.as_u16())
+            } else {
+                body.error
+            },
+            message: body.message.chars().take(500).collect(),
+            pages: body.params.pages,
+            replaced_by: body.params.replaced_by,
+            diagnostics: body.diagnostics,
+            partial,
+        }))))
+    }
+
+    fn page_url(wiki: &str, id: &str, rest: &str) -> Result<String, RpgError> {
+        checked_id("wiki", wiki)?;
+        checked_id("page", id)?;
+        Ok(format!("/wikis/{wiki}/pages/{id}{rest}"))
+    }
+
     fn get(&self, operation: &str, url: &str, authorized: bool) -> Result<Response, RpgError> {
-        self.send(operation, || {
+        self.send(operation, false, || {
             let request = self
                 .client
                 .request(Method::GET, url)
@@ -203,6 +314,110 @@ impl HttpRpgEngineClient {
             .ok()
             .and_then(|bytes| serde_json::from_slice::<ErrorBody>(&bytes).ok())
             .map_or_else(String::new, |body| body.error)
+    }
+}
+
+/// What a write sends.
+#[derive(Clone, Copy)]
+enum WriteBody<'a> {
+    None,
+    Json(&'a serde_json::Value),
+    Bytes(&'a [u8]),
+}
+
+/// A refusal's body: `{error, params, message}`, plus a strict refusal's
+/// `diagnostics` and a tighten-first update's `partial`.
+#[derive(serde::Deserialize, Default)]
+struct RefusalBody {
+    #[serde(default)]
+    error: String,
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    params: RefusalParams,
+    #[serde(default)]
+    diagnostics: Vec<WriteDiagnostic>,
+    #[serde(default)]
+    partial: bool,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct RefusalParams {
+    #[serde(default)]
+    rev: Option<String>,
+    #[serde(default)]
+    hash: Option<String>,
+    #[serde(default)]
+    modified: Option<String>,
+    #[serde(default)]
+    by: Option<By>,
+    /// rpg-engine's params are flat scalars, so it joins page ids with
+    /// commas (`{"pages": "a,b"}`); a list is taken too.
+    #[serde(default, deserialize_with = "page_list")]
+    pages: Vec<String>,
+    #[serde(default)]
+    replaced_by: Option<String>,
+}
+
+fn page_list<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Pages {
+        Joined(String),
+        List(Vec<String>),
+    }
+    Ok(
+        match <Option<Pages> as serde::Deserialize>::deserialize(deserializer)? {
+            None => Vec::new(),
+            Some(Pages::List(pages)) => pages,
+            Some(Pages::Joined(joined)) => joined
+                .split(',')
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(ToString::to_string)
+                .collect(),
+        },
+    )
+}
+
+/// Waits until one more request fits in the last minute's `limit`.
+fn pace_window(window: &RefCell<VecDeque<Instant>>, limit: u32) {
+    let minute = Duration::from_secs(60);
+    let mut sent = window.borrow_mut();
+    let now = Instant::now();
+    while sent
+        .front()
+        .is_some_and(|first| now.duration_since(*first) >= minute)
+    {
+        sent.pop_front();
+    }
+    if sent.len() >= limit as usize {
+        if let Some(first) = sent.front().copied() {
+            thread::sleep(minute.saturating_sub(now.duration_since(first)));
+        }
+        sent.pop_front();
+    }
+    sent.push_back(Instant::now());
+}
+
+fn to_json<T: serde::Serialize>(operation: &str, value: &T) -> Result<serde_json::Value, RpgError> {
+    serde_json::to_value(value)
+        .map_err(|_| RpgError::Protocol(format!("the {operation} request could not be encoded")))
+}
+
+fn checked_file_hash(hash: &str) -> Result<(), RpgError> {
+    let hex = hash.strip_prefix("blake3:").unwrap_or("");
+    if hex.len() == 64
+        && hex
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        Ok(())
+    } else {
+        Err(RpgError::Protocol(format!(
+            "`{}` is not an rpg-engine file hash",
+            hash.escape_debug()
+        )))
     }
 }
 
@@ -383,6 +598,223 @@ impl RpgEngineApi for HttpRpgEngineClient {
             status => Err(status_error("feed read", status)),
         }
     }
+
+    fn create_page(
+        &self,
+        wiki: &str,
+        page: &CreatePage,
+        dry_run: bool,
+    ) -> Result<WriteResult, RpgError> {
+        checked_id("wiki", wiki)?;
+        checked_id("page", &page.id)?;
+        let mut url = self.url(&format!("/wikis/{wiki}/pages"));
+        if dry_run {
+            url.push_str("?dry_run=1");
+        }
+        let body = to_json("create", page)?;
+        let response = self.write("create", &Method::POST, &url, None, WriteBody::Json(&body))?;
+        self.write_result("create", response, true)?
+            .ok_or_else(|| RpgError::Protocol("rpg-engine answered a create without a page".into()))
+    }
+
+    fn update_page(
+        &self,
+        wiki: &str,
+        id: &str,
+        if_match: &str,
+        update: &UpdatePage,
+        dry_run: bool,
+    ) -> Result<WriteResult, RpgError> {
+        checked_id("revision", if_match)?;
+        let mut url = self.url(&Self::page_url(wiki, id, "")?);
+        if dry_run {
+            url.push_str("?dry_run=1");
+        }
+        let body = to_json("update", update)?;
+        let response = self.write(
+            "update",
+            &Method::PUT,
+            &url,
+            Some(if_match),
+            WriteBody::Json(&body),
+        )?;
+        self.write_result("update", response, true)?.ok_or_else(|| {
+            RpgError::Protocol("rpg-engine answered an update without a page".into())
+        })
+    }
+
+    fn delete_page(
+        &self,
+        wiki: &str,
+        id: &str,
+        if_match: &str,
+    ) -> Result<Option<WriteResult>, RpgError> {
+        checked_id("revision", if_match)?;
+        let url = self.url(&Self::page_url(wiki, id, "")?);
+        let response = self.write(
+            "delete",
+            &Method::DELETE,
+            &url,
+            Some(if_match),
+            WriteBody::None,
+        )?;
+        self.write_result("delete", response, false)
+    }
+
+    fn set_mode(
+        &self,
+        wiki: &str,
+        id: &str,
+        if_match: &str,
+        mode: &str,
+    ) -> Result<WriteResult, RpgError> {
+        checked_id("revision", if_match)?;
+        let url = self.url(&Self::page_url(wiki, id, "/mode")?);
+        let body = serde_json::json!({ "mode": mode });
+        let response = self.write(
+            "mode change",
+            &Method::PUT,
+            &url,
+            Some(if_match),
+            WriteBody::Json(&body),
+        )?;
+        self.write_result("mode change", response, true)?
+            .ok_or_else(|| {
+                RpgError::Protocol("rpg-engine answered a mode change without a page".into())
+            })
+    }
+
+    fn detach(&self, wiki: &str, id: &str, if_match: &str) -> Result<WriteResult, RpgError> {
+        checked_id("revision", if_match)?;
+        let url = self.url(&Self::page_url(wiki, id, "/binding")?);
+        let response = self.write(
+            "detach",
+            &Method::DELETE,
+            &url,
+            Some(if_match),
+            WriteBody::None,
+        )?;
+        self.write_result("detach", response, true)?
+            .ok_or_else(|| RpgError::Protocol("rpg-engine answered a detach without a page".into()))
+    }
+
+    fn canonical(
+        &self,
+        wiki: &str,
+        markdown: &str,
+        parent: Option<&str>,
+        audience: Option<&str>,
+    ) -> Result<Canonical, RpgError> {
+        checked_id("wiki", wiki)?;
+        let url = self.url(&format!("/wikis/{wiki}/canonical"));
+        let mut body = serde_json::json!({ "markdown": markdown });
+        if let Some(parent) = parent {
+            checked_id("page", parent)?;
+            body["parent"] = parent.into();
+        }
+        if let Some(audience) = audience {
+            body["audience"] = audience.into();
+        }
+        let response = self.write(
+            "canonicalisation",
+            &Method::POST,
+            &url,
+            None,
+            WriteBody::Json(&body),
+        )?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let code = Self::error_code(response);
+            return Err(if code.is_empty() {
+                status_error("canonicalisation", status)
+            } else {
+                RpgError::Protocol(format!("rpg-engine refused the canonicalisation: {code}"))
+            });
+        }
+        self.json("canonicalisation", response)
+    }
+
+    fn files_missing(
+        &self,
+        wiki: &str,
+        id: &str,
+        hashes: &[String],
+    ) -> Result<Vec<String>, RpgError> {
+        #[derive(serde::Deserialize)]
+        struct Missing {
+            #[serde(default)]
+            missing: Vec<String>,
+        }
+        for hash in hashes {
+            checked_file_hash(hash)?;
+        }
+        let url = self.url(&Self::page_url(wiki, id, "/files/missing")?);
+        let body = serde_json::json!({ "hashes": hashes });
+        let response = self.write(
+            "file check",
+            &Method::POST,
+            &url,
+            None,
+            WriteBody::Json(&body),
+        )?;
+        if !response.status().is_success() {
+            return Err(status_error("file check", response.status()));
+        }
+        let missing: Missing = self.json("file check", response)?;
+        Ok(missing.missing)
+    }
+
+    fn put_file(&self, wiki: &str, id: &str, hash: &str, bytes: &[u8]) -> Result<(), RpgError> {
+        checked_file_hash(hash)?;
+        if file_hash(bytes) != hash {
+            return Err(RpgError::Protocol(format!(
+                "the bytes of `{hash}` changed before they were uploaded"
+            )));
+        }
+        let url = self.url(&Self::page_url(wiki, id, &format!("/files/{hash}"))?);
+        let response = self.write(
+            "file upload",
+            &Method::PUT,
+            &url,
+            None,
+            WriteBody::Bytes(bytes),
+        )?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        let code = Self::error_code(response);
+        Err(if code.is_empty() {
+            status_error("file upload", status)
+        } else {
+            RpgError::Protocol(format!(
+                "rpg-engine refused the upload of `{hash}` ({status}): {code}"
+            ))
+        })
+    }
+
+    fn get_file(&self, wiki: &str, id: &str, hash: &str) -> Result<Option<Vec<u8>>, RpgError> {
+        checked_file_hash(hash)?;
+        let url = self.url(&Self::page_url(wiki, id, &format!("/files/{hash}"))?);
+        let response = self.send("file read", false, || {
+            self.client
+                .request(Method::GET, &url)
+                .bearer_auth(&self.token)
+        })?;
+        match response.status() {
+            status if status.is_success() => {
+                let bytes = bounded_body(response, self.options.max_response_bytes)?;
+                if file_hash(&bytes) != hash {
+                    return Err(RpgError::Protocol(format!(
+                        "rpg-engine answered `{hash}` with other bytes"
+                    )));
+                }
+                Ok(Some(bytes))
+            }
+            StatusCode::NOT_FOUND => Ok(None),
+            status => Err(status_error("file read", status)),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -404,18 +836,30 @@ mod tests {
                 let (stream, _) = listener.accept().expect("accept");
                 let mut reader = BufReader::new(stream.try_clone().expect("clone"));
                 let mut request = String::new();
+                let mut length = 0_usize;
                 loop {
                     let mut line = String::new();
                     if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
                         break;
                     }
-                    if line.starts_with("GET")
-                        || line.to_ascii_lowercase().starts_with("authorization")
+                    let lower = line.to_ascii_lowercase();
+                    if let Some(value) = lower.strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap_or(0);
+                    }
+                    if ["GET", "PUT", "POST", "DELETE"]
+                        .iter()
+                        .any(|method| line.starts_with(method))
+                        || lower.starts_with("authorization")
+                        || lower.starts_with("if-match")
+                        || lower.starts_with("idempotency-key")
                     {
                         request.push_str(line.trim_end());
                         request.push('|');
                     }
                 }
+                let mut body = vec![0_u8; length];
+                let _ = reader.read_exact(&mut body);
+                request.push_str(&String::from_utf8_lossy(&body));
                 seen.lock().unwrap().push(request);
                 let mut stream = stream;
                 stream.write_all(response.as_bytes()).expect("response");
@@ -556,6 +1000,198 @@ mod tests {
             RpgEngineClientOptions::default()
         )
         .is_err());
+    }
+
+    const ENTRY: &str = r#"{"id":"0193b000-0000-7000-8000-000000000001","parent":"s1","shelf":"people",
+        "title":"T","type":"article","order":"a0","audience":"inherit","readers":"all",
+        "rev":"rB","hash":"sha256:bb","mode":"vault","integration":"int_1","declined":null,
+        "modified":"t","by":{"user":"u","integration":"int_1"},"files":[],"files_missing":0}"#;
+
+    fn create() -> CreatePage {
+        CreatePage {
+            id: "0193b000-0000-7000-8000-000000000001".to_string(),
+            parent: "s1".to_string(),
+            title: "T".to_string(),
+            page_type: None,
+            audience: "inherit".to_string(),
+            mode: "vault".to_string(),
+            markdown: "Body.\n".to_string(),
+            files: Vec::new(),
+            strict: true,
+            allow: vec!["link.forward".to_string()],
+            replaces: None,
+        }
+    }
+
+    #[test]
+    fn creates_send_an_idempotency_key_that_repeats_with_the_request() {
+        let body = format!(
+            r#"{{"page":{ENTRY},"markdown":"Body.\n","diagnostics":[{{"code":"link.forward","text":"x","line":1}}]}}"#
+        );
+        let (url, requests) = serve(vec![
+            answer("201 Created", &body, ""),
+            answer(
+                "200 OK",
+                &format!(r#"{{"page":{ENTRY},"markdown":"Body.\n","replayed":true}}"#),
+                "",
+            ),
+        ]);
+        let client = client(&url);
+        let WriteResult::Written(first) = client.create_page("w1", &create(), false).unwrap()
+        else {
+            panic!("written expected");
+        };
+        assert_eq!(first.page.rev, "rB");
+        assert_eq!(first.diagnostics[0].code, "link.forward");
+        let WriteResult::Written(again) = client.create_page("w1", &create(), false).unwrap()
+        else {
+            panic!("written expected");
+        };
+        assert!(again.replayed);
+        let seen = requests.lock().unwrap();
+        assert!(
+            seen[0].starts_with("POST /v1/sync/wikis/w1/pages HTTP/1.1|"),
+            "{}",
+            seen[0]
+        );
+        assert!(seen[0].contains(r#""audience":"inherit""#), "{}", seen[0]);
+        assert!(
+            seen[0].contains(r#""allow":["link.forward"]"#),
+            "{}",
+            seen[0]
+        );
+        let key = |request: &str| {
+            request
+                .split('|')
+                .find(|part| part.to_ascii_lowercase().starts_with("idempotency-key"))
+                .map(ToString::to_string)
+        };
+        assert!(key(&seen[0]).is_some());
+        assert_eq!(key(&seen[0]), key(&seen[1]));
+    }
+
+    #[test]
+    fn updates_carry_if_match_and_map_stale_and_refusals() {
+        let (url, requests) = serve(vec![
+            answer(
+                "412 Precondition Failed",
+                r#"{"error":"sync.stale","params":{"rev":"rC","hash":"sha256:cc","modified":"t","by":{"user":"u","integration":null}}}"#,
+                "",
+            ),
+            answer(
+                "409 Conflict",
+                r#"{"error":"sync.widen","params":{"pages":"p1,p2"},"message":"replace instead"}"#,
+                "",
+            ),
+            answer(
+                "422 Unprocessable Entity",
+                &format!(
+                    r#"{{"error":"sync.diagnostics","params":{{"count":1}},"partial":true,"page":{ENTRY},"markdown":"x\n","diagnostics":[{{"code":"embed.note","text":"y","fatal":true}}]}}"#
+                ),
+                "",
+            ),
+        ]);
+        let client = client(&url);
+        let update = UpdatePage {
+            markdown: Some("New.\n".to_string()),
+            strict: true,
+            ..UpdatePage::default()
+        };
+        let id = "0193b000-0000-7000-8000-000000000001";
+        assert_eq!(
+            client.update_page("w1", id, "rB", &update, false).unwrap(),
+            WriteResult::Stale {
+                rev: "rC".to_string(),
+                hash: "sha256:cc".to_string(),
+                modified: Some("t".to_string()),
+                by: Some(By {
+                    user: Some("u".to_string()),
+                    integration: None
+                }),
+            }
+        );
+        let WriteResult::Refused(widen) =
+            client.update_page("w1", id, "rB", &update, false).unwrap()
+        else {
+            panic!("refusal expected");
+        };
+        assert_eq!(widen.code, "sync.widen");
+        assert_eq!(widen.pages, ["p1", "p2"]);
+        let WriteResult::Refused(strict) =
+            client.update_page("w1", id, "rB", &update, false).unwrap()
+        else {
+            panic!("refusal expected");
+        };
+        assert!(strict.diagnostics[0].fatal);
+        assert_eq!(
+            strict.partial.as_ref().map(|page| page.page.rev.as_str()),
+            Some("rB")
+        );
+        let seen = requests.lock().unwrap();
+        assert!(seen[0].starts_with(&format!("PUT /v1/sync/wikis/w1/pages/{id} HTTP/1.1|")));
+        assert!(seen[0].contains("if-match: \"rB\"|"), "{}", seen[0]);
+    }
+
+    #[test]
+    fn files_are_checked_uploaded_and_read_by_their_blake3() {
+        let bytes = b"map bytes";
+        let hash = file_hash(bytes);
+        let id = "0193b000-0000-7000-8000-000000000001";
+        let (url, requests) = serve(vec![
+            answer("200 OK", &format!(r#"{{"missing":["{hash}"]}}"#), ""),
+            answer("200 OK", r#"{"ok":true}"#, ""),
+            format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\nmap bytes",
+                bytes.len()
+            ),
+            answer("404 Not Found", r#"{"error":"notFound"}"#, ""),
+        ]);
+        let client = client(&url);
+        assert_eq!(
+            client
+                .files_missing("w1", id, std::slice::from_ref(&hash))
+                .unwrap(),
+            vec![hash.clone()]
+        );
+        client.put_file("w1", id, &hash, bytes).unwrap();
+        assert_eq!(
+            client.get_file("w1", id, &hash).unwrap(),
+            Some(bytes.to_vec())
+        );
+        assert_eq!(client.get_file("w1", id, &hash).unwrap(), None);
+        assert!(client.put_file("w1", id, &hash, b"other").is_err());
+        assert!(client.put_file("w1", id, "md5:x", bytes).is_err());
+        let seen = requests.lock().unwrap();
+        assert!(seen[1].starts_with(&format!(
+            "PUT /v1/sync/wikis/w1/pages/{id}/files/{hash} HTTP/1.1|"
+        )));
+        assert!(seen[1].ends_with("map bytes"), "{}", seen[1]);
+    }
+
+    #[test]
+    fn deletes_answer_nothing_and_modes_answer_the_page() {
+        let id = "0193b000-0000-7000-8000-000000000001";
+        let (url, requests) = serve(vec![
+            answer("200 OK", &format!(r#"{{"id":"{id}","deleted":true}}"#), ""),
+            answer("200 OK", &format!(r#"{{"page":{ENTRY}}}"#), ""),
+            answer("409 Conflict", r#"{"error":"sync.detached"}"#, ""),
+        ]);
+        let client = client(&url);
+        assert_eq!(client.delete_page("w1", id, "rB").unwrap(), None);
+        let WriteResult::Written(mode) = client.set_mode("w1", id, "rB", "vault").unwrap() else {
+            panic!("written expected");
+        };
+        assert_eq!(mode.page.mode.as_deref(), Some("vault"));
+        let WriteResult::Refused(refused) = client.detach("w1", id, "rB").unwrap() else {
+            panic!("refusal expected");
+        };
+        assert_eq!(refused.code, "sync.detached");
+        let seen = requests.lock().unwrap();
+        assert!(seen[0].starts_with(&format!("DELETE /v1/sync/wikis/w1/pages/{id} HTTP/1.1|")));
+        assert!(seen[1].ends_with(r#"{"mode":"vault"}"#), "{}", seen[1]);
+        assert!(seen[2].starts_with(&format!(
+            "DELETE /v1/sync/wikis/w1/pages/{id}/binding HTTP/1.1|"
+        )));
     }
 
     #[test]

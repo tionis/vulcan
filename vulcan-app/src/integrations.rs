@@ -747,7 +747,7 @@ fn validate_route_mode(
             )
         } else if descriptor.connector == IntegrationConnectorConfig::RpgEngine {
             format!(
-                "rpg-engine {direction} routes wait for rpg-engine's sync writes (its step 13d); use `direction = \"pull\"` for now"
+                "rpg-engine {direction} routes are not built yet; use a `pull` route and a `push` route over different folders"
             )
         } else {
             let supported = descriptor
@@ -1161,6 +1161,7 @@ fn validate_gitwiki_route(
 
 /// An rpg-engine route: a profile with a base URL, a wiki id, and the
 /// environment variable holding the integration token.
+#[allow(clippy::too_many_lines)]
 fn validate_rpgengine_route(
     config: &VaultConfig,
     name: &str,
@@ -1228,6 +1229,77 @@ fn validate_rpgengine_route(
                 format!("`{excluded}` is not an rpg-engine page id"),
             );
         }
+    }
+    if route.direction == IntegrationRouteDirectionConfig::Push {
+        match route.local_root.as_deref() {
+            Some(path) if valid_local_root(path) => {}
+            Some(_) => error(
+                diagnostics,
+                name,
+                "local_root",
+                "an rpg-engine push route needs a non-internal relative vault directory",
+            ),
+            None => error(
+                diagnostics,
+                name,
+                "local_root",
+                "an rpg-engine push route requires `local_root`: its notes are pushed and its folder notes become parent pages",
+            ),
+        }
+        if route.remote_roots.len() > 1 {
+            error(
+                diagnostics,
+                name,
+                "remote_roots",
+                "an rpg-engine push route takes one shelf in `remote_roots`",
+            );
+        }
+        if route.remote_roots.is_empty() && profile.shelf.as_deref().is_none_or(str::is_empty) {
+            error(
+                diagnostics,
+                name,
+                "remote_roots",
+                "an rpg-engine push route needs a shelf: `remote_roots = [\"<role or id>\"]` or the profile's `shelf`",
+            );
+        }
+        if !route.excluded_documents.is_empty() {
+            error(
+                diagnostics,
+                name,
+                "excluded_documents",
+                "`excluded_documents` names pages a pull route leaves out; a push route selects notes with `local_root` or the profile's `query`",
+            );
+        }
+        if route.missing_archive.is_some() {
+            error(
+                diagnostics,
+                name,
+                "missing_archive",
+                "a push route's `missing_policy = \"archive\"` moves pages to rpg-engine's trash; `missing_archive` applies to pulls",
+            );
+        }
+        if let (Some(route_permissions), Some(bound)) =
+            (route.permissions.as_deref(), profile.permissions.as_deref())
+        {
+            if route_permissions.trim() != bound.trim() {
+                error(
+                    diagnostics,
+                    name,
+                    "permissions",
+                    format!(
+                        "route permissions `{route_permissions}` disagree with rpg-engine profile `{}` permissions `{bound}`",
+                        route.profile
+                    ),
+                );
+            }
+        }
+    } else if !route.remote_roots.is_empty() {
+        error(
+            diagnostics,
+            name,
+            "remote_roots",
+            "`remote_roots` names a push route's shelf; a pull route reads every page its token reads",
+        );
     }
     true
 }
@@ -2236,7 +2308,7 @@ mod tests {
     }
 
     #[test]
-    fn rpgengine_routes_pull_into_a_folder_and_refuse_push_until_13d() {
+    fn rpgengine_routes_pull_into_a_folder_and_push_under_a_shelf() {
         let mut config = VaultConfig::default();
         config.integrations.rpgengine.profiles.insert(
             "campaign".into(),
@@ -2266,18 +2338,51 @@ mod tests {
             Some(0)
         );
 
+        // Push routes take `review` only, need a shelf, and refuse mirror.
         let route = config.integrations.routes.get_mut("campaign").unwrap();
         route.direction = IntegrationRouteDirectionConfig::Push;
         route.authority = IntegrationRouteAuthorityConfig::Local;
+        assert_eq!(
+            fields(&validate_routes(&config)),
+            ["authority", "remote_roots"]
+        );
+        let route = config.integrations.routes.get_mut("campaign").unwrap();
+        route.authority = IntegrationRouteAuthorityConfig::Review;
+        route.remote_roots = vec!["people".into()];
         let report = validate_routes(&config);
-        assert!(!report.valid);
+        assert!(report.valid, "{report:?}");
+        let route = config.integrations.routes.get_mut("campaign").unwrap();
+        route.remote_roots = vec!["people".into(), "gm".into()];
+        route.local_root = None;
+        assert_eq!(
+            fields(&validate_routes(&config)),
+            ["local_root", "remote_roots"]
+        );
+        let route = config.integrations.routes.get_mut("campaign").unwrap();
+        route.remote_roots.clear();
+        route.local_root = Some("Lore".into());
+        config
+            .integrations
+            .rpgengine
+            .profiles
+            .get_mut("campaign")
+            .unwrap()
+            .shelf = Some("people".into());
+        let report = validate_routes(&config);
+        assert!(report.valid, "a profile's shelf stands in: {report:?}");
+        let route = config.integrations.routes.get_mut("campaign").unwrap();
+        route.direction = IntegrationRouteDirectionConfig::Mirror;
+        let report = validate_routes(&config);
         assert!(
             report
                 .diagnostics
                 .iter()
-                .any(|diagnostic| diagnostic.message.contains("step 13d")),
+                .any(|diagnostic| diagnostic.message.contains("not built yet")),
             "{report:?}"
         );
+        let route = config.integrations.routes.get_mut("campaign").unwrap();
+        route.local_root = Some("Review/Campaign".into());
+        route.remote_roots.clear();
 
         let route = config.integrations.routes.get_mut("campaign").unwrap();
         route.direction = IntegrationRouteDirectionConfig::Pull;

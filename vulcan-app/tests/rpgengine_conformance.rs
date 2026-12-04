@@ -9,15 +9,19 @@
 //!     cargo test -p vulcan-app --test rpgengine_conformance
 //! ```
 //!
-//! The test writes synthetic pages through the app's own actions with the
+//! The pull test writes synthetic pages through the app's own actions with the
 //! seed's GM device token, then pulls them with the GM route's and the
-//! players route's integration tokens.
+//! players route's integration tokens. The push test publishes a synthetic
+//! vault with the GM route's token: creates, a second pass for links, files,
+//! an update, a stale write (412), a replace, and a delete.
 #![cfg(feature = "web")]
 
+use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 use vulcan_app::rpgengine::{
-    pull_rpgengine, HttpRpgEngineClient, RpgEngineApi, RpgEngineClientOptions, RpgMissingPolicy,
-    RpgPullAuthority, RpgPullReport, RpgPullRequest,
+    file_hash, pull_rpgengine, push_rpgengine, pushed_page_ids, HttpRpgEngineClient, Page,
+    PageResult, RpgEngineApi, RpgEngineClientOptions, RpgMissingPolicy, RpgPullAuthority,
+    RpgPullReport, RpgPullRequest, RpgPushReport, RpgPushRequest, UpdatePage, WriteResult,
 };
 use vulcan_core::VaultPaths;
 
@@ -30,7 +34,12 @@ struct Seed {
     token: String,
     players_token: String,
     gm_token: String,
+    /// One live test at a time: a pull that expects a quiet wiki must not
+    /// see another test's pushes.
+    _live: std::sync::MutexGuard<'static, ()>,
 }
+
+static LIVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn seed() -> Option<Seed> {
     let line = std::env::var("VULCAN_RPGENGINE_SEED").ok()?;
@@ -50,6 +59,9 @@ fn seed() -> Option<Seed> {
         token: field(&value, "token"),
         players_token: field(&value, "players_token"),
         gm_token: field(&value, "gm_token"),
+        _live: LIVE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
     })
 }
 
@@ -247,4 +259,251 @@ fn a_token_for_another_wiki_is_refused() {
     )
     .unwrap_err();
     assert!(error.message().contains("wiki"), "{error:?}");
+}
+
+fn write_note(paths: &VaultPaths, path: &str, text: &str) {
+    let full = paths.vault_root().join(path);
+    std::fs::create_dir_all(full.parent().expect("parent")).expect("dirs");
+    std::fs::write(full, text).expect("note");
+}
+
+fn push(
+    paths: &VaultPaths,
+    api: &HttpRpgEngineClient,
+    seed: &Seed,
+    dry_run: bool,
+) -> Result<RpgPushReport, vulcan_app::AppError> {
+    let nothing = BTreeSet::new();
+    push_rpgengine(
+        paths,
+        api,
+        &RpgPushRequest {
+            route: "seed-push",
+            base_url: api.base_url(),
+            wiki: &seed.wiki,
+            local_root: "Lore",
+            shelf: &seed.people,
+            query: None,
+            bound_permissions: None,
+            selected_permissions: None,
+            pulled: &nothing,
+            delete_missing: true,
+            max_pages: 1000,
+            max_content_bytes: 1 << 24,
+            dry_run,
+        },
+    )
+}
+
+fn pushed_id(paths: &VaultPaths, path: &str) -> String {
+    pushed_page_ids(paths, "seed-push")
+        .expect("push state")
+        .remove(path)
+        .unwrap_or_else(|| panic!("{path} not pushed"))
+}
+
+fn found(api: &HttpRpgEngineClient, wiki: &str, id: &str) -> Page {
+    match api.page(wiki, id).expect("page") {
+        PageResult::Found(page) => *page,
+        other => panic!("page {id}: {other:?}"),
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn notes_are_pushed_updated_refused_when_stale_replaced_and_their_files_uploaded() {
+    let Some(seed) = seed() else {
+        eprintln!("VULCAN_RPGENGINE_SEED is not set; skipping");
+        return;
+    };
+    let run = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let (_dir, paths) = vault();
+    let note = |tag: &str, body: &str| format!("---\ntags: [{tag}]\n---\n{body}");
+    write_note(
+        &paths,
+        "Lore/Lore.md",
+        &note(
+            "audience/players",
+            &format!("# Lore\n\nSynthetic lore {run}.\n"),
+        ),
+    );
+    write_note(
+        &paths,
+        "Lore/Alpha.md",
+        &note(
+            "audience/players",
+            "Alpha borders [[Zeta]].\n\n![[sketch.png]]\n",
+        ),
+    );
+    write_note(
+        &paths,
+        "Lore/Zeta.md",
+        &note("audience/players", "Zeta is quiet.\n"),
+    );
+    write_note(
+        &paths,
+        "Lore/Hidden.md",
+        &note("audience/gm", "Only GMs know.\n"),
+    );
+    let png = b"\x89PNG\r\n\x1a\n synthetic sketch".to_vec();
+    std::fs::write(paths.vault_root().join("Lore/sketch.png"), &png).expect("file");
+
+    // A players' token cannot write: the push fails closed.
+    let players = client(&seed, &seed.players_token);
+    let refused = push(&paths, &players, &seed, true).expect_err("players token");
+    assert!(refused.message().contains("write"), "{refused:?}");
+
+    let api = client(&seed, &seed.token);
+    let plan = push(&paths, &api, &seed, true).expect("plan");
+    assert_eq!(plan.created, 4, "{plan:#?}");
+    let first = push(&paths, &api, &seed, false).expect("push");
+    assert_eq!(
+        (first.created, first.linked, first.uploaded, first.refused),
+        (4, 1, 1, 0),
+        "{first:#?}"
+    );
+
+    let root = pushed_id(&paths, "Lore/Lore.md");
+    let alpha = pushed_id(&paths, "Lore/Alpha.md");
+    let zeta = pushed_id(&paths, "Lore/Zeta.md");
+    let hidden = pushed_id(&paths, "Lore/Hidden.md");
+    let alpha_page = found(&api, &seed.wiki, &alpha);
+    assert_eq!(alpha_page.entry.parent, root);
+    assert_eq!(alpha_page.entry.mode.as_deref(), Some("vault"));
+    assert!(
+        alpha_page.markdown.contains(&format!("rpg:page:{zeta}")),
+        "{}",
+        alpha_page.markdown
+    );
+    let hash = file_hash(&png);
+    assert_eq!(
+        api.get_file(&seed.wiki, &alpha, &hash).expect("file"),
+        Some(png)
+    );
+    assert_eq!(found(&api, &seed.wiki, &hidden).entry.readers, "restricted");
+    assert!(
+        !matches!(
+            players.page(&seed.wiki, &hidden).expect("players read"),
+            PageResult::Found(_)
+        ),
+        "the players' token does not see the GMs' page"
+    );
+
+    // Nothing changed: nothing is written.
+    let again = push(&paths, &api, &seed, false).expect("again");
+    assert_eq!((again.changes(), again.conflicts), (0, 0), "{again:#?}");
+
+    // An edited note updates against the agreed revision.
+    write_note(
+        &paths,
+        "Lore/Zeta.md",
+        &note("audience/players", "Zeta grew loud.\n"),
+    );
+    let updated = push(&paths, &api, &seed, false).expect("update");
+    assert_eq!(updated.updated, 1, "{updated:#?}");
+    let zeta_page = found(&api, &seed.wiki, &zeta);
+    assert_eq!(zeta_page.markdown, "Zeta grew loud.\n");
+
+    // A stale revision is a 412 naming the current one, never a write.
+    let stale = api
+        .update_page(
+            &seed.wiki,
+            &zeta,
+            "stale-revision",
+            &UpdatePage {
+                markdown: Some("Overwritten?\n".to_string()),
+                strict: true,
+                ..UpdatePage::default()
+            },
+            false,
+        )
+        .expect("stale update");
+    match stale {
+        WriteResult::Stale { rev, hash, .. } => {
+            assert_eq!(rev, zeta_page.entry.rev);
+            assert_eq!(hash, zeta_page.entry.hash);
+        }
+        other => panic!("expected 412, got {other:?}"),
+    }
+    assert_eq!(found(&api, &seed.wiki, &zeta).markdown, "Zeta grew loud.\n");
+
+    // Widening replaces the page under a new id the old one redirects to.
+    write_note(
+        &paths,
+        "Lore/Hidden.md",
+        &note("audience/players", "Everyone knows.\n"),
+    );
+    let replaced = push(&paths, &api, &seed, false).expect("replace");
+    assert_eq!(
+        (replaced.replaced, replaced.refused),
+        (1, 0),
+        "{replaced:#?}"
+    );
+    let new_hidden = pushed_id(&paths, "Lore/Hidden.md");
+    assert_ne!(new_hidden, hidden);
+    match api.page(&seed.wiki, &hidden).expect("old id") {
+        PageResult::Replaced { replaced_by } => assert_eq!(replaced_by, new_hidden),
+        other => panic!("expected a redirect, got {other:?}"),
+    }
+    assert_eq!(found(&api, &seed.wiki, &new_hidden).entry.readers, "all");
+    let after = push(&paths, &api, &seed, false).expect("after");
+    assert_eq!((after.changes(), after.conflicts), (0, 0), "{after:#?}");
+
+    // A removed note's page goes to the trash.
+    std::fs::remove_file(paths.vault_root().join("Lore/Zeta.md")).expect("rm");
+    let removed = push(&paths, &api, &seed, false).expect("remove");
+    assert_eq!(removed.deleted, 1, "{removed:#?}");
+    assert!(!matches!(
+        api.page(&seed.wiki, &zeta).expect("trashed"),
+        PageResult::Found(_)
+    ));
+}
+
+#[test]
+fn a_gm_parent_made_public_is_replaced_with_its_children() {
+    let Some(seed) = seed() else {
+        return;
+    };
+    let (_dir, paths) = vault();
+    let note = |tag: &str, body: &str| format!("---\ntags: [{tag}]\n---\n{body}");
+    write_note(
+        &paths,
+        "Lore/Secrets/Secrets.md",
+        &note("audience/gm", "The cult.\n"),
+    );
+    write_note(
+        &paths,
+        "Lore/Secrets/Cult.md",
+        &note("audience/players", "Robes.\n"),
+    );
+    let api = client(&seed, &seed.token);
+    let first = push(&paths, &api, &seed, false).expect("push");
+    assert_eq!((first.created, first.refused), (2, 0), "{first:#?}");
+    let cult = pushed_id(&paths, "Lore/Secrets/Cult.md");
+    assert_eq!(
+        found(&api, &seed.wiki, &cult).entry.readers,
+        "restricted",
+        "a child inherits its GMs-only parent's readers"
+    );
+    write_note(
+        &paths,
+        "Lore/Secrets/Secrets.md",
+        &note("audience/players", "The cult.\n"),
+    );
+    let report = push(&paths, &api, &seed, false).expect("replace");
+    assert_eq!(
+        (report.replaced, report.refused, report.conflicts),
+        (2, 0, 0),
+        "{report:#?}"
+    );
+    let parent = pushed_id(&paths, "Lore/Secrets/Secrets.md");
+    let new_cult = pushed_id(&paths, "Lore/Secrets/Cult.md");
+    let cult_page = found(&api, &seed.wiki, &new_cult);
+    assert_eq!(cult_page.entry.parent, parent);
+    assert_eq!(cult_page.entry.readers, "all");
+    let after = push(&paths, &api, &seed, false).expect("after");
+    assert_eq!((after.changes(), after.conflicts), (0, 0), "{after:#?}");
 }

@@ -423,30 +423,40 @@ pub const CONNECTORS: &[ConnectorDescriptor] = &[
         label: "rpg-engine",
         family: ConnectorFamily::Documents,
         profile_table: "integrations.rpgengine.profiles",
-        // Push and mirror wait for rpg-engine's sync writes (its step 13d).
-        modes: &[RouteMode {
-            direction: Direction::Pull,
-            authorities: &[Authority::Remote, Authority::Review],
-        }],
+        // Pushes never overwrite a page edited in the app: a stale write is
+        // a conflict GMs settle in rpg-engine, so push takes `review` only.
+        // A two-way mirror is not built yet.
+        modes: &[
+            RouteMode {
+                direction: Direction::Pull,
+                authorities: &[Authority::Remote, Authority::Review],
+            },
+            RouteMode {
+                direction: Direction::Push,
+                authorities: &[Authority::Review],
+            },
+        ],
         fields: &[
             RouteField::LocalRoot,
+            RouteField::RemoteRoots,
             RouteField::ExcludedDocuments,
             RouteField::MissingPolicy,
             RouteField::MissingArchive,
             RouteField::MaxDocuments,
             RouteField::MaxContentBytes,
+            RouteField::Permissions,
             RouteField::MaxRemovals,
         ],
         capabilities: ConnectorCapabilities {
             enumerate: true,
             get: true,
-            create: false,
-            update: false,
-            move_objects: false,
-            archive: false,
+            create: true,
+            update: true,
+            move_objects: true,
+            archive: true,
             delete: false,
             hierarchy: true,
-            attachments: false,
+            attachments: true,
             stable_ids: true,
             revisions: RevisionFidelity::Server,
             incremental: true,

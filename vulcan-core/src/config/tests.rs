@@ -6027,6 +6027,9 @@ wiki = "w2"
 token_env = "RPG_WORLD_TOKEN"
 timeout_seconds = 5
 max_retries = 1
+shelf = "people"
+query = "from notes where file.path starts_with \"Lore/\""
+permissions = "players"
 
 [integrations.routes.campaign]
 connector = "rpgengine"
@@ -6058,6 +6061,13 @@ token_env = "RPG_ENGINE_TOKEN"
     assert_eq!(world.wiki.as_deref(), Some("w2"));
     assert_eq!(world.timeout_seconds, Some(5));
     assert_eq!(world.max_retries, Some(1));
+    assert_eq!(world.shelf.as_deref(), Some("people"));
+    assert!(world
+        .query
+        .as_deref()
+        .is_some_and(|query| query.contains("Lore/")));
+    assert_eq!(world.permissions.as_deref(), Some("players"));
+    assert_eq!(campaign.shelf, None);
     let route = &loaded.config.integrations.routes["campaign"];
     assert_eq!(route.connector, IntegrationConnectorConfig::RpgEngine);
     assert_eq!(route.connector.as_str(), "rpgengine");

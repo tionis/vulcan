@@ -26,8 +26,9 @@ use crate::pull::outline::{
     OutlinePullStaleAttachmentPolicy,
 };
 use crate::rpgengine::{
-    pull_rpgengine, HttpRpgEngineClient, RpgEngineApi, RpgEngineClientOptions, RpgMissingPolicy,
-    RpgPullAuthority, RpgPullReport, RpgPullRequest,
+    pull_rpgengine, pulled_note_paths, push_rpgengine, HttpRpgEngineClient, RpgEngineApi,
+    RpgEngineClientOptions, RpgMissingPolicy, RpgPullAuthority, RpgPullReport, RpgPullRequest,
+    RpgPushReport, RpgPushRequest,
 };
 use crate::silverbullet::{
     collect_push_sources, pull_space, push_space, HttpSpaceClient, PushSelection, SpaceApi,
@@ -36,7 +37,7 @@ use crate::silverbullet::{
 };
 use crate::AppError;
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use vulcan_core::config::{
@@ -813,6 +814,9 @@ pub struct RouteRunReport {
     /// An rpg-engine route's pull.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rpgengine: Option<RpgPullReport>,
+    /// An rpg-engine route's push.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rpgengine_push: Option<RpgPushReport>,
     /// Why the route stopped early, such as conflicts nobody decided.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stopped: Option<String>,
@@ -843,7 +847,11 @@ impl RouteRunReport {
                 + self
                     .hedgedoc
                     .as_ref()
-                    .map_or(0, HedgeDocRouteReport::remote_changes),
+                    .map_or(0, HedgeDocRouteReport::remote_changes)
+                + self
+                    .rpgengine_push
+                    .as_ref()
+                    .map_or(0, RpgPushReport::changes),
             conflicts: self.pull.as_ref().map_or(0, |pull| pull.conflicts)
                 + self.publish.as_ref().map_or(0, |publish| publish.conflicts)
                 + self.folder_pull.as_ref().map_or(0, |pull| pull.conflicts)
@@ -852,7 +860,11 @@ impl RouteRunReport {
                     .hedgedoc
                     .as_ref()
                     .map_or(0, |hedgedoc| hedgedoc.conflicts)
-                + self.rpgengine.as_ref().map_or(0, |pull| pull.conflicts),
+                + self.rpgengine.as_ref().map_or(0, |pull| pull.conflicts)
+                + self
+                    .rpgengine_push
+                    .as_ref()
+                    .map_or(0, |push| push.conflicts),
         }
     }
 }
@@ -947,6 +959,7 @@ pub fn run_outline_route(
         gitwiki: None,
         hedgedoc: None,
         rpgengine: None,
+        rpgengine_push: None,
         stopped: None,
         steps: Vec::new(),
     };
@@ -1324,14 +1337,37 @@ fn run_rpgengine_route(
     hooks: &mut dyn OutlineRunHooks,
     report: &mut RouteRunReport,
 ) -> Result<(), AppError> {
-    if route.direction != IntegrationRouteDirectionConfig::Pull {
-        return Err(AppError::operation(
-            "rpg-engine push and mirror routes wait for rpg-engine's sync writes (its step 13d)",
-        ));
-    }
     let (mut client, wiki) = rpgengine_profile_client(config, &route.profile)?;
-    if let Some(reads) = client.capabilities()?.limits.reads_per_minute {
+    let limits = client.capabilities()?.limits;
+    if let Some(reads) = limits.reads_per_minute {
         client.set_reads_per_minute(reads);
+    }
+    if let Some(writes) = limits.writes_per_minute {
+        client.set_writes_per_minute(writes);
+    }
+    match route.direction {
+        IntegrationRouteDirectionConfig::Pull => {}
+        IntegrationRouteDirectionConfig::Push => {
+            report.steps.push(RouteStep::Publish);
+            hooks.route_step(name, "rpg-engine", RouteStep::Publish, request.dry_run);
+            let base_url = client.base_url().to_string();
+            let push = run_rpgengine_push(
+                paths, config, &client, &base_url, &wiki, name, route, request, hooks,
+            )?;
+            if push.applied && (push.conflicts > 0 || push.refused > 0) {
+                report.stopped = Some(format!(
+                    "rpg-engine push left {} conflict(s) to settle in rpg-engine and {} refused page(s); the rest was pushed",
+                    push.conflicts, push.refused
+                ));
+            }
+            report.rpgengine_push = Some(push);
+            return Ok(());
+        }
+        IntegrationRouteDirectionConfig::Mirror => {
+            return Err(AppError::operation(
+                "rpg-engine mirror routes are not built yet; use a pull route and a push route over different folders",
+            ));
+        }
     }
     report.steps.push(RouteStep::Pull);
     hooks.route_step(name, "rpg-engine", RouteStep::Pull, request.dry_run);
@@ -1441,6 +1477,101 @@ pub fn run_rpgengine_pull(
             .map_err(AppError::operation)?;
     }
     Ok(report)
+}
+
+/// The notes every rpg-engine pull route of the vault maps: a push route
+/// never pushes them.
+fn rpgengine_pulled_notes(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+) -> Result<BTreeSet<String>, AppError> {
+    let mut pulled = BTreeSet::new();
+    for (name, route) in &config.integrations.routes {
+        if route.connector == IntegrationConnectorConfig::RpgEngine
+            && route.direction == IntegrationRouteDirectionConfig::Pull
+        {
+            pulled.extend(pulled_note_paths(paths, name)?);
+        }
+    }
+    Ok(pulled)
+}
+
+#[allow(clippy::too_many_arguments)]
+/// The push of an rpg-engine route against `api`: a dry run first, then
+/// the live run when the plan passes the route's budgets. Pushes write no
+/// vault files, so nothing is committed.
+///
+/// # Errors
+///
+/// On rpg-engine failures, a refused selection, or budgets exceeded.
+pub fn run_rpgengine_push(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    api: &dyn RpgEngineApi,
+    base_url: &str,
+    wiki: &str,
+    name: &str,
+    route: &IntegrationRouteConfig,
+    request: RouteRunRequest<'_>,
+    hooks: &mut dyn OutlineRunHooks,
+) -> Result<RpgPushReport, AppError> {
+    let local_root = route
+        .local_root
+        .as_deref()
+        .and_then(Path::to_str)
+        .ok_or_else(|| AppError::operation("an rpg-engine push route requires `local_root`"))?
+        .replace('\\', "/");
+    let profile = config.integrations.rpgengine.profiles.get(&route.profile);
+    let shelf = route
+        .remote_roots
+        .first()
+        .cloned()
+        .or_else(|| profile.and_then(|profile| profile.shelf.clone()))
+        .ok_or_else(|| AppError::operation("an rpg-engine push route needs a shelf"))?;
+    let bound = route
+        .permissions
+        .as_deref()
+        .or_else(|| profile.and_then(|profile| profile.permissions.as_deref()));
+    let pulled = rpgengine_pulled_notes(paths, config)?;
+    let push_request = RpgPushRequest {
+        route: name,
+        base_url,
+        wiki,
+        local_root: &local_root,
+        shelf: &shelf,
+        query: profile.and_then(|profile| profile.query.as_deref()),
+        bound_permissions: bound,
+        selected_permissions: request.permissions,
+        pulled: &pulled,
+        delete_missing: route.missing_policy == IntegrationMissingPolicyConfig::Archive,
+        max_pages: route.max_documents.unwrap_or(10_000),
+        max_content_bytes: route
+            .max_content_bytes
+            .map_or(268_435_456, |bytes| bytes as u64),
+        dry_run: true,
+    };
+    let plan = push_rpgengine(paths, api, &push_request)?;
+    check_removals(
+        "publication",
+        plan.deleted,
+        Some(route_removal_limit(route)),
+        request.dry_run,
+        hooks,
+    )?;
+    if request.dry_run {
+        return Ok(plan);
+    }
+    if let Some(error) = work_budget_error("publication", plan.changes(), route.max_changes) {
+        return Err(error);
+    }
+    push_rpgengine(
+        paths,
+        api,
+        &RpgPushRequest {
+            dry_run: false,
+            ..push_request
+        },
+    )
 }
 
 /// A HedgeDoc route: one pass over its bound notes, pulling, pushing, or

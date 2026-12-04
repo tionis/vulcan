@@ -2792,6 +2792,19 @@ pub struct RpgEngineProfileConfig {
     pub wiki: Option<String>,
     /// The environment variable holding the integration token.
     pub token_env: Option<String>,
+    /// The shelf push routes of this profile put top-level notes under: its
+    /// role (such as `people`) or its id. A route's `remote_roots` entry
+    /// overrides it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shelf: Option<String>,
+    /// The notes a push route publishes, as a query; every note under the
+    /// route's `local_root` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// Permission profile push routes publish as (the 9.41 audience and its
+    /// publication gate).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

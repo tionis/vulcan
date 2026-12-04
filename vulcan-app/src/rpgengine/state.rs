@@ -39,6 +39,13 @@ pub(super) struct RouteState {
     /// Pages detached from this route's integration: never pulled again.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(super) detached: BTreeSet<String>,
+    /// Pushed notes by vault path: the pages the vault leads.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) pushed: BTreeMap<String, PushMapping>,
+    /// Notes whose pages were detached from a push route: never pushed
+    /// again, so the app keeps the page and no duplicate is made.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(super) push_detached: BTreeSet<String>,
 }
 
 impl RouteState {
@@ -52,8 +59,74 @@ impl RouteState {
             remote: BTreeMap::new(),
             pages: BTreeMap::new(),
             detached: BTreeSet::new(),
+            pushed: BTreeMap::new(),
+            push_detached: BTreeSet::new(),
         }
     }
+}
+
+/// A pushed note's page: its id and what was last agreed with rpg-engine.
+/// Fields the vault sent last are compared with the note's, never with
+/// the page's, so a GM's move or rename in the app stands until the vault
+/// changes that field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[allow(clippy::struct_excessive_bools)]
+pub(super) struct PushMapping {
+    /// The page's id: a `UUIDv7` the route chose.
+    pub(super) id: String,
+    /// Whether the server confirmed the page. The id is saved before the
+    /// create is sent, so a run cut short retries with the same id and the
+    /// server replays instead of making a second page.
+    #[serde(default)]
+    pub(super) created: bool,
+    /// The page this one replaces, while that replace is unconfirmed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) replaces: Option<String>,
+    /// The revision and canonical hash last agreed.
+    #[serde(default)]
+    pub(super) rev: String,
+    #[serde(default)]
+    pub(super) hash: String,
+    /// What the vault last sent: parent id, audience word, title, type.
+    #[serde(default)]
+    pub(super) parent: String,
+    #[serde(default)]
+    pub(super) audience: String,
+    /// The page's computed readers then (`all` or `restricted`), which
+    /// decides whether a change widens it.
+    #[serde(default)]
+    pub(super) readers: String,
+    #[serde(default)]
+    pub(super) title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) page_type: Option<String>,
+    /// BLAKE3 of the Markdown last sent (the note's projection, links by
+    /// id), and the file hashes it named.
+    #[serde(default)]
+    pub(super) sent: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) files: Vec<String>,
+    /// Files named whose bytes are not up yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) files_pending: bool,
+    /// Someone edited the page in the app since it was agreed: a push of
+    /// a changed note is sent to record the conflict, never to overwrite.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) remote_edited: bool,
+    /// The projection a 412 refused, so it is not sent again before the
+    /// conflict is settled or the note changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) refused: Option<String>,
+    /// The projection the app declined ("Keep mine"): not pushed again
+    /// until the note changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) declined: Option<String>,
+    /// A GM made the page App leads: the route stops pushing it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) app_leads: bool,
+    /// The page went to the trash outside this route: not made again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) deleted: bool,
 }
 
 /// A page as the listing or the feed last described it.
@@ -221,7 +294,47 @@ pub(super) fn read_local(paths: &VaultPaths, path: &str) -> Result<Option<Vec<u8
 ///
 /// When the route state is malformed.
 pub fn mapped_page_count(paths: &VaultPaths, route: &str) -> Result<usize, AppError> {
-    Ok(load_state(paths, route)?.map_or(0, |state| state.pages.len()))
+    Ok(load_state(paths, route)?.map_or(0, |state| state.pages.len() + state.pushed.len()))
+}
+
+/// The vault notes route `route` pulls, which no push route may publish:
+/// a page the app leads is handed to the vault only by adopting it.
+///
+/// # Errors
+///
+/// When the route state is malformed.
+pub fn pulled_note_paths(paths: &VaultPaths, route: &str) -> Result<BTreeSet<String>, AppError> {
+    Ok(
+        load_state(paths, route)?.map_or_else(BTreeSet::new, |state| {
+            state
+                .pages
+                .into_values()
+                .map(|mapping| mapping.local_path)
+                .collect()
+        }),
+    )
+}
+
+/// The pages push route `route` made, by note path: the page id of each
+/// note the route pushed.
+///
+/// # Errors
+///
+/// When the route state is malformed.
+pub fn pushed_page_ids(
+    paths: &VaultPaths,
+    route: &str,
+) -> Result<std::collections::BTreeMap<String, String>, AppError> {
+    Ok(
+        load_state(paths, route)?.map_or_else(Default::default, |state| {
+            state
+                .pushed
+                .into_iter()
+                .filter(|(_, mapping)| mapping.created)
+                .map(|(path, mapping)| (path, mapping.id))
+                .collect()
+        }),
+    )
 }
 
 #[cfg(test)]
