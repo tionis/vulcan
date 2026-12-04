@@ -27,6 +27,13 @@ fn print_created(report: &vulcan_app::hedgedoc::notes::CreateNoteReport) {
             report.server_url, report.path, report.property
         ),
     }
+    for transfer in &report.transfers {
+        match (&transfer.url, &transfer.message) {
+            (_, Some(message)) => eprintln!("warning: {} not uploaded: {message}", transfer.path),
+            (Some(url), None) => println!("uploaded {} as {url}", transfer.path),
+            (None, None) => println!("would upload {}", transfer.path),
+        }
+    }
     for warning in &report.warnings {
         eprintln!("warning: {warning}");
     }

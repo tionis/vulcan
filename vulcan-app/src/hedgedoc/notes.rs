@@ -9,8 +9,8 @@ use hedgesync_core::note_ref::{split_frontmatter, NoteRef};
 use serde::Serialize;
 use std::path::Path;
 use vulcan_core::config::{
-    HedgeDocLinksConfig, HedgeDocProfileConfig, HedgeDocRemoteMetadataConfig,
-    IntegrationConnectorConfig, VaultConfig,
+    HedgeDocAttachmentsConfig, HedgeDocLinksConfig, HedgeDocProfileConfig,
+    HedgeDocRemoteMetadataConfig, IntegrationConnectorConfig, VaultConfig,
 };
 use vulcan_core::paths::secure_read;
 use vulcan_core::permissions::PermissionGuard;
@@ -212,6 +212,10 @@ pub struct CreateNoteReport {
     /// `links = "translate"`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Images uploaded for the note (or, in a dry run, to be), under
+    /// `attachments = "both"`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub transfers: Vec<super::HedgeDocTransfer>,
 }
 
 /// Resolves and reads the note `create` publishes, refusing a bound one;
@@ -281,10 +285,16 @@ struct RemoteForm {
     managed: Option<super::metadata::ManagedMetadata>,
     /// The whole text for HedgeDoc.
     text: String,
+    /// With `attachments`: the uploads the route knows, this note's
+    /// included.
+    attachments: std::collections::BTreeMap<String, super::attachments::AttachmentRecord>,
+    transfers: Vec<super::HedgeDocTransfer>,
 }
 
 /// Renders `body` (of the note `note`, whose file begins with `head`) as
-/// the target profile's routes would write it.
+/// the target profile's routes would write it, uploading its images first
+/// under `attachments = "both"` unless this is a `dry_run`.
+#[allow(clippy::too_many_arguments)]
 fn remote_form(
     paths: &VaultPaths,
     target: &HedgeDocTarget<'_>,
@@ -293,11 +303,14 @@ fn remote_form(
     note: &str,
     head: &str,
     body: &str,
+    dry_run: bool,
 ) -> Result<RemoteForm, AppError> {
     let mut warnings = Vec::new();
+    let mut attachments = std::collections::BTreeMap::new();
+    let mut transfers = Vec::new();
     let rendering = if target.profile.links == Some(HedgeDocLinksConfig::Translate) {
         let guard = crate::integrations::run::permission_guard(paths, permissions)?;
-        let links = super::links::LinkContext::new(
+        let mut links = super::links::LinkContext::new(
             paths,
             target.config,
             Some(&guard.read_filter()),
@@ -306,8 +319,27 @@ fn remote_form(
             &target.server_url,
             client.header_style()?,
         )?;
+        if target.profile.attachments == Some(HedgeDocAttachmentsConfig::Both) {
+            let records = match target.route {
+                Some(route) => super::state::load_state(paths, route)?
+                    .map_or_default(|state| state.attachments),
+                None => std::collections::BTreeMap::new(),
+            };
+            links.set_attachments(super::attachments::Attachments::new(
+                super::attachments::Mode::Both,
+                &target.server_url,
+                &target.config.attachment_folder,
+                paths,
+                records,
+            ));
+            links.upload_embeds(client, note, head, body, dry_run);
+        }
         let (rendering, found) = links.render(note, head, body);
         warnings = found;
+        if let Some(known) = links.attachments() {
+            attachments = known.records();
+            transfers = known.transfers();
+        }
         Some(rendering)
     } else {
         None
@@ -330,6 +362,8 @@ fn remote_form(
         warnings,
         managed,
         text,
+        attachments,
+        transfers,
     })
 }
 
@@ -366,6 +400,7 @@ pub fn create_note(
         dry_run: request.dry_run,
         changed_paths: Vec::new(),
         warnings: Vec::new(),
+        transfers: Vec::new(),
     };
     // Plan the binding before HedgeDoc has the note, so a note the property
     // write cannot handle fails here and leaves no orphaned HedgeDoc note.
@@ -379,16 +414,18 @@ pub fn create_note(
         permissions,
     )?;
     let client = HedgeDocClient::for_profile(&target.server_url, target.profile, None)?;
-    let RemoteForm {
-        rendering,
-        warnings,
-        managed,
-        text,
-    } = remote_form(paths, target, &client, permissions, note, head, body)?;
-    report.warnings = warnings;
-    let remote_body = rendering
-        .as_ref()
-        .map_or(body, |rendering| rendering.remote());
+    let mut form = remote_form(
+        paths,
+        target,
+        &client,
+        permissions,
+        note,
+        head,
+        body,
+        request.dry_run,
+    )?;
+    report.warnings = std::mem::take(&mut form.warnings);
+    report.transfers = std::mem::take(&mut form.transfers);
     let permission = request
         .permission
         .or(target.profile.create_permission.as_deref());
@@ -403,7 +440,7 @@ pub fn create_note(
         .transpose()?;
     let state = route_state(paths, target)?;
     let note_id = client
-        .create(&text, request.alias, permission)
+        .create(&form.text, request.alias, permission)
         .map_err(|error| match (request.alias, error.code()) {
             (Some(alias), Some("remote_forbidden")) => crate::remote_error::RemoteErrorKind::Forbidden.error(format!(
                 "{} (creating a note named `{alias}` needs a server with FreeURL enabled, and signing in unless it allows anonymous notes)",
@@ -436,22 +473,39 @@ pub fn create_note(
     )
     .map_err(orphaned)?;
     report.changed_paths = written.files.iter().map(|file| file.path.clone()).collect();
-    if let (Some(route), Some(mut state)) = (target.route, state) {
-        let agreed = super::Agreed {
-            base: body.to_string(),
-            remote: remote_body.to_string(),
-            spans: rendering
-                .as_ref()
-                .map_or_else(Vec::new, |rendering| rendering.spans().to_vec()),
-            metadata: managed,
-        };
-        let mapping = super::record_mapping(paths, route, note.to_string(), identity, agreed)
-            .map_err(orphaned)?;
-        state.notes.insert(url.clone(), mapping);
-        save_state(paths, route, &state).map_err(orphaned)?;
+    if let (Some(route), Some(state)) = (target.route, state) {
+        record_created(paths, route, state, note, body, &url, identity, form).map_err(orphaned)?;
     }
     report.note_url = Some(url);
     Ok(report)
+}
+
+/// Records a note `create_note` published as in sync in its route's state.
+#[allow(clippy::too_many_arguments)]
+fn record_created(
+    paths: &VaultPaths,
+    route: &str,
+    mut state: RouteState,
+    note: &str,
+    body: &str,
+    url: &str,
+    identity: super::RemoteIdentity,
+    form: RemoteForm,
+) -> Result<(), AppError> {
+    let (remote, spans) = match &form.rendering {
+        Some(rendering) => (rendering.remote().to_string(), rendering.spans().to_vec()),
+        None => (body.to_string(), Vec::new()),
+    };
+    let agreed = super::Agreed {
+        base: body.to_string(),
+        remote,
+        spans,
+        metadata: form.managed,
+    };
+    let mapping = super::record_mapping(paths, route, note.to_string(), identity, agreed)?;
+    state.notes.insert(url.to_string(), mapping);
+    state.attachments.extend(form.attachments);
+    save_state(paths, route, &state)
 }
 
 #[cfg(test)]
@@ -729,6 +783,7 @@ mod tests {
                 links: Some(super::super::HedgeDocLinks {
                     config: &config,
                     filter: None,
+                    attachments: vulcan_core::config::HedgeDocAttachmentsConfig::Pull,
                 }),
                 create: None,
                 managed_metadata: true,

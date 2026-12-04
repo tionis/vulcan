@@ -536,6 +536,32 @@ pub(crate) fn render_hedgedoc_route(
         }
         out.push('\n');
     }
+    for transfer in &report.transfers {
+        use vulcan_app::hedgedoc::HedgeDocTransferKind as Transfer;
+        let (verb, done) = match transfer.kind {
+            Transfer::Download => ("download", report.applied || report.counterparts_written),
+            Transfer::Upload => ("upload", transfer.url.is_some()),
+        };
+        let label = match (&transfer.message, done) {
+            (Some(_), _) => palette.yellow(verb),
+            (None, true) => format!("{verb}ed"),
+            (None, false) => format!("would {verb}"),
+        };
+        let _ = write!(
+            out,
+            "{label}\t{}\t{}",
+            if transfer.path.is_empty() {
+                "-"
+            } else {
+                &transfer.path
+            },
+            transfer.url.as_deref().unwrap_or("-")
+        );
+        if let Some(message) = &transfer.message {
+            let _ = write!(out, "\t{message}");
+        }
+        out.push('\n');
+    }
     let _ = writeln!(
         out,
         "HedgeDoc at {}: {} bound note(s), {} pulled, {} pushed, {} merged, {} imported, {} created, {} conflict(s), {} unavailable, {} skipped{}",

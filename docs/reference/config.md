@@ -1248,6 +1248,10 @@ Named connector profiles and external-content routes: topology, authority, confl
   Edit `integrations.hedgedoc.profiles.<name>` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Preferred command: `vulcan config set`
   Example: `vulcan config set integrations.hedgedoc.profiles.<name> <value>`
+- `integrations.hedgedoc.profiles.<name>.attachments` — type: `enum`; target: `shared|local|device`; default: `pull`; values: `off`, `pull`, `both`
+  Edit `integrations.hedgedoc.profiles.<name>.attachments` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set integrations.hedgedoc.profiles.<name>.attachments <value>`
 - `integrations.hedgedoc.profiles.<name>.cookie_env` — type: `string`; target: `shared|local|device`
   Edit `integrations.hedgedoc.profiles.<name>.cookie_env` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Preferred command: `vulcan config set`

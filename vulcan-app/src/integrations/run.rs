@@ -1642,6 +1642,9 @@ fn run_hedgedoc_route(
         .then_some(crate::hedgedoc::HedgeDocLinks {
             config,
             filter: Some(&read_filter),
+            attachments: profile
+                .attachments
+                .unwrap_or(vulcan_core::config::HedgeDocAttachmentsConfig::Pull),
         });
     let client = crate::hedgedoc::HedgeDocClient::for_profile(
         &server_url,

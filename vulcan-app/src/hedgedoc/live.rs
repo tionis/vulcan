@@ -30,7 +30,8 @@ use hedgesync_core::ErrorKind;
 use serde::Serialize;
 use std::time::{Duration, Instant};
 use vulcan_core::config::{
-    HedgeDocLinksConfig, HedgeDocRemoteMetadataConfig, IntegrationConnectorConfig, VaultConfig,
+    HedgeDocAttachmentsConfig, HedgeDocLinksConfig, HedgeDocRemoteMetadataConfig,
+    IntegrationConnectorConfig, VaultConfig,
 };
 use vulcan_core::{PermissionFilter, PermissionGuard, VaultPaths};
 
@@ -65,6 +66,9 @@ struct Translation {
     /// The vault form (host) and HedgeDoc's body (remote) of the text the
     /// session holds, with the spans between them.
     pair: Rendering,
+    vault: VaultPaths,
+    /// Downloads HedgeDoc's uploads, under `attachments`.
+    client: Option<HedgeDocClient>,
 }
 
 impl Translation {
@@ -112,12 +116,31 @@ impl Translation {
             return;
         }
         let host = match &self.links {
-            Some(links) => self
-                .pair
-                .to_host(body, |text| links.unrender(&self.path, body, text)),
+            Some(links) => {
+                if let Some(client) = &self.client {
+                    links.fetch_uploads(client, body);
+                }
+                self.pair
+                    .to_host(body, |text| links.unrender(&self.path, body, text))
+            }
             None => body.to_string(),
         };
         self.pair = self.agree(&host, body);
+    }
+
+    /// Writes the images downloaded so far into the vault. Not called
+    /// while the session writes the note, which holds the write lock.
+    fn write_downloads(&self) -> Result<(), AppError> {
+        let Some(attachments) = self.links.as_ref().and_then(LinkContext::attachments) else {
+            return Ok(());
+        };
+        if attachments.pending_paths().is_empty() {
+            return Ok(());
+        }
+        let _lock = vulcan_core::write_lock::acquire_write_lock(&self.vault)
+            .map_err(AppError::operation)?;
+        super::attachments::write_files(&self.vault, attachments.take_writes())?;
+        Ok(())
     }
 }
 
@@ -202,6 +225,9 @@ impl LiveDocument for HedgeDocDocument {
         {
             translation.refresh(self.session.text());
         }
+        if let Some(translation) = &self.translation {
+            translation.write_downloads()?;
+        }
         match event {
             Ok(Some(Event::Remote { .. })) => Ok(Some(RemoteEvent::Changed)),
             Ok(Some(Event::Resynced(_))) => Ok(Some(RemoteEvent::Resynced)),
@@ -223,7 +249,26 @@ impl LiveDocument for HedgeDocDocument {
             .as_ref()
             .filter(|translation| translation.pair.host() == text)
             .map(|translation| (translation.pair.remote(), translation.pair.spans()));
-        record_agreed(paths, &self.server_url, &self.url, path, text, remote)
+        let attachments = match &self.translation {
+            Some(translation) => {
+                translation.write_downloads()?;
+                translation
+                    .links
+                    .as_ref()
+                    .and_then(LinkContext::attachments)
+                    .map(super::attachments::Attachments::records)
+            }
+            None => None,
+        };
+        record_agreed(
+            paths,
+            &self.server_url,
+            &self.url,
+            path,
+            text,
+            remote,
+            &attachments.unwrap_or_default(),
+        )
     }
 }
 
@@ -238,6 +283,7 @@ fn record_agreed(
     path: &str,
     text: &str,
     remote: Option<(&str, &[Span])>,
+    attachments: &std::collections::BTreeMap<String, super::attachments::AttachmentRecord>,
 ) -> Result<(), AppError> {
     let config = vulcan_core::load_vault_config(paths).config;
     for (route, _) in config
@@ -274,10 +320,18 @@ fn record_agreed(
             Some((remote, spans)) => (Some(store_base(paths, route, remote)?), spans.to_vec()),
             None => (None, Vec::new()),
         };
-        if mapping.base != base || mapping.remote_base != remote_base || mapping.spans != spans {
-            mapping.base = base;
-            mapping.remote_base = remote_base;
-            mapping.spans = spans;
+        let mut changed =
+            mapping.base != base || mapping.remote_base != remote_base || mapping.spans != spans;
+        mapping.base = base;
+        mapping.remote_base = remote_base;
+        mapping.spans = spans;
+        for (url, record) in attachments {
+            if state.attachments.get(url) != Some(record) {
+                state.attachments.insert(url.clone(), record.clone());
+                changed = true;
+            }
+        }
+        if changed {
             save_state(paths, route, &state)?;
         }
     }
@@ -333,7 +387,7 @@ fn translation(
     if !translates && !managed {
         return Ok(None);
     }
-    let links = if translates {
+    let mut links = if translates {
         Some(LinkContext::new(
             paths,
             target.config,
@@ -346,6 +400,30 @@ fn translation(
     } else {
         None
     };
+    let mode = match target.profile.attachments {
+        Some(HedgeDocAttachmentsConfig::Off) => None,
+        Some(HedgeDocAttachmentsConfig::Both) => Some(super::attachments::Mode::Both),
+        Some(HedgeDocAttachmentsConfig::Pull) | None => Some(super::attachments::Mode::Pull),
+    };
+    let mut fetcher = None;
+    if let (Some(links), Some(mode)) = (links.as_mut(), mode) {
+        let records = match target.route {
+            Some(route) => load_state(paths, route)?.map_or_default(|state| state.attachments),
+            None => std::collections::BTreeMap::new(),
+        };
+        links.set_attachments(super::attachments::Attachments::new(
+            mode,
+            &target.server_url,
+            &target.config.attachment_folder,
+            paths,
+            records,
+        ));
+        fetcher = Some(HedgeDocClient::for_profile(
+            &target.server_url,
+            target.profile,
+            None,
+        )?);
+    }
     let pair = synced_pair(paths, target.route, &link.note_url, &link.path, managed)?
         .and_then(|(base, remote, spans)| Rendering::from_parts(base, remote, spans).ok())
         .unwrap_or_default();
@@ -354,6 +432,8 @@ fn translation(
         links,
         managed,
         pair,
+        vault: paths.clone(),
+        client: fetcher,
     }))
 }
 
@@ -786,6 +866,7 @@ mod tests {
                 links: Some(crate::hedgedoc::HedgeDocLinks {
                     config: &fixture.config,
                     filter: None,
+                    attachments: vulcan_core::config::HedgeDocAttachmentsConfig::Pull,
                 }),
                 create: None,
                 managed_metadata: true,
@@ -797,6 +878,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn sessions_of_a_translating_profile_sync_the_vault_form() {
         let mut fixture = fixture("See [[Notes]].\n", "");
         let url = crate::hedgedoc::profile_server_url(fixture.server.url()).unwrap();
@@ -890,6 +972,16 @@ mod tests {
             });
             let remote = fixture.server.text("plan").unwrap();
             assert!(remote.starts_with(&rendered), "{remote}");
+
+            // An image pasted in HedgeDoc is downloaded and embedded.
+            let upload = fixture.server.add_upload("shot.png", "image/png", b"PNG");
+            fixture
+                .server
+                .edit("plan", &format!("{remote}![]({upload})\n"));
+            wait_for("the image", || body(&fixture).contains("![[1-shot.png]]"));
+            wait_for("the download", || {
+                fixture.paths.vault_root().join("1-shot.png").exists()
+            });
 
             stop.stop();
             session.join().unwrap().unwrap();

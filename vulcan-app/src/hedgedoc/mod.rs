@@ -10,7 +10,9 @@
 //! the cache. Remote writes are conditional: a note that changed on the
 //! server since it was read is not overwritten.
 
+mod attachments;
 pub mod bindings;
+pub use attachments::{HedgeDocTransfer, HedgeDocTransferKind};
 #[cfg(feature = "web")]
 mod client;
 mod links;
@@ -139,6 +141,31 @@ pub trait HedgeDocApi {
     fn header_style(&self) -> Result<HeaderStyle, AppError> {
         Ok(HeaderStyle::default())
     }
+    /// A file uploaded to the server, by its name under `/uploads/`;
+    /// refused when it is larger than `max_bytes`.
+    ///
+    /// # Errors
+    ///
+    /// On remote failures, or when the API cannot download uploads.
+    fn download_upload(&self, name: &str, max_bytes: usize) -> Result<Vec<u8>, AppError> {
+        let _ = max_bytes;
+        Err(AppError::operation_with_code(
+            "remote_unsupported",
+            format!("could not download the upload `{name}`"),
+        ))
+    }
+    /// Uploads an image as HedgeDoc's editor does; returns its URL.
+    ///
+    /// # Errors
+    ///
+    /// On remote failures, or when the API cannot upload.
+    fn upload(&self, data: &[u8], filename: &str, content_type: &str) -> Result<String, AppError> {
+        let _ = (data, content_type);
+        Err(AppError::operation_with_code(
+            "remote_unsupported",
+            format!("could not upload `{filename}`"),
+        ))
+    }
 }
 
 /// Who wins when the note and its HedgeDoc note both changed.
@@ -210,6 +237,9 @@ pub struct HedgeDocLinks<'a> {
     pub config: &'a vulcan_core::config::VaultConfig,
     /// The notes the route may read; links to others render as labels.
     pub filter: Option<&'a vulcan_core::PermissionFilter>,
+    /// Whether images travel: downloaded from HedgeDoc, and with `Both`
+    /// uploaded to it.
+    pub attachments: vulcan_core::config::HedgeDocAttachmentsConfig,
 }
 
 /// Where and which history notes a route brings in.
@@ -283,6 +313,9 @@ pub struct HedgeDocRouteReport {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub counterparts_written: bool,
     pub actions: Vec<HedgeDocAction>,
+    /// Attachments downloaded or uploaded (or, in a dry run, to be).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub transfers: Vec<HedgeDocTransfer>,
 }
 
 impl HedgeDocRouteReport {
@@ -685,6 +718,11 @@ pub fn run_route(
         )?),
         None => None,
     };
+    if let (Some(context), Some(settings)) = (links.as_mut(), request.links) {
+        if let Some(attachments) = attachment_context(paths, request, settings, &state) {
+            context.set_attachments(attachments);
+        }
+    }
     if notes.len() + creations.len() > request.max_notes {
         let unbound = if creations.is_empty() {
             String::new()
@@ -802,9 +840,28 @@ pub fn run_route(
         skipped: 0,
         counterparts_written: false,
         actions,
+        transfers: links
+            .as_ref()
+            .and_then(LinkContext::attachments)
+            .map_or_default(attachments::Attachments::transfers),
     };
     report.count();
-    if request.dry_run || report.conflicts > 0 {
+    if request.dry_run {
+        return Ok(report);
+    }
+    if report.conflicts > 0 {
+        // Uploads made while planning stay known, so the next run does not
+        // upload them again.
+        if let Some(attachments) = links.as_ref().and_then(LinkContext::attachments) {
+            if report
+                .transfers
+                .iter()
+                .any(|t| t.kind == HedgeDocTransferKind::Upload)
+            {
+                state.attachments = attachments.records();
+                save_state(paths, request.route, &state)?;
+            }
+        }
         return Ok(report);
     }
     let changes = report.local_changes() + report.pushed;
@@ -827,6 +884,11 @@ pub fn run_route(
     for create in &creations {
         authorize_write(&create.path)?;
     }
+    if let Some(attachments) = links.as_ref().and_then(LinkContext::attachments) {
+        for path in attachments.pending_paths() {
+            authorize_write(&path)?;
+        }
+    }
     if !imports.is_empty() || !creations.is_empty() {
         let created = write_counterparts(
             paths,
@@ -842,7 +904,15 @@ pub fn run_route(
                 entry.note_url = created.get(&entry.path).cloned();
             }
         }
-        return follow_counterparts(paths, api, request, authorize_write, counterpart_actions);
+        let transfers = std::mem::take(&mut report.transfers);
+        return follow_counterparts(
+            paths,
+            api,
+            request,
+            authorize_write,
+            counterpart_actions,
+            transfers,
+        );
     }
 
     // Remote writes first: one that finds the note changed becomes a
@@ -887,7 +957,7 @@ pub fn run_route(
             ));
         }
     }
-    let mut written = false;
+    let mut written = keep_attachments(paths, links.as_ref(), &mut state)?;
     for (note, plan) in planned {
         if lost.contains(&note.path) {
             continue;
@@ -1141,6 +1211,7 @@ fn plan_imports(
     if let Some(links) = links {
         for import in &mut imports {
             let text = std::mem::take(&mut import.agreed.remote);
+            links.fetch_uploads(api, &text);
             let body = links.unrender(&import.path, &text, &text);
             let managed = import.agreed.metadata.take();
             import.agreed = agreed_pair(links, &import.path, &import.head, body, text);
@@ -1211,6 +1282,52 @@ fn plan_creations(
     creations
 }
 
+/// Writes a run's imported notes and the attachments it downloaded, and
+/// records them in the state.
+///
+/// # Errors
+///
+/// When an import's path was taken meanwhile, and when a file or the state
+/// cannot be written.
+fn write_imports(
+    paths: &VaultPaths,
+    request: &HedgeDocRouteRequest<'_>,
+    state: &mut RouteState,
+    imports: Vec<PlannedImport>,
+    links: Option<&LinkContext>,
+) -> Result<(), AppError> {
+    let _write_lock =
+        vulcan_core::write_lock::acquire_write_lock(paths).map_err(AppError::operation)?;
+    for import in &imports {
+        if paths.vault_root().join(&import.path).exists() {
+            return Err(AppError::operation_with_code(
+                "local_changed",
+                format!(
+                    "`{}` appeared while the HedgeDoc route was planned; rerun the route",
+                    import.path
+                ),
+            ));
+        }
+    }
+    for import in imports {
+        let file = format!("{}{}", import.head, import.agreed.base);
+        secure_write(paths.vault_root(), Path::new(&import.path), file.as_bytes()).map_err(
+            |error| AppError::operation(format!("failed to write `{}`: {error}", import.path)),
+        )?;
+        let mapping = record_mapping(
+            paths,
+            request.route,
+            import.path,
+            import.identity,
+            import.agreed,
+        )?;
+        state.notes.insert(import.url, mapping);
+    }
+    keep_attachments(paths, links, state)?;
+    save_state(paths, request.route, state)?;
+    Ok(())
+}
+
 /// Writes a run's imports, then creates its HedgeDoc notes, recording each
 /// pair in the state as soon as both sides exist: a created note is saved
 /// before its binding is written, so a run interrupted in between binds it
@@ -1231,36 +1348,7 @@ fn write_counterparts(
     mut links: Option<&mut LinkContext>,
 ) -> Result<BTreeMap<String, String>, AppError> {
     let mut created = BTreeMap::new();
-    if !imports.is_empty() {
-        let _write_lock =
-            vulcan_core::write_lock::acquire_write_lock(paths).map_err(AppError::operation)?;
-        for import in &imports {
-            if paths.vault_root().join(&import.path).exists() {
-                return Err(AppError::operation_with_code(
-                    "local_changed",
-                    format!(
-                        "`{}` appeared while the HedgeDoc route was planned; rerun the route",
-                        import.path
-                    ),
-                ));
-            }
-        }
-        for import in imports {
-            let file = format!("{}{}", import.head, import.agreed.base);
-            secure_write(paths.vault_root(), Path::new(&import.path), file.as_bytes()).map_err(
-                |error| AppError::operation(format!("failed to write `{}`: {error}", import.path)),
-            )?;
-            let mapping = record_mapping(
-                paths,
-                request.route,
-                import.path,
-                import.identity,
-                import.agreed,
-            )?;
-            state.notes.insert(import.url, mapping);
-        }
-        save_state(paths, request.route, state)?;
-    }
+    write_imports(paths, request, state, imports, links.as_deref())?;
     let permission = request.create.and_then(|create| create.permission);
     for create in creations {
         let url = if let Some(url) = create.existing {
@@ -1270,6 +1358,10 @@ fn write_counterparts(
             // the bound notes' pass renders them once every note has one.
             let (remote, spans) = match links.as_deref() {
                 Some(links) => {
+                    links.upload_embeds(api, &create.path, &create.head, &create.body, false);
+                    if let Some(attachments) = links.attachments() {
+                        state.attachments = attachments.records();
+                    }
                     let (rendering, _) = links.render(&create.path, &create.head, &create.body);
                     (rendering.remote().to_string(), rendering.spans().to_vec())
                 }
@@ -1391,6 +1483,7 @@ fn follow_counterparts(
     request: &HedgeDocRouteRequest<'_>,
     authorize_write: &dyn Fn(&str) -> Result<(), AppError>,
     counterpart_actions: Vec<HedgeDocAction>,
+    transfers: Vec<HedgeDocTransfer>,
 ) -> Result<HedgeDocRouteReport, AppError> {
     let new = counterpart_actions
         .iter()
@@ -1415,9 +1508,50 @@ fn follow_counterparts(
         !(action.kind == HedgeDocActionKind::Unchanged && new.contains(&action.path))
     });
     report.actions.extend(counterpart_actions);
+    let mut all = transfers;
+    all.append(&mut report.transfers);
+    report.transfers = all;
     report.counterparts_written = true;
     report.count();
     Ok(report)
+}
+
+/// What a translating route knows about attachments, unless they are off.
+fn attachment_context(
+    paths: &VaultPaths,
+    request: &HedgeDocRouteRequest<'_>,
+    settings: HedgeDocLinks<'_>,
+    state: &RouteState,
+) -> Option<attachments::Attachments> {
+    use vulcan_core::config::HedgeDocAttachmentsConfig as Config;
+    let mode = match settings.attachments {
+        Config::Off => return None,
+        Config::Pull => attachments::Mode::Pull,
+        Config::Both => attachments::Mode::Both,
+    };
+    Some(attachments::Attachments::new(
+        mode,
+        request.server_url,
+        &settings.config.attachment_folder,
+        paths,
+        state.attachments.clone(),
+    ))
+}
+
+/// Writes the attachments a run downloaded and keeps its table of uploads
+/// in `state`; call under the vault write lock. Returns whether a file was
+/// written.
+fn keep_attachments(
+    paths: &VaultPaths,
+    links: Option<&LinkContext>,
+    state: &mut RouteState,
+) -> Result<bool, AppError> {
+    let Some(attachments) = links.and_then(LinkContext::attachments) else {
+        return Ok(false);
+    };
+    let written = attachments::write_files(paths, attachments.take_writes())?;
+    state.attachments = attachments.records();
+    Ok(written)
 }
 
 /// The agreed pair of a vault body and HedgeDoc's text under translation:
@@ -1551,6 +1685,16 @@ fn plan_note(
         Some(mapping) => load_base(paths, request.route, &mapping.base)?.map(strip),
         None => None,
     };
+    if let Some(links) = links {
+        // Attachments travel before the texts are compared: HedgeDoc's new
+        // uploads come down, the vault's embedded images go up.
+        if request.direction.pulls() {
+            links.fetch_uploads(api, &remote);
+        }
+        if request.direction.pushes() {
+            links.upload_embeds(api, &note.path, &note.head, local, request.dry_run);
+        }
+    }
     let remote_vault = match links {
         Some(links) => {
             let remote_base = match mapping.and_then(|mapping| mapping.remote_base.as_ref()) {
@@ -2623,6 +2767,7 @@ mod tests {
                 links: Some(HedgeDocLinks {
                     config: &config,
                     filter: None,
+                    attachments: vulcan_core::config::HedgeDocAttachmentsConfig::Pull,
                 }),
                 create: create.then_some(HedgeDocCreate {
                     permission: Some("private"),

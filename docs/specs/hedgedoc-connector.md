@@ -191,8 +191,7 @@ older file back.
 
 **Status:** Proposed 2026-12-03, agreed in outline with Eric. Link translation (`links =
 "translate"`) and the session refusal are implemented (2026-12-03), and so are `create_unbound`,
-the run order, managed metadata and translating live sessions (2026-12-04); attachments are not
-yet. Extends the
+the run order, managed metadata, translating live sessions and attachments (2026-12-04). Extends the
 bound-note routes above from syncing note bodies verbatim to syncing a vault folder with
 HedgeDoc in both directions. Links between notes and to attachments are rewritten to their
 counterparts on each side, attachments travel along, and titles and tags are kept right on the
@@ -385,6 +384,17 @@ their label followed by "(in the vault)". The span map restores the embed on pul
 
 **Image sizes.** Obsidian's `![[a.png|200]]` and `|200x100` translate to and from HedgeDoc's
 `![](url =200x)` and `=200x100`.
+
+As implemented (2026-12-04): `vulcan-app/src/hedgedoc/attachments.rs`, over
+`Api::download_upload` in `hedgesync-core`. The state's `attachments` table maps upload URL to
+vault path and content hash. Transfers happen before rendering (a pull downloads the uploads a
+changed HedgeDoc text names; a push under `"both"` uploads the embedded images HedgeDoc lacks),
+so rendering and unrendering only look the table up. Downloads are named after the upload,
+reuse a vault file with the same hash, and take a hash suffix when the name is taken; they are
+written under the write lock with the notes. An embed without alt text maps to `![](url)`, as
+HedgeDoc pastes them, so the forms round-trip. The limit is 20 MiB. Uploads made while planning
+a run that then stops at a conflict stay in the table. Reports list `transfers`. Live sessions
+download but do not upload. Unreferenced uploads are not reported yet.
 
 ### Live sessions
 

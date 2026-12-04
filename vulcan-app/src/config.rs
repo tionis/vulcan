@@ -1708,6 +1708,14 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
         &["body", "managed"],
     );
     push(
+        "integrations.hedgedoc.profiles.<name>.attachments",
+        ConfigValueKind::Enum,
+        ConfigTargetSupport::SharedAndLocal,
+        Some("vulcan config set"),
+        Some(TomlValue::String("pull".to_string())),
+        &["off", "pull", "both"],
+    );
+    push(
         "integrations.hedgedoc.profiles.<name>.create_unbound",
         ConfigValueKind::Boolean,
         ConfigTargetSupport::SharedAndLocal,

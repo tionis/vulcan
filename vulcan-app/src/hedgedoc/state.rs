@@ -20,6 +20,10 @@ pub(super) struct RouteState {
     pub(super) server_url: String,
     #[serde(default)]
     pub(super) notes: BTreeMap<String, Mapping>,
+    /// With `attachments`: each upload URL the route downloaded or
+    /// uploaded, and the vault file it is.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) attachments: BTreeMap<String, super::attachments::AttachmentRecord>,
 }
 
 impl RouteState {
@@ -28,6 +32,7 @@ impl RouteState {
             version: STATE_VERSION,
             server_url: server_url.to_string(),
             notes: BTreeMap::new(),
+            attachments: BTreeMap::new(),
         }
     }
 }

@@ -12,9 +12,11 @@
 //! only text someone changed in HedgeDoc goes through
 //! [`LinkContext::unrender`].
 
+use super::attachments::{obsidian_size, obsidian_size_text, Attachments};
+use super::HedgeDocApi;
 use crate::AppError;
 use hedgesync_core::diff::diff;
-use hedgesync_core::markdown::{heading_id, headings, HeaderStyle};
+use hedgesync_core::markdown::{heading_id, headings, HeaderStyle, ImageSize};
 use hedgesync_core::note_ref::{normalize_server_url, split_frontmatter, NoteRef};
 use hedgesync_core::operation::Op;
 use hedgesync_core::translate::Rendering;
@@ -41,6 +43,8 @@ pub(super) struct LinkContext {
     vault: VaultPaths,
     /// Bodies of link targets read so far, for their headings.
     bodies: RefCell<BTreeMap<String, Option<String>>>,
+    /// With `attachments`: uploads and the vault files they are.
+    attachments: Option<Attachments>,
 }
 
 impl LinkContext {
@@ -71,6 +75,15 @@ impl LinkContext {
                 aliases: note.aliases.clone(),
             })
             .collect::<Vec<_>>();
+        // Attachments too, for embeds of them.
+        let identities =
+            vulcan_core::editor::load_vault_identities(paths).map_err(AppError::operation)?;
+        documents.extend(identities.documents.into_iter().filter(|document| {
+            !std::path::Path::new(&document.path)
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+                && filter.is_none_or(|filter| filter.is_allowed(&document.path))
+        }));
         documents.sort_by(|left, right| left.path.cmp(&right.path));
         let mut context = Self {
             server_url: server_url.to_string(),
@@ -85,6 +98,7 @@ impl LinkContext {
             paths: BTreeMap::new(),
             vault: paths.clone(),
             bodies: RefCell::new(BTreeMap::new()),
+            attachments: None,
         };
         for note in index.values() {
             let Ok(Some(bound)) = super::frontmatter_route_binding(
@@ -100,6 +114,130 @@ impl LinkContext {
             }
         }
         Ok(context)
+    }
+
+    /// Turns on attachments (`attachments = "pull"` or `"both"`).
+    pub(super) fn set_attachments(&mut self, attachments: Attachments) {
+        self.attachments = Some(attachments);
+    }
+
+    pub(super) const fn attachments(&self) -> Option<&Attachments> {
+        self.attachments.as_ref()
+    }
+
+    /// Downloads the uploads HedgeDoc's `text` names, so unrendering turns
+    /// them into vault embeds.
+    pub(super) fn fetch_uploads(&self, api: &dyn HedgeDocApi, text: &str) {
+        if let Some(attachments) = &self.attachments {
+            attachments.fetch(api, text);
+        }
+    }
+
+    /// Uploads the images the vault body `body` (of the note `path`, whose
+    /// file begins with `head`) embeds and HedgeDoc does not have yet,
+    /// under `attachments = "both"`.
+    pub(super) fn upload_embeds(
+        &self,
+        api: &dyn HedgeDocApi,
+        path: &str,
+        head: &str,
+        body: &str,
+        dry_run: bool,
+    ) {
+        let Some(attachments) = self.attachments.as_ref().filter(|a| a.uploads()) else {
+            return;
+        };
+        let source = format!("{head}{body}");
+        let parsed = parse_document(&source, &self.config);
+        for link in &parsed.links {
+            if link.link_kind != LinkKind::Embed
+                || link.is_note_embed
+                || link.byte_offset < head.len()
+            {
+                continue;
+            }
+            let resolution = self
+                .resolver
+                .resolve(path, link, self.config.link_resolution);
+            if let Some(target) = resolution.resolved_target_id {
+                attachments.upload(api, &target, dry_run);
+            }
+        }
+    }
+
+    /// An attachment embed as HedgeDoc should show it: its upload, when
+    /// HedgeDoc has the file as it is now.
+    fn render_attachment(&self, path: &str, link: &RawLink) -> Option<String> {
+        let attachments = self.attachments.as_ref()?;
+        let target = self
+            .resolver
+            .resolve(path, link, self.config.link_resolution)
+            .resolved_target_id?;
+        let url = attachments.url_for(&target)?;
+        // An embed without alt text is an image without one, as HedgeDoc
+        // pastes them, so the two forms map onto each other exactly.
+        let (alt, size) = match link.display_text.as_deref() {
+            Some(text) => match obsidian_size(text) {
+                Some(size) => (String::new(), Some(size)),
+                None => match text.rsplit_once('|') {
+                    Some((alt, size)) if obsidian_size(size).is_some() => {
+                        (alt.to_string(), obsidian_size(size))
+                    }
+                    _ => (text.to_string(), None),
+                },
+            },
+            None => (String::new(), None),
+        };
+        let alt = if alt.is_empty() {
+            alt
+        } else {
+            escape_label(&alt)
+        };
+        Some(hedgesync_core::markdown::image(&alt, &url, size))
+    }
+
+    /// A vault embed of the attachment `file` in the note `source`, with
+    /// HedgeDoc's `alt` text (Markdown) and size.
+    fn vault_embed(&self, source: &str, file: &str, alt: &str, size: Option<ImageSize>) -> String {
+        let mut documents = self.document_paths.clone();
+        if !documents.iter().any(|path| path == file) {
+            documents.push(file.to_string());
+        }
+        let target = vulcan_core::link_target_text(
+            source,
+            file,
+            &documents,
+            self.config.link_resolution,
+            LinkStylePreference::Wikilink,
+        );
+        let alt_text = unescape_label(alt);
+        let named = !alt_text.is_empty();
+        if self.config.link_style == LinkStylePreference::Wikilink
+            && !alt_text.contains('|')
+            && !alt_text.contains("]]")
+            && !alt_text.contains('\n')
+        {
+            let mut inner = target;
+            if named {
+                inner.push('|');
+                inner.push_str(&alt_text);
+            }
+            if let Some(size) = size {
+                inner.push('|');
+                inner.push_str(&obsidian_size_text(size));
+            }
+            return format!("![[{inner}]]");
+        }
+        let mut label = if named {
+            alt.to_string()
+        } else {
+            String::new()
+        };
+        if let Some(size) = size {
+            label.push('|');
+            label.push_str(&obsidian_size_text(size));
+        }
+        format!("![{label}]({})", target.replace(' ', "%20"))
     }
 
     /// Records that the vault note `path` is bound to `note`.
@@ -156,6 +294,9 @@ impl LinkContext {
         match link.link_kind {
             LinkKind::External => return None,
             LinkKind::Embed if !link.is_note_embed => {
+                if let Some(image) = self.render_attachment(path, link) {
+                    return Some(image);
+                }
                 let name = link.display_text.clone().unwrap_or_else(|| {
                     link.target_path_candidate
                         .as_deref()
@@ -246,6 +387,16 @@ impl LinkContext {
     /// links in the vault's link style; every other link stays as it is.
     /// `body` is the note's whole text in HedgeDoc, for its own headings.
     pub(super) fn unrender(&self, path: &str, body: &str, text: &str) -> String {
+        // Uploads of the route's server become vault embeds first.
+        let mut replacements: Vec<(Range<usize>, String)> = Vec::new();
+        if let Some(attachments) = &self.attachments {
+            for image in super::attachments::images(text) {
+                if let Some(file) = attachments.vault_file(path, &image.url) {
+                    let embed = self.vault_embed(path, &file, &image.alt, image.size);
+                    replacements.push((image.range, embed));
+                }
+            }
+        }
         let parsed = parse_document(text, &self.config);
         let mut links = parsed
             .links
@@ -256,10 +407,12 @@ impl LinkContext {
             })
             .collect::<Vec<_>>();
         links.sort_by_key(|link| link.byte_offset);
-        let mut out = String::with_capacity(text.len());
-        let mut cursor = 0;
         for link in links {
-            if link.byte_offset < cursor {
+            let range = link.byte_offset..link.byte_offset + link.raw_text.len();
+            if replacements
+                .iter()
+                .any(|(taken, _)| taken.start < range.end && range.start < taken.end)
+            {
                 continue;
             }
             let Some((label, destination)) = markdown_link(&link.raw_text) else {
@@ -268,9 +421,18 @@ impl LinkContext {
             let Some(replacement) = self.unrender_link(path, body, &label, destination) else {
                 continue;
             };
-            out.push_str(&text[cursor..link.byte_offset]);
+            replacements.push((range, replacement));
+        }
+        replacements.sort_by_key(|(range, _)| range.start);
+        let mut out = String::with_capacity(text.len());
+        let mut cursor = 0;
+        for (range, replacement) in replacements {
+            if range.start < cursor {
+                continue;
+            }
+            out.push_str(&text[cursor..range.start]);
             out.push_str(&replacement);
-            cursor = link.byte_offset + link.raw_text.len();
+            cursor = range.end;
         }
         out.push_str(&text[cursor..]);
         out

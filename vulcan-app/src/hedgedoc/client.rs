@@ -169,6 +169,19 @@ impl HedgeDocApi for HedgeDocClient {
         Ok(hedgesync_core::markdown::Conventions::from_config(&config).header_style)
     }
 
+    fn download_upload(&self, name: &str, max_bytes: usize) -> Result<Vec<u8>, AppError> {
+        self.client
+            .run(self.client.api().download_upload(name, Some(max_bytes)))
+            .map(|upload| upload.data)
+            .map_err(|error| hedgedoc_error(&error))
+    }
+
+    fn upload(&self, data: &[u8], filename: &str, content_type: &str) -> Result<String, AppError> {
+        self.client
+            .run(self.client.api().upload_image(data, filename, content_type))
+            .map_err(|error| hedgedoc_error(&error))
+    }
+
     fn history(&self) -> Result<Vec<HistoryNote>, AppError> {
         Ok(self
             .client
@@ -303,6 +316,7 @@ mod tests {
                     links: Some(crate::hedgedoc::HedgeDocLinks {
                         config: &config,
                         filter: None,
+                        attachments: vulcan_core::config::HedgeDocAttachmentsConfig::Pull,
                     }),
                     create: None,
                     managed_metadata: false,
@@ -331,6 +345,117 @@ mod tests {
             .actions
             .iter()
             .all(|action| action.kind == HedgeDocActionKind::Unchanged));
+    }
+
+    #[test]
+    fn images_upload_once_and_uploads_come_down_as_vault_embeds() {
+        let server = TestServer::start();
+        server.add_note("plan", "");
+        let url = hedgesync_core::note_ref::normalize_server_url(server.url()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path());
+        std::fs::create_dir_all(paths.vulcan_dir()).unwrap();
+        std::fs::create_dir_all(dir.path().join("Attachments")).unwrap();
+        std::fs::write(dir.path().join("Attachments/photo.png"), b"PNG1").unwrap();
+        let note = |body: &str| format!("---\nhedgedoc: {url}/plan\n---\n{body}");
+        std::fs::write(dir.path().join("Plan.md"), note("See ![[photo.png|200]]\n")).unwrap();
+        let client = HedgeDocClient::for_profile(&url, &profile(), None).unwrap();
+        let config = vulcan_core::config::VaultConfig {
+            attachment_folder: "Attachments".into(),
+            ..Default::default()
+        };
+        let run = |dry_run: bool| {
+            vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Incremental).unwrap();
+            run_route(
+                &paths,
+                &client,
+                &HedgeDocRouteRequest {
+                    route: "pad",
+                    server_url: &url,
+                    property: "hedgedoc",
+                    direction: HedgeDocDirection::Mirror,
+                    authority: HedgeDocAuthority::Local,
+                    candidates: &["Plan.md".to_string()],
+                    max_notes: 10,
+                    max_content_bytes: 1_000_000,
+                    max_changes: None,
+                    import: None,
+                    links: Some(crate::hedgedoc::HedgeDocLinks {
+                        config: &config,
+                        filter: None,
+                        attachments: vulcan_core::config::HedgeDocAttachmentsConfig::Both,
+                    }),
+                    create: None,
+                    managed_metadata: false,
+                    dry_run,
+                },
+                &|_| Ok(()),
+            )
+            .expect("route run")
+        };
+
+        // The dry run names the upload and makes none.
+        let planned = run(true);
+        assert_eq!(planned.transfers.len(), 1, "{:?}", planned.transfers);
+        assert_eq!(planned.transfers[0].path, "Attachments/photo.png");
+        assert_eq!(
+            planned.transfers[0].kind,
+            crate::hedgedoc::HedgeDocTransferKind::Upload
+        );
+        assert!(planned.transfers[0].url.is_none());
+        assert!(server.uploads().is_empty());
+
+        let pushed = run(false);
+        let uploads = server.uploads();
+        assert_eq!(uploads.len(), 1);
+        assert_eq!(uploads[0].2, b"PNG1");
+        let upload = pushed.transfers[0].url.clone().unwrap();
+        assert_eq!(
+            server.text("plan").unwrap(),
+            format!("See ![]({upload} =200x)\n")
+        );
+        // Uploaded once: the next run finds HedgeDoc has the file.
+        let again = run(false);
+        assert!(again.transfers.is_empty(), "{:?}", again.transfers);
+        assert_eq!(server.uploads().len(), 1);
+
+        // An image pasted in HedgeDoc comes down into the attachment folder.
+        let pasted = server.add_upload("pasted.png", "image/png", b"PNG2");
+        server.edit("plan", &format!("See ![]({upload} =200x)\n![]({pasted})\n"));
+        let pulled = run(false);
+        assert!(pulled
+            .actions
+            .iter()
+            .any(|action| action.kind == HedgeDocActionKind::Pull));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("Plan.md")).unwrap(),
+            note("See ![[photo.png|200]]\n![[2-pasted.png]]\n")
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("Attachments/2-pasted.png")).unwrap(),
+            b"PNG2"
+        );
+        let settled = run(false);
+        assert!(
+            settled
+                .actions
+                .iter()
+                .all(|action| action.kind == HedgeDocActionKind::Unchanged),
+            "{:?}",
+            settled.actions
+        );
+        assert!(settled.transfers.is_empty(), "{:?}", settled.transfers);
+        assert_eq!(server.uploads().len(), 2);
+
+        // A changed file is a new upload.
+        std::fs::write(dir.path().join("Attachments/photo.png"), b"PNG3").unwrap();
+        let changed = run(false);
+        assert_eq!(server.uploads().len(), 3);
+        let new = changed.transfers[0].url.clone().unwrap();
+        assert!(server
+            .text("plan")
+            .unwrap()
+            .contains(&format!("![]({new} =200x)")));
     }
 
     #[test]

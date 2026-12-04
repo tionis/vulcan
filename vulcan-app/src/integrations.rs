@@ -1416,6 +1416,22 @@ fn validate_hedgedoc_counterparts(
             );
         }
     }
+    let attachments = profile.attachments;
+    if matches!(
+        attachments,
+        Some(
+            vulcan_core::config::HedgeDocAttachmentsConfig::Pull
+                | vulcan_core::config::HedgeDocAttachmentsConfig::Both
+        )
+    ) && profile.links != Some(vulcan_core::config::HedgeDocLinksConfig::Translate)
+    {
+        error(
+            diagnostics,
+            name,
+            "profile.attachments",
+            "`attachments` turns embeds into uploads and back as links are translated, so it needs `links = \"translate\"`",
+        );
+    }
     if profile.create_unbound == Some(true) {
         if !route.direction.pushes() {
             error(
@@ -2605,6 +2621,23 @@ mod tests {
             "{:?}",
             validate_routes(&config)
         );
+        // Attachments travel with translated links only.
+        let profile = config
+            .integrations
+            .hedgedoc
+            .profiles
+            .get_mut("pad")
+            .unwrap();
+        profile.attachments = Some(vulcan_core::config::HedgeDocAttachmentsConfig::Both);
+        assert_eq!(fields(&validate_routes(&config)), ["profile.attachments"]);
+        let profile = config
+            .integrations
+            .hedgedoc
+            .profiles
+            .get_mut("pad")
+            .unwrap();
+        profile.links = Some(vulcan_core::config::HedgeDocLinksConfig::Translate);
+        assert!(validate_routes(&config).valid);
     }
 
     #[test]

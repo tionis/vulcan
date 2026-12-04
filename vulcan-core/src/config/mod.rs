@@ -2890,6 +2890,25 @@ pub struct HedgeDocProfileConfig {
     /// keys only HedgeDoc uses (`type: slide`, ...) kept by the route.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_metadata: Option<HedgeDocRemoteMetadataConfig>,
+    /// Images and other attachments, with `links = "translate"`: `pull`
+    /// (the default there) downloads images uploaded to HedgeDoc into the
+    /// vault's attachment folder; `both` also uploads embedded vault images
+    /// to HedgeDoc, where anyone with their URL can read them; `off` leaves
+    /// both alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<HedgeDocAttachmentsConfig>,
+}
+
+/// `integrations.hedgedoc.profiles.<name>.attachments`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HedgeDocAttachmentsConfig {
+    /// Embeds show in HedgeDoc as their label; uploads stay URLs.
+    Off,
+    /// HedgeDoc uploads are downloaded into the vault.
+    Pull,
+    /// Also, embedded vault images are uploaded to HedgeDoc.
+    Both,
 }
 
 /// `integrations.hedgedoc.profiles.<name>.remote_metadata`.
