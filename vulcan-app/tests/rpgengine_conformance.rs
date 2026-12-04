@@ -610,3 +610,67 @@ fn an_app_edit_conflicts_and_both_settles_are_followed() {
     let quiet = push(&paths, &api, &seed, false).expect("quiet");
     assert_eq!((quiet.changes(), quiet.conflicts), (0, 0), "{quiet:#?}");
 }
+
+#[test]
+fn handing_a_conflicted_page_to_the_app_clears_its_conflict() {
+    let Some(seed) = seed() else {
+        return;
+    };
+    if std::env::var("VULCAN_RPGENGINE_DIR").is_err() {
+        eprintln!("VULCAN_RPGENGINE_DIR is not set; skipping");
+        return;
+    }
+    let (_dir, paths) = vault();
+    let note = |body: &str| format!("---\ntags: [audience/players]\n---\n{body}");
+    write_note(&paths, "Lore/Truce.md", &note("The truce holds.\n"));
+    let api = client(&seed, &seed.token);
+    let first = push(&paths, &api, &seed, false).expect("push");
+    assert_eq!(first.created, 1, "{first:#?}");
+    let truce = pushed_id(&paths, "Lore/Truce.md");
+    seed_helper(
+        &seed,
+        "sync:seed-edit",
+        &[&truce, "A GM broke the truce.\n"],
+    )
+    .expect("edit");
+    write_note(
+        &paths,
+        "Lore/Truce.md",
+        &note("The vault mends the truce.\n"),
+    );
+    let conflict = push(&paths, &api, &seed, false).expect("conflict");
+    assert_eq!(conflict.conflicts, 1, "{conflict:#?}");
+
+    // App leads clears the conflict (rpg-engine sends no `settled`): the
+    // vault stops pushing the page and reports no conflict.
+    seed_helper(&seed, "sync:seed-mode", &[&truce, "app"]).expect("mode app");
+    let handed = push(&paths, &api, &seed, false).expect("handed");
+    assert_eq!(
+        (handed.conflicts, handed.updated, handed.skipped),
+        (0, 0, 1),
+        "{handed:#?}"
+    );
+    assert_eq!(
+        found(&api, &seed.wiki, &truce).entry.mode.as_deref(),
+        Some("app")
+    );
+
+    // Back to Vault leads: the note is sent again rather than held as the
+    // old refusal, and the still differing app edit is a fresh conflict
+    // that keeps the GM's text.
+    seed_helper(&seed, "sync:seed-mode", &[&truce, "vault"]).expect("mode vault");
+    let again = push(&paths, &api, &seed, false).expect("again");
+    assert_eq!(again.conflicts, 1, "{again:#?}");
+    assert_eq!(
+        found(&api, &seed.wiki, &truce).markdown,
+        "A GM broke the truce.\n"
+    );
+    // "Use the vault's" then settles it, and the vault's text lands.
+    seed_helper(&seed, "sync:seed-settle", &[&truce, "vault"]).expect("settle vault");
+    let used = push(&paths, &api, &seed, false).expect("used");
+    assert_eq!((used.updated, used.conflicts), (1, 0), "{used:#?}");
+    assert_eq!(
+        found(&api, &seed.wiki, &truce).markdown,
+        "The vault mends the truce.\n"
+    );
+}
