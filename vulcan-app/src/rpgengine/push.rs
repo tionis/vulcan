@@ -555,6 +555,11 @@ fn follow_feed(
                 }
                 "mode" => {
                     mapping.app_leads = event.mode.as_deref() == Some("app");
+                    if mapping.app_leads {
+                        // Handing the page to the app clears its conflict
+                        // without a `settled` event.
+                        mapping.refused = None;
+                    }
                     set_rev(mapping);
                 }
                 "detach" => {
@@ -572,6 +577,9 @@ fn follow_feed(
                     }
                     mapping.remote_edited = false;
                     if event.resolution.as_deref() == Some("app") {
+                        // "Keep mine". The event's `declined` is the server's
+                        // sha256 of the refused push; the route compares its
+                        // own blake3 of what it sent, recorded at the 412.
                         mapping.declined = mapping.refused.take();
                         summary.refresh.push(path.clone());
                     } else {

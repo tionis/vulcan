@@ -229,6 +229,38 @@ fn an_app_edit_is_a_conflict_that_is_never_overwritten() {
 }
 
 #[test]
+fn handing_a_conflicted_page_to_the_app_clears_its_conflict() {
+    let (_dir, paths) = vault();
+    lore(&paths);
+    let engine = engine();
+    push(&paths, &engine);
+    let zeta = id_of(&paths, "Lore/Zeta.md");
+    engine.edit_from_app(&zeta, "A GM rewrote Zeta.\n");
+    write(
+        &paths,
+        "Lore/Zeta.md",
+        &note("audience/players", "The vault rewrote Zeta.\n"),
+    );
+    assert_eq!(push(&paths, &engine).conflicts, 1);
+    // App leads clears the conflict without a `settled` event.
+    engine.set_mode_from_app(&zeta, "app");
+    let handed = push(&paths, &engine);
+    assert_eq!(handed.conflicts, 0, "{handed:#?}");
+    // Back to Vault leads: the vault text is sent again rather than held
+    // back as the old refusal, so the server records a fresh conflict in
+    // place of the one App leads cleared. The GM's edit is still kept.
+    engine.set_mode_from_app(&zeta, "vault");
+    let writes = engine.writes();
+    let again = push(&paths, &engine);
+    assert_eq!(again.conflicts, 1, "{again:#?}");
+    assert!(engine.writes() > writes, "the push was not sent again");
+    assert_eq!(
+        engine.page_now(&zeta).expect("zeta").markdown,
+        "A GM rewrote Zeta.\n"
+    );
+}
+
+#[test]
 fn updates_the_server_made_are_agreed_and_do_not_conflict() {
     let (_dir, paths) = vault();
     lore(&paths);

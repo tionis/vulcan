@@ -185,9 +185,12 @@ uploaded by BLAKE3; a failed upload is retried next run.
 **Feed.** Before deciding, the route follows the feed from its cursor (the wiki's cursor on a
 first run; a relisting after 410). Updates with a `cause` are agreed (revision and hash taken)
 unless an app edit is pending; the route's own echoes are skipped; other updates mark the page
-edited in the app; `mode = "app"` stops pushing; `detach` drops the mapping; `delete` with
+edited in the app; `mode = "app"` stops pushing and clears the page's conflict (rpg-engine clears it without a
+`settled` event, so a later return to Vault leads sends the note again and a still-differing app
+edit is a fresh conflict); `detach` drops the mapping; `delete` with
 `replaced_by` rebinds; `settled` clears the conflict (`app` declines the vault's version until
-the note changes, `vault` takes the event's revision).
+the note changes, `vault` takes the event's revision). The event's `declined` is rpg-engine's
+sha256 of the refused push; the route compares its own record of what the 412 refused instead.
 
 **Removed notes.** A note that leaves the selection keeps its page, which is forgotten
 (`retain`), unless `missing_policy = "archive"`: then its page goes to rpg-engine's trash
