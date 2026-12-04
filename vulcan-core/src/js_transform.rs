@@ -226,7 +226,9 @@ mod tests {
             "function transform() { while (true) {} }",
             "transform",
             PureJsTransformOptions {
-                timeout: Duration::from_millis(10),
+                // The limit also covers compiling, which can take over 10 ms
+                // on a loaded machine; the loop still never finishes.
+                timeout: Duration::from_millis(250),
                 ..PureJsTransformOptions::default()
             },
         )
