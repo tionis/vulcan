@@ -1,0 +1,64 @@
+name: Apt repository
+
+# Publishes the Debian packages of signed builds as flat apt repositories in
+# the `apt-rolling` and `apt-stable` releases (scripts/release/apt_repository.py).
+# Rolling follows the signing workflow; stable follows `releases/latest`, which
+# moves only after the operator signs a stable release, so the daily run picks
+# it up. Runs that find nothing new change nothing.
+
+on:
+  workflow_run:
+    workflows:
+      - Sign rolling main release
+    types:
+      - completed
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Channel to publish
+        required: true
+        type: choice
+        options:
+          - rolling
+          - stable
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      github.event.workflow_run.conclusion == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: >-
+          ${{ fromJSON(
+            github.event_name == 'workflow_run' && '["rolling"]' ||
+            github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.channel) ||
+            '["rolling","stable"]'
+          ) }}
+    concurrency:
+      group: apt-repository-${{ matrix.channel }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: apt-repository-signing
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.13"
+
+      - name: Publish the ${{ matrix.channel }} repository
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VULCAN_APT_SIGNING_KEY: ${{ secrets.VULCAN_APT_SIGNING_KEY }}
+        run: |
+          test -n "$VULCAN_APT_SIGNING_KEY"
+          python scripts/release/apt_repository.py --channel '${{ matrix.channel }}'

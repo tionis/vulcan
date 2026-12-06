@@ -142,6 +142,38 @@ and expose `main` only through an explicit development opt-in. Registries consum
 manifest and channel meaning, but their native package manager remains responsible for update and
 rollback. They must not invoke portable self-replacement behind the package manager.
 
+### APT repositories
+
+`scripts/release/apt_repository.py`, run by the `Apt repository` workflow, keeps two flat APT
+repositories (`Suites: ./`) in fixed prereleases: `apt-rolling` (channel `main`) and `apt-stable`
+(channel `stable`). Both releases stay prereleases so `releases/latest`, which the stable update
+channel resolves, never points at them. Rolling is published after the rolling signing workflow
+succeeds; stable is published from `releases/latest` by a daily run (and on dispatch), because a
+stable release becomes latest only after the operator signs it.
+
+Before a build is added, the publisher downloads the whole source release, verifies every signature
+on its canonical update descriptor against the channel's compiled keys (Ed25519 for `main`, SSHSIG
+for `stable`), and runs the signers' `validate_downloaded_release` with the descriptor's source
+commit, which checks every asset, the `.deb` files included, against the release manifest. Each
+repository keeps the five newest versions per architecture. Uploads go pool first, then the
+indexes, then pruned packages are deleted, so an index never names a missing package. There is no
+`Valid-Until`, so an interrupted publisher never makes hosts refuse a repository; the indexes are
+replaced in place, and GitHub may serve a stale copy briefly, which `apt update` reports as a hash
+mismatch until the next run.
+
+The repository metadata is signed with a dedicated OpenPGP Ed25519 key, never with an update-channel
+key: fingerprint `DA3C7472159A52B7F96396E71D565740204F2633`, pinned in the publisher, public half
+at `packaging/apt/vulcan-archive-keyring.asc` and as an asset of each repository release. The
+private half is the `VULCAN_APT_SIGNING_KEY` secret in the `apt-repository-signing` Actions
+environment (deployments from `main` only); the operator keeps an encrypted recovery copy. To
+rotate, publish the new public key in `packaging/apt/` next to the old one for at least one
+unattended-upgrades cycle, sign the metadata with both keys (`InRelease` accepts several
+signatures), then drop the old key. A lost or compromised key means a new key and a manual key
+replacement on every host.
+
+The packages carry no maintainer scripts (`package_deb.py` writes only `control`, which a release
+test asserts), so an APT upgrade never starts, restarts or enables a service.
+
 ## Current signing state
 
 The first dedicated rolling-channel identity was created on 2026-09-01. Its public identity is:

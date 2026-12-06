@@ -289,10 +289,46 @@ documentation, and licenses. It depends on Git and the standard GNU/Linux runtim
 does not register a wiki or install/start the user daemon service; review `vulcan daemon install
 --dry-run` separately when background synchronization is wanted.
 
-There is not yet a signed APT repository, so `apt update` cannot discover new Vulcan versions.
-Upgrade by downloading and installing a newer release package. `sudo apt remove vulcan` removes
-only packaged files and preserves user configuration, registered wikis, credentials, journals,
-conflicts, and vault content.
+`sudo apt remove vulcan` removes only packaged files and preserves user configuration, registered
+wikis, credentials, journals, conflicts, and vault content.
+
+### APT repository
+
+Signed APT repositories let `apt upgrade` and unattended-upgrades keep Vulcan current. Each channel
+is a flat repository in a GitHub release:
+
+| Channel | Repository | Contents |
+|---|---|---|
+| `rolling` | `https://github.com/tionis/vulcan/releases/download/apt-rolling/` | builds of `main`, once the rolling signing workflow has signed them |
+| `stable` | `https://github.com/tionis/vulcan/releases/download/apt-stable/` | tagged releases, once the operator has signed them |
+
+Both carry amd64 and arm64 packages and keep the five newest builds, so `apt install
+vulcan=<version>` can roll back. A build enters a repository only after its update descriptor's
+signature is verified against the channel's compiled key and every release asset matches the
+release manifest. The repository metadata (`InRelease`, `Release.gpg`) is signed with a dedicated
+OpenPGP key, fingerprint `DA3C 7472 159A 52B7 F963  96E7 1D56 5740 204F 2633`, published at
+`https://raw.githubusercontent.com/tionis/vulcan/main/packaging/apt/vulcan-archive-keyring.asc`
+and as `vulcan-archive-keyring.asc` in each repository release. Install the key as
+`/etc/apt/keyrings/vulcan-archive-keyring.asc` (check its fingerprint with `gpg --show-keys`) and
+add `/etc/apt/sources.list.d/vulcan.sources`:
+
+```text
+Types: deb
+URIs: https://github.com/tionis/vulcan/releases/download/apt-rolling/
+Suites: ./
+Signed-By: /etc/apt/keyrings/vulcan-archive-keyring.asc
+```
+
+Then `apt update` and `apt install vulcan`. For unattended-upgrades, allow the origin, for example
+in `/etc/apt/apt.conf.d/52vulcan-upgrades`:
+`Unattended-Upgrade::Origins-Pattern { "origin=Vulcan"; };`.
+
+The package has no maintainer scripts: an upgrade replaces the files and starts, restarts or
+enables nothing, so a service that runs Vulcan (`vulcan daemon install` or your own unit) keeps the
+old executable until it is restarted, for example by needrestart or a dpkg hook.
+
+GitHub may briefly serve a replaced index file after a new build is published; `apt update` then
+reports a hash mismatch for that run and succeeds on the next one.
 
 ## Checksum-verifying installers
 
