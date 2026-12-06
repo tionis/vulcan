@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hub grant revoked",
+  "description": "Data of a `dev.tionis.vulcan.hub.grant.revoked.v1` record: the grant was revoked; its read positions are dropped and its name is free again.",
+  "type": "object",
+  "required": [
+    "grant_key"
+  ],
+  "properties": {
+    "grant_key": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Stable grant key: the connection grant's ULID, or a fixed name such as `stdio@normandy` for connections without OAuth."
+    }
+  },
+  "examples": [
+    {
+      "grant_key": "01KBX4A1B2C3D4E5F6G7H8J9K0"
+    }
+  ]
+}

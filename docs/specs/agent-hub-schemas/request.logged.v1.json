@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MCP request logged",
+  "description": "Data of a `dev.tionis.vulcan.request.logged.v1` record: one MCP request a Vulcan device served. Arguments over 64 KiB are replaced by `{sha256, size}`; results are never logged, only their size.",
+  "type": "object",
+  "required": [
+    "id",
+    "time",
+    "server",
+    "vault",
+    "profile",
+    "method",
+    "outcome",
+    "latency_ms",
+    "result_bytes"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Request ULID."
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "server": {
+      "type": "string",
+      "description": "`stdio`, `http`, or the named remote id."
+    },
+    "vault": {
+      "type": "string",
+      "description": "Root of the vault the request acted on."
+    },
+    "grant": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Stable grant key: the connection grant's ULID, or a fixed name such as `stdio@normandy` for connections without OAuth."
+    },
+    "grant_name": {
+      "type": "string",
+      "pattern": "^[\\p{L}\\p{N}._@+-]{1,64}$"
+    },
+    "session": {
+      "type": "string",
+      "pattern": "^[\\p{L}\\p{N}._@+-]{1,64}$"
+    },
+    "client": {
+      "type": "string",
+      "description": "Self-reported client name and version."
+    },
+    "profile": {
+      "type": "string",
+      "description": "Permission profile the request ran under."
+    },
+    "method": {
+      "type": "string",
+      "description": "JSON-RPC method."
+    },
+    "tool": {
+      "type": "string",
+      "description": "Tool name, for `tools/call`."
+    },
+    "arguments": {
+      "description": "Tool arguments (or request params), or `{sha256, size}` when larger than 64 KiB."
+    },
+    "outcome": {
+      "type": "string",
+      "description": "`ok`, a tool error code such as `not_found`, or `jsonrpc:<code>`."
+    },
+    "latency_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "result_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "truncated": {
+      "type": "boolean",
+      "default": false
+    },
+    "paged": {
+      "type": "boolean",
+      "default": false
+    }
+  },
+  "examples": [
+    {
+      "id": "01KBX6Z9Y8X7W6V5T4S3R2Q1P0",
+      "time": "2026-12-06T18:00:00.000Z",
+      "server": "personal",
+      "vault": "/srv/vaults/notes",
+      "grant": "01KBX4A1B2C3D4E5F6G7H8J9K0",
+      "grant_name": "claude.ai",
+      "client": "claude-ai 1.0",
+      "profile": "writer",
+      "method": "tools/call",
+      "tool": "note_get",
+      "arguments": {
+        "note": "Home"
+      },
+      "outcome": "ok",
+      "latency_ms": 12,
+      "result_bytes": 2048
+    }
+  ]
+}

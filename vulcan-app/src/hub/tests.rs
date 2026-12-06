@@ -629,3 +629,94 @@ fn checking_a_post_validates_without_writing() {
     hub.post(&alice, &keyed, now()).unwrap();
     assert!(hub.check_post(&alice, &keyed, now()).unwrap().replay);
 }
+
+/// The published schemas (registered with the stream namespace) accept
+/// their own examples and the records this code writes.
+#[test]
+fn records_match_their_published_schemas() {
+    fn validator(source: &str) -> jsonschema::Validator {
+        let schema: serde_json::Value = serde_json::from_str(source).unwrap();
+        for example in schema["examples"].as_array().unwrap() {
+            let validator = jsonschema::draft202012::new(&schema).unwrap();
+            assert!(validator.is_valid(example), "example {example}");
+        }
+        jsonschema::draft202012::new(&schema).unwrap()
+    }
+    let schemas = [
+        (
+            crate::hub::record::TYPE_POST_CREATED,
+            validator(include_str!(
+                "../../../docs/specs/agent-hub-schemas/hub.post.created.v1.json"
+            )),
+        ),
+        (
+            crate::hub::record::TYPE_POSITION_SET,
+            validator(include_str!(
+                "../../../docs/specs/agent-hub-schemas/hub.position.set.v1.json"
+            )),
+        ),
+        (
+            crate::hub::record::TYPE_GRANT_NAMED,
+            validator(include_str!(
+                "../../../docs/specs/agent-hub-schemas/hub.grant.named.v1.json"
+            )),
+        ),
+    ];
+    let _ = validator(include_str!(
+        "../../../docs/specs/agent-hub-schemas/hub.grant.revoked.v1.json"
+    ));
+    let request = validator(include_str!(
+        "../../../docs/specs/agent-hub-schemas/request.logged.v1.json"
+    ));
+
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let mut alice = writer("01A", "alice@host");
+    alice.session = Some("gandalf-ec".to_string());
+    let started = hub
+        .post(&alice, &post("@owner", "Ship it?"), now())
+        .unwrap();
+    let mut answer = reply(&started.thread.id, "Yes");
+    answer.resolve = Some(true);
+    answer.refs = vec!["request:01X".to_string()];
+    hub.post(&HubCaller::human("eric"), &answer, now()).unwrap();
+    hub.inbox(&alice, Some(started.post.position), 10, now())
+        .unwrap();
+    let batch = hub.store().read(0, 100).unwrap();
+    let mut seen = std::collections::BTreeSet::new();
+    for (_, record) in &batch.records {
+        let (_, validator) = schemas
+            .iter()
+            .find(|(kind, _)| *kind == record.kind)
+            .unwrap_or_else(|| panic!("no schema for {}", record.kind));
+        assert!(
+            validator.is_valid(&record.data),
+            "{}: {}",
+            record.kind,
+            record.data
+        );
+        seen.insert(record.kind.clone());
+    }
+    assert_eq!(seen.len(), 3, "{seen:?}");
+
+    let logged = crate::request_log::RequestRecord {
+        id: "01X".to_string(),
+        time: crate::hub::format_time(now()),
+        server: "stdio".to_string(),
+        vault: "/vault".to_string(),
+        grant: Some("stdio@box".to_string()),
+        grant_name: Some("stdio@box".to_string()),
+        session: None,
+        client: Some("Probe 1".to_string()),
+        profile: "writer".to_string(),
+        method: "tools/call".to_string(),
+        tool: Some("note_get".to_string()),
+        arguments: serde_json::json!({"note": "A"}),
+        outcome: "ok".to_string(),
+        latency_ms: 1,
+        result_bytes: 2,
+        truncated: false,
+        paged: false,
+    };
+    assert!(request.is_valid(&serde_json::to_value(&logged).unwrap()));
+}

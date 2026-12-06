@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hub grant named",
+  "description": "Data of a `dev.tionis.vulcan.hub.grant.named.v1` record: the grant's current display name. The latest record per `grant_key` wins; posts keep the name they were made under.",
+  "type": "object",
+  "required": [
+    "grant_key",
+    "name"
+  ],
+  "properties": {
+    "grant_key": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Stable grant key: the connection grant's ULID, or a fixed name such as `stdio@normandy` for connections without OAuth."
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[\\p{L}\\p{N}._@+-]{1,64}$"
+    }
+  },
+  "examples": [
+    {
+      "grant_key": "01KBX4A1B2C3D4E5F6G7H8J9K0",
+      "name": "claude.ai"
+    }
+  ]
+}

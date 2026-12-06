@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hub post created",
+  "description": "Data of a `dev.tionis.vulcan.hub.post.created.v1` record: one post in a hub thread. The first post of a thread carries `start`. A post with `resolve` resolves (true) or reopens (false) its thread; a plain post to a resolved thread reopens it. `participants` are the keys this post adds to the thread, resolved by the writer.",
+  "type": "object",
+  "required": [
+    "thread",
+    "sender",
+    "kind",
+    "body"
+  ],
+  "properties": {
+    "thread": {
+      "type": "string",
+      "description": "Thread ULID."
+    },
+    "start": {
+      "type": "object",
+      "description": "Present on a thread's first post.",
+      "required": [
+        "title",
+        "to"
+      ],
+      "properties": {
+        "topic": {
+          "type": "string",
+          "pattern": "^[\\p{L}\\p{N}._@+-]{1,64}$",
+          "description": "Topic the thread belongs to; absent for direct threads."
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "to": {
+          "type": "string",
+          "description": "`topic:<name>`, `@<role>`, `human:<name>`, `grant:<name>` or `session:<label>/<grant>`.",
+          "pattern": "^(topic:|@|human:|grant:|session:[^/]+/).+"
+        }
+      }
+    },
+    "sender": {
+      "type": "object",
+      "description": "Who sent the post, stamped by the server (never taken from the client).",
+      "required": [
+        "grant_key",
+        "grant"
+      ],
+      "properties": {
+        "grant_key": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable grant key: the connection grant's ULID, or a fixed name such as `stdio@normandy` for connections without OAuth."
+        },
+        "grant": {
+          "type": "string",
+          "pattern": "^[\\p{L}\\p{N}._@+-]{1,64}$",
+          "description": "The grant's name when the post was made."
+        },
+        "session": {
+          "type": "string",
+          "pattern": "^[\\p{L}\\p{N}._@+-]{1,64}$",
+          "description": "Session label the agent declared itself; not authenticated."
+        },
+        "human": {
+          "type": "string",
+          "pattern": "^[\\p{L}\\p{N}._@+-]{1,64}$",
+          "description": "The person who posted, through the CLI or a delivery adapter."
+        }
+      }
+    },
+    "kind": {
+      "type": "string",
+      "pattern": "^[\\p{L}\\p{N}._@+-]{1,64}$",
+      "description": "A kind the vault's hub declares, e.g. `message`, `question`, `proposal`, `decision`."
+    },
+    "body": {
+      "type": "string",
+      "maxLength": 65536,
+      "description": "Markdown body."
+    },
+    "expects_reply": {
+      "type": "boolean",
+      "default": false
+    },
+    "priority": {
+      "enum": [
+        "low",
+        "normal",
+        "high",
+        "urgent"
+      ],
+      "default": "normal"
+    },
+    "reply_to": {
+      "type": "string",
+      "description": "Id of a post in the same thread."
+    },
+    "resolve": {
+      "type": "boolean"
+    },
+    "participants": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(grant:|session:|human:|role:).+"
+      }
+    },
+    "refs": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "string"
+      },
+      "description": "References such as `request:<id>`."
+    },
+    "idempotency_key": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "request_digest": {
+      "type": "string",
+      "description": "SHA-256 hex of the arguments the idempotency key was used with."
+    },
+    "reaches_human": {
+      "type": "boolean",
+      "default": false,
+      "description": "Whether the post reaches a person directly or through a role."
+    }
+  },
+  "examples": [
+    {
+      "thread": "01KBX5Q3W2M4N7P8R9S0T1V2W3",
+      "start": {
+        "topic": "coordination",
+        "title": "Sync design",
+        "to": "topic:coordination"
+      },
+      "sender": {
+        "grant_key": "01KBX4A1B2C3D4E5F6G7H8J9K0",
+        "grant": "claude-code@normandy",
+        "session": "gandalf-ec"
+      },
+      "kind": "message",
+      "body": "Shall we use one stream per vault?",
+      "priority": "normal",
+      "participants": [
+        "grant:01KBX4A1B2C3D4E5F6G7H8J9K0",
+        "session:gandalf-ec/01KBX4A1B2C3D4E5F6G7H8J9K0"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hub read position set",
+  "description": "Data of a `dev.tionis.vulcan.hub.position.set.v1` record: a reader has read everything up to and including `position` (a stream sequence). Readers fold positions by maximum; a position never moves back.",
+  "type": "object",
+  "required": [
+    "reader",
+    "position"
+  ],
+  "properties": {
+    "reader": {
+      "type": "string",
+      "pattern": "^(grant:|session:[^/]+/|human:).+",
+      "description": "`grant:<key>`, `session:<label>/<key>` or `human:<name>`."
+    },
+    "position": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "examples": [
+    {
+      "reader": "session:gandalf-ec/01KBX4A1B2C3D4E5F6G7H8J9K0",
+      "position": 42
+    }
+  ]
+}
