@@ -61,6 +61,11 @@ pub struct ConnectionGrant {
     pub legacy_tool_packs: Option<Vec<String>>,
     pub scopes: Vec<String>,
     pub audience: String,
+    /// What the agent hub calls this connection (`claude.ai`,
+    /// `claude-code@normandy`); `None` for grants approved before grants
+    /// had names, which the hub shows as `grant-<id prefix>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub created_at: u64,
     pub expires_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -88,6 +93,7 @@ impl ConnectionGrant {
             approved_permissions: self.approved_permissions.clone(),
             scopes: self.scopes.clone(),
             audience: self.audience.clone(),
+            name: self.name.clone(),
             created_at: self.created_at,
             expires_at: self.expires_at,
             last_used_at: self.last_used_at,
@@ -107,6 +113,7 @@ pub struct CreateConnectionGrant {
     pub approved_permissions: PermissionGrant,
     pub scopes: Vec<String>,
     pub audience: String,
+    pub name: Option<String>,
     pub created_at: u64,
     pub expires_at: u64,
 }
@@ -123,6 +130,8 @@ pub struct ConnectionGrantReport {
     pub approved_permissions: PermissionGrant,
     pub scopes: Vec<String>,
     pub audience: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub created_at: u64,
     pub expires_at: u64,
     pub last_used_at: Option<u64>,
@@ -271,6 +280,9 @@ impl McpAuthorizationStore {
         validate_create_grant(&request)?;
         self.mutate(dry_run, |state| {
             prune_inactive(state, request.created_at);
+            if let Some(name) = &request.name {
+                ensure_name_free(state, &request.wiki_id, name, None, request.created_at)?;
+            }
             let grant = ConnectionGrant {
                 version: MCP_CONNECTION_GRANT_VERSION,
                 id: Ulid::new(),
@@ -284,6 +296,7 @@ impl McpAuthorizationStore {
                 legacy_tool_packs: None,
                 scopes: sorted_unique(request.scopes),
                 audience: request.audience,
+                name: request.name,
                 created_at: request.created_at,
                 expires_at: request.expires_at,
                 last_used_at: None,
@@ -306,6 +319,37 @@ impl McpAuthorizationStore {
             .filter(|grant| remote.is_none_or(|remote| &grant.remote_id == remote))
             .map(ConnectionGrant::report)
             .collect())
+    }
+
+    /// Name a grant for the agent hub, or clear its name. Names are unique
+    /// among a vault's active grants.
+    pub fn rename_grant(
+        &self,
+        id: Ulid,
+        name: Option<String>,
+        now: u64,
+        dry_run: bool,
+    ) -> Result<ConnectionGrantReport, McpStateError> {
+        if let Some(name) = &name {
+            validate_grant_name(name)?;
+        }
+        self.mutate(dry_run, |state| {
+            let wiki = state
+                .grants
+                .get(&id.to_string())
+                .ok_or(McpStateError::UnknownGrant(id))?
+                .wiki_id
+                .clone();
+            if let Some(name) = &name {
+                ensure_name_free(state, &wiki, name, Some(id), now)?;
+            }
+            let grant = state
+                .grants
+                .get_mut(&id.to_string())
+                .ok_or(McpStateError::UnknownGrant(id))?;
+            grant.name = name;
+            Ok(grant.report())
+        })
     }
 
     pub fn show_grant(&self, id: Ulid) -> Result<ConnectionGrantReport, McpStateError> {
@@ -837,7 +881,59 @@ fn legacy_packs_cover_profile(packs: &[String], profile: &PermissionProfile) -> 
             .all(|(name, requirement)| has(name) || !requirement_met(*requirement, false, profile))
 }
 
+/// A grant name: what [`vulcan_core::valid_hub_name`] accepts.
+pub fn validate_grant_name(name: &str) -> Result<(), McpStateError> {
+    if vulcan_core::valid_hub_name(name) {
+        Ok(())
+    } else {
+        Err(McpStateError::Invalid(format!(
+            "connection name `{name}` must be 1 to 64 letters, digits or `._-@+`"
+        )))
+    }
+}
+
+/// A connection name the client suggested, made into a valid grant name:
+/// `Claude Code` becomes `claude-code`. `None` when nothing usable is left.
+#[must_use]
+pub fn suggested_grant_name(client_name: &str) -> Option<String> {
+    let name: String = client_name
+        .trim()
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-")
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '@' | '+'))
+        .take(64)
+        .collect();
+    vulcan_core::valid_hub_name(&name).then_some(name)
+}
+
+fn ensure_name_free(
+    state: &AuthorizationState,
+    wiki: &WikiId,
+    name: &str,
+    except: Option<Ulid>,
+    now: u64,
+) -> Result<(), McpStateError> {
+    let taken = state.grants.values().any(|grant| {
+        Some(grant.id) != except
+            && &grant.wiki_id == wiki
+            && grant.is_active_at(now)
+            && grant.name.as_deref() == Some(name)
+    });
+    if taken {
+        return Err(McpStateError::Invalid(format!(
+            "another active connection to `{wiki}` is already named `{name}`"
+        )));
+    }
+    Ok(())
+}
+
 fn validate_create_grant(request: &CreateConnectionGrant) -> Result<(), McpStateError> {
+    if let Some(name) = &request.name {
+        validate_grant_name(name)?;
+    }
     validate_text(&request.client_id, "OAuth client ID", 2_048)?;
     validate_https_url(&request.subject, "subject")?;
     validate_text(&request.permission_profile, "permission profile", 128)?;
@@ -898,6 +994,7 @@ fn validate_grant(grant: &ConnectionGrant) -> Result<(), McpStateError> {
         permission_profile: grant.permission_profile.clone(),
         approved_permissions: grant.approved_permissions.clone(),
         scopes: grant.scopes.clone(),
+        name: grant.name.clone(),
         audience: grant.audience.clone(),
         created_at: grant.created_at,
         expires_at: grant.expires_at,
@@ -1266,6 +1363,7 @@ mod tests {
 
     fn grant_request(remote: &str, client: &str, subject: &str) -> CreateConnectionGrant {
         CreateConnectionGrant {
+            name: None,
             remote_id: McpRemoteId::parse(remote).expect("remote"),
             remote_instance_id: Ulid::new(),
             client_id: client.to_string(),
@@ -1829,5 +1927,64 @@ mod tests {
         fs::set_permissions(store.path(), fs::Permissions::from_mode(0o644))
             .expect("loosen permissions");
         assert!(matches!(store.load(), Err(McpStateError::Invalid(_))));
+    }
+
+    #[test]
+    fn grants_are_named_uniquely_per_vault_and_renamed() {
+        let temporary = tempfile::tempdir().expect("state");
+        let store = McpAuthorizationStore::at(temporary.path());
+        let mut request = grant_request("chatgpt", "client", "https://id.example/alice");
+        request.name = Some("claude.ai".to_string());
+        let first = store
+            .create_grant(request.clone(), false)
+            .expect("first grant");
+        assert_eq!(first.name.as_deref(), Some("claude.ai"));
+        let taken = store.create_grant(request.clone(), false).unwrap_err();
+        assert!(
+            taken.to_string().contains("already named `claude.ai`"),
+            "{taken}"
+        );
+        request.name = Some("bad name".to_string());
+        assert!(store.create_grant(request.clone(), false).is_err());
+        request.name = None;
+        let second = store.create_grant(request, false).expect("unnamed grant");
+        assert_eq!(second.name, None);
+
+        let now = second.created_at;
+        assert!(store
+            .rename_grant(second.id, Some("claude.ai".to_string()), now, false)
+            .is_err());
+        let renamed = store
+            .rename_grant(
+                second.id,
+                Some("claude-code@normandy".to_string()),
+                now,
+                false,
+            )
+            .expect("rename");
+        assert_eq!(renamed.name.as_deref(), Some("claude-code@normandy"));
+        let dry = store
+            .rename_grant(first.id, None, now, true)
+            .expect("dry run");
+        assert_eq!(dry.name, None);
+        assert_eq!(
+            store.show_grant(first.id).unwrap().name.as_deref(),
+            Some("claude.ai")
+        );
+        store.revoke_grant(first.id, now, false).expect("revoke");
+        // A revoked grant's name is free again.
+        store
+            .rename_grant(second.id, Some("claude.ai".to_string()), now, false)
+            .expect("reuse a revoked name");
+
+        assert_eq!(
+            suggested_grant_name("Claude Code").as_deref(),
+            Some("claude-code")
+        );
+        assert_eq!(
+            suggested_grant_name("  ChatGPT (web) ").as_deref(),
+            Some("chatgpt-web")
+        );
+        assert_eq!(suggested_grant_name("!!!"), None);
     }
 }

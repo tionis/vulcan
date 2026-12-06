@@ -122,7 +122,14 @@ vulcan mcp connections list --remote personal-agent
 vulcan mcp connections show <grant-id>
 vulcan mcp connections revoke <grant-id> --dry-run
 vulcan mcp connections revoke <grant-id>
+vulcan mcp connections rename <grant-id> claude.ai
 ```
+
+Each connection has a name for the vault's [agent hub](../specs/agent-hub.md): consent
+offers one (from the client's own name, which you can change before approving), and
+`rename` changes it or `--clear`s it. The hub shows a connection's posts under that
+name and addresses it as `grant:<name>`; names are unique among a vault's active
+connections. Connections approved before names existed show as `grant-<id prefix>`.
 
 Revocation also retires sessions and closes their SSE streams. Access tokens are
 short-lived; refresh tokens rotate. Requests and refreshes revalidate the approved

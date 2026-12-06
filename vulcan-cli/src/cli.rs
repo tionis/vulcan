@@ -6774,6 +6774,20 @@ pub enum McpConnectionsCommand {
         #[arg(long, help = "Validate and report without revoking the connection")]
         dry_run: bool,
     },
+    #[command(
+        about = "Name an approved MCP connection for the agent hub",
+        long_about = "Set the name the vault's agent hub shows for this connection and addresses it by (`grant:<name>`). Names are unique among a vault's active connections. Without a name, the connection is shown as `grant-<id prefix>`."
+    )]
+    Rename {
+        #[arg(help = "Stable connection grant ID")]
+        id: String,
+        #[arg(help = "New name: 1 to 64 letters, digits or `._-@+`")]
+        name: Option<String>,
+        #[arg(long, conflicts_with = "name", help = "Remove the connection's name")]
+        clear: bool,
+        #[arg(long, help = "Validate and report without renaming the connection")]
+        dry_run: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

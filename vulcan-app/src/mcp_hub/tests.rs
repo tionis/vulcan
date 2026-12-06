@@ -156,6 +156,19 @@ fn posting_reading_and_the_unread_annotation() {
 
     let inbox = call_ok(&paths, &writer, &alice, "inbox", json!({}));
     assert_eq!(inbox["items"][0]["body"], "Count me in");
+
+    // A connection that has only read is known by name.
+    let carol = client("01CAROL", "carol@host");
+    call_ok(&paths, &writer, &carol, "inbox", json!({}));
+    call_ok(
+        &paths,
+        &writer,
+        &bob,
+        "post",
+        json!({"to": "grant:carol@host", "body": "Hello Carol"}),
+    );
+    let for_carol = call_ok(&paths, &writer, &carol, "inbox", json!({}));
+    assert_eq!(for_carol["items"][0]["body"], "Hello Carol");
     assert_eq!(inbox["topics"].as_array().unwrap().len(), 2);
     let next = inbox["next_position"].clone();
     let after = call_ok(

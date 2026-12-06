@@ -1583,6 +1583,7 @@ fn named_listener_test_token(
     let grant = store
         .create_grant(
             vulcan_daemon::mcp_state::CreateConnectionGrant {
+                name: None,
                 remote_id: named.remote_id.clone(),
                 remote_instance_id: options.instance_id.expect("instance ID"),
                 client_id: "vulcan-mcp".to_string(),

@@ -9210,6 +9210,7 @@ fn named_mcp_credential_migration_is_explicit_locked_and_secret_free() {
     let grant = authorization
         .create_grant(
             vulcan_daemon::mcp_state::CreateConnectionGrant {
+                name: None,
                 remote_id: remote.id.clone(),
                 remote_instance_id: remote.instance_id,
                 client_id: registered.client_id.clone(),
@@ -9338,6 +9339,51 @@ fn named_mcp_credential_migration_is_explicit_locked_and_secret_free() {
     assert_eq!(clients.get("legacy-client").unwrap(), Some(registered));
     assert!(!client_path.exists());
     assert!(client_path.with_extension("json.migrated").is_file());
+
+    // Connections are named for the agent hub; a dry run changes nothing.
+    let id = grant.id.to_string();
+    let authorization_before = fs::read(authorization.path()).unwrap();
+    let preview = successful_process_json(&run(&[
+        "--output",
+        "json",
+        "mcp",
+        "connections",
+        "rename",
+        &id,
+        "claude.ai",
+        "--dry-run",
+    ]));
+    assert_eq!(preview["connection"]["name"], "claude.ai");
+    assert_eq!(
+        fs::read(authorization.path()).unwrap(),
+        authorization_before
+    );
+    let renamed = run(&["mcp", "connections", "rename", &id, "claude.ai"]);
+    assert!(renamed.status.success());
+    assert!(String::from_utf8_lossy(&renamed.stdout).contains("`claude.ai`"));
+    let shown = successful_process_json(&run(&[
+        "--output",
+        "json",
+        "mcp",
+        "connections",
+        "show",
+        &id,
+    ]));
+    assert_eq!(shown["name"], "claude.ai");
+    assert!(!run(&["mcp", "connections", "rename", &id, "bad name"])
+        .status
+        .success());
+    assert!(!run(&["mcp", "connections", "rename", &id]).status.success());
+    let cleared = successful_process_json(&run(&[
+        "--output",
+        "json",
+        "mcp",
+        "connections",
+        "rename",
+        &id,
+        "--clear",
+    ]));
+    assert!(cleared["connection"].get("name").is_none());
 }
 
 #[test]
@@ -9647,6 +9693,7 @@ fn named_mcp_remote_cli_manages_multiple_vaults_and_revokes_removed_vault_grants
         store
             .create_grant(
                 vulcan_daemon::mcp_state::CreateConnectionGrant {
+                    name: None,
                     remote_id: remote_id.clone(),
                     remote_instance_id: instance_id,
                     client_id: format!("client-{wiki}"),

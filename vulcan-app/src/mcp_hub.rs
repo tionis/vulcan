@@ -208,6 +208,11 @@ fn call(
         ));
     }
     let now = jiff::Timestamp::now();
+    // Record the caller's current grant name (a no-op when the hub knows it),
+    // so a connection that only reads can be addressed by name too.
+    let named = hub_caller(profile, client, None);
+    hub.note_grant_name(&named.grant_key, &named.grant_name, now)
+        .map_err(hub_error)?;
     let value = match tool.name {
         "inbox" => {
             let args: InboxArgs = parse(arguments)?;

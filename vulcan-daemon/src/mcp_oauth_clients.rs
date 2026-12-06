@@ -1126,6 +1126,7 @@ mod tests {
     fn grant_for(client_id: &str, now: u64) -> crate::mcp_state::CreateConnectionGrant {
         use vulcan_core::{PathPermission, PermissionGrant, ResourceLimits, ResourceSpecifier};
         crate::mcp_state::CreateConnectionGrant {
+            name: None,
             remote_id: crate::mcp_remote::McpRemoteId::parse("personal").unwrap(),
             remote_instance_id: ulid::Ulid::new(),
             client_id: client_id.to_string(),

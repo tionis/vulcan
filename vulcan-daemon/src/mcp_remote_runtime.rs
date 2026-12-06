@@ -60,10 +60,15 @@ pub struct NamedTokenRequest<'a> {
     pub now: u64,
 }
 
+/// The consent form field naming the connection for the agent hub.
+pub const GRANT_NAME_FIELD: &str = "grant_name";
+
 #[derive(Debug, Clone)]
 pub struct NamedMcpSessionConfig {
     pub paths: VaultPaths,
     pub permission_profile: String,
+    /// The grant's name in the agent hub.
+    pub grant_name: String,
 }
 
 pub struct NamedRefreshRequest<'a> {
@@ -300,7 +305,15 @@ impl NamedMcpRuntime {
         {
             return Err("grant authority does not match this remote");
         }
+        let grant_id = authority.grant_id.expect("checked grant binding");
+        let grant_name = self
+            .authorization_store
+            .show_grant(grant_id)
+            .ok()
+            .and_then(|grant| grant.name)
+            .unwrap_or_else(|| vulcan_app::hub::unnamed_grant(&grant_id.to_string()));
         Ok(NamedMcpSessionConfig {
+            grant_name,
             paths: vault.paths.clone(),
             permission_profile: authority
                 .permission_profile
@@ -411,6 +424,12 @@ impl NamedMcpRuntime {
         }
         let expires_at = resolve_grant_expiry(request.form, &GrantClock::local(request.now))
             .map_err(NamedConsentError::bad_request)?;
+        let name = request
+            .form
+            .get(GRANT_NAME_FIELD)
+            .map(|name| name.trim())
+            .filter(|name| !name.is_empty())
+            .map(str::to_string);
         let report = self
             .authorization_store
             .create_grant(
@@ -424,12 +443,16 @@ impl NamedMcpRuntime {
                     approved_permissions: selected.grant,
                     scopes: request.scopes.to_vec(),
                     audience: request.resource.to_string(),
+                    name,
                     created_at: request.now,
                     expires_at,
                 },
                 false,
             )
-            .map_err(|error| NamedConsentError::internal(error.to_string()))?;
+            .map_err(|error| match error {
+                McpStateError::Invalid(message) => NamedConsentError::bad_request(message),
+                error => NamedConsentError::internal(error.to_string()),
+            })?;
         Ok(report.id)
     }
 }

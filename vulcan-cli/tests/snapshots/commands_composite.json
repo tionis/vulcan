@@ -23577,6 +23577,63 @@
                   }
                 ],
                 "subcommands": []
+              },
+              {
+                "about": "Name an approved MCP connection for the agent hub",
+                "name": "rename",
+                "options": [
+                  {
+                    "help": "Stable connection grant ID",
+                    "id": "id",
+                    "long": null,
+                    "possible_values": [],
+                    "required": true,
+                    "short": null,
+                    "value_names": [
+                      "ID"
+                    ]
+                  },
+                  {
+                    "help": "New name: 1 to 64 letters, digits or `._-@+`",
+                    "id": "name",
+                    "long": null,
+                    "possible_values": [],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "NAME"
+                    ]
+                  },
+                  {
+                    "help": "Remove the connection's name",
+                    "id": "clear",
+                    "long": "clear",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "CLEAR"
+                    ]
+                  },
+                  {
+                    "help": "Validate and report without renaming the connection",
+                    "id": "dry_run",
+                    "long": "dry-run",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "DRY_RUN"
+                    ]
+                  }
+                ],
+                "subcommands": []
               }
             ]
           }

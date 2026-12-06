@@ -111,6 +111,12 @@ impl<C> McpHttpHost<C> {
         let (paths, named_profile): (_, Option<&str>) = (&self.paths, None);
         let (grant_key, grant_name) = if let Some(grant) = authority.grant_id {
             let key = grant.to_string();
+            #[cfg(feature = "oauth")]
+            let name = named.as_ref().map_or_else(
+                || vulcan_app::hub::unnamed_grant(&key),
+                |named| named.grant_name.clone(),
+            );
+            #[cfg(not(feature = "oauth"))]
             let name = vulcan_app::hub::unnamed_grant(&key);
             (key, name)
         } else {

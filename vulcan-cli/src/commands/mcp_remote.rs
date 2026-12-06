@@ -373,6 +373,9 @@ fn handle_connections(
                 print_json(&report)
             } else {
                 println!("Connection: {}", report.id);
+                if let Some(name) = &report.name {
+                    println!("Name: {name}");
+                }
                 println!("Remote: {}", report.remote_id);
                 println!("Subject: {}", report.subject);
                 println!("Vault: {}", report.wiki_id);
@@ -409,7 +412,48 @@ fn handle_connections(
                 Ok(())
             }
         }
+        McpConnectionsCommand::Rename {
+            id,
+            name,
+            clear,
+            dry_run,
+        } => rename_connection(cli, &store, id, name.as_deref(), *clear, *dry_run),
     }
+}
+
+fn rename_connection(
+    cli: &Cli,
+    store: &McpAuthorizationStore,
+    id: &str,
+    name: Option<&str>,
+    clear: bool,
+    dry_run: bool,
+) -> Result<(), CliError> {
+    let id = parse_ulid(id, "connection")?;
+    if name.is_none() && !clear {
+        return Err(CliError::operation(
+            "give the connection's new name, or --clear to remove it",
+        ));
+    }
+    let report = store
+        .rename_grant(id, name.map(str::to_string), unix_timestamp()?, dry_run)
+        .map_err(CliError::operation)?;
+    if cli.output == OutputFormat::Json {
+        return print_json(&serde_json::json!({"dry_run": dry_run, "connection": report}));
+    }
+    match &report.name {
+        Some(name) => println!(
+            "{} connection {} `{name}`",
+            if dry_run { "Would name" } else { "Named" },
+            report.id
+        ),
+        None => println!(
+            "{} connection {}",
+            if dry_run { "Would unname" } else { "Unnamed" },
+            report.id
+        ),
+    }
+    Ok(())
 }
 
 /// A connection's state at `now`: revoked, expired, or active.

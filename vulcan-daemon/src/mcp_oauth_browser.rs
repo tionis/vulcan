@@ -287,6 +287,17 @@ fn render_access(page: &ConsentPage<'_>) -> String {
         }
         .expect("writing to a String cannot fail");
     }
+    // The client picks its own name, so this is only a suggestion; what the
+    // owner approves here is how the agent hub shows and addresses it.
+    let suggestion = crate::mcp_state::suggested_grant_name(page.client_name).unwrap_or_default();
+    write!(
+        vaults,
+        "<label class=\"field\"><span>Connection name</span><input name=\"{field}\" value=\"{value}\" maxlength=\"64\" pattern=\"[\\p{{L}}\\p{{N}}._@+\\-]{{1,64}}\" placeholder=\"claude.ai\"></label>\
+         <p class=\"note\">How other agents and people see this connection in the vault's message hub. Rename it later with <code>vulcan mcp connections rename</code>.</p>",
+        field = crate::mcp_remote_runtime::GRANT_NAME_FIELD,
+        value = html_escape(&suggestion),
+    )
+    .expect("writing to a String cannot fail");
     vaults
 }
 
@@ -629,13 +640,14 @@ mod tests {
         let response = render_consent_page(&ConsentPage {
             transaction_id: "transaction",
             pending: &transaction,
-            client_name: "client",
+            client_name: "Claude Code",
             fallback_vault_root: "ignored",
             profile: "ignored",
             named_runtime: Some(&named),
             clock: GrantClock::utc(1_794_830_400),
         });
         let html = String::from_utf8(response.body).unwrap();
+        assert!(html.contains("name=\"grant_name\" value=\"claude-code\""));
         assert_eq!(html.matches("name=\"wiki_id\"").count(), 2);
         assert!(html.contains("permission_profile_personal"));
         assert!(html.contains("permission_profile_work"));
