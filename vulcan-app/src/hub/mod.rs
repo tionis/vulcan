@@ -252,6 +252,29 @@ impl HubCaller {
     }
 }
 
+/// What a post would do, from [`Hub::check_post`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PostPlan {
+    pub thread: String,
+    pub starts_thread: bool,
+    pub kind: String,
+    /// The participant keys the thread would have from this post.
+    pub participants: Vec<String>,
+    pub reaches_human: bool,
+    /// The idempotency key matches an earlier post, which would be returned.
+    pub replay: bool,
+}
+
+enum PreparedPost {
+    Replay(Box<PostOutcome>),
+    New {
+        records: Vec<HubRecord>,
+        post_id: String,
+        thread_id: String,
+        data: Box<PostData>,
+    },
+}
+
 /// What `post` is asked to do.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct PostRequest {
@@ -520,13 +543,69 @@ impl Hub {
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines)] // one validation pass, read top to bottom
     pub fn post(
         &self,
         caller: &HubCaller,
         request: &PostRequest,
         now: jiff::Timestamp,
     ) -> Result<PostOutcome, HubError> {
+        match self.prepare_post(caller, request, now)? {
+            PreparedPost::Replay(outcome) => Ok(*outcome),
+            PreparedPost::New {
+                records,
+                post_id,
+                thread_id,
+                ..
+            } => {
+                self.append(&records, now)?;
+                let connection = self.connection(now)?;
+                let post = post_by_id(&connection, &post_id)?;
+                let thread = Self::thread_view(&connection, &thread_id)?;
+                Ok(PostOutcome {
+                    post: post.into(),
+                    thread,
+                    replayed: false,
+                })
+            }
+        }
+    }
+
+    /// Checks a post as [`Self::post`] would, without writing it.
+    pub fn check_post(
+        &self,
+        caller: &HubCaller,
+        request: &PostRequest,
+        now: jiff::Timestamp,
+    ) -> Result<PostPlan, HubError> {
+        Ok(match self.prepare_post(caller, request, now)? {
+            PreparedPost::Replay(outcome) => PostPlan {
+                thread: outcome.thread.id,
+                starts_thread: false,
+                kind: outcome.post.kind,
+                participants: outcome.thread.participants,
+                reaches_human: false,
+                replay: true,
+            },
+            PreparedPost::New {
+                thread_id, data, ..
+            } => PostPlan {
+                thread: thread_id,
+                starts_thread: data.start.is_some(),
+                kind: data.kind,
+                participants: data.participants,
+                reaches_human: data.reaches_human,
+                replay: false,
+            },
+        })
+    }
+
+    #[allow(clippy::too_many_lines)] // one validation pass, read top to bottom
+    fn prepare_post(
+        &self,
+        caller: &HubCaller,
+        request: &PostRequest,
+        now: jiff::Timestamp,
+    ) -> Result<PreparedPost, HubError> {
         if caller.access.access < HubAccess::Post {
             return Err(HubError::PermissionDenied(
                 "this connection may not post in the hub (its permission profile's hub access is not `post`)".to_string(),
@@ -552,11 +631,11 @@ impl Hub {
                 }
                 let post = post_by_id(&connection, &post_id)?;
                 let thread = Self::thread_view(&connection, &post.thread)?;
-                return Ok(PostOutcome {
+                return Ok(PreparedPost::Replay(Box::new(PostOutcome {
                     post: post.into(),
                     thread,
                     replayed: true,
-                });
+                })));
             }
         }
 
@@ -666,15 +745,11 @@ impl Hub {
         let record = HubRecord::new(TYPE_POST_CREATED, Some(thread_id.clone()), &data, now)?;
         let post_id = record.id.clone();
         records.push(record);
-        drop(connection);
-        self.append(&records, now)?;
-        let connection = self.connection(now)?;
-        let post = post_by_id(&connection, &post_id)?;
-        let thread = Self::thread_view(&connection, &thread_id)?;
-        Ok(PostOutcome {
-            post: post.into(),
-            thread,
-            replayed: false,
+        Ok(PreparedPost::New {
+            records,
+            post_id,
+            thread_id,
+            data: Box::new(data),
         })
     }
 

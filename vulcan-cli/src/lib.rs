@@ -6910,6 +6910,7 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
         Command::Schedule { ref command } => {
             commands::schedule::handle_schedule_command(cli, &paths, command)
         }
+        Command::Hub { ref command } => commands::hub::handle_hub_command(cli, &paths, command),
         Command::Run {
             ref script,
             script_mode,

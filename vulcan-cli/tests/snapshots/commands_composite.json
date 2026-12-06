@@ -15867,6 +15867,398 @@
         ]
       },
       {
+        "about": "Read and post in the vault's agent hub",
+        "name": "hub",
+        "options": [],
+        "subcommands": [
+          {
+            "about": "List the topics you may read",
+            "name": "topics",
+            "options": [
+              {
+                "help": "Act as this person, declared in `[hub.humans]`, instead of as `cli@<device>`",
+                "id": "as_human",
+                "long": "as-human",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "Act as this session of `cli@<device>`",
+                "id": "session",
+                "long": "session",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "LABEL"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "Show unread hub messages for you, oldest first",
+            "name": "inbox",
+            "options": [
+              {
+                "help": "Act as this person, declared in `[hub.humans]`, instead of as `cli@<device>`",
+                "id": "as_human",
+                "long": "as-human",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "Act as this session of `cli@<device>`",
+                "id": "session",
+                "long": "session",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "LABEL"
+                ]
+              },
+              {
+                "help": "Mark everything up to this position read first (the next_position of an earlier call)",
+                "id": "mark_read_through",
+                "long": "mark-read-through",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "POSITION"
+                ]
+              },
+              {
+                "help": "Most messages to show (1 to 100)",
+                "id": "limit",
+                "long": "limit",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "LIMIT"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "Start a thread or reply in one",
+            "name": "post",
+            "options": [
+              {
+                "help": "Act as this person, declared in `[hub.humans]`, instead of as `cli@<device>`",
+                "id": "as_human",
+                "long": "as-human",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "Act as this session of `cli@<device>`",
+                "id": "session",
+                "long": "session",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "LABEL"
+                ]
+              },
+              {
+                "help": "Start a thread: `topic:<name>`, `@<role>`, `human:<name>`, `grant:<name>` or `session:<label>/<grant>`",
+                "id": "to",
+                "long": "to",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "TO"
+                ]
+              },
+              {
+                "help": "Reply in this thread",
+                "id": "thread",
+                "long": "thread",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "THREAD"
+                ]
+              },
+              {
+                "help": "A kind the hub declares (default `message`)",
+                "id": "kind",
+                "long": "kind",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "KIND"
+                ]
+              },
+              {
+                "help": "Thread title when starting one (default: the body's first line)",
+                "id": "title",
+                "long": "title",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "TITLE"
+                ]
+              },
+              {
+                "help": "Ask for an answer",
+                "id": "expects_reply",
+                "long": "expects-reply",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "EXPECTS_REPLY"
+                ]
+              },
+              {
+                "help": "Priority",
+                "id": "priority",
+                "long": "priority",
+                "possible_values": [
+                  "low",
+                  "normal",
+                  "high",
+                  "urgent"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "PRIORITY"
+                ]
+              },
+              {
+                "help": "A post id in the same thread",
+                "id": "reply_to",
+                "long": "reply-to",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "REPLY_TO"
+                ]
+              },
+              {
+                "help": "Resolve the thread",
+                "id": "resolve",
+                "long": "resolve",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "RESOLVE"
+                ]
+              },
+              {
+                "help": "Reopen the thread",
+                "id": "reopen",
+                "long": "reopen",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "REOPEN"
+                ]
+              },
+              {
+                "help": "A reference such as `request:<id>` (repeatable)",
+                "id": "refs",
+                "long": "ref",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "REF"
+                ]
+              },
+              {
+                "help": "Repeating a post with the same key and arguments returns the first post",
+                "id": "idempotency_key",
+                "long": "idempotency-key",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "IDEMPOTENCY_KEY"
+                ]
+              },
+              {
+                "help": "Read the body from this file (`-` for standard input)",
+                "id": "file",
+                "long": "file",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "FILE"
+                ]
+              },
+              {
+                "help": "Check the post and report what it would do without posting",
+                "id": "dry_run",
+                "long": "dry-run",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DRY_RUN"
+                ]
+              },
+              {
+                "help": "Markdown body",
+                "id": "body",
+                "long": null,
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "BODY"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "Read one thread, or list threads",
+            "name": "thread",
+            "options": [
+              {
+                "help": "Act as this person, declared in `[hub.humans]`, instead of as `cli@<device>`",
+                "id": "as_human",
+                "long": "as-human",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "Act as this session of `cli@<device>`",
+                "id": "session",
+                "long": "session",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "LABEL"
+                ]
+              },
+              {
+                "help": "Thread id to read; omit to list threads",
+                "id": "id",
+                "long": null,
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "ID"
+                ]
+              },
+              {
+                "help": "List threads in this topic",
+                "id": "topic",
+                "long": "topic",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "TOPIC"
+                ]
+              },
+              {
+                "help": "Which threads to list",
+                "id": "state",
+                "long": "state",
+                "possible_values": [
+                  "open",
+                  "resolved",
+                  "all"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "STATE"
+                ]
+              },
+              {
+                "help": "Page a thread's posts after this position",
+                "id": "after",
+                "long": "after",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "AFTER"
+                ]
+              },
+              {
+                "help": "Page a thread list before this position",
+                "id": "before",
+                "long": "before",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "BEFORE"
+                ]
+              },
+              {
+                "help": "Most posts or threads to show (1 to 100)",
+                "id": "limit",
+                "long": "limit",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "LIMIT"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "Rebuild the hub's index from its stream",
+            "name": "rebuild",
+            "options": [],
+            "subcommands": []
+          }
+        ]
+      },
+      {
         "about": "Inspect and run the vault's scheduled jobs",
         "name": "schedule",
         "options": [],

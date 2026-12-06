@@ -607,3 +607,25 @@ fn bodies_titles_and_targets_are_validated() {
     assert_eq!(long.thread.title.chars().count(), MAX_TITLE_CHARS);
     let _ = BTreeMap::<String, String>::new();
 }
+
+#[test]
+fn checking_a_post_validates_without_writing() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let alice = writer("01A", "alice@host");
+    let before = hub.store().bounds().unwrap().next;
+    let plan = hub
+        .check_post(&alice, &post("@owner", "Ship it?"), now())
+        .unwrap();
+    assert!(plan.starts_thread && plan.reaches_human && !plan.replay);
+    assert!(plan.participants.contains(&"role:owner".to_string()));
+    assert_eq!(hub.store().bounds().unwrap().next, before);
+    assert!(hub
+        .check_post(&alice, &post("topic:nowhere", "x"), now())
+        .is_err());
+
+    let mut keyed = post("topic:coordination", "Once");
+    keyed.idempotency_key = Some("k".to_string());
+    hub.post(&alice, &keyed, now()).unwrap();
+    assert!(hub.check_post(&alice, &keyed, now()).unwrap().replay);
+}

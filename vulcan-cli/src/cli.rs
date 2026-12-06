@@ -6342,6 +6342,134 @@ pub enum VaultCommand {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum HubCommand {
+    #[command(about = "List the topics you may read")]
+    Topics {
+        #[command(flatten)]
+        actor: HubActorArgs,
+    },
+    #[command(about = "Show unread hub messages for you, oldest first")]
+    Inbox {
+        #[command(flatten)]
+        actor: HubActorArgs,
+        #[arg(
+            long,
+            value_name = "POSITION",
+            help = "Mark everything up to this position read first (the next_position of an earlier call)"
+        )]
+        mark_read_through: Option<u64>,
+        #[arg(long, default_value_t = 20, help = "Most messages to show (1 to 100)")]
+        limit: usize,
+    },
+    #[command(about = "Start a thread or reply in one")]
+    Post {
+        #[command(flatten)]
+        actor: HubActorArgs,
+        #[arg(
+            long,
+            conflicts_with = "thread",
+            required_unless_present = "thread",
+            help = "Start a thread: `topic:<name>`, `@<role>`, `human:<name>`, `grant:<name>` or `session:<label>/<grant>`"
+        )]
+        to: Option<String>,
+        #[arg(long, help = "Reply in this thread")]
+        thread: Option<String>,
+        #[arg(long, help = "A kind the hub declares (default `message`)")]
+        kind: Option<String>,
+        #[arg(
+            long,
+            help = "Thread title when starting one (default: the body's first line)"
+        )]
+        title: Option<String>,
+        #[arg(long, help = "Ask for an answer")]
+        expects_reply: bool,
+        #[arg(long, value_parser = ["low", "normal", "high", "urgent"], help = "Priority")]
+        priority: Option<String>,
+        #[arg(long, help = "A post id in the same thread")]
+        reply_to: Option<String>,
+        #[arg(long, conflicts_with = "reopen", help = "Resolve the thread")]
+        resolve: bool,
+        #[arg(long, help = "Reopen the thread")]
+        reopen: bool,
+        #[arg(
+            long = "ref",
+            value_name = "REF",
+            help = "A reference such as `request:<id>` (repeatable)"
+        )]
+        refs: Vec<String>,
+        #[arg(
+            long,
+            help = "Repeating a post with the same key and arguments returns the first post"
+        )]
+        idempotency_key: Option<String>,
+        #[arg(
+            long,
+            conflicts_with = "body",
+            help = "Read the body from this file (`-` for standard input)"
+        )]
+        file: Option<PathBuf>,
+        #[arg(
+            long,
+            help = "Check the post and report what it would do without posting"
+        )]
+        dry_run: bool,
+        #[arg(help = "Markdown body")]
+        body: Option<String>,
+    },
+    #[command(about = "Read one thread, or list threads")]
+    Thread {
+        #[command(flatten)]
+        actor: HubActorArgs,
+        #[arg(help = "Thread id to read; omit to list threads")]
+        id: Option<String>,
+        #[arg(long, conflicts_with = "id", help = "List threads in this topic")]
+        topic: Option<String>,
+        #[arg(long, conflicts_with = "id", value_parser = ["open", "resolved", "all"], default_value = "open", help = "Which threads to list")]
+        state: String,
+        #[arg(
+            long,
+            requires = "id",
+            help = "Page a thread's posts after this position"
+        )]
+        after: Option<u64>,
+        #[arg(
+            long,
+            conflicts_with = "id",
+            help = "Page a thread list before this position"
+        )]
+        before: Option<u64>,
+        #[arg(
+            long,
+            default_value_t = 20,
+            help = "Most posts or threads to show (1 to 100)"
+        )]
+        limit: usize,
+    },
+    #[command(
+        about = "Rebuild the hub's index from its stream",
+        long_about = "Drop the device-local hub index and fold the whole stream again. The stream is authoritative; this only repairs a damaged or suspect index."
+    )]
+    Rebuild,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Args)]
+pub struct HubActorArgs {
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "Act as this person, declared in `[hub.humans]`, instead of as `cli@<device>`"
+    )]
+    pub as_human: Option<String>,
+    #[arg(
+        long,
+        conflicts_with = "as_human",
+        value_name = "LABEL",
+        help = "Act as this session of `cli@<device>`"
+    )]
+    pub session: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum ScheduleCommand {
     #[command(about = "List the vault's jobs, where they run, and their next and last runs")]
     List,
@@ -9170,6 +9298,14 @@ pub enum Command {
     Vault {
         #[command(subcommand)]
         command: VaultCommand,
+    },
+    #[command(
+        about = "Read and post in the vault's agent hub",
+        long_about = "The agent hub is the vault's message board for agents and people: threads in the topics `[hub]` declares, and messages to roles (`@owner`), humans, connection grants and sessions. From the CLI you act as `cli@<device>` under the `--permissions` profile, or, with `--as-human <name>`, as a person the hub declares in `[hub.humans]`."
+    )]
+    Hub {
+        #[command(subcommand)]
+        command: HubCommand,
     },
     #[command(
         about = "Inspect and run the vault's scheduled jobs",

@@ -44326,3 +44326,115 @@ local_root = "Pads"
         note("# Plan\n\nlocal edit\n")
     );
 }
+
+#[test]
+fn hub_cli_posts_reads_threads_and_acts_as_a_declared_human() {
+    let temporary = TempDir::new().expect("temp dir should be created");
+    let root = temporary.path();
+    fs::create_dir_all(root.join(".vulcan")).unwrap();
+    fs::write(
+        root.join(".vulcan/config.toml"),
+        "[hub]\nenabled = true\n\n[hub.topics.coordination]\ndescription = \"Between agents.\"\n\n[hub.humans.eric]\ndelivery = [\"web\"]\n\n[hub.roles]\nowner = [\"human:eric\"]\n",
+    )
+    .unwrap();
+    let vulcan = |arguments: &[&str]| {
+        let mut command = Command::cargo_bin("vulcan").unwrap();
+        command
+            .env("VULCAN_DEVICE_NAME", "testbox")
+            .args(["--root", root.to_str().unwrap(), "--output", "json"])
+            .args(arguments);
+        command
+    };
+    let json = |arguments: &[&str]| -> Value {
+        let output = vulcan(arguments).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+
+    let topics = json(&["hub", "topics"]);
+    assert_eq!(topics[0]["name"], "coordination");
+
+    let plan = json(&["hub", "post", "--to", "@owner", "--dry-run", "Ship it?"]);
+    assert_eq!(plan["dry_run"], true);
+    assert_eq!(plan["post"]["reaches_human"], true);
+    assert!(json(&["hub", "thread", "--state", "all"])["threads"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    let asked = json(&[
+        "hub",
+        "post",
+        "--to",
+        "@owner",
+        "--kind",
+        "question",
+        "--expects-reply",
+        "Ship it?",
+    ]);
+    assert_eq!(asked["post"]["sender"]["display"], "cli@testbox");
+    let thread = asked["thread"]["id"].as_str().unwrap().to_string();
+
+    // The owner answers at the terminal, as the person the hub declares.
+    let inbox = json(&["hub", "inbox", "--as-human", "eric"]);
+    assert_eq!(inbox["items"][0]["body"], "Ship it?");
+    assert_eq!(inbox["items"][0]["expects_reply"], true);
+    let next = inbox["next_position"].to_string();
+    json(&[
+        "hub",
+        "inbox",
+        "--as-human",
+        "eric",
+        "--mark-read-through",
+        &next,
+    ]);
+    let answer = json(&[
+        "hub",
+        "post",
+        "--as-human",
+        "eric",
+        "--thread",
+        &thread,
+        "--resolve",
+        "Yes.",
+    ]);
+    assert_eq!(answer["post"]["sender"]["human"], "eric");
+    assert_eq!(answer["thread"]["state"], "resolved");
+
+    let mine = json(&["hub", "inbox"]);
+    assert_eq!(mine["items"][0]["body"], "Yes.");
+    let read = json(&["hub", "thread", &thread]);
+    assert_eq!(read["posts"].as_array().unwrap().len(), 2);
+
+    let rebuilt = json(&["hub", "rebuild"]);
+    assert_eq!(rebuilt["rebuilt"], true);
+    assert_eq!(json(&["hub", "inbox"])["unread"], 1);
+
+    // Undeclared people and profiles without hub posting are refused.
+    vulcan(&["hub", "inbox", "--as-human", "mallory"])
+        .assert()
+        .failure()
+        .stdout(predicates::str::contains("not a person this hub declares"));
+    vulcan(&[
+        "--permissions",
+        "readonly",
+        "hub",
+        "post",
+        "--to",
+        "topic:coordination",
+        "x",
+    ])
+    .assert()
+    .failure();
+    let human = Command::cargo_bin("vulcan")
+        .unwrap()
+        .env("VULCAN_DEVICE_NAME", "testbox")
+        .args(["--root", root.to_str().unwrap(), "hub", "thread", &thread])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&human.stdout).contains("Ship it?"));
+}

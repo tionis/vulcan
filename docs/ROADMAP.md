@@ -9095,13 +9095,13 @@ for its *Blob Store* note.
 
 ### 9.45.1 Core messaging (phase 1)
 
-- [ ] Hub config (`[hub]` topics, kinds, humans, roles, limits; `[hub.store]` in `config.local.toml`) and hub permissions on profiles and grants
-- [ ] Stream-store trait, local log adapter, index with dedupe and rebuild
-- [ ] Posting, threads, inbox and read positions, visibility, rate limits, idempotency keys
-- [ ] MCP tools `inbox`, `post`, `thread`; unread count on every tool result; topics in the instructions
-- [ ] Grant names (consent field, `vulcan mcp connections rename`, `grant.named` records) and session labels
-- [ ] `vulcan hub` CLI (inbox, post, thread, topics, rebuild)
-- [ ] PicoMQ store adapter with a contract-tested fake
+- [x] Hub config (`[hub]` topics, kinds, humans, roles, limits; `[hub.store]` in `config.local.toml`) and hub permissions on profiles and grants
+- [x] Stream-store trait, local log adapter, index with dedupe and rebuild
+- [x] Posting, threads, inbox and read positions, visibility, rate limits, idempotency keys
+- [x] MCP tools `inbox`, `post`, `thread`; unread count on every tool result; topics in the instructions
+- [x] Grant names (consent field, `vulcan mcp connections rename`, `grant.named` records) and session labels
+- [x] `vulcan hub` CLI (inbox, post, thread, topics, rebuild)
+- [x] PicoMQ store adapter with a contract-tested fake
 - [ ] Request log of every MCP request (local sink, `vulcan mcp requests`), then the PicoMQ sink
 
 ### 9.45.2 Subscriptions, events, web UI, Telegram (phase 2)
