@@ -23,9 +23,9 @@ use crate::mcp_input::{
 use crate::mcp_operations::McpOperationLookup;
 use crate::mcp_progress::McpProgress;
 use crate::mcp_protocol::{
-    server_instructions, tool_error_structured, McpCompletionParams, McpListParams,
-    McpListSnapshot, McpMethodError, McpPromptGetParams, McpResourceReadParams, McpToolCallParams,
-    MCP_PAGE_SIZE, MCP_RESOURCE_NOT_FOUND,
+    tool_error_structured, McpCompletionParams, McpListParams, McpListSnapshot, McpMethodError,
+    McpPromptGetParams, McpResourceReadParams, McpToolCallParams, MCP_PAGE_SIZE,
+    MCP_RESOURCE_NOT_FOUND,
 };
 use crate::mcp_skills::{
     get_skill, read_skill_directory, skill_entries, MCP_SKILLS_EXTENSION, SKILL_TTL_MS,
@@ -507,7 +507,7 @@ fn discover_result(ctx: &McpRequestContext<'_>) -> Value {
         "resultType": "complete",
         "supportedVersions": supported_versions(),
         "capabilities": capabilities(ctx.era, ctx.subscriptions, ctx.operations.is_some()),
-        "instructions": server_instructions(&ctx.authority.active_tool_names()),
+        "instructions": ctx.authority.instructions(),
         "_meta": { META_SERVER_INFO: server_info(ctx.host) },
         "ttlMs": LIST_TTL_MS,
         "cacheScope": "private",
@@ -642,7 +642,7 @@ impl McpLegacyConnection {
             "protocolVersion": version,
             "capabilities": capabilities(McpEra::Legacy, false, false),
             "serverInfo": server_info(host),
-            "instructions": server_instructions(&authority.active_tool_names()),
+            "instructions": authority.instructions(),
         })
     }
 

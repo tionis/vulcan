@@ -49,6 +49,7 @@ impl McpDiscovery<'_> {
                 item
             })
             .collect::<Vec<_>>();
+        tools.extend(crate::mcp_hub::hub_tool_items(self.paths, self.profile));
         tools.extend(self.visible_custom_tools()?.iter().map(|tool| {
             let mut item = json!({
                 "name": tool.summary.name,

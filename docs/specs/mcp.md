@@ -120,7 +120,15 @@ configuration), when to reach for each, and that workflows are available as skil
 A tool error result has text content with the message and `structuredContent`
 `{"error": {"code": "<stable_code>", "message": "...", "parameter": "<name>?", "hint": "...?"}}`.
 Stable codes: `invalid_argument`, `not_found`, `ambiguous`, `conflict` (hash mismatch),
-`permission_denied`, `index_missing`, `timeout`, `indeterminate`, `failed`.
+`permission_denied`, `rate_limited` (hub posting limits), `index_missing`, `timeout`,
+`indeterminate`, `failed`.
+
+When the vault's agent hub is enabled ([agent-hub.md](agent-hub.md)), its tools (`inbox`,
+`post`, `thread`) are listed beside the catalog for profiles with hub access, the
+instructions name the topics the profile may read, and every other tool result carries
+`_meta["vulcan/hub"].unread` plus a short text block when something is unread. The one
+piece of connection memory this adds is the session label last given to a hub tool, so
+that count is the session's own; a stateless request without it counts for the grant.
 
 ## 4. State model
 

@@ -27,6 +27,16 @@ pub struct McpClientAttribution {
     pub oauth_client_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
+    /// The hub's stable key for the connection grant (a grant id, or a
+    /// fixed name such as `stdio@<device>`), set by the transport.
+    #[serde(skip)]
+    pub grant_key: Option<String>,
+    /// The grant's current display name in the hub.
+    #[serde(skip)]
+    pub grant_name: Option<String>,
+    /// The session label the connection last gave a hub tool.
+    #[serde(skip)]
+    pub hub_session: Option<String>,
 }
 
 impl McpClientAttribution {
@@ -69,6 +79,9 @@ impl McpClientAttribution {
         trailers
     }
 }
+
+/// The most the hub adds to the server instructions, in characters.
+const HUB_INSTRUCTIONS_BUDGET: usize = 1200;
 
 /// The vault and permission profile a request acts under.
 #[derive(Debug, Clone)]
@@ -122,6 +135,19 @@ impl McpAuthority {
         active_tool_names(&self.selection.profile)
     }
 
+    /// The server instructions: the tool families this profile has, then
+    /// the hub and its topics when the vault has one.
+    #[must_use]
+    pub fn instructions(&self) -> String {
+        let mut text = crate::mcp_protocol::server_instructions(&self.active_tool_names());
+        text.push_str(&crate::mcp_hub::hub_instructions(
+            &self.paths,
+            &self.selection.profile,
+            HUB_INSTRUCTIONS_BUDGET,
+        ));
+        text
+    }
+
     /// Re-read the profile from the vault's configuration: it may narrow
     /// what the caller was granted, never widen it.
     pub fn attenuate_profile(&mut self) -> Result<(), String> {
@@ -163,7 +189,17 @@ impl McpAuthority {
         name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<Value, McpMethodError> {
-        McpToolExecution {
+        if let Some(result) = crate::mcp_hub::call_hub_tool(
+            &self.paths,
+            &self.selection.profile,
+            self.selection.name.as_str(),
+            client,
+            name,
+            arguments,
+        ) {
+            return result;
+        }
+        let mut result = McpToolExecution {
             paths: &self.paths,
             guard: &self.guard,
             profile_name: self.selection.name.as_str(),
@@ -174,7 +210,15 @@ impl McpAuthority {
             cancellation: host.cancellation,
             renders: host.renders,
         }
-        .call_tool(name, arguments)
+        .call_tool(name, arguments)?;
+        crate::mcp_hub::annotate_unread(
+            &self.paths,
+            &self.selection.profile,
+            client,
+            name,
+            &mut result,
+        );
+        Ok(result)
     }
 }
 

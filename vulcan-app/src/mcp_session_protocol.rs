@@ -27,6 +27,11 @@ pub struct McpProtocolCore {
     authority: McpAuthority,
     legacy: McpLegacyConnection,
     oauth_client_id: Option<String>,
+    /// The connection grant's hub key and name, set by the transport.
+    grant: Option<(String, String)>,
+    /// The session label this connection last gave a hub tool, so the
+    /// unread count on other tools is the session's own.
+    hub_session: Option<String>,
     subject: Option<String>,
     host: McpProtocolHost,
     /// Whether legacy list changes ride along with responses. A host with
@@ -55,6 +60,8 @@ impl McpProtocolCore {
             legacy: McpLegacyConnection::new(&authority),
             authority,
             oauth_client_id: None,
+            grant: None,
+            hub_session: None,
             subject: None,
             host,
             list_changes_on_responses: true,
@@ -107,6 +114,12 @@ impl McpProtocolCore {
         self.subject = subject;
     }
 
+    /// Name the connection grant for the hub: a stable `key` (the grant id,
+    /// or a fixed name) and its current display `name`.
+    pub fn set_grant(&mut self, key: String, name: String) {
+        self.grant = Some((key, name));
+    }
+
     /// Offer `operation_get` over the host's operation records.
     pub fn keep_operations(&mut self, operations: Arc<dyn McpOperationLookup>) {
         self.operations = Some(operations);
@@ -155,6 +168,9 @@ impl McpProtocolCore {
         McpClientAttribution {
             oauth_client_id: self.oauth_client_id.clone(),
             subject: self.subject.clone(),
+            grant_key: self.grant.as_ref().map(|(key, _)| key.clone()),
+            grant_name: self.grant.as_ref().map(|(_, name)| name.clone()),
+            hub_session: self.hub_session.clone(),
             ..self_reported.clone()
         }
     }
@@ -200,6 +216,11 @@ impl McpMethodHandler for McpProtocolCore {
         params: Option<&Value>,
     ) -> Result<McpMethodOutcome, McpMethodError> {
         let progress = McpProgress::for_request(params, self.notifier.as_ref());
+        if method == "tools/call" {
+            if let Some(session) = crate::mcp_hub::session_of_hub_call(params) {
+                self.hub_session = Some(session);
+            }
+        }
         if let Some(meta) = modern_meta(params)? {
             let mut reported = McpClientAttribution::default();
             reported.record_implementation(meta.client_info.as_ref());

@@ -72,6 +72,11 @@ pub struct McpHttpProtocolConfig {
     /// The authenticated OAuth client and subject, for commit attribution.
     pub client_id: Option<String>,
     pub subject: Option<String>,
+    /// The connection grant in the hub: a stable key and its display name.
+    /// A stored grant is keyed by its id; other connections by how they
+    /// authenticate (`token@<device>`, `loopback@<device>`).
+    pub grant_key: String,
+    pub grant_name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +109,19 @@ impl<C> McpHttpHost<C> {
         });
         #[cfg(not(feature = "oauth"))]
         let (paths, named_profile): (_, Option<&str>) = (&self.paths, None);
+        let (grant_key, grant_name) = if let Some(grant) = authority.grant_id {
+            let key = grant.to_string();
+            let name = vulcan_app::hub::unnamed_grant(&key);
+            (key, name)
+        } else {
+            let kind = if self.auth_token.is_some() {
+                "token"
+            } else {
+                "loopback"
+            };
+            let name = vulcan_app::hub::fixed_grant_name(kind);
+            (name.clone(), name)
+        };
         let profile = named_profile
             .or(authority.permission_profile.as_deref())
             .or(self.requested_profile.as_deref());
@@ -112,6 +130,8 @@ impl<C> McpHttpHost<C> {
             permission_profile: profile.map(str::to_string),
             client_id: authority.client_id.clone(),
             subject: authority.subject.clone(),
+            grant_key,
+            grant_name,
         })
     }
 
@@ -257,6 +277,9 @@ mod tests {
         assert_eq!(selected.paths.vault_root(), paths.vault_root());
         assert_eq!(selected.permission_profile.as_deref(), Some("readonly"));
         assert_eq!(selected.client_id, None);
+        // Without a token or grant, the hub knows the connection as loopback.
+        assert!(selected.grant_key.starts_with("loopback@"));
+        assert_eq!(selected.grant_key, selected.grant_name);
         // The authenticated client travels with the session for attribution.
         authority.client_id = Some("https://client.example.test/".into());
         authority.subject = Some("https://owner.example.test/".into());

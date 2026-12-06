@@ -724,6 +724,8 @@ fn run_mcp_stdio_server(
 ) -> Result<(), CliError> {
     let _sync_host = install_mcp_sync_host();
     let mut server = McpServerCore::new(paths, requested_profile)?;
+    let grant = vulcan_app::hub::fixed_grant_name("stdio");
+    server.inner.set_grant(grant.clone(), grant);
     // The server lives as long as its client: keep what renders reuse.
     server
         .inner
@@ -1073,6 +1075,7 @@ fn mcp_http_driver(
                 .map_err(|error| error.to_string())?;
             core.inner
                 .set_authenticated_client(config.client_id, config.subject);
+            core.inner.set_grant(config.grant_key, config.grant_name);
             Ok(core)
         },
         #[cfg(feature = "oauth")]

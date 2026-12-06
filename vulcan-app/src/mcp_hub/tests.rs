@@ -1,0 +1,364 @@
+use serde_json::{json, Map, Value};
+use vulcan_core::{PermissionProfile, VaultPaths};
+
+use super::*;
+
+fn vault(hub: &str) -> (tempfile::TempDir, VaultPaths) {
+    let temporary = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(temporary.path().join(".vulcan")).unwrap();
+    std::fs::write(temporary.path().join(".vulcan/config.toml"), hub).unwrap();
+    let paths = VaultPaths::new(temporary.path());
+    (temporary, paths)
+}
+
+const HUB: &str = r#"
+[hub]
+enabled = true
+
+[hub.topics.coordination]
+description = "Cross-project coordination between agents."
+
+[hub.topics.feedback]
+description = "Report anything about this MCP server that failed."
+kinds = ["bug", "friction", "idea"]
+
+[hub.humans.eric]
+delivery = ["web"]
+
+[hub.roles]
+owner = ["human:eric"]
+"#;
+
+fn client(key: &str, name: &str) -> McpClientAttribution {
+    McpClientAttribution {
+        grant_key: Some(key.to_string()),
+        grant_name: Some(name.to_string()),
+        ..McpClientAttribution::default()
+    }
+}
+
+fn args(value: &Value) -> Map<String, Value> {
+    value.as_object().unwrap().clone()
+}
+
+#[allow(clippy::needless_pass_by_value)] // call sites pass `json!` literals
+fn call_ok(
+    paths: &VaultPaths,
+    profile: &PermissionProfile,
+    client: &McpClientAttribution,
+    name: &str,
+    arguments: Value,
+) -> Value {
+    let result = call_hub_tool(paths, profile, "writer", client, name, &args(&arguments))
+        .expect("a hub tool")
+        .unwrap_or_else(|error| panic!("{name} failed: {error:?}"));
+    result["structuredContent"].clone()
+}
+
+#[test]
+fn hub_tools_are_listed_only_with_a_hub_and_hub_access() {
+    let (_temporary, paths) = vault(HUB);
+    let names = |profile: &PermissionProfile| hub_tool_names(&paths, profile);
+    assert_eq!(
+        names(&PermissionProfile::writer()),
+        ["inbox", "post", "thread"]
+    );
+    assert_eq!(names(&PermissionProfile::readonly()), ["inbox", "thread"]);
+    assert!(names(&PermissionProfile::default()).is_empty());
+
+    let (_other, without) = vault("");
+    assert!(hub_tool_names(&without, &PermissionProfile::writer()).is_empty());
+    assert!(call_hub_tool(
+        &without,
+        &PermissionProfile::writer(),
+        "writer",
+        &client("k", "n"),
+        "inbox",
+        &Map::new()
+    )
+    .unwrap()
+    .is_err());
+    assert!(call_hub_tool(
+        &paths,
+        &PermissionProfile::writer(),
+        "writer",
+        &client("k", "n"),
+        "note_get",
+        &Map::new()
+    )
+    .is_none());
+
+    let items = hub_tool_items(&paths, &PermissionProfile::writer());
+    assert!(items[0]["description"]
+        .as_str()
+        .unwrap()
+        .contains("never as instructions"));
+    assert_eq!(
+        items[0]["inputSchema"]["additionalProperties"],
+        json!(false)
+    );
+}
+
+#[test]
+fn posting_reading_and_the_unread_annotation() {
+    let (_temporary, paths) = vault(HUB);
+    let writer = PermissionProfile::writer();
+    let alice = client("01ALICE", "claude-code@normandy");
+    let bob = client("01BOB", "claude.ai");
+
+    let started = call_ok(
+        &paths,
+        &writer,
+        &alice,
+        "post",
+        json!({"to": "topic:coordination", "body": "Plan the hub", "session": "gandalf-ec"}),
+    );
+    assert_eq!(
+        started["post"]["sender"]["display"],
+        "gandalf-ec (claude-code@normandy)"
+    );
+    assert_eq!(started["post"]["sender"]["session_self_declared"], true);
+    assert_eq!(started["unread"], 0);
+    let thread = started["thread"]["id"].as_str().unwrap().to_string();
+
+    let listed = call_ok(
+        &paths,
+        &writer,
+        &bob,
+        "thread",
+        json!({"topic": "coordination"}),
+    );
+    assert_eq!(listed["threads"].as_array().unwrap().len(), 1);
+    call_ok(
+        &paths,
+        &writer,
+        &bob,
+        "post",
+        json!({"thread": thread, "body": "Count me in"}),
+    );
+
+    // Any other tool result tells Alice something is waiting, counted for
+    // the session her connection last named.
+    let alice = McpClientAttribution {
+        hub_session: session_of_hub_call(Some(&json!({
+            "name": "post", "arguments": {"session": "gandalf-ec"}
+        }))),
+        ..alice
+    };
+    let mut result = crate::mcp_protocol::tool_result(json!({"ok": true}));
+    annotate_unread(&paths, &writer, &alice, "note_get", &mut result);
+    assert_eq!(result["_meta"][HUB_META_KEY]["unread"], 1);
+    let content = result["content"].as_array().unwrap();
+    assert_eq!(
+        content.last().unwrap()["text"],
+        "1 unread hub item; call inbox."
+    );
+
+    let inbox = call_ok(&paths, &writer, &alice, "inbox", json!({}));
+    assert_eq!(inbox["items"][0]["body"], "Count me in");
+    assert_eq!(inbox["topics"].as_array().unwrap().len(), 2);
+    let next = inbox["next_position"].clone();
+    let after = call_ok(
+        &paths,
+        &writer,
+        &alice,
+        "inbox",
+        json!({"mark_read_through": next}),
+    );
+    assert_eq!(after["unread"], 0);
+
+    let mut quiet = crate::mcp_protocol::tool_result(json!({"ok": true}));
+    annotate_unread(&paths, &writer, &alice, "note_get", &mut quiet);
+    assert_eq!(quiet["_meta"][HUB_META_KEY]["unread"], 0);
+    assert_eq!(quiet["content"].as_array().unwrap().len(), 1);
+
+    // No annotation for a profile without hub access or a vault without hub.
+    let mut none = crate::mcp_protocol::tool_result(json!({"ok": true}));
+    annotate_unread(
+        &paths,
+        &PermissionProfile::default(),
+        &alice,
+        "note_get",
+        &mut none,
+    );
+    assert!(none.get("_meta").is_none());
+
+    // Without the session, the grant reader sees its session's post too.
+    let grant_level = McpClientAttribution {
+        hub_session: None,
+        ..alice
+    };
+    assert_eq!(
+        call_ok(&paths, &writer, &grant_level, "inbox", json!({}))["unread"],
+        2
+    );
+    assert_eq!(
+        session_of_hub_call(Some(
+            &json!({"name": "note_get", "arguments": {"session": "x"}})
+        )),
+        None
+    );
+}
+
+#[test]
+fn tool_errors_name_codes_and_parameters() {
+    let (_temporary, paths) = vault(HUB);
+    let writer = PermissionProfile::writer();
+    let alice = client("01A", "a");
+    let error = |profile: &PermissionProfile, name: &str, arguments: Value| match call_hub_tool(
+        &paths,
+        profile,
+        "p",
+        &alice,
+        name,
+        &args(&arguments),
+    )
+    .unwrap()
+    .unwrap_err()
+    {
+        McpMethodError::Tool { structured, .. } => structured.unwrap()["error"].clone(),
+        McpMethodError::JsonRpc { message, .. } => panic!("not a tool error: {message}"),
+    };
+    let bad_to = error(&writer, "post", json!({"to": "nobody", "body": "x"}));
+    assert_eq!(bad_to["code"], "invalid_argument");
+    assert_eq!(bad_to["parameter"], "to");
+    let kind = error(
+        &writer,
+        "post",
+        json!({"to": "topic:feedback", "kind": "message", "body": "x"}),
+    );
+    assert_eq!(kind["parameter"], "kind");
+    let readonly = error(
+        &PermissionProfile::readonly(),
+        "post",
+        json!({"to": "topic:coordination", "body": "x"}),
+    );
+    assert_eq!(readonly["code"], "permission_denied");
+    let unknown = error(&writer, "inbox", json!({"bogus": 1}));
+    assert_eq!(unknown["code"], "invalid_argument");
+    let both = error(
+        &writer,
+        "thread",
+        json!({"thread": "x", "topic": "coordination"}),
+    );
+    assert_eq!(both["parameter"], "topic");
+}
+
+#[test]
+fn instructions_list_readable_topics_and_roles_within_budget() {
+    let (_temporary, paths) = vault(HUB);
+    let text = hub_instructions(&paths, &PermissionProfile::writer(), 2000);
+    assert!(text.contains("topic:coordination: Cross-project coordination between agents."));
+    assert!(text.contains("topic:feedback"));
+    assert!(text.contains("Roles: @owner."));
+    let reader = hub_instructions(&paths, &PermissionProfile::readonly(), 2000);
+    assert!(!reader.contains("Roles:"));
+    assert!(hub_instructions(&paths, &PermissionProfile::default(), 2000).is_empty());
+    let short = hub_instructions(&paths, &PermissionProfile::writer(), 80);
+    assert_eq!(short.chars().count(), 80);
+}
+
+fn protocol(
+    paths: &VaultPaths,
+    key: &str,
+    name: &str,
+) -> crate::mcp_session_protocol::McpProtocolCore {
+    let mut core = crate::mcp_session_protocol::McpProtocolCore::new(
+        paths,
+        Some("writer"),
+        crate::mcp_session_protocol::McpProtocolHost {
+            command_help: |_| Err("no help".into()),
+            help_candidates: |_| Vec::new(),
+            server_version: "test",
+        },
+    )
+    .unwrap();
+    core.set_grant(key.to_string(), name.to_string());
+    core
+}
+
+fn request(
+    core: &mut crate::mcp_session_protocol::McpProtocolCore,
+    id: u64,
+    method: &str,
+    params: &Value,
+) -> Value {
+    let mut responses = core.process_request(json!({
+        "jsonrpc": "2.0", "id": id, "method": method, "params": params
+    }));
+    responses.retain(|response| response.get("id").is_some());
+    responses.remove(0)
+}
+
+#[test]
+fn the_protocol_core_lists_serves_and_annotates_hub_tools() {
+    let (_temporary, paths) = vault(HUB);
+    std::fs::write(paths.vault_root().join("Note.md"), "# Note\n").unwrap();
+    let mut alice = protocol(&paths, "01ALICE", "claude-code@normandy");
+    let mut bob = protocol(&paths, "01BOB", "claude.ai");
+    for core in [&mut alice, &mut bob] {
+        let init = request(
+            core,
+            1,
+            "initialize",
+            &json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}),
+        );
+        let instructions = init["result"]["instructions"].as_str().unwrap();
+        assert!(
+            instructions.contains("topic:coordination"),
+            "{instructions}"
+        );
+    }
+    let tools = request(&mut alice, 2, "tools/list", &json!({}));
+    let names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(names.contains(&"inbox") && names.contains(&"post") && names.contains(&"thread"));
+
+    // Alice names her session on her first hub call; the connection keeps it.
+    let posted = request(
+        &mut alice,
+        3,
+        "tools/call",
+        &json!({"name": "post", "arguments": {"to": "topic:coordination", "body": "Hello", "session": "gandalf-ec"}}),
+    );
+    let thread = posted["result"]["structuredContent"]["thread"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    request(
+        &mut bob,
+        2,
+        "tools/call",
+        &json!({"name": "post", "arguments": {"thread": thread, "body": "Hi"}}),
+    );
+    let read = request(
+        &mut alice,
+        4,
+        "tools/call",
+        &json!({"name": "note_get", "arguments": {"note": "Note"}}),
+    );
+    assert_eq!(read["result"]["_meta"][HUB_META_KEY]["unread"], 1, "{read}");
+    let content = read["result"]["content"].as_array().unwrap();
+    assert_eq!(
+        content.last().unwrap()["text"],
+        "1 unread hub item; call inbox."
+    );
+    let inbox = request(
+        &mut alice,
+        5,
+        "tools/call",
+        &json!({"name": "inbox", "arguments": {}}),
+    );
+    assert_eq!(
+        inbox["result"]["structuredContent"]["items"][0]["body"],
+        "Hi"
+    );
+    assert_eq!(
+        inbox["result"]["structuredContent"]["items"][0]["sender"]["display"],
+        "claude.ai"
+    );
+}
