@@ -154,6 +154,12 @@ impl McpToolExecution<'_> {
                         "profile": self.profile_name,
                         "grant": self.guard.selection().grant,
                     });
+                    if let Some(failure) =
+                        crate::sync_failures::current_sync_failure(self.paths.vault_root())
+                    {
+                        status["sync_failure"] =
+                            serde_json::to_value(failure).unwrap_or(Value::Null);
+                    }
                     self.value(tool.name, status)
                 }
                 McpToolId::SyncStatus => {
@@ -549,6 +555,12 @@ impl McpToolExecution<'_> {
                 "commit".to_string(),
                 serde_json::to_value(outcome).unwrap_or(Value::Null),
             );
+            // A committed write still reaches no other device while sync fails.
+            if let Some(failure) =
+                crate::sync_failures::current_sync_failure(self.paths.vault_root())
+            {
+                object.insert("sync_warning".to_string(), Value::String(failure.warning()));
+            }
         }
         let note_link = (tool.id == McpToolId::NoteGet)
             .then(|| structured.get("content_resource").cloned())

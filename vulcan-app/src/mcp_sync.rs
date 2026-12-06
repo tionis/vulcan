@@ -27,11 +27,23 @@ pub fn sync_preview(
     let report =
         sync_git_vault(paths, &options).map_err(|error| McpMethodError::tool(error.to_string()))?;
     let value = report_value(report)?;
-    Ok(if full {
+    let mut value = if full {
         value
     } else {
         concise_sync_status(&value)
-    })
+    };
+    // The preview says what a sync would do now; the last real sync on this
+    // device may have failed, which an agent needs to know as well.
+    if let (Some(failure), Some(object)) = (
+        crate::sync_failures::current_sync_failure(paths.vault_root()),
+        value.as_object_mut(),
+    ) {
+        object.insert(
+            "last_sync".to_string(),
+            serde_json::to_value(failure).unwrap_or(Value::Null),
+        );
+    }
+    Ok(value)
 }
 
 /// The parts of a sync preview an agent acts on; `detail: "full"` returns

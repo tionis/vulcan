@@ -24,6 +24,9 @@ use vulcan_sync::SyncErrorCategory;
 pub const MAX_RECORDS: usize = 500;
 /// Characters a [`summarize_error`] summary keeps.
 pub const SUMMARY_LIMIT: usize = 240;
+/// Characters of error text a [`CurrentSyncFailure`] carries: enough for the
+/// classifier's hint after Git's message.
+const CURRENT_ERROR_LIMIT: usize = 1200;
 /// Size at which the log is compacted to its newest [`MAX_RECORDS`].
 const COMPACT_BYTES: u64 = 1024 * 1024;
 /// Characters of error text one record keeps.
@@ -202,6 +205,118 @@ impl SyncFailureLog {
     }
 }
 
+/// A vault whose most recent synchronization on this device failed: what
+/// agents see in `status`, `sync_status` and write results, so a failing sync
+/// is reported instead of discovered through stale notes or timeouts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CurrentSyncFailure {
+    /// Always `failing`.
+    pub state: &'static str,
+    /// The first of the latest run of failures with this same error.
+    pub since: String,
+    /// The most recent failure.
+    pub last_failure_at: String,
+    /// How many failures with this error were recorded in a row.
+    pub failures: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category: Option<SyncErrorCategory>,
+    /// Whether waiting may fix it; false means a configuration, credential
+    /// or repository change is needed.
+    pub retryable: bool,
+    /// The error, with any hint the classifier added.
+    pub error: String,
+    /// What follows for writes on this vault.
+    pub consequence: &'static str,
+}
+
+impl CurrentSyncFailure {
+    /// One line for a tool result.
+    #[must_use]
+    pub fn warning(&self) -> String {
+        format!(
+            "synchronization of this vault has been failing since {} ({} time{}): {}. {}",
+            self.since,
+            self.failures,
+            if self.failures == 1 { "" } else { "s" },
+            self.error,
+            self.consequence
+        )
+    }
+}
+
+/// The current failure of the vault at `vault_root`, if its latest sync on
+/// this device failed; `None` when it succeeded or never ran. Reads this
+/// user's attempt records and failure log.
+#[must_use]
+pub fn current_sync_failure(vault_root: &Path) -> Option<CurrentSyncFailure> {
+    let store = crate::sync_state::SyncStateStore::user_default().ok()?;
+    let canonical = vault_root.canonicalize().ok();
+    let attempt = [Some(vault_root.to_path_buf()), canonical.clone()]
+        .into_iter()
+        .flatten()
+        .find_map(|root| {
+            store
+                .last_attempt(&crate::sync_state::repository_state_key(&root))
+                .ok()
+                .flatten()
+        })?;
+    if attempt.succeeded {
+        return None;
+    }
+    let records = SyncFailureLog::user_default()?.read().ok()?;
+    current_failure_in(&records, vault_root, canonical.as_deref())
+}
+
+/// [`current_sync_failure`] over `records` (oldest first), once the latest
+/// attempt is known to have failed.
+#[must_use]
+pub fn current_failure_in(
+    records: &[SyncFailureRecord],
+    vault_root: &Path,
+    canonical: Option<&Path>,
+) -> Option<CurrentSyncFailure> {
+    let matches = |record: &&SyncFailureRecord| {
+        record.vault == vault_root
+            || canonical.is_some_and(|canonical| {
+                record.vault == canonical
+                    || record
+                        .vault
+                        .canonicalize()
+                        .is_ok_and(|recorded| recorded == canonical)
+            })
+    };
+    let mut ours = records.iter().rev().filter(matches);
+    let latest = ours.next()?;
+    let summary = latest.summary();
+    let mut since = latest;
+    let mut failures = 1;
+    for record in ours {
+        if record.summary() != summary {
+            break;
+        }
+        since = record;
+        failures += 1;
+    }
+    Some(CurrentSyncFailure {
+        state: "failing",
+        since: since.recorded_at.clone(),
+        last_failure_at: latest.recorded_at.clone(),
+        failures,
+        category: latest.category,
+        retryable: latest.retryable,
+        error: truncate_chars(
+            &latest
+                .message
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" "),
+            CURRENT_ERROR_LIMIT,
+        ),
+        consequence: "Notes here are readable, but changes made on other devices are not \
+                      arriving and writes made here stay on this device until it works again",
+    })
+}
+
 /// Appends to the user's failure log, returning a warning to report instead
 /// of failing the sync whose outcome is being recorded.
 #[must_use]
@@ -368,5 +483,38 @@ mod tests {
         fs::write(log.path(), line.repeat(copies)).expect("large log");
         log.record(&record).expect("compacting record");
         assert_eq!(log.read().expect("records").len(), MAX_RECORDS);
+    }
+
+    #[test]
+    fn the_current_failure_is_the_latest_run_of_one_error() {
+        let record = |at: &str, vault: &str, message: &str| SyncFailureRecord {
+            recorded_at: at.to_string(),
+            ..SyncFailureRecord::new(SyncFailureOrigin::Daemon, "failed", vault, message)
+                .with_category(Some(SyncErrorCategory::Configuration), false)
+        };
+        let missing = "Git failed to fetch the live sync ref (exit code 128): Forgejo: Cannot \
+                       find repository: eric/grim; the remote repository was not found";
+        let records = vec![
+            record("2026-12-05T22:00:00Z", "/srv/vaults/grimoire", "offline"),
+            record("2026-12-05T23:44:49Z", "/srv/vaults/grimoire", missing),
+            record("2026-12-05T23:45:00Z", "/srv/vaults/mimir", "other"),
+            record("2026-12-05T23:46:49Z", "/srv/vaults/grimoire", missing),
+        ];
+        let failure =
+            current_failure_in(&records, Path::new("/srv/vaults/grimoire"), None).expect("failing");
+        assert_eq!(failure.since, "2026-12-05T23:44:49Z");
+        assert_eq!(failure.last_failure_at, "2026-12-05T23:46:49Z");
+        assert_eq!(failure.failures, 2);
+        assert!(!failure.retryable);
+        assert!(failure.error.contains("Cannot find repository: eric/grim"));
+        assert!(failure.error.contains("was not found"));
+        let warning = failure.warning();
+        assert!(
+            warning.contains("failing since 2026-12-05T23:44:49Z (2 times)"),
+            "{warning}"
+        );
+        assert!(warning.contains("stay on this device"), "{warning}");
+
+        assert!(current_failure_in(&records, Path::new("/srv/vaults/saga"), None).is_none());
     }
 }
