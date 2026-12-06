@@ -36851,17 +36851,32 @@ fn mcp_index_scan_reports_progress_before_its_response() {
         .collect::<Vec<_>>();
     check("HTTP", 2, &messages);
 
-    // Without a token the response is plain JSON.
+    // Without a token no progress is sent. The response is plain JSON, or,
+    // when the scan outlasts the one-second departure probe on a busy
+    // machine, an event stream carrying keepalives and the response alone.
     let mut plain = call(3);
     plain["params"]["_meta"]
         .as_object_mut()
         .expect("meta")
         .remove("progressToken");
     let response = http.post(&plain, None);
-    assert_eq!(
-        response.headers.get("content-type").map(String::as_str),
-        Some("application/json")
-    );
+    let body = String::from_utf8_lossy(&response.body);
+    match response.headers.get("content-type").map(String::as_str) {
+        Some("application/json") => {
+            let value: Value = serde_json::from_str(&body).expect("response JSON");
+            assert_eq!(value["id"], 3);
+        }
+        Some("text/event-stream") => {
+            let events = body
+                .lines()
+                .filter_map(|line| line.strip_prefix("data: "))
+                .map(|data| serde_json::from_str::<Value>(data).expect("event JSON"))
+                .collect::<Vec<_>>();
+            assert_eq!(events.len(), 1, "no progress without a token: {events:?}");
+            assert_eq!(events[0]["id"], 3);
+        }
+        other => panic!("unexpected content type {other:?}"),
+    }
 }
 
 #[test]
