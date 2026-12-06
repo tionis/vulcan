@@ -3319,8 +3319,12 @@ mod tests {
         assert_eq!(classified.category, SyncErrorCategory::Busy);
         assert!(classified.retryable);
         // Giving up released the repository lock for the waiting writer.
+        // That writer retries like this: a Git process another test thread
+        // is forking holds a copy of the lock's descriptor until it execs
+        // (it is close-on-exec), which took long enough on macOS to fail a
+        // single try.
         let git_dir = writer.join(".git");
-        crate::RepositoryLock::try_acquire(&git_dir).expect("repository lock released");
+        crate::RepositoryLock::acquire(&git_dir).expect("repository lock released");
     }
 
     #[test]
