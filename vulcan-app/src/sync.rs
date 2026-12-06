@@ -1718,6 +1718,16 @@ impl vulcan_sync::VaultWriteGate for VaultWriteLockGate<'_> {
             self.0,
         )?))
     }
+
+    fn enter_within(
+        &self,
+        timeout: std::time::Duration,
+    ) -> std::io::Result<Option<Box<dyn std::any::Any>>> {
+        Ok(
+            vulcan_core::write_lock::acquire_write_lock_within(self.0, timeout)?
+                .map(|guard| Box::new(guard) as Box<dyn std::any::Any>),
+        )
+    }
 }
 
 fn validate_unattended_files_only_repository(

@@ -1081,7 +1081,29 @@ pub trait VaultWriteGate {
     ///
     /// Returns the error that prevented acquiring the exclusion.
     fn enter(&self) -> std::io::Result<Box<dyn std::any::Any>>;
+
+    /// [`Self::enter`] that gives up after `timeout`, returning `None`. Sync
+    /// uses it to come back after a remote round trip while it holds the
+    /// repository lock: a writer that holds the gate and waits for that lock
+    /// would otherwise wait for sync forever, and sync for it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error that prevented acquiring the exclusion.
+    fn enter_within(
+        &self,
+        timeout: std::time::Duration,
+    ) -> std::io::Result<Option<Box<dyn std::any::Any>>> {
+        let _ = timeout;
+        self.enter().map(Some)
+    }
 }
+
+/// How long sync waits to re-enter the write gate after a fetch or push.
+/// Writers hold it for the length of one write, so a longer wait means one is
+/// waiting for the repository lock sync holds; sync then gives up the attempt
+/// (and the lock) and is retried.
+const GATE_REENTRY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Holds a [`VaultWriteGate`] while sync works on the work tree and lets it go
 /// for the length of each remote round trip, so a slow or unreachable remote
@@ -1106,7 +1128,10 @@ impl<'a> WriteGateHold<'a> {
         };
         self.held = None;
         let result = remote();
-        self.held = Some(gate.enter()?);
+        self.held = Some(
+            gate.enter_within(GATE_REENTRY_TIMEOUT)?
+                .ok_or(GitSyncError::Locked)?,
+        );
         Ok(result)
     }
 
@@ -3260,6 +3285,42 @@ mod tests {
             "the gate is entered again after each round trip"
         );
         assert!(!held.exists(), "the gate is released when sync ends");
+    }
+
+    #[test]
+    fn a_writer_keeping_the_gate_during_a_fetch_ends_the_attempt_instead_of_deadlocking() {
+        // The writer takes the gate while sync fetches, then waits for the
+        // repository lock sync holds: re-entering must give up, not wait.
+        struct TakenDuringFetch;
+        impl VaultWriteGate for TakenDuringFetch {
+            fn enter(&self) -> std::io::Result<Box<dyn std::any::Any>> {
+                Ok(Box::new(()))
+            }
+            fn enter_within(
+                &self,
+                _timeout: Duration,
+            ) -> std::io::Result<Option<Box<dyn std::any::Any>>> {
+                Ok(None)
+            }
+        }
+        let (_temporary, _remote, writer) = setup_tracked_branch();
+        let engine = GitCliEngine::default();
+        let error = sync_git_once_with_write_gate(
+            &engine,
+            &writer,
+            &GitSyncOptions::default(),
+            &SyncCancellationToken::default(),
+            &mut IgnoreGitSyncProgress,
+            Some(&TakenDuringFetch),
+        )
+        .expect_err("the attempt gives up");
+        assert!(matches!(error, GitSyncError::Locked), "{error:?}");
+        let classified = classify_git_sync_error(&error);
+        assert_eq!(classified.category, SyncErrorCategory::Busy);
+        assert!(classified.retryable);
+        // Giving up released the repository lock for the waiting writer.
+        let git_dir = writer.join(".git");
+        crate::RepositoryLock::try_acquire(&git_dir).expect("repository lock released");
     }
 
     #[test]
