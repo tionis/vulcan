@@ -173,6 +173,14 @@ sync moves only commits, so a synced vault needs `[git] auto_commit = true` with
 `strategy = "batched"` for remote writes to reach other devices; see
 [How a cycle works](git-sync.md#how-a-cycle-works).
 
+If the commit fails after the file was written (for example the host has no Git author identity),
+the result says `uncommitted` with "the change was written, but committing it failed" and the
+reason; the write itself succeeded. While the vault's latest sync on this device is failing,
+`status` reports `sync_failure` (since when, how many times, whether retrying can help, and the
+error with a hint such as a renamed repository), `sync_status` reports it as `last_sync`, and write
+results add a `sync_warning`. A read waits at most 10 seconds for a sync or write that holds the
+vault and then fails with `vault_busy` instead of outliving the client's timeout.
+
 See [configuration reference](../reference/config.md) for storage conventions and
 [implementation acceptance](../specs/named-mcp-acceptance.md) for tested boundaries.
 Real client acceptance (claude.ai, ChatGPT) through public ingress is a separate deployment
