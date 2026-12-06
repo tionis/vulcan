@@ -676,7 +676,10 @@ pub fn pkce_s256_challenge(verifier: &str) -> String {
     BASE64_URL_SAFE_NO_PAD.encode(digest)
 }
 
-fn subjects_match(configured: &str, actual: &str) -> bool {
+/// Whether a configured identity (an `IndieAuth` URL or exact subject) names
+/// `actual`, comparing URLs in normalized form.
+#[must_use]
+pub fn subjects_match(configured: &str, actual: &str) -> bool {
     configured == actual
         || normalized_url_subject(configured)
             .zip(normalized_url_subject(actual))

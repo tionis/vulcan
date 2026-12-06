@@ -3169,6 +3169,7 @@ fn consent_test_context(paths: &VaultPaths, issuer: Arc<LocalOAuthIssuer>) -> Mc
         inner: McpHttpHost {
             paths: paths.clone(),
             renders: std::sync::Arc::new(vulcan_app::routed::render::RetainedRenders::new(paths)),
+            hub_web: std::sync::Arc::default(),
             requested_profile: Some("readonly".to_string()),
             endpoint: "/mcp".to_string(),
             auth_token: None,

@@ -44,6 +44,8 @@ pub struct McpHttpHost<C> {
     pub request_timeout: Duration,
     /// What the listener keeps for rendering its vault, shared by sessions.
     pub renders: Arc<RetainedRenders>,
+    /// Web sessions of the hub's operator UI (`<endpoint>/hub`).
+    pub hub_web: Arc<crate::hub_web::HubWebSessions>,
     #[cfg(feature = "oauth")]
     pub oauth: Option<McpOAuthMode>,
     #[cfg(feature = "oauth")]
@@ -249,6 +251,7 @@ mod tests {
         McpHttpHost {
             paths: paths.clone(),
             renders: std::sync::Arc::new(vulcan_app::routed::render::RetainedRenders::new(paths)),
+            hub_web: std::sync::Arc::default(),
             requested_profile: Some("readonly".into()),
             endpoint: "/mcp".into(),
             auth_token: None,

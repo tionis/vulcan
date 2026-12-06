@@ -146,6 +146,12 @@ impl<C: McpRequestCore> McpHttpRouteHandler for McpHttpDriver<'_, C> {
     fn oauth(&self, request: &McpHttpRequest, route: McpHttpRoute<'_>) -> McpHttpResponse {
         #[cfg(feature = "oauth")]
         {
+            if route == McpHttpRoute::LocalOAuthIndieAuthCallback && request.method == "GET" {
+                let params = crate::mcp_oauth_routes::parse_oauth_params(&request.query);
+                if let Some(response) = crate::hub_web::finish_web_sign_in(self, &params) {
+                    return response;
+                }
+            }
             handle_mcp_oauth_route(self, request, route)
         }
         #[cfg(not(feature = "oauth"))]
@@ -213,6 +219,10 @@ impl<C: McpRequestCore> McpHttpRouteHandler for McpHttpDriver<'_, C> {
 
     fn delete(&self, request: &McpHttpRequest, authority: &Self::Authority) -> McpHttpResponse {
         handle_mcp_http_delete(self, request, authority)
+    }
+
+    fn hub_web(&self, request: &McpHttpRequest, rest: &str) -> McpHttpResponse {
+        crate::hub_web::handle_hub_web(self, request, rest)
     }
 
     fn hub_events(
@@ -1146,6 +1156,7 @@ mod tests {
         McpHttpHost {
             paths: paths.clone(),
             renders: std::sync::Arc::new(vulcan_app::routed::render::RetainedRenders::new(paths)),
+            hub_web: std::sync::Arc::default(),
             requested_profile: Some("readonly".into()),
             endpoint: "/mcp".into(),
             auth_token: None,
@@ -1532,5 +1543,172 @@ mod tests {
         let response = handle_mcp_http_post(&driver, &inbound, &authority, &initialize());
         assert_eq!(response.status, 500);
         assert!(response.extra_headers.is_empty());
+    }
+
+    #[cfg(feature = "oauth")]
+    #[allow(clippy::unnecessary_wraps)]
+    fn web_exchange(
+        _token_endpoint: &str,
+        code: &str,
+        _redirect_uri: &str,
+        _client_id: &str,
+        _verifier: &str,
+    ) -> Result<String, vulcan_core::OAuthError> {
+        Ok(match code {
+            "stranger" => "https://stranger.example.test/".to_string(),
+            _ => "https://identity.example.test/me".to_string(),
+        })
+    }
+
+    #[cfg(feature = "oauth")]
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn web_sign_in_gives_a_cookie_session_that_acts_as_the_hub_person() {
+        use crate::mcp_http_routes::{McpHttpRoute, McpHttpRouteHandler};
+        let temporary = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(temporary.path());
+        std::fs::create_dir_all(temporary.path().join(".vulcan")).unwrap();
+        std::fs::write(
+            temporary.path().join(".vulcan/config.toml"),
+            "[hub]\nenabled = true\n\n[hub.topics.general]\ndescription = \"All.\"\n\n\
+             [hub.humans.eric]\nme = \"https://identity.example.test/me\"\n\n\
+             [hub.roles]\noperator = [\"human:eric\"]\n",
+        )
+        .unwrap();
+        let mut listener = host::<McpProtocolCore>(&paths);
+        listener.oauth = Some(Arc::new(
+            vulcan_core::LocalOAuthIssuer::from_config(vulcan_core::LocalOAuthIssuerConfig {
+                public_url: "https://mcp.example.test/mcp".into(),
+                client_id: "static-client".into(),
+                client_secret: "static-secret".into(),
+                signing_key: "test-signing-key".into(),
+                subject: "https://identity.example.test/me".into(),
+                dcr_enabled: false,
+            })
+            .unwrap(),
+        ));
+        listener.oauth_indieauth = Some(crate::mcp_oauth_browser::IndieAuthConfig {
+            authorization_endpoint: "https://identity.example.test/authorize".into(),
+            token_endpoint: "https://identity.example.test/token".into(),
+            client_id: "https://mcp.example.test/".into(),
+            redirect_uri: "https://mcp.example.test/oauth/indieauth/callback".into(),
+            me: None,
+        });
+        let driver = McpHttpDriver {
+            inner: &listener,
+            hosted: None,
+            core_factory: factory,
+            indieauth_exchange: web_exchange,
+        };
+        let get = |path: &str, query: &str, cookie: Option<&str>| McpHttpRequest {
+            cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
+            method: "GET".into(),
+            path: path.into(),
+            query: query.into(),
+            headers: cookie.map_or_default(|cookie| {
+                BTreeMap::from([("cookie".into(), format!("vulcan_hub_session={cookie}"))])
+            }),
+            body: Vec::new(),
+        };
+        let header = |response: &McpHttpResponse, name: &str| {
+            response
+                .extra_headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map_or_else(|| panic!("no {name} header"), |(_, value)| value.clone())
+        };
+        let body = |response: &McpHttpResponse| -> Value {
+            serde_json::from_slice(&response.body).unwrap()
+        };
+
+        let me =
+            crate::hub_web::handle_hub_web(&driver, &get("/mcp/hub/api/me", "", None), "/api/me");
+        assert_eq!(body(&me)["signed_in"], false);
+        assert_eq!(body(&me)["sign_in"], true);
+
+        let sign_in = |code: &str| {
+            let login =
+                crate::hub_web::handle_hub_web(&driver, &get("/mcp/hub/login", "", None), "/login");
+            assert_eq!(login.status, 302);
+            let location = url::Url::parse(&header(&login, "Location")).unwrap();
+            let state = location
+                .query_pairs()
+                .find(|(key, _)| key == "state")
+                .unwrap()
+                .1
+                .into_owned();
+            driver.oauth(
+                &get(
+                    "/oauth/indieauth/callback",
+                    &format!("state={state}&code={code}"),
+                    None,
+                ),
+                McpHttpRoute::LocalOAuthIndieAuthCallback,
+            )
+        };
+        // Someone the listener does not admit gets no session.
+        assert_eq!(sign_in("stranger").status, 403);
+        let callback = sign_in("ok");
+        assert_eq!(callback.status, 302);
+        assert_eq!(header(&callback, "Location"), "/mcp/hub");
+        let cookie = header(&callback, "Set-Cookie");
+        assert!(
+            cookie.contains("HttpOnly") && cookie.contains("Secure"),
+            "{cookie}"
+        );
+        let token = cookie
+            .strip_prefix("vulcan_hub_session=")
+            .and_then(|rest| rest.split(';').next())
+            .unwrap()
+            .to_string();
+
+        let me = crate::hub_web::handle_hub_web(
+            &driver,
+            &get("/mcp/hub/api/me", "", Some(&token)),
+            "/api/me",
+        );
+        assert_eq!(body(&me)["human"], "eric");
+        assert_eq!(body(&me)["operator"], true);
+        assert!(body(&me)["grant"].as_str().unwrap().starts_with("web@"));
+
+        let post = |origin: Option<&str>| {
+            let mut request = get("/mcp/hub/api/post", "", Some(&token));
+            request.method = "POST".into();
+            request
+                .headers
+                .insert("content-type".into(), "application/json".into());
+            if let Some(origin) = origin {
+                request.headers.insert("origin".into(), origin.into());
+            }
+            request.body =
+                br#"{"to":"topic:general","title":"Hello","body":"From the web."}"#.to_vec();
+            crate::hub_web::handle_hub_web(&driver, &request, "/api/post")
+        };
+        assert_eq!(post(Some("https://evil.example.test")).status, 403);
+        let posted = post(Some("https://mcp.example.test"));
+        assert_eq!(posted.status, 200, "{}", body(&posted));
+        assert_eq!(body(&posted)["post"]["sender"]["human"], "eric");
+
+        // Operators read the request log and grants.
+        let grants = crate::hub_web::handle_hub_web(
+            &driver,
+            &get("/mcp/hub/api/grants", "", Some(&token)),
+            "/api/grants",
+        );
+        assert_eq!(grants.status, 200);
+
+        // Sign-out ends the session.
+        let mut logout = get("/mcp/hub/logout", "", Some(&token));
+        logout.method = "POST".into();
+        assert_eq!(
+            crate::hub_web::handle_hub_web(&driver, &logout, "/logout").status,
+            200
+        );
+        let me = crate::hub_web::handle_hub_web(
+            &driver,
+            &get("/mcp/hub/api/me", "", Some(&token)),
+            "/api/me",
+        );
+        assert_eq!(body(&me)["signed_in"], false);
     }
 }

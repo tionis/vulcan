@@ -365,6 +365,19 @@ pub fn hub_feed(
     })())
 }
 
+/// Serves one hub JSON API request (`crate::hub::api`) for this connection.
+#[must_use]
+pub fn hub_api(
+    paths: &VaultPaths,
+    profile: &PermissionProfile,
+    client: &McpClientAttribution,
+    session: Option<&str>,
+    request: &crate::hub::HubApiRequest<'_>,
+) -> crate::hub::HubApiResponse {
+    let caller = hub_caller(profile, client, session.map(str::to_string));
+    crate::hub::handle_hub_api(paths, &caller, None, request)
+}
+
 /// Adds the caller's unread count to a tool result: `_meta["vulcan/hub"]`
 /// always, and, when something is unread, a short text block the model sees
 /// (clients do not show `_meta` to models). Does nothing without a hub, for

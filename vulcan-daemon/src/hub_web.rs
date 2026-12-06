@@ -1,0 +1,703 @@
+//! The hub's operator web UI on remote MCP listeners (`<endpoint>/hub`).
+//!
+//! A person signs in with `IndieAuth`, the listener's sign-in, and gets a
+//! session cookie. The signed-in identity URL is matched against the vault's
+//! `[hub.humans.<name>] me`, and that person then acts in the hub through the
+//! JSON API under `<endpoint>/hub/api/`. The same API also takes the
+//! listener's bearer tokens, for programs, which act as their grant.
+//!
+//! The cookie is `HttpOnly`, `SameSite=Strict` and scoped to `<endpoint>/hub`;
+//! a mutating request must be a JSON `POST`, which a cross-site form cannot
+//! send, and its `Origin`, when present, must be the listener's own.
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use base64::prelude::{Engine as _, BASE64_URL_SAFE_NO_PAD};
+
+use vulcan_app::hub::{handle_hub_api, HubApiRequest, HubCaller};
+use vulcan_app::request_log::LocalRequestLog;
+use vulcan_core::VaultPaths;
+
+use crate::mcp_execution::McpRequestCore;
+use crate::mcp_http_codec::{McpHttpRequest, McpHttpResponse};
+use crate::mcp_http_driver::{authenticate_mcp_http_request, create_mcp_http_core, McpHttpDriver};
+
+/// The session cookie's name.
+pub const SESSION_COOKIE: &str = "vulcan_hub_session";
+/// How long a web session lasts.
+pub const SESSION_LIFETIME: Duration = Duration::from_hours(12);
+const SIGN_IN_LIFETIME: Duration = Duration::from_secs(600);
+const MAX_SESSIONS: usize = 256;
+const MAX_PENDING: usize = 256;
+
+/// The page itself. It holds no data: everything comes from the API.
+pub const HUB_WEB_PAGE: &str = include_str!("hub_web.html");
+
+struct WebSession {
+    subject: String,
+    expires_at: Instant,
+}
+
+struct PendingSignIn {
+    verifier: String,
+    expires_at: Instant,
+}
+
+/// Web sessions and sign-ins in progress, kept in memory: a restart signs
+/// everyone out.
+#[derive(Default)]
+pub struct HubWebSessions {
+    sessions: Mutex<BTreeMap<String, WebSession>>,
+    pending: Mutex<BTreeMap<String, PendingSignIn>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HubWebError {
+    Capacity,
+    Random,
+}
+
+impl std::fmt::Display for HubWebError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Capacity => "too many web sign-ins in progress; retry later",
+            Self::Random => "could not generate a random token",
+        })
+    }
+}
+
+impl std::fmt::Debug for HubWebSessions {
+    // Tokens are credentials: only counts are shown.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("HubWebSessions")
+            .field(
+                "sessions",
+                &self.sessions.lock().map_or(0, |sessions| sessions.len()),
+            )
+            .field(
+                "pending",
+                &self.pending.lock().map_or(0, |pending| pending.len()),
+            )
+            .finish()
+    }
+}
+
+impl HubWebSessions {
+    /// Start a sign-in: its `state` and the PKCE verifier to send the
+    /// challenge for.
+    pub fn begin_sign_in(&self) -> Result<(String, String), HubWebError> {
+        let mut pending = self.pending.lock().expect("hub web lock poisoned");
+        let now = Instant::now();
+        pending.retain(|_, entry| entry.expires_at >= now);
+        if pending.len() >= MAX_PENDING {
+            return Err(HubWebError::Capacity);
+        }
+        let state = random_token()?;
+        let verifier = random_token()?;
+        pending.insert(
+            state.clone(),
+            PendingSignIn {
+                verifier: verifier.clone(),
+                expires_at: now + SIGN_IN_LIFETIME,
+            },
+        );
+        Ok((state, verifier))
+    }
+
+    /// Whether `state` is a web sign-in in progress (rather than an OAuth
+    /// authorization, which shares the `IndieAuth` callback).
+    #[must_use]
+    pub fn is_sign_in(&self, state: &str) -> bool {
+        self.pending
+            .lock()
+            .expect("hub web lock poisoned")
+            .get(state)
+            .is_some_and(|entry| entry.expires_at >= Instant::now())
+    }
+
+    /// The verifier of the sign-in `state`, which can be taken once.
+    pub fn take_sign_in(&self, state: &str) -> Option<String> {
+        self.pending
+            .lock()
+            .expect("hub web lock poisoned")
+            .remove(state)
+            .filter(|entry| entry.expires_at >= Instant::now())
+            .map(|entry| entry.verifier)
+    }
+
+    /// A new session for `subject`; returns its token.
+    pub fn create(&self, subject: String) -> Result<String, HubWebError> {
+        let mut sessions = self.sessions.lock().expect("hub web lock poisoned");
+        let now = Instant::now();
+        sessions.retain(|_, session| session.expires_at >= now);
+        if sessions.len() >= MAX_SESSIONS {
+            // The oldest session goes, so a new sign-in always works.
+            if let Some(oldest) = sessions
+                .iter()
+                .min_by_key(|(_, session)| session.expires_at)
+                .map(|(token, _)| token.clone())
+            {
+                sessions.remove(&oldest);
+            }
+        }
+        let token = random_token()?;
+        sessions.insert(
+            token.clone(),
+            WebSession {
+                subject,
+                expires_at: now + SESSION_LIFETIME,
+            },
+        );
+        Ok(token)
+    }
+
+    /// The identity signed in with `token`, while its session lasts.
+    #[must_use]
+    pub fn subject(&self, token: &str) -> Option<String> {
+        self.sessions
+            .lock()
+            .expect("hub web lock poisoned")
+            .get(token)
+            .filter(|session| session.expires_at >= Instant::now())
+            .map(|session| session.subject.clone())
+    }
+
+    pub fn end(&self, token: &str) {
+        self.sessions
+            .lock()
+            .expect("hub web lock poisoned")
+            .remove(token);
+    }
+}
+
+fn random_token() -> Result<String, HubWebError> {
+    let mut bytes = [0_u8; 32];
+    getrandom::fill(&mut bytes).map_err(|_| HubWebError::Random)?;
+    Ok(BASE64_URL_SAFE_NO_PAD.encode(bytes))
+}
+
+/// The session token the request's cookie carries.
+#[must_use]
+pub fn session_token(request: &McpHttpRequest) -> Option<&str> {
+    request.headers.get("cookie").and_then(|header| {
+        header.split(';').find_map(|pair| {
+            let (name, value) = pair.trim().split_once('=')?;
+            (name == SESSION_COOKIE && !value.is_empty()).then_some(value)
+        })
+    })
+}
+
+/// The `Set-Cookie` header for `token` (or one that clears the cookie).
+#[must_use]
+pub fn session_cookie(token: Option<&str>, path: &str, secure: bool) -> (String, String) {
+    let secure = if secure { "; Secure" } else { "" };
+    let value = match token {
+        Some(token) => format!(
+            "{SESSION_COOKIE}={token}; Path={path}; HttpOnly; SameSite=Strict; Max-Age={}{secure}",
+            SESSION_LIFETIME.as_secs()
+        ),
+        None => {
+            format!("{SESSION_COOKIE}=; Path={path}; HttpOnly; SameSite=Strict; Max-Age=0{secure}")
+        }
+    };
+    ("Set-Cookie".to_string(), value)
+}
+
+/// Whether a cookie-authenticated request may change something: a JSON
+/// `POST` whose `Origin`, if sent, is `public_origin`.
+#[must_use]
+pub fn mutation_allowed(request: &McpHttpRequest, public_origin: Option<&str>) -> bool {
+    let json = request
+        .headers
+        .get("content-type")
+        .is_some_and(|value| value.to_ascii_lowercase().starts_with("application/json"));
+    let origin_ok = match (request.headers.get("origin"), public_origin) {
+        (None, _) => true,
+        (Some(origin), Some(expected)) => origin.trim_end_matches('/') == expected,
+        (Some(_), None) => false,
+    };
+    request.method == "POST" && json && origin_ok
+}
+
+/// The origin (`scheme://host[:port]`) of `url`.
+#[must_use]
+pub fn origin_of(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    let origin = parsed.origin();
+    origin.is_tuple().then(|| origin.ascii_serialization())
+}
+
+#[must_use]
+pub fn json_response(status: u16, body: &serde_json::Value) -> McpHttpResponse {
+    McpHttpResponse {
+        status,
+        content_type: Some("application/json"),
+        body: serde_json::to_vec(body).expect("json should serialize"),
+        extra_headers: vec![("Cache-Control".to_string(), "no-store".to_string())],
+    }
+}
+
+#[must_use]
+pub fn json_error(status: u16, code: &str, message: &str) -> McpHttpResponse {
+    json_response(
+        status,
+        &serde_json::json!({ "error": { "code": code, "message": message } }),
+    )
+}
+
+/// The page, with headers that keep it from being framed or loading
+/// anything but itself and its API.
+#[must_use]
+pub fn page_response() -> McpHttpResponse {
+    McpHttpResponse {
+        status: 200,
+        content_type: Some("text/html; charset=utf-8"),
+        body: HUB_WEB_PAGE.as_bytes().to_vec(),
+        extra_headers: vec![
+            (
+                "Content-Security-Policy".to_string(),
+                "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; \
+                 connect-src 'self'; img-src 'self' data:; form-action 'self'; \
+                 frame-ancestors 'none'; base-uri 'none'"
+                    .to_string(),
+            ),
+            ("X-Content-Type-Options".to_string(), "nosniff".to_string()),
+            ("Referrer-Policy".to_string(), "no-referrer".to_string()),
+            ("Cache-Control".to_string(), "no-store".to_string()),
+        ],
+    }
+}
+
+#[must_use]
+pub fn redirect(location: &str, headers: Vec<(String, String)>) -> McpHttpResponse {
+    let mut extra_headers = vec![("Location".to_string(), location.to_string())];
+    extra_headers.extend(headers);
+    McpHttpResponse {
+        status: 302,
+        content_type: None,
+        body: Vec::new(),
+        extra_headers,
+    }
+}
+
+/// Serves `<endpoint>/hub<rest>`: the page, sign-in and sign-out, and the
+/// JSON API.
+#[must_use]
+pub fn handle_hub_web<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    request: &McpHttpRequest,
+    rest: &str,
+) -> McpHttpResponse {
+    match rest {
+        "" | "/" if request.method == "GET" => page_response(),
+        "/login" if request.method == "GET" => begin_web_sign_in(context),
+        "/logout" if request.method == "POST" => {
+            if let Some(token) = session_token(request) {
+                context.hub_web.end(token);
+            }
+            let mut response = json_response(200, &serde_json::json!({ "signed_in": false }));
+            response.extra_headers.push(session_cookie(
+                None,
+                &cookie_path(context),
+                secure(context),
+            ));
+            response
+        }
+        "" | "/" | "/login" | "/logout" => {
+            json_error(405, "method_not_allowed", "method not allowed")
+        }
+        api if api.starts_with("/api/") => hub_web_api(context, request, &api["/api/".len()..]),
+        _ => json_error(404, "not_found", "not found"),
+    }
+}
+
+fn cookie_path<C: McpRequestCore>(context: &McpHttpDriver<'_, C>) -> String {
+    format!("{}/hub", context.endpoint.trim_end_matches('/'))
+}
+
+fn secure<C: McpRequestCore>(context: &McpHttpDriver<'_, C>) -> bool {
+    public_url(context).is_some_and(|url| url.starts_with("https://"))
+}
+
+fn public_url<'a, C: McpRequestCore>(context: &'a McpHttpDriver<'_, C>) -> Option<&'a str> {
+    #[cfg(feature = "oauth")]
+    {
+        context
+            .oauth
+            .as_deref()
+            .map(vulcan_core::LocalOAuthIssuer::public_url)
+    }
+    #[cfg(not(feature = "oauth"))]
+    {
+        let _ = context;
+        None
+    }
+}
+
+fn sign_in_available<C: McpRequestCore>(context: &McpHttpDriver<'_, C>) -> bool {
+    #[cfg(feature = "oauth")]
+    {
+        context.oauth.is_some() && context.oauth_indieauth.is_some()
+    }
+    #[cfg(not(feature = "oauth"))]
+    {
+        let _ = context;
+        false
+    }
+}
+
+fn begin_web_sign_in<C: McpRequestCore>(context: &McpHttpDriver<'_, C>) -> McpHttpResponse {
+    #[cfg(feature = "oauth")]
+    if let (Some(_), Some(indieauth)) = (&context.oauth, &context.oauth_indieauth) {
+        return match context.hub_web.begin_sign_in() {
+            Ok((state, verifier)) => crate::mcp_oauth_browser::redirect_to_indieauth(
+                indieauth,
+                &state,
+                &vulcan_core::pkce_s256_challenge(&verifier),
+            ),
+            Err(error) => json_error(503, "unavailable", &error.to_string()),
+        };
+    }
+    let _ = context;
+    json_error(
+        503,
+        "unavailable",
+        "sign-in needs the listener's OAuth with IndieAuth",
+    )
+}
+
+/// The `IndieAuth` callback of a web sign-in: `None` when `state` belongs
+/// to an OAuth authorization instead.
+#[cfg(feature = "oauth")]
+#[must_use]
+pub fn finish_web_sign_in<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    params: &BTreeMap<String, String>,
+) -> Option<McpHttpResponse> {
+    let state = params.get("state")?;
+    if !context.hub_web.is_sign_in(state) {
+        return None;
+    }
+    let verifier = context.hub_web.take_sign_in(state)?;
+    let fail = |message: &str| Some(json_error(400, "sign_in_failed", message));
+    let (Some(issuer), Some(indieauth)) = (&context.oauth, &context.oauth_indieauth) else {
+        return fail("sign-in is not configured for this listener");
+    };
+    if let Some(error) = params.get("error") {
+        return fail(&format!("IndieAuth failed: {error}"));
+    }
+    let Some(code) = params.get("code") else {
+        return fail("missing IndieAuth code");
+    };
+    let subject = match (context.indieauth_exchange)(
+        &indieauth.token_endpoint,
+        code,
+        &indieauth.redirect_uri,
+        &indieauth.client_id,
+        &verifier,
+    ) {
+        Ok(subject) => subject,
+        Err(error) => return fail(&error.to_string()),
+    };
+    if !issuer.subject_allowed(&subject) {
+        return Some(json_error(
+            403,
+            "permission_denied",
+            &format!("`{subject}` may not sign in to this listener"),
+        ));
+    }
+    let token = match context.hub_web.create(subject) {
+        Ok(token) => token,
+        Err(error) => return Some(json_error(503, "unavailable", &error.to_string())),
+    };
+    let path = cookie_path(context);
+    Some(redirect(
+        &path,
+        vec![session_cookie(Some(&token), &path, secure(context))],
+    ))
+}
+
+/// The vault a web request is about: `?vault=<id>` on a named remote with
+/// several, else the listener's.
+// Without OAuth there is no named remote, so only one vault and no error.
+#[cfg_attr(not(feature = "oauth"), allow(clippy::unnecessary_wraps))]
+fn web_vault<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    request: &McpHttpRequest,
+) -> Result<(Option<String>, VaultPaths), McpHttpResponse> {
+    let requested = url::form_urlencoded::parse(request.query.as_bytes())
+        .find(|(key, _)| key == "vault")
+        .map(|(_, value)| value.into_owned());
+    #[cfg(feature = "oauth")]
+    if let Some(runtime) = &context.named_runtime {
+        let id = match requested {
+            Some(id) => id,
+            None if runtime.vaults.len() == 1 => runtime
+                .vaults
+                .keys()
+                .next()
+                .map_or_else(String::new, |id| id.as_str().to_string()),
+            None => {
+                return Err(json_error(
+                    400,
+                    "invalid_argument",
+                    "this listener serves several vaults; pass ?vault=<id>",
+                ))
+            }
+        };
+        return runtime
+            .vaults
+            .iter()
+            .find(|(wiki, _)| wiki.as_str() == id)
+            .map(|(_, vault)| (Some(id.clone()), vault.paths.clone()))
+            .ok_or_else(|| json_error(404, "not_found", &format!("no vault `{id}` here")));
+    }
+    let _ = requested;
+    Ok((None, context.paths.clone()))
+}
+
+/// The hub person signed in with the request's cookie, in `paths`' hub.
+fn web_human<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    request: &McpHttpRequest,
+    paths: &VaultPaths,
+) -> Option<(String, Option<String>)> {
+    let subject = context.hub_web.subject(session_token(request)?)?;
+    let config = vulcan_core::load_vault_config(paths).config.hub;
+    let human = config.humans.iter().find_map(|(name, human)| {
+        let me = human.me.as_deref()?;
+        identity_matches(me, &subject).then(|| name.clone())
+    });
+    Some((subject, human))
+}
+
+fn identity_matches(configured: &str, subject: &str) -> bool {
+    #[cfg(feature = "oauth")]
+    {
+        vulcan_core::subjects_match(configured, subject)
+    }
+    #[cfg(not(feature = "oauth"))]
+    {
+        configured == subject
+    }
+}
+
+fn hub_web_api<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    request: &McpHttpRequest,
+    path: &str,
+) -> McpHttpResponse {
+    let (vault, paths) = match web_vault(context, request) {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    let api_request = HubApiRequest {
+        method: &request.method,
+        path,
+        query: &request.query,
+        body: &request.body,
+    };
+    if let Some((subject, human)) = web_human(context, request, &paths) {
+        let Some(human) = human else {
+            return if path == "me" {
+                json_response(
+                    200,
+                    &serde_json::json!({
+                        "signed_in": true, "subject": subject, "human": null,
+                        "vault": vault, "sign_in": sign_in_available(context),
+                    }),
+                )
+            } else {
+                json_error(
+                    403,
+                    "permission_denied",
+                    &format!(
+                        "`{subject}` is not a person this hub declares ([hub.humans.<name>] me)"
+                    ),
+                )
+            };
+        };
+        if request.method != "GET"
+            && !mutation_allowed(request, public_url(context).and_then(origin_of).as_deref())
+        {
+            return json_error(
+                403,
+                "permission_denied",
+                "a change must be a same-origin JSON POST",
+            );
+        }
+        let config = vulcan_core::load_vault_config(&paths).config.hub;
+        let operator = vulcan_app::hub::is_operator(&config, &human);
+        if path == "grants" {
+            return if operator {
+                web_grants(context, vault.as_deref())
+            } else {
+                json_error(403, "permission_denied", "the grant list is for operators")
+            };
+        }
+        let log = operator.then(LocalRequestLog::for_device).flatten();
+        let caller = HubCaller::human_via(&human, "web");
+        let response = handle_hub_api(&paths, &caller, log.as_ref(), &api_request);
+        let mut body = response.body;
+        if path == "me" {
+            if let Some(object) = body.as_object_mut() {
+                object.insert("signed_in".into(), true.into());
+                object.insert("subject".into(), subject.into());
+                object.insert("vault".into(), vault.into());
+                object.insert("sign_in".into(), sign_in_available(context).into());
+            }
+        }
+        return json_response(response.status, &body);
+    }
+    let authority = match authenticate_mcp_http_request(context, request) {
+        Ok(authority) => authority,
+        Err(_) if path == "me" => {
+            return json_response(
+                200,
+                &serde_json::json!({
+                    "signed_in": false, "human": null, "vault": vault,
+                    "sign_in": sign_in_available(context),
+                }),
+            )
+        }
+        Err(response) => return response,
+    };
+    let core = match create_mcp_http_core(context, &authority) {
+        Ok(core) => core,
+        Err(response) => return response,
+    };
+    let session = url::form_urlencoded::parse(request.query.as_bytes())
+        .find(|(key, _)| key == "session")
+        .map(|(_, value)| value.into_owned());
+    match core.hub_api(session.as_deref(), &api_request) {
+        Some(response) => json_response(response.status, &response.body),
+        None => json_error(404, "not_found", "this connection has no hub API"),
+    }
+}
+
+/// The connection grants of this named remote's vault, with their state.
+fn web_grants<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    vault: Option<&str>,
+) -> McpHttpResponse {
+    #[cfg(feature = "oauth")]
+    if let Some(runtime) = &context.named_runtime {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        return match runtime
+            .authorization_store
+            .list_grants(Some(&runtime.remote_id))
+        {
+            Ok(grants) => {
+                let grants = grants
+                    .into_iter()
+                    .filter(|grant| vault.is_none_or(|vault| grant.wiki_id.as_str() == vault))
+                    .map(|grant| {
+                        let state = if grant.revoked_at.is_some() {
+                            "revoked"
+                        } else if grant.expires_at <= now {
+                            "expired"
+                        } else {
+                            "active"
+                        };
+                        let mut value = serde_json::to_value(&grant).unwrap_or_default();
+                        if let Some(object) = value.as_object_mut() {
+                            object.insert("state".into(), state.into());
+                        }
+                        value
+                    })
+                    .collect::<Vec<_>>();
+                json_response(200, &serde_json::json!({ "grants": grants }))
+            }
+            Err(error) => json_error(500, "failed", &error.to_string()),
+        };
+    }
+    let _ = (context, vault);
+    json_response(200, &serde_json::json!({ "grants": [] }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(headers: &[(&str, &str)]) -> McpHttpRequest {
+        McpHttpRequest {
+            cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
+            method: "POST".to_string(),
+            path: "/mcp/hub/api/post".to_string(),
+            query: String::new(),
+            headers: headers
+                .iter()
+                .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+                .collect(),
+            body: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn sign_ins_are_taken_once_and_sessions_resolve_their_subject() {
+        let sessions = HubWebSessions::default();
+        let (state, verifier) = sessions.begin_sign_in().unwrap();
+        assert!(sessions.is_sign_in(&state));
+        assert_eq!(sessions.take_sign_in(&state), Some(verifier));
+        assert_eq!(sessions.take_sign_in(&state), None);
+        assert!(!sessions.is_sign_in(&state));
+        let token = sessions
+            .create("https://eric.example/".to_string())
+            .unwrap();
+        assert_eq!(
+            sessions.subject(&token).as_deref(),
+            Some("https://eric.example/")
+        );
+        sessions.end(&token);
+        assert_eq!(sessions.subject(&token), None);
+    }
+
+    #[test]
+    fn the_cookie_is_found_among_others_and_set_strictly() {
+        let request = request(&[("cookie", "a=1; vulcan_hub_session=tok; b=2")]);
+        assert_eq!(session_token(&request), Some("tok"));
+        let (_, cookie) = session_cookie(Some("tok"), "/mcp/hub", true);
+        assert!(cookie.contains("HttpOnly"));
+        assert!(cookie.contains("SameSite=Strict"));
+        assert!(cookie.contains("Path=/mcp/hub"));
+        assert!(cookie.ends_with("; Secure"));
+        let (_, cleared) = session_cookie(None, "/mcp/hub", false);
+        assert!(cleared.contains("Max-Age=0"));
+    }
+
+    #[test]
+    fn mutations_need_json_and_the_listener_origin() {
+        let origin = Some("https://hub.example");
+        assert!(mutation_allowed(
+            &request(&[("content-type", "application/json")]),
+            origin
+        ));
+        assert!(mutation_allowed(
+            &request(&[
+                ("content-type", "application/json"),
+                ("origin", "https://hub.example")
+            ]),
+            origin
+        ));
+        assert!(!mutation_allowed(
+            &request(&[
+                ("content-type", "application/json"),
+                ("origin", "https://evil.example")
+            ]),
+            origin
+        ));
+        assert!(!mutation_allowed(
+            &request(&[("content-type", "application/x-www-form-urlencoded")]),
+            origin
+        ));
+        assert_eq!(
+            origin_of("https://hub.example/mcp").as_deref(),
+            Some("https://hub.example")
+        );
+    }
+}

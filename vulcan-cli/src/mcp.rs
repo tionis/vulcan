@@ -867,6 +867,7 @@ fn run_mcp_http_server_inner(
         inner: McpHttpHost {
             paths: paths.clone(),
             renders: std::sync::Arc::new(vulcan_app::routed::render::RetainedRenders::new(paths)),
+            hub_web: std::sync::Arc::default(),
             requested_profile: requested_profile.map(ToOwned::to_owned),
             endpoint,
             auth_token: options.auth_token.clone(),
@@ -1306,6 +1307,14 @@ impl vulcan_daemon::mcp_execution::McpRequestCore for McpServerCore {
         limit: usize,
     ) -> Option<Result<vulcan_app::hub::FeedPage, vulcan_app::hub::HubError>> {
         self.inner.hub_feed(session, after, limit)
+    }
+
+    fn hub_api(
+        &self,
+        session: Option<&str>,
+        request: &vulcan_app::hub::HubApiRequest<'_>,
+    ) -> Option<vulcan_app::hub::HubApiResponse> {
+        Some(self.inner.hub_api(session, request))
     }
 
     fn permission_grant(&self) -> vulcan_core::PermissionGrant {

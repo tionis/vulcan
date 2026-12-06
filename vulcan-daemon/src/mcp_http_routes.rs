@@ -25,6 +25,9 @@ pub enum McpHttpRoute<'a> {
     OperationStatus(&'a str),
     /// `<endpoint>/events`: the hub's event stream for the bearer's grant.
     HubEvents,
+    /// `<endpoint>/hub…`: the hub's web UI and JSON API, with the rest of
+    /// the path.
+    HubWeb(&'a str),
     McpEndpoint,
     NotFound,
 }
@@ -76,6 +79,11 @@ pub trait McpHttpRouteHandler {
         stream: &mut McpHttpConnection,
     ) -> io::Result<()> {
         stream.respond(route_error(404, "Not Found"))
+    }
+    /// The hub's web UI and JSON API (`<endpoint>/hub…`), which
+    /// authenticates on its own: a web session cookie or a bearer token.
+    fn hub_web(&self, _request: &McpHttpRequest, _rest: &str) -> McpHttpResponse {
+        route_error(404, "Not Found")
     }
     /// A tool call that asked for progress, which may stream progress
     /// notifications before its response. Without streaming support it is
@@ -147,6 +155,7 @@ pub fn dispatch_mcp_http_request<H: McpHttpRouteHandler>(
             Err(response) => response,
         },
         McpHttpRoute::NotFound => route_error(404, "Not Found"),
+        McpHttpRoute::HubWeb(rest) => handler.hub_web(request, rest),
         McpHttpRoute::HubEvents => match handler.authenticate(request) {
             Ok(_) if request.method != "GET" => route_error(405, "Method Not Allowed"),
             Ok(authority) => return handler.hub_events(request, &authority, stream),
@@ -275,6 +284,12 @@ pub fn classify_mcp_http_route<'a>(
     if request.path == format!("{}/events", endpoint.trim_end_matches('/')) {
         return McpHttpRoute::HubEvents;
     }
+    let hub = format!("{}/hub", endpoint.trim_end_matches('/'));
+    if let Some(rest) = request.path.strip_prefix(hub.as_str()) {
+        if rest.is_empty() || rest.starts_with('/') {
+            return McpHttpRoute::HubWeb(rest);
+        }
+    }
     if request.path == endpoint {
         McpHttpRoute::McpEndpoint
     } else {
@@ -325,6 +340,24 @@ mod tests {
         }))
         .unwrap();
         request
+    }
+
+    #[test]
+    fn the_hub_web_ui_lives_under_the_endpoint() {
+        for (path, rest) in [
+            ("/mcp/hub", ""),
+            ("/mcp/hub/", "/"),
+            ("/mcp/hub/api/inbox", "/api/inbox"),
+        ] {
+            assert_eq!(
+                classify_mcp_http_route(&request("GET", path), "/mcp", false, false, false),
+                McpHttpRoute::HubWeb(rest)
+            );
+        }
+        assert_eq!(
+            classify_mcp_http_route(&request("GET", "/mcp/hubx"), "/mcp", false, false, false),
+            McpHttpRoute::NotFound
+        );
     }
 
     #[test]

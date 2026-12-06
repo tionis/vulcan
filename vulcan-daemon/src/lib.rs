@@ -24,6 +24,7 @@ pub mod hosted_executor;
 pub mod hosted_jobs;
 pub mod http;
 pub mod http_policy;
+pub mod hub_web;
 pub mod mcp_credentials;
 pub mod mcp_execution;
 pub mod mcp_grant_expiry;

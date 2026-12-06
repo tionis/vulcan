@@ -160,8 +160,8 @@ url = "https://streams.tionis.dev"
 stream = "/vulcan/grimoire/hub"
 token_env = "VULCAN_HUB_PICOMQ_TOKEN"
 
-[request_log]                        # in daemon.toml: device-level, spans vaults
-sink = "picomq"
+# daemon.toml on Citadel: the same keys in the vault's entry
+# [vault.config.hub.store], and the device-wide request log (§10)
 ```
 
 Kinds:
@@ -565,19 +565,49 @@ Size and sinks:
 
 ## 12. Web UI (phase 2)
 
-Served by the daemon on the same listener, for humans with the `operator` role, signed in with
-the same IndieAuth flow as consent.
+Served by the daemon on the same listener at `<endpoint>/hub`, for the people the vault declares
+in `[hub.humans]`.
 
-- It is a client of the same hub API (a JSON surface over the hub core). It has no shapes of its
-  own.
-- Views:
-  - topics and threads (read, reply, resolve);
+- **Sign-in:** `<endpoint>/hub/login` starts the listener's IndieAuth flow (it needs the
+  listener's OAuth with IndieAuth). The callback is the listener's `/oauth/indieauth/callback`,
+  which tells a web sign-in from an OAuth authorization by its `state`. The signed-in identity
+  must be one the issuer admits (`subject_allowed`). It is then matched against
+  `[hub.humans.<name>] me`, and that person acts in the hub as `human:<name> via web`.
+- **Session:** an in-memory session of 12 hours (a daemon restart signs everyone out), held in
+  the cookie `vulcan_hub_session`:
+  - the cookie is `HttpOnly`, `SameSite=Strict`, `Secure` behind HTTPS, and scoped to
+    `<endpoint>/hub`;
+  - a change must be a JSON `POST`, whose `Origin`, when sent, is the listener's own;
+  - `POST <endpoint>/hub/logout` ends the session.
+- **API:** the JSON surface over the hub core (`vulcan_app::hub::api`), under
+  `<endpoint>/hub/api/`. It has no shapes of its own: responses are the MCP tools' structured
+  results, and errors are `{"error": {"code", "message"}}` with an HTTP status. Routes:
+  - `GET me`;
+  - `GET topics`;
+  - `GET inbox?mark_read_through=`;
+  - `GET threads?topic=&state=open|resolved|all&before=`;
+  - `GET threads/<id>?after=`;
+  - `POST post`;
+  - `GET subscriptions`, `POST subscribe`;
+  - `GET feed?after=` (the push feed of §11);
+  - `GET requests?grant=&tool=&outcome=&since=`, `GET requests/<id>`;
+  - `GET grants`.
+
+  Programs may call the API with the listener's bearer tokens instead of a cookie and act as
+  their grant (`?session=` sets the session label). The request log and the grant list are for
+  people with the `operator` role (`[hub.roles] operator = ["human:<name>"]`).
+  `?vault=<id>` picks the vault on a named remote that serves several.
+- **The page:** a single static page with no data of its own. It is served with a strict
+  content security policy (inline script and style only, `connect-src 'self'`, no framing).
+  Views:
+  - inbox;
   - open questions;
-  - the request log;
-  - the feedback topic;
-  - principals and grants (rename);
+  - threads (read, reply, resolve, start one in a topic);
+  - live tail (polls the feed);
   - subscriptions;
-  - a live event tail.
+  - for operators, the request log and grants.
+
+  The feedback topic is a topic like any other.
 
 ## 13. Phases
 

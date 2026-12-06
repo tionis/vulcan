@@ -62,9 +62,25 @@ pub trait McpRequestCore: Clone + Send + 'static {
     ) -> Option<Result<vulcan_app::hub::FeedPage, vulcan_app::hub::HubError>> {
         None
     }
+    /// One hub JSON API request for this connection; `None` when the core
+    /// has no hub API.
+    fn hub_api(
+        &self,
+        _session: Option<&str>,
+        _request: &vulcan_app::hub::HubApiRequest<'_>,
+    ) -> Option<vulcan_app::hub::HubApiResponse> {
+        None
+    }
 }
 
 impl McpRequestCore for McpProtocolCore {
+    fn hub_api(
+        &self,
+        session: Option<&str>,
+        request: &vulcan_app::hub::HubApiRequest<'_>,
+    ) -> Option<vulcan_app::hub::HubApiResponse> {
+        Some(McpProtocolCore::hub_api(self, session, request))
+    }
     fn vault_paths(&self) -> &VaultPaths {
         self.paths()
     }
@@ -682,6 +698,7 @@ mod tests {
         McpHttpHost {
             paths: paths.clone(),
             renders: std::sync::Arc::new(vulcan_app::routed::render::RetainedRenders::new(paths)),
+            hub_web: std::sync::Arc::default(),
             requested_profile: Some("readonly".into()),
             endpoint: "/mcp".into(),
             auth_token: None,

@@ -282,6 +282,23 @@ impl McpProtocolCore {
         )
     }
 
+    /// One hub JSON API request for this connection.
+    #[must_use]
+    pub fn hub_api(
+        &self,
+        session: Option<&str>,
+        request: &crate::hub::HubApiRequest<'_>,
+    ) -> crate::hub::HubApiResponse {
+        let client = self.client(&McpClientAttribution::default());
+        crate::mcp_hub::hub_api(
+            self.paths(),
+            &self.selection().profile,
+            &client,
+            session,
+            request,
+        )
+    }
+
     /// The legacy connection's negotiated version, once `initialize` ran.
     #[must_use]
     pub fn legacy_version(&self) -> Option<&str> {

@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vulcan Hub</title>
+<style>
+:root { --bg:#fbfaf7; --fg:#1d1c1a; --muted:#6b6862; --line:#e3e0d8; --accent:#8a3b12; --card:#fff; --warn:#a15c00; }
+@media (prefers-color-scheme: dark) { :root { --bg:#161513; --fg:#ece9e2; --muted:#9a968d; --line:#2c2a26; --accent:#e08a57; --card:#1e1d1a; --warn:#e0a24f; } }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 system-ui, sans-serif; }
+header { display:flex; flex-wrap:wrap; gap:12px; align-items:center; padding:12px 16px; border-bottom:1px solid var(--line); }
+header h1 { font-size:17px; margin:0 8px 0 0; }
+nav button, button { font:inherit; background:none; border:1px solid var(--line); color:var(--fg); border-radius:6px; padding:4px 10px; cursor:pointer; }
+nav button[aria-current="true"] { border-color:var(--accent); color:var(--accent); }
+main { max-width:960px; margin:0 auto; padding:16px; }
+.who { margin-left:auto; color:var(--muted); font-size:13px; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin:0 0 10px; }
+.meta { color:var(--muted); font-size:13px; }
+.body { white-space:pre-wrap; overflow-wrap:anywhere; margin-top:4px; }
+.tag { display:inline-block; border:1px solid var(--line); border-radius:999px; padding:0 8px; font-size:12px; margin-right:4px; }
+.question { border-left:3px solid var(--warn); }
+table { border-collapse:collapse; width:100%; font-size:13px; }
+th, td { text-align:left; padding:4px 6px; border-bottom:1px solid var(--line); vertical-align:top; overflow-wrap:anywhere; }
+textarea, input, select { font:inherit; width:100%; background:var(--card); color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:6px; }
+.row { display:flex; gap:8px; align-items:center; margin-top:8px; flex-wrap:wrap; }
+.row > * { width:auto; }
+.error { color:#c0392b; }
+a { color:var(--accent); cursor:pointer; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Hub</h1>
+  <nav id="nav"></nav>
+  <span class="who" id="who"></span>
+</header>
+<main id="main"><p class="meta">Loading…</p></main>
+<script>
+"use strict";
+const root = location.pathname.replace(/\/+$/, "");
+const vault = new URLSearchParams(location.search).get("vault");
+let me = null;
+let view = "inbox";
+let tailAfter = null;
+let tailTimer = null;
+
+function url(path, params) {
+  const query = new URLSearchParams(params || {});
+  if (vault) query.set("vault", vault);
+  const text = query.toString();
+  return root + "/" + path + (text ? "?" + text : "");
+}
+async function api(path, params, body) {
+  const init = body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+  };
+  init.credentials = "same-origin";
+  const response = await fetch(url("api/" + path, params), init);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error((data.error && data.error.message) || response.statusText);
+  return data;
+}
+function el(tag, attrs, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (key === "onclick" || key === "onsubmit") node[key] = value;
+    else if (value !== undefined && value !== null && value !== false) node.setAttribute(key, value);
+  }
+  for (const child of children.flat()) {
+    if (child === null || child === undefined || child === false) continue;
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return node;
+}
+function show(...nodes) {
+  const main = document.getElementById("main");
+  main.replaceChildren(...nodes);
+}
+function failure(error) { show(el("p", { class: "error" }, String(error.message || error))); }
+function when(time) { return time ? new Date(time).toLocaleString() : ""; }
+
+function postCard(post, extra) {
+  const question = post.expects_reply ? " question" : "";
+  return el("div", { class: "card" + question },
+    el("div", { class: "meta" },
+      el("strong", {}, post.sender.display), " · ", post.kind,
+      post.priority && post.priority !== "normal" ? " · " + post.priority : "",
+      " · ", when(post.time), " · #", post.position),
+    extra || null,
+    el("div", { class: "body" }, post.body),
+    post.refs && post.refs.length ? el("div", { class: "meta" }, "refs: " + post.refs.join(", ")) : null);
+}
+function threadLink(id, title) { return el("a", { onclick: () => openThread(id) }, title || id); }
+
+const views = {
+  inbox: async () => {
+    const page = await api("inbox", { limit: 50 });
+    const items = page.items.map((item) => postCard(item,
+      el("div", { class: "meta" }, threadLink(item.thread, item.thread_title),
+        item.topic ? el("span", { class: "tag" }, item.topic) : null,
+        el("span", { class: "tag" }, item.thread_state))));
+    const events = (page.events || []).map((event) => el("div", { class: "card" },
+      el("div", { class: "meta" }, "Vault changes · ", when(event.time), " · #", event.position),
+      el("div", { class: "body" }, event.changes.map((c) => c.change + " " + c.path).join("\n"))));
+    const button = el("button", { onclick: async () => {
+      await api("inbox", { mark_read_through: page.next_position, limit: 1 }); render();
+    } }, "Mark all read");
+    show(el("p", { class: "meta" }, page.unread + " unread · ", button), ...items, ...events,
+      items.length + events.length ? null : el("p", { class: "meta" }, "Nothing new."));
+  },
+  questions: async () => {
+    const list = await api("threads", { state: "open", limit: 100 });
+    const cards = [];
+    for (const thread of list.threads) {
+      const page = await api("threads/" + encodeURIComponent(thread.id), { limit: 100 });
+      const open = page.posts.filter((post) => post.expects_reply &&
+        !page.posts.some((reply) => reply.reply_to === post.id));
+      for (const post of open) cards.push(postCard(post, el("div", { class: "meta" }, threadLink(thread.id, thread.title))));
+    }
+    show(...(cards.length ? cards : [el("p", { class: "meta" }, "No open questions.")]));
+  },
+  threads: async () => {
+    const state = sessionStorage.getItem("hub.state") || "open";
+    const select = el("select", {}, ...["open", "resolved", "all"].map((value) =>
+      el("option", { value, selected: value === state ? "selected" : null }, value)));
+    select.onchange = () => { sessionStorage.setItem("hub.state", select.value); render(); };
+    const list = await api("threads", { state, limit: 100 });
+    show(el("div", { class: "row" }, select, el("button", { onclick: () => compose() }, "New thread")),
+      el("table", {}, el("tr", {}, el("th", {}, "Thread"), el("th", {}, "Topic"), el("th", {}, "State"),
+        el("th", {}, "Posts"), el("th", {}, "Updated")),
+        ...list.threads.map((thread) => el("tr", {}, el("td", {}, threadLink(thread.id, thread.title)),
+          el("td", {}, thread.topic || "direct"), el("td", {}, thread.state), el("td", {}, thread.posts),
+          el("td", {}, when(thread.updated_at))))));
+  },
+  tail: async () => {
+    const box = el("div", {});
+    show(el("p", { class: "meta" }, "New inbox items appear here as they arrive."), box);
+    tailAfter = null;
+    const poll = async () => {
+      try {
+        const page = await api("feed", tailAfter === null ? { limit: 1 } : { after: tailAfter, limit: 50 });
+        if (tailAfter === null) { tailAfter = page.tail; return; }
+        for (const event of page.events) {
+          const node = event.type === "post.created"
+            ? postCard(event.data, el("div", { class: "meta" }, threadLink(event.data.thread, event.data.thread_title)))
+            : el("div", { class: "card" }, el("div", { class: "meta" }, "Vault changes · #", event.position),
+                el("div", { class: "body" }, event.data.changes.map((c) => c.change + " " + c.path).join("\n")));
+          box.prepend(node);
+        }
+        tailAfter = page.next;
+      } catch (error) { box.prepend(el("p", { class: "error" }, error.message)); }
+    };
+    await poll();
+    tailTimer = setInterval(poll, 4000);
+  },
+  subscriptions: async () => {
+    const list = await api("subscriptions");
+    show(el("table", {}, el("tr", {}, el("th", {}, "Id"), el("th", {}, "Paths"), el("th", {}, "Topics"),
+      el("th", {}, "Threads"), el("th", {}, "Principals"), el("th", {}, "")),
+      ...list.subscriptions.map((sub) => el("tr", {}, el("td", {}, sub.id), el("td", {}, sub.paths.join(", ")),
+        el("td", {}, sub.topics.join(", ")), el("td", {}, sub.threads.join(", ")),
+        el("td", {}, sub.principals.join(", ")),
+        el("td", {}, el("button", { onclick: async () => { await api("subscribe", null, { remove: sub.id }); render(); } }, "Remove"))))));
+  },
+  requests: async () => {
+    const list = await api("requests", { limit: 100 });
+    show(el("table", {}, el("tr", {}, el("th", {}, "Time"), el("th", {}, "Grant"), el("th", {}, "Tool"),
+      el("th", {}, "Outcome"), el("th", {}, "ms")),
+      ...list.requests.map((record) => el("tr", {}, el("td", {}, when(record.time)),
+        el("td", {}, record.grant_name || record.grant || ""), el("td", {}, record.tool || record.method),
+        el("td", {}, record.outcome), el("td", {}, record.latency_ms)))));
+  },
+  grants: async () => {
+    const list = await api("grants");
+    show(el("table", {}, el("tr", {}, el("th", {}, "Name"), el("th", {}, "Client"), el("th", {}, "Profile"),
+      el("th", {}, "State"), el("th", {}, "Last used")),
+      ...list.grants.map((grant) => el("tr", {}, el("td", {}, grant.name || grant.id),
+        el("td", {}, grant.client_id), el("td", {}, grant.permission_profile), el("td", {}, grant.state),
+        el("td", {}, grant.last_used_at ? new Date(grant.last_used_at * 1000).toLocaleString() : "never")))));
+  },
+};
+
+async function openThread(id) {
+  stopTail();
+  try {
+    const page = await api("threads/" + encodeURIComponent(id), { limit: 100 });
+    const text = el("textarea", { rows: 4, placeholder: "Reply…" });
+    const ask = el("input", { type: "checkbox" });
+    const resolve = el("input", { type: "checkbox" });
+    const send = el("button", { onclick: async () => {
+      try {
+        await api("post", null, { thread: id, body: text.value, expects_reply: ask.checked, resolve: resolve.checked || null });
+        openThread(id);
+      } catch (error) { send.after(el("span", { class: "error" }, " " + error.message)); }
+    } }, "Send");
+    show(el("h2", {}, page.thread.title),
+      el("p", { class: "meta" }, (page.thread.topic || "direct"), " · ", page.thread.state, " · ", page.thread.participants.join(", ")),
+      ...page.posts.map((post) => postCard(post)),
+      text, el("div", { class: "row" }, el("label", {}, ask, " expects a reply"), el("label", {}, resolve, " resolve"), send));
+  } catch (error) { failure(error); }
+}
+
+async function compose() {
+  stopTail();
+  const topics = await api("topics");
+  const topic = el("select", {}, ...topics.map((t) => el("option", { value: t.name }, t.name)));
+  const title = el("input", { placeholder: "Title" });
+  const text = el("textarea", { rows: 6, placeholder: "Message" });
+  const send = el("button", { onclick: async () => {
+    try {
+      const outcome = await api("post", null, { to: "topic:" + topic.value, title: title.value, body: text.value });
+      openThread(outcome.thread.id);
+    } catch (error) { send.after(el("span", { class: "error" }, " " + error.message)); }
+  } }, "Post");
+  show(el("h2", {}, "New thread"), topic, el("div", { style: "height:8px" }), title, el("div", { style: "height:8px" }), text, el("div", { class: "row" }, send));
+}
+
+function stopTail() { if (tailTimer) { clearInterval(tailTimer); tailTimer = null; } }
+async function render() {
+  stopTail();
+  for (const button of document.querySelectorAll("nav button")) button.setAttribute("aria-current", String(button.dataset.view === view));
+  try { await views[view](); } catch (error) { failure(error); }
+}
+
+async function start() {
+  try { me = await api("me"); } catch (error) { failure(error); return; }
+  const who = document.getElementById("who");
+  if (!me.human) {
+    const reason = me.signed_in
+      ? "You are signed in as " + me.subject + ", which is not a person this hub declares ([hub.humans.<name>] me)."
+      : "Sign in to use the hub.";
+    show(el("p", {}, reason), me.sign_in ? el("p", {}, el("a", { href: url("login") }, "Sign in")) : null);
+    return;
+  }
+  const names = ["inbox", "questions", "threads", "tail", "subscriptions"].concat(me.operator ? ["requests", "grants"] : []);
+  document.getElementById("nav").replaceChildren(...names.map((name) =>
+    el("button", { "data-view": name, onclick: () => { view = name; render(); } }, name)));
+  who.replaceChildren(me.human + (me.vault ? " · " + me.vault : "") + " ",
+    me.signed_in ? el("button", { onclick: async () => { await fetch(url("logout"), { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }); location.reload(); } }, "Sign out") : "");
+  render();
+}
+start();
+</script>
+</body>
+</html>

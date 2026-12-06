@@ -7,6 +7,7 @@
 //! or use case: those are vault configuration. See `docs/specs/agent-hub.md`.
 
 pub mod address;
+pub mod api;
 pub mod feed;
 pub mod index;
 #[cfg(feature = "web")]
@@ -29,6 +30,7 @@ use ulid::Ulid;
 use vulcan_core::{HubAccess, HubConfig, HubGrant, HubStoreBackend, SourceScope, VaultPaths};
 
 pub use address::Address;
+pub use api::{handle_hub_api, is_operator, HubApiRequest, HubApiResponse};
 pub use feed::{FeedEvent, FeedPage};
 pub use index::{HubIndex, IndexedPost, IndexedThread};
 pub use record::{format_time, Priority, Sender};
@@ -203,7 +205,14 @@ impl HubCaller {
     /// address, no rate limit.
     #[must_use]
     pub fn human(name: &str) -> Self {
-        let grant_name = fixed_grant_name("cli");
+        Self::human_via(name, "cli")
+    }
+
+    /// A person acting through `via` (`cli`, `web`, `telegram`): every
+    /// topic and address, no rate limit.
+    #[must_use]
+    pub fn human_via(name: &str, via: &str) -> Self {
+        let grant_name = fixed_grant_name(via);
         Self {
             grant_key: grant_name.clone(),
             grant_name,

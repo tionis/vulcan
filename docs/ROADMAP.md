@@ -9108,7 +9108,7 @@ for its *Blob Store* note.
 
 - [x] `subscribe`; `wiki.changed` events from watchers and Git sync
 - [x] SSE `/events` with `Last-Event-ID`, grant-bound tokens; push feed with loop protection
-- [ ] Operator web UI over the hub API (threads, open questions, request log, feedback, grants, live tail)
+- [x] Operator web UI over the hub API (threads, open questions, request log, feedback, grants, live tail): `<endpoint>/hub`, IndieAuth web sessions, JSON API under `<endpoint>/hub/api/`
 - [ ] Telegram human delivery adapter; replies become posts; loop protection
 
 ### 9.45.3 Files and webhooks (phase 3)

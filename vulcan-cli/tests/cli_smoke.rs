@@ -44624,3 +44624,91 @@ fn mcp_http_hub_events_stream_inbox_items_with_resumable_ids() {
     let (_, _, data) = read_event(&mut resumed);
     assert_eq!(data["body"], "Tomorrow.");
 }
+
+#[test]
+fn mcp_http_hub_api_serves_the_page_and_bearer_callers() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        "[hub]\nenabled = true\n\n[hub.topics.coordination]\ndescription = \"Between agents.\"\n\n[hub.humans.eric]\n",
+    )
+    .unwrap();
+    let env = [("VULCAN_DEVICE_NAME", "testbox")];
+    let session = McpHttpSession::start_with_env(&vault_root, "/mcp", Some("secret"), &[], &env);
+    let call = |method: &str, path: &str, bearer: Option<&str>, body: Option<&str>| {
+        let mut stream = TcpStream::connect(&session.bind_addr).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        let auth = bearer.map_or_else(String::new, |bearer| {
+            format!("Authorization: Bearer {bearer}\r\n")
+        });
+        let body = body.unwrap_or("");
+        write!(
+            stream,
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            session.bind_addr,
+            body.len()
+        )
+        .unwrap();
+        let mut reader = BufReader::new(stream);
+        let (status, _) = read_http_status_and_headers(&mut reader);
+        let mut rest = String::new();
+        reader.read_to_string(&mut rest).unwrap();
+        (status, rest)
+    };
+
+    let (status, page) = call("GET", "/mcp/hub", None, None);
+    assert_eq!(status, "HTTP/1.1 200 OK");
+    assert!(page.contains("<title>Vulcan Hub</title>"), "{page}");
+
+    // Without a session or token the API only says how to sign in.
+    let (status, me) = call("GET", "/mcp/hub/api/me", None, None);
+    assert_eq!(status, "HTTP/1.1 200 OK");
+    let me: Value = serde_json::from_str(me.trim()).unwrap();
+    assert_eq!(me["signed_in"], false);
+    assert_eq!(me["sign_in"], false);
+    let (status, _) = call("GET", "/mcp/hub/api/topics", None, None);
+    assert!(status.starts_with("HTTP/1.1 401"), "{status}");
+
+    // A bearer acts as its grant.
+    let (status, posted) = call(
+        "POST",
+        "/mcp/hub/api/post",
+        Some("secret"),
+        Some(r#"{"to":"topic:coordination","title":"Review","body":"Who reviews?"}"#),
+    );
+    assert_eq!(status, "HTTP/1.1 200 OK", "{posted}");
+    let posted: Value = serde_json::from_str(posted.trim()).unwrap();
+    let thread = posted["thread"]["id"].as_str().unwrap().to_string();
+    let (status, threads) = call(
+        "GET",
+        "/mcp/hub/api/threads?state=all",
+        Some("secret"),
+        None,
+    );
+    assert_eq!(status, "HTTP/1.1 200 OK");
+    let threads: Value = serde_json::from_str(threads.trim()).unwrap();
+    assert_eq!(threads["threads"][0]["id"], thread.as_str());
+    let (status, page) = call(
+        "GET",
+        &format!("/mcp/hub/api/threads/{thread}"),
+        Some("secret"),
+        None,
+    );
+    assert_eq!(status, "HTTP/1.1 200 OK");
+    let page: Value = serde_json::from_str(page.trim()).unwrap();
+    assert_eq!(page["posts"][0]["body"], "Who reviews?");
+    let (status, me) = call("GET", "/mcp/hub/api/me", Some("secret"), None);
+    assert_eq!(status, "HTTP/1.1 200 OK");
+    let me: Value = serde_json::from_str(me.trim()).unwrap();
+    assert_eq!(me["human"], Value::Null);
+    assert!(me["grant"].as_str().unwrap().starts_with("token@"), "{me}");
+    // The request log and grant list are for operators signed in on the web.
+    let (status, _) = call("GET", "/mcp/hub/api/requests", Some("secret"), None);
+    assert!(status.starts_with("HTTP/1.1 403"), "{status}");
+    let (status, _) = call("GET", "/mcp/hub/api/nope", Some("secret"), None);
+    assert!(status.starts_with("HTTP/1.1 404"), "{status}");
+}
