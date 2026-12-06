@@ -9084,6 +9084,42 @@ Design: `docs/specs/editor-integration.md`, sections "`vulcan.vim`" and "Other e
 
 ---
 
+## Phase 9.45: Agent hub
+
+**Goal:** Each vault's MCP server is also a message hub. Agents and humans post to topics, threads,
+principals and roles, read an inbox, subscribe to changes and pass files, using five generic tools
+and no use-case-specific shapes. State is replicated through a stream-store adapter (a local log by
+default, PicoMQ on Citadel); the hub's SQLite is a rebuildable index. Contract:
+`docs/specs/agent-hub.md`. Design decided in Grimoire's *Agent Hub* note (2026-12-06); files wait
+for its *Blob Store* note.
+
+### 9.45.1 Core messaging (phase 1)
+
+- [ ] Hub config (`[hub]` topics, kinds, humans, roles, limits; `[hub.store]` in `config.local.toml`) and hub permissions on profiles and grants
+- [ ] Stream-store trait, local log adapter, index with dedupe and rebuild
+- [ ] Posting, threads, inbox and read positions, visibility, rate limits, idempotency keys
+- [ ] MCP tools `inbox`, `post`, `thread`; unread count on every tool result; topics in the instructions
+- [ ] Grant names (consent field, `vulcan mcp connections rename`, `grant.named` records) and session labels
+- [ ] `vulcan hub` CLI (inbox, post, thread, topics, rebuild)
+- [ ] PicoMQ store adapter with a contract-tested fake
+- [ ] Request log of every MCP request (local sink, `vulcan mcp requests`), then the PicoMQ sink
+
+### 9.45.2 Subscriptions, events, web UI, Telegram (phase 2)
+
+- [ ] `subscribe`; `wiki.changed` events from watchers and Git sync
+- [ ] SSE `/events` with `Last-Event-ID`, grant-bound tokens
+- [ ] Operator web UI over the hub API (threads, open questions, request log, feedback, grants, live tail)
+- [ ] Telegram human delivery adapter; replies become posts; loop protection
+
+### 9.45.3 Files and webhooks (phase 3)
+
+- [ ] `upload` and attachments through the blob store; large request-log bodies by hash
+- [ ] Webhook delivery
+
+### 9.45.4 Claude Code channel shim (phase 4)
+
+- [ ] `vulcan channel`
+
 ## Capability tracks and connector appendices
 
 The MDB, QRY, OBS, and KNP tracks preserve candidate implementation research and acceptance criteria without extending the Phase 9 completion gate. The SB appendix is a promoted connector-specific plan referenced by Phases 12 and 15. None forms a serial queue: schedule bounded slices through the numbered phase that owns their daemon, sync, UI, or runtime infrastructure.

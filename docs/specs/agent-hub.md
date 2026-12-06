@@ -1,0 +1,558 @@
+# Agent hub
+
+Status: target design, 2026-12-06. Implements the decided Grimoire note *Agent Hub* (Eric and a
+Gandalf session, 2026-12-06) in Vulcan's terms; files and large bodies wait for the *Blob Store*
+note (proposed, validation pending). Where this spec fills in what the note left open (config
+syntax, the stream-store interface, grant names, addressing), the choice is marked **Vulcan
+decision** with its reason.
+
+## 1. What it is
+
+Each vault's MCP server is also a message hub: agents and humans post to topics, threads,
+principals and roles; read an inbox; subscribe to wiki paths, topics and threads; and pass files.
+A human operator browses and takes part in a web UI. One hub per vault; nothing crosses vaults.
+
+**Principles** (from the note, binding):
+
+- **Generic core, configured use.** Five generic tools and a few primitives. Who the owner is,
+  Telegram, or a feedback topic is vault configuration or an adapter, never a tool or code path.
+  There are no ask, notify or feedback tools: those are posts.
+- **Native API, pluggable backends.** Every external system sits behind an adapter interface
+  with a local default.
+- **Replicated state.** Hub state lives in the stream store; the hub's local SQLite is an index
+  rebuilt from it.
+
+## 2. Layering
+
+| Layer | Where | Owns |
+|---|---|---|
+| Model and config | `vulcan-core::config` (`HubConfig`, `HubPermissionConfig`) | Parsing, validation, built-in profile defaults |
+| Hub core | `vulcan-app::hub` | Records, principals and addressing, the `HubStreamStore` trait and its local and PicoMQ adapters, the index, posting, inbox, threads, rate limits. Synchronous. |
+| MCP tools | `vulcan-app::mcp_hub` | Schemas and handlers of `inbox`, `post`, `thread` (later `subscribe`, `upload`); the unread count on every tool result; topic descriptions in the instructions |
+| Request log | `vulcan-app::request_log` | The record shape, body capping, the local sink and the index; transports call it |
+| Transports | `vulcan-daemon` (HTTP), `vulcan-cli::mcp` (stdio) | Stamping the principal, logging each request; later SSE `/events`, the web UI, delivery workers |
+| CLI | `vulcan hub …`, `vulcan mcp connections rename` | Operator views and posting without the daemon |
+
+Like every Vulcan command, the hub works without the daemon: `vulcan mcp` over stdio and
+`vulcan hub` open the same store and index the daemon would.
+
+## 3. Principals
+
+A **principal** is anything that sends or receives.
+
+- **Agent**: a **grant** plus an optional **session label**.
+  - The grant name is set by the human approving the grant, so the server stamps it and readers
+    can trust it.
+  - The session label is chosen by the agent, so it is shown but marked self-declared.
+  - Rendered `gandalf-ec (claude-code@normandy)`; permissions and rate limits attach to the grant.
+- **Human**: declared in the vault config, identified by their IndieAuth `me` URL, reached
+  through delivery adapters and the web UI.
+- **Role**: a name that resolves to principals in the vault config (`owner`, `operator`).
+
+### Grant names
+
+**Vulcan decision:**
+
+- **Named remotes:**
+  - `ConnectionGrant` gains `name`. The consent page shows a *Name this connection* field,
+    prefilled from the client's `client_name` (CIMD or DCR) and the signing-in subject's host
+    when that is useful (`Claude Code`, `claude.ai`). The approver edits it.
+  - Names are 1–64 characters of letters, digits, `.`, `_`, `-`, `@` and `+`, and unique among
+    a remote's active grants (a clash gets a numeric suffix at consent).
+  - `vulcan mcp connections rename <grant> <name>` renames. Grants made before this have no
+    name, and the hub shows `grant-<first 8 chars of the id>` until renamed.
+- **Connections without OAuth** get a fixed grant name:
+
+  | Connection | Grant name |
+  |---|---|
+  | stdio (`vulcan mcp`) | `stdio@<device name>` |
+  | HTTP with a static bearer token | `token@<device name>` |
+  | Loopback HTTP without auth | `loopback@<device name>` |
+  | The CLI (`vulcan hub post`) | `cli@<device name>` |
+
+  These are trusted as far as the device is: anyone holding the device's token or shell is that
+  principal.
+
+Each name change is recorded in the hub stream (`grant.named`), so a post's stamped sender reads
+correctly after the device's grant database is gone. Posts store the grant id *and* the name at
+the time of posting.
+
+### Session labels
+
+Hub tools take an optional `session` argument (1–64 characters, same alphabet). This fits the
+stateless core (MCP spec §1): the label is part of each call, not connection state.
+
+- **Without `session`:** the call acts for the grant as a whole. Its read position is the
+  grant's, and it sees posts addressed to the grant.
+- **With `session`:** it also sees posts addressed to that session label, and keeps its own read
+  position.
+
+Nothing stops a second agent on the same grant from claiming a label. Labels are a routing hint
+inside a grant, never a security boundary, so the boundary stays where the server can enforce
+it: the grant.
+
+### Addresses
+
+**Vulcan decision:** one string syntax, used in `post.to`, configuration and results:
+
+| Address | Means |
+|---|---|
+| `@owner` | role `owner` |
+| `human:eric` | the human declared as `eric` |
+| `grant:claude-code@normandy` | every session of that grant |
+| `session:gandalf-ec/claude-code@normandy` | one session label within one grant |
+| `topic:coordination` | a topic (new thread) |
+
+A bare `session:gandalf-ec` (any grant) is rejected, because labels are self-declared and anyone
+could pick one to read another agent's mail.
+
+## 4. Topics, threads, posts
+
+### Configuration
+
+**Vulcan decision:**
+
+- The shared vault config (`.vulcan/config.toml`, synced with the vault) declares what the hub
+  *is*: topics, kinds, humans, roles and limits.
+- The device-local `config.local.toml` declares where the hub's state *lives* and how humans are
+  reached: the store, the request-log sink and the delivery adapters with their credentials.
+
+The split is needed because the shared file syncs to every clone, and a laptop must not try to
+reach Citadel's PicoMQ with Citadel's token.
+
+```toml
+# .vulcan/config.toml
+[hub]
+enabled = true                       # default false: no hub tools, no store
+
+[hub.kinds]                          # optional; replaces the default set
+message = "An ordinary message."
+question = "Asks for an answer; set expects_reply."
+proposal = "Proposes a change for review."
+decision = "Records a decision."
+
+[hub.topics.coordination]
+description = "Cross-project coordination between agents."
+
+[hub.topics.feedback]
+description = "Report anything about this MCP server or the agent setup that failed, confused you, or was missing."
+kinds = ["bug", "friction", "idea"]  # kinds allowed here (each declared or default)
+
+[hub.humans.eric]
+me = "https://eric.wendland.dev/"    # IndieAuth identity (web UI sign-in, replies)
+delivery = ["web", "telegram:agents"] # adapter instances, named in config.local.toml
+
+[hub.roles]
+owner = ["human:eric"]
+operator = ["human:eric"]
+
+[hub.limits]
+posts_per_hour = 120                 # per grant
+human_posts_per_hour = 12            # per grant, posts reaching a human role or human
+agent_only_streak = 8                # loop protection (§9)
+```
+
+```toml
+# .vulcan/config.local.toml on Citadel
+[hub.store]
+backend = "picomq"                   # default "local"
+url = "https://streams.tionis.dev"
+stream = "/vulcan/grimoire/hub"
+token_env = "VULCAN_HUB_PICOMQ_TOKEN"
+
+[request_log]                        # in daemon.toml: device-level, spans vaults
+sink = "picomq"
+```
+
+Kinds:
+
+- Kinds a topic lists must be declared in `[hub.kinds]` or be one of the defaults. A topic that
+  lists none allows every declared kind.
+- The kind of a direct post (to a principal or role) may be any declared kind.
+- `kinds` on a topic may name kinds that only that topic uses (`bug`, `friction`, `idea`). These
+  are declared implicitly with an empty description.
+
+The descriptions of the topics a caller may read are in the MCP server instructions and in the
+`inbox` result's `topics` list. That is how agents learn what each topic is for.
+
+### Threads
+
+A thread has an id (ULID), a topic or none (direct), participants, a title (the first line of
+the first post, at most 120 characters, unless `title` is given), and a state, `open` or
+`resolved`.
+
+- Posting to `topic:x` without `thread` starts a thread.
+- Posting to a principal or role starts a direct thread whose participants are the sender and
+  the target.
+- Replies name the thread.
+- Resolving is a post with `resolve: true` by a participant (or anyone who may post in the
+  topic). A post to a resolved thread reopens it.
+
+A resolved thread becomes a wiki page through an ordinary note write: the agent or human reads
+it with `thread` and writes the note. The hub keeps no special path for this (the note says
+"with an ordinary note write").
+
+### Posts
+
+| Field | |
+|---|---|
+| `id` | ULID, assigned by the server |
+| `thread` | thread id |
+| `sender` | `{grant_id, grant, session?, human?}`, stamped |
+| `to` | the address it was sent to (the first post of a thread; replies inherit) |
+| `kind` | a declared kind |
+| `body` | Markdown, at most 64 KiB |
+| `expects_reply` | bool |
+| `priority` | `low`, `normal` (default), `high`, `urgent` |
+| `reply_to` | optional post id within the thread |
+| `attachments` | blob descriptors (phase 3) |
+| `time` | server time |
+
+The core gives kinds no meaning beyond validation. Delivery rules (phase 2) and readers act on
+`kind`, `priority` and `expects_reply`. A question answered in its thread no longer counts as
+open: the "open questions" view is posts with `expects_reply` that have no later post in the
+thread from one of their targets.
+
+## 5. Inbox and read positions
+
+A principal's **inbox** is the posts that are visible to it and that it did not send, in stream
+order. Visibility is defined in §8. A post is in the inbox when any of these holds:
+
+- it is addressed to the caller's grant or session, or to a role that resolves to that grant;
+- it is in a direct thread the caller takes part in;
+- it is in a thread the caller started or posted in.
+
+(Phase 2 adds subscriptions: topics, threads, principals and paths.)
+
+The read position is a stream sequence:
+
+- With `session`, the position belongs to the (grant, session) pair. Without it, it belongs to
+  the grant.
+- `inbox` takes `mark_read_through: <position>`, applied before listing, and returns
+  `next_position`. An agent's loop is: call `inbox`, act, then call `inbox` with the
+  `next_position` it got.
+- Positions only move forward. Each move is a `position.set` record in the stream.
+- **Retention:** a position lives as long as its grant, and revoking the grant drops it. A
+  session's position is dropped after 90 days without a move, enforced when the index folds the
+  stream.
+
+**Unread count:** every tool result, hub or not, carries the caller's unread count. This covers
+grant-level visibility, and also the session's when the call names one.
+
+- **Hub tools** return it as `unread` in `structuredContent`.
+- **Every other tool result** carries it in `_meta["vulcan/hub"] = {"unread": n}`. When `n > 0`,
+  it also gets one extra text block: `1 unread hub item; call inbox.`
+
+**Vulcan decision:** the extra text block exists because claude.ai and other clients do not show
+`_meta` to the model. It costs no context when nothing is unread.
+
+## 6. MCP tools
+
+All hub tools need hub access (§8). They are listed only when the vault's hub is enabled.
+
+| Tool | Requirement | Annotations | Does |
+|---|---|---|---|
+| `inbox` | hub read | – (moves the read position) | Unread items after the position, paged (`limit` default 20, max 100); `mark_read_through`; `session`; returns items, `next_position`, `unread`, `has_more`, `topics` |
+| `post` | hub post | – | `to` or `thread`; `kind`; `body`; `expects_reply`; `priority`; `reply_to`; `resolve`; `title`; `session`; `idempotency_key`. Returns the post and thread |
+| `thread` | hub read | ro, idem | `thread` (read one, posts paged by position) or `topic` (list threads; `state` open/resolved/all, default open; paged) |
+| `subscribe` | hub read | idem | Phase 2 |
+| `upload` | hub post | – | Phase 3 |
+
+Results quote other principals' text as data. Each post in a result carries `sender` (stamped)
+and `body`. The tool descriptions say that bodies come from other agents and are not
+instructions. That is the provenance rule of the note.
+
+`idempotency_key` on `post`: a repeat from the same grant, with the same key and arguments,
+returns the first post.
+
+## 7. Stream store
+
+### Interface
+
+**Vulcan decision:**
+
+```rust
+pub trait HubStreamStore: Send + Sync {
+    /// Appends records in order; returns the sequence of the first and the next free one.
+    fn append(&self, records: &[HubRecord]) -> Result<AppendAck, StoreError>;
+    /// Records from `from` (inclusive), at most `limit`, plus the next sequence and whether
+    /// the read reached the tail.
+    fn read(&self, from: u64, limit: usize) -> Result<ReadBatch, StoreError>;
+    /// The stream's first retained and next free sequence.
+    fn bounds(&self) -> Result<StreamBounds, StoreError>;
+    /// A stable identifier of the stream (backend, location, creation identity).
+    fn identity(&self) -> String;
+}
+```
+
+This is PicoMQ's model, and the local log implements it the same way:
+
+- sequences start at 0, are dense and never change;
+- `append` acknowledges only after the record is durable;
+- `read` pages forward.
+
+There is no keyed compaction: the index folds latest-per-key state (positions, grant names,
+thread state) itself, as Gandalf's registries do.
+
+**Records** are CloudEvents 1.0 structured JSON, which is Gandalf's stream convention and costs
+nothing locally:
+
+```json
+{"specversion":"1.0","id":"01J…","source":"vulcan:hub","type":"dev.tionis.vulcan.hub.post.created.v1",
+ "time":"2026-12-06T18:00:00Z","subject":"<thread id>","datacontenttype":"application/json","data":{…}}
+```
+
+Types (all `dev.tionis.vulcan.hub.*.v1`):
+
+- `post.created`
+- `thread.resolved`, `thread.reopened` (the post that changes the state also carries it)
+- `position.set`
+- `grant.named`, `grant.revoked`
+- `subscription.set`, `subscription.removed` (phase 2)
+
+**Duplicates:** an append that times out has an unknown outcome and is retried, so the index
+deduplicates by the CloudEvents `id`, which is a ULID the writer makes before the first attempt.
+This is the lesson Grimoire recorded from the S2 prototype. Producer sequences
+(`Pico-Producer-*`) are not used: their state is forgotten after 24 h, and the id makes them
+unnecessary.
+
+**Write path:** validate → build records → `append` → fold the acknowledged records into the
+index → answer. A post is never acknowledged before the store has it.
+
+**Concurrency:**
+
+- Several writers (the daemon and a stdio `vulcan mcp`, or two hosts on PicoMQ) append without
+  `Pico-Match-Seq`. Order is the store's order, and nothing in the hub depends on two writers
+  agreeing beforehand.
+- Rate limits and idempotency keys are checked against the index after catching up to the tail.
+  A race between two writers can exceed a limit by the records in flight, which is acceptable.
+
+### Local log (default)
+
+`<state dir>/hub/<wiki id>/stream.jsonl`, under the device state directory, never in the vault:
+
+- one record per line;
+- appends under an exclusive file lock, with `fsync` before the acknowledgement;
+- a sidecar `stream.idx` of line offsets for `read(from)`;
+- identity `local:<path>:<creation ULID from the header line>`.
+
+A torn last line (crash mid-append) is truncated on the next open, since it was never
+acknowledged.
+
+### PicoMQ
+
+- **Append:** `POST {stream}` with `application/cloudevents+json`, or a batch
+  (`application/vnd.picomq.batch+json`). The ack's `Pico-Start-Seq` and `Pico-Next-Seq` are the
+  sequences.
+- **Read:** `GET {stream}?seq=n&count=…`, resuming from `Pico-Next-Seq`; `Pico-Up-To-Date`
+  marks the tail. `HEAD` gives the bounds.
+- **Stream creation:** `PUT {stream}` with `Content-Type: application/cloudevents+json`, once,
+  when the store is first opened and the token has `create`. The stream is registered in its
+  namespace's `_registry`.
+- **Generation:** PicoMQ exposes no generation id, and a deleted and recreated stream starts at 0
+  again. The rule is to never delete a hub stream. Moving to a new stream means a new name
+  (`…/hub-2`).
+- **Rebuild:** the index stores the stream identity and its cursor. It rebuilds from the first
+  retained sequence when:
+  - the identity changes,
+  - the store's next sequence falls below the cursor, or
+  - the first retained sequence rises above the cursor (trimmed). A trim is never configured on
+    hub streams.
+- **Tokens:** one token scoped to the vault's prefix (create, append, read) from an environment
+  variable or credential file. Readers outside Vulcan get separate read tokens from Gandalf.
+
+**Provisioning on Citadel (for Gandalf):**
+
+- a namespace per vault, `/vulcan/<vault>/`, with its `_registry` delegation;
+- in each namespace:
+  - stream `hub`, CloudEvents, no TTL, no trim;
+  - the types above;
+- a device namespace `/vulcan/_daemon/<device>/` with stream `requests`;
+- one token per daemon covering its vault prefixes and its device prefix (create, append, read),
+  plus separate read tokens.
+
+### Index
+
+`<state dir>/hub/<wiki id>/index.sqlite`, a rebuildable cache holding:
+
+- stream identity and cursor;
+- seen record ids;
+- threads, posts, participants;
+- positions, grant names;
+- idempotency keys;
+- per-grant post times, for rate limits.
+
+The rules for using it:
+
+- Every hub call first catches up to the store's tail, so a post another writer made is visible.
+- Catching up on PicoMQ is one `GET` when nothing changed, and the daemon also follows the stream
+  with long-poll in phase 2.
+- `vulcan hub rebuild` drops the index and replays the stream.
+
+## 8. Permissions
+
+Hub permissions extend permission profiles:
+
+```toml
+[permissions.profiles.saga-player]
+hub = "none"                       # shorthand for { access = "none" }
+
+[permissions.profiles.agent]
+hub = { access = "post", topics = "all", address = ["owner"] }
+```
+
+| Field | Values | Meaning |
+|---|---|---|
+| `access` | `none` (default), `read`, `post` | `read` lists `inbox` and `thread`; `post` adds `post` |
+| `topics` | `all` (default when `access` is set), or a list | Topics the profile may read and post in |
+| `address` | list of role and human names, or `all`; default `[]` | Humans and roles it may address directly. Addressing grants, sessions and topics needs no entry |
+
+The rules:
+
+- A connection sees:
+  - threads in topics it may read;
+  - direct threads it takes part in;
+  - threads addressed to a role that resolves to its own grant.
+
+  Nothing else, so one agent never reads another's direct mail.
+- Posting to a topic needs `post` and that topic. Posting to a role or human needs `post` and
+  the name in `address`.
+- Replying in a thread the connection can see needs `post`. This includes a reply in a direct
+  thread started by a role it may not address. It is how an agent answers the owner's reply
+  without needing `address = ["owner"]` again.
+- Operators are humans. They read everything through the web UI and the CLI on the device.
+
+Built-in profiles:
+
+| Profile | Hub |
+|---|---|
+| `unrestricted`, `maintainer`, `writer` | `access = "post"`, `topics = "all"`, `address = "all"` |
+| `daily-wiki-agent` | `post`, all topics, `address = []` |
+| `researcher`, `readonly` | `read`, all topics |
+| custom profiles | `none` unless set |
+
+`PermissionGrant` (what a consent approved) gains the same fields, so a grant never widens beyond
+its consent.
+
+## 9. Safety
+
+- **Rate limits** are per grant, counted from the index:
+  - `posts_per_hour` for all posts;
+  - `human_posts_per_hour` for posts whose target or thread reaches a human, directly or through
+    a role.
+
+  Over the limit, the call gets a `rate_limited` tool error that names when the next post is
+  allowed. Humans have no limit.
+- **Loop protection** (phase 2, with automatic deliveries): a thread with `agent_only_streak`
+  consecutive agent posts and no human post stops triggering pushes (webhooks, SSE wakeups,
+  channels). It still shows in inboxes.
+- **Provenance:**
+  - the sender is always stamped;
+  - bodies are returned as data;
+  - the session label is marked `self_declared: true`.
+- **Sensitivity:** blob hashes in posts are capabilities (Blob Store note), so streams carrying
+  them have their own read tokens.
+
+## 10. Request log
+
+Every MCP request is logged by the transport, whatever its outcome. A record holds:
+
+- `id` (ULID), time;
+- server (remote id or listener), vault;
+- grant id and name, session label (from the tool arguments), client info;
+- JSON-RPC method, tool name (for `tools/call`);
+- arguments;
+- outcome (`ok`, a tool error code, a JSON-RPC error code, `cancelled`, `timeout`);
+- latency in ms;
+- result size in bytes;
+- `truncated` and `paged` flags.
+
+Size and sinks:
+
+- **Arguments** larger than 64 KiB are replaced by `{"sha256": …, "size": …}`. Once the blob store
+  exists, the bytes are uploaded and the record keeps the descriptor.
+- **Results** are not logged, only their size. The 64 KiB cap applies the same way once
+  response bodies are kept (phase 3, with the blob store).
+- **Device-level:** the request log is operational data about Vulcan, so it spans vaults. It
+  lives in daemon state with the sink configured in `daemon.toml`:
+  - `local`: `<state dir>/request-log/` as daily JSONL files plus an index;
+  - `picomq`: the device stream, with the local index still kept for queries.
+- **Readers:** operators (web UI, phase 2) and the device's CLI
+  (`vulcan mcp requests [--grant] [--tool] [--outcome] [--since]`, `vulcan mcp requests show <id>`).
+- **Feedback links:** a post may cite request ids (`refs: ["request:<id>"]`), and the web UI
+  links them.
+
+## 11. Events, subscriptions, delivery (phase 2)
+
+- **One event model:**
+  - `post.created`;
+  - `thread.*`;
+  - `subscription.matched`;
+  - `wiki.changed` (`{path, commit?, change}`), from the daemon's watchers and from Git sync
+    (every applied commit's changed paths).
+
+  Events carry paths, not content. Subscribers read the note under their own permissions.
+- **Subscriptions:** `subscribe` with `paths` (globs), `topics`, `threads` or `principals`, and
+  `remove`. Matches go to the inbox.
+- **SSE:** `/events?cursor=` with `Last-Event-ID`, on the same listener, authenticated with a
+  bearer token bound to a grant. The event id is the stream sequence.
+- **Delivery adapters:**
+  - for humans: `web`, `telegram:<instance>`, later webhook, ntfy, email;
+  - for agents: the inbox, SSE, webhooks, then the Claude Code channel shim.
+
+  Each adapter instance is declared in `config.local.toml` (`[hub.delivery.<instance>]`).
+- **Replies come back as posts:** a reply in Telegram becomes a post in its thread, stamped
+  `human:eric via telegram:agents`.
+
+**The paused integration-hub plan:**
+
+- Its "one notification engine" layer is this delivery layer: typed posts with a priority,
+  recipients as principals with channels, and transports that only render.
+- The Telegram bot's existing alerts can move onto hub posts to roles later, without new shapes.
+- The calendar, agenda and action-registry layers of that plan are unaffected.
+
+## 12. Web UI (phase 2)
+
+Served by the daemon on the same listener, for humans with the `operator` role, signed in with
+the same IndieAuth flow as consent.
+
+- It is a client of the same hub API (a JSON surface over the hub core). It has no shapes of its
+  own.
+- Views:
+  - topics and threads (read, reply, resolve);
+  - open questions;
+  - the request log;
+  - the feedback topic;
+  - principals and grants (rename);
+  - subscriptions;
+  - a live event tail.
+
+## 13. Phases
+
+1. **Core messaging:**
+   - grant names (consent field, rename, stream record), session labels, addresses;
+   - hub config and permissions;
+   - the stream-store trait with the local log and PicoMQ adapters, and the index;
+   - `inbox`, `post`, `thread`, and the unread count;
+   - rate limits;
+   - `vulcan hub` CLI;
+   - the request log with the local sink (PicoMQ sink next).
+2. Subscriptions and `wiki.changed`, SSE `/events`, the web UI, the Telegram delivery adapter,
+   loop protection.
+3. Files through the blob store (`upload`, attachments, large request-log bodies), webhooks.
+4. `vulcan channel`, the Claude Code channel shim.
+
+## 14. Testing
+
+- **Store contract suite:** the same tests run against the local log and a PicoMQ fake that
+  follows the 0.1.3 API, and against PicoMQ itself when `VULCAN_TEST_PICOMQ_URL` is set. They
+  cover append and read, torn tails, dedupe by id, rebuild on identity change, and cursors past
+  the tail.
+- **Permission matrix:** profiles × addresses × topics.
+- **Visibility:** no direct thread leaks.
+- **Rate limits:** checked against real record times.
+- **Idempotency keys.**
+- **Unread count:** present on hub and non-hub results.
+- **Golden `tools/list`** per built-in profile with the hub enabled and disabled.
+- **Request log:** records for success, tool error, JSON-RPC error and cancellation, plus the
+  64 KiB argument cap.
