@@ -546,6 +546,10 @@ fn run_incremental_scan(
         .as_ref()
         .err()
         .map_or_default(|error| vec![bounded_error(error)]);
+    if result.is_ok() {
+        // Path subscriptions in the vault's hub; never fails the scan.
+        let _ = vulcan_app::hub::record_vault_changes(&paths, changed_paths.iter().cloned(), None);
+    }
     let event = PostScanEvent::new(generation, changed_paths, errors.clone())
         .map_err(|error| error.to_string())?;
     let completion = ScanCompletion {

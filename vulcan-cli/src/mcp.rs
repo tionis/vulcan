@@ -1299,6 +1299,15 @@ impl vulcan_daemon::mcp_execution::McpRequestCore for McpServerCore {
         self.inner.paths()
     }
 
+    fn hub_feed(
+        &self,
+        session: Option<&str>,
+        after: Option<u64>,
+        limit: usize,
+    ) -> Option<Result<vulcan_app::hub::FeedPage, vulcan_app::hub::HubError>> {
+        self.inner.hub_feed(session, after, limit)
+    }
+
     fn permission_grant(&self) -> vulcan_core::PermissionGrant {
         self.inner.selection().grant.clone()
     }

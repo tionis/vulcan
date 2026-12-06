@@ -215,6 +215,22 @@ impl<C: McpRequestCore> McpHttpRouteHandler for McpHttpDriver<'_, C> {
         handle_mcp_http_delete(self, request, authority)
     }
 
+    fn hub_events(
+        &self,
+        request: &McpHttpRequest,
+        authority: &Self::Authority,
+        stream: &mut McpHttpConnection,
+    ) -> io::Result<()> {
+        handle_hub_events(
+            self,
+            request,
+            authority,
+            stream,
+            HUB_EVENTS_POLL_INTERVAL,
+            LISTEN_KEEPALIVE_INTERVAL,
+        )
+    }
+
     fn post_with_progress(
         &self,
         request: &McpHttpRequest,
@@ -472,6 +488,125 @@ pub fn handle_mcp_http_post_with_progress<C: McpRequestCore>(
         Ok(message) => write_mcp_http_sse_event(stream, &message),
         Err(_) => Ok(()),
     }
+}
+
+/// How often a hub event stream looks for new items.
+const HUB_EVENTS_POLL_INTERVAL: Duration = Duration::from_secs(1);
+/// Most hub events read per poll.
+const HUB_EVENTS_BATCH: usize = 100;
+
+/// `GET <endpoint>/events`: the bearer grant's hub inbox items as server-sent
+/// events, each with the stream sequence as its id, so a client resumes with
+/// `Last-Event-ID` (or `?cursor=`). Without either it starts at the hub's
+/// end. `?session=<label>` reads as that session. It runs until the client
+/// leaves or the grant stops being valid, when it ends with a `closed`
+/// event.
+pub fn handle_hub_events<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    request: &McpHttpRequest,
+    authority: &McpSessionAuthority,
+    stream: &mut McpHttpConnection,
+    poll_interval: Duration,
+    keepalive_interval: Duration,
+) -> io::Result<()> {
+    let mut cursor: Option<u64> = None;
+    let mut session: Option<String> = None;
+    for (key, value) in url::form_urlencoded::parse(request.query.as_bytes()) {
+        match key.as_ref() {
+            "cursor" => cursor = value.parse().ok(),
+            "session" => session = Some(value.into_owned()),
+            _ => {}
+        }
+    }
+    if let Some(last) = request.headers.get("last-event-id") {
+        if let Ok(last) = last.trim().parse() {
+            cursor = Some(last);
+        }
+    }
+    let mut core = match create_mcp_http_core(context, authority) {
+        Ok(core) => core,
+        Err(response) => return stream.respond(response),
+    };
+    let fetch =
+        |core: &C, cursor: Option<u64>| core.hub_feed(session.as_deref(), cursor, HUB_EVENTS_BATCH);
+    let mut page = match fetch(&core, cursor) {
+        None => {
+            return stream.respond(mcp_http_json_error_response(
+                404,
+                "this vault has no hub",
+                Value::Null,
+            ))
+        }
+        Some(Err(error)) => {
+            let status = match error.code() {
+                "permission_denied" => 403,
+                "invalid_argument" => 400,
+                _ => 500,
+            };
+            return stream.respond(mcp_http_json_error_response(
+                status,
+                error.to_string(),
+                Value::Null,
+            ));
+        }
+        Some(Ok(page)) => page,
+    };
+    stream.start_event_stream()?;
+    let mut quiet = Duration::ZERO;
+    loop {
+        for event in &page.events {
+            write_hub_sse_event(stream, event)?;
+        }
+        let sent = !page.events.is_empty();
+        let more = page.has_more;
+        cursor = Some(page.next);
+        if !more {
+            thread::sleep(poll_interval);
+            quiet = if sent {
+                Duration::ZERO
+            } else {
+                quiet + poll_interval
+            };
+            let valid = authenticate_mcp_http_request(context, request)
+                .is_ok_and(|current| authority.matches(&current))
+                && core.attenuate_profile().is_ok();
+            if !valid {
+                return write_hub_sse_closed(stream, "the connection's grant is no longer valid");
+            }
+            if quiet >= keepalive_interval {
+                write_mcp_http_sse_keepalive(stream)?;
+                quiet = Duration::ZERO;
+            }
+        }
+        page = match fetch(&core, cursor) {
+            Some(Ok(page)) => page,
+            Some(Err(error)) => return write_hub_sse_closed(stream, &error.to_string()),
+            None => return write_hub_sse_closed(stream, "the vault's hub was disabled"),
+        };
+    }
+}
+
+fn write_hub_sse_event(
+    stream: &mut impl io::Write,
+    event: &vulcan_app::hub::FeedEvent,
+) -> io::Result<()> {
+    let data = serde_json::to_string(&event.data).map_err(io::Error::other)?;
+    // One frame, one write: each write is a chunk of its own.
+    let frame = format!(
+        "id: {}\nevent: {}\ndata: {data}\n\n",
+        event.position, event.kind
+    );
+    stream.write_all(frame.as_bytes())?;
+    stream.flush()
+}
+
+fn write_hub_sse_closed(stream: &mut impl io::Write, reason: &str) -> io::Result<()> {
+    let frame = format!(
+        "event: closed\ndata: {}\n\n",
+        serde_json::json!({ "reason": reason })
+    );
+    stream.write_all(frame.as_bytes())?;
+    stream.flush()
 }
 
 /// How often a subscription stream looks for list changes.

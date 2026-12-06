@@ -16255,6 +16255,101 @@
             "name": "rebuild",
             "options": [],
             "subcommands": []
+          },
+          {
+            "about": "Choose what else reaches your inbox, or list your subscriptions",
+            "name": "subscribe",
+            "options": [
+              {
+                "help": "Act as this person, declared in `[hub.humans]`, instead of as `cli@<device>`",
+                "id": "as_human",
+                "long": "as-human",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "Act as this session of `cli@<device>`",
+                "id": "session",
+                "long": "session",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "LABEL"
+                ]
+              },
+              {
+                "help": "Replace this subscription instead of adding one",
+                "id": "id",
+                "long": "id",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "ID"
+                ]
+              },
+              {
+                "help": "Vault path glob whose changes reach your inbox",
+                "id": "paths",
+                "long": "path",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "GLOB"
+                ]
+              },
+              {
+                "help": "Topic whose every post reaches your inbox",
+                "id": "topics",
+                "long": "topic",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "TOPIC"
+                ]
+              },
+              {
+                "help": "Thread whose every post reaches your inbox",
+                "id": "threads",
+                "long": "thread",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "ID"
+                ]
+              },
+              {
+                "help": "Sender (`grant:`, `session:`, `human:`) whose posts reach your inbox",
+                "id": "principals",
+                "long": "principal",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "ADDRESS"
+                ]
+              },
+              {
+                "help": "Drop this subscription",
+                "id": "remove",
+                "long": "remove",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "ID"
+                ]
+              }
+            ],
+            "subcommands": []
           }
         ]
       },

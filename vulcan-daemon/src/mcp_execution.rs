@@ -52,11 +52,29 @@ pub trait McpRequestCore: Clone + Send + 'static {
     fn set_cancellation(&mut self, _cancellation: Option<ExecutionCancellationToken>) {}
     /// Render with what the host keeps for its vault.
     fn retain_renders(&mut self, _renders: Arc<RetainedRenders>) {}
+    /// This connection's hub feed after `after` (from the hub's end when
+    /// `None`); `None` when the core or the vault has no hub.
+    fn hub_feed(
+        &self,
+        _session: Option<&str>,
+        _after: Option<u64>,
+        _limit: usize,
+    ) -> Option<Result<vulcan_app::hub::FeedPage, vulcan_app::hub::HubError>> {
+        None
+    }
 }
 
 impl McpRequestCore for McpProtocolCore {
     fn vault_paths(&self) -> &VaultPaths {
         self.paths()
+    }
+    fn hub_feed(
+        &self,
+        session: Option<&str>,
+        after: Option<u64>,
+        limit: usize,
+    ) -> Option<Result<vulcan_app::hub::FeedPage, vulcan_app::hub::HubError>> {
+        McpProtocolCore::hub_feed(self, session, after, limit)
     }
     fn permission_grant(&self) -> PermissionGrant {
         self.selection().grant.clone()

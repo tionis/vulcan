@@ -1,4 +1,4 @@
-//! The agent hub's MCP tools (`inbox`, `post`, `thread`), the unread count
+//! The agent hub's MCP tools (`inbox`, `post`, `thread`, `subscribe`), the unread count
 //! every tool result carries, and the hub's part of the server instructions.
 //!
 //! Hub tools are listed beside the catalog, like transport tools: only when
@@ -19,7 +19,7 @@ use crate::mcp_authority::McpClientAttribution;
 use crate::mcp_catalog::McpToolAnnotations;
 use crate::mcp_protocol::{McpMethodError, McpToolErrorCode};
 
-pub const HUB_TOOL_NAMES: &[&str] = &["inbox", "post", "thread"];
+pub const HUB_TOOL_NAMES: &[&str] = &["inbox", "post", "thread", "subscribe"];
 
 /// The `_meta` key carrying the unread count on every tool result.
 pub const HUB_META_KEY: &str = "vulcan/hub";
@@ -78,6 +78,20 @@ const HUB_TOOLS: &[HubTool] = &[
         },
         input_schema: thread_input_schema,
         output_schema: thread_output_schema,
+    },
+    HubTool {
+        name: "subscribe",
+        title: "Subscribe in Hub",
+        description: "Choose what else reaches your inbox: every post in topics or threads, posts by principals (`grant:<name>`, `session:<label>/<grant>`, `human:<name>`), or changes to vault paths (globs such as `Projects/**/*.md`; events carry paths, read the notes yourself). Give `id` to replace a subscription, `remove` to drop one, nothing to list them.",
+        access: HubAccess::Read,
+        annotations: McpToolAnnotations {
+            read_only_hint: false,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        },
+        input_schema: subscribe_input_schema,
+        output_schema: subscribe_output_schema,
     },
 ];
 
@@ -164,6 +178,7 @@ pub fn hub_caller(
         session,
         human: None,
         access: HubGrant::from_config(&profile.hub),
+        read_paths: Some(vulcan_core::PathPermission::from_config(&profile.read)),
     }
 }
 
@@ -238,59 +253,116 @@ fn call(
             value["unread"] = json!(hub.unread(&caller, now).map_err(hub_error)?);
             value
         }
-        "thread" => {
-            let args: ThreadArgs = parse(arguments)?;
+        "thread" => thread_call(&hub, profile, client, arguments, now)?,
+        "subscribe" => {
+            let args: SubscribeArgs = parse(arguments)?;
             let caller = hub_caller(profile, client, args.session.clone());
-            let limit = args.limit.unwrap_or(DEFAULT_PAGE);
-            let mut value = match (&args.thread, &args.topic) {
-                (Some(_), Some(_)) => {
-                    return Err(McpMethodError::invalid_argument(
-                        "give `thread` to read one thread, or `topic` (or neither) to list threads, not both",
-                        Some("topic".to_string()),
-                    ))
-                }
-                (Some(thread), None) => {
-                    if args.before.is_some() || args.state.is_some() {
-                        return Err(McpMethodError::invalid_argument(
-                            "`before` and `state` list threads; reading one thread pages with `after`",
-                            Some("before".to_string()),
-                        ));
-                    }
-                    to_value(
-                        &hub.thread(&caller, thread, args.after, limit, now)
-                            .map_err(hub_error)?,
-                    )?
-                }
-                (None, topic) => {
-                    if args.after.is_some() {
-                        return Err(McpMethodError::invalid_argument(
-                            "`after` pages one thread's posts; give `thread`, or use `before` to page a thread list",
-                            Some("after".to_string()),
-                        ));
-                    }
-                    let state = match args.state.as_deref() {
-                        None | Some("open") => ThreadStateFilter::Open,
-                        Some("resolved") => ThreadStateFilter::Resolved,
-                        Some("all") => ThreadStateFilter::All,
-                        Some(other) => {
-                            return Err(McpMethodError::invalid_argument(
-                                format!("unknown state `{other}`; use open, resolved or all"),
-                                Some("state".to_string()),
-                            ))
-                        }
-                    };
-                    to_value(
-                        &hub.threads(&caller, topic.as_deref(), state, args.before, limit, now)
-                            .map_err(hub_error)?,
-                    )?
-                }
+            let request = crate::hub::SubscribeRequest {
+                id: args.id,
+                paths: args.paths,
+                topics: args.topics,
+                threads: args.threads,
+                principals: args.principals,
+                remove: args.remove,
             };
+            let mut value = to_value(&hub.subscribe(&caller, &request, now).map_err(hub_error)?)?;
             value["unread"] = json!(hub.unread(&caller, now).map_err(hub_error)?);
             value
         }
         _ => unreachable!("hub tools are matched by name"),
     };
     Ok(crate::mcp_protocol::tool_result(value))
+}
+
+/// `thread`: one thread's posts, or a list of threads.
+fn thread_call(
+    hub: &Hub,
+    profile: &PermissionProfile,
+    client: &McpClientAttribution,
+    arguments: &Map<String, Value>,
+    now: jiff::Timestamp,
+) -> Result<Value, McpMethodError> {
+    let args: ThreadArgs = parse(arguments)?;
+    let caller = hub_caller(profile, client, args.session.clone());
+    let limit = args.limit.unwrap_or(DEFAULT_PAGE);
+    let mut value = match (&args.thread, &args.topic) {
+        (Some(_), Some(_)) => return Err(McpMethodError::invalid_argument(
+            "give `thread` to read one thread, or `topic` (or neither) to list threads, not both",
+            Some("topic".to_string()),
+        )),
+        (Some(thread), None) => {
+            if args.before.is_some() || args.state.is_some() {
+                return Err(McpMethodError::invalid_argument(
+                    "`before` and `state` list threads; reading one thread pages with `after`",
+                    Some("before".to_string()),
+                ));
+            }
+            to_value(
+                &hub.thread(&caller, thread, args.after, limit, now)
+                    .map_err(hub_error)?,
+            )?
+        }
+        (None, topic) => {
+            if args.after.is_some() {
+                return Err(McpMethodError::invalid_argument(
+                    "`after` pages one thread's posts; give `thread`, or use `before` to page a thread list",
+                    Some("after".to_string()),
+                ));
+            }
+            let state = match args.state.as_deref() {
+                None | Some("open") => ThreadStateFilter::Open,
+                Some("resolved") => ThreadStateFilter::Resolved,
+                Some("all") => ThreadStateFilter::All,
+                Some(other) => {
+                    return Err(McpMethodError::invalid_argument(
+                        format!("unknown state `{other}`; use open, resolved or all"),
+                        Some("state".to_string()),
+                    ))
+                }
+            };
+            to_value(
+                &hub.threads(&caller, topic.as_deref(), state, args.before, limit, now)
+                    .map_err(hub_error)?,
+            )?
+        }
+    };
+    value["unread"] = json!(hub.unread(&caller, now).map_err(hub_error)?);
+    Ok(value)
+}
+
+/// The push feed for a connection: its inbox items after `after` (from the
+/// hub's current end when `None`), at most `limit`. `None` when the vault
+/// has no hub enabled.
+#[must_use]
+pub fn hub_feed(
+    paths: &VaultPaths,
+    profile: &PermissionProfile,
+    client: &McpClientAttribution,
+    session: Option<&str>,
+    after: Option<u64>,
+    limit: usize,
+) -> Option<Result<crate::hub::FeedPage, HubError>> {
+    let hub = match open_hub(paths) {
+        Ok(Some(hub)) => hub,
+        Ok(None) => return None,
+        Err(error) => return Some(Err(error)),
+    };
+    let caller = hub_caller(profile, client, session.map(str::to_string));
+    let now = jiff::Timestamp::now();
+    Some((|| {
+        if let Some(session) = session {
+            if !vulcan_core::valid_hub_name(session) {
+                return Err(HubError::Invalid(format!(
+                    "`{session}` is not a valid session label"
+                )));
+            }
+        }
+        let after = match after {
+            Some(after) => after,
+            None => hub.store().bounds()?.next.saturating_sub(1),
+        };
+        hub.feed(&caller, after, limit, now)
+    })())
 }
 
 /// Adds the caller's unread count to a tool result: `_meta["vulcan/hub"]`
@@ -399,6 +471,25 @@ fn parse<T: serde::de::DeserializeOwned>(
 ) -> Result<T, McpMethodError> {
     serde_json::from_value(Value::Object(arguments.clone()))
         .map_err(|error| McpMethodError::invalid_argument(error.to_string(), None))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubscribeArgs {
+    #[serde(default)]
+    session: Option<String>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    paths: Vec<String>,
+    #[serde(default)]
+    topics: Vec<String>,
+    #[serde(default)]
+    threads: Vec<String>,
+    #[serde(default)]
+    principals: Vec<String>,
+    #[serde(default)]
+    remove: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -616,6 +707,34 @@ fn inbox_output_schema() -> Value {
         "type": "object",
         "properties": {
             "items": { "type": "array", "items": post_schema() },
+            "events": {
+                "type": "array",
+                "description": "Vault changes your path subscriptions matched, interleaved with items by position.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "position": { "type": "integer" },
+                        "id": { "type": "string" },
+                        "type": { "type": "string" },
+                        "time": { "type": "string" },
+                        "subscription": { "type": "string" },
+                        "changes": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "path": { "type": "string" },
+                                    "change": { "enum": ["created", "modified", "deleted", "renamed"] },
+                                    "from": { "type": "string" }
+                                },
+                                "required": ["path", "change"]
+                            }
+                        },
+                        "commit": { "type": "string" }
+                    },
+                    "required": ["position", "id", "type", "time", "subscription", "changes"]
+                }
+            },
             "position": { "type": "integer" },
             "next_position": { "type": "integer" },
             "has_more": { "type": "boolean" },
@@ -634,6 +753,57 @@ fn inbox_output_schema() -> Value {
             }
         },
         "required": ["items", "position", "next_position", "has_more", "unread", "topics"]
+    })
+}
+
+fn subscribe_input_schema() -> Value {
+    let list = |description: &str| {
+        json!({
+            "type": "array", "items": { "type": "string" }, "maxItems": 64, "description": description
+        })
+    };
+    json!({
+        "type": "object",
+        "properties": {
+            "session": session_schema(),
+            "id": { "type": "string", "description": "Replace this subscription of yours instead of adding one." },
+            "paths": list("Vault path globs; `*` stays in one folder, `**` crosses folders."),
+            "topics": list("Topics whose every post should reach your inbox."),
+            "threads": list("Thread ids whose every post should reach your inbox."),
+            "principals": list("Senders whose posts you can see should reach your inbox."),
+            "remove": { "type": "string", "description": "Drop this subscription of yours." }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn subscribe_output_schema() -> Value {
+    let strings = json!({ "type": "array", "items": { "type": "string" } });
+    json!({
+        "type": "object",
+        "properties": {
+            "subscriptions": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string" },
+                        "owner": { "type": "string" },
+                        "paths": strings,
+                        "topics": strings,
+                        "threads": strings,
+                        "principals": strings,
+                        "since": { "type": "integer" },
+                        "updated_at": { "type": "string" }
+                    },
+                    "required": ["id", "owner", "since", "updated_at"]
+                }
+            },
+            "set": { "type": "string" },
+            "removed": { "type": "string" },
+            "unread": { "type": "integer" }
+        },
+        "required": ["subscriptions", "unread"]
     })
 }
 

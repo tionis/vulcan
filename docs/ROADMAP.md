@@ -9106,8 +9106,8 @@ for its *Blob Store* note.
 
 ### 9.45.2 Subscriptions, events, web UI, Telegram (phase 2)
 
-- [ ] `subscribe`; `wiki.changed` events from watchers and Git sync
-- [ ] SSE `/events` with `Last-Event-ID`, grant-bound tokens
+- [x] `subscribe`; `wiki.changed` events from watchers and Git sync
+- [x] SSE `/events` with `Last-Event-ID`, grant-bound tokens; push feed with loop protection
 - [ ] Operator web UI over the hub API (threads, open questions, request log, feedback, grants, live tail)
 - [ ] Telegram human delivery adapter; replies become posts; loop protection
 

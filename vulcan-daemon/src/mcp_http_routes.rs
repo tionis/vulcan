@@ -23,6 +23,8 @@ pub enum McpHttpRoute<'a> {
     AuthorizationServerMetadata,
     ProtectedResourceMetadata,
     OperationStatus(&'a str),
+    /// `<endpoint>/events`: the hub's event stream for the bearer's grant.
+    HubEvents,
     McpEndpoint,
     NotFound,
 }
@@ -66,6 +68,15 @@ pub trait McpHttpRouteHandler {
         stream: &mut McpHttpConnection,
     ) -> io::Result<()>;
     fn delete(&self, request: &McpHttpRequest, authority: &Self::Authority) -> McpHttpResponse;
+    /// The hub's event stream (`GET <endpoint>/events`).
+    fn hub_events(
+        &self,
+        _request: &McpHttpRequest,
+        _authority: &Self::Authority,
+        stream: &mut McpHttpConnection,
+    ) -> io::Result<()> {
+        stream.respond(route_error(404, "Not Found"))
+    }
     /// A tool call that asked for progress, which may stream progress
     /// notifications before its response. Without streaming support it is
     /// an ordinary POST.
@@ -136,6 +147,11 @@ pub fn dispatch_mcp_http_request<H: McpHttpRouteHandler>(
             Err(response) => response,
         },
         McpHttpRoute::NotFound => route_error(404, "Not Found"),
+        McpHttpRoute::HubEvents => match handler.authenticate(request) {
+            Ok(_) if request.method != "GET" => route_error(405, "Method Not Allowed"),
+            Ok(authority) => return handler.hub_events(request, &authority, stream),
+            Err(response) => response,
+        },
         McpHttpRoute::McpEndpoint => {
             let authority = match handler.authenticate(request) {
                 Ok(authority) => authority,
@@ -256,6 +272,9 @@ pub fn classify_mcp_http_route<'a>(
             return McpHttpRoute::OperationStatus(operation_id);
         }
     }
+    if request.path == format!("{}/events", endpoint.trim_end_matches('/')) {
+        return McpHttpRoute::HubEvents;
+    }
     if request.path == endpoint {
         McpHttpRoute::McpEndpoint
     } else {
@@ -306,6 +325,20 @@ mod tests {
         }))
         .unwrap();
         request
+    }
+
+    #[test]
+    fn hub_events_live_beside_the_endpoint() {
+        for (endpoint, path) in [("/mcp", "/mcp/events"), ("/", "/events")] {
+            assert_eq!(
+                classify_mcp_http_route(&request("GET", path), endpoint, false, false, false),
+                McpHttpRoute::HubEvents
+            );
+        }
+        assert_eq!(
+            classify_mcp_http_route(&request("GET", "/events"), "/mcp", false, false, false),
+            McpHttpRoute::NotFound
+        );
     }
 
     #[test]

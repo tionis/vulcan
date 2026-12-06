@@ -13,6 +13,9 @@ pub const TYPE_POST_CREATED: &str = "dev.tionis.vulcan.hub.post.created.v1";
 pub const TYPE_POSITION_SET: &str = "dev.tionis.vulcan.hub.position.set.v1";
 pub const TYPE_GRANT_NAMED: &str = "dev.tionis.vulcan.hub.grant.named.v1";
 pub const TYPE_GRANT_REVOKED: &str = "dev.tionis.vulcan.hub.grant.revoked.v1";
+pub const TYPE_SUBSCRIPTION_SET: &str = "dev.tionis.vulcan.hub.subscription.set.v1";
+pub const TYPE_SUBSCRIPTION_REMOVED: &str = "dev.tionis.vulcan.hub.subscription.removed.v1";
+pub const TYPE_WIKI_CHANGED: &str = "dev.tionis.vulcan.hub.wiki.changed.v1";
 
 /// One stored record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -82,6 +85,15 @@ impl HubRecord {
             TYPE_GRANT_REVOKED => HubEvent::GrantRevoked(
                 serde_json::from_value(self.data.clone()).map_err(|_| parse("grant"))?,
             ),
+            TYPE_SUBSCRIPTION_SET => HubEvent::SubscriptionSet(
+                serde_json::from_value(self.data.clone()).map_err(|_| parse("subscription"))?,
+            ),
+            TYPE_SUBSCRIPTION_REMOVED => HubEvent::SubscriptionRemoved(
+                serde_json::from_value(self.data.clone()).map_err(|_| parse("subscription"))?,
+            ),
+            TYPE_WIKI_CHANGED => HubEvent::WikiChanged(
+                serde_json::from_value(self.data.clone()).map_err(|_| parse("wiki change"))?,
+            ),
             _ => return Ok(None),
         }))
     }
@@ -99,6 +111,9 @@ pub enum HubEvent {
     PositionSet(PositionData),
     GrantNamed(GrantNamedData),
     GrantRevoked(GrantRevokedData),
+    SubscriptionSet(SubscriptionData),
+    SubscriptionRemoved(SubscriptionRemovedData),
+    WikiChanged(WikiChangedData),
 }
 
 /// Who sent a post, stamped by the server.
@@ -215,6 +230,64 @@ pub struct GrantNamedData {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GrantRevokedData {
     pub grant_key: String,
+}
+
+/// A subscription: what its owner wants in their inbox besides the
+/// threads they take part in. Setting an id again replaces it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubscriptionData {
+    pub id: String,
+    /// Whose inbox: `grant:<key>`, `session:<label>/<key>` or `human:<name>`.
+    pub owner: String,
+    /// Vault path globs; matching `wiki.changed` events reach the inbox.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    /// Topics whose every post reaches the inbox.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub topics: Vec<String>,
+    /// Threads whose every post reaches the inbox.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub threads: Vec<String>,
+    /// Resolved senders (`grant:<key>`, `session:<label>/<key>`,
+    /// `human:<name>`) whose posts in visible threads reach the inbox.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub principals: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubscriptionRemovedData {
+    pub id: String,
+    pub owner: String,
+}
+
+/// How a path changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChangeKind {
+    Created,
+    Modified,
+    Deleted,
+    Renamed,
+}
+
+/// One changed vault path. Events carry paths, never content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiChange {
+    pub path: String,
+    pub change: ChangeKind,
+    /// The old path of a rename.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+}
+
+/// Vault paths that changed, from the daemon's watcher or from Git sync.
+/// Only changes some subscription matches are recorded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiChangedData {
+    pub changes: Vec<WikiChange>,
+    /// The applied commit, when the change came from Git sync.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
 }
 
 #[cfg(test)]

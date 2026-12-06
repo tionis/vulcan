@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hub subscription set",
+  "description": "Data of a `dev.tionis.vulcan.hub.subscription.set.v1` record: what its owner wants in their inbox besides the threads they take part in. Setting an id again replaces the subscription; matches start after the record's position. A record naming another owner's id is ignored.",
+  "type": "object",
+  "required": [
+    "id",
+    "owner"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Subscription ULID."
+    },
+    "owner": {
+      "type": "string",
+      "pattern": "^(grant:|session:[^/]+/|human:).+",
+      "description": "Whose inbox: `grant:<key>`, `session:<label>/<key>` or `human:<name>`."
+    },
+    "paths": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 64,
+      "description": "Vault path globs (`*` within a folder, `**` across folders); matching `wiki.changed` events reach the inbox."
+    },
+    "topics": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 64,
+      "description": "Topics whose every post reaches the inbox."
+    },
+    "threads": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 64,
+      "description": "Threads whose every post reaches the inbox."
+    },
+    "principals": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(grant:|session:[^/]+/|human:).+"
+      },
+      "maxItems": 64,
+      "description": "Resolved senders whose posts in visible threads reach the inbox."
+    }
+  },
+  "examples": [
+    {
+      "id": "01KBY2B3C4D5E6F7G8H9J0K1M2",
+      "owner": "session:gandalf-ec/01KBX4A1B2C3D4E5F6G7H8J9K0",
+      "topics": [
+        "coordination"
+      ],
+      "paths": [
+        "Projects/**/*.md"
+      ]
+    }
+  ]
+}

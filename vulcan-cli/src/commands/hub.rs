@@ -95,6 +95,7 @@ pub(crate) fn handle_hub_command(
             print_threads(&list);
             Ok(())
         }
+        HubCommand::Subscribe { .. } => run_subscribe(cli, &hub, paths, &config, command, now),
         HubCommand::Rebuild => {
             let next = hub.rebuild(now).map_err(hub_error)?;
             if cli.output == OutputFormat::Json {
@@ -107,6 +108,73 @@ pub(crate) fn handle_hub_command(
             Ok(())
         }
     }
+}
+
+/// `vulcan hub subscribe`.
+fn run_subscribe(
+    cli: &Cli,
+    hub: &Hub,
+    paths: &VaultPaths,
+    config: &vulcan_core::HubConfig,
+    command: &HubCommand,
+    now: jiff::Timestamp,
+) -> Result<(), CliError> {
+    let HubCommand::Subscribe {
+        actor,
+        id,
+        paths: globs,
+        topics,
+        threads,
+        principals,
+        remove,
+    } = command
+    else {
+        unreachable!("run_subscribe serves `hub subscribe`")
+    };
+    let caller = caller(cli, paths, config, actor)?;
+    let request = vulcan_app::hub::SubscribeRequest {
+        id: id.clone(),
+        paths: globs.clone(),
+        topics: topics.clone(),
+        threads: threads.clone(),
+        principals: principals.clone(),
+        remove: remove.clone(),
+    };
+    let list = hub.subscribe(&caller, &request, now).map_err(hub_error)?;
+    if cli.output == OutputFormat::Json {
+        return print_json(&list);
+    }
+    if let Some(id) = &list.set {
+        println!("Subscribed: {id}");
+    }
+    if let Some(id) = &list.removed {
+        println!("Removed {id}");
+    }
+    if list.subscriptions.is_empty() {
+        println!("No subscriptions.");
+    }
+    for subscription in &list.subscriptions {
+        let terms: Vec<String> = subscription
+            .topics
+            .iter()
+            .map(|topic| format!("topic:{topic}"))
+            .chain(
+                subscription
+                    .threads
+                    .iter()
+                    .map(|thread| format!("thread {thread}")),
+            )
+            .chain(subscription.principals.iter().cloned())
+            .chain(subscription.paths.iter().map(|glob| format!("path {glob}")))
+            .collect();
+        println!(
+            "{} ({}): {}",
+            subscription.id,
+            subscription.owner,
+            terms.join(", ")
+        );
+    }
+    Ok(())
 }
 
 /// `vulcan hub post`.
@@ -241,6 +309,9 @@ fn caller(
         session: actor.session.clone(),
         human: None,
         access,
+        read_paths: Some(vulcan_core::PathPermission::from_config(
+            &selection.profile.read,
+        )),
     })
 }
 
@@ -282,9 +353,31 @@ fn print_body(body: &str) {
 }
 
 fn print_inbox(page: &InboxPage) {
-    if page.items.is_empty() {
+    if page.items.is_empty() && page.events.is_empty() {
         println!("Nothing unread.");
         return;
+    }
+    for event in &page.events {
+        println!(
+            "#{} {} ({}){}",
+            event.position,
+            event.kind,
+            event.time,
+            event
+                .commit
+                .as_deref()
+                .map_or_else(String::new, |commit| format!(" in {commit}"))
+        );
+        for change in &event.changes {
+            match &change.from {
+                Some(from) => println!("    renamed {from} -> {}", change.path),
+                None => println!(
+                    "    {} {}",
+                    format!("{:?}", change.change).to_lowercase(),
+                    change.path
+                ),
+            }
+        }
     }
     for item in &page.items {
         let post = &item.post;

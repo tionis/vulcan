@@ -44414,6 +44414,29 @@ fn hub_cli_posts_reads_threads_and_acts_as_a_declared_human() {
     assert_eq!(rebuilt["rebuilt"], true);
     assert_eq!(json(&["hub", "inbox"])["unread"], 1);
 
+    // A topic subscription brings a thread the owner is not part of.
+    let subscribed = json(&[
+        "hub",
+        "subscribe",
+        "--as-human",
+        "eric",
+        "--topic",
+        "coordination",
+    ]);
+    let subscription = subscribed["set"].as_str().unwrap().to_string();
+    json(&["hub", "post", "--to", "topic:coordination", "Status: green"]);
+    let inbox = json(&["hub", "inbox", "--as-human", "eric"]);
+    assert_eq!(inbox["items"][0]["body"], "Status: green");
+    let removed = json(&[
+        "hub",
+        "subscribe",
+        "--as-human",
+        "eric",
+        "--remove",
+        &subscription,
+    ]);
+    assert!(removed["subscriptions"].as_array().unwrap().is_empty());
+
     // Undeclared people and profiles without hub posting are refused.
     vulcan(&["hub", "inbox", "--as-human", "mallory"])
         .assert()
@@ -44497,4 +44520,107 @@ fn mcp_requests_lists_what_the_stdio_server_served() {
     assert_eq!(failures.as_array().unwrap().len(), 1);
     let id = all[0]["id"].as_str().unwrap();
     assert_eq!(requests(&["show", id])["arguments"]["note"], "Missing");
+}
+
+#[test]
+fn mcp_http_hub_events_stream_inbox_items_with_resumable_ids() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        "[hub]\nenabled = true\n\n[hub.topics.coordination]\ndescription = \"Between agents.\"\n\n[hub.humans.eric]\n\n[hub.roles]\nowner = [\"human:eric\"]\n",
+    )
+    .unwrap();
+    let env = [("VULCAN_DEVICE_NAME", "testbox")];
+    let session = McpHttpSession::start_with_env(&vault_root, "/mcp", Some("secret"), &[], &env);
+    let started = session
+        .post(
+            &serde_json::json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {
+                    "name": "post",
+                    "arguments": {"to": "topic:coordination", "body": "Who reviews?"},
+                    "_meta": {
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientCapabilities": {},
+                    }
+                }
+            }),
+            None,
+        )
+        .json_body();
+    let thread = started["result"]["structuredContent"]["thread"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{started}"))
+        .to_string();
+
+    let open = |query: &str, bearer: &str| {
+        let mut stream = TcpStream::connect(&session.bind_addr).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        write!(
+            stream,
+            "GET /mcp/events{query} HTTP/1.1\r\nHost: {}\r\nAccept: text/event-stream\r\nAuthorization: Bearer {bearer}\r\nConnection: close\r\n\r\n",
+            session.bind_addr
+        )
+        .unwrap();
+        let mut reader = BufReader::new(stream);
+        let (status, _) = read_http_status_and_headers(&mut reader);
+        (status, reader)
+    };
+    let (status, _) = open("", "wrong");
+    assert!(status.starts_with("HTTP/1.1 401"), "{status}");
+    let (status, mut reader) = open("", "secret");
+    assert_eq!(status, "HTTP/1.1 200 OK");
+
+    let reply = |body: &str| {
+        Command::cargo_bin("vulcan")
+            .unwrap()
+            .env("VULCAN_DEVICE_NAME", "testbox")
+            .args(["--root", vault_root.to_str().unwrap(), "--output", "json"])
+            .args([
+                "hub",
+                "post",
+                "--as-human",
+                "eric",
+                "--thread",
+                &thread,
+                body,
+            ])
+            .assert()
+            .success();
+    };
+    reply("I do.");
+    let read_event = |reader: &mut BufReader<TcpStream>| -> (String, String, Value) {
+        let (mut id, mut kind, mut data) = (String::new(), String::new(), String::new());
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).unwrap() > 0, "stream closed");
+            let line = line.trim_end();
+            if line.is_empty() && !data.is_empty() {
+                return (id, kind, serde_json::from_str(&data).unwrap());
+            }
+            if let Some(value) = line.strip_prefix("id: ") {
+                id = value.to_string();
+            } else if let Some(value) = line.strip_prefix("event: ") {
+                kind = value.to_string();
+            } else if let Some(value) = line.strip_prefix("data: ") {
+                data = value.to_string();
+            }
+        }
+    };
+    let (id, kind, data) = read_event(&mut reader);
+    assert_eq!(kind, "post.created");
+    assert_eq!(data["body"], "I do.");
+    assert_eq!(data["sender"]["human"], "eric");
+    assert_eq!(id, data["position"].to_string());
+
+    // A reconnect resumes after the last event id.
+    reply("Tomorrow.");
+    let (status, mut resumed) = open(&format!("?cursor={id}"), "secret");
+    assert_eq!(status, "HTTP/1.1 200 OK");
+    let (_, _, data) = read_event(&mut resumed);
+    assert_eq!(data["body"], "Tomorrow.");
 }

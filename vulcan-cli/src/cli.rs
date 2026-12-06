@@ -6450,6 +6450,42 @@ pub enum HubCommand {
         long_about = "Drop the device-local hub index and fold the whole stream again. The stream is authoritative; this only repairs a damaged or suspect index."
     )]
     Rebuild,
+    #[command(
+        about = "Choose what else reaches your inbox, or list your subscriptions",
+        long_about = "Without terms, list your subscriptions. With --topic, --thread, --principal or --path, add one (or replace --id). Topic, thread and principal terms bring posts; path globs bring vault changes (`*` stays in one folder, `**` crosses folders). --remove drops one."
+    )]
+    Subscribe {
+        #[command(flatten)]
+        actor: HubActorArgs,
+        #[arg(long, help = "Replace this subscription instead of adding one")]
+        id: Option<String>,
+        #[arg(
+            long = "path",
+            value_name = "GLOB",
+            help = "Vault path glob whose changes reach your inbox"
+        )]
+        paths: Vec<String>,
+        #[arg(
+            long = "topic",
+            value_name = "TOPIC",
+            help = "Topic whose every post reaches your inbox"
+        )]
+        topics: Vec<String>,
+        #[arg(
+            long = "thread",
+            value_name = "ID",
+            help = "Thread whose every post reaches your inbox"
+        )]
+        threads: Vec<String>,
+        #[arg(
+            long = "principal",
+            value_name = "ADDRESS",
+            help = "Sender (`grant:`, `session:`, `human:`) whose posts reach your inbox"
+        )]
+        principals: Vec<String>,
+        #[arg(long, value_name = "ID", conflicts_with_all = ["id", "paths", "topics", "threads", "principals"], help = "Drop this subscription")]
+        remove: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Args)]

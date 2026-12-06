@@ -1625,6 +1625,9 @@ fn sync_git_vault_cycle(
         } else {
             (None, None, Duration::ZERO)
         };
+    if !options.dry_run && sync.outcome == GitSyncOutcome::Pulled {
+        record_pulled_changes(engine, &sync, paths);
+    }
     let (repository_key, retained) = retain_sync_journal(
         state_store,
         options.dry_run,
@@ -1885,6 +1888,43 @@ fn sync_operational_stats(
 
 fn duration_millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Tells the vault's hub which paths the pull changed, with the commit it
+/// applied, for path subscriptions. Best effort: the sync has succeeded.
+fn record_pulled_changes(engine: &dyn GitEngine, sync: &GitSyncReport, paths: &VaultPaths) {
+    let Some(before) = &sync.head_before else {
+        return;
+    };
+    let Ok(Some(after)) = engine.head_commit(&sync.repository) else {
+        return;
+    };
+    if *before == after {
+        return;
+    }
+    let Ok(changed) = engine.changed_paths(&sync.repository, before, &after) else {
+        return;
+    };
+    // Git names paths from the work tree; the vault may be a folder in it.
+    let work_tree = sync
+        .repository
+        .work_tree
+        .as_deref()
+        .unwrap_or_else(|| paths.vault_root());
+    let prefix = paths
+        .vault_root()
+        .strip_prefix(work_tree)
+        .map_or(String::new(), |prefix| {
+            prefix.to_string_lossy().replace('\\', "/")
+        });
+    let changed = changed.into_iter().filter_map(|path| {
+        if prefix.is_empty() {
+            Some(path)
+        } else {
+            path.strip_prefix(&format!("{prefix}/")).map(str::to_string)
+        }
+    });
+    let _ = crate::hub::record_vault_changes(paths, changed, Some(after.as_str()));
 }
 
 fn refresh_cache_after_sync(

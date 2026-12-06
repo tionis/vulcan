@@ -10,11 +10,13 @@ use std::time::Duration;
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
-use super::record::{HubEvent, HubRecord, PostData, Priority, Sender};
+use super::record::{
+    HubEvent, HubRecord, PostData, Priority, Sender, SubscriptionData, WikiChange, WikiChangedData,
+};
 use super::store::HubStreamStore;
 use super::HubError;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const CATCH_UP_BATCH: usize = 500;
 /// A session's read position is forgotten after this long without a move.
 pub const SESSION_POSITION_RETENTION: jiff::SignedDuration =
@@ -81,6 +83,36 @@ CREATE TABLE IF NOT EXISTS grant_names (
     revoked INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS grant_names_name ON grant_names (name);
+CREATE TABLE IF NOT EXISTS subscriptions (
+    id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    since INTEGER NOT NULL,
+    data TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS subscriptions_owner ON subscriptions (owner);
+CREATE TABLE IF NOT EXISTS subscription_terms (
+    subscription TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (subscription, kind, value)
+);
+CREATE INDEX IF NOT EXISTS subscription_terms_value ON subscription_terms (kind, value);
+CREATE TABLE IF NOT EXISTS events (
+    seq INTEGER PRIMARY KEY,
+    id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    data TEXT NOT NULL,
+    time TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS event_matches (
+    seq INTEGER NOT NULL,
+    subscription TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    changes TEXT NOT NULL,
+    PRIMARY KEY (seq, subscription)
+);
+CREATE INDEX IF NOT EXISTS event_matches_owner ON event_matches (owner, seq);
 ";
 
 const TABLES: &[&str] = &[
@@ -92,6 +124,10 @@ const TABLES: &[&str] = &[
     "idempotency",
     "positions",
     "grant_names",
+    "subscriptions",
+    "subscription_terms",
+    "events",
+    "event_matches",
 ];
 
 /// A post as the index holds it.
@@ -316,8 +352,181 @@ fn fold(transaction: &Transaction<'_>, sequence: u64, record: &HubRecord) -> Res
                 .map_err(sql)?;
             Ok(())
         }
+        Some(HubEvent::SubscriptionSet(subscription)) => {
+            fold_subscription(transaction, sequence, record, &subscription)
+        }
+        Some(HubEvent::SubscriptionRemoved(removed)) => {
+            for table in ["subscription_terms", "event_matches"] {
+                transaction
+                    .execute(
+                        &format!("DELETE FROM {table} WHERE subscription = ?1"),
+                        [&removed.id],
+                    )
+                    .map_err(sql)?;
+            }
+            transaction
+                .execute(
+                    "DELETE FROM subscriptions WHERE id = ?1 AND owner = ?2",
+                    params![removed.id, removed.owner],
+                )
+                .map_err(sql)?;
+            Ok(())
+        }
+        Some(HubEvent::WikiChanged(changed)) => {
+            fold_wiki_changed(transaction, sequence, record, &changed)
+        }
         None => Ok(()),
     }
+}
+
+fn fold_subscription(
+    transaction: &Transaction<'_>,
+    sequence: u64,
+    record: &HubRecord,
+    subscription: &SubscriptionData,
+) -> Result<(), HubError> {
+    // An id is its owner's: a record that would take over another owner's
+    // subscription is ignored.
+    let existing: Option<String> = transaction
+        .query_row(
+            "SELECT owner FROM subscriptions WHERE id = ?1",
+            [&subscription.id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql)?;
+    if existing.is_some_and(|owner| owner != subscription.owner) {
+        return Ok(());
+    }
+    let data = serde_json::to_string(subscription)
+        .map_err(|error| HubError::Internal(error.to_string()))?;
+    transaction
+        .execute(
+            "INSERT INTO subscriptions (id, owner, since, data, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (id) DO UPDATE SET since = excluded.since, data = excluded.data,
+                updated_at = excluded.updated_at",
+            params![subscription.id, subscription.owner, sequence, data, record.time],
+        )
+        .map_err(sql)?;
+    transaction
+        .execute(
+            "DELETE FROM subscription_terms WHERE subscription = ?1",
+            [&subscription.id],
+        )
+        .map_err(sql)?;
+    for (kind, values) in [
+        ("path", &subscription.paths),
+        ("topic", &subscription.topics),
+        ("thread", &subscription.threads),
+        ("principal", &subscription.principals),
+    ] {
+        for value in values {
+            transaction
+                .execute(
+                    "INSERT OR IGNORE INTO subscription_terms (subscription, kind, value)
+                     VALUES (?1, ?2, ?3)",
+                    params![subscription.id, kind, value],
+                )
+                .map_err(sql)?;
+        }
+    }
+    Ok(())
+}
+
+fn fold_wiki_changed(
+    transaction: &Transaction<'_>,
+    sequence: u64,
+    record: &HubRecord,
+    changed: &WikiChangedData,
+) -> Result<(), HubError> {
+    transaction
+        .execute(
+            "INSERT OR IGNORE INTO events (seq, id, kind, data, time) VALUES (?1, ?2, 'wiki.changed', ?3, ?4)",
+            params![sequence, record.id, record.data.to_string(), record.time],
+        )
+        .map_err(sql)?;
+    for (subscription, owner, globs) in path_subscriptions(transaction)? {
+        let matched: Vec<&WikiChange> = changed
+            .changes
+            .iter()
+            .filter(|change| change_matches(&globs, change))
+            .collect();
+        if matched.is_empty() {
+            continue;
+        }
+        let matched_json = serde_json::to_string(&matched)
+            .map_err(|error| HubError::Internal(error.to_string()))?;
+        transaction
+            .execute(
+                "INSERT OR IGNORE INTO event_matches (seq, subscription, owner, changes)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![sequence, subscription, owner, matched_json],
+            )
+            .map_err(sql)?;
+    }
+    Ok(())
+}
+
+/// Every subscription with path globs: `(id, owner, compiled globs)`.
+pub(super) fn path_subscriptions(
+    connection: &Connection,
+) -> Result<Vec<(String, String, globset::GlobSet)>, HubError> {
+    let mut statement = connection
+        .prepare(
+            "SELECT s.id, s.owner, t.value FROM subscriptions s
+             JOIN subscription_terms t ON t.subscription = s.id AND t.kind = 'path'
+             ORDER BY s.id",
+        )
+        .map_err(sql)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(sql)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(sql)?;
+    let mut grouped: Vec<(String, String, globset::GlobSetBuilder)> = Vec::new();
+    for (id, owner, glob) in rows {
+        // Globs were validated when the subscription was made; one that no
+        // longer compiles matches nothing.
+        let Ok(glob) = path_glob(&glob) else {
+            continue;
+        };
+        match grouped.last_mut() {
+            Some((last, _, builder)) if *last == id => {
+                builder.add(glob);
+            }
+            _ => {
+                let mut builder = globset::GlobSetBuilder::new();
+                builder.add(glob);
+                grouped.push((id, owner, builder));
+            }
+        }
+    }
+    Ok(grouped
+        .into_iter()
+        .filter_map(|(id, owner, builder)| Some((id, owner, builder.build().ok()?)))
+        .collect())
+}
+
+/// A subscription path glob: `*` stays within one path segment, `**`
+/// crosses them.
+pub(super) fn path_glob(glob: &str) -> Result<globset::Glob, globset::Error> {
+    globset::GlobBuilder::new(glob)
+        .literal_separator(true)
+        .build()
+}
+
+pub(super) fn change_matches(globs: &globset::GlobSet, change: &WikiChange) -> bool {
+    globs.is_match(&change.path)
+        || change
+            .from
+            .as_deref()
+            .is_some_and(|from| globs.is_match(from))
 }
 
 fn fold_post(

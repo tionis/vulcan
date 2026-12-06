@@ -255,7 +255,7 @@ All hub tools need hub access (§8). They are listed only when the vault's hub i
 | `inbox` | hub read | – (moves the read position) | Unread items after the position, paged (`limit` default 20, max 100); `mark_read_through`; `session`; returns items, `next_position`, `unread`, `has_more`, `topics` |
 | `post` | hub post | – | `to` or `thread`; `kind`; `body`; `expects_reply`; `priority`; `reply_to`; `resolve`; `title`; `session`; `idempotency_key`. Returns the post and thread |
 | `thread` | hub read | ro, idem | `thread` (read one, posts paged by position) or `topic` (list threads; `state` open/resolved/all, default open; paged) |
-| `subscribe` | hub read | idem | Phase 2 |
+| `subscribe` | hub read | idem | `paths` (globs), `topics`, `threads`, `principals` add a subscription (`id` replaces one), `remove` drops one; always returns the caller's subscriptions |
 | `upload` | hub post | – | Phase 3 |
 
 Results quote other principals' text as data. Each post in a result carries `sender` (stamped)
@@ -516,9 +516,38 @@ Size and sinks:
 
   Events carry paths, not content. Subscribers read the note under their own permissions.
 - **Subscriptions:** `subscribe` with `paths` (globs), `topics`, `threads` or `principals`, and
-  `remove`. Matches go to the inbox.
-- **SSE:** `/events?cursor=` with `Last-Event-ID`, on the same listener, authenticated with a
-  bearer token bound to a grant. The event id is the stream sequence.
+  `remove`. Matches go to the inbox. Details:
+  - a subscription is owned by the caller's reader key (its session when it declares one); a
+    session's inbox also gets its grant's subscriptions. Records:
+    `subscription.set` (an id again replaces it) and `subscription.removed`;
+  - topic, thread and principal terms bring posts after the subscription's position, but only
+    in threads the caller may see (§8), so a subscription never opens another agent's direct
+    mail. Principals are resolved to keys when subscribing (`grant:<name>` → `grant:<key>`);
+  - path globs (`*` within a folder, `**` across) must lie within what the profile may read
+    (`covers_path_namespace`), and changes the reader may not read are dropped again when the
+    inbox is read. Matches are computed when the index folds a `wiki.changed` record, so a
+    rebuild gives the same inbox;
+  - `wiki.changed` records are only written for changes some path subscription matches, at
+    most 500 changes per record. The daemon writes them after each incremental scan, and Git
+    sync after each pull with the applied commit; a change without a commit is dropped when
+    sync recorded the same path in the last two minutes (the watcher's echo of the pull);
+  - an inbox page holds `items` (posts) and `events` (`wiki.changed` matches) interleaved by
+    position, and `unread` counts both;
+  - limits: 50 subscriptions per owner, 64 terms per subscription.
+- **SSE:** `GET <endpoint>/events` on the same listener, authenticated like the MCP endpoint
+  (a bearer token bound to a grant, or the listener's token). Details:
+  - the stream carries the caller's push feed (`Hub::feed`): its inbox items as events in
+    stream order, `post.created` (data: the inbox item) and `subscription.matched` (data: the
+    matched changes). The event id is the stream sequence;
+  - `?cursor=<sequence>` or the `Last-Event-ID` header resumes after that event; without either,
+    the stream starts at the hub's tail. `?session=<label>` reads as that session;
+  - reading the feed never moves a read position; the inbox stays the place to mark items read;
+  - the daemon polls every second, sends a keepalive comment while idle, and re-checks the
+    bearer before each wait: a revoked or expired grant gets a final `closed` event.
+- **Loop protection:** a post whose thread ends in more than `limits.agent_only_streak`
+  (default 8) consecutive agent posts, with no post by a person in between, is held back from
+  the feed and so from every push delivery (SSE, Telegram, webhooks, the channel shim). It still
+  shows in the inbox, and the cursor moves past it.
 - **Delivery adapters:**
   - for humans: `web`, `telegram:<instance>`, later webhook, ntfy, email;
   - for agents: the inbox, SSE, webhooks, then the Claude Code channel shim.

@@ -61,9 +61,12 @@ fn hub_tools_are_listed_only_with_a_hub_and_hub_access() {
     let names = |profile: &PermissionProfile| hub_tool_names(&paths, profile);
     assert_eq!(
         names(&PermissionProfile::writer()),
-        ["inbox", "post", "thread"]
+        ["inbox", "post", "thread", "subscribe"]
     );
-    assert_eq!(names(&PermissionProfile::readonly()), ["inbox", "thread"]);
+    assert_eq!(
+        names(&PermissionProfile::readonly()),
+        ["inbox", "thread", "subscribe"]
+    );
     assert!(names(&PermissionProfile::default()).is_empty());
 
     let (_other, without) = vault("");
@@ -374,4 +377,48 @@ fn the_protocol_core_lists_serves_and_annotates_hub_tools() {
         inbox["result"]["structuredContent"]["items"][0]["sender"]["display"],
         "claude.ai"
     );
+}
+
+#[test]
+fn subscribing_to_a_topic_brings_its_posts_to_the_inbox() {
+    let (_temporary, paths) = vault(HUB);
+    let writer = PermissionProfile::writer();
+    let alice = client("01ALICE", "alice");
+    let bob = client("01BOB", "bob");
+    let set = call_ok(
+        &paths,
+        &writer,
+        &bob,
+        "subscribe",
+        json!({"topics": ["coordination"], "paths": ["Projects/**"]}),
+    );
+    let id = set["set"].as_str().unwrap().to_string();
+    assert_eq!(set["subscriptions"][0]["topics"][0], "coordination");
+    assert_eq!(set["unread"], 0);
+    call_ok(
+        &paths,
+        &writer,
+        &alice,
+        "post",
+        json!({"to": "topic:coordination", "body": "Anyone?"}),
+    );
+    let hub = open_hub(&paths).unwrap().unwrap();
+    hub.record_wiki_changes(
+        &[crate::hub::WikiChange {
+            path: "Projects/A.md".to_string(),
+            change: crate::hub::ChangeKind::Created,
+            from: None,
+        }],
+        None,
+        jiff::Timestamp::now(),
+    )
+    .unwrap();
+    let inbox = call_ok(&paths, &writer, &bob, "inbox", json!({}));
+    assert_eq!(inbox["items"][0]["body"], "Anyone?");
+    assert_eq!(inbox["events"][0]["changes"][0]["path"], "Projects/A.md");
+    assert_eq!(inbox["unread"], 2);
+    let listed = call_ok(&paths, &writer, &bob, "subscribe", json!({}));
+    assert_eq!(listed["subscriptions"].as_array().unwrap().len(), 1);
+    let removed = call_ok(&paths, &writer, &bob, "subscribe", json!({"remove": id}));
+    assert!(removed["subscriptions"].as_array().unwrap().is_empty());
 }

@@ -262,6 +262,26 @@ impl McpProtocolCore {
         self.legacy.list_changed_notifications(&self.authority)
     }
 
+    /// The hub feed for this connection's grant (and `session`): inbox items
+    /// after `after`, for an event stream. `None` when the vault has no hub.
+    #[must_use]
+    pub fn hub_feed(
+        &self,
+        session: Option<&str>,
+        after: Option<u64>,
+        limit: usize,
+    ) -> Option<Result<crate::hub::FeedPage, crate::hub::HubError>> {
+        let client = self.client(&McpClientAttribution::default());
+        crate::mcp_hub::hub_feed(
+            self.paths(),
+            &self.selection().profile,
+            &client,
+            session,
+            after,
+            limit,
+        )
+    }
+
     /// The legacy connection's negotiated version, once `initialize` ran.
     #[must_use]
     pub fn legacy_version(&self) -> Option<&str> {

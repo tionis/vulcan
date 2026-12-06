@@ -73,6 +73,7 @@ fn agent(key: &str, name: &str, permission: &HubPermissionConfig) -> HubCaller {
         session: None,
         human: None,
         access: HubGrant::from_config(permission),
+        read_paths: None,
     }
 }
 
@@ -633,6 +634,7 @@ fn checking_a_post_validates_without_writing() {
 /// The published schemas (registered with the stream namespace) accept
 /// their own examples and the records this code writes.
 #[test]
+#[allow(clippy::too_many_lines)] // one walk through every record type
 fn records_match_their_published_schemas() {
     fn validator(source: &str) -> jsonschema::Validator {
         let schema: serde_json::Value = serde_json::from_str(source).unwrap();
@@ -653,6 +655,24 @@ fn records_match_their_published_schemas() {
             crate::hub::record::TYPE_POSITION_SET,
             validator(include_str!(
                 "../../../docs/specs/agent-hub-schemas/hub.position.set.v1.json"
+            )),
+        ),
+        (
+            crate::hub::record::TYPE_SUBSCRIPTION_SET,
+            validator(include_str!(
+                "../../../docs/specs/agent-hub-schemas/hub.subscription.set.v1.json"
+            )),
+        ),
+        (
+            crate::hub::record::TYPE_SUBSCRIPTION_REMOVED,
+            validator(include_str!(
+                "../../../docs/specs/agent-hub-schemas/hub.subscription.removed.v1.json"
+            )),
+        ),
+        (
+            crate::hub::record::TYPE_WIKI_CHANGED,
+            validator(include_str!(
+                "../../../docs/specs/agent-hub-schemas/hub.wiki.changed.v1.json"
             )),
         ),
         (
@@ -682,6 +702,25 @@ fn records_match_their_published_schemas() {
     hub.post(&HubCaller::human("eric"), &answer, now()).unwrap();
     hub.inbox(&alice, Some(started.post.position), 10, now())
         .unwrap();
+    let watcher = hub
+        .subscribe(&alice, &subscribe(|r| r.paths = vec!["**".into()]), now())
+        .unwrap();
+    hub.record_wiki_changes(
+        &[WikiChange {
+            path: "A.md".to_string(),
+            change: ChangeKind::Renamed,
+            from: Some("B.md".to_string()),
+        }],
+        Some("c0ffee"),
+        now(),
+    )
+    .unwrap();
+    hub.subscribe(
+        &alice,
+        &subscribe(|r| r.remove = watcher.set.clone()),
+        now(),
+    )
+    .unwrap();
     let batch = hub.store().read(0, 100).unwrap();
     let mut seen = std::collections::BTreeSet::new();
     for (_, record) in &batch.records {
@@ -697,7 +736,7 @@ fn records_match_their_published_schemas() {
         );
         seen.insert(record.kind.clone());
     }
-    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert_eq!(seen.len(), 6, "{seen:?}");
 
     let logged = crate::request_log::RequestRecord {
         id: "01X".to_string(),
@@ -719,4 +758,309 @@ fn records_match_their_published_schemas() {
         paged: false,
     };
     assert!(request.is_valid(&serde_json::to_value(&logged).unwrap()));
+}
+
+fn subscribe(terms: impl FnOnce(&mut SubscribeRequest)) -> SubscribeRequest {
+    let mut request = SubscribeRequest::default();
+    terms(&mut request);
+    request
+}
+
+#[test]
+fn topic_thread_and_principal_subscriptions_bring_posts() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let alice = writer("01ALICE", "alice");
+    let bob = writer("01BOB", "bob");
+    let early = hub
+        .post(&alice, &post("topic:coordination", "Before"), now())
+        .unwrap();
+
+    let list = hub
+        .subscribe(
+            &bob,
+            &subscribe(|r| r.topics = vec!["coordination".into()]),
+            now(),
+        )
+        .unwrap();
+    let id = list.set.clone().unwrap();
+    assert_eq!(list.subscriptions.len(), 1);
+    assert_eq!(list.subscriptions[0].owner, "grant:01BOB");
+    // Subscribing again with the same terms changes nothing.
+    let next = hub.store().bounds().unwrap().next;
+    hub.subscribe(
+        &bob,
+        &subscribe(|r| {
+            r.id = Some(id.clone());
+            r.topics = vec!["coordination".into()];
+        }),
+        now(),
+    )
+    .unwrap();
+    assert_eq!(hub.store().bounds().unwrap().next, next);
+
+    // Only posts after the subscription; Bob's own posts never.
+    hub.post(&alice, &reply(&early.thread.id, "After"), now())
+        .unwrap();
+    hub.post(&bob, &post("topic:coordination", "Mine"), now())
+        .unwrap();
+    let inbox = hub.inbox(&bob, None, 20, now()).unwrap();
+    let bodies: Vec<&str> = inbox.items.iter().map(|i| i.post.body.as_str()).collect();
+    assert_eq!(bodies, ["After"]);
+    assert_eq!(hub.unread(&bob, now()).unwrap(), 1);
+
+    // Removing it takes the matches out.
+    let removed = hub
+        .subscribe(&bob, &subscribe(|r| r.remove = Some(id.clone())), now())
+        .unwrap();
+    assert_eq!(removed.removed.as_deref(), Some(id.as_str()));
+    assert!(removed.subscriptions.is_empty());
+    assert_eq!(hub.unread(&bob, now()).unwrap(), 0);
+
+    // A direct thread Bob is not in can't be subscribed to, and Alice can't
+    // remove Bob's subscriptions.
+    let direct = hub
+        .post(&alice, &post("human:eric", "Private"), now())
+        .unwrap();
+    let error = hub
+        .subscribe(
+            &bob,
+            &subscribe(|r| r.threads = vec![direct.thread.id.clone()]),
+            now(),
+        )
+        .unwrap_err();
+    assert_eq!(error.code(), "invalid_argument");
+    let principal = hub
+        .subscribe(
+            &bob,
+            &subscribe(|r| r.principals = vec!["grant:alice".into()]),
+            now(),
+        )
+        .unwrap();
+    assert_eq!(principal.subscriptions[0].principals, ["grant:01ALICE"]);
+    let error = hub
+        .subscribe(
+            &alice,
+            &subscribe(|r| r.remove = principal.set.clone()),
+            now(),
+        )
+        .unwrap_err();
+    assert_eq!(error.code(), "invalid_argument");
+
+    // A principal subscription brings Alice's visible posts, not her
+    // direct mail.
+    hub.post(&alice, &reply(&early.thread.id, "Seen"), now())
+        .unwrap();
+    hub.post(&alice, &reply(&direct.thread.id, "Hidden"), now())
+        .unwrap();
+    let inbox = hub.inbox(&bob, None, 20, now()).unwrap();
+    let bodies: Vec<&str> = inbox.items.iter().map(|i| i.post.body.as_str()).collect();
+    assert_eq!(bodies, ["Seen"]);
+}
+
+#[test]
+fn path_subscriptions_bring_wiki_changes_the_reader_may_see() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let change = |path: &str| WikiChange {
+        path: path.to_string(),
+        change: ChangeKind::Modified,
+        from: None,
+    };
+    // Nobody watches paths: nothing is recorded.
+    assert_eq!(
+        hub.record_wiki_changes(&[change("Projects/A.md")], None, now())
+            .unwrap(),
+        0
+    );
+    let mut reader = writer("01READER", "reader");
+    reader.read_paths = Some(vulcan_core::PathPermission::from_config(
+        &vulcan_core::PathPermissionConfig::Rules(vulcan_core::PathPermissionRules {
+            allow: vec!["folder:Projects/**".to_string()],
+            deny: Vec::new(),
+        }),
+    ));
+    let error = hub
+        .subscribe(
+            &reader,
+            &subscribe(|r| r.paths = vec!["**/*.md".into()]),
+            now(),
+        )
+        .unwrap_err();
+    assert_eq!(error.code(), "permission_denied");
+    let list = hub
+        .subscribe(
+            &reader,
+            &subscribe(|r| r.paths = vec!["Projects/**".into()]),
+            now(),
+        )
+        .unwrap();
+    let id = list.set.unwrap();
+    let error = hub
+        .subscribe(
+            &reader,
+            &subscribe(|r| r.paths = vec!["../x".into()]),
+            now(),
+        )
+        .unwrap_err();
+    assert_eq!(error.code(), "invalid_argument");
+
+    let recorded = hub
+        .record_wiki_changes(
+            &[change("Projects/A.md"), change("Journal/B.md")],
+            Some("abc123"),
+            now(),
+        )
+        .unwrap();
+    assert_eq!(recorded, 1);
+    let inbox = hub.inbox(&reader, None, 20, now()).unwrap();
+    assert!(inbox.items.is_empty());
+    assert_eq!(inbox.events.len(), 1);
+    let event = &inbox.events[0];
+    assert_eq!(event.kind, "wiki.changed");
+    assert_eq!(event.subscription, id);
+    assert_eq!(event.changes, [change("Projects/A.md")]);
+    assert_eq!(event.commit.as_deref(), Some("abc123"));
+    assert_eq!(inbox.unread, 1);
+    assert_eq!(inbox.next_position, event.position);
+
+    // Marking it read clears it; the index rebuilds to the same state.
+    hub.inbox(&reader, Some(event.position), 20, now()).unwrap();
+    assert_eq!(hub.unread(&reader, now()).unwrap(), 0);
+    hub.rebuild(now()).unwrap();
+    assert_eq!(hub.unread(&reader, now()).unwrap(), 0);
+    assert_eq!(hub.subscriptions(&reader, now()).unwrap().len(), 1);
+}
+
+#[test]
+fn inbox_pages_interleave_posts_and_events_by_position() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let eric = HubCaller::human("eric");
+    let agent = writer("01A", "agent");
+    hub.subscribe(&eric, &subscribe(|r| r.paths = vec!["*.md".into()]), now())
+        .unwrap();
+    let change = WikiChange {
+        path: "Home.md".to_string(),
+        change: ChangeKind::Created,
+        from: None,
+    };
+    hub.post(&agent, &post("human:eric", "One"), now()).unwrap();
+    hub.record_wiki_changes(std::slice::from_ref(&change), None, now())
+        .unwrap();
+    hub.post(&agent, &post("human:eric", "Two"), now()).unwrap();
+    let first = hub.inbox(&eric, None, 2, now()).unwrap();
+    assert_eq!(first.items.len(), 1);
+    assert_eq!(first.events.len(), 1);
+    assert!(first.has_more);
+    assert_eq!(first.unread, 3);
+    let second = hub
+        .inbox(&eric, Some(first.next_position), 2, now())
+        .unwrap();
+    assert_eq!(second.items.len(), 1);
+    assert_eq!(second.items[0].post.body, "Two");
+    assert!(second.events.is_empty());
+    assert!(!second.has_more);
+}
+
+#[test]
+fn the_watcher_echo_of_a_synced_change_is_dropped() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    std::fs::create_dir_all(root.join(".vulcan")).unwrap();
+    std::fs::write(
+        root.join(".vulcan/config.toml"),
+        "[hub]\nenabled = true\n[hub.humans.eric]\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("Home.md"), "# Home\n").unwrap();
+    let paths = VaultPaths::new(root);
+    let config = vulcan_core::load_vault_config(&paths).config.hub;
+    let hub = Hub::open(&paths, &config).unwrap();
+    let eric = HubCaller::human("eric");
+    hub.subscribe(
+        &eric,
+        &subscribe(|r| r.paths = vec!["**".into()]),
+        jiff::Timestamp::now(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        record_vault_changes(&paths, ["Home.md", "Gone.md"], Some("c0ffee")).unwrap(),
+        1
+    );
+    // The watcher then sees the same files: nothing new.
+    assert_eq!(record_vault_changes(&paths, ["Home.md"], None).unwrap(), 0);
+    assert_eq!(
+        record_vault_changes(&paths, [".vulcan/cache.db"], None).unwrap(),
+        0
+    );
+    let inbox = hub.inbox(&eric, None, 20, jiff::Timestamp::now()).unwrap();
+    assert_eq!(inbox.events.len(), 1);
+    let kinds: Vec<(String, ChangeKind)> = inbox.events[0]
+        .changes
+        .iter()
+        .map(|change| (change.path.clone(), change.change))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("Home.md".to_string(), ChangeKind::Modified),
+            ("Gone.md".to_string(), ChangeKind::Deleted)
+        ]
+    );
+    // A vault without a hub records nothing.
+    let other = tempfile::tempdir().unwrap();
+    assert_eq!(
+        record_vault_changes(&VaultPaths::new(other.path()), ["A.md"], None).unwrap(),
+        0
+    );
+}
+
+#[test]
+fn the_feed_carries_inbox_items_and_holds_back_agent_loops() {
+    let mut config = config();
+    config.limits.agent_only_streak = 2;
+    config.limits.posts_per_hour = 1000;
+    let fixture = fixture(config);
+    let hub = &fixture.hub;
+    let alice = writer("01ALICE", "alice");
+    let bob = writer("01BOB", "bob");
+    hub.subscribe(
+        &bob,
+        &subscribe(|r| r.topics = vec!["coordination".into()]),
+        now(),
+    )
+    .unwrap();
+    let started = hub
+        .post(&alice, &post("topic:coordination", "One"), now())
+        .unwrap();
+    let thread = started.thread.id.clone();
+    hub.post(&bob, &reply(&thread, "Two"), now()).unwrap();
+    hub.post(&alice, &reply(&thread, "Three"), now()).unwrap();
+    hub.post(&bob, &reply(&thread, "Four"), now()).unwrap();
+    hub.post(&alice, &reply(&thread, "Five"), now()).unwrap();
+
+    // Bob's feed: One (a run of 1) pushes; Three and Five end runs of 3
+    // and 5 agent posts, so they are held back but stay in the inbox.
+    let page = hub.feed(&bob, 0, 20, now()).unwrap();
+    let bodies = |page: &FeedPage| -> Vec<String> {
+        page.events
+            .iter()
+            .map(|event| event.data["body"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(bodies(&page), ["One"]);
+    assert_eq!(page.events[0].kind, "post.created");
+    assert_eq!(page.next, page.tail);
+    assert_eq!(hub.unread(&bob, now()).unwrap(), 3);
+
+    // A human post ends the run.
+    hub.post(&HubCaller::human("eric"), &reply(&thread, "Stop"), now())
+        .unwrap();
+    hub.post(&alice, &reply(&thread, "Six"), now()).unwrap();
+    let page = hub.feed(&bob, page.next, 20, now()).unwrap();
+    assert_eq!(bodies(&page), ["Stop", "Six"]);
+    // The feed never moves the read position.
+    assert_eq!(hub.unread(&bob, now()).unwrap(), 5);
 }

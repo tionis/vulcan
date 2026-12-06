@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Wiki changed",
+  "description": "Data of a `dev.tionis.vulcan.hub.wiki.changed.v1` record: vault paths that changed, from the daemon's watcher or from Git sync (with the applied commit). Only changes some path subscription matches are recorded. Events carry paths, never content: subscribers read the notes under their own permissions.",
+  "type": "object",
+  "required": [
+    "changes"
+  ],
+  "properties": {
+    "changes": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 500,
+      "items": {
+        "type": "object",
+        "required": [
+          "path",
+          "change"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Vault-relative path."
+          },
+          "change": {
+            "enum": [
+              "created",
+              "modified",
+              "deleted",
+              "renamed"
+            ]
+          },
+          "from": {
+            "type": "string",
+            "description": "The old path of a rename."
+          }
+        }
+      }
+    },
+    "commit": {
+      "type": "string",
+      "description": "The commit Git sync applied."
+    }
+  },
+  "examples": [
+    {
+      "changes": [
+        {
+          "path": "Projects/Vulcan.md",
+          "change": "modified"
+        },
+        {
+          "path": "Inbox/Old.md",
+          "change": "deleted"
+        }
+      ],
+      "commit": "3f2a9c1d"
+    }
+  ]
+}

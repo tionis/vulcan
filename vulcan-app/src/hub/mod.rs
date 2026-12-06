@@ -7,11 +7,13 @@
 //! or use case: those are vault configuration. See `docs/specs/agent-hub.md`.
 
 pub mod address;
+pub mod feed;
 pub mod index;
 #[cfg(feature = "web")]
 pub mod picomq;
 pub mod record;
 pub mod store;
+pub mod subscriptions;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -27,9 +29,14 @@ use ulid::Ulid;
 use vulcan_core::{HubAccess, HubConfig, HubGrant, HubStoreBackend, SourceScope, VaultPaths};
 
 pub use address::Address;
+pub use feed::{FeedEvent, FeedPage};
 pub use index::{HubIndex, IndexedPost, IndexedThread};
 pub use record::{format_time, Priority, Sender};
+pub use record::{ChangeKind, WikiChange};
 pub use store::{HubStreamStore, LocalLogStore};
+pub use subscriptions::{
+    record_vault_changes, InboxEvent, SubscribeRequest, SubscriptionList, SubscriptionView,
+};
 
 use index::{post_from_row, sql, thread_from_row};
 use record::{
@@ -186,6 +193,9 @@ pub struct HubCaller {
     pub human: Option<String>,
     /// What the connection's profile allows in the hub.
     pub access: HubGrant,
+    /// The vault paths the connection may read, which bounds path
+    /// subscriptions and the changes they show; `None` reads everything.
+    pub read_paths: Option<vulcan_core::PathPermission>,
 }
 
 impl HubCaller {
@@ -210,7 +220,22 @@ impl HubCaller {
                     names: BTreeSet::new(),
                 },
             },
+            read_paths: None,
         }
+    }
+
+    /// The owners whose subscriptions reach this caller's inbox: a session
+    /// also gets its grant's.
+    fn owners(&self) -> Vec<String> {
+        let mut owners = vec![self.reader()];
+        owners.extend(self.grant_reader());
+        owners
+    }
+
+    fn may_read_path(&self, path: &str) -> bool {
+        self.read_paths
+            .as_ref()
+            .is_none_or(|paths| paths.is_allowed(path))
     }
 
     fn reader(&self) -> String {
@@ -401,6 +426,10 @@ pub struct InboxPage {
     pub has_more: bool,
     /// Unread items after `position`.
     pub unread: u64,
+    /// `wiki.changed` events the caller's path subscriptions matched,
+    /// interleaved with `items` by position.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<InboxEvent>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -823,15 +852,35 @@ impl Hub {
             .map_err(sql)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(sql)?;
-        let has_more = items.len() > limit;
-        items.truncate(limit);
-        let next_position = items.last().map_or(position, |item| item.post.position);
+        let all_events = Self::inbox_events(&connection, caller, position, None)?;
+        let unread = unread + all_events.len() as u64;
+        let mut events: Vec<InboxEvent> = all_events.into_iter().take(limit + 1).collect();
+        // The first `limit` of posts and events together, by position.
+        let mut positions: Vec<u64> = items
+            .iter()
+            .map(|item| item.post.position)
+            .chain(events.iter().map(|event| event.position))
+            .collect();
+        positions.sort_unstable();
+        let has_more = positions.len() > limit;
+        let next_position = positions
+            .get(limit.min(positions.len()).wrapping_sub(1))
+            .copied()
+            .unwrap_or(position);
+        items.retain(|item| item.post.position <= next_position);
+        events.retain(|event| event.position <= next_position);
+        if events.len() + items.len() > limit {
+            // Several subscriptions matched the last event: keep the page
+            // whole rather than split one position.
+            items.truncate(limit);
+        }
         Ok(InboxPage {
             items,
             position,
             next_position,
             has_more,
             unread,
+            events,
         })
     }
 
@@ -843,7 +892,7 @@ impl Hub {
         let connection = self.connection(now)?;
         let position = Self::position(&connection, caller)?;
         let (filter, values) = self.inbox_filter(caller, position);
-        connection
+        let posts: u64 = connection
             .query_row(
                 &format!(
                     "SELECT COUNT(*) FROM posts p JOIN threads t ON t.id = p.thread WHERE {filter}"
@@ -851,7 +900,9 @@ impl Hub {
                 params_from_iter(values.iter()),
                 |row| row.get(0),
             )
-            .map_err(sql)
+            .map_err(sql)?;
+        let events = Self::inbox_events(&connection, caller, position, None)?.len() as u64;
+        Ok(posts + events)
     }
 
     pub fn thread(
@@ -1250,8 +1301,26 @@ impl Hub {
         let addresses = self.inbox_addresses(caller);
         let marks = vec!["?"; addresses.len()].join(", ");
         values.extend(addresses.into_iter().map(SqlValue::Text));
-        conditions.push(format!(
+        let participant = format!(
             "EXISTS (SELECT 1 FROM participants x WHERE x.thread = p.thread AND p.seq >= x.since AND x.address IN ({marks}))"
+        );
+        // Or a subscription brings the post, in a thread the caller may see.
+        let owners = caller.owners();
+        let owner_marks = vec!["?"; owners.len()].join(", ");
+        values.extend(owners.into_iter().map(SqlValue::Text));
+        let (visible, visible_values) = self.visibility_filter(caller);
+        values.extend(visible_values);
+        conditions.push(format!(
+            "({participant} OR (EXISTS (SELECT 1 FROM subscriptions s
+                JOIN subscription_terms st ON st.subscription = s.id
+                WHERE s.owner IN ({owner_marks}) AND p.seq > s.since AND (
+                    (st.kind = 'topic' AND st.value = t.topic)
+                    OR (st.kind = 'thread' AND st.value = p.thread)
+                    OR (st.kind = 'principal' AND st.value IN (
+                        'grant:' || p.sender_key,
+                        'human:' || IFNULL(p.sender_human, ''),
+                        'session:' || IFNULL(p.sender_session, '') || '/' || p.sender_key))))
+             AND {visible}))"
         ));
         let mut topic_values = Vec::new();
         let topics = Self::topic_condition(caller, &mut topic_values);

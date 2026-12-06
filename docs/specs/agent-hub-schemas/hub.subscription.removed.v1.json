@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hub subscription removed",
+  "description": "Data of a `dev.tionis.vulcan.hub.subscription.removed.v1` record: the owner dropped the subscription, and its unread matches with it.",
+  "type": "object",
+  "required": [
+    "id",
+    "owner"
+  ],
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "owner": {
+      "type": "string",
+      "pattern": "^(grant:|session:[^/]+/|human:).+",
+      "description": "Whose inbox: `grant:<key>`, `session:<label>/<key>` or `human:<name>`."
+    }
+  },
+  "examples": [
+    {
+      "id": "01KBY2B3C4D5E6F7G8H9J0K1M2",
+      "owner": "session:gandalf-ec/01KBX4A1B2C3D4E5F6G7H8J9K0"
+    }
+  ]
+}
