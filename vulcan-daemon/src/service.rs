@@ -159,6 +159,24 @@ pub struct DaemonServiceDiagnostic {
     pub configured_executable_exists: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repair_command: Option<String>,
+    /// A daemon answers although Vulcan's per-user service is not installed:
+    /// a system unit, a container or another supervisor runs it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub run_externally: bool,
+}
+
+impl DaemonServiceDiagnostic {
+    /// Takes into account whether a daemon is running. A running daemon with
+    /// no per-user service definition is run by something else, so installing
+    /// one is not a repair; a definition that exists but is stale still is.
+    #[must_use]
+    pub fn with_daemon_running(mut self, running: bool) -> Self {
+        if running && !self.installed {
+            self.run_externally = true;
+            self.repair_command = None;
+        }
+        self
+    }
 }
 
 #[derive(Debug)]
@@ -418,6 +436,7 @@ pub fn inspect_daemon_service(
         configured_executable,
         configured_executable_exists,
         repair_command: (!healthy).then(|| "vulcan daemon install".to_string()),
+        run_externally: false,
     }))
 }
 
@@ -1263,6 +1282,12 @@ mod tests {
             missing.repair_command.as_deref(),
             Some("vulcan daemon install")
         );
+        // A daemon that answers without the per-user service is run by
+        // something else (a system unit): nothing to repair.
+        let external = missing.clone().with_daemon_running(true);
+        assert!(external.run_externally);
+        assert!(external.repair_command.is_none());
+        assert!(!missing.clone().with_daemon_running(false).run_externally);
 
         write_definition(
             path,
@@ -1296,6 +1321,12 @@ mod tests {
         assert_eq!(
             stale.repair_command.as_deref(),
             Some("vulcan daemon install")
+        );
+        let stale_running = stale.with_daemon_running(true);
+        assert!(!stale_running.run_externally);
+        assert!(
+            stale_running.repair_command.is_some(),
+            "an installed but stale definition still needs repair"
         );
     }
 

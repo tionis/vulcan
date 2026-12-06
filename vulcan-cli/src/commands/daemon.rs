@@ -93,7 +93,9 @@ pub(crate) fn handle_daemon_command(cli: &Cli, command: &DaemonCommand) -> Resul
             let mut status = daemon_status(&context).map_err(CliError::operation)?;
             if DaemonServicePlatform::native().is_ok() {
                 let plan = native_service_plan(&context, DaemonServiceAction::Install)?;
-                status.service = inspect_daemon_service(&plan).map_err(CliError::operation)?;
+                status.service = inspect_daemon_service(&plan)
+                    .map_err(CliError::operation)?
+                    .map(|service| service.with_daemon_running(status.running));
             }
             print_status(cli.output, &status)
         }
