@@ -77,6 +77,8 @@ pub struct McpHttpProtocolConfig {
     /// authenticate (`token@<device>`, `loopback@<device>`).
     pub grant_key: String,
     pub grant_name: String,
+    /// What the request log calls this server: the named remote, or `http`.
+    pub server: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,6 +140,10 @@ impl<C> McpHttpHost<C> {
             subject: authority.subject.clone(),
             grant_key,
             grant_name,
+            server: authority
+                .remote_id
+                .as_ref()
+                .map_or_else(|| "http".to_string(), ToString::to_string),
         })
     }
 

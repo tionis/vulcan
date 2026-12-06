@@ -6760,6 +6760,32 @@ pub enum McpTransportArg {
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum McpCommand {
+    #[command(
+        about = "List the device's logged MCP requests, newest first",
+        long_about = "Every MCP request this device serves (stdio or HTTP, any vault) is logged with its caller, tool, arguments, outcome and latency in daily files under the Vulcan state directory, kept for 90 days. Arguments over 64 KiB are logged as their SHA-256 hash and size; results only as their size.",
+        args_conflicts_with_subcommands = true
+    )]
+    Requests {
+        #[command(subcommand)]
+        command: Option<McpRequestsCommand>,
+        #[arg(long, help = "Only requests from this connection grant (id or name)")]
+        grant: Option<String>,
+        #[arg(long, help = "Only calls of this tool")]
+        tool: Option<String>,
+        #[arg(
+            long,
+            help = "Only this outcome (`ok`, an error code, `jsonrpc:<code>`)"
+        )]
+        outcome: Option<String>,
+        #[arg(
+            long,
+            value_name = "TIME",
+            help = "Only requests at or after this RFC 3339 time or date"
+        )]
+        since: Option<String>,
+        #[arg(long, default_value_t = 50, help = "Most requests to list")]
+        limit: usize,
+    },
     #[command(about = "Manage named remotely reachable MCP instances")]
     Remote {
         #[command(subcommand)]
@@ -6769,6 +6795,15 @@ pub enum McpCommand {
     Connections {
         #[command(subcommand)]
         command: McpConnectionsCommand,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum McpRequestsCommand {
+    #[command(about = "Show one logged MCP request")]
+    Show {
+        #[arg(help = "Request id")]
+        id: String,
     },
 }
 

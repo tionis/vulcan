@@ -483,7 +483,9 @@ Size and sinks:
   response bodies are kept (phase 3, with the blob store).
 - **Device-level:** the request log is operational data about Vulcan, so it spans vaults. It
   lives in daemon state with the sink configured in `daemon.toml`:
-  - `local`: `<state dir>/request-log/` as daily JSONL files plus an index;
+  - `local`: `<state dir>/request-log/` as daily JSONL files (`YYYY-MM-DD.jsonl`, private to
+    the user), kept for 90 days. Queries scan the files newest first; an index is added when
+    the files outgrow that;
   - `picomq`: the device stream, with the local index still kept for queries.
 - **Readers:** operators (web UI, phase 2) and the device's CLI
   (`vulcan mcp requests [--grant] [--tool] [--outcome] [--since]`, `vulcan mcp requests show <id>`).

@@ -1,6 +1,7 @@
 use crate::output::print_json;
 use crate::{
-    mcp, Cli, CliError, McpCommand, McpConnectionsCommand, McpRemoteCommand, OutputFormat,
+    mcp, Cli, CliError, McpCommand, McpConnectionsCommand, McpRemoteCommand, McpRequestsCommand,
+    OutputFormat,
 };
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -31,6 +32,61 @@ pub(crate) fn handle_mcp_command(cli: &Cli, command: &McpCommand) -> Result<(), 
     match command {
         McpCommand::Remote { command } => handle_remote(cli, &context, command),
         McpCommand::Connections { command } => handle_connections(cli, &context, command),
+        McpCommand::Requests {
+            command,
+            grant,
+            tool,
+            outcome,
+            since,
+            limit,
+        } => {
+            let log = vulcan_app::request_log::LocalRequestLog::at(
+                context.state_root.join("request-log"),
+            );
+            if let Some(McpRequestsCommand::Show { id }) = command {
+                let record = log
+                    .show(id)
+                    .map_err(CliError::operation)?
+                    .ok_or_else(|| CliError::operation(format!("no logged MCP request `{id}`")))?;
+                return if cli.output == OutputFormat::Json {
+                    print_json(&record)
+                } else {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&record).map_err(CliError::operation)?
+                    );
+                    Ok(())
+                };
+            }
+            let records = log
+                .query(&vulcan_app::request_log::RequestQuery {
+                    grant: grant.clone(),
+                    tool: tool.clone(),
+                    outcome: outcome.clone(),
+                    since: since.clone(),
+                    limit: *limit,
+                })
+                .map_err(CliError::operation)?;
+            if cli.output == OutputFormat::Json {
+                return print_json(&records);
+            }
+            if records.is_empty() {
+                println!("No logged MCP requests.");
+            }
+            for record in records {
+                println!(
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}ms",
+                    record.id,
+                    record.time,
+                    record.grant_name.as_deref().unwrap_or("-"),
+                    record.tool.as_deref().unwrap_or(&record.method),
+                    record.outcome,
+                    record.profile,
+                    record.latency_ms
+                );
+            }
+            Ok(())
+        }
     }
 }
 

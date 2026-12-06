@@ -1,0 +1,448 @@
+//! The device's log of MCP requests: who called what, with which arguments,
+//! and how it went. Operational data about Vulcan, so it spans vaults and
+//! lives in device state, never in a vault.
+//!
+//! Records go to a [`RequestLogSink`]; [`LocalRequestLog`] keeps daily JSONL
+//! files under `<state dir>/request-log/` and answers queries. Arguments
+//! larger than [`MAX_ARGUMENT_BYTES`] are replaced by their hash and size;
+//! results are never kept, only their size.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Write as _};
+use std::path::{Path, PathBuf};
+
+use fs2::FileExt as _;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+/// Arguments above this many bytes (as compact JSON) are logged by hash.
+pub const MAX_ARGUMENT_BYTES: usize = 64 * 1024;
+/// Daily files older than this many days are removed when a new day starts.
+pub const RETENTION_DAYS: i64 = 90;
+
+const DIRECTORY: &str = "request-log";
+
+/// One MCP request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RequestRecord {
+    pub id: String,
+    /// RFC 3339 UTC, milliseconds.
+    pub time: String,
+    /// The transport or named remote that served it (`stdio`, `http`,
+    /// a remote id).
+    pub server: String,
+    /// The vault root it acted on.
+    pub vault: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
+    pub profile: String,
+    pub method: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    /// The request's arguments (`params.arguments` for a tool call, else
+    /// `params`), or `{"sha256", "size"}` when too large.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub arguments: Value,
+    /// `ok`, a tool error code, `jsonrpc:<code>`, or `tool_error`.
+    pub outcome: String,
+    pub latency_ms: u64,
+    pub result_bytes: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paged: bool,
+}
+
+/// Where request records go. Recording never fails a request: a sink that
+/// cannot write reports it and the request goes on.
+pub trait RequestLogSink: Send + Sync {
+    fn record(&self, record: &RequestRecord) -> Result<(), String>;
+}
+
+/// `value`, or its hash and size when its compact JSON exceeds
+/// [`MAX_ARGUMENT_BYTES`].
+#[must_use]
+pub fn cap_arguments(value: &Value) -> Value {
+    let bytes = serde_json::to_vec(value).unwrap_or_default();
+    if bytes.len() <= MAX_ARGUMENT_BYTES {
+        return value.clone();
+    }
+    let digest = Sha256::digest(&bytes);
+    let hex = digest.iter().fold(String::new(), |mut text, byte| {
+        use std::fmt::Write as _;
+        let _ = write!(text, "{byte:02x}");
+        text
+    });
+    json!({ "sha256": hex, "size": bytes.len() })
+}
+
+/// The outcome, size and flags of a JSON-RPC response (or of an error).
+#[must_use]
+pub fn summarize_response(response: Option<&Value>) -> (String, u64, bool, bool) {
+    let Some(response) = response else {
+        return ("ok".to_string(), 0, false, false);
+    };
+    let bytes = serde_json::to_vec(response).map_or(0, |bytes| bytes.len() as u64);
+    if let Some(code) = response.pointer("/error/code").and_then(Value::as_i64) {
+        return (format!("jsonrpc:{code}"), bytes, false, false);
+    }
+    let result = response.get("result").unwrap_or(response);
+    let structured = result.get("structuredContent");
+    let outcome = if result.get("isError").and_then(Value::as_bool) == Some(true) {
+        structured
+            .and_then(|structured| structured.pointer("/error/code"))
+            .and_then(Value::as_str)
+            .unwrap_or("tool_error")
+            .to_string()
+    } else {
+        "ok".to_string()
+    };
+    let flag = |name: &str| {
+        structured
+            .and_then(|structured| structured.get(name))
+            .is_some_and(|value| value.as_bool() == Some(true))
+    };
+    let paged = structured.is_some_and(|structured| {
+        structured
+            .pointer("/page/next_cursor")
+            .is_some_and(|cursor| !cursor.is_null())
+            || structured.get("has_more").and_then(Value::as_bool) == Some(true)
+    }) || result
+        .get("nextCursor")
+        .is_some_and(|cursor| !cursor.is_null());
+    (outcome, bytes, flag("truncated"), paged)
+}
+
+/// Daily JSONL files in a directory.
+#[derive(Debug, Clone)]
+pub struct LocalRequestLog {
+    directory: PathBuf,
+}
+
+/// What [`LocalRequestLog::query`] selects.
+#[derive(Debug, Clone, Default)]
+pub struct RequestQuery {
+    /// A grant id or name.
+    pub grant: Option<String>,
+    pub tool: Option<String>,
+    pub outcome: Option<String>,
+    /// Records at or after this RFC 3339 time.
+    pub since: Option<String>,
+    pub limit: usize,
+}
+
+impl LocalRequestLog {
+    #[must_use]
+    pub fn at(directory: impl Into<PathBuf>) -> Self {
+        Self {
+            directory: directory.into(),
+        }
+    }
+
+    /// The device's log, under its state directory.
+    #[must_use]
+    pub fn for_device() -> Option<Self> {
+        vulcan_core::vulcan_user_state_dir().map(|state| Self::at(state.join(DIRECTORY)))
+    }
+
+    #[must_use]
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    fn day_file(&self, time: &str) -> PathBuf {
+        let day = time.get(..10).unwrap_or("unknown");
+        self.directory.join(format!("{day}.jsonl"))
+    }
+
+    fn day_files(&self) -> Vec<PathBuf> {
+        let Ok(entries) = fs::read_dir(&self.directory) else {
+            return Vec::new();
+        };
+        let mut files: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "jsonl")
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    fn prune(&self, today: &str) {
+        let Ok(today) = today
+            .get(..10)
+            .unwrap_or_default()
+            .parse::<jiff::civil::Date>()
+        else {
+            return;
+        };
+        let Ok(cutoff) = today.checked_sub(jiff::Span::new().days(RETENTION_DAYS)) else {
+            return;
+        };
+        for file in self.day_files() {
+            let old = file
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .and_then(|stem| stem.parse::<jiff::civil::Date>().ok())
+                .is_some_and(|day| day < cutoff);
+            if old {
+                let _ = fs::remove_file(file);
+            }
+        }
+    }
+
+    /// Records matching `query`, newest first.
+    pub fn query(&self, query: &RequestQuery) -> Result<Vec<RequestRecord>, String> {
+        let limit = query.limit.max(1);
+        let mut found = Vec::new();
+        for file in self.day_files().into_iter().rev() {
+            if let Some(since) = &query.since {
+                let day = file
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .unwrap_or_default();
+                if day < since.get(..10).unwrap_or_default() {
+                    break;
+                }
+            }
+            let mut records = read_records(&file)?;
+            records.reverse();
+            for record in records {
+                if query.matches(&record) {
+                    found.push(record);
+                    if found.len() == limit {
+                        return Ok(found);
+                    }
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// The record with `id`.
+    pub fn show(&self, id: &str) -> Result<Option<RequestRecord>, String> {
+        // A ULID starts with its time, so its day file is the place to look;
+        // fall back to every file for ids from elsewhere.
+        let day = ulid::Ulid::from_string(id)
+            .ok()
+            .and_then(|ulid| {
+                let millis = i64::try_from(ulid.timestamp_ms()).ok()?;
+                jiff::Timestamp::from_millisecond(millis).ok()
+            })
+            .map(|time| self.day_file(&time.to_string()));
+        let mut files = self.day_files();
+        if let Some(day) = day {
+            files.retain(|file| *file != day);
+            files.insert(0, day);
+        }
+        for file in files {
+            if let Some(record) = read_records(&file)?
+                .into_iter()
+                .find(|record| record.id == id)
+            {
+                return Ok(Some(record));
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl RequestQuery {
+    fn matches(&self, record: &RequestRecord) -> bool {
+        self.grant.as_ref().is_none_or(|grant| {
+            record.grant.as_ref() == Some(grant) || record.grant_name.as_ref() == Some(grant)
+        }) && self
+            .tool
+            .as_ref()
+            .is_none_or(|tool| record.tool.as_ref() == Some(tool))
+            && self
+                .outcome
+                .as_ref()
+                .is_none_or(|outcome| &record.outcome == outcome)
+            && self
+                .since
+                .as_ref()
+                .is_none_or(|since| record.time.as_str() >= since.as_str())
+    }
+}
+
+fn read_records(file: &Path) -> Result<Vec<RequestRecord>, String> {
+    let handle = match File::open(file) {
+        Ok(handle) => handle,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("{}: {error}", file.display())),
+    };
+    // A torn last line (a crash mid-write) is skipped, as is anything else
+    // that does not parse.
+    Ok(BufReader::new(handle)
+        .lines()
+        .map_while(Result::ok)
+        .filter_map(|line| serde_json::from_str(&line).ok())
+        .collect())
+}
+
+impl RequestLogSink for LocalRequestLog {
+    fn record(&self, record: &RequestRecord) -> Result<(), String> {
+        let error = |error: std::io::Error| format!("{}: {error}", self.directory.display());
+        let path = self.day_file(&record.time);
+        let new_day = !path.exists();
+        create_private_dir(&self.directory).map_err(error)?;
+        let mut line = serde_json::to_vec(record).map_err(|error| error.to_string())?;
+        line.push(b'\n');
+        let mut options = OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&path).map_err(error)?;
+        // One whole line per writer, even across processes.
+        file.lock_exclusive().map_err(error)?;
+        let written = file.write_all(&line);
+        let _ = fs2::FileExt::unlock(&file);
+        written.map_err(error)?;
+        if new_day {
+            self.prune(&record.time);
+        }
+        Ok(())
+    }
+}
+
+fn create_private_dir(directory: &Path) -> std::io::Result<()> {
+    if directory.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir_all(directory)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(id: &str, time: &str, tool: &str, outcome: &str) -> RequestRecord {
+        RequestRecord {
+            id: id.to_string(),
+            time: time.to_string(),
+            server: "stdio".to_string(),
+            vault: "/vault".to_string(),
+            grant: Some("01G".to_string()),
+            grant_name: Some("claude.ai".to_string()),
+            session: None,
+            client: None,
+            profile: "writer".to_string(),
+            method: "tools/call".to_string(),
+            tool: Some(tool.to_string()),
+            arguments: json!({"note": "A"}),
+            outcome: outcome.to_string(),
+            latency_ms: 3,
+            result_bytes: 10,
+            truncated: false,
+            paged: false,
+        }
+    }
+
+    #[test]
+    fn records_are_kept_by_day_queried_newest_first_and_pruned() {
+        let temporary = tempfile::tempdir().unwrap();
+        let log = LocalRequestLog::at(temporary.path().join("request-log"));
+        log.record(&record("a", "2026-08-01T10:00:00.000Z", "note_get", "ok"))
+            .unwrap();
+        log.record(&record("b", "2026-12-05T10:00:00.000Z", "search", "ok"))
+            .unwrap();
+        log.record(&record(
+            "c",
+            "2026-12-05T11:00:00.000Z",
+            "note_get",
+            "not_found",
+        ))
+        .unwrap();
+        // The day file from August is past retention once December starts.
+        assert!(!log.directory().join("2026-08-01.jsonl").exists());
+        log.record(&record("d", "2026-12-06T09:00:00.000Z", "note_get", "ok"))
+            .unwrap();
+
+        let all = log
+            .query(&RequestQuery {
+                limit: 10,
+                ..RequestQuery::default()
+            })
+            .unwrap();
+        let ids: Vec<&str> = all.iter().map(|record| record.id.as_str()).collect();
+        assert_eq!(ids, ["d", "c", "b"]);
+        let failures = log
+            .query(&RequestQuery {
+                outcome: Some("not_found".to_string()),
+                limit: 10,
+                ..RequestQuery::default()
+            })
+            .unwrap();
+        assert_eq!(failures[0].id, "c");
+        let recent = log
+            .query(&RequestQuery {
+                since: Some("2026-12-06T00:00:00Z".to_string()),
+                tool: Some("note_get".to_string()),
+                grant: Some("claude.ai".to_string()),
+                limit: 10,
+                ..RequestQuery::default()
+            })
+            .unwrap();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(
+            log.show("b").unwrap().unwrap().tool.as_deref(),
+            Some("search")
+        );
+        assert!(log.show("zzz").unwrap().is_none());
+
+        // A torn line is skipped.
+        let file = log.directory().join("2026-12-06.jsonl");
+        let mut handle = OpenOptions::new().append(true).open(&file).unwrap();
+        handle.write_all(b"{\"id\":\"torn").unwrap();
+        assert_eq!(
+            log.query(&RequestQuery {
+                limit: 10,
+                ..RequestQuery::default()
+            })
+            .unwrap()
+            .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn large_arguments_are_logged_by_hash_and_responses_summarized() {
+        let small = json!({"text": "short"});
+        assert_eq!(cap_arguments(&small), small);
+        let large = json!({"text": "x".repeat(MAX_ARGUMENT_BYTES)});
+        let capped = cap_arguments(&large);
+        assert_eq!(capped["sha256"].as_str().unwrap().len(), 64);
+        assert!(capped["size"].as_u64().unwrap() > MAX_ARGUMENT_BYTES as u64);
+
+        let ok = json!({"jsonrpc": "2.0", "id": 1, "result": {"isError": false,
+            "structuredContent": {"truncated": true, "page": {"next_cursor": "c"}}}});
+        let (outcome, bytes, truncated, paged) = summarize_response(Some(&ok));
+        assert_eq!(outcome, "ok");
+        assert!(bytes > 0 && truncated && paged);
+        let failed = json!({"result": {"isError": true,
+            "structuredContent": {"error": {"code": "not_found"}}}});
+        assert_eq!(summarize_response(Some(&failed)).0, "not_found");
+        let protocol = json!({"error": {"code": -32602, "message": "bad"}});
+        assert_eq!(summarize_response(Some(&protocol)).0, "jsonrpc:-32602");
+    }
+}

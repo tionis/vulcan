@@ -44438,3 +44438,63 @@ fn hub_cli_posts_reads_threads_and_acts_as_a_declared_human() {
         .unwrap();
     assert!(String::from_utf8_lossy(&human.stdout).contains("Ship it?"));
 }
+
+#[test]
+fn mcp_requests_lists_what_the_stdio_server_served() {
+    use std::io::Write as _;
+    let temporary = TempDir::new().expect("temp dir should be created");
+    let vault = temporary.path().join("vault");
+    let state = temporary.path().join("state");
+    fs::create_dir_all(&vault).unwrap();
+    fs::write(vault.join("Note.md"), "# Note\n").unwrap();
+    let mut server = std::process::Command::new(assert_cmd::cargo::cargo_bin("vulcan"))
+        .env("XDG_STATE_HOME", &state)
+        .env("VULCAN_DEVICE_NAME", "testbox")
+        .args(["--root", vault.to_str().unwrap(), "mcp"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = server.stdin.as_mut().unwrap();
+        for message in [
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                    "clientInfo": {"name": "Probe", "version": "1"}}}),
+            serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {"name": "note_get", "arguments": {"note": "Missing"}}}),
+        ] {
+            writeln!(stdin, "{message}").unwrap();
+        }
+    }
+    drop(server.stdin.take());
+    assert!(server.wait_with_output().unwrap().status.success());
+
+    let requests = |arguments: &[&str]| -> Value {
+        let output = std::process::Command::new(assert_cmd::cargo::cargo_bin("vulcan"))
+            .env("XDG_STATE_HOME", &state)
+            .args(["--output", "json", "mcp", "requests"])
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let all = requests(&[]);
+    assert_eq!(all.as_array().unwrap().len(), 2, "{all}");
+    assert_eq!(all[0]["tool"], "note_get");
+    assert_eq!(all[0]["outcome"], "not_found");
+    assert_eq!(all[0]["grant_name"], "stdio@testbox");
+    assert_eq!(all[0]["server"], "stdio");
+    assert_eq!(all[0]["client"], "Probe 1");
+    let failures = requests(&["--outcome", "not_found", "--tool", "note_get"]);
+    assert_eq!(failures.as_array().unwrap().len(), 1);
+    let id = all[0]["id"].as_str().unwrap();
+    assert_eq!(requests(&["show", id])["arguments"]["note"], "Missing");
+}

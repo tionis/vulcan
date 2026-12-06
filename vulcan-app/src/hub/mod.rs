@@ -28,7 +28,7 @@ use vulcan_core::{HubAccess, HubConfig, HubGrant, HubStoreBackend, SourceScope, 
 
 pub use address::Address;
 pub use index::{HubIndex, IndexedPost, IndexedThread};
-pub use record::{Priority, Sender};
+pub use record::{format_time, Priority, Sender};
 pub use store::{HubStreamStore, LocalLogStore};
 
 use index::{post_from_row, sql, thread_from_row};

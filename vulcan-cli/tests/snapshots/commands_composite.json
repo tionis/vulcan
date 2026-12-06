@@ -23517,6 +23517,87 @@
         ],
         "subcommands": [
           {
+            "about": "List the device's logged MCP requests, newest first",
+            "name": "requests",
+            "options": [
+              {
+                "help": "Only requests from this connection grant (id or name)",
+                "id": "grant",
+                "long": "grant",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "GRANT"
+                ]
+              },
+              {
+                "help": "Only calls of this tool",
+                "id": "tool",
+                "long": "tool",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "TOOL"
+                ]
+              },
+              {
+                "help": "Only this outcome (`ok`, an error code, `jsonrpc:<code>`)",
+                "id": "outcome",
+                "long": "outcome",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "OUTCOME"
+                ]
+              },
+              {
+                "help": "Only requests at or after this RFC 3339 time or date",
+                "id": "since",
+                "long": "since",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "TIME"
+                ]
+              },
+              {
+                "help": "Most requests to list",
+                "id": "limit",
+                "long": "limit",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "LIMIT"
+                ]
+              }
+            ],
+            "subcommands": [
+              {
+                "about": "Show one logged MCP request",
+                "name": "show",
+                "options": [
+                  {
+                    "help": "Request id",
+                    "id": "id",
+                    "long": null,
+                    "possible_values": [],
+                    "required": true,
+                    "short": null,
+                    "value_names": [
+                      "ID"
+                    ]
+                  }
+                ],
+                "subcommands": []
+              }
+            ]
+          },
+          {
             "about": "Manage named remotely reachable MCP instances",
             "name": "remote",
             "options": [],

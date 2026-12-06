@@ -16,6 +16,7 @@ use crate::mcp_dispatch::{
 use crate::mcp_operations::McpOperationLookup;
 use crate::mcp_progress::{McpNotifier, McpProgress};
 use crate::mcp_protocol::{McpMethodError, McpMethodOutcome};
+use crate::request_log::{RequestLogSink, RequestRecord};
 use crate::routed::render::RetainedRenders;
 
 /// One client of one vault: the authority it acts under, the authenticated
@@ -32,6 +33,8 @@ pub struct McpProtocolCore {
     /// The session label this connection last gave a hub tool, so the
     /// unread count on other tools is the session's own.
     hub_session: Option<String>,
+    /// Where each request is recorded, and the server name it is under.
+    request_log: Option<RequestLogHandle>,
     subject: Option<String>,
     host: McpProtocolHost,
     /// Whether legacy list changes ride along with responses. A host with
@@ -62,6 +65,7 @@ impl McpProtocolCore {
             oauth_client_id: None,
             grant: None,
             hub_session: None,
+            request_log: None,
             subject: None,
             host,
             list_changes_on_responses: true,
@@ -118,6 +122,106 @@ impl McpProtocolCore {
     /// or a fixed name) and its current display `name`.
     pub fn set_grant(&mut self, key: String, name: String) {
         self.grant = Some((key, name));
+    }
+
+    /// Record every request this core serves in `sink`, under `server`
+    /// (`stdio`, `http`, a remote id).
+    pub fn set_request_log(&mut self, sink: Arc<dyn RequestLogSink>, server: impl Into<String>) {
+        self.request_log = Some(RequestLogHandle {
+            sink,
+            server: server.into(),
+        });
+    }
+
+    fn log_request(
+        &self,
+        method: &str,
+        params: Option<&Value>,
+        result: &Result<McpMethodOutcome, McpMethodError>,
+        elapsed: std::time::Duration,
+    ) {
+        let Some(log) = &self.request_log else {
+            return;
+        };
+        let client = match modern_meta(params) {
+            Ok(Some(meta)) => {
+                let mut reported = McpClientAttribution::default();
+                reported.record_implementation(meta.client_info.as_ref());
+                reported
+            }
+            _ => self.legacy.client().clone(),
+        };
+        let client_label = client.name.map(|name| match client.version {
+            Some(version) => format!("{name} {version}"),
+            None => name,
+        });
+        let tool = (method == "tools/call")
+            .then(|| {
+                params
+                    .and_then(|params| params.get("name"))
+                    .and_then(Value::as_str)
+            })
+            .flatten()
+            .map(str::to_string);
+        let arguments = if tool.is_some() {
+            params.and_then(|params| params.get("arguments"))
+        } else {
+            params
+        }
+        .map_or(Value::Null, crate::request_log::cap_arguments);
+        let (outcome, result_bytes, truncated, paged) = match result {
+            Ok(outcome) => crate::request_log::summarize_response(outcome.response.as_ref()),
+            Err(McpMethodError::JsonRpc { code, .. }) => {
+                (format!("jsonrpc:{code}"), 0, false, false)
+            }
+            Err(McpMethodError::Tool {
+                message,
+                structured,
+            }) => (
+                structured
+                    .as_ref()
+                    .and_then(|structured| structured.pointer("/error/code"))
+                    .and_then(Value::as_str)
+                    .map_or_else(
+                        // As the tool result will: classified from the message.
+                        || {
+                            crate::mcp_protocol::McpToolErrorCode::classify(message)
+                                .0
+                                .as_str()
+                        },
+                        |code| code,
+                    )
+                    .to_string(),
+                0,
+                false,
+                false,
+            ),
+        };
+        let session = (method == "tools/call")
+            .then(|| crate::mcp_hub::session_of_hub_call(params))
+            .flatten();
+        let record = RequestRecord {
+            id: ulid::Ulid::new().to_string(),
+            time: crate::hub::format_time(jiff::Timestamp::now()),
+            server: log.server.clone(),
+            vault: self.paths().vault_root().display().to_string(),
+            grant: self.grant.as_ref().map(|(key, _)| key.clone()),
+            grant_name: self.grant.as_ref().map(|(_, name)| name.clone()),
+            session,
+            client: client_label,
+            profile: self.selection().name.clone(),
+            method: method.to_string(),
+            tool,
+            arguments,
+            outcome,
+            latency_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+            result_bytes,
+            truncated,
+            paged,
+        };
+        // Recording never fails the request; a host that wants to hear of
+        // failures wraps its sink.
+        let _ = log.sink.record(&record);
     }
 
     /// Offer `operation_get` over the host's operation records.
@@ -209,8 +313,48 @@ impl McpProtocolCore {
     }
 }
 
+/// A request log sink and the server name records carry.
+#[derive(Clone)]
+struct RequestLogHandle {
+    sink: Arc<dyn RequestLogSink>,
+    server: String,
+}
+
+impl std::fmt::Debug for RequestLogHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RequestLogHandle")
+            .field("server", &self.server)
+            .finish_non_exhaustive()
+    }
+}
+
 impl McpMethodHandler for McpProtocolCore {
     fn handle_method(
+        &mut self,
+        method: &str,
+        params: Option<&Value>,
+    ) -> Result<McpMethodOutcome, McpMethodError> {
+        if self.request_log.is_none() || method.starts_with("notifications/") {
+            return self.serve_method(method, params);
+        }
+        let started = std::time::Instant::now();
+        let result = self.serve_method(method, params);
+        self.log_request(method, params, &result, started.elapsed());
+        result
+    }
+
+    fn list_changed_notifications(&mut self) -> Vec<Value> {
+        if self.list_changes_on_responses {
+            self.legacy.list_changed_notifications(&self.authority)
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+impl McpProtocolCore {
+    fn serve_method(
         &mut self,
         method: &str,
         params: Option<&Value>,
@@ -277,14 +421,6 @@ impl McpMethodHandler for McpProtocolCore {
                 "initialize" | "notifications/initialized" | "notifications/cancelled"
             ),
         })
-    }
-
-    fn list_changed_notifications(&mut self) -> Vec<Value> {
-        if self.list_changes_on_responses {
-            self.legacy.list_changed_notifications(&self.authority)
-        } else {
-            Vec::new()
-        }
     }
 }
 
@@ -500,5 +636,75 @@ mod tests {
         assert!(accepted.accepted_notification);
         assert!(accepted.response.is_none());
         assert_eq!(std::fs::read(&journal).unwrap(), b"{}");
+    }
+
+    #[test]
+    fn every_request_is_recorded_with_its_caller_and_outcome() {
+        let vault = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(vault.path());
+        std::fs::write(vault.path().join("Note.md"), "# Note\n").unwrap();
+        let mut core = McpProtocolCore::new(
+            &paths,
+            Some("readonly"),
+            McpProtocolHost {
+                command_help: no_command_help,
+                help_candidates: no_help_candidates,
+                server_version: "test-version",
+            },
+        )
+        .unwrap();
+        let log = crate::request_log::LocalRequestLog::at(state.path());
+        core.set_request_log(std::sync::Arc::new(log.clone()), "stdio");
+        core.set_grant("stdio@box".to_string(), "stdio@box".to_string());
+        core.handle_method(
+            "initialize",
+            Some(&serde_json::json!({"protocolVersion": "2025-11-25",
+                "clientInfo": {"name": "Probe", "version": "2"}})),
+        )
+        .unwrap();
+        core.handle_method("notifications/initialized", None)
+            .unwrap();
+        let call = |name: &str, arguments: serde_json::Value| serde_json::json!({"name": name, "arguments": arguments});
+        core.handle_method(
+            "tools/call",
+            Some(&call("note_get", serde_json::json!({"note": "Note"}))),
+        )
+        .unwrap();
+        let _ = core.handle_method(
+            "tools/call",
+            Some(&call("note_get", serde_json::json!({"note": "Missing"}))),
+        );
+        let _ = core.handle_method("bogus/method", None);
+
+        let records = log
+            .query(&crate::request_log::RequestQuery {
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap();
+        let methods: Vec<&str> = records
+            .iter()
+            .map(|record| record.method.as_str())
+            .collect();
+        // Newest first; notifications are not requests.
+        assert_eq!(
+            methods,
+            ["bogus/method", "tools/call", "tools/call", "initialize"]
+        );
+        assert!(
+            records[0].outcome.starts_with("jsonrpc:"),
+            "{:?}",
+            records[0]
+        );
+        assert_eq!(records[1].outcome, "not_found");
+        assert_eq!(records[2].outcome, "ok");
+        assert_eq!(records[2].tool.as_deref(), Some("note_get"));
+        assert_eq!(records[2].arguments["note"], "Note");
+        assert_eq!(records[2].client.as_deref(), Some("Probe 2"));
+        assert_eq!(records[2].grant_name.as_deref(), Some("stdio@box"));
+        assert_eq!(records[2].profile, "readonly");
+        assert_eq!(records[2].server, "stdio");
+        assert!(records[2].result_bytes > 0);
     }
 }

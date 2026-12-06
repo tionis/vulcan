@@ -717,6 +717,44 @@ fn install_mcp_sync_host() -> Option<vulcan_app::mcp_sync::SyncHostRegistration>
     ))
 }
 
+/// Record the core's requests in the device's request log.
+fn install_request_log(
+    core: &mut vulcan_app::mcp_session_protocol::McpProtocolCore,
+    server: impl Into<String>,
+) {
+    if let Some(log) = vulcan_app::request_log::LocalRequestLog::for_device() {
+        core.set_request_log(
+            Arc::new(ReportingRequestLog {
+                inner: log,
+                reported: std::sync::atomic::AtomicBool::new(false),
+            }),
+            server,
+        );
+    }
+}
+
+/// The device request log, reporting its first failure on standard error
+/// (never standard output, which a stdio server speaks MCP on).
+struct ReportingRequestLog {
+    inner: vulcan_app::request_log::LocalRequestLog,
+    reported: std::sync::atomic::AtomicBool,
+}
+
+impl vulcan_app::request_log::RequestLogSink for ReportingRequestLog {
+    fn record(&self, record: &vulcan_app::request_log::RequestRecord) -> Result<(), String> {
+        let result = self.inner.record(record);
+        if let Err(error) = &result {
+            if !self
+                .reported
+                .swap(true, std::sync::atomic::Ordering::Relaxed)
+            {
+                eprintln!("vulcan: cannot write the MCP request log: {error}");
+            }
+        }
+        result
+    }
+}
+
 fn run_mcp_stdio_server(
     paths: &VaultPaths,
     requested_profile: Option<&str>,
@@ -726,6 +764,7 @@ fn run_mcp_stdio_server(
     let mut server = McpServerCore::new(paths, requested_profile)?;
     let grant = vulcan_app::hub::fixed_grant_name("stdio");
     server.inner.set_grant(grant.clone(), grant);
+    install_request_log(&mut server.inner, "stdio");
     // The server lives as long as its client: keep what renders reuse.
     server
         .inner
@@ -1076,6 +1115,7 @@ fn mcp_http_driver(
             core.inner
                 .set_authenticated_client(config.client_id, config.subject);
             core.inner.set_grant(config.grant_key, config.grant_name);
+            install_request_log(&mut core.inner, config.server);
             Ok(core)
         },
         #[cfg(feature = "oauth")]

@@ -124,6 +124,7 @@ pub mod pull;
 pub mod quickadd;
 pub mod refactor;
 pub mod remote_error;
+pub mod request_log;
 pub mod routed;
 pub mod rpgengine;
 pub mod scan;
