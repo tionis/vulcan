@@ -344,6 +344,39 @@ pub fn acquire_consistent_ordinary_read(
     Ok(guard)
 }
 
+/// [`acquire_consistent_ordinary_read`] for a request with a deadline: when a
+/// write section (a sync applying changes, another write) keeps the vault
+/// locked for longer than `timeout`, it fails with `vault_busy` instead of
+/// waiting for it.
+pub fn acquire_consistent_ordinary_read_within(
+    paths: &VaultPaths,
+    timeout: std::time::Duration,
+) -> Result<Option<ReadLockGuard>, OrdinaryWriteError> {
+    let guard = if paths.vulcan_dir().exists() {
+        Some(
+            crate::write_lock::acquire_read_lock_within(paths, timeout)
+                .map_err(|error| OrdinaryWriteError::io("acquire vault read lock", error))?
+                .ok_or_else(|| {
+                    OrdinaryWriteError::new(
+                        "vault_busy",
+                        format!(
+                            "the vault stayed locked for writing for {}s, so this read did not \
+                             wait for it: a synchronization or another write is holding it. \
+                             Try again shortly; if it persists, `sync_status` (or `vulcan daemon \
+                             status` on the host) shows whether synchronization is stuck or failing",
+                            timeout.as_secs()
+                        ),
+                        None,
+                    )
+                })?,
+        )
+    } else {
+        None
+    };
+    ensure_no_pending_ordinary_write_batch(paths)?;
+    Ok(guard)
+}
+
 /// Retire a conflicted journal only after a human has reconciled its files.
 /// This does not alter note bytes. A stale review token or recoverable batch
 /// cannot be accepted as current state.

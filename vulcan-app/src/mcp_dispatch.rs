@@ -39,6 +39,12 @@ pub fn request_is_read_only(payload: &Value) -> bool {
     tool_by_name(name).is_some_and(|tool| tool.annotations.read_only_hint)
 }
 
+/// How long a read waits for a write section to end. Sync holds the vault
+/// lock only while it changes the work tree, which takes seconds; a read that
+/// waits longer reports that the vault is busy instead of outliving the
+/// client's timeout.
+const READ_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Refuse pending multi-file ordinary writes before dispatch. A read holds the
 /// shared vault lock through response construction; mutations fail closed and
 /// acquire their write lock in the target application workflow.
@@ -47,7 +53,7 @@ pub fn acquire_request_ordinary_write_gate(
     payload: &Value,
 ) -> Result<Option<ReadLockGuard>, String> {
     if request_is_read_only(payload) {
-        vulcan_core::ordinary_write::acquire_consistent_ordinary_read(paths)
+        vulcan_core::ordinary_write::acquire_consistent_ordinary_read_within(paths, READ_LOCK_WAIT)
             .map_err(|error| error.to_string())
     } else {
         vulcan_core::ordinary_write::ensure_no_pending_ordinary_write_batch(paths)

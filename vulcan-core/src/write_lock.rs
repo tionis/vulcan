@@ -59,6 +59,49 @@ pub fn acquire_read_lock(paths: &VaultPaths) -> Result<ReadLockGuard, std::io::E
     Ok(ReadLockGuard { file })
 }
 
+/// [`acquire_read_lock`] that gives up after `timeout`: `None` when a writer
+/// still holds the vault (or waits for it) by then. A request that must answer
+/// within a deadline uses this, so a stuck write section turns into a clear
+/// error instead of a request that never returns. It keeps the writer
+/// preference: a waiting writer still goes first.
+pub fn acquire_read_lock_within(
+    paths: &VaultPaths,
+    timeout: std::time::Duration,
+) -> Result<Option<ReadLockGuard>, std::io::Error> {
+    validate_lock_directory(paths)?;
+    let path = lock_file_path(paths)?;
+    let deadline = std::time::Instant::now() + timeout;
+    let intent = open_lock(path.with_file_name(INTENT_FILE_NAME))?;
+    if !lock_shared_before(&intent, deadline)? {
+        return Ok(None);
+    }
+    let file = open_lock(path)?;
+    if !lock_shared_before(&file, deadline)? {
+        return Ok(None);
+    }
+    drop(intent);
+    Ok(Some(ReadLockGuard { file }))
+}
+
+/// Polls for a shared lock on `file` until `deadline`; false if it stayed
+/// contended.
+fn lock_shared_before(file: &File, deadline: std::time::Instant) -> Result<bool, std::io::Error> {
+    const POLL: std::time::Duration = std::time::Duration::from_millis(25);
+    loop {
+        match fs2::FileExt::try_lock_shared(file) {
+            Ok(()) => return Ok(true),
+            Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
+                let now = std::time::Instant::now();
+                if now >= deadline {
+                    return Ok(false);
+                }
+                std::thread::sleep(POLL.min(deadline - now));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 /// Take the shared vault lock only if no writer holds it, without passing
 /// the writer turnstile; `None` while a write section is active.
 pub fn try_acquire_read_lock(paths: &VaultPaths) -> Result<Option<ReadLockGuard>, std::io::Error> {
@@ -198,6 +241,34 @@ mod tests {
         drop(acquire_write_lock(&paths).expect("write lock"));
         drop(acquire_write_lock(&paths).expect("write lock"));
         assert_eq!(read_write_epoch(&paths).unwrap(), 2);
+    }
+
+    #[test]
+    fn a_bounded_read_gives_up_while_a_writer_holds_the_vault() {
+        use std::time::{Duration, Instant};
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let paths = VaultPaths::new(temporary.path());
+        fs::create_dir(paths.vulcan_dir()).expect("coordination directory");
+        let writer = acquire_write_lock(&paths).expect("write lock");
+        let start = Instant::now();
+        let read = acquire_read_lock_within(&paths, Duration::from_millis(100)).expect("read");
+        assert!(read.is_none());
+        let waited = start.elapsed();
+        assert!(
+            waited >= Duration::from_millis(100),
+            "gave up after {waited:?}"
+        );
+        assert!(waited < Duration::from_secs(2), "waited {waited:?}");
+        drop(writer);
+        assert!(acquire_read_lock_within(&paths, Duration::from_millis(100))
+            .expect("read")
+            .is_some());
+        // Readers share: a held read lock does not stop another bounded read.
+        let first = acquire_read_lock(&paths).expect("read lock");
+        assert!(acquire_read_lock_within(&paths, Duration::ZERO)
+            .expect("read")
+            .is_some());
+        drop(first);
     }
 
     #[test]
