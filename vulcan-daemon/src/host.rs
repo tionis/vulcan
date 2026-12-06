@@ -809,9 +809,10 @@ impl HostSupervisor {
     pub fn stop_services(&mut self, ids: &BTreeSet<ServiceId>) -> Result<(), HostRuntimeError> {
         let mut retained = Vec::with_capacity(self.services.len());
         let mut first_error = None;
+        let deadline = std::time::Instant::now() + SERVICE_STOP_DEADLINE;
         while let Some(service) = self.services.pop() {
             if ids.contains(&service.id) {
-                if let Err(error) = stop_running_service(&self.status, service) {
+                if let Err(error) = stop_running_service(&self.status, service, deadline) {
                     if first_error.is_none() {
                         first_error = Some(error);
                     }
@@ -833,8 +834,9 @@ impl HostSupervisor {
     fn stop_and_join(&mut self) -> Result<(), HostRuntimeError> {
         self.host_stop.cancel();
         let mut first_error = None;
+        let deadline = std::time::Instant::now() + SERVICE_STOP_DEADLINE;
         while let Some(service) = self.services.pop() {
-            if let Err(error) = stop_running_service(&self.status, service) {
+            if let Err(error) = stop_running_service(&self.status, service, deadline) {
                 if first_error.is_none() {
                     first_error = Some(error);
                 }
@@ -844,9 +846,16 @@ impl HostSupervisor {
     }
 }
 
+/// How long stopping waits for all services of one stop call. A service
+/// stuck in blocking work (a sync waiting on a hung Git process or lock) is
+/// left behind after it, so the daemon still exits within its service
+/// manager's stop timeout instead of being killed.
+const SERVICE_STOP_DEADLINE: Duration = Duration::from_secs(3);
+
 fn stop_running_service(
     status: &HostStatusHandle,
     service: RunningService,
+    deadline: std::time::Instant,
 ) -> Result<(), HostRuntimeError> {
     let _ = transition_shared(
         &status.catalog,
@@ -855,6 +864,25 @@ fn stop_running_service(
         None,
     );
     service.stop.cancel();
+    while !service.handle.is_finished() && std::time::Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    if !service.handle.is_finished() {
+        eprintln!(
+            "level=warning event=service_stop_abandoned service={}; it did not stop in time and is left to end with the process",
+            service.id
+        );
+        let _ = transition_shared(
+            &status.catalog,
+            &service.id,
+            ServiceLifecycleState::Stopped,
+            Some(ServiceFailure::sanitized(
+                "shutdown",
+                "abandoned at shutdown: did not stop in time",
+            )),
+        );
+        return Ok(());
+    }
     let join_result = service.handle.join();
     let _ = transition_shared(
         &status.catalog,
@@ -1432,6 +1460,37 @@ mod tests {
         assert_eq!(attempts.load(Ordering::SeqCst), 3);
         assert!(!supervisor.shutdown_signal().is_cancelled());
         supervisor.shutdown().unwrap();
+    }
+
+    #[test]
+    fn shutdown_leaves_a_stuck_service_behind_instead_of_waiting_forever() {
+        // A service that ignores its stop signal, like a sync blocked on a hung
+        // Git process or lock.
+        let (release_sender, release_receiver) = test_mpsc::channel::<()>();
+        let release_receiver = Arc::new(Mutex::new(release_receiver));
+        let registration = ServiceRegistration::new(service("worker.stuck", &[]), {
+            let release_receiver = Arc::clone(&release_receiver);
+            move |context| {
+                context.ready()?;
+                let _ = release_receiver.lock().unwrap().recv();
+                Ok(())
+            }
+        });
+        let supervisor = HostSupervisor::start(vec![registration], Duration::from_secs(1)).unwrap();
+        let started = std::time::Instant::now();
+        let statuses = supervisor.shutdown().unwrap();
+        let waited = started.elapsed();
+        assert!(waited >= SERVICE_STOP_DEADLINE, "returned after {waited:?}");
+        assert!(
+            waited < SERVICE_STOP_DEADLINE + Duration::from_secs(2),
+            "waited {waited:?}"
+        );
+        let stuck = statuses
+            .iter()
+            .find(|status| status.id == id("worker.stuck"))
+            .unwrap();
+        assert_eq!(stuck.state, ServiceLifecycleState::Stopped);
+        drop(release_sender);
     }
 
     #[test]

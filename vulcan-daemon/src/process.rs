@@ -267,8 +267,15 @@ where
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(run_daemon(context, config, agents, additional_services))
+    let result = runtime.block_on(run_daemon(context, config, agents, additional_services));
+    // Dropping the runtime would wait for every blocking task, including a
+    // request stuck behind a hung lock; leave those to end with the process.
+    runtime.shutdown_timeout(RUNTIME_SHUTDOWN_GRACE);
+    result
 }
+
+/// How long the daemon's runtime waits for blocking tasks once it stops.
+const RUNTIME_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
 /// Reports vault remotes that are not served or wait for an identity to be
 /// accepted, which `vulcan daemon plan` also shows.
