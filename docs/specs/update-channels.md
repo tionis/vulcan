@@ -174,6 +174,16 @@ replacement on every host.
 The packages carry no maintainer scripts (`package_deb.py` writes only `control`, which a release
 test asserts), so an APT upgrade never starts, restarts or enables a service.
 
+### Container images
+
+The `Container image` workflow builds `ghcr.io/tionis/vulcan` with the same triggers as the APT
+repositories. `scripts/release/container_image.py` runs the APT publisher's checks on the source
+release and puts its two `.deb` files and `packaging/container/Containerfile` into the build
+context; buildx installs the package of each target architecture on Debian slim, so an image
+contains exactly a checked release package. Rolling builds are tagged with their version and
+`rolling`; stable releases with their version, `<major>.<minor>` and `latest`. A version whose tag
+already exists is not rebuilt, so the daily run only picks up a newly signed stable release.
+
 ## Current signing state
 
 The first dedicated rolling-channel identity was created on 2026-09-01. Its public identity is:

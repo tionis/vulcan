@@ -348,9 +348,9 @@ def source_release(repo: str, channel: Channel) -> tuple[dict, str] | None:
 
 def validated_packages(
     repo: str, channel: Channel, release: dict, tag_commit: str, directory: pathlib.Path
-) -> tuple[str, list[pathlib.Path]]:
-    """Download the release, check it as the signers do, and return its version
-    and Debian packages."""
+) -> tuple[str, list[pathlib.Path], str]:
+    """Download the release, check it as the signers do, and return its version,
+    Debian packages and source commit."""
     tag = release["tag_name"]
     gh(["release", "download", tag, "--repo", repo, "--dir", str(directory)])
     descriptor = next(
@@ -387,7 +387,7 @@ def validated_packages(
     ]
     if len(debs) != len(signer.DEBIAN_TARGETS):
         raise ValueError("the release does not carry one package per Debian architecture")
-    return validated.version, debs
+    return validated.version, debs, source_commit
 
 
 def apt_release(repo: str, channel: Channel, dry_run: bool) -> dict | None:
@@ -422,7 +422,7 @@ def publish(repo: str, channel: Channel, armored_key: str | None, dry_run: bool)
         root = pathlib.Path(directory)
         downloads = root / "release"
         downloads.mkdir()
-        version, debs = validated_packages(repo, channel, release, tag_commit, downloads)
+        version, debs, _ = validated_packages(repo, channel, release, tag_commit, downloads)
         new = [package_stanza(deb, deb.name) for deb in debs]
 
         target = apt_release(repo, channel, dry_run)

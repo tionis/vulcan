@@ -1,0 +1,35 @@
+# Vulcan's container image: the validated release .deb on Debian slim.
+# Built by scripts/release/container_image.py and the Container image workflow
+# from the packages of a signed release; no compilation happens here.
+FROM docker.io/library/debian:trixie-slim
+
+ARG TARGETARCH
+ARG VERSION=unknown
+ARG SOURCE_COMMIT=unknown
+
+COPY vulcan_${TARGETARCH}.deb /tmp/vulcan.deb
+
+# tini reaps the Git and SSH processes sync starts; openssh-client serves SSH
+# remotes. HOME=/data keeps configuration, state, vaults and the Git identity
+# (`git config --global user.name ...`) on the one volume.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates openssh-client tini /tmp/vulcan.deb \
+    && rm -rf /var/lib/apt/lists/* /tmp/vulcan.deb \
+    && groupadd --gid 10001 vulcan \
+    && useradd --uid 10001 --gid 10001 --home-dir /data --create-home --shell /usr/sbin/nologin vulcan
+
+ENV HOME=/data
+USER vulcan
+WORKDIR /data
+VOLUME ["/data"]
+
+LABEL org.opencontainers.image.title="Vulcan" \
+      org.opencontainers.image.description="Local-first Markdown information hub" \
+      org.opencontainers.image.source="https://github.com/tionis/vulcan" \
+      org.opencontainers.image.documentation="https://github.com/tionis/vulcan/blob/main/docs/installation.md" \
+      org.opencontainers.image.licenses="MIT OR Apache-2.0" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${SOURCE_COMMIT}"
+
+ENTRYPOINT ["/usr/bin/tini", "--", "vulcan"]
+CMD ["daemon", "start"]

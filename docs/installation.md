@@ -330,6 +330,40 @@ old executable until it is restarted, for example by needrestart or a dpkg hook.
 GitHub may briefly serve a replaced index file after a new build is published; `apt update` then
 reports a hash mismatch for that run and succeeds on the next one.
 
+## Container image
+
+`ghcr.io/tionis/vulcan` is Debian slim with the release's own Debian package installed, for amd64
+and arm64. It is built from the same checked packages as the APT repositories:
+
+| Tag | Contents |
+|---|---|
+| `rolling`, `<rolling version>` | builds of `main`, once the rolling signing workflow has signed them |
+| `latest`, `<major>.<minor>`, `<version>` | tagged releases, once the operator has signed them |
+
+The image runs `vulcan daemon start` in the foreground as user `vulcan` (uid and gid 10001), with
+`tini` as PID 1 to reap the Git and SSH processes sync starts. `HOME` is `/data`, the image's one
+volume: device configuration (`/data/.config/vulcan/daemon.toml`), daemon state, vaults, SSH keys
+and the Git identity all live there. Any other command runs in place of the daemon:
+
+```sh
+docker volume create vulcan
+docker run --rm -v vulcan:/data --entrypoint git ghcr.io/tionis/vulcan:rolling \
+  config --global user.email vulcan@example.org        # commits need an author
+docker run --rm -v vulcan:/data ghcr.io/tionis/vulcan:rolling daemon apply --no-service
+docker run -d --name vulcan -v vulcan:/data -p 8765:8765 ghcr.io/tionis/vulcan:rolling
+docker exec vulcan vulcan daemon status
+```
+
+Write `daemon.toml` into the volume first (see the [device configuration
+guide](guide/device-config.md)); `daemon apply --no-service` clones its vaults and stores their
+identities without touching a service, which the container runtime supervises instead. The
+daemon's own API stays on loopback inside the container, so `docker exec` reaches it and nothing
+outside does. To serve clients outside the container, declare an MCP
+remote with `bind = "0.0.0.0:8765"` and its authentication, and publish that port. A bind-mounted
+host directory must be writable by uid 10001, or run the container with `--user` matching its
+owner. Upgrade by pulling a newer tag and recreating the container; the daemon stops cleanly on the
+container runtime's stop signal.
+
 ## Checksum-verifying installers
 
 The POSIX installer supports Linux and macOS and defaults to `~/.local`:
