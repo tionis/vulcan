@@ -1,0 +1,1416 @@
+//! The agent hub: each vault's MCP server is also a message hub.
+//!
+//! Principals post to topics, threads, grants, sessions, humans and roles,
+//! and read an inbox. Every change is a record in a [`HubStreamStore`] (a
+//! local log by default, `PicoMQ` where configured); the [`index`] is a
+//! rebuildable fold of it. Nothing here knows a particular person, service
+//! or use case: those are vault configuration. See `docs/specs/agent-hub.md`.
+
+pub mod address;
+pub mod index;
+#[cfg(feature = "web")]
+pub mod picomq;
+pub mod record;
+pub mod store;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use ulid::Ulid;
+use vulcan_core::{HubAccess, HubConfig, HubGrant, HubStoreBackend, SourceScope, VaultPaths};
+
+pub use address::Address;
+pub use index::{HubIndex, IndexedPost, IndexedThread};
+pub use record::{Priority, Sender};
+pub use store::{HubStreamStore, LocalLogStore};
+
+use index::{post_from_row, sql, thread_from_row};
+use record::{
+    GrantNamedData, HubRecord, PositionData, PostData, ThreadStart, TYPE_GRANT_NAMED,
+    TYPE_POSITION_SET, TYPE_POST_CREATED,
+};
+
+/// The largest post body, in bytes.
+pub const MAX_BODY_BYTES: usize = 64 * 1024;
+/// The longest thread title, in characters.
+pub const MAX_TITLE_CHARS: usize = 120;
+/// The default and largest page of inbox items or thread posts.
+pub const DEFAULT_PAGE: usize = 20;
+pub const MAX_PAGE: usize = 100;
+const MAX_REFS: usize = 16;
+const MAX_IDEMPOTENCY_KEY: usize = 128;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HubError {
+    /// The vault has no hub (`hub.enabled` is false).
+    Disabled,
+    /// The hub configuration is unusable.
+    Config(String),
+    /// A bad argument, named.
+    Argument {
+        parameter: &'static str,
+        message: String,
+    },
+    Invalid(String),
+    NotFound(String),
+    PermissionDenied(String),
+    RateLimited {
+        message: String,
+        retry_after: String,
+    },
+    /// An idempotency key reused with different arguments.
+    Conflict(String),
+    /// A read below the stream's first retained sequence.
+    Trimmed,
+    Store(String),
+    Index(String),
+    Internal(String),
+}
+
+impl HubError {
+    /// The stable MCP tool error code.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Disabled
+            | Self::Config(_)
+            | Self::Store(_)
+            | Self::Index(_)
+            | Self::Trimmed
+            | Self::Internal(_) => "failed",
+            Self::Argument { .. } | Self::Invalid(_) => "invalid_argument",
+            Self::NotFound(_) => "not_found",
+            Self::PermissionDenied(_) => "permission_denied",
+            Self::RateLimited { .. } => "rate_limited",
+            Self::Conflict(_) => "conflict",
+        }
+    }
+
+    #[must_use]
+    pub fn parameter(&self) -> Option<&'static str> {
+        match self {
+            Self::Argument { parameter, .. } => Some(parameter),
+            _ => None,
+        }
+    }
+
+    fn argument(parameter: &'static str, message: impl Into<String>) -> Self {
+        Self::Argument {
+            parameter,
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for HubError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Disabled => write!(f, "this vault has no hub (hub.enabled is false)"),
+            Self::Config(message) => write!(f, "hub configuration: {message}"),
+            Self::Argument { parameter, message } => write!(f, "`{parameter}`: {message}"),
+            Self::Invalid(message)
+            | Self::NotFound(message)
+            | Self::PermissionDenied(message)
+            | Self::Conflict(message)
+            | Self::RateLimited { message, .. } => write!(f, "{message}"),
+            Self::Trimmed => write!(f, "the hub stream was trimmed below the requested sequence"),
+            Self::Store(message) => write!(f, "hub store: {message}"),
+            Self::Index(message) => write!(f, "hub index: {message}"),
+            Self::Internal(message) => write!(f, "hub: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for HubError {}
+
+/// The device's name for fixed grant names (`stdio@<device>`).
+#[must_use]
+pub fn local_device_name() -> String {
+    let candidates = [
+        std::env::var("VULCAN_DEVICE_NAME").ok(),
+        std::fs::read_to_string("/proc/sys/kernel/hostname").ok(),
+        std::fs::read_to_string("/etc/hostname").ok(),
+        std::env::var("HOSTNAME").ok(),
+        std::env::var("COMPUTERNAME").ok(),
+    ];
+    candidates
+        .into_iter()
+        .flatten()
+        .map(|name| {
+            name.trim()
+                .split('.')
+                .next()
+                .unwrap_or_default()
+                .to_lowercase()
+                .chars()
+                .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+                .collect::<String>()
+        })
+        .find(|name| !name.is_empty())
+        .unwrap_or_else(|| "device".to_string())
+}
+
+/// The grant name of a connection without OAuth on this device:
+/// `stdio`, `token`, `loopback` or `cli`.
+#[must_use]
+pub fn fixed_grant_name(kind: &str) -> String {
+    format!("{kind}@{}", local_device_name())
+}
+
+/// The name shown for a grant approved before grants had names.
+#[must_use]
+pub fn unnamed_grant(grant_id: &str) -> String {
+    format!(
+        "grant-{}",
+        grant_id.chars().take(8).collect::<String>().to_lowercase()
+    )
+}
+
+/// Who calls the hub, as the transport established it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HubCaller {
+    /// The grant's id, or the fixed name of a connection without OAuth.
+    pub grant_key: String,
+    /// The grant's current name.
+    pub grant_name: String,
+    /// The self-declared session label.
+    pub session: Option<String>,
+    /// The human, when a person acts (through the CLI on this device).
+    pub human: Option<String>,
+    /// What the connection's profile allows in the hub.
+    pub access: HubGrant,
+}
+
+impl HubCaller {
+    /// A person acting on this device through the CLI: every topic and
+    /// address, no rate limit.
+    #[must_use]
+    pub fn human(name: &str) -> Self {
+        let grant_name = fixed_grant_name("cli");
+        Self {
+            grant_key: grant_name.clone(),
+            grant_name,
+            session: None,
+            human: Some(name.to_string()),
+            access: HubGrant {
+                access: HubAccess::Post,
+                topics: SourceScope {
+                    all: true,
+                    names: BTreeSet::new(),
+                },
+                address: SourceScope {
+                    all: true,
+                    names: BTreeSet::new(),
+                },
+            },
+        }
+    }
+
+    fn reader(&self) -> String {
+        match (&self.human, &self.session) {
+            (Some(human), _) => format!("human:{human}"),
+            (None, Some(session)) => format!("session:{session}/{}", self.grant_key),
+            (None, None) => format!("grant:{}", self.grant_key),
+        }
+    }
+
+    fn grant_reader(&self) -> Option<String> {
+        (self.human.is_none() && self.session.is_some())
+            .then(|| format!("grant:{}", self.grant_key))
+    }
+
+    fn sender(&self) -> Sender {
+        Sender {
+            grant_key: self.grant_key.clone(),
+            grant: self.grant_name.clone(),
+            session: self.session.clone(),
+            human: self.human.clone(),
+        }
+    }
+
+    /// The participant keys a post by this caller adds.
+    fn own_participants(&self) -> Vec<String> {
+        match (&self.human, &self.session) {
+            (Some(human), _) => vec![format!("human:{human}")],
+            (None, Some(session)) => vec![
+                format!("grant:{}", self.grant_key),
+                format!("session:{session}/{}", self.grant_key),
+            ],
+            (None, None) => vec![format!("grant:{}", self.grant_key)],
+        }
+    }
+
+    fn can_read(&self) -> bool {
+        self.access.access >= HubAccess::Read
+    }
+}
+
+/// What `post` is asked to do.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct PostRequest {
+    pub to: Option<Address>,
+    pub thread: Option<String>,
+    pub kind: Option<String>,
+    pub body: String,
+    pub title: Option<String>,
+    pub expects_reply: bool,
+    pub priority: Priority,
+    pub reply_to: Option<String>,
+    pub resolve: Option<bool>,
+    pub refs: Vec<String>,
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PostView {
+    pub id: String,
+    pub position: u64,
+    pub thread: String,
+    pub sender: SenderView,
+    pub kind: String,
+    pub body: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub expects_reply: bool,
+    pub priority: Priority,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolve: Option<bool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<String>,
+    pub time: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SenderView {
+    /// `gandalf-ec (claude-code@normandy)`.
+    pub display: String,
+    /// The stamped grant name: trustworthy.
+    pub grant: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// Session labels are chosen by the agent itself.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub session_self_declared: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub human: Option<String>,
+}
+
+impl From<&Sender> for SenderView {
+    fn from(sender: &Sender) -> Self {
+        Self {
+            display: sender.display(),
+            grant: sender.grant.clone(),
+            session: sender.session.clone(),
+            session_self_declared: sender.session.is_some(),
+            human: sender.human.clone(),
+        }
+    }
+}
+
+impl From<IndexedPost> for PostView {
+    fn from(post: IndexedPost) -> Self {
+        Self {
+            sender: SenderView::from(&post.sender),
+            id: post.id,
+            position: post.seq,
+            thread: post.thread,
+            kind: post.kind,
+            body: post.body,
+            expects_reply: post.expects_reply,
+            priority: post.priority,
+            reply_to: post.reply_to,
+            resolve: post.resolve,
+            refs: post.refs,
+            time: post.time,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ThreadView {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+    pub title: String,
+    /// The address the thread was started for.
+    pub started_for: String,
+    pub state: String,
+    pub posts: u64,
+    pub participants: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub last_position: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PostOutcome {
+    pub post: PostView,
+    pub thread: ThreadView,
+    /// Whether an earlier post with the same idempotency key was returned.
+    pub replayed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InboxItem {
+    #[serde(flatten)]
+    pub post: PostView,
+    pub thread_title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+    pub thread_state: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InboxPage {
+    pub items: Vec<InboxItem>,
+    /// The position read through before this page.
+    pub position: u64,
+    /// Pass as `mark_read_through` once these items are handled.
+    pub next_position: u64,
+    pub has_more: bool,
+    /// Unread items after `position`.
+    pub unread: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ThreadPage {
+    pub thread: ThreadView,
+    pub posts: Vec<PostView>,
+    pub next_after: Option<u64>,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ThreadList {
+    pub threads: Vec<ThreadView>,
+    /// Pass as `before` for the next page.
+    pub next_before: Option<u64>,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TopicView {
+    pub name: String,
+    pub description: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThreadStateFilter {
+    #[default]
+    Open,
+    Resolved,
+    All,
+}
+
+/// One vault's hub.
+pub struct Hub {
+    config: HubConfig,
+    store: Arc<dyn HubStreamStore>,
+    index: HubIndex,
+}
+
+impl Hub {
+    /// Opens the vault's hub with the store its configuration names.
+    pub fn open(paths: &VaultPaths, config: &HubConfig) -> Result<Self, HubError> {
+        if !config.enabled {
+            return Err(HubError::Disabled);
+        }
+        let problems = config.problems();
+        if !problems.is_empty() {
+            return Err(HubError::Config(problems.join("; ")));
+        }
+        let directory = hub_directory(paths)?;
+        let store: Arc<dyn HubStreamStore> = match config.store.backend {
+            HubStoreBackend::Local => Arc::new(LocalLogStore::open(directory.join("local"))?),
+            #[cfg(feature = "web")]
+            HubStoreBackend::Picomq => Arc::new(picomq::PicoMqStore::from_config(&config.store)?),
+            #[cfg(not(feature = "web"))]
+            HubStoreBackend::Picomq => {
+                return Err(HubError::Config(
+                    "the picomq store needs a Vulcan built with the `web` feature".to_string(),
+                ))
+            }
+        };
+        Ok(Self::with_store(
+            config.clone(),
+            store,
+            HubIndex::at(directory.join("index.sqlite")),
+        ))
+    }
+
+    /// A hub over an explicit store and index (tests, adapters).
+    #[must_use]
+    pub fn with_store(config: HubConfig, store: Arc<dyn HubStreamStore>, index: HubIndex) -> Self {
+        Self {
+            config,
+            store,
+            index,
+        }
+    }
+
+    #[must_use]
+    pub fn config(&self) -> &HubConfig {
+        &self.config
+    }
+
+    #[must_use]
+    pub fn store(&self) -> &dyn HubStreamStore {
+        self.store.as_ref()
+    }
+
+    /// A connection caught up to the store's tail.
+    fn connection(&self, now: jiff::Timestamp) -> Result<Connection, HubError> {
+        let mut connection = self.index.connect()?;
+        self.index
+            .catch_up(&mut connection, self.store.as_ref(), now)?;
+        Ok(connection)
+    }
+
+    /// Drops the index and replays the stream.
+    pub fn rebuild(&self, now: jiff::Timestamp) -> Result<u64, HubError> {
+        let mut connection = self.index.connect()?;
+        self.index.reset(&connection)?;
+        self.index
+            .catch_up(&mut connection, self.store.as_ref(), now)?;
+        connection
+            .query_row("SELECT COUNT(*) FROM posts", [], |row| row.get(0))
+            .map_err(sql)
+    }
+
+    /// The topics `caller` may read, with descriptions.
+    #[must_use]
+    pub fn topics(&self, caller: &HubCaller) -> Vec<TopicView> {
+        if !caller.can_read() {
+            return Vec::new();
+        }
+        self.config
+            .topics
+            .iter()
+            .filter(|(name, _)| caller.access.topics.allows(name))
+            .map(|(name, topic)| TopicView {
+                name: name.clone(),
+                description: topic.description.clone(),
+                kinds: topic.kinds.clone(),
+            })
+            .collect()
+    }
+
+    /// Records the caller's grant name when the hub does not know it yet
+    /// or knows another one.
+    pub fn note_grant_name(
+        &self,
+        grant_key: &str,
+        name: &str,
+        now: jiff::Timestamp,
+    ) -> Result<(), HubError> {
+        let connection = self.connection(now)?;
+        if let Some(record) = grant_name_record(&connection, grant_key, name, now)? {
+            self.append(&[record], now)?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_lines)] // one validation pass, read top to bottom
+    pub fn post(
+        &self,
+        caller: &HubCaller,
+        request: &PostRequest,
+        now: jiff::Timestamp,
+    ) -> Result<PostOutcome, HubError> {
+        if caller.access.access < HubAccess::Post {
+            return Err(HubError::PermissionDenied(
+                "this connection may not post in the hub (its permission profile's hub access is not `post`)".to_string(),
+            ));
+        }
+        validate_post(request)?;
+        let connection = self.connection(now)?;
+        let digest = request_digest(request);
+        if let Some(key) = &request.idempotency_key {
+            if let Some((post_id, stored)) = connection
+                .query_row(
+                    "SELECT post_id, digest FROM idempotency WHERE sender_key = ?1 AND key = ?2",
+                    params![caller.grant_key, key],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()
+                .map_err(sql)?
+            {
+                if stored != digest {
+                    return Err(HubError::Conflict(format!(
+                        "idempotency_key `{key}` was already used with different arguments"
+                    )));
+                }
+                let post = post_by_id(&connection, &post_id)?;
+                let thread = Self::thread_view(&connection, &post.thread)?;
+                return Ok(PostOutcome {
+                    post: post.into(),
+                    thread,
+                    replayed: true,
+                });
+            }
+        }
+
+        let kind = request
+            .kind
+            .clone()
+            .unwrap_or_else(|| "message".to_string());
+        let kinds = self.config.effective_kinds();
+        if !kinds.contains_key(&kind) {
+            return Err(HubError::argument(
+                "kind",
+                format!(
+                    "unknown kind `{kind}`; this hub declares {}",
+                    kinds.keys().cloned().collect::<Vec<_>>().join(", ")
+                ),
+            ));
+        }
+
+        let mut participants = caller.own_participants();
+        let (thread_id, start, reaches_human) = match (&request.to, &request.thread) {
+            (Some(to), None) => {
+                let (participant, reaches_human, topic) =
+                    self.resolve_target(&connection, caller, to)?;
+                if let Some(topic) = &topic {
+                    self.check_topic_kind(topic, &kind)?;
+                }
+                participants.extend(participant);
+                let title = request
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| title_from_body(&request.body));
+                (
+                    Ulid::new().to_string(),
+                    Some(ThreadStart {
+                        topic,
+                        title: truncate_chars(&title, MAX_TITLE_CHARS),
+                        to: to.clone(),
+                    }),
+                    reaches_human,
+                )
+            }
+            (None, Some(thread_id)) => {
+                let thread = self.visible_thread(&connection, caller, thread_id)?;
+                if let Some(topic) = &thread.topic {
+                    self.check_topic_kind(topic, &kind)?;
+                }
+                if let Some(reply_to) = &request.reply_to {
+                    let target = post_by_id(&connection, reply_to).map_err(|_| {
+                        HubError::argument("reply_to", format!("no post `{reply_to}`"))
+                    })?;
+                    if target.thread != thread.id {
+                        return Err(HubError::argument(
+                            "reply_to",
+                            format!("post `{reply_to}` is not in thread `{thread_id}`"),
+                        ));
+                    }
+                }
+                let reaches_human = thread
+                    .participants
+                    .iter()
+                    .any(|address| address.starts_with("role:") || address.starts_with("human:"));
+                (thread.id, None, reaches_human)
+            }
+            _ => {
+                return Err(HubError::argument(
+                    "to",
+                    "give exactly one of `to` (start a thread) and `thread` (reply)",
+                ))
+            }
+        };
+        if request.thread.is_none() && request.reply_to.is_some() {
+            return Err(HubError::argument(
+                "reply_to",
+                "`reply_to` names a post in the thread you reply to; give `thread` too",
+            ));
+        }
+        if caller.human.is_none() {
+            self.check_rate(&connection, caller, reaches_human, now)?;
+        }
+
+        let mut records = Vec::new();
+        if caller.human.is_none() {
+            if let Some(record) =
+                grant_name_record(&connection, &caller.grant_key, &caller.grant_name, now)?
+            {
+                records.push(record);
+            }
+        }
+        participants.sort();
+        participants.dedup();
+        let data = PostData {
+            thread: thread_id.clone(),
+            start,
+            sender: caller.sender(),
+            kind,
+            body: request.body.clone(),
+            expects_reply: request.expects_reply,
+            priority: request.priority,
+            reply_to: request.reply_to.clone(),
+            resolve: request.resolve,
+            participants,
+            refs: request.refs.clone(),
+            idempotency_key: request.idempotency_key.clone(),
+            request_digest: request.idempotency_key.as_ref().map(|_| digest.clone()),
+            reaches_human,
+        };
+        let record = HubRecord::new(TYPE_POST_CREATED, Some(thread_id.clone()), &data, now)?;
+        let post_id = record.id.clone();
+        records.push(record);
+        drop(connection);
+        self.append(&records, now)?;
+        let connection = self.connection(now)?;
+        let post = post_by_id(&connection, &post_id)?;
+        let thread = Self::thread_view(&connection, &thread_id)?;
+        Ok(PostOutcome {
+            post: post.into(),
+            thread,
+            replayed: false,
+        })
+    }
+
+    pub fn inbox(
+        &self,
+        caller: &HubCaller,
+        mark_read_through: Option<u64>,
+        limit: usize,
+        now: jiff::Timestamp,
+    ) -> Result<InboxPage, HubError> {
+        Self::require_read(caller)?;
+        let mut connection = self.connection(now)?;
+        let current = Self::position(&connection, caller)?;
+        if let Some(mark) = mark_read_through {
+            if mark > current {
+                let next = self.store.bounds()?.next;
+                if mark >= next {
+                    return Err(HubError::argument(
+                        "mark_read_through",
+                        format!(
+                            "position {mark} is past the hub's last position {}",
+                            next.saturating_sub(1)
+                        ),
+                    ));
+                }
+                let record = HubRecord::new(
+                    TYPE_POSITION_SET,
+                    None,
+                    &PositionData {
+                        reader: caller.reader(),
+                        position: mark,
+                    },
+                    now,
+                )?;
+                drop(connection);
+                self.append(&[record], now)?;
+                connection = self.connection(now)?;
+            }
+        }
+        let position = Self::position(&connection, caller)?;
+        let limit = limit.clamp(1, MAX_PAGE);
+        let (filter, mut values) = self.inbox_filter(caller, position);
+        let unread: u64 = connection
+            .query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM posts p JOIN threads t ON t.id = p.thread WHERE {filter}"
+                ),
+                params_from_iter(values.iter()),
+                |row| row.get(0),
+            )
+            .map_err(sql)?;
+        values.push(SqlValue::Integer(
+            i64::try_from(limit + 1).unwrap_or(i64::MAX),
+        ));
+        let mut statement = connection
+            .prepare(&format!(
+                "SELECT p.*, t.title AS thread_title, t.topic AS thread_topic, t.state AS thread_state
+                 FROM posts p JOIN threads t ON t.id = p.thread
+                 WHERE {filter} ORDER BY p.seq LIMIT ?"
+            ))
+            .map_err(sql)?;
+        let mut items = statement
+            .query_map(params_from_iter(values.iter()), |row| {
+                Ok(InboxItem {
+                    post: post_from_row(row)?.into(),
+                    thread_title: row.get("thread_title")?,
+                    topic: row.get("thread_topic")?,
+                    thread_state: row.get("thread_state")?,
+                })
+            })
+            .map_err(sql)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sql)?;
+        let has_more = items.len() > limit;
+        items.truncate(limit);
+        let next_position = items.last().map_or(position, |item| item.post.position);
+        Ok(InboxPage {
+            items,
+            position,
+            next_position,
+            has_more,
+            unread,
+        })
+    }
+
+    /// Unread inbox items for `caller`; 0 when the caller may not read.
+    pub fn unread(&self, caller: &HubCaller, now: jiff::Timestamp) -> Result<u64, HubError> {
+        if !caller.can_read() {
+            return Ok(0);
+        }
+        let connection = self.connection(now)?;
+        let position = Self::position(&connection, caller)?;
+        let (filter, values) = self.inbox_filter(caller, position);
+        connection
+            .query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM posts p JOIN threads t ON t.id = p.thread WHERE {filter}"
+                ),
+                params_from_iter(values.iter()),
+                |row| row.get(0),
+            )
+            .map_err(sql)
+    }
+
+    pub fn thread(
+        &self,
+        caller: &HubCaller,
+        thread_id: &str,
+        after: Option<u64>,
+        limit: usize,
+        now: jiff::Timestamp,
+    ) -> Result<ThreadPage, HubError> {
+        Self::require_read(caller)?;
+        let connection = self.connection(now)?;
+        let thread = self.visible_thread(&connection, caller, thread_id)?;
+        let limit = limit.clamp(1, MAX_PAGE);
+        let mut statement = connection
+            .prepare("SELECT * FROM posts WHERE thread = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3")
+            .map_err(sql)?;
+        let after_value = after.map_or(-1, |after| i64::try_from(after).unwrap_or(i64::MAX));
+        let mut posts = statement
+            .query_map(
+                params![
+                    thread.id,
+                    after_value,
+                    i64::try_from(limit + 1).unwrap_or(i64::MAX)
+                ],
+                post_from_row,
+            )
+            .map_err(sql)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sql)?;
+        let has_more = posts.len() > limit;
+        posts.truncate(limit);
+        let next_after = has_more
+            .then(|| posts.last().map(|post| post.seq))
+            .flatten();
+        Ok(ThreadPage {
+            thread: thread_view(thread),
+            posts: posts.into_iter().map(PostView::from).collect(),
+            next_after,
+            has_more,
+        })
+    }
+
+    /// Threads `caller` can see, newest activity first: in one topic, or all.
+    pub fn threads(
+        &self,
+        caller: &HubCaller,
+        topic: Option<&str>,
+        state: ThreadStateFilter,
+        before: Option<u64>,
+        limit: usize,
+        now: jiff::Timestamp,
+    ) -> Result<ThreadList, HubError> {
+        Self::require_read(caller)?;
+        if let Some(topic) = topic {
+            if !self.config.topics.contains_key(topic) {
+                return Err(HubError::argument(
+                    "topic",
+                    format!("no topic `{topic}`; {}", self.topic_names(caller)),
+                ));
+            }
+            if !caller.access.topics.allows(topic) {
+                return Err(HubError::PermissionDenied(format!(
+                    "this connection may not read topic `{topic}`"
+                )));
+            }
+        }
+        let connection = self.connection(now)?;
+        let (visible, mut values) = self.visibility_filter(caller);
+        let mut conditions = vec![visible];
+        if let Some(topic) = topic {
+            conditions.push("t.topic = ?".to_string());
+            values.push(SqlValue::Text(topic.to_string()));
+        }
+        match state {
+            ThreadStateFilter::Open => conditions.push("t.state = 'open'".to_string()),
+            ThreadStateFilter::Resolved => conditions.push("t.state = 'resolved'".to_string()),
+            ThreadStateFilter::All => {}
+        }
+        if let Some(before) = before {
+            conditions.push("t.last_seq < ?".to_string());
+            values.push(SqlValue::Integer(i64::try_from(before).unwrap_or(i64::MAX)));
+        }
+        let limit = limit.clamp(1, MAX_PAGE);
+        values.push(SqlValue::Integer(
+            i64::try_from(limit + 1).unwrap_or(i64::MAX),
+        ));
+        let mut statement = connection
+            .prepare(&format!(
+                "SELECT t.* FROM threads t WHERE {} ORDER BY t.last_seq DESC LIMIT ?",
+                conditions.join(" AND ")
+            ))
+            .map_err(sql)?;
+        let mut threads = statement
+            .query_map(params_from_iter(values.iter()), thread_from_row)
+            .map_err(sql)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sql)?;
+        let has_more = threads.len() > limit;
+        threads.truncate(limit);
+        let next_before = has_more
+            .then(|| threads.last().map(|thread| thread.last_seq))
+            .flatten();
+        let threads = threads
+            .into_iter()
+            .map(|mut thread| {
+                thread.participants = participants(&connection, &thread.id)?;
+                Ok(thread_view(thread))
+            })
+            .collect::<Result<Vec<_>, HubError>>()?;
+        Ok(ThreadList {
+            threads,
+            next_before,
+            has_more,
+        })
+    }
+
+    fn append(&self, records: &[HubRecord], now: jiff::Timestamp) -> Result<(), HubError> {
+        self.store.append(records)?;
+        let mut connection = self.index.connect()?;
+        self.index
+            .catch_up(&mut connection, self.store.as_ref(), now)
+    }
+
+    fn require_read(caller: &HubCaller) -> Result<(), HubError> {
+        if caller.can_read() {
+            Ok(())
+        } else {
+            Err(HubError::PermissionDenied(
+                "this connection has no hub access (its permission profile's hub access is `none`)"
+                    .to_string(),
+            ))
+        }
+    }
+
+    fn topic_names(&self, caller: &HubCaller) -> String {
+        let names: Vec<_> = self
+            .config
+            .topics
+            .keys()
+            .filter(|name| caller.access.topics.allows(name))
+            .cloned()
+            .collect();
+        if names.is_empty() {
+            "this connection may read no topics".to_string()
+        } else {
+            format!("topics: {}", names.join(", "))
+        }
+    }
+
+    fn check_topic_kind(&self, topic: &str, kind: &str) -> Result<(), HubError> {
+        let Some(config) = self.config.topics.get(topic) else {
+            return Ok(());
+        };
+        if config.kinds.is_empty() || config.kinds.iter().any(|allowed| allowed == kind) {
+            Ok(())
+        } else {
+            Err(HubError::argument(
+                "kind",
+                format!(
+                    "topic `{topic}` takes the kinds {}",
+                    config.kinds.join(", ")
+                ),
+            ))
+        }
+    }
+
+    /// The participant keys a new thread's target adds, whether it reaches
+    /// a human, and its topic.
+    fn resolve_target(
+        &self,
+        connection: &Connection,
+        caller: &HubCaller,
+        to: &Address,
+    ) -> Result<(Vec<String>, bool, Option<String>), HubError> {
+        match to {
+            Address::Topic(topic) => {
+                if !self.config.topics.contains_key(topic) {
+                    return Err(HubError::argument(
+                        "to",
+                        format!("no topic `{topic}`; {}", self.topic_names(caller)),
+                    ));
+                }
+                if !caller.access.topics.allows(topic) {
+                    return Err(HubError::PermissionDenied(format!(
+                        "this connection may not post in topic `{topic}`"
+                    )));
+                }
+                Ok((Vec::new(), false, Some(topic.clone())))
+            }
+            Address::Role(role) => {
+                let Some(members) = self.config.roles.get(role) else {
+                    return Err(HubError::argument(
+                        "to",
+                        format!(
+                            "no role `@{role}`; roles: {}",
+                            self.config
+                                .roles
+                                .keys()
+                                .map(|name| format!("@{name}"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    ));
+                };
+                if !caller.access.address.allows(role) {
+                    return Err(HubError::PermissionDenied(format!(
+                        "this connection may not address `@{role}` (not in its profile's hub.address)"
+                    )));
+                }
+                let reaches_human = members.iter().any(|member| member.starts_with("human:"));
+                Ok((vec![format!("role:{role}")], reaches_human, None))
+            }
+            Address::Human(human) => {
+                if !self.config.humans.contains_key(human) {
+                    return Err(HubError::argument("to", format!("no human `{human}`")));
+                }
+                if !caller.access.address.allows(human) {
+                    return Err(HubError::PermissionDenied(format!(
+                        "this connection may not address `human:{human}` (not in its profile's hub.address)"
+                    )));
+                }
+                Ok((vec![format!("human:{human}")], true, None))
+            }
+            Address::Grant(name) => {
+                let key = grant_key_by_name(connection, name)?;
+                Ok((vec![format!("grant:{key}")], false, None))
+            }
+            Address::Session { label, grant } => {
+                let key = grant_key_by_name(connection, grant)?;
+                Ok((vec![format!("session:{label}/{key}")], false, None))
+            }
+        }
+    }
+
+    fn check_rate(
+        &self,
+        connection: &Connection,
+        caller: &HubCaller,
+        reaches_human: bool,
+        now: jiff::Timestamp,
+    ) -> Result<(), HubError> {
+        let hour_ago = now
+            .checked_sub(jiff::SignedDuration::from_hours(1))
+            .unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+        let since = record::format_time(hour_ago);
+        let limits = &self.config.limits;
+        let check = |extra: &str, limit: u32, what: &str| -> Result<(), HubError> {
+            let (count, oldest): (u64, Option<String>) = connection
+                .query_row(
+                    &format!(
+                        "SELECT COUNT(*), MIN(time) FROM posts WHERE sender_key = ?1 AND time >= ?2 {extra}"
+                    ),
+                    params![caller.grant_key, since],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(sql)?;
+            if count >= u64::from(limit) {
+                let retry_after = oldest
+                    .and_then(|time| time.parse::<jiff::Timestamp>().ok())
+                    .and_then(|time| time.checked_add(jiff::SignedDuration::from_hours(1)).ok())
+                    .map_or_else(|| record::format_time(now), record::format_time);
+                return Err(HubError::RateLimited {
+                    message: format!(
+                        "grant `{}` reached its limit of {limit} {what} per hour; the next is allowed at {retry_after}",
+                        caller.grant_name
+                    ),
+                    retry_after,
+                });
+            }
+            Ok(())
+        };
+        check("", limits.posts_per_hour, "posts")?;
+        if reaches_human {
+            check(
+                "AND reaches_human = 1",
+                limits.human_posts_per_hour,
+                "posts reaching a human",
+            )?;
+        }
+        Ok(())
+    }
+
+    fn position(connection: &Connection, caller: &HubCaller) -> Result<u64, HubError> {
+        let read = |reader: &str| -> Result<Option<u64>, HubError> {
+            connection
+                .query_row(
+                    "SELECT position FROM positions WHERE reader = ?1",
+                    [reader],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(sql)
+        };
+        if let Some(position) = read(&caller.reader())? {
+            return Ok(position);
+        }
+        // A session without its own position starts from its grant's, but
+        // never past a post addressed to that session alone: the grant
+        // reader cannot see those, so its position must not swallow them.
+        if let (Some(reader), Some(session)) = (caller.grant_reader(), &caller.session) {
+            if let Some(position) = read(&reader)? {
+                let first: Option<u64> = connection
+                    .query_row(
+                        "SELECT MIN(p.seq) FROM posts p JOIN participants x
+                         ON x.thread = p.thread AND x.address = ?1
+                         WHERE p.seq >= x.since AND p.seq <= ?2",
+                        params![
+                            format!("session:{session}/{}", caller.grant_key),
+                            i64::try_from(position).unwrap_or(i64::MAX)
+                        ],
+                        |row| row.get(0),
+                    )
+                    .map_err(sql)?;
+                return Ok(first.map_or(position, |first| position.min(first.saturating_sub(1))));
+            }
+        }
+        Ok(0)
+    }
+
+    /// The roles whose members include the caller.
+    fn caller_roles(&self, caller: &HubCaller) -> Vec<String> {
+        let member = match &caller.human {
+            Some(human) => format!("human:{human}"),
+            None => format!("grant:{}", caller.grant_name),
+        };
+        self.config
+            .roles
+            .iter()
+            .filter(|(_, members)| members.contains(&member))
+            .map(|(role, _)| format!("role:{role}"))
+            .collect()
+    }
+
+    /// The participant keys that put a thread in the caller's inbox.
+    fn inbox_addresses(&self, caller: &HubCaller) -> Vec<String> {
+        let mut addresses = caller.own_participants();
+        addresses.extend(self.caller_roles(caller));
+        addresses
+    }
+
+    fn topic_condition(caller: &HubCaller, values: &mut Vec<SqlValue>) -> String {
+        if caller.access.topics.all {
+            "t.topic IS NOT NULL".to_string()
+        } else if caller.access.topics.names.is_empty() {
+            "0".to_string()
+        } else {
+            let marks = vec!["?"; caller.access.topics.names.len()].join(", ");
+            values.extend(
+                caller
+                    .access
+                    .topics
+                    .names
+                    .iter()
+                    .map(|name| SqlValue::Text(name.clone())),
+            );
+            format!("t.topic IN ({marks})")
+        }
+    }
+
+    /// `(condition on t, values)`: threads the caller may see.
+    fn visibility_filter(&self, caller: &HubCaller) -> (String, Vec<SqlValue>) {
+        let mut values = Vec::new();
+        let topics = Self::topic_condition(caller, &mut values);
+        let addresses = self.inbox_addresses(caller);
+        let marks = vec!["?"; addresses.len()].join(", ");
+        values.extend(addresses.into_iter().map(SqlValue::Text));
+        let mut participant = format!(
+            "EXISTS (SELECT 1 FROM participants x WHERE x.thread = t.id AND (x.address IN ({marks})"
+        );
+        if caller.human.is_none() {
+            participant.push_str(" OR x.address LIKE ?");
+            values.push(SqlValue::Text(format!("session:%/{}", caller.grant_key)));
+        }
+        participant.push_str("))");
+        (format!("(({topics}) OR {participant})"), values)
+    }
+
+    /// `(condition on p and t, values)`: unread inbox posts after `position`.
+    fn inbox_filter(&self, caller: &HubCaller, position: u64) -> (String, Vec<SqlValue>) {
+        let mut values = vec![SqlValue::Integer(
+            i64::try_from(position).unwrap_or(i64::MAX),
+        )];
+        let mut conditions = vec!["p.seq > ?".to_string()];
+        if let Some(human) = &caller.human {
+            conditions.push("IFNULL(p.sender_human, '') <> ?".to_string());
+            values.push(SqlValue::Text(human.clone()));
+        } else {
+            conditions.push(
+                "NOT (p.sender_key = ? AND IFNULL(p.sender_session, '') = ? AND p.sender_human IS NULL)"
+                    .to_string(),
+            );
+            values.push(SqlValue::Text(caller.grant_key.clone()));
+            values.push(SqlValue::Text(caller.session.clone().unwrap_or_default()));
+        }
+        let addresses = self.inbox_addresses(caller);
+        let marks = vec!["?"; addresses.len()].join(", ");
+        values.extend(addresses.into_iter().map(SqlValue::Text));
+        conditions.push(format!(
+            "EXISTS (SELECT 1 FROM participants x WHERE x.thread = p.thread AND p.seq >= x.since AND x.address IN ({marks}))"
+        ));
+        let mut topic_values = Vec::new();
+        let topics = Self::topic_condition(caller, &mut topic_values);
+        conditions.push(format!("(t.topic IS NULL OR {topics})"));
+        values.extend(topic_values);
+        (conditions.join(" AND "), values)
+    }
+
+    fn visible_thread(
+        &self,
+        connection: &Connection,
+        caller: &HubCaller,
+        thread_id: &str,
+    ) -> Result<IndexedThread, HubError> {
+        let not_found = || {
+            HubError::argument(
+                "thread",
+                format!("no thread `{thread_id}` visible to this connection"),
+            )
+        };
+        let (visible, mut values) = self.visibility_filter(caller);
+        values.push(SqlValue::Text(thread_id.to_string()));
+        let mut thread = connection
+            .query_row(
+                &format!("SELECT t.* FROM threads t WHERE {visible} AND t.id = ?"),
+                params_from_iter(values.iter()),
+                thread_from_row,
+            )
+            .optional()
+            .map_err(sql)?
+            .ok_or_else(not_found)?;
+        thread.participants = participants(connection, &thread.id)?;
+        Ok(thread)
+    }
+
+    fn thread_view(connection: &Connection, thread_id: &str) -> Result<ThreadView, HubError> {
+        let mut thread = connection
+            .query_row(
+                "SELECT * FROM threads WHERE id = ?1",
+                [thread_id],
+                thread_from_row,
+            )
+            .map_err(sql)?;
+        thread.participants = participants(connection, thread_id)?;
+        Ok(thread_view(thread))
+    }
+}
+
+fn thread_view(thread: IndexedThread) -> ThreadView {
+    ThreadView {
+        id: thread.id,
+        topic: thread.topic,
+        title: thread.title,
+        started_for: thread.started_for,
+        state: thread.state,
+        posts: thread.posts,
+        participants: thread.participants,
+        created_at: thread.created_at,
+        updated_at: thread.updated_at,
+        last_position: thread.last_seq,
+    }
+}
+
+/// Participant keys of a thread, with grant keys shown as `grant:<name>`.
+fn participants(connection: &Connection, thread_id: &str) -> Result<Vec<String>, HubError> {
+    let mut statement = connection
+        .prepare("SELECT address FROM participants WHERE thread = ?1 ORDER BY address")
+        .map_err(sql)?;
+    let keys = statement
+        .query_map([thread_id], |row| row.get::<_, String>(0))
+        .map_err(sql)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(sql)?;
+    let names: BTreeMap<String, String> = {
+        let mut statement = connection
+            .prepare("SELECT grant_key, name FROM grant_names")
+            .map_err(sql)?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(sql)?
+            .collect::<Result<BTreeMap<_, _>, _>>()
+            .map_err(sql)?;
+        rows
+    };
+    let display = |key: &str| names.get(key).cloned().unwrap_or_else(|| key.to_string());
+    let mut shown: BTreeSet<String> = BTreeSet::new();
+    for address in keys {
+        let text = if let Some(key) = address.strip_prefix("grant:") {
+            format!("grant:{}", display(key))
+        } else if let Some(rest) = address.strip_prefix("session:") {
+            match rest.split_once('/') {
+                Some((label, key)) => format!("session:{label}/{}", display(key)),
+                None => address.clone(),
+            }
+        } else if let Some(role) = address.strip_prefix("role:") {
+            format!("@{role}")
+        } else {
+            address.clone()
+        };
+        shown.insert(text);
+    }
+    Ok(shown.into_iter().collect())
+}
+
+fn post_by_id(connection: &Connection, id: &str) -> Result<IndexedPost, HubError> {
+    connection
+        .query_row("SELECT * FROM posts WHERE id = ?1", [id], post_from_row)
+        .optional()
+        .map_err(sql)?
+        .ok_or_else(|| HubError::NotFound(format!("no post `{id}`")))
+}
+
+fn grant_key_by_name(connection: &Connection, name: &str) -> Result<String, HubError> {
+    let key: Option<String> = connection
+        .query_row(
+            "SELECT grant_key FROM grant_names WHERE name = ?1 AND revoked = 0
+             ORDER BY rowid DESC LIMIT 1",
+            [name],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql)?;
+    key.ok_or_else(|| {
+        HubError::argument(
+            "to",
+            format!("no grant named `{name}` has used this hub yet"),
+        )
+    })
+}
+
+fn grant_name_record(
+    connection: &Connection,
+    grant_key: &str,
+    name: &str,
+    now: jiff::Timestamp,
+) -> Result<Option<HubRecord>, HubError> {
+    let known: Option<String> = connection
+        .query_row(
+            "SELECT name FROM grant_names WHERE grant_key = ?1",
+            [grant_key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql)?;
+    if known.as_deref() == Some(name) {
+        return Ok(None);
+    }
+    HubRecord::new(
+        TYPE_GRANT_NAMED,
+        None,
+        &GrantNamedData {
+            grant_key: grant_key.to_string(),
+            name: name.to_string(),
+        },
+        now,
+    )
+    .map(Some)
+}
+
+fn validate_post(request: &PostRequest) -> Result<(), HubError> {
+    if request.body.trim().is_empty() && request.resolve.is_none() {
+        return Err(HubError::argument("body", "a post needs a body"));
+    }
+    if request.body.len() > MAX_BODY_BYTES {
+        return Err(HubError::argument(
+            "body",
+            format!(
+                "the body has {} bytes; a post may have at most {MAX_BODY_BYTES}",
+                request.body.len()
+            ),
+        ));
+    }
+    if request.refs.len() > MAX_REFS {
+        return Err(HubError::argument(
+            "refs",
+            format!("at most {MAX_REFS} references"),
+        ));
+    }
+    if let Some(key) = &request.idempotency_key {
+        if key.is_empty() || key.len() > MAX_IDEMPOTENCY_KEY {
+            return Err(HubError::argument(
+                "idempotency_key",
+                format!("use 1–{MAX_IDEMPOTENCY_KEY} bytes"),
+            ));
+        }
+    }
+    if let Some(title) = &request.title {
+        if title.trim().is_empty() {
+            return Err(HubError::argument("title", "a title may not be empty"));
+        }
+        if request.thread.is_some() {
+            return Err(HubError::argument(
+                "title",
+                "only a post that starts a thread has a title",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn request_digest(request: &PostRequest) -> String {
+    let bytes = serde_json::to_vec(request).unwrap_or_default();
+    let digest = Sha256::digest(bytes);
+    digest.iter().fold(String::new(), |mut text, byte| {
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
+}
+
+fn title_from_body(body: &str) -> String {
+    let line = body
+        .lines()
+        .map(|line| line.trim().trim_start_matches('#').trim())
+        .find(|line| !line.is_empty())
+        .unwrap_or("(untitled)");
+    line.to_string()
+}
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut shortened: String = text.chars().take(max.saturating_sub(1)).collect();
+    shortened.push('…');
+    shortened
+}
+
+/// The vault's device-local hub directory.
+pub fn hub_directory(paths: &VaultPaths) -> Result<PathBuf, HubError> {
+    paths
+        .operational_state_dir()
+        .map(|directory| directory.join("hub"))
+        .map_err(|error| HubError::Store(error.to_string()))
+}
+
+#[cfg(test)]
+mod tests;

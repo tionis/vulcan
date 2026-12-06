@@ -1,0 +1,261 @@
+//! Hub records: `CloudEvents` 1.0 structured JSON, one per state change.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use ulid::Ulid;
+
+use super::address::Address;
+use super::HubError;
+
+/// The `CloudEvents` type prefix of hub records.
+pub const HUB_TYPE_PREFIX: &str = "dev.tionis.vulcan.hub.";
+pub const TYPE_POST_CREATED: &str = "dev.tionis.vulcan.hub.post.created.v1";
+pub const TYPE_POSITION_SET: &str = "dev.tionis.vulcan.hub.position.set.v1";
+pub const TYPE_GRANT_NAMED: &str = "dev.tionis.vulcan.hub.grant.named.v1";
+pub const TYPE_GRANT_REVOKED: &str = "dev.tionis.vulcan.hub.grant.revoked.v1";
+
+/// One stored record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HubRecord {
+    pub specversion: String,
+    /// A ULID the writer makes before the first append attempt; readers
+    /// drop records whose id they have seen, so retried appends are harmless.
+    pub id: String,
+    pub source: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// RFC 3339 UTC.
+    pub time: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(default = "json_content_type")]
+    pub datacontenttype: String,
+    pub data: Value,
+}
+
+fn json_content_type() -> String {
+    "application/json".to_string()
+}
+
+impl HubRecord {
+    pub fn new(
+        kind: &str,
+        subject: Option<String>,
+        data: &impl Serialize,
+        now: jiff::Timestamp,
+    ) -> Result<Self, HubError> {
+        Ok(Self {
+            specversion: "1.0".to_string(),
+            id: Ulid::new().to_string(),
+            source: "vulcan:hub".to_string(),
+            kind: kind.to_string(),
+            time: format_time(now),
+            subject,
+            datacontenttype: json_content_type(),
+            data: serde_json::to_value(data)
+                .map_err(|error| HubError::Internal(error.to_string()))?,
+        })
+    }
+
+    /// The record's time, or `None` when it is not RFC 3339.
+    #[must_use]
+    pub fn timestamp(&self) -> Option<jiff::Timestamp> {
+        self.time.parse().ok()
+    }
+
+    /// The typed payload of a known record type; `None` for types this
+    /// version does not know, which readers skip.
+    pub fn event(&self) -> Result<Option<HubEvent>, HubError> {
+        let parse = |what: &str| {
+            HubError::Store(format!("record {} has a malformed {what} payload", self.id))
+        };
+        Ok(Some(match self.kind.as_str() {
+            TYPE_POST_CREATED => HubEvent::PostCreated(
+                serde_json::from_value(self.data.clone()).map_err(|_| parse("post"))?,
+            ),
+            TYPE_POSITION_SET => HubEvent::PositionSet(
+                serde_json::from_value(self.data.clone()).map_err(|_| parse("position"))?,
+            ),
+            TYPE_GRANT_NAMED => HubEvent::GrantNamed(
+                serde_json::from_value(self.data.clone()).map_err(|_| parse("grant"))?,
+            ),
+            TYPE_GRANT_REVOKED => HubEvent::GrantRevoked(
+                serde_json::from_value(self.data.clone()).map_err(|_| parse("grant"))?,
+            ),
+            _ => return Ok(None),
+        }))
+    }
+}
+
+#[must_use]
+pub fn format_time(time: jiff::Timestamp) -> String {
+    time.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)] // short-lived: decoded, folded, dropped
+pub enum HubEvent {
+    PostCreated(PostData),
+    PositionSet(PositionData),
+    GrantNamed(GrantNamedData),
+    GrantRevoked(GrantRevokedData),
+}
+
+/// Who sent a post, stamped by the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sender {
+    /// The stable grant key: the grant's id, or the fixed name of a
+    /// connection without OAuth (`stdio@host`).
+    pub grant_key: String,
+    /// The grant's name when the post was made.
+    pub grant: String,
+    /// The self-declared session label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// The human, when a person posted (through the CLI or an adapter).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human: Option<String>,
+}
+
+impl Sender {
+    /// `gandalf-ec (claude-code@normandy)`, `eric via cli@normandy`.
+    #[must_use]
+    pub fn display(&self) -> String {
+        match (&self.human, &self.session) {
+            (Some(human), _) => format!("{human} via {}", self.grant),
+            (None, Some(session)) => format!("{session} ({})", self.grant),
+            (None, None) => self.grant.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Priority {
+    Low,
+    #[default]
+    Normal,
+    High,
+    Urgent,
+}
+
+impl Priority {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Normal => "normal",
+            Self::High => "high",
+            Self::Urgent => "urgent",
+        }
+    }
+}
+
+/// How a post starts a thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadStart {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+    pub title: String,
+    /// The address the thread was started for.
+    pub to: Address,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostData {
+    pub thread: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<ThreadStart>,
+    pub sender: Sender,
+    pub kind: String,
+    pub body: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expects_reply: bool,
+    #[serde(default)]
+    pub priority: Priority,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+    /// `Some(true)` resolves the thread, `Some(false)` reopens it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolve: Option<bool>,
+    /// Participant keys this post adds to the thread, resolved by the writer
+    /// (`grant:<key>`, `session:<label>/<key>`, `human:<name>`,
+    /// `role:<name>`), so a rebuild never depends on later renames.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub participants: Vec<String>,
+    /// References such as `request:<id>`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
+    /// Digest of the arguments an idempotency key was used with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_digest: Option<String>,
+    /// Whether the post reaches a human, directly or through a role: the
+    /// stricter rate limit counts these.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reaches_human: bool,
+}
+
+/// Whose read position: `grant:<key>`, `session:<label>/<key>` or
+/// `human:<name>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PositionData {
+    pub reader: String,
+    /// The last sequence read through.
+    pub position: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantNamedData {
+    pub grant_key: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantRevokedData {
+    pub grant_key: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_round_trip_and_unknown_types_are_skipped() {
+        let data = GrantNamedData {
+            grant_key: "01J".to_string(),
+            name: "claude.ai".to_string(),
+        };
+        let record =
+            HubRecord::new(TYPE_GRANT_NAMED, None, &data, jiff::Timestamp::UNIX_EPOCH).unwrap();
+        assert_eq!(record.time, "1970-01-01T00:00:00.000Z");
+        let text = serde_json::to_string(&record).unwrap();
+        assert!(text.contains("\"type\":\"dev.tionis.vulcan.hub.grant.named.v1\""));
+        let back: HubRecord = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.event().unwrap(), Some(HubEvent::GrantNamed(data)));
+        assert_eq!(back.timestamp(), Some(jiff::Timestamp::UNIX_EPOCH));
+
+        let mut future = back.clone();
+        future.kind = "dev.tionis.vulcan.hub.something.v9".to_string();
+        assert_eq!(future.event().unwrap(), None);
+        let mut broken = back;
+        broken.data = serde_json::json!({"nope": 1});
+        assert!(broken.event().is_err());
+    }
+
+    #[test]
+    fn sender_display() {
+        let mut sender = Sender {
+            grant_key: "k".to_string(),
+            grant: "claude-code@normandy".to_string(),
+            session: None,
+            human: None,
+        };
+        assert_eq!(sender.display(), "claude-code@normandy");
+        sender.session = Some("gandalf-ec".to_string());
+        assert_eq!(sender.display(), "gandalf-ec (claude-code@normandy)");
+        sender.human = Some("eric".to_string());
+        assert_eq!(sender.display(), "eric via claude-code@normandy");
+    }
+}

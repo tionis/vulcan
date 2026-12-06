@@ -1,0 +1,457 @@
+//! The hub's local index: a rebuildable `SQLite` fold of the stream.
+//!
+//! It holds the stream identity and cursor, the ids of records already
+//! folded (so retried appends count once), threads, participants, posts,
+//! read positions and grant names. Deleting it is always safe: the next
+//! call replays the stream.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+
+use super::record::{HubEvent, HubRecord, PostData, Priority, Sender};
+use super::store::HubStreamStore;
+use super::HubError;
+
+const SCHEMA_VERSION: i64 = 1;
+const CATCH_UP_BATCH: usize = 500;
+/// A session's read position is forgotten after this long without a move.
+pub const SESSION_POSITION_RETENTION: jiff::SignedDuration =
+    jiff::SignedDuration::from_hours(90 * 24);
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS seen (id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS threads (
+    id TEXT PRIMARY KEY,
+    topic TEXT,
+    title TEXT NOT NULL,
+    started_for TEXT NOT NULL,
+    state TEXT NOT NULL,
+    created_seq INTEGER NOT NULL,
+    last_seq INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    posts INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS threads_topic ON threads (topic, state, last_seq);
+CREATE TABLE IF NOT EXISTS participants (
+    thread TEXT NOT NULL,
+    address TEXT NOT NULL,
+    since INTEGER NOT NULL,
+    PRIMARY KEY (thread, address)
+);
+CREATE INDEX IF NOT EXISTS participants_address ON participants (address);
+CREATE TABLE IF NOT EXISTS posts (
+    seq INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    thread TEXT NOT NULL,
+    sender_key TEXT NOT NULL,
+    sender_session TEXT,
+    sender_human TEXT,
+    sender_json TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    body TEXT NOT NULL,
+    expects_reply INTEGER NOT NULL,
+    priority TEXT NOT NULL,
+    reply_to TEXT,
+    resolve INTEGER,
+    refs TEXT NOT NULL,
+    reaches_human INTEGER NOT NULL,
+    time TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS posts_thread ON posts (thread, seq);
+CREATE INDEX IF NOT EXISTS posts_sender_time ON posts (sender_key, time);
+CREATE TABLE IF NOT EXISTS idempotency (
+    sender_key TEXT NOT NULL,
+    key TEXT NOT NULL,
+    post_id TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    PRIMARY KEY (sender_key, key)
+);
+CREATE TABLE IF NOT EXISTS positions (
+    reader TEXT PRIMARY KEY,
+    position INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS grant_names (
+    grant_key TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    revoked INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS grant_names_name ON grant_names (name);
+";
+
+const TABLES: &[&str] = &[
+    "meta",
+    "seen",
+    "threads",
+    "participants",
+    "posts",
+    "idempotency",
+    "positions",
+    "grant_names",
+];
+
+/// A post as the index holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexedPost {
+    pub seq: u64,
+    pub id: String,
+    pub thread: String,
+    pub sender: Sender,
+    pub kind: String,
+    pub body: String,
+    pub expects_reply: bool,
+    pub priority: Priority,
+    pub reply_to: Option<String>,
+    pub resolve: Option<bool>,
+    pub refs: Vec<String>,
+    pub time: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexedThread {
+    pub id: String,
+    pub topic: Option<String>,
+    pub title: String,
+    pub started_for: String,
+    pub state: String,
+    pub created_seq: u64,
+    pub last_seq: u64,
+    pub created_at: String,
+    pub updated_at: String,
+    pub posts: u64,
+    pub participants: Vec<String>,
+}
+
+pub struct HubIndex {
+    path: PathBuf,
+}
+
+impl HubIndex {
+    #[must_use]
+    pub fn at(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn connect(&self) -> Result<Connection, HubError> {
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| sql_io(&self.path, &error))?;
+        }
+        let connection = Connection::open(&self.path).map_err(sql)?;
+        connection
+            .busy_timeout(Duration::from_secs(10))
+            .map_err(sql)?;
+        connection
+            .execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
+            .map_err(sql)?;
+        connection.execute_batch(SCHEMA).map_err(sql)?;
+        Ok(connection)
+    }
+
+    /// Folds every record the store has that the index has not, rebuilding
+    /// from scratch when the stream is not the one the index was built from.
+    pub fn catch_up(
+        &self,
+        connection: &mut Connection,
+        store: &dyn HubStreamStore,
+        now: jiff::Timestamp,
+    ) -> Result<(), HubError> {
+        let identity = store.identity();
+        loop {
+            let transaction = connection
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(sql)?;
+            let stored_identity = meta(&transaction, "identity")?;
+            let version = meta(&transaction, "schema")?;
+            let mut cursor: u64 = meta(&transaction, "cursor")?
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(0);
+            if stored_identity.as_deref() != Some(identity.as_str())
+                || version.as_deref() != Some(&SCHEMA_VERSION.to_string())
+            {
+                clear(&transaction)?;
+                set_meta(&transaction, "identity", &identity)?;
+                set_meta(&transaction, "schema", &SCHEMA_VERSION.to_string())?;
+                cursor = 0;
+            }
+            let bounds = store.bounds()?;
+            if bounds.next < cursor {
+                // The stream is shorter than what was folded: it is not the
+                // same stream any more.
+                clear(&transaction)?;
+                set_meta(&transaction, "identity", &identity)?;
+                set_meta(&transaction, "schema", &SCHEMA_VERSION.to_string())?;
+                cursor = 0;
+            }
+            if cursor < bounds.start {
+                cursor = bounds.start;
+            }
+            let batch = match store.read(cursor, CATCH_UP_BATCH) {
+                Ok(batch) => batch,
+                Err(HubError::Trimmed) => {
+                    clear(&transaction)?;
+                    set_meta(&transaction, "identity", &identity)?;
+                    set_meta(&transaction, "schema", &SCHEMA_VERSION.to_string())?;
+                    set_meta(&transaction, "cursor", &bounds.start.to_string())?;
+                    transaction.commit().map_err(sql)?;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            for (sequence, record) in &batch.records {
+                fold(&transaction, *sequence, record)?;
+            }
+            set_meta(&transaction, "cursor", &batch.next.to_string())?;
+            prune_positions(&transaction, now)?;
+            transaction.commit().map_err(sql)?;
+            if batch.up_to_date || batch.records.is_empty() {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Drops the index; the next catch-up replays the stream.
+    pub fn reset(&self, connection: &Connection) -> Result<(), HubError> {
+        clear(connection)
+    }
+}
+
+fn clear(connection: &Connection) -> Result<(), HubError> {
+    for table in TABLES {
+        connection
+            .execute(&format!("DELETE FROM {table}"), [])
+            .map_err(sql)?;
+    }
+    Ok(())
+}
+
+fn meta(connection: &Connection, key: &str) -> Result<Option<String>, HubError> {
+    connection
+        .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+            row.get(0)
+        })
+        .optional()
+        .map_err(sql)
+}
+
+fn set_meta(connection: &Connection, key: &str, value: &str) -> Result<(), HubError> {
+    connection
+        .execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )
+        .map_err(sql)?;
+    Ok(())
+}
+
+fn prune_positions(connection: &Connection, now: jiff::Timestamp) -> Result<(), HubError> {
+    let cutoff = super::record::format_time(
+        now.checked_sub(SESSION_POSITION_RETENTION)
+            .unwrap_or(jiff::Timestamp::UNIX_EPOCH),
+    );
+    connection
+        .execute(
+            "DELETE FROM positions WHERE reader LIKE 'session:%' AND updated_at < ?1",
+            [cutoff],
+        )
+        .map_err(sql)?;
+    Ok(())
+}
+
+fn fold(transaction: &Transaction<'_>, sequence: u64, record: &HubRecord) -> Result<(), HubError> {
+    let fresh = transaction
+        .execute("INSERT OR IGNORE INTO seen (id) VALUES (?1)", [&record.id])
+        .map_err(sql)?;
+    if fresh == 0 {
+        return Ok(());
+    }
+    match record.event()? {
+        Some(HubEvent::PostCreated(post)) => fold_post(transaction, sequence, record, &post),
+        Some(HubEvent::PositionSet(position)) => {
+            transaction
+                .execute(
+                    "INSERT INTO positions (reader, position, updated_at) VALUES (?1, ?2, ?3)
+                     ON CONFLICT (reader) DO UPDATE SET
+                        position = MAX(position, excluded.position),
+                        updated_at = excluded.updated_at",
+                    params![position.reader, position.position, record.time],
+                )
+                .map_err(sql)?;
+            Ok(())
+        }
+        Some(HubEvent::GrantNamed(named)) => {
+            transaction
+                .execute(
+                    "INSERT INTO grant_names (grant_key, name) VALUES (?1, ?2)
+                     ON CONFLICT (grant_key) DO UPDATE SET name = excluded.name",
+                    params![named.grant_key, named.name],
+                )
+                .map_err(sql)?;
+            Ok(())
+        }
+        Some(HubEvent::GrantRevoked(revoked)) => {
+            transaction
+                .execute(
+                    "UPDATE grant_names SET revoked = 1 WHERE grant_key = ?1",
+                    [&revoked.grant_key],
+                )
+                .map_err(sql)?;
+            transaction
+                .execute(
+                    "DELETE FROM positions WHERE reader = ?1 OR reader LIKE ?2",
+                    params![
+                        format!("grant:{}", revoked.grant_key),
+                        format!("session:%/{}", revoked.grant_key)
+                    ],
+                )
+                .map_err(sql)?;
+            Ok(())
+        }
+        None => Ok(()),
+    }
+}
+
+fn fold_post(
+    transaction: &Transaction<'_>,
+    sequence: u64,
+    record: &HubRecord,
+    post: &PostData,
+) -> Result<(), HubError> {
+    if let Some(start) = &post.start {
+        transaction
+            .execute(
+                "INSERT OR IGNORE INTO threads
+                    (id, topic, title, started_for, state, created_seq, last_seq, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, 'open', ?5, ?5, ?6, ?6)",
+                params![
+                    post.thread,
+                    start.topic,
+                    start.title,
+                    start.to.to_string(),
+                    sequence,
+                    record.time
+                ],
+            )
+            .map_err(sql)?;
+    }
+    let state = match post.resolve {
+        Some(true) => "resolved",
+        Some(false) | None => "open",
+    };
+    let updated = transaction
+        .execute(
+            "UPDATE threads SET last_seq = ?2, updated_at = ?3, state = ?4, posts = posts + 1
+             WHERE id = ?1",
+            params![post.thread, sequence, record.time, state],
+        )
+        .map_err(sql)?;
+    if updated == 0 {
+        // A reply to a thread this stream never started: skip it rather
+        // than invent a thread.
+        return Ok(());
+    }
+    for address in &post.participants {
+        transaction
+            .execute(
+                "INSERT OR IGNORE INTO participants (thread, address, since) VALUES (?1, ?2, ?3)",
+                params![post.thread, address, sequence],
+            )
+            .map_err(sql)?;
+    }
+    let sender_json = serde_json::to_string(&post.sender)
+        .map_err(|error| HubError::Internal(error.to_string()))?;
+    let refs =
+        serde_json::to_string(&post.refs).map_err(|error| HubError::Internal(error.to_string()))?;
+    transaction
+        .execute(
+            "INSERT OR IGNORE INTO posts
+                (seq, id, thread, sender_key, sender_session, sender_human, sender_json, kind,
+                 body, expects_reply, priority, reply_to, resolve, refs, reaches_human, time)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            params![
+                sequence,
+                record.id,
+                post.thread,
+                post.sender.grant_key,
+                post.sender.session,
+                post.sender.human,
+                sender_json,
+                post.kind,
+                post.body,
+                post.expects_reply,
+                post.priority.as_str(),
+                post.reply_to,
+                post.resolve,
+                refs,
+                post.reaches_human,
+                record.time
+            ],
+        )
+        .map_err(sql)?;
+    if let (Some(key), Some(digest)) = (&post.idempotency_key, &post.request_digest) {
+        transaction
+            .execute(
+                "INSERT OR IGNORE INTO idempotency (sender_key, key, post_id, digest)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![post.sender.grant_key, key, record.id, digest],
+            )
+            .map_err(sql)?;
+    }
+    Ok(())
+}
+
+pub(super) fn post_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IndexedPost> {
+    let sender_json: String = row.get("sender_json")?;
+    let refs: String = row.get("refs")?;
+    let priority: String = row.get("priority")?;
+    Ok(IndexedPost {
+        seq: row.get("seq")?,
+        id: row.get("id")?,
+        thread: row.get("thread")?,
+        sender: serde_json::from_str(&sender_json).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, error.into())
+        })?,
+        kind: row.get("kind")?,
+        body: row.get("body")?,
+        expects_reply: row.get("expects_reply")?,
+        priority: serde_json::from_value(serde_json::Value::String(priority)).unwrap_or_default(),
+        reply_to: row.get("reply_to")?,
+        resolve: row.get("resolve")?,
+        refs: serde_json::from_str(&refs).unwrap_or_default(),
+        time: row.get("time")?,
+    })
+}
+
+pub(super) fn thread_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IndexedThread> {
+    Ok(IndexedThread {
+        id: row.get("id")?,
+        topic: row.get("topic")?,
+        title: row.get("title")?,
+        started_for: row.get("started_for")?,
+        state: row.get("state")?,
+        created_seq: row.get("created_seq")?,
+        last_seq: row.get("last_seq")?,
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
+        posts: row.get("posts")?,
+        participants: Vec::new(),
+    })
+}
+
+#[allow(clippy::needless_pass_by_value)] // shaped for `map_err(sql)`
+pub(super) fn sql(error: rusqlite::Error) -> HubError {
+    HubError::Index(error.to_string())
+}
+
+fn sql_io(path: &Path, error: &std::io::Error) -> HubError {
+    HubError::Index(format!("{}: {error}", path.display()))
+}

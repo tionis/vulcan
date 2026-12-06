@@ -1,0 +1,609 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use vulcan_core::{
+    HubAccess, HubConfig, HubGrant, HubHumanConfig, HubNameScopeConfig, HubPermissionConfig,
+    HubPermissionRules, HubTopicConfig,
+};
+
+use super::*;
+
+fn config() -> HubConfig {
+    let mut config = HubConfig {
+        enabled: true,
+        ..HubConfig::default()
+    };
+    config.topics.insert(
+        "coordination".to_string(),
+        HubTopicConfig {
+            description: "Cross-project coordination.".to_string(),
+            kinds: Vec::new(),
+        },
+    );
+    config.topics.insert(
+        "feedback".to_string(),
+        HubTopicConfig {
+            description: "Problems with the setup.".to_string(),
+            kinds: vec!["bug".to_string(), "idea".to_string()],
+        },
+    );
+    config.humans.insert(
+        "eric".to_string(),
+        HubHumanConfig {
+            me: Some("https://eric.example/".to_string()),
+            delivery: vec!["web".to_string()],
+        },
+    );
+    config
+        .roles
+        .insert("owner".to_string(), vec!["human:eric".to_string()]);
+    config
+}
+
+struct Fixture {
+    _temporary: tempfile::TempDir,
+    directory: std::path::PathBuf,
+    hub: Hub,
+}
+
+fn fixture(config: HubConfig) -> Fixture {
+    let temporary = tempfile::tempdir().unwrap();
+    let directory = temporary.path().join("hub");
+    let hub = open_at(&directory, config);
+    Fixture {
+        _temporary: temporary,
+        directory,
+        hub,
+    }
+}
+
+fn open_at(directory: &std::path::Path, config: HubConfig) -> Hub {
+    let store = LocalLogStore::open(directory.join("local")).unwrap();
+    Hub::with_store(
+        config,
+        Arc::new(store),
+        HubIndex::at(directory.join("index.sqlite")),
+    )
+}
+
+fn agent(key: &str, name: &str, permission: &HubPermissionConfig) -> HubCaller {
+    HubCaller {
+        grant_key: key.to_string(),
+        grant_name: name.to_string(),
+        session: None,
+        human: None,
+        access: HubGrant::from_config(permission),
+    }
+}
+
+fn writer(key: &str, name: &str) -> HubCaller {
+    agent(key, name, &HubPermissionConfig::post_all())
+}
+
+fn now() -> jiff::Timestamp {
+    "2026-12-06T18:00:00Z".parse().unwrap()
+}
+
+fn later(minutes: i64) -> jiff::Timestamp {
+    now()
+        .checked_add(jiff::SignedDuration::from_mins(minutes))
+        .unwrap()
+}
+
+fn post(to: &str, body: &str) -> PostRequest {
+    PostRequest {
+        to: Some(to.parse().unwrap()),
+        body: body.to_string(),
+        ..PostRequest::default()
+    }
+}
+
+fn reply(thread: &str, body: &str) -> PostRequest {
+    PostRequest {
+        thread: Some(thread.to_string()),
+        body: body.to_string(),
+        ..PostRequest::default()
+    }
+}
+
+#[test]
+fn a_disabled_hub_does_not_open() {
+    let temporary = tempfile::tempdir().unwrap();
+    let paths = VaultPaths::new(temporary.path());
+    assert_eq!(
+        Hub::open(&paths, &HubConfig::default()).err(),
+        Some(HubError::Disabled)
+    );
+}
+
+#[test]
+fn topic_threads_replies_and_the_inbox() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let alice = writer("01ALICE", "claude-code@normandy");
+    let bob = writer("01BOB", "claude.ai");
+
+    let started = hub
+        .post(
+            &alice,
+            &post("topic:coordination", "# Sync design\nShall we?"),
+            now(),
+        )
+        .unwrap();
+    assert_eq!(started.thread.title, "Sync design");
+    assert_eq!(started.thread.topic.as_deref(), Some("coordination"));
+    assert_eq!(started.post.sender.display, "claude-code@normandy");
+    assert!(!started.replayed);
+
+    // Bob is not a participant, so the new topic thread is not in his inbox,
+    // but he can find it in the topic and read it.
+    assert_eq!(hub.unread(&bob, now()).unwrap(), 0);
+    let listed = hub
+        .threads(
+            &bob,
+            Some("coordination"),
+            ThreadStateFilter::Open,
+            None,
+            10,
+            now(),
+        )
+        .unwrap();
+    assert_eq!(listed.threads.len(), 1);
+    assert_eq!(
+        listed.threads[0].participants,
+        ["grant:claude-code@normandy"]
+    );
+    let read = hub
+        .thread(&bob, &started.thread.id, None, 10, now())
+        .unwrap();
+    assert_eq!(read.posts.len(), 1);
+
+    // His reply makes him a participant and lands in Alice's inbox.
+    hub.post(&bob, &reply(&started.thread.id, "Yes."), now())
+        .unwrap();
+    assert_eq!(hub.unread(&alice, now()).unwrap(), 1);
+    let inbox = hub.inbox(&alice, None, 10, now()).unwrap();
+    assert_eq!(inbox.items.len(), 1);
+    assert_eq!(inbox.items[0].post.body, "Yes.");
+    assert_eq!(inbox.items[0].thread_title, "Sync design");
+    assert_eq!(inbox.unread, 1);
+    assert_eq!(inbox.position, 0);
+
+    // Marking read moves the position; it never moves back.
+    let marked = hub
+        .inbox(&alice, Some(inbox.next_position), 10, now())
+        .unwrap();
+    assert!(marked.items.is_empty());
+    assert_eq!(marked.unread, 0);
+    assert_eq!(marked.position, inbox.next_position);
+    let again = hub.inbox(&alice, Some(0), 10, now()).unwrap();
+    assert_eq!(again.position, inbox.next_position);
+    assert!(hub.inbox(&alice, Some(999), 10, now()).is_err());
+
+    // Alice's own reply is not unread for her, but is for Bob.
+    hub.post(&alice, &reply(&started.thread.id, "Good."), now())
+        .unwrap();
+    assert_eq!(hub.unread(&alice, now()).unwrap(), 0);
+    assert_eq!(hub.unread(&bob, now()).unwrap(), 1);
+}
+
+#[test]
+fn questions_to_a_role_reach_the_human_and_answers_come_back() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let agent_a = writer("01A", "claude-code@normandy");
+    let eric = HubCaller::human("eric");
+
+    let question = hub
+        .post(
+            &agent_a,
+            &PostRequest {
+                kind: Some("question".to_string()),
+                expects_reply: true,
+                priority: Priority::High,
+                ..post("@owner", "Deploy now?")
+            },
+            now(),
+        )
+        .unwrap();
+    assert_eq!(question.thread.started_for, "@owner");
+    assert!(question.post.expects_reply);
+
+    let inbox = hub.inbox(&eric, None, 10, now()).unwrap();
+    assert_eq!(inbox.items.len(), 1);
+    assert_eq!(inbox.items[0].post.kind, "question");
+    assert_eq!(inbox.items[0].post.priority, Priority::High);
+
+    let answer = hub
+        .post(&eric, &reply(&question.thread.id, "Yes, go."), now())
+        .unwrap();
+    assert_eq!(answer.post.sender.human.as_deref(), Some("eric"));
+    assert!(answer.post.sender.display.starts_with("eric via cli@"));
+    let agent_inbox = hub.inbox(&agent_a, None, 10, now()).unwrap();
+    assert_eq!(agent_inbox.items.len(), 1);
+    assert_eq!(agent_inbox.items[0].post.body, "Yes, go.");
+    // Eric's own answer is not unread for him.
+    assert_eq!(hub.unread(&eric, now()).unwrap(), 1);
+}
+
+#[test]
+fn direct_threads_stay_between_their_participants() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let a = writer("01A", "a@host");
+    let b = writer("01B", "b@host");
+    let c = writer("01C", "c@host");
+    // b must have used the hub to be addressable by name.
+    hub.note_grant_name("01B", "b@host", now()).unwrap();
+
+    let direct = hub
+        .post(&a, &post("grant:b@host", "Private."), now())
+        .unwrap();
+    assert_eq!(hub.unread(&b, now()).unwrap(), 1);
+    assert_eq!(hub.unread(&c, now()).unwrap(), 0);
+    let error = hub
+        .thread(&c, &direct.thread.id, None, 10, now())
+        .unwrap_err();
+    assert_eq!(error.code(), "invalid_argument");
+    assert!(hub
+        .threads(&c, None, ThreadStateFilter::All, None, 10, now())
+        .unwrap()
+        .threads
+        .is_empty());
+    assert!(hub
+        .post(&c, &reply(&direct.thread.id, "Hi"), now())
+        .is_err());
+    assert_eq!(
+        hub.threads(&b, None, ThreadStateFilter::All, None, 10, now())
+            .unwrap()
+            .threads
+            .len(),
+        1
+    );
+
+    let unknown = hub.post(&a, &post("grant:nobody", "?"), now()).unwrap_err();
+    assert!(unknown.to_string().contains("no grant named `nobody`"));
+}
+
+#[test]
+fn session_addresses_reach_one_session_of_a_grant() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let sender = writer("01S", "s@host");
+    let mut session = writer("01R", "r@host");
+    session.session = Some("gandalf-ec".to_string());
+    let grant_level = writer("01R", "r@host");
+    let mut other_session = writer("01R", "r@host");
+    other_session.session = Some("other".to_string());
+    hub.note_grant_name("01R", "r@host", now()).unwrap();
+
+    hub.post(
+        &sender,
+        &post("session:gandalf-ec/r@host", "For you."),
+        now(),
+    )
+    .unwrap();
+    assert_eq!(hub.unread(&session, now()).unwrap(), 1);
+    assert_eq!(hub.unread(&grant_level, now()).unwrap(), 0);
+    assert_eq!(hub.unread(&other_session, now()).unwrap(), 0);
+
+    hub.post(&sender, &post("grant:r@host", "For all of you."), now())
+        .unwrap();
+    assert_eq!(hub.unread(&session, now()).unwrap(), 2);
+    assert_eq!(hub.unread(&grant_level, now()).unwrap(), 1);
+
+    // A session without its own position starts from the grant's.
+    let page = hub.inbox(&grant_level, None, 10, now()).unwrap();
+    hub.inbox(&grant_level, Some(page.next_position), 10, now())
+        .unwrap();
+    assert_eq!(hub.unread(&other_session, now()).unwrap(), 0);
+    assert_eq!(hub.unread(&session, now()).unwrap(), 2);
+}
+
+#[test]
+fn permissions_bound_reading_posting_topics_and_addresses() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let none = agent("01N", "n@host", &HubPermissionConfig::default());
+    let reader = agent(
+        "01R",
+        "r@host",
+        &HubPermissionConfig::Access(HubAccess::Read),
+    );
+    let narrow = agent(
+        "01X",
+        "x@host",
+        &HubPermissionConfig::Rules(HubPermissionRules {
+            access: HubAccess::Post,
+            topics: HubNameScopeConfig::Names(vec!["coordination".to_string()]),
+            address: HubNameScopeConfig::Names(Vec::new()),
+        }),
+    );
+    assert_eq!(
+        hub.inbox(&none, None, 10, now()).unwrap_err().code(),
+        "permission_denied"
+    );
+    assert_eq!(hub.unread(&none, now()).unwrap(), 0);
+    assert!(hub.topics(&none).is_empty());
+    assert_eq!(
+        hub.post(&reader, &post("topic:coordination", "x"), now())
+            .unwrap_err()
+            .code(),
+        "permission_denied"
+    );
+    assert_eq!(
+        hub.post(&narrow, &post("topic:feedback", "x"), now())
+            .unwrap_err()
+            .code(),
+        "permission_denied"
+    );
+    assert_eq!(
+        hub.post(&narrow, &post("@owner", "x"), now())
+            .unwrap_err()
+            .code(),
+        "permission_denied"
+    );
+    assert_eq!(
+        hub.topics(&narrow)
+            .into_iter()
+            .map(|topic| topic.name)
+            .collect::<Vec<_>>(),
+        ["coordination"]
+    );
+
+    // Someone who may address the owner starts a thread; the owner's reply
+    // reaches `narrow` only if it is a participant, and it may reply in a
+    // thread it can see without needing `address`.
+    let eric = HubCaller::human("eric");
+    let thread = hub
+        .post(&eric, &post("topic:coordination", "Hello agents"), now())
+        .unwrap();
+    hub.post(&narrow, &reply(&thread.thread.id, "Hello"), now())
+        .unwrap();
+}
+
+#[test]
+fn kinds_are_validated_against_the_hub_and_topic() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let a = writer("01A", "a@host");
+    let unknown = hub
+        .post(
+            &a,
+            &PostRequest {
+                kind: Some("rant".to_string()),
+                ..post("topic:coordination", "x")
+            },
+            now(),
+        )
+        .unwrap_err();
+    assert_eq!(unknown.parameter(), Some("kind"));
+    let wrong_topic = hub
+        .post(
+            &a,
+            &PostRequest {
+                kind: Some("question".to_string()),
+                ..post("topic:feedback", "x")
+            },
+            now(),
+        )
+        .unwrap_err();
+    assert!(wrong_topic.to_string().contains("bug, idea"));
+    hub.post(
+        &a,
+        &PostRequest {
+            kind: Some("bug".to_string()),
+            refs: vec!["request:01J".to_string()],
+            ..post("topic:feedback", "The search timed out.")
+        },
+        now(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn idempotency_keys_replay_or_conflict() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let a = writer("01A", "a@host");
+    let request = PostRequest {
+        idempotency_key: Some("k1".to_string()),
+        ..post("topic:coordination", "Once")
+    };
+    let first = hub.post(&a, &request, now()).unwrap();
+    let second = hub.post(&a, &request, now()).unwrap();
+    assert!(second.replayed);
+    assert_eq!(first.post.id, second.post.id);
+    let conflict = hub
+        .post(
+            &a,
+            &PostRequest {
+                body: "Twice".to_string(),
+                ..request
+            },
+            now(),
+        )
+        .unwrap_err();
+    assert_eq!(conflict.code(), "conflict");
+}
+
+#[test]
+fn rate_limits_count_posts_and_human_posts_per_grant() {
+    let mut config = config();
+    config.limits.posts_per_hour = 3;
+    config.limits.human_posts_per_hour = 1;
+    let fixture = fixture(config);
+    let hub = &fixture.hub;
+    let a = writer("01A", "a@host");
+    hub.post(&a, &post("@owner", "One"), now()).unwrap();
+    let limited = hub.post(&a, &post("@owner", "Two"), later(1)).unwrap_err();
+    assert_eq!(limited.code(), "rate_limited");
+    assert!(limited.to_string().contains("2026-12-06T19:00:00.000Z"));
+    hub.post(&a, &post("topic:coordination", "Two"), later(2))
+        .unwrap();
+    hub.post(&a, &post("topic:coordination", "Three"), later(3))
+        .unwrap();
+    assert_eq!(
+        hub.post(&a, &post("topic:coordination", "Four"), later(4))
+            .unwrap_err()
+            .code(),
+        "rate_limited"
+    );
+    // An hour later the window has moved on; people are never limited.
+    hub.post(&a, &post("@owner", "Again"), later(61)).unwrap();
+    let eric = HubCaller::human("eric");
+    for index in 0..5 {
+        hub.post(
+            &eric,
+            &post("topic:coordination", &format!("{index}")),
+            later(5),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn resolving_and_reopening_threads() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let a = writer("01A", "a@host");
+    let thread = hub
+        .post(&a, &post("topic:coordination", "Decide X"), now())
+        .unwrap();
+    let resolved = hub
+        .post(
+            &a,
+            &PostRequest {
+                resolve: Some(true),
+                ..reply(&thread.thread.id, "Decided: X.")
+            },
+            now(),
+        )
+        .unwrap();
+    assert_eq!(resolved.thread.state, "resolved");
+    assert!(hub
+        .threads(
+            &a,
+            Some("coordination"),
+            ThreadStateFilter::Open,
+            None,
+            10,
+            now()
+        )
+        .unwrap()
+        .threads
+        .is_empty());
+    let reopened = hub
+        .post(&a, &reply(&thread.thread.id, "Wait."), now())
+        .unwrap();
+    assert_eq!(reopened.thread.state, "open");
+}
+
+#[test]
+fn the_index_rebuilds_and_ignores_duplicate_records() {
+    let fixture = fixture(config());
+    let a = writer("01A", "a@host");
+    let b = writer("01B", "b@host");
+    let thread = fixture
+        .hub
+        .post(&a, &post("topic:coordination", "Hello"), now())
+        .unwrap();
+    fixture
+        .hub
+        .post(&b, &reply(&thread.thread.id, "Hi"), now())
+        .unwrap();
+    // A retried append stored the reply twice.
+    let store = LocalLogStore::open(fixture.directory.join("local")).unwrap();
+    let batch = store.read(0, 100).unwrap();
+    let (_, duplicate) = batch.records.last().unwrap().clone();
+    store.append(&[duplicate]).unwrap();
+    assert_eq!(fixture.hub.unread(&a, now()).unwrap(), 1);
+
+    std::fs::remove_file(fixture.directory.join("index.sqlite")).unwrap();
+    let reopened = open_at(&fixture.directory, config());
+    assert_eq!(reopened.unread(&a, now()).unwrap(), 1);
+    assert_eq!(reopened.rebuild(now()).unwrap(), 2);
+    let page = reopened
+        .thread(&a, &thread.thread.id, None, 10, now())
+        .unwrap();
+    assert_eq!(page.posts.len(), 2);
+
+    // A different stream (a new local log) replaces what the index held.
+    std::fs::remove_dir_all(fixture.directory.join("local")).unwrap();
+    let fresh = open_at(&fixture.directory, config());
+    assert_eq!(fresh.unread(&a, now()).unwrap(), 0);
+    assert!(fresh
+        .threads(&a, None, ThreadStateFilter::All, None, 10, now())
+        .unwrap()
+        .threads
+        .is_empty());
+}
+
+#[test]
+fn renamed_grants_keep_their_threads_and_are_addressed_by_the_new_name() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let sender = writer("01S", "s@host");
+    let old = writer("01G", "old-name");
+    hub.post(&old, &post("topic:coordination", "Hi"), now())
+        .unwrap();
+    hub.note_grant_name("01G", "new-name", now()).unwrap();
+    let renamed = writer("01G", "new-name");
+    let direct = hub
+        .post(&sender, &post("grant:new-name", "Still you?"), now())
+        .unwrap();
+    assert_eq!(hub.unread(&renamed, now()).unwrap(), 1);
+    assert!(direct
+        .thread
+        .participants
+        .contains(&"grant:new-name".to_string()));
+    assert!(hub
+        .post(&sender, &post("grant:old-name", "?"), now())
+        .is_err());
+}
+
+#[test]
+fn bodies_titles_and_targets_are_validated() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let a = writer("01A", "a@host");
+    assert_eq!(
+        hub.post(&a, &post("topic:coordination", "  "), now())
+            .unwrap_err()
+            .parameter(),
+        Some("body")
+    );
+    assert_eq!(
+        hub.post(
+            &a,
+            &post("topic:coordination", &"x".repeat(MAX_BODY_BYTES + 1)),
+            now()
+        )
+        .unwrap_err()
+        .parameter(),
+        Some("body")
+    );
+    assert_eq!(
+        hub.post(
+            &a,
+            &PostRequest {
+                body: "x".into(),
+                ..PostRequest::default()
+            },
+            now()
+        )
+        .unwrap_err()
+        .parameter(),
+        Some("to")
+    );
+    assert!(hub
+        .post(&a, &post("topic:nope", "x"), now())
+        .unwrap_err()
+        .to_string()
+        .contains("topics: coordination, feedback"));
+    let long = hub
+        .post(&a, &post("topic:coordination", &"t".repeat(300)), now())
+        .unwrap();
+    assert_eq!(long.thread.title.chars().count(), MAX_TITLE_CHARS);
+    let _ = BTreeMap::<String, String>::new();
+}

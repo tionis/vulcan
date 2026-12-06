@@ -70,6 +70,7 @@ pub mod git_ops;
 pub mod gitwiki;
 pub mod hedgedoc;
 pub mod helix_config;
+pub mod hub;
 pub mod inbox;
 pub mod integrations;
 pub mod mcp_access;
