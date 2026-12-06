@@ -397,12 +397,11 @@ impl LocalOAuthIssuer {
         validation.set_issuer(&[self.public_url.as_str()]);
         validation.set_audience(&[self.public_url.as_str()]);
         validation.leeway = 60;
-        let token = decode::<LocalOAuthClaims>(
-            token,
-            &DecodingKey::from_secret(self.signing_key.as_bytes()),
-            &validation,
-        )
-        .map_err(|error| OAuthError::Token(format!("invalid local OAuth bearer token: {error}")))?;
+        let key = DecodingKey::from_secret(self.signing_key.as_bytes())
+            .map_err(|error| OAuthError::Token(format!("unusable OAuth signing key: {error}")))?;
+        let token = decode::<LocalOAuthClaims>(token, &key, &validation).map_err(|error| {
+            OAuthError::Token(format!("invalid local OAuth bearer token: {error}"))
+        })?;
         if self.subject_allowed(&token.claims.sub) {
             // Authority comes from the connection grant, never from claims.
             Ok(LocalOAuthTokenIdentity {
@@ -460,12 +459,10 @@ impl LocalOAuthIssuer {
             scope: scopes.to_vec(),
             grant_id,
         };
-        encode(
-            &Header::new(Algorithm::HS256),
-            &claims,
-            &EncodingKey::from_secret(self.signing_key.as_bytes()),
-        )
-        .map_err(|error| OAuthError::Token(format!("failed to issue OAuth token: {error}")))
+        let key = EncodingKey::from_secret(self.signing_key.as_bytes())
+            .map_err(|error| OAuthError::Token(format!("unusable OAuth signing key: {error}")))?;
+        encode(&Header::new(Algorithm::HS256), &claims, &key)
+            .map_err(|error| OAuthError::Token(format!("failed to issue OAuth token: {error}")))
     }
 
     /// Whether `subject` is the identity allowed to sign in.
@@ -1202,7 +1199,7 @@ mod tests {
                 scope: Vec::new(),
                 grant_id: None,
             },
-            &EncodingKey::from_secret(b"client-secret"),
+            &EncodingKey::from_secret(b"client-secret").expect("key"),
         )
         .unwrap();
 
@@ -1235,7 +1232,7 @@ mod tests {
                 scope: Vec::new(),
                 grant_id: None,
             },
-            &EncodingKey::from_secret(b"server-signing-key"),
+            &EncodingKey::from_secret(b"server-signing-key").expect("key"),
         )
         .unwrap();
         assert!(issuer.validate_bearer_token(&other).is_err());

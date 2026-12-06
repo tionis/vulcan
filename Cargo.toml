@@ -55,7 +55,7 @@ roxmltree = "0.21.2"
 rquickjs = "0.14.0"
 rayon = "1.11.0"
 regex = "1.12.2"
-jsonwebtoken = { version = "=10.3.0", features = ["rust_crypto"] }
+jsonwebtoken = { version = "=12.0.0", features = ["rust_crypto"] }
 rs-trafilatura = "0.2.2"
 rustyline = "13.0.0"
 rusqlite = { version = "0.41.1", features = ["bundled", "fallible_uint"] }
