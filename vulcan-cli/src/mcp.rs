@@ -717,26 +717,40 @@ fn install_mcp_sync_host() -> Option<vulcan_app::mcp_sync::SyncHostRegistration>
     ))
 }
 
-/// Record the core's requests in the device's request log.
+/// Record the core's requests in the device's request log, built once per
+/// process from `daemon.toml`'s `[request_log]` and shared by its sessions.
 fn install_request_log(
     core: &mut vulcan_app::mcp_session_protocol::McpProtocolCore,
     server: impl Into<String>,
 ) {
-    if let Some(log) = vulcan_app::request_log::LocalRequestLog::for_device() {
-        core.set_request_log(
+    static SINK: std::sync::OnceLock<Option<Arc<dyn vulcan_app::request_log::RequestLogSink>>> =
+        std::sync::OnceLock::new();
+    let sink = SINK.get_or_init(|| {
+        let config = vulcan_daemon::registry::WikiRegistry::user_default()
+            .and_then(|registry| registry.load())
+            .ok()
+            .and_then(|config| config.request_log);
+        let sink = vulcan_app::request_log::device_request_log(config.as_ref()).or_else(|error| {
+            // A broken stream setting keeps the local log.
+            eprintln!("vulcan: {error}; logging MCP requests locally only");
+            vulcan_app::request_log::device_request_log(None)
+        });
+        sink.ok().flatten().map(|inner| {
             Arc::new(ReportingRequestLog {
-                inner: log,
+                inner,
                 reported: std::sync::atomic::AtomicBool::new(false),
-            }),
-            server,
-        );
+            }) as Arc<dyn vulcan_app::request_log::RequestLogSink>
+        })
+    });
+    if let Some(sink) = sink {
+        core.set_request_log(Arc::clone(sink), server);
     }
 }
 
 /// The device request log, reporting its first failure on standard error
 /// (never standard output, which a stdio server speaks MCP on).
 struct ReportingRequestLog {
-    inner: vulcan_app::request_log::LocalRequestLog,
+    inner: Arc<dyn vulcan_app::request_log::RequestLogSink>,
     reported: std::sync::atomic::AtomicBool,
 }
 

@@ -332,6 +332,87 @@ fn create_private_dir(directory: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The `CloudEvents` type of request records on a stream.
+pub const TYPE_REQUEST_LOGGED: &str = "dev.tionis.vulcan.request.logged.v1";
+
+/// Most records waiting to be forwarded; more are dropped from the stream
+/// (the local log still has them).
+#[cfg(feature = "web")]
+const FORWARD_QUEUE: usize = 1024;
+
+/// The local log plus a stream it forwards every record to, from a
+/// background thread so a slow or unreachable stream never delays a
+/// request. The local file stays the record of what this device served:
+/// what a crash or a full queue keeps from the stream is still there.
+#[cfg(feature = "web")]
+pub struct ForwardingRequestLog {
+    local: LocalRequestLog,
+    queue: std::sync::mpsc::SyncSender<RequestRecord>,
+}
+
+#[cfg(feature = "web")]
+impl ForwardingRequestLog {
+    #[must_use]
+    pub fn start(local: LocalRequestLog, store: crate::hub::picomq::PicoMqStore) -> Self {
+        use crate::hub::HubStreamStore as _;
+        let (queue, records) = std::sync::mpsc::sync_channel::<RequestRecord>(FORWARD_QUEUE);
+        std::thread::spawn(move || {
+            for record in records {
+                let Ok(mut event) = crate::hub::record::HubRecord::new(
+                    TYPE_REQUEST_LOGGED,
+                    None,
+                    &record,
+                    jiff::Timestamp::now(),
+                ) else {
+                    continue;
+                };
+                // The request's id, so a retried append is dropped on read.
+                event.id.clone_from(&record.id);
+                event.source = "vulcan:request-log".to_string();
+                event.time.clone_from(&record.time);
+                let _ = store.append(&[event]);
+            }
+        });
+        Self { local, queue }
+    }
+}
+
+#[cfg(feature = "web")]
+impl RequestLogSink for ForwardingRequestLog {
+    fn record(&self, record: &RequestRecord) -> Result<(), String> {
+        self.local.record(record)?;
+        let _ = self.queue.try_send(record.clone());
+        Ok(())
+    }
+}
+
+/// The device's request log as `daemon.toml`'s `[request_log]` configures
+/// it: the local files alone (the default), or those plus a `PicoMQ`
+/// stream.
+pub fn device_request_log(
+    config: Option<&vulcan_core::HubStoreConfig>,
+) -> Result<Option<std::sync::Arc<dyn RequestLogSink>>, String> {
+    let Some(local) = LocalRequestLog::for_device() else {
+        return Ok(None);
+    };
+    match config.map(|config| config.backend) {
+        None | Some(vulcan_core::HubStoreBackend::Local) => Ok(Some(std::sync::Arc::new(local))),
+        #[cfg(feature = "web")]
+        Some(vulcan_core::HubStoreBackend::Picomq) => {
+            let config = config.expect("matched a configured backend");
+            let store = crate::hub::picomq::PicoMqStore::from_config(config)
+                .map_err(|error| format!("request_log: {error}"))?;
+            Ok(Some(std::sync::Arc::new(ForwardingRequestLog::start(
+                local, store,
+            ))))
+        }
+        #[cfg(not(feature = "web"))]
+        Some(vulcan_core::HubStoreBackend::Picomq) => {
+            Err("request_log: the picomq sink needs a build with the `web` feature".to_string())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -444,5 +525,51 @@ mod tests {
         assert_eq!(summarize_response(Some(&failed)).0, "not_found");
         let protocol = json!({"error": {"code": -32602, "message": "bad"}});
         assert_eq!(summarize_response(Some(&protocol)).0, "jsonrpc:-32602");
+    }
+
+    #[cfg(feature = "web")]
+    #[test]
+    fn records_are_forwarded_to_a_stream_and_kept_locally() {
+        let fake = crate::hub::picomq::fake::FakePicoMq::start("secret");
+        let temporary = tempfile::tempdir().unwrap();
+        let local = LocalRequestLog::at(temporary.path());
+        let store = crate::hub::picomq::PicoMqStore::new(
+            &fake.url,
+            "/vulcan/daemons/box/requests",
+            "secret",
+        )
+        .unwrap();
+        let log = ForwardingRequestLog::start(local.clone(), store);
+        log.record(&record(
+            "01KBX6Z9Y8X7W6V5T4S3R2Q1P0",
+            "2026-12-06T10:00:00.000Z",
+            "note_get",
+            "ok",
+        ))
+        .unwrap();
+        // Local at once, the stream shortly after.
+        assert_eq!(
+            local
+                .query(&RequestQuery {
+                    limit: 5,
+                    ..RequestQuery::default()
+                })
+                .unwrap()
+                .len(),
+            1
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let records = fake.state.lock().unwrap().records.clone();
+            if let Some(event) = records.first() {
+                let event: Value = serde_json::from_str(event).unwrap();
+                assert_eq!(event["type"], TYPE_REQUEST_LOGGED);
+                assert_eq!(event["id"], "01KBX6Z9Y8X7W6V5T4S3R2Q1P0");
+                assert_eq!(event["data"]["tool"], "note_get");
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "never forwarded");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 }

@@ -9102,7 +9102,7 @@ for its *Blob Store* note.
 - [x] Grant names (consent field, `vulcan mcp connections rename`, `grant.named` records) and session labels
 - [x] `vulcan hub` CLI (inbox, post, thread, topics, rebuild)
 - [x] PicoMQ store adapter with a contract-tested fake
-- [ ] Request log of every MCP request (local sink, `vulcan mcp requests`), then the PicoMQ sink
+- [x] Request log of every MCP request (local sink, `vulcan mcp requests`), then the PicoMQ sink
 
 ### 9.45.2 Subscriptions, events, web UI, Telegram (phase 2)
 

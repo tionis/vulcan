@@ -486,7 +486,20 @@ Size and sinks:
   - `local`: `<state dir>/request-log/` as daily JSONL files (`YYYY-MM-DD.jsonl`, private to
     the user), kept for 90 days. Queries scan the files newest first; an index is added when
     the files outgrow that;
-  - `picomq`: the device stream, with the local index still kept for queries.
+  - `picomq`: the device stream as well; the local files stay the record and answer queries.
+    A background thread forwards each record (as `dev.tionis.vulcan.request.logged.v1`, id =
+    request id), so the stream never delays a request; what a crash or a full queue loses
+    from the stream is still in the local files. Configured in `daemon.toml`:
+
+    ```toml
+    [request_log]
+    backend = "picomq"
+    url = "https://picomq.example"
+    stream = "/vulcan/daemons/<device>/requests"
+    token_env = "VULCAN_PICOMQ_TOKEN"
+    ```
+
+    A broken setting falls back to the local files with a warning.
 - **Readers:** operators (web UI, phase 2) and the device's CLI
   (`vulcan mcp requests [--grant] [--tool] [--outcome] [--since]`, `vulcan mcp requests show <id>`).
 - **Feedback links:** a post may cite request ids (`refs: ["request:<id>"]`), and the web UI

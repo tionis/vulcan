@@ -225,6 +225,10 @@ pub struct DaemonConfig {
     pub auto_commit_agent: Option<DaemonAutoCommitAgentConfig>,
     #[serde(default, skip_serializing_if = "DaemonNotificationConfig::is_default")]
     pub notifications: DaemonNotificationConfig,
+    /// Where the device's MCP request log goes besides its local files:
+    /// `backend = "picomq"` with `url`, `stream` and `token_env`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_log: Option<vulcan_core::HubStoreConfig>,
     #[serde(default, rename = "vault")]
     pub vaults: Vec<WikiRegistration>,
     #[serde(default, rename = "mcp_remote")]
@@ -362,6 +366,7 @@ impl Default for DaemonConfig {
             semantic_agent: None,
             conflict_worker: None,
             auto_commit_agent: None,
+            request_log: None,
             notifications: DaemonNotificationConfig::default(),
             vaults: Vec::new(),
             mcp_remotes: Vec::new(),
