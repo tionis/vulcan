@@ -106,404 +106,416 @@ impl McpToolExecution<'_> {
                 flag("no_commit"),
             )
         });
-        let (structured, written) = crate::commit::record_written_paths(|| match tool.id {
-            McpToolId::NoteGet => {
-                let args: McpNoteGetArgs = parse(arguments)?;
-                let universe = self
-                    .renders
-                    .and_then(|renders| renders.js_universe(self.paths, self.guard));
-                let cache = self
-                    .renders
-                    .and_then(|renders| renders.render_cache(self.paths));
-                let report = mcp_read_tools::note_get_cached(
-                    self.paths, self.guard, &args, universe, cache,
-                )?;
-                let mut value = serde_json::to_value(report)
-                    .map_err(|error| McpMethodError::internal(error.to_string()))?;
-                cap_note_content(&mut value);
-                Ok(value)
-            }
-            McpToolId::NoteOutline => {
-                let args: McpNoteOutlineArgs = parse(arguments)?;
-                self.report(
-                    tool.name,
-                    &mcp_read_tools::note_outline(self.paths, self.guard, &args)?,
-                )
-            }
-            McpToolId::Search => {
-                let args: McpSearchArgs = parse(arguments)?;
-                self.value(
-                    tool.name,
-                    mcp_read_tools::search(self.paths, self.guard, args)?,
-                )
-            }
-            McpToolId::Query => {
-                let args: McpQueryArgs = parse(arguments)?;
-                self.value(
-                    tool.name,
-                    mcp_read_tools::query(self.paths, self.guard, args)?,
-                )
-            }
-            McpToolId::Status => {
-                let report = browse::build_vault_status_report(self.paths)
-                    .map_err(|error| McpMethodError::tool(error.to_string()))?;
-                let mut status = serde_json::to_value(report)
-                    .map_err(|error| McpMethodError::internal(error.to_string()))?;
-                status["permissions"] = json!({
-                    "profile": self.profile_name,
-                    "grant": self.guard.selection().grant,
-                });
-                self.value(tool.name, status)
-            }
-            McpToolId::SyncStatus => {
-                let args: McpSyncTargetArgs = parse(arguments)?;
-                self.value(
-                    tool.name,
-                    mcp_sync::sync_preview(self.paths, self.guard, &args)?,
-                )
-            }
-            McpToolId::SyncDoctor => {
-                let args: McpSyncDoctorArgs = parse(arguments)?;
-                self.value(
-                    tool.name,
-                    mcp_sync::sync_doctor(self.paths, self.guard, &args)?,
-                )
-            }
-            McpToolId::SyncConflicts => {
-                let args: McpSyncConflictsArgs = parse(arguments)?;
-                self.value(
-                    tool.name,
-                    mcp_sync::sync_conflicts(self.paths, self.guard, &args)?,
-                )
-            }
-            McpToolId::Daily => {
-                let args: McpDailyArgs = parse(arguments)?;
-                self.value(
-                    tool.name,
-                    mcp_read_tools::daily(self.paths, self.guard, args)?,
-                )
-            }
-            McpToolId::GraphCommunities => {
-                let args: McpGraphCommunitiesArgs = parse(arguments)?;
-                self.value(
-                    tool.name,
-                    mcp_graph::graph_communities(self.paths, self.guard, &args)?,
-                )
-            }
-            McpToolId::LinkSuggestions => {
-                let args: McpLinkSuggestionsArgs = parse(arguments)?;
-                self.report(
-                    tool.name,
-                    &mcp_graph::link_suggestions(self.paths, self.guard, &args)?,
-                )
-            }
-            McpToolId::LinkSuggestionResolve => {
-                let args: McpLinkSuggestionResolveArgs = parse(arguments)?;
-                self.report(
-                    tool.name,
-                    &mcp_graph::link_suggestion_resolve(self.paths, self.guard, &args)?,
-                )
-            }
-            McpToolId::TaskQuery => {
-                let args: McpTaskQueryArgs = parse(arguments)?;
-                self.report(
-                    tool.name,
-                    &mcp_read_tools::task_query(self.paths, self.guard, args)?,
-                )
-            }
-            McpToolId::TaskCreate => {
-                let args: McpTaskCreateArgs = parse(arguments)?;
-                self.report(
-                    tool.name,
-                    &mcp_tasks::task_create(self.paths, self.guard, self.profile_name, args)?,
-                )
-            }
-            McpToolId::TaskComplete => {
-                let args: McpTaskCompleteArgs = parse(arguments)?;
-                self.report(
-                    tool.name,
-                    &mcp_tasks::task_complete(self.paths, self.guard, self.profile_name, args)?,
-                )
-            }
-            McpToolId::TaskReschedule => {
-                let args: McpTaskRescheduleArgs = parse(arguments)?;
-                self.report(
-                    tool.name,
-                    &mcp_tasks::task_reschedule(self.paths, self.guard, self.profile_name, args)?,
-                )
-            }
-            McpToolId::TaskReminderAdd => {
-                let args: McpTaskReminderAddArgs = parse(arguments)?;
-                self.report(
-                    tool.name,
-                    &mcp_tasks::task_reminder_add(self.paths, self.guard, self.profile_name, args)?,
-                )
-            }
-            McpToolId::TaskReminderRemove => {
-                let args: McpTaskReminderRemoveArgs = parse(arguments)?;
-                self.report(
-                    tool.name,
-                    &mcp_tasks::task_reminder_remove(
-                        self.paths,
-                        self.guard,
-                        self.profile_name,
-                        args,
-                    )?,
-                )
-            }
-            McpToolId::NoteCreate => {
-                let args: McpNoteCreateArgs = parse(arguments)?;
-                self.report(
-                    tool.name,
-                    &mcp_notes::note_create(self.paths, self.guard, self.profile_name, args)?,
-                )
-            }
-            McpToolId::NoteAppend => {
-                let args: McpNoteAppendArgs = parse(arguments)?;
-                self.report(
-                    tool.name,
-                    &mcp_notes::note_append(self.paths, self.guard, self.profile_name, args)?,
-                )
-            }
-            McpToolId::NotePatch => {
-                let args: McpNotePatchArgs = parse(arguments)?;
-                self.report(
-                    tool.name,
-                    &mcp_notes::note_patch(self.paths, self.guard, self.profile_name, args)?,
-                )
-            }
-            McpToolId::NoteInfo => {
-                let args: McpNoteInfoArgs = parse(arguments)?;
-                self.report(
-                    tool.name,
-                    &mcp_read_tools::note_info(self.paths, self.guard, &args)?,
-                )
-            }
-            McpToolId::NoteSet => {
-                let args: McpNoteSetArgs = parse(arguments)?;
-                self.report(
-                    tool.name,
-                    &mcp_notes::note_set(self.paths, self.guard, self.profile_name, args)?,
-                )
-            }
-            McpToolId::NoteDelete => {
-                let args: McpNoteDeleteArgs = parse(arguments)?;
-                self.report(
-                    tool.name,
-                    &mcp_notes::note_delete(self.paths, self.guard, self.profile_name, args)?,
-                )
-            }
-            McpToolId::FileGet => {
-                let args: mcp_protocol::McpFileGetArgs = parse(arguments)?;
-                self.report(
-                    tool.name,
-                    &mcp_files::file_get(self.paths, self.guard, &args)?,
-                )
-            }
-            McpToolId::FilePut => {
-                let args: mcp_protocol::McpFilePutArgs = parse(arguments)?;
-                self.report(
-                    tool.name,
-                    &mcp_files::file_put(self.paths, self.guard, self.profile_name, &args)?,
-                )
-            }
-            McpToolId::SyncRefresh => {
-                let progress = self.progress;
-                if let Some(progress) = progress {
-                    progress.report(0.0, None, Some("Synchronizing with the remote"));
+        let ((structured, written), commit_failure) = crate::commit::record_commit_failure(|| {
+            crate::commit::record_written_paths(|| match tool.id {
+                McpToolId::NoteGet => {
+                    let args: McpNoteGetArgs = parse(arguments)?;
+                    let universe = self
+                        .renders
+                        .and_then(|renders| renders.js_universe(self.paths, self.guard));
+                    let cache = self
+                        .renders
+                        .and_then(|renders| renders.render_cache(self.paths));
+                    let report = mcp_read_tools::note_get_cached(
+                        self.paths, self.guard, &args, universe, cache,
+                    )?;
+                    let mut value = serde_json::to_value(report)
+                        .map_err(|error| McpMethodError::internal(error.to_string()))?;
+                    cap_note_content(&mut value);
+                    Ok(value)
                 }
-                // A cycle run here reports each phase; one queued on the
-                // daemon answers at once.
-                let mut step = 0.0;
-                let mut on_phase = |phase: &str| {
-                    if let Some(progress) = progress {
-                        step += 1.0;
-                        progress.report(step, None, Some(&format!("Synchronizing: {phase}")));
-                    }
-                };
-                let cancelled = || self.cancelled();
-                let report = mcp_sync::sync_refresh(
-                    self.paths,
-                    self.guard,
-                    &mut mcp_sync::McpSyncHooks {
-                        on_phase: &mut on_phase,
-                        cancelled: &cancelled,
-                    },
-                )?;
-                self.value(tool.name, report)
-            }
-            McpToolId::SyncResume => {
-                self.value(tool.name, mcp_sync::sync_resume(self.paths, self.guard)?)
-            }
-            McpToolId::NoteMove => {
-                let args: mcp_protocol::McpNoteMoveArgs = parse(arguments)?;
-                self.report(
-                    tool.name,
-                    &mcp_notes::note_move(self.paths, self.guard, self.profile_name, &args)?,
-                )
-            }
-            McpToolId::GitStatus => {
-                self.value(tool.name, mcp_git::git_status(self.paths, self.guard)?)
-            }
-            McpToolId::GitDiff => {
-                let args: mcp_protocol::McpGitDiffArgs = parse(arguments)?;
-                self.value(tool.name, mcp_git::git_diff(self.paths, self.guard, &args)?)
-            }
-            McpToolId::GitLog => {
-                let args: mcp_protocol::McpGitLogArgs = parse(arguments)?;
-                self.value(tool.name, mcp_git::git_log(self.paths, self.guard, &args)?)
-            }
-            McpToolId::GitBlame => {
-                let args: mcp_protocol::McpGitBlameArgs = parse(arguments)?;
-                self.value(
-                    tool.name,
-                    mcp_git::git_blame(self.paths, self.guard, &args)?,
-                )
-            }
-            McpToolId::GitCommit => {
-                let args: mcp_protocol::McpGitCommitArgs = parse(arguments)?;
-                let report = mcp_git::git_commit(
-                    self.paths,
-                    self.guard,
-                    self.profile_name,
-                    self.client,
-                    in_changeset,
-                    &args,
-                )?;
-                self.value(tool.name, report)
-            }
-            McpToolId::ChangesetBegin => {
-                let args: mcp_protocol::McpChangesetBeginArgs = parse(arguments)?;
-                let report = mcp_changesets::changeset_begin(self.paths, self.guard, &args)?;
-                self.value(tool.name, report)
-            }
-            McpToolId::ChangesetList => {
-                let report = mcp_changesets::changeset_list(self.paths, self.guard)?;
-                self.value(tool.name, report)
-            }
-            McpToolId::ChangesetLand => {
-                let args: mcp_protocol::McpChangesetLandArgs = parse(arguments)?;
-                let progress = self.progress;
-                if let Some(progress) = progress {
-                    progress.report(0.0, Some(4.0), Some("Landing the changeset"));
+                McpToolId::NoteOutline => {
+                    let args: McpNoteOutlineArgs = parse(arguments)?;
+                    self.report(
+                        tool.name,
+                        &mcp_read_tools::note_outline(self.paths, self.guard, &args)?,
+                    )
                 }
-                // Each step is reported as it starts; a cancelled call stops
-                // before the next one that would change the branch.
-                let mut step = |next: crate::changesets::ChangesetLandStep| {
+                McpToolId::Search => {
+                    let args: McpSearchArgs = parse(arguments)?;
+                    self.value(
+                        tool.name,
+                        mcp_read_tools::search(self.paths, self.guard, args)?,
+                    )
+                }
+                McpToolId::Query => {
+                    let args: McpQueryArgs = parse(arguments)?;
+                    self.value(
+                        tool.name,
+                        mcp_read_tools::query(self.paths, self.guard, args)?,
+                    )
+                }
+                McpToolId::Status => {
+                    let report = browse::build_vault_status_report(self.paths)
+                        .map_err(|error| McpMethodError::tool(error.to_string()))?;
+                    let mut status = serde_json::to_value(report)
+                        .map_err(|error| McpMethodError::internal(error.to_string()))?;
+                    status["permissions"] = json!({
+                        "profile": self.profile_name,
+                        "grant": self.guard.selection().grant,
+                    });
+                    self.value(tool.name, status)
+                }
+                McpToolId::SyncStatus => {
+                    let args: McpSyncTargetArgs = parse(arguments)?;
+                    self.value(
+                        tool.name,
+                        mcp_sync::sync_preview(self.paths, self.guard, &args)?,
+                    )
+                }
+                McpToolId::SyncDoctor => {
+                    let args: McpSyncDoctorArgs = parse(arguments)?;
+                    self.value(
+                        tool.name,
+                        mcp_sync::sync_doctor(self.paths, self.guard, &args)?,
+                    )
+                }
+                McpToolId::SyncConflicts => {
+                    let args: McpSyncConflictsArgs = parse(arguments)?;
+                    self.value(
+                        tool.name,
+                        mcp_sync::sync_conflicts(self.paths, self.guard, &args)?,
+                    )
+                }
+                McpToolId::Daily => {
+                    let args: McpDailyArgs = parse(arguments)?;
+                    self.value(
+                        tool.name,
+                        mcp_read_tools::daily(self.paths, self.guard, args)?,
+                    )
+                }
+                McpToolId::GraphCommunities => {
+                    let args: McpGraphCommunitiesArgs = parse(arguments)?;
+                    self.value(
+                        tool.name,
+                        mcp_graph::graph_communities(self.paths, self.guard, &args)?,
+                    )
+                }
+                McpToolId::LinkSuggestions => {
+                    let args: McpLinkSuggestionsArgs = parse(arguments)?;
+                    self.report(
+                        tool.name,
+                        &mcp_graph::link_suggestions(self.paths, self.guard, &args)?,
+                    )
+                }
+                McpToolId::LinkSuggestionResolve => {
+                    let args: McpLinkSuggestionResolveArgs = parse(arguments)?;
+                    self.report(
+                        tool.name,
+                        &mcp_graph::link_suggestion_resolve(self.paths, self.guard, &args)?,
+                    )
+                }
+                McpToolId::TaskQuery => {
+                    let args: McpTaskQueryArgs = parse(arguments)?;
+                    self.report(
+                        tool.name,
+                        &mcp_read_tools::task_query(self.paths, self.guard, args)?,
+                    )
+                }
+                McpToolId::TaskCreate => {
+                    let args: McpTaskCreateArgs = parse(arguments)?;
+                    self.report(
+                        tool.name,
+                        &mcp_tasks::task_create(self.paths, self.guard, self.profile_name, args)?,
+                    )
+                }
+                McpToolId::TaskComplete => {
+                    let args: McpTaskCompleteArgs = parse(arguments)?;
+                    self.report(
+                        tool.name,
+                        &mcp_tasks::task_complete(self.paths, self.guard, self.profile_name, args)?,
+                    )
+                }
+                McpToolId::TaskReschedule => {
+                    let args: McpTaskRescheduleArgs = parse(arguments)?;
+                    self.report(
+                        tool.name,
+                        &mcp_tasks::task_reschedule(
+                            self.paths,
+                            self.guard,
+                            self.profile_name,
+                            args,
+                        )?,
+                    )
+                }
+                McpToolId::TaskReminderAdd => {
+                    let args: McpTaskReminderAddArgs = parse(arguments)?;
+                    self.report(
+                        tool.name,
+                        &mcp_tasks::task_reminder_add(
+                            self.paths,
+                            self.guard,
+                            self.profile_name,
+                            args,
+                        )?,
+                    )
+                }
+                McpToolId::TaskReminderRemove => {
+                    let args: McpTaskReminderRemoveArgs = parse(arguments)?;
+                    self.report(
+                        tool.name,
+                        &mcp_tasks::task_reminder_remove(
+                            self.paths,
+                            self.guard,
+                            self.profile_name,
+                            args,
+                        )?,
+                    )
+                }
+                McpToolId::NoteCreate => {
+                    let args: McpNoteCreateArgs = parse(arguments)?;
+                    self.report(
+                        tool.name,
+                        &mcp_notes::note_create(self.paths, self.guard, self.profile_name, args)?,
+                    )
+                }
+                McpToolId::NoteAppend => {
+                    let args: McpNoteAppendArgs = parse(arguments)?;
+                    self.report(
+                        tool.name,
+                        &mcp_notes::note_append(self.paths, self.guard, self.profile_name, args)?,
+                    )
+                }
+                McpToolId::NotePatch => {
+                    let args: McpNotePatchArgs = parse(arguments)?;
+                    self.report(
+                        tool.name,
+                        &mcp_notes::note_patch(self.paths, self.guard, self.profile_name, args)?,
+                    )
+                }
+                McpToolId::NoteInfo => {
+                    let args: McpNoteInfoArgs = parse(arguments)?;
+                    self.report(
+                        tool.name,
+                        &mcp_read_tools::note_info(self.paths, self.guard, &args)?,
+                    )
+                }
+                McpToolId::NoteSet => {
+                    let args: McpNoteSetArgs = parse(arguments)?;
+                    self.report(
+                        tool.name,
+                        &mcp_notes::note_set(self.paths, self.guard, self.profile_name, args)?,
+                    )
+                }
+                McpToolId::NoteDelete => {
+                    let args: McpNoteDeleteArgs = parse(arguments)?;
+                    self.report(
+                        tool.name,
+                        &mcp_notes::note_delete(self.paths, self.guard, self.profile_name, args)?,
+                    )
+                }
+                McpToolId::FileGet => {
+                    let args: mcp_protocol::McpFileGetArgs = parse(arguments)?;
+                    self.report(
+                        tool.name,
+                        &mcp_files::file_get(self.paths, self.guard, &args)?,
+                    )
+                }
+                McpToolId::FilePut => {
+                    let args: mcp_protocol::McpFilePutArgs = parse(arguments)?;
+                    self.report(
+                        tool.name,
+                        &mcp_files::file_put(self.paths, self.guard, self.profile_name, &args)?,
+                    )
+                }
+                McpToolId::SyncRefresh => {
+                    let progress = self.progress;
                     if let Some(progress) = progress {
-                        let done = match next {
-                            crate::changesets::ChangesetLandStep::Committing => 0.5,
-                            crate::changesets::ChangesetLandStep::Rebasing => 1.0,
-                            crate::changesets::ChangesetLandStep::FastForwarding => 2.0,
-                            crate::changesets::ChangesetLandStep::RefreshingIndex => 3.0,
-                        };
-                        progress.report(done, Some(4.0), Some(next.label()));
+                        progress.report(0.0, None, Some("Synchronizing with the remote"));
                     }
-                    !self.cancelled()
-                };
-                let report = mcp_changesets::changeset_land(
-                    self.paths,
-                    self.guard,
-                    self.profile_name,
-                    self.client,
-                    &args,
-                    &mut step,
-                )?;
-                self.value(tool.name, report)
-            }
-            McpToolId::CalendarAgenda => {
-                let args: crate::mcp_pim::McpCalendarAgendaArgs = parse(arguments)?;
-                self.value(
-                    tool.name,
-                    crate::mcp_pim::calendar_agenda(self.paths, self.guard, &args)?,
-                )
-            }
-            McpToolId::EventShow => {
-                let args: crate::mcp_pim::McpEventShowArgs = parse(arguments)?;
-                self.value(
-                    tool.name,
-                    crate::mcp_pim::event_show(self.paths, self.guard, &args)?,
-                )
-            }
-            McpToolId::ContactSearch => {
-                let args: crate::mcp_pim::McpContactSearchArgs = parse(arguments)?;
-                self.value(
-                    tool.name,
-                    crate::mcp_pim::contact_search(self.paths, self.guard, &args)?,
-                )
-            }
-            McpToolId::ContactShow => {
-                let args: crate::mcp_pim::McpContactShowArgs = parse(arguments)?;
-                self.value(
-                    tool.name,
-                    crate::mcp_pim::contact_show(self.paths, self.guard, &args)?,
-                )
-            }
-            McpToolId::MeetingNoteCreate => {
-                let args: crate::mcp_pim::McpMeetingNoteArgs = parse(arguments)?;
-                self.value(
-                    tool.name,
-                    crate::mcp_pim::meeting_note_create(
+                    // A cycle run here reports each phase; one queued on the
+                    // daemon answers at once.
+                    let mut step = 0.0;
+                    let mut on_phase = |phase: &str| {
+                        if let Some(progress) = progress {
+                            step += 1.0;
+                            progress.report(step, None, Some(&format!("Synchronizing: {phase}")));
+                        }
+                    };
+                    let cancelled = || self.cancelled();
+                    let report = mcp_sync::sync_refresh(
+                        self.paths,
+                        self.guard,
+                        &mut mcp_sync::McpSyncHooks {
+                            on_phase: &mut on_phase,
+                            cancelled: &cancelled,
+                        },
+                    )?;
+                    self.value(tool.name, report)
+                }
+                McpToolId::SyncResume => {
+                    self.value(tool.name, mcp_sync::sync_resume(self.paths, self.guard)?)
+                }
+                McpToolId::NoteMove => {
+                    let args: mcp_protocol::McpNoteMoveArgs = parse(arguments)?;
+                    self.report(
+                        tool.name,
+                        &mcp_notes::note_move(self.paths, self.guard, self.profile_name, &args)?,
+                    )
+                }
+                McpToolId::GitStatus => {
+                    self.value(tool.name, mcp_git::git_status(self.paths, self.guard)?)
+                }
+                McpToolId::GitDiff => {
+                    let args: mcp_protocol::McpGitDiffArgs = parse(arguments)?;
+                    self.value(tool.name, mcp_git::git_diff(self.paths, self.guard, &args)?)
+                }
+                McpToolId::GitLog => {
+                    let args: mcp_protocol::McpGitLogArgs = parse(arguments)?;
+                    self.value(tool.name, mcp_git::git_log(self.paths, self.guard, &args)?)
+                }
+                McpToolId::GitBlame => {
+                    let args: mcp_protocol::McpGitBlameArgs = parse(arguments)?;
+                    self.value(
+                        tool.name,
+                        mcp_git::git_blame(self.paths, self.guard, &args)?,
+                    )
+                }
+                McpToolId::GitCommit => {
+                    let args: mcp_protocol::McpGitCommitArgs = parse(arguments)?;
+                    let report = mcp_git::git_commit(
                         self.paths,
                         self.guard,
                         self.profile_name,
+                        self.client,
+                        in_changeset,
                         &args,
-                    )?,
-                )
-            }
-            McpToolId::OperationGet => {
-                let args: mcp_protocol::McpOperationGetArgs = parse(arguments)?;
-                let Some(lookup) = self.operations else {
-                    return Err(McpMethodError::invalid_params(format!(
-                        "Unknown tool: {name}"
-                    )));
-                };
-                crate::mcp_operations::operation_get(lookup, &args.id)
-            }
-            McpToolId::ChangesetAbandon => {
-                let args: mcp_protocol::McpChangesetIdArgs = parse(arguments)?;
-                let report = mcp_changesets::changeset_abandon(self.paths, self.guard, &args)?;
-                self.value(tool.name, report)
-            }
-            McpToolId::WebSearch => {
-                let args: McpWebSearchArgs = parse(arguments)?;
-                self.value(
-                    tool.name,
-                    mcp_web::web_search(self.paths, self.guard, args)?,
-                )
-            }
-            McpToolId::WebFetch => {
-                let args: McpWebFetchArgs = parse(arguments)?;
-                self.value(tool.name, mcp_web::web_fetch(self.paths, self.guard, args)?)
-            }
-            McpToolId::ConfigGet => {
-                let args: McpConfigGetArgs = parse(arguments)?;
-                self.report(
-                    tool.name,
-                    &mcp_config::config_show(self.paths, self.guard, self.profile_name, &args)?,
-                )
-            }
-            McpToolId::ConfigSet => {
-                let args: McpConfigSetArgs = parse(arguments)?;
-                self.report(
-                    tool.name,
-                    &mcp_config::config_set(self.paths, self.guard, self.profile_name, &args)?,
-                )
-            }
-            McpToolId::IndexScan => {
-                let args: McpIndexScanArgs = parse(arguments)?;
-                self.report(
-                    tool.name,
-                    &mcp_scan::index_scan(
+                    )?;
+                    self.value(tool.name, report)
+                }
+                McpToolId::ChangesetBegin => {
+                    let args: mcp_protocol::McpChangesetBeginArgs = parse(arguments)?;
+                    let report = mcp_changesets::changeset_begin(self.paths, self.guard, &args)?;
+                    self.value(tool.name, report)
+                }
+                McpToolId::ChangesetList => {
+                    let report = mcp_changesets::changeset_list(self.paths, self.guard)?;
+                    self.value(tool.name, report)
+                }
+                McpToolId::ChangesetLand => {
+                    let args: mcp_protocol::McpChangesetLandArgs = parse(arguments)?;
+                    let progress = self.progress;
+                    if let Some(progress) = progress {
+                        progress.report(0.0, Some(4.0), Some("Landing the changeset"));
+                    }
+                    // Each step is reported as it starts; a cancelled call stops
+                    // before the next one that would change the branch.
+                    let mut step = |next: crate::changesets::ChangesetLandStep| {
+                        if let Some(progress) = progress {
+                            let done = match next {
+                                crate::changesets::ChangesetLandStep::Committing => 0.5,
+                                crate::changesets::ChangesetLandStep::Rebasing => 1.0,
+                                crate::changesets::ChangesetLandStep::FastForwarding => 2.0,
+                                crate::changesets::ChangesetLandStep::RefreshingIndex => 3.0,
+                            };
+                            progress.report(done, Some(4.0), Some(next.label()));
+                        }
+                        !self.cancelled()
+                    };
+                    let report = mcp_changesets::changeset_land(
                         self.paths,
                         self.guard,
                         self.profile_name,
+                        self.client,
                         &args,
-                        self.progress,
-                        self.cancellation,
-                    )?,
-                )
-            }
+                        &mut step,
+                    )?;
+                    self.value(tool.name, report)
+                }
+                McpToolId::CalendarAgenda => {
+                    let args: crate::mcp_pim::McpCalendarAgendaArgs = parse(arguments)?;
+                    self.value(
+                        tool.name,
+                        crate::mcp_pim::calendar_agenda(self.paths, self.guard, &args)?,
+                    )
+                }
+                McpToolId::EventShow => {
+                    let args: crate::mcp_pim::McpEventShowArgs = parse(arguments)?;
+                    self.value(
+                        tool.name,
+                        crate::mcp_pim::event_show(self.paths, self.guard, &args)?,
+                    )
+                }
+                McpToolId::ContactSearch => {
+                    let args: crate::mcp_pim::McpContactSearchArgs = parse(arguments)?;
+                    self.value(
+                        tool.name,
+                        crate::mcp_pim::contact_search(self.paths, self.guard, &args)?,
+                    )
+                }
+                McpToolId::ContactShow => {
+                    let args: crate::mcp_pim::McpContactShowArgs = parse(arguments)?;
+                    self.value(
+                        tool.name,
+                        crate::mcp_pim::contact_show(self.paths, self.guard, &args)?,
+                    )
+                }
+                McpToolId::MeetingNoteCreate => {
+                    let args: crate::mcp_pim::McpMeetingNoteArgs = parse(arguments)?;
+                    self.value(
+                        tool.name,
+                        crate::mcp_pim::meeting_note_create(
+                            self.paths,
+                            self.guard,
+                            self.profile_name,
+                            &args,
+                        )?,
+                    )
+                }
+                McpToolId::OperationGet => {
+                    let args: mcp_protocol::McpOperationGetArgs = parse(arguments)?;
+                    let Some(lookup) = self.operations else {
+                        return Err(McpMethodError::invalid_params(format!(
+                            "Unknown tool: {name}"
+                        )));
+                    };
+                    crate::mcp_operations::operation_get(lookup, &args.id)
+                }
+                McpToolId::ChangesetAbandon => {
+                    let args: mcp_protocol::McpChangesetIdArgs = parse(arguments)?;
+                    let report = mcp_changesets::changeset_abandon(self.paths, self.guard, &args)?;
+                    self.value(tool.name, report)
+                }
+                McpToolId::WebSearch => {
+                    let args: McpWebSearchArgs = parse(arguments)?;
+                    self.value(
+                        tool.name,
+                        mcp_web::web_search(self.paths, self.guard, args)?,
+                    )
+                }
+                McpToolId::WebFetch => {
+                    let args: McpWebFetchArgs = parse(arguments)?;
+                    self.value(tool.name, mcp_web::web_fetch(self.paths, self.guard, args)?)
+                }
+                McpToolId::ConfigGet => {
+                    let args: McpConfigGetArgs = parse(arguments)?;
+                    self.report(
+                        tool.name,
+                        &mcp_config::config_show(self.paths, self.guard, self.profile_name, &args)?,
+                    )
+                }
+                McpToolId::ConfigSet => {
+                    let args: McpConfigSetArgs = parse(arguments)?;
+                    self.report(
+                        tool.name,
+                        &mcp_config::config_set(self.paths, self.guard, self.profile_name, &args)?,
+                    )
+                }
+                McpToolId::IndexScan => {
+                    let args: McpIndexScanArgs = parse(arguments)?;
+                    self.report(
+                        tool.name,
+                        &mcp_scan::index_scan(
+                            self.paths,
+                            self.guard,
+                            self.profile_name,
+                            &args,
+                            self.progress,
+                            self.cancellation,
+                        )?,
+                    )
+                }
+            })
         });
         // Arguments the handler could not use are the model's to correct: a
         // tool error, never a protocol error.
@@ -527,7 +539,12 @@ impl McpToolExecution<'_> {
         if let (Some((before, no_commit)), Some(object)) =
             (commit_probe, structured.as_object_mut())
         {
-            let outcome = crate::commit::commit_outcome(self.paths, before.as_deref(), no_commit);
+            let outcome = crate::commit::commit_outcome(
+                self.paths,
+                before.as_deref(),
+                no_commit,
+                commit_failure.as_deref(),
+            );
             object.insert(
                 "commit".to_string(),
                 serde_json::to_value(outcome).unwrap_or(Value::Null),
@@ -1057,5 +1074,27 @@ mod tests {
             committed["commit"]["sha"].as_str(),
             crate::commit::head_revision(root).as_deref()
         );
+
+        // A commit that fails after the write leaves the write reported as
+        // done, with the reason it is not committed.
+        let hook = root.join(".git/hooks/pre-commit");
+        std::fs::write(&hook, "#!/bin/sh\necho 'no author identity' >&2\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let head = crate::commit::head_revision(root);
+        let failed = append(root, "fourth");
+        assert_eq!(failed["commit"]["status"], "uncommitted", "{failed}");
+        let detail = failed["commit"]["detail"].as_str().unwrap();
+        assert!(
+            detail.contains("written, but committing it failed"),
+            "{detail}"
+        );
+        assert!(std::fs::read_to_string(root.join("Home.md"))
+            .unwrap()
+            .contains("fourth"));
+        assert_eq!(crate::commit::head_revision(root), head);
     }
 }

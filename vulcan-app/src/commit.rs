@@ -70,9 +70,15 @@ pub fn head_revision(vault_root: &Path) -> Option<String> {
         .filter(|head| !head.is_empty())
 }
 
-/// Explains what happened to a write made while `HEAD` was `before`.
+/// Explains what happened to a write made while `HEAD` was `before`;
+/// `failure` is the commit failure [`record_commit_failure`] kept.
 #[must_use]
-pub fn commit_outcome(paths: &VaultPaths, before: Option<&str>, no_commit: bool) -> CommitOutcome {
+pub fn commit_outcome(
+    paths: &VaultPaths,
+    before: Option<&str>,
+    no_commit: bool,
+    failure: Option<&str>,
+) -> CommitOutcome {
     let after = head_revision(paths.vault_root());
     if after.is_some() && after.as_deref() != before {
         return CommitOutcome {
@@ -86,6 +92,12 @@ pub fn commit_outcome(paths: &VaultPaths, before: Option<&str>, no_commit: bool)
         sha: None,
         detail,
     };
+    if let Some(failure) = failure {
+        return uncommitted(format!(
+            "the change was written, but committing it failed: {failure}; it stays uncommitted \
+             until the cause is fixed and it is committed"
+        ));
+    }
     if no_commit {
         return uncommitted("`no_commit` was set; the change is not committed".to_string());
     }
@@ -202,6 +214,10 @@ impl AutoCommitPolicy {
         }
     }
 
+    /// Commits a write's changes as the policy says. The write itself is done
+    /// by then, so inside [`record_commit_failure`] a failed commit is kept
+    /// for the write's report (`commit.status = uncommitted` with the reason)
+    /// instead of failing the call, which would claim the write failed too.
     pub fn commit(
         &self,
         paths: &VaultPaths,
@@ -211,6 +227,20 @@ impl AutoCommitPolicy {
         verbosity: Verbosity,
     ) -> Result<Option<AutoCommitReport>, String> {
         note_written_paths(changed_files);
+        match self.commit_written(paths, action, changed_files, permission_profile, verbosity) {
+            Err(error) if note_commit_failure(&error) => Ok(None),
+            result => result,
+        }
+    }
+
+    fn commit_written(
+        &self,
+        paths: &VaultPaths,
+        action: &str,
+        changed_files: &[String],
+        permission_profile: Option<&str>,
+        verbosity: Verbosity,
+    ) -> Result<Option<AutoCommitReport>, String> {
         let Self::Enabled(config) = self else {
             return Ok(None);
         };
@@ -265,6 +295,35 @@ impl AutoCommitPolicy {
 thread_local! {
     static WRITTEN_PATHS: std::cell::RefCell<Option<std::collections::BTreeSet<String>>> =
         const { std::cell::RefCell::new(None) };
+}
+
+thread_local! {
+    /// `Some` while [`record_commit_failure`] runs; holds the first failure.
+    static COMMIT_FAILURE: std::cell::RefCell<Option<Option<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Keeps `error` for the enclosing [`record_commit_failure`]; false when
+/// nothing records, so the caller reports the error itself.
+fn note_commit_failure(error: &str) -> bool {
+    COMMIT_FAILURE.with(|recorder| match recorder.borrow_mut().as_mut() {
+        Some(slot) => {
+            slot.get_or_insert_with(|| error.to_string());
+            true
+        }
+        None => false,
+    })
+}
+
+/// Run `operation`, whose writes then succeed even when their commit fails,
+/// and return the first commit failure. Pass it to [`commit_outcome`].
+pub fn record_commit_failure<T>(operation: impl FnOnce() -> T) -> (T, Option<String>) {
+    let outer = COMMIT_FAILURE.with(|recorder| recorder.replace(Some(None)));
+    let result = operation();
+    let failure = COMMIT_FAILURE
+        .with(|recorder| recorder.replace(outer))
+        .flatten();
+    (result, failure)
 }
 
 /// Every mutation hands its changed files to [`AutoCommitPolicy::commit`],
