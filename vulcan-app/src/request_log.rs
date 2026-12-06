@@ -306,11 +306,27 @@ impl RequestLogSink for LocalRequestLog {
             use std::os::unix::fs::OpenOptionsExt as _;
             options.mode(0o600);
         }
-        let mut file = options.open(&path).map_err(error)?;
-        // One whole line per writer, even across processes.
-        file.lock_exclusive().map_err(error)?;
-        let written = file.write_all(&line);
-        let _ = fs2::FileExt::unlock(&file);
+        // One whole line per writer, even across processes. The lock is a
+        // file of its own: Windows cannot lock a file opened only to append.
+        let mut lock_options = OpenOptions::new();
+        lock_options
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            lock_options.mode(0o600);
+        }
+        let lock = lock_options
+            .open(self.directory.join(".lock"))
+            .map_err(error)?;
+        lock.lock_exclusive().map_err(error)?;
+        let written = options
+            .open(&path)
+            .and_then(|mut file| file.write_all(&line));
+        let _ = fs2::FileExt::unlock(&lock);
         written.map_err(error)?;
         if new_day {
             self.prune(&record.time);
