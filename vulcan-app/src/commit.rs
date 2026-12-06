@@ -298,8 +298,8 @@ thread_local! {
 }
 
 thread_local! {
-    /// `Some` while [`record_commit_failure`] runs; holds the first failure.
-    static COMMIT_FAILURE: std::cell::RefCell<Option<Option<String>>> =
+    /// `Some` while [`record_commit_failure`] runs; holds the failures.
+    static COMMIT_FAILURE: std::cell::RefCell<Option<Vec<String>>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -307,8 +307,8 @@ thread_local! {
 /// nothing records, so the caller reports the error itself.
 fn note_commit_failure(error: &str) -> bool {
     COMMIT_FAILURE.with(|recorder| match recorder.borrow_mut().as_mut() {
-        Some(slot) => {
-            slot.get_or_insert_with(|| error.to_string());
+        Some(failures) => {
+            failures.push(error.to_string());
             true
         }
         None => false,
@@ -318,11 +318,11 @@ fn note_commit_failure(error: &str) -> bool {
 /// Run `operation`, whose writes then succeed even when their commit fails,
 /// and return the first commit failure. Pass it to [`commit_outcome`].
 pub fn record_commit_failure<T>(operation: impl FnOnce() -> T) -> (T, Option<String>) {
-    let outer = COMMIT_FAILURE.with(|recorder| recorder.replace(Some(None)));
+    let outer = COMMIT_FAILURE.with(|recorder| recorder.replace(Some(Vec::new())));
     let result = operation();
     let failure = COMMIT_FAILURE
         .with(|recorder| recorder.replace(outer))
-        .flatten();
+        .and_then(|failures| failures.into_iter().next());
     (result, failure)
 }
 

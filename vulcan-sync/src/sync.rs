@@ -997,7 +997,6 @@ enum RemoteRejection {
 
 impl RemoteRejection {
     fn from_stderr(stderr: &str) -> Option<Self> {
-        let stderr = stderr.to_ascii_lowercase();
         const MISSING: &[&str] = &[
             "repository not found",
             "cannot find repository",
@@ -1013,6 +1012,7 @@ impl RemoteRejection {
             "could not read username",
             "invalid username or password",
         ];
+        let stderr = stderr.to_ascii_lowercase();
         if MISSING.iter().any(|needle| stderr.contains(needle)) {
             Some(Self::RepositoryMissing)
         } else if DENIED.iter().any(|needle| stderr.contains(needle)) {
