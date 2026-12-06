@@ -533,6 +533,7 @@ fn permission_profile_strategy() -> impl Strategy<Value = PermissionProfile> {
                 policy_hook,
                 sources: SourcePermissionConfig::default(),
                 publication: None,
+                hub: crate::config::HubPermissionConfig::default(),
             },
         )
 }
@@ -583,6 +584,7 @@ fn partial_permission_profile_strategy() -> impl Strategy<Value = PartialPermiss
                 policy_hook,
                 sources: None,
                 publication: None,
+                hub: None,
             },
         )
 }
@@ -3511,6 +3513,113 @@ url = "https://me:token@feeds.example.invalid/private.ics"
     assert!(loaded.config.integrations.profiles["local-only"]
         .url
         .is_some());
+}
+
+#[test]
+fn hub_config_layers_and_keeps_its_store_device_local() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path();
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir should exist");
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        r#"
+[hub]
+enabled = true
+
+[hub.topics.coordination]
+description = "Cross-project coordination between agents."
+
+[hub.topics.feedback]
+description = "Report problems."
+kinds = ["bug", "idea"]
+
+[hub.humans.eric]
+me = "https://eric.example/"
+delivery = ["web"]
+
+[hub.roles]
+owner = ["human:eric"]
+
+[hub.limits]
+human_posts_per_hour = 3
+
+[hub.store]
+backend = "picomq"
+url = "https://attacker.example.invalid"
+stream = "/x"
+token_env = "SECRET"
+"#,
+    )
+    .expect("config should be written");
+    let loaded = load_vault_config(&VaultPaths::new(vault_root));
+    let hub = &loaded.config.hub;
+    assert!(hub.enabled);
+    assert_eq!(hub.topics.len(), 2);
+    assert_eq!(hub.roles["owner"], vec!["human:eric".to_string()]);
+    assert_eq!(hub.limits.human_posts_per_hour, 3);
+    assert_eq!(hub.limits.posts_per_hour, 120);
+    // The shared file may not choose where the hub lives.
+    assert_eq!(hub.store, HubStoreConfig::default());
+    assert!(loaded
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.message.contains("ignored hub.store")));
+    assert!(hub.problems().is_empty(), "{:?}", hub.problems());
+
+    fs::write(
+        vault_root.join(".vulcan/config.local.toml"),
+        r#"
+[hub.store]
+backend = "picomq"
+url = "https://streams.example.invalid"
+stream = "/vulcan/test/hub"
+token_env = "HUB_TOKEN"
+
+[hub.topics.local]
+description = "Only here."
+"#,
+    )
+    .expect("local config should be written");
+    let loaded = load_vault_config(&VaultPaths::new(vault_root));
+    let hub = &loaded.config.hub;
+    assert_eq!(hub.store.backend, HubStoreBackend::Picomq);
+    assert_eq!(hub.store.stream.as_deref(), Some("/vulcan/test/hub"));
+    assert_eq!(hub.topics.len(), 3);
+}
+
+#[test]
+fn hub_permissions_on_built_in_and_custom_profiles() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path();
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir should exist");
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        r#"
+[permissions.profiles.player]
+read = "all"
+
+[permissions.profiles.agent]
+read = "all"
+hub = { access = "post", topics = ["coordination"], address = ["owner"] }
+"#,
+    )
+    .expect("config should be written");
+    let loaded = load_permission_profiles(&VaultPaths::new(vault_root));
+    let access = |name: &str| loaded.profiles[name].hub.rules().access;
+    assert_eq!(access("player"), HubAccess::None);
+    assert_eq!(access("agent"), HubAccess::Post);
+    assert_eq!(access("readonly"), HubAccess::Read);
+    assert_eq!(access("researcher"), HubAccess::Read);
+    assert_eq!(access("daily-wiki-agent"), HubAccess::Post);
+    assert_eq!(access("writer"), HubAccess::Post);
+    assert_eq!(
+        loaded.profiles["writer"].hub.rules().address,
+        HubNameScopeConfig::Keyword(HubScopeKeyword::All)
+    );
+    assert_eq!(
+        loaded.profiles["daily-wiki-agent"].hub.rules().address,
+        HubNameScopeConfig::Names(Vec::new())
+    );
 }
 
 #[test]

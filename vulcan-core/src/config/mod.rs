@@ -55,6 +55,12 @@ pub use importers::{
 };
 mod obsidian;
 
+mod hub;
+pub use hub::{
+    valid_hub_name, HubAccess, HubConfig, HubHumanConfig, HubLimitsConfig, HubNameScopeConfig,
+    HubPermissionConfig, HubPermissionRules, HubScopeKeyword, HubStoreBackend, HubStoreConfig,
+    HubTopicConfig, DEFAULT_HUB_KINDS, HUB_NAME_MAX,
+};
 mod partial;
 
 mod device;
@@ -69,8 +75,8 @@ use importers::{
 };
 
 use partial::{
-    PartialPermissionProfile, PartialPermissionsConfig, PartialPluginRegistration,
-    PartialTaskNotesFieldMapping, PartialVulcanConfig,
+    PartialHubConfig, PartialPermissionProfile, PartialPermissionsConfig,
+    PartialPluginRegistration, PartialTaskNotesFieldMapping, PartialVulcanConfig,
 };
 
 use obsidian::{
@@ -2490,6 +2496,9 @@ pub struct PermissionProfile {
     /// change what the profile can read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publication: Option<PublicationRulesConfig>,
+    /// What the profile may do in the vault's agent hub; nothing when unset.
+    #[serde(default, skip_serializing_if = "HubPermissionConfig::is_default")]
+    pub hub: HubPermissionConfig,
 }
 
 fn is_default_sources(sources: &SourcePermissionConfig) -> bool {
@@ -2552,6 +2561,7 @@ impl Default for PermissionProfile {
             policy_hook: None,
             sources: SourcePermissionConfig::default(),
             publication: None,
+            hub: HubPermissionConfig::default(),
         }
     }
 }
@@ -2576,6 +2586,7 @@ impl PermissionProfile {
             policy_hook: None,
             sources: SourcePermissionConfig::all(),
             publication: None,
+            hub: HubPermissionConfig::post_all(),
         }
     }
 
@@ -2584,6 +2595,7 @@ impl PermissionProfile {
         Self {
             read: PathPermissionConfig::Keyword(PathPermissionKeyword::All),
             config: ConfigPermissionMode::Read,
+            hub: HubPermissionConfig::Access(HubAccess::Read),
             ..Self::default()
         }
     }
@@ -2598,6 +2610,7 @@ impl PermissionProfile {
             cpu_limit_ms: PermissionLimit::Value(5000),
             memory_limit_mb: PermissionLimit::Value(64),
             stack_limit_kb: PermissionLimit::Value(256),
+            hub: HubPermissionConfig::Access(HubAccess::Post),
             ..Self::default()
         }
     }
@@ -2619,6 +2632,7 @@ impl PermissionProfile {
             refactor: PathPermissionConfig::Keyword(PathPermissionKeyword::All),
             git: PermissionMode::Allow,
             destructive: PermissionMode::Allow,
+            hub: HubPermissionConfig::post_all(),
             ..Self::daily_wiki_agent()
         }
     }
@@ -3620,6 +3634,8 @@ pub struct VaultConfig {
     pub mcp_remote: VaultMcpRemoteConfig,
     #[serde(default)]
     pub mcp: McpConfig,
+    #[serde(default)]
+    pub hub: HubConfig,
 }
 
 /// How Vulcan's MCP server treats this vault's connections (`[mcp]`), whatever
@@ -3837,6 +3853,7 @@ impl Default for VaultConfig {
             bot: BotConfig::default(),
             mcp_remote: VaultMcpRemoteConfig::default(),
             mcp: McpConfig::default(),
+            hub: HubConfig::default(),
         }
     }
 }
@@ -3979,6 +3996,11 @@ pub fn load_vault_config(paths: &VaultPaths) -> ConfigLoadResult {
             paths.config_file(),
             &mut loaded.diagnostics,
         );
+        remove_shared_hub_store(
+            &mut vulcan_config,
+            paths.config_file(),
+            &mut loaded.diagnostics,
+        );
         apply_vulcan_overrides(&mut loaded.config, vulcan_config);
     }
 
@@ -4098,6 +4120,71 @@ fn remove_shared_integration_credentials(
                     "ignored integrations.profiles.{name}.url: it embeds credentials; move it to config.local.toml or name an environment variable with url_env"
                 ),
             });
+        }
+    }
+}
+
+/// Drops `[hub.store]` from the shared config: it is synced to every clone,
+/// and where a device keeps its hub (and which credentials it sends there)
+/// is that device's decision.
+fn remove_shared_hub_store(
+    config: &mut PartialVulcanConfig,
+    path: &Path,
+    diagnostics: &mut Vec<ConfigDiagnostic>,
+) {
+    if config
+        .hub
+        .as_mut()
+        .and_then(|hub| hub.store.take())
+        .is_some()
+    {
+        diagnostics.push(ConfigDiagnostic {
+            kind: ConfigDiagnosticKind::Message,
+            path: path.to_path_buf(),
+            message: "ignored hub.store: where a device keeps its hub is device-local; move it to config.local.toml or the vault's entry in daemon.toml".to_string(),
+        });
+    }
+}
+
+fn apply_partial_hub_config(hub: &mut HubConfig, overrides: PartialHubConfig) {
+    if let Some(enabled) = overrides.enabled {
+        hub.enabled = enabled;
+    }
+    if let Some(kinds) = overrides.kinds {
+        hub.kinds = Some(kinds);
+    }
+    if let Some(topics) = overrides.topics {
+        hub.topics.extend(topics);
+    }
+    if let Some(humans) = overrides.humans {
+        hub.humans.extend(humans);
+    }
+    if let Some(roles) = overrides.roles {
+        hub.roles.extend(roles);
+    }
+    if let Some(limits) = overrides.limits {
+        if let Some(value) = limits.posts_per_hour {
+            hub.limits.posts_per_hour = value;
+        }
+        if let Some(value) = limits.human_posts_per_hour {
+            hub.limits.human_posts_per_hour = value;
+        }
+        if let Some(value) = limits.agent_only_streak {
+            hub.limits.agent_only_streak = value;
+        }
+    }
+    if let Some(store) = overrides.store {
+        if let Some(backend) = store.backend {
+            hub.store.backend = backend;
+        }
+        if store.url.is_some() {
+            hub.store.url = store.url;
+        }
+        if store.stream.is_some() {
+            hub.store.stream = store.stream;
+        }
+        if store.token_env.is_some() {
+            hub.store.token_env = store.token_env;
         }
     }
 }
@@ -6775,6 +6862,9 @@ fn apply_vulcan_overrides(config: &mut VaultConfig, overrides: PartialVulcanConf
     {
         config.mcp.confirm_destructive = confirm;
     }
+    if let Some(hub) = overrides.hub {
+        apply_partial_hub_config(&mut config.hub, hub);
+    }
     if let Some(bot) = overrides.bot {
         if let Some(default_capture) = bot.default_capture {
             config.bot.default_capture = default_capture;
@@ -6887,6 +6977,9 @@ fn apply_partial_permission_profile(
     }
     if let Some(publication) = overrides.publication {
         profile.publication = Some(publication);
+    }
+    if let Some(hub) = overrides.hub {
+        profile.hub = hub;
     }
 }
 

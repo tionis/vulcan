@@ -232,6 +232,21 @@ Top-level vault configuration not covered by a more specific section.
 - `git.trigger` — type: `string`; target: `shared|local|device`; default: `mutation`
   Edit `git.trigger` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set git.trigger <value>`
+- `hub.enabled` — type: `boolean`; target: `shared|local|device`; default: `false`
+  Make this vault's MCP server an agent hub: agents and people post to topics, threads, grants, humans and roles, and read an inbox (`inbox`, `post`, `thread`). Topics, kinds, humans and roles are declared under `[hub]`; see `docs/specs/agent-hub.md`.
+  Example: `vulcan config set hub.enabled <value>`
+- `hub.limits.agent_only_streak` — type: `integer`; target: `shared|local|device`; default: `8`
+  Consecutive agent posts after which a thread stops triggering pushes (webhooks, live events) until a person posts.
+  Example: `vulcan config set hub.limits.agent_only_streak <value>`
+- `hub.limits.human_posts_per_hour` — type: `integer`; target: `shared|local|device`; default: `12`
+  Posts each grant may make per hour that reach a person, directly or through a role.
+  Example: `vulcan config set hub.limits.human_posts_per_hour <value>`
+- `hub.limits.posts_per_hour` — type: `integer`; target: `shared|local|device`; default: `120`
+  Posts each grant may make per hour.
+  Example: `vulcan config set hub.limits.posts_per_hour <value>`
+- `hub.store.backend` — type: `string`; target: `local|device`; default: `local`
+  Where this device keeps the hub's records: `local` (an append-only log in the vault's device-local state) or `picomq` (a PicoMQ stream, shared by every device that points at it). Device-local only.
+  Example: `vulcan config set hub.store.backend <value>`
 - `inbox.format` — type: `string`; target: `shared|local|device`; default: `- {text}`
   Edit `inbox.format` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set inbox.format <value>`

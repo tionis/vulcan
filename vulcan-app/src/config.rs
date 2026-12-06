@@ -2082,6 +2082,11 @@ fn resolve_config_descriptor(key: &str) -> Result<ConfigDescriptorMatch, AppErro
 }
 
 fn config_target_support_for_key(key: &str) -> ConfigTargetSupport {
+    if key == "hub.store" || key.starts_with("hub.store.") {
+        // Where a device keeps its hub, and which credentials it sends
+        // there, is that device's decision; the shared file is synced.
+        return ConfigTargetSupport::LocalOnly;
+    }
     if key == "export"
         || key.starts_with("export.")
         || key == "folder_notes"
@@ -2397,6 +2402,14 @@ fn config_path_description(path: &str) -> String {
         _ if path.starts_with("templates.") => {
             "Template discovery, file triggers, folder mappings, and shell integration.".to_string()
         }
+        "hub.enabled" => "Make this vault's MCP server an agent hub: agents and people post to topics, threads, grants, humans and roles, and read an inbox (`inbox`, `post`, `thread`). Topics, kinds, humans and roles are declared under `[hub]`; see `docs/specs/agent-hub.md`.".to_string(),
+        "hub.limits.posts_per_hour" => "Posts each grant may make per hour.".to_string(),
+        "hub.limits.human_posts_per_hour" => "Posts each grant may make per hour that reach a person, directly or through a role.".to_string(),
+        "hub.limits.agent_only_streak" => "Consecutive agent posts after which a thread stops triggering pushes (webhooks, live events) until a person posts.".to_string(),
+        "hub.store.backend" => "Where this device keeps the hub's records: `local` (an append-only log in the vault's device-local state) or `picomq` (a PicoMQ stream, shared by every device that points at it). Device-local only.".to_string(),
+        "hub.store.url" => "PicoMQ base URL for `backend = \"picomq\"`.".to_string(),
+        "hub.store.stream" => "PicoMQ stream path, such as `/vulcan/<vault>/hub`. Never delete and recreate a hub stream; move to a new name instead.".to_string(),
+        "hub.store.token_env" => "Environment variable holding the PicoMQ bearer token (create, append and read on the stream).".to_string(),
         "mcp.confirm_destructive" => "Ask the person to confirm each destructive MCP tool call (overwrite or delete) through the client's form. Clients that cannot show one (2025 clients, clients without form elicitation) are refused those calls; dry runs are never asked. Off by default, since client approval prompts usually cover them.".to_string(),
         "mcp_remote.public_url" => "Public HTTPS URL of this vault's MCP remote. Devices that opt in serve it; a change applies at their next `vulcan daemon apply`.".to_string(),
         "mcp_remote.identity" => "IndieAuth identity URL allowed to approve connections. Each device records the identity it accepted; a changed one waits for `vulcan daemon apply --accept-remote <vault>` there.".to_string(),

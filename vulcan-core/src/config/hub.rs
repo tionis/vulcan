@@ -1,0 +1,397 @@
+//! The agent hub's configuration (`[hub]`) and its permission on profiles
+//! (`hub = …`). See `docs/specs/agent-hub.md`.
+//!
+//! The shared vault config declares what a hub *is* (topics, kinds, humans,
+//! roles, limits). Where its state lives (`[hub.store]`) is device-local: the
+//! shared file is synced to every clone, so its `[hub.store]` is ignored.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+/// The post kinds a hub offers when the vault declares none.
+pub const DEFAULT_HUB_KINDS: &[(&str, &str)] = &[
+    ("message", "An ordinary message."),
+    ("question", "Asks for an answer; set expects_reply."),
+    ("proposal", "Proposes a change for review."),
+    ("decision", "Records a decision."),
+];
+
+/// The longest topic, kind, human, role or grant name.
+pub const HUB_NAME_MAX: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct HubConfig {
+    /// Whether this vault's MCP server is also a hub.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Declared post kinds with descriptions; `None` means the defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    pub topics: BTreeMap<String, HubTopicConfig>,
+    #[serde(default)]
+    pub humans: BTreeMap<String, HubHumanConfig>,
+    /// Role name to addresses (`human:<name>` or `grant:<name>`).
+    #[serde(default)]
+    pub roles: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub limits: HubLimitsConfig,
+    /// Device-local: where the hub's records live.
+    #[serde(default)]
+    pub store: HubStoreConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct HubTopicConfig {
+    #[serde(default)]
+    pub description: String,
+    /// Kinds allowed in this topic; empty allows every declared kind. Kinds
+    /// named here and nowhere else are declared for this topic.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct HubHumanConfig {
+    /// The person's `IndieAuth` identity URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub me: Option<String>,
+    /// Delivery adapter instances (`web`, `telegram:<instance>`, …).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delivery: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HubLimitsConfig {
+    /// Posts per grant and hour.
+    #[serde(default = "default_posts_per_hour")]
+    pub posts_per_hour: u32,
+    /// Posts per grant and hour that reach a human, directly or by role.
+    #[serde(default = "default_human_posts_per_hour")]
+    pub human_posts_per_hour: u32,
+    /// Consecutive agent posts after which a thread stops triggering pushes.
+    #[serde(default = "default_agent_only_streak")]
+    pub agent_only_streak: u32,
+}
+
+const fn default_posts_per_hour() -> u32 {
+    120
+}
+
+const fn default_human_posts_per_hour() -> u32 {
+    12
+}
+
+const fn default_agent_only_streak() -> u32 {
+    8
+}
+
+impl Default for HubLimitsConfig {
+    fn default() -> Self {
+        Self {
+            posts_per_hour: default_posts_per_hour(),
+            human_posts_per_hour: default_human_posts_per_hour(),
+            agent_only_streak: default_agent_only_streak(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum HubStoreBackend {
+    /// An append-only log in the device's state directory.
+    #[default]
+    Local,
+    /// A `PicoMQ` stream.
+    Picomq,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct HubStoreConfig {
+    #[serde(default)]
+    pub backend: HubStoreBackend,
+    /// `PicoMQ` base URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// `PicoMQ` stream path, such as `/vulcan/grimoire/hub`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<String>,
+    /// Environment variable holding the `PicoMQ` bearer token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_env: Option<String>,
+}
+
+impl HubConfig {
+    /// The declared kinds: the vault's, or the defaults, plus kinds that
+    /// only topics name.
+    #[must_use]
+    pub fn effective_kinds(&self) -> BTreeMap<String, String> {
+        let mut kinds = self.kinds.clone().unwrap_or_else(|| {
+            DEFAULT_HUB_KINDS
+                .iter()
+                .map(|(name, description)| ((*name).to_string(), (*description).to_string()))
+                .collect()
+        });
+        for topic in self.topics.values() {
+            for kind in &topic.kinds {
+                kinds.entry(kind.clone()).or_default();
+            }
+        }
+        kinds
+    }
+
+    /// Problems that make the hub configuration unusable, as messages naming
+    /// the offending key. An empty list means it is valid.
+    #[must_use]
+    pub fn problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        let mut check_name = |what: &str, name: &str| {
+            if !valid_hub_name(name) {
+                problems.push(format!(
+                    "hub {what} `{name}`: use 1–{HUB_NAME_MAX} letters, digits, `.`, `_`, `-`, `@` or `+`"
+                ));
+            }
+        };
+        for name in self.kinds.iter().flat_map(BTreeMap::keys) {
+            check_name("kind", name);
+        }
+        for (name, topic) in &self.topics {
+            check_name("topic", name);
+            for kind in &topic.kinds {
+                check_name("kind", kind);
+            }
+        }
+        for name in self.humans.keys() {
+            check_name("human", name);
+        }
+        for name in self.roles.keys() {
+            check_name("role", name);
+        }
+        for (role, members) in &self.roles {
+            for member in members {
+                match member.split_once(':') {
+                    Some(("human", name)) if self.humans.contains_key(name) => {}
+                    Some(("human", name)) => problems.push(format!(
+                        "hub.roles.{role}: `human:{name}` is not declared in [hub.humans]"
+                    )),
+                    Some(("grant", name)) if valid_hub_name(name) => {}
+                    _ => problems.push(format!(
+                        "hub.roles.{role}: `{member}` must be `human:<name>` or `grant:<name>`"
+                    )),
+                }
+            }
+        }
+        if self.store.backend == HubStoreBackend::Picomq {
+            for (key, value) in [
+                ("url", &self.store.url),
+                ("stream", &self.store.stream),
+                ("token_env", &self.store.token_env),
+            ] {
+                if value.as_deref().is_none_or(str::is_empty) {
+                    problems.push(format!(
+                        "hub.store.{key} is required for backend \"picomq\""
+                    ));
+                }
+            }
+        }
+        problems
+    }
+}
+
+/// Whether `name` is a valid topic, kind, human, role, grant or session name.
+#[must_use]
+pub fn valid_hub_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= HUB_NAME_MAX
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '@' | '+'))
+}
+
+/// What a profile may do in the hub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum HubAccess {
+    #[default]
+    None,
+    Read,
+    Post,
+}
+
+/// A set of names: all of them, or the listed ones.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum HubNameScopeConfig {
+    Keyword(HubScopeKeyword),
+    Names(Vec<String>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HubScopeKeyword {
+    All,
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HubPermissionRules {
+    #[serde(default)]
+    pub access: HubAccess,
+    #[serde(default = "all_names")]
+    pub topics: HubNameScopeConfig,
+    #[serde(default = "no_names")]
+    pub address: HubNameScopeConfig,
+}
+
+fn all_names() -> HubNameScopeConfig {
+    HubNameScopeConfig::Keyword(HubScopeKeyword::All)
+}
+
+fn no_names() -> HubNameScopeConfig {
+    HubNameScopeConfig::Names(Vec::new())
+}
+
+/// `hub = "none" | "read" | "post"` or `hub = { access, topics, address }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum HubPermissionConfig {
+    Access(HubAccess),
+    Rules(HubPermissionRules),
+}
+
+impl Default for HubPermissionConfig {
+    fn default() -> Self {
+        Self::Access(HubAccess::None)
+    }
+}
+
+impl HubPermissionConfig {
+    /// Posting in every topic and addressing every human and role.
+    #[must_use]
+    pub fn post_all() -> Self {
+        Self::Rules(HubPermissionRules {
+            access: HubAccess::Post,
+            topics: all_names(),
+            address: all_names(),
+        })
+    }
+
+    #[must_use]
+    pub fn rules(&self) -> HubPermissionRules {
+        match self {
+            Self::Access(access) => HubPermissionRules {
+                access: *access,
+                topics: all_names(),
+                address: no_names(),
+            },
+            Self::Rules(rules) => rules.clone(),
+        }
+    }
+
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        self.rules().access == HubAccess::None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permission_shorthand_and_rules_parse() {
+        #[derive(Deserialize)]
+        struct Wrapper {
+            hub: HubPermissionConfig,
+        }
+        let short: Wrapper = toml::from_str("hub = \"read\"").unwrap();
+        let rules = short.hub.rules();
+        assert_eq!(rules.access, HubAccess::Read);
+        assert_eq!(rules.topics, all_names());
+        assert_eq!(rules.address, no_names());
+
+        let full: Wrapper = toml::from_str(
+            "hub = { access = \"post\", topics = [\"coordination\"], address = [\"owner\"] }",
+        )
+        .unwrap();
+        let rules = full.hub.rules();
+        assert_eq!(rules.access, HubAccess::Post);
+        assert_eq!(
+            rules.topics,
+            HubNameScopeConfig::Names(vec!["coordination".to_string()])
+        );
+        assert_eq!(
+            rules.address,
+            HubNameScopeConfig::Names(vec!["owner".to_string()])
+        );
+        assert!(toml::from_str::<Wrapper>("hub = { access = \"post\", bogus = 1 }").is_err());
+    }
+
+    #[test]
+    fn effective_kinds_default_and_topic_kinds() {
+        let mut config = HubConfig::default();
+        let kinds = config.effective_kinds();
+        assert_eq!(
+            kinds.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["decision", "message", "proposal", "question"]
+        );
+        config.topics.insert(
+            "feedback".to_string(),
+            HubTopicConfig {
+                description: "Feedback.".to_string(),
+                kinds: vec!["bug".to_string()],
+            },
+        );
+        assert_eq!(config.effective_kinds().get("bug"), Some(&String::new()));
+        config.kinds = Some(BTreeMap::from([(
+            "note".to_string(),
+            "A note.".to_string(),
+        )]));
+        assert_eq!(
+            config.effective_kinds().keys().collect::<Vec<_>>(),
+            ["bug", "note"]
+        );
+    }
+
+    #[test]
+    fn problems_report_bad_names_roles_and_store() {
+        let mut config = HubConfig::default();
+        assert!(config.problems().is_empty());
+        config
+            .topics
+            .insert("bad name".to_string(), HubTopicConfig::default());
+        config.roles.insert(
+            "owner".to_string(),
+            vec![
+                "human:eric".to_string(),
+                "grant:claude.ai".to_string(),
+                "eric".to_string(),
+            ],
+        );
+        config.store.backend = HubStoreBackend::Picomq;
+        let problems = config.problems();
+        assert!(problems.iter().any(|p| p.contains("topic `bad name`")));
+        assert!(problems
+            .iter()
+            .any(|p| p.contains("`human:eric` is not declared")));
+        assert!(problems.iter().any(|p| p.contains("`eric` must be")));
+        assert!(problems.iter().any(|p| p.contains("hub.store.url")));
+        assert!(!problems.iter().any(|p| p.contains("grant:claude.ai")));
+    }
+
+    #[test]
+    fn hub_names() {
+        assert!(valid_hub_name("claude-code@normandy"));
+        assert!(valid_hub_name("claude.ai"));
+        assert!(!valid_hub_name(""));
+        assert!(!valid_hub_name("a b"));
+        assert!(!valid_hub_name("a/b"));
+        assert!(!valid_hub_name(&"x".repeat(65)));
+    }
+}

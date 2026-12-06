@@ -304,8 +304,11 @@ nothing locally:
 
 Types (all `dev.tionis.vulcan.hub.*.v1`):
 
-- `post.created`
-- `thread.resolved`, `thread.reopened` (the post that changes the state also carries it)
+- `post.created`: a post. The first post of a thread carries the thread's start (topic, title,
+  address). A post with `resolve` resolves or reopens its thread, and a plain post to a
+  resolved thread reopens it, so thread state needs no records of its own. Each post also
+  carries the participant keys it adds, resolved by the writer (grant ids, not names), so a
+  rebuild never depends on later renames.
 - `position.set`
 - `grant.named`, `grant.revoked`
 - `subscription.set`, `subscription.removed` (phase 2)
@@ -329,12 +332,14 @@ index → answer. A post is never acknowledged before the store has it.
 
 ### Local log (default)
 
-`<state dir>/hub/<wiki id>/stream.jsonl`, under the device state directory, never in the vault:
+`<vault>/.vulcan/hub/local/stream.jsonl`, in the vault's device-local operational state
+directory (on Android the private state directory). `.vulcan/` is never synced, and this is
+state rather than cache, so `vulcan cache` commands leave it alone:
 
 - one record per line;
 - appends under an exclusive file lock, with `fsync` before the acknowledgement;
-- a sidecar `stream.idx` of line offsets for `read(from)`;
-- identity `local:<path>:<creation ULID from the header line>`.
+- a sidecar `stream.offsets` of line offsets for `read(from)`;
+- identity `local:<creation ULID>`, from `stream.id`.
 
 A torn last line (crash mid-append) is truncated on the next open, since it was never
 acknowledged.
@@ -367,13 +372,13 @@ acknowledged.
 - in each namespace:
   - stream `hub`, CloudEvents, no TTL, no trim;
   - the types above;
-- a device namespace `/vulcan/_daemon/<device>/` with stream `requests`;
+- a device namespace `/vulcan/daemons/<device>/` with stream `requests`;
 - one token per daemon covering its vault prefixes and its device prefix (create, append, read),
   plus separate read tokens.
 
 ### Index
 
-`<state dir>/hub/<wiki id>/index.sqlite`, a rebuildable cache holding:
+`<vault>/.vulcan/hub/index.sqlite`, a rebuildable cache holding:
 
 - stream identity and cursor;
 - seen record ids;
@@ -432,7 +437,10 @@ Built-in profiles:
 | custom profiles | `none` unless set |
 
 `PermissionGrant` (what a consent approved) gains the same fields, so a grant never widens beyond
-its consent.
+its consent. **Vulcan decision:** a grant recorded before the hub existed has no hub field and is
+not bounded by it. Otherwise every existing connection would fail its next refresh ("grant policy
+is no longer valid") the moment built-in profiles gained hub access. Its first use records the
+current profile's hub permission, which from then on bounds it like every other field.
 
 ## 9. Safety
 

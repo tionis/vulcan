@@ -1151,6 +1151,7 @@ mod tests {
                 limits: ResourceLimits::default(),
                 sources_read: vulcan_core::permissions::SourceScope::default(),
                 sources_write: vulcan_core::permissions::SourceScope::default(),
+                hub: None,
             },
             scopes: vec!["mcp:tools".to_string()],
             audience: "https://mcp.example.test/personal".to_string(),

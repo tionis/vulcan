@@ -177,6 +177,8 @@ pub use config::{
     ContentTransformConfig, ContentTransformRuleConfig, CoreImporter, CustomJsConfig,
     CustomJsImporter, DataviewConfig, DataviewImporter, EmbeddingProviderConfig,
     FolderNotesImporter, GitBatchMessages, GitCommitStrategy, GitConfig, GitScope, GitTrigger,
+    HubAccess, HubConfig, HubHumanConfig, HubLimitsConfig, HubNameScopeConfig, HubPermissionConfig,
+    HubPermissionRules, HubScopeKeyword, HubStoreBackend, HubStoreConfig, HubTopicConfig,
     ImportConflict, ImportMigratedFile, ImportMigratedFileAction, ImportSkippedSetting,
     ImportTarget, InboxConfig, JsRuntimeConfig, JsRuntimeSandbox, KanbanConfig, KanbanImporter,
     LinkResolutionMode, LinkStylePreference, MetaBindConfig, MetaBindImporter,
@@ -318,9 +320,10 @@ pub use periodic::{
 };
 pub use permissions::{
     combine_cte_fragments, resolve_device_permission_profile, resolve_permission_profile,
-    resolve_permission_profile_with_overrides, resolve_selected_permission_profile, PathPermission,
-    PermissionError, PermissionFilter, PermissionGrant, PermissionGuard, PermissionSql,
-    ProfilePermissionGuard, ResolvedPermissionProfile, ResourceLimits, ResourceSpecifier,
+    resolve_permission_profile_with_overrides, resolve_selected_permission_profile, HubGrant,
+    PathPermission, PermissionError, PermissionFilter, PermissionGrant, PermissionGuard,
+    PermissionSql, ProfilePermissionGuard, ResolvedPermissionProfile, ResourceLimits,
+    ResourceSpecifier, SourceScope,
 };
 pub use properties::{
     evaluate_note_inline_expressions, evaluate_note_inline_expressions_with_functions,

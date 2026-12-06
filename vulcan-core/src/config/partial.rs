@@ -37,6 +37,36 @@ pub(super) struct PartialVulcanConfig {
     pub(super) bot: Option<PartialBotConfig>,
     pub(super) mcp_remote: Option<PartialMcpRemoteConfig>,
     pub(super) mcp: Option<PartialMcpConfig>,
+    pub(super) hub: Option<PartialHubConfig>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PartialHubConfig {
+    pub(super) enabled: Option<bool>,
+    pub(super) kinds: Option<BTreeMap<String, String>>,
+    pub(super) topics: Option<BTreeMap<String, HubTopicConfig>>,
+    pub(super) humans: Option<BTreeMap<String, HubHumanConfig>>,
+    pub(super) roles: Option<BTreeMap<String, Vec<String>>>,
+    pub(super) limits: Option<PartialHubLimitsConfig>,
+    pub(super) store: Option<PartialHubStoreConfig>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PartialHubLimitsConfig {
+    pub(super) posts_per_hour: Option<u32>,
+    pub(super) human_posts_per_hour: Option<u32>,
+    pub(super) agent_only_streak: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PartialHubStoreConfig {
+    pub(super) backend: Option<HubStoreBackend>,
+    pub(super) url: Option<String>,
+    pub(super) stream: Option<String>,
+    pub(super) token_env: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -324,6 +354,7 @@ pub(super) struct PartialPermissionProfile {
     pub(super) policy_hook: Option<PathBuf>,
     pub(super) sources: Option<SourcePermissionConfig>,
     pub(super) publication: Option<super::PublicationRulesConfig>,
+    pub(super) hub: Option<HubPermissionConfig>,
 }
 
 #[derive(Debug, Deserialize, Default)]

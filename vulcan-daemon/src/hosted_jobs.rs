@@ -665,6 +665,7 @@ mod tests {
             limits: ResourceLimits::default(),
             sources_read: vulcan_core::permissions::SourceScope::default(),
             sources_write: vulcan_core::permissions::SourceScope::default(),
+            hub: None,
         }
     }
 

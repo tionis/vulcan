@@ -64,6 +64,67 @@ pub struct PermissionGrant {
     /// Calendar and contact sources that may be written (write-through).
     #[serde(default, skip_serializing_if = "SourceScope::is_none")]
     pub sources_write: SourceScope,
+    /// What may be done in the agent hub. `None` only on grants recorded
+    /// before the hub existed: such a grant does not bound the hub, and its
+    /// first use records the current profile's hub permission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub: Option<HubGrant>,
+}
+
+/// The agent-hub part of a [`PermissionGrant`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HubGrant {
+    pub access: crate::config::HubAccess,
+    /// Topics that may be read and posted in.
+    #[serde(default, skip_serializing_if = "SourceScope::is_none")]
+    pub topics: SourceScope,
+    /// Humans and roles that may be addressed directly.
+    #[serde(default, skip_serializing_if = "SourceScope::is_none")]
+    pub address: SourceScope,
+}
+
+impl HubGrant {
+    #[must_use]
+    pub fn from_config(config: &crate::config::HubPermissionConfig) -> Self {
+        let rules = config.rules();
+        Self {
+            access: rules.access,
+            topics: hub_scope(&rules.topics),
+            address: hub_scope(&rules.address),
+        }
+    }
+
+    #[must_use]
+    pub fn is_subset_of(&self, active: &Self) -> bool {
+        self.access <= active.access
+            && (self.access == crate::config::HubAccess::None
+                || (self.topics.is_subset_of(&active.topics)
+                    && self.address.is_subset_of(&active.address)))
+    }
+}
+
+fn hub_scope(config: &crate::config::HubNameScopeConfig) -> SourceScope {
+    use crate::config::{HubNameScopeConfig, HubScopeKeyword};
+    match config {
+        HubNameScopeConfig::Keyword(HubScopeKeyword::All) => SourceScope {
+            all: true,
+            names: BTreeSet::new(),
+        },
+        HubNameScopeConfig::Keyword(HubScopeKeyword::None) => SourceScope::default(),
+        HubNameScopeConfig::Names(names) => SourceScope {
+            all: false,
+            names: names.iter().cloned().collect(),
+        },
+    }
+}
+
+/// Whether `current` stays within `approved`; a grant recorded before the hub
+/// (`None`) does not bound it.
+fn hub_is_subset(current: Option<&HubGrant>, approved: Option<&HubGrant>) -> bool {
+    match (current, approved) {
+        (Some(current), Some(approved)) => current.is_subset_of(approved),
+        _ => true,
+    }
 }
 
 /// A set of calendar and contact sources: every source, or the named ones.
@@ -133,6 +194,8 @@ struct PermissionGrantRecord {
     sources_read: SourceScope,
     #[serde(default)]
     sources_write: SourceScope,
+    #[serde(default)]
+    hub: Option<HubGrant>,
 }
 
 impl From<PermissionGrantRecord> for PermissionGrant {
@@ -154,6 +217,7 @@ impl From<PermissionGrantRecord> for PermissionGrant {
             limits: record.limits,
             sources_read: record.sources_read,
             sources_write: record.sources_write,
+            hub: record.hub,
         }
     }
 }
@@ -834,6 +898,7 @@ impl PermissionGrant {
             },
             sources_read: SourceScope::from_config(&profile.sources.read),
             sources_write: SourceScope::from_config(&profile.sources.write),
+            hub: Some(HubGrant::from_config(&profile.hub)),
         }
     }
 
@@ -860,6 +925,7 @@ impl PermissionGrant {
             && limit_is_subset(self.limits.stack_limit_kb, active.limits.stack_limit_kb)
             && self.sources_read.is_subset_of(&active.sources_read)
             && self.sources_write.is_subset_of(&active.sources_write)
+            && hub_is_subset(self.hub.as_ref(), active.hub.as_ref())
     }
 }
 
@@ -1611,6 +1677,7 @@ fn policy_hook_profile() -> PermissionProfile {
         policy_hook: None,
         sources: crate::config::SourcePermissionConfig::default(),
         publication: None,
+        hub: crate::config::HubPermissionConfig::default(),
     }
 }
 
@@ -2155,6 +2222,7 @@ mod tests {
             policy_hook: None,
             sources: crate::config::SourcePermissionConfig::default(),
             publication: None,
+            hub: crate::config::HubPermissionConfig::default(),
         };
 
         let grant = PermissionGrant::from_profile(&profile);
@@ -2356,6 +2424,57 @@ mod tests {
     }
 
     #[test]
+    fn hub_grants_bound_access_topics_and_addresses() {
+        use crate::config::{
+            HubAccess, HubNameScopeConfig, HubPermissionConfig, HubPermissionRules,
+        };
+        use crate::permissions::{HubGrant, SourceScope};
+        use std::collections::BTreeSet;
+        let profiles = crate::config::builtin_permission_profiles();
+        let writer = PermissionGrant::from_profile(&profiles["writer"]);
+        let readonly = PermissionGrant::from_profile(&profiles["readonly"]);
+        assert_eq!(writer.hub.as_ref().unwrap().access, HubAccess::Post);
+        assert!(readonly
+            .hub
+            .as_ref()
+            .unwrap()
+            .is_subset_of(writer.hub.as_ref().unwrap()));
+        assert!(!writer
+            .hub
+            .as_ref()
+            .unwrap()
+            .is_subset_of(readonly.hub.as_ref().unwrap()));
+
+        let narrow = HubGrant::from_config(&HubPermissionConfig::Rules(HubPermissionRules {
+            access: HubAccess::Post,
+            topics: HubNameScopeConfig::Names(vec!["coordination".to_string()]),
+            address: HubNameScopeConfig::Names(vec!["owner".to_string()]),
+        }));
+        assert!(narrow.is_subset_of(writer.hub.as_ref().unwrap()));
+        assert!(narrow.topics.allows("coordination"));
+        assert!(!narrow.topics.allows("feedback"));
+        let wider = HubGrant {
+            address: SourceScope {
+                all: true,
+                names: BTreeSet::new(),
+            },
+            ..narrow.clone()
+        };
+        assert!(!wider.is_subset_of(&narrow));
+        // No access at all fits under anything, whatever its scopes say.
+        let none = HubGrant::from_config(&HubPermissionConfig::default());
+        assert!(none.is_subset_of(&narrow));
+
+        // A grant recorded before the hub does not bound it, so existing
+        // connections keep working when profiles gain hub access.
+        let mut stored = serde_json::to_value(&writer).unwrap();
+        stored.as_object_mut().unwrap().remove("hub");
+        let legacy: PermissionGrant = serde_json::from_value(stored).unwrap();
+        assert_eq!(legacy.hub, None);
+        assert!(writer.is_subset_of(&legacy));
+    }
+
+    #[test]
     fn permission_grants_compare_capabilities_domains_and_limits() {
         let active = PermissionGrant {
             read: PathPermission::from_config(&PathPermissionConfig::Keyword(
@@ -2382,6 +2501,7 @@ mod tests {
             },
             sources_read: crate::permissions::SourceScope::default(),
             sources_write: crate::permissions::SourceScope::default(),
+            hub: None,
         };
         let requested = PermissionGrant {
             read: PathPermission::from_config(&PathPermissionConfig::Rules(PathPermissionRules {
@@ -2406,6 +2526,7 @@ mod tests {
             },
             sources_read: crate::permissions::SourceScope::default(),
             sources_write: crate::permissions::SourceScope::default(),
+            hub: None,
         };
 
         assert!(requested.is_subset_of(&active));

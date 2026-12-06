@@ -300,6 +300,7 @@ mod tests {
             limits: ResourceLimits::default(),
             sources_read: crate::permissions::SourceScope::default(),
             sources_write: crate::permissions::SourceScope::default(),
+            hub: None,
         };
         let profile = PermissionProfile {
             read: PathPermissionConfig::default(),
@@ -318,6 +319,7 @@ mod tests {
             policy_hook: None,
             sources: crate::config::SourcePermissionConfig::default(),
             publication: None,
+            hub: crate::config::HubPermissionConfig::default(),
         };
         ProfilePermissionGuard::new(
             &VaultPaths::new(root),
