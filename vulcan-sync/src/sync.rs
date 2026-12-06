@@ -949,12 +949,19 @@ pub fn classify_git_sync_error(error: &GitSyncError) -> SyncError {
         GitSyncError::Git(GitEngineError::RemoteRefMissing { .. }) => {
             (SyncErrorCategory::Network, true)
         }
-        GitSyncError::Git(GitEngineError::CommandFailed { operation, .. })
-            if operation.contains("remote")
-                || operation.contains("fetch")
-                || operation.contains("push")
-                || operation.contains("clone") =>
-        {
+        GitSyncError::Git(GitEngineError::CommandFailed {
+            operation, stderr, ..
+        }) if is_remote_operation(operation) => {
+            if let Some(rejection) = RemoteRejection::from_stderr(stderr) {
+                // Retrying cannot help until someone changes the configuration
+                // or the forge: say so, with what to change, instead of
+                // presenting it as a passing network failure.
+                return SyncError::new(
+                    rejection.category(),
+                    format!("{error}; {}", rejection.hint()),
+                    false,
+                );
+            }
             (SyncErrorCategory::Network, true)
         }
         GitSyncError::Git(GitEngineError::UnsupportedRepository { .. }) => {
@@ -970,6 +977,70 @@ pub fn classify_git_sync_error(error: &GitSyncError) -> SyncError {
         ) => (SyncErrorCategory::Repository, false),
     };
     SyncError::new(category, error.to_string(), retryable)
+}
+
+fn is_remote_operation(operation: &str) -> bool {
+    operation.contains("remote")
+        || operation.contains("fetch")
+        || operation.contains("push")
+        || operation.contains("clone")
+}
+
+/// A remote that answered but refused: retrying the same request gets the same
+/// answer, so these are configuration or authentication failures, not network
+/// ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RemoteRejection {
+    RepositoryMissing,
+    AccessDenied,
+}
+
+impl RemoteRejection {
+    fn from_stderr(stderr: &str) -> Option<Self> {
+        let stderr = stderr.to_ascii_lowercase();
+        const MISSING: &[&str] = &[
+            "repository not found",
+            "cannot find repository",
+            "does not appear to be a git repository",
+            "could not be found or you don't have permission",
+            "the project you were looking for could not be found",
+            "repository does not exist",
+        ];
+        const DENIED: &[&str] = &[
+            "permission denied (publickey",
+            "authentication failed",
+            "host key verification failed",
+            "could not read username",
+            "invalid username or password",
+        ];
+        if MISSING.iter().any(|needle| stderr.contains(needle)) {
+            Some(Self::RepositoryMissing)
+        } else if DENIED.iter().any(|needle| stderr.contains(needle)) {
+            Some(Self::AccessDenied)
+        } else {
+            None
+        }
+    }
+
+    fn category(self) -> SyncErrorCategory {
+        match self {
+            Self::RepositoryMissing => SyncErrorCategory::Configuration,
+            Self::AccessDenied => SyncErrorCategory::Authentication,
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            Self::RepositoryMissing => {
+                "the remote repository was not found: if it was renamed or moved, point the \
+                 vault's origin (and the `source` in daemon.toml) at the new location"
+            }
+            Self::AccessDenied => {
+                "the remote refused this device's credentials: check the deploy or device key \
+                 (`vulcan device public-key`) and the vault's origin"
+            }
+        }
+    }
 }
 
 pub fn sync_git_once(
@@ -3479,6 +3550,47 @@ mod tests {
         }));
         assert_eq!(remote.category, SyncErrorCategory::Network);
         assert!(remote.retryable);
+    }
+
+    #[test]
+    fn a_missing_or_refusing_remote_is_a_permanent_configuration_failure() {
+        let missing = classify_git_sync_error(&GitSyncError::Git(GitEngineError::CommandFailed {
+            operation: "fetch the live sync ref",
+            exit_code: Some(128),
+            stderr: "Forgejo: Cannot find repository: eric/grim\nfatal: Could not read from \
+                     remote repository."
+                .to_string(),
+        }));
+        assert_eq!(missing.category, SyncErrorCategory::Configuration);
+        assert!(!missing.retryable);
+        assert!(missing
+            .message
+            .contains("Cannot find repository: eric/grim"));
+        assert!(missing.message.contains("renamed"));
+
+        let local = classify_git_sync_error(&GitSyncError::Git(GitEngineError::CommandFailed {
+            operation: "push the live sync ref",
+            exit_code: Some(128),
+            stderr: "fatal: '/srv/gone.git' does not appear to be a git repository".to_string(),
+        }));
+        assert_eq!(local.category, SyncErrorCategory::Configuration);
+
+        let denied = classify_git_sync_error(&GitSyncError::Git(GitEngineError::CommandFailed {
+            operation: "fetch the live sync ref",
+            exit_code: Some(128),
+            stderr: "git@forge: Permission denied (publickey).".to_string(),
+        }));
+        assert_eq!(denied.category, SyncErrorCategory::Authentication);
+        assert!(!denied.retryable);
+        assert!(denied.message.contains("device public-key"));
+
+        // A repository-side failure that is not a remote operation keeps its category.
+        let other = classify_git_sync_error(&GitSyncError::Git(GitEngineError::CommandFailed {
+            operation: "read the index",
+            exit_code: Some(128),
+            stderr: "repository not found".to_string(),
+        }));
+        assert_eq!(other.category, SyncErrorCategory::Repository);
     }
 
     #[test]
