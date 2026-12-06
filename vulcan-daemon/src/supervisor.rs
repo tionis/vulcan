@@ -157,7 +157,8 @@ pub struct SyncSupervisor {
     #[cfg(test)]
     persistence_probe: PersistenceProbe,
     changes: tokio::sync::watch::Sender<u64>,
-    worker: Mutex<Option<std::thread::Thread>>,
+    /// The executor threads waiting for jobs; every change wakes them all.
+    workers: Mutex<Vec<std::thread::Thread>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -280,18 +281,22 @@ impl SyncSupervisor {
     pub(crate) fn notify_change(&self) {
         self.changes
             .send_modify(|generation| *generation = generation.wrapping_add(1));
-        if let Some(worker) = self
-            .worker
+        for worker in self
+            .workers
             .lock()
             .expect("worker registration lock")
-            .as_ref()
+            .iter()
         {
             worker.unpark();
         }
     }
 
     pub(crate) fn register_worker(&self) {
-        *self.worker.lock().expect("worker registration lock") = Some(std::thread::current());
+        let current = std::thread::current();
+        let mut workers = self.workers.lock().expect("worker registration lock");
+        if !workers.iter().any(|worker| worker.id() == current.id()) {
+            workers.push(current);
+        }
     }
 
     // Caller holds `writer` throughout. Publish only after durable replacement:
@@ -356,7 +361,7 @@ impl SyncSupervisor {
             #[cfg(test)]
             persistence_probe: PersistenceProbe::default(),
             changes: tokio::sync::watch::channel(0).0,
-            worker: Mutex::new(None),
+            workers: Mutex::new(Vec::new()),
             inner: Mutex::new(SupervisorInner {
                 state,
                 queue,
@@ -378,7 +383,7 @@ impl SyncSupervisor {
             #[cfg(test)]
             persistence_probe: PersistenceProbe::default(),
             changes: tokio::sync::watch::channel(0).0,
-            worker: Mutex::new(None),
+            workers: Mutex::new(Vec::new()),
             inner: Mutex::new(SupervisorInner {
                 state,
                 queue: VecDeque::new(),
@@ -1655,6 +1660,54 @@ mod tests {
                 .status,
             Some(claimed_status)
         );
+    }
+
+    #[test]
+    fn a_running_vault_does_not_hold_up_the_other_executors() {
+        let temporary = tempdir().unwrap();
+        let supervisor = std::sync::Arc::new(supervisor(temporary.path()));
+        supervisor
+            .enqueue("grimoire", temporary.path(), SyncJobTrigger::Manual)
+            .unwrap();
+        // The grimoire job hangs in one executor.
+        let stuck = supervisor.claim_next().unwrap().unwrap();
+        assert_eq!(stuck.job.job.wiki_id.as_deref(), Some("grimoire"));
+
+        // Another executor parks, then picks up mimir as soon as it is queued.
+        let waiting = {
+            let supervisor = std::sync::Arc::clone(&supervisor);
+            std::thread::spawn(move || {
+                let stop = crate::shutdown::ShutdownSignal::default();
+                supervisor.wait_for_work(&stop).unwrap();
+                supervisor.claim_next().unwrap()
+            })
+        };
+        // A third executor waits too: every registered executor is woken.
+        let idle = {
+            let supervisor = std::sync::Arc::clone(&supervisor);
+            std::thread::spawn(move || {
+                let stop = crate::shutdown::ShutdownSignal::default();
+                supervisor.wait_for_work(&stop).unwrap();
+            })
+        };
+        for _ in 0..200 {
+            if supervisor.workers.lock().unwrap().len() == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(supervisor.workers.lock().unwrap().len(), 2);
+        supervisor
+            .enqueue("grimoire", temporary.path(), SyncJobTrigger::Watch)
+            .unwrap();
+        supervisor
+            .enqueue("mimir", temporary.path(), SyncJobTrigger::Manual)
+            .unwrap();
+        let claimed = waiting.join().unwrap().expect("mimir runs beside grimoire");
+        assert_eq!(claimed.job.job.wiki_id.as_deref(), Some("mimir"));
+        // The second grimoire job waits for the stuck one: one job per vault.
+        idle.join().unwrap();
+        assert!(supervisor.claim_next().unwrap().is_none());
     }
 
     #[test]

@@ -604,16 +604,52 @@ fn daemon_worker_registrations(
     let failure_log = vulcan_app::sync_failures::SyncFailureLog::in_state_root(&context.state_root);
     registrations.push(ServiceRegistration::new(sync_definition, move |service| {
         service.ready()?;
-        run_job_worker(
-            &sync_registry,
-            &sync_supervisor,
-            &sync_state_store,
-            service.stop(),
-            verbosity,
-            &sync_alert_sender,
-            &failure_log,
-        )
-        .map_err(|error| error.to_string())
+        let shared = SyncWorkerShared::new(&sync_supervisor).map_err(|error| error.to_string())?;
+        // Several executors, so one vault whose sync hangs (a Git process or
+        // lock that never returns) holds up only itself: the supervisor never
+        // runs two jobs of one vault at once.
+        std::thread::scope(|threads| {
+            let workers = (0..SYNC_EXECUTORS)
+                .map(|index| {
+                    let (registry, supervisor, state_store, shared) =
+                        (&sync_registry, &sync_supervisor, &sync_state_store, &shared);
+                    let (stop, alert_sender, failure_log) =
+                        (service.stop(), &sync_alert_sender, &failure_log);
+                    std::thread::Builder::new()
+                        .name(format!("vulcan-sync-{index}"))
+                        .spawn_scoped(threads, move || {
+                            let result = run_job_worker(
+                                registry,
+                                supervisor,
+                                state_store,
+                                stop,
+                                verbosity,
+                                alert_sender,
+                                failure_log,
+                                shared,
+                            );
+                            if result.is_err() {
+                                // One failed executor stops the others, as
+                                // the single executor stopped the service.
+                                stop.cancel();
+                            }
+                            result
+                        })
+                        .map_err(|error| error.to_string())
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut first_error = None;
+            for worker in workers {
+                let result = worker
+                    .join()
+                    .map_err(|_| "sync executor panicked".to_string())
+                    .and_then(|result| result.map_err(|error| error.to_string()));
+                if let Err(error) = result {
+                    first_error.get_or_insert(error);
+                }
+            }
+            first_error.map_or(Ok(()), Err)
+        })
     }));
 
     let trigger_definition = worker_definition(
@@ -993,6 +1029,27 @@ async fn wait_for_termination_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
+/// Sync jobs that run at once, each for a different vault.
+const SYNC_EXECUTORS: usize = 3;
+
+/// What the sync executors share, so alerts and branch diagnostics stay
+/// per vault whichever executor ran its last job.
+struct SyncWorkerShared {
+    alerts: Mutex<SyncAlertTracker>,
+    branch_diagnostics: Mutex<BTreeMap<String, String>>,
+}
+
+impl SyncWorkerShared {
+    fn new(supervisor: &SyncSupervisor) -> Result<Self, DaemonProcessError> {
+        let retained = supervisor.list()?;
+        Ok(Self {
+            alerts: Mutex::new(SyncAlertTracker::from_retained_jobs(&retained)),
+            branch_diagnostics: Mutex::new(BTreeMap::new()),
+        })
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // The executor's whole context, passed from one place.
 fn run_job_worker(
     registry: &WikiRegistry,
     supervisor: &SyncSupervisor,
@@ -1001,11 +1058,9 @@ fn run_job_worker(
     verbosity: Verbosity,
     alert_sender: &Mutex<Option<AlertDeliverySender>>,
     failure_log: &vulcan_app::sync_failures::SyncFailureLog,
+    shared: &SyncWorkerShared,
 ) -> Result<(), DaemonProcessError> {
     let engine = vulcan_sync::GitCliEngine::default();
-    let mut last_branch_diagnostics = BTreeMap::<String, String>::new();
-    let retained = supervisor.list()?;
-    let mut alerts = SyncAlertTracker::from_retained_jobs(&retained);
     while !stop.is_cancelled() {
         match execute_next_sync_job_with_state_store_and_engine(
             supervisor,
@@ -1033,7 +1088,13 @@ fn run_job_worker(
                         );
                     }
                 }
-                let reported = alerts.observe(&execution);
+                let reported = shared
+                    .alerts
+                    .lock()
+                    .map_err(|_| {
+                        DaemonProcessError::Configuration("sync alert state is poisoned".into())
+                    })?
+                    .observe(&execution);
                 if let Some(alert) = &reported {
                     eprintln!("{}", alert.log_line());
                 }
@@ -1051,7 +1112,11 @@ fn run_job_worker(
                         .report
                         .as_ref()
                         .and_then(|report| report.sync.branch.as_ref()),
-                    &mut last_branch_diagnostics,
+                    &mut *shared.branch_diagnostics.lock().map_err(|_| {
+                        DaemonProcessError::Configuration(
+                            "sync branch diagnostics are poisoned".into(),
+                        )
+                    })?,
                 ) {
                     eprintln!("{line}");
                 }
