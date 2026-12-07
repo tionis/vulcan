@@ -320,6 +320,8 @@ pub enum ChatReplyTarget {
     Task { task: String },
     /// Snooze the reminder in this ledger row (a "Later…" prompt).
     Reminder { row: i64 },
+    /// Post the reply in this hub thread, answering this post.
+    HubPost { thread: String, post: String },
 }
 
 /// The hint shown when a reply is not a time.

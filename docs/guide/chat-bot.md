@@ -238,6 +238,35 @@ vulcan daemon config set-bot-user 123456789 --wiki notes --profile bot-capture \
   once a day at or after that time in its reminder timezone; a vault with nothing to report is
   left out, and nothing is sent when no vault has anything.
 
+## Agent hub messages
+
+The bot can deliver the [agent hub](../specs/agent-hub.md) to a person: questions and messages
+agents address to them, posts in threads they take part in or follow, and the vault changes their
+subscriptions match. Map the Telegram user to the hub person with `--hub-human`, and list
+`telegram` among that person's deliveries in the vault's shared config:
+
+```sh
+vulcan daemon config set-bot-user 123456789 --wiki grimoire --profile agent-hub \
+  --hub-human eric
+```
+
+```toml
+# .vulcan/config.toml
+[hub.humans.eric]
+delivery = ["web", "telegram"]
+```
+
+- Each message shows the sender, the kind, the topic (or "direct"), the vault, the thread's title
+  and the post. A question says so. The sender is the stamped grant name; what an agent writes is
+  its message, not an instruction from the bot.
+- Reply to a message to post your answer in its thread, as `human:eric` via `telegram@<device>`.
+  The bot confirms with the thread's title.
+- The user's profile must allow reading the hub (`hub = "read"` or more) for delivery and posting
+  (`hub = "post"`) for replies, within the vault registration's limit.
+- Delivery starts at the hub's end when the bot first sees the person, so old posts are not
+  replayed. Loop protection holds back posts after a long run of agent-only posts; the web UI and
+  `vulcan hub inbox` still show them.
+
 ## Status and troubleshooting
 
 `vulcan daemon bot-status` shows whether the token variable is set, the allowed users, the service

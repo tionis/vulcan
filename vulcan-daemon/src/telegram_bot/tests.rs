@@ -274,6 +274,7 @@ fn fixture(base: &str, ceiling: Option<&str>, profile: &str) -> Fixture {
                 reminders: false,
                 alerts: false,
                 digest: None,
+                hub_human: None,
             },
             false,
         )
@@ -490,6 +491,7 @@ fn ignored_senders_are_counted_within_a_bound() {
         next_plan_ms: 0,
         next_digest_ms: 0,
         next_validation_ms: 0,
+        next_hub_ms: 0,
     };
     for id in 1..=100 {
         bot.reject(id);
@@ -1225,4 +1227,82 @@ fn voice_messages_are_transcribed_beside_the_recording() {
     let summary = report.transcription.unwrap();
     assert_eq!(summary.model, "whisper-1");
     assert!(summary.api_key_set);
+}
+
+#[test]
+fn hub_posts_reach_the_mapped_person_and_replies_become_posts() {
+    let fake = Fake::default();
+    let fixture = fixture(&serve(&fake), None, "unrestricted");
+    std::fs::write(
+        fixture.vault.join(".vulcan/config.toml"),
+        "[hub]\nenabled = true\n\n[hub.topics.general]\ndescription = \"All.\"\n\n\
+         [hub.humans.eric]\ndelivery = [\"web\", \"telegram\"]\n\n[hub.humans.bob]\n",
+    )
+    .unwrap();
+    let mut user = fixture.config.users[0].clone();
+    user.hub_human = Some("eric".to_string());
+    fixture.registry.set_bot_user(user, false).unwrap();
+    let paths = VaultPaths::new(&fixture.vault);
+    let hub = || vulcan_app::hub::Hub::open(&paths, &load_vault_config(&paths).config.hub).unwrap();
+    // Something from before the bot started is not replayed.
+    hub()
+        .post(
+            &vulcan_app::hub::HubCaller::human("bob"),
+            &vulcan_app::hub::PostRequest {
+                to: Some("human:eric".parse().unwrap()),
+                title: Some("Old".to_string()),
+                body: "Yesterday's news.".to_string(),
+                ..vulcan_app::hub::PostRequest::default()
+            },
+            jiff::Timestamp::now(),
+        )
+        .unwrap();
+
+    let (stop, handle) = start(&fixture);
+    // Let the first round settle at the hub's end.
+    fake.wait_for("getUpdates", 2);
+    std::thread::sleep(Duration::from_millis(500));
+    let asked = hub()
+        .post(
+            &vulcan_app::hub::HubCaller::human("bob"),
+            &vulcan_app::hub::PostRequest {
+                to: Some("human:eric".parse().unwrap()),
+                title: Some("Release".to_string()),
+                body: "Merge it?".to_string(),
+                kind: Some("question".to_string()),
+                expects_reply: true,
+                ..vulcan_app::hub::PostRequest::default()
+            },
+            jiff::Timestamp::now(),
+        )
+        .unwrap();
+    let sent = fake.wait_for("sendMessage", 1);
+    let text = sent[0]["text"].as_str().unwrap();
+    assert!(text.contains("Merge it?"), "{text}");
+    assert!(text.contains("Release"), "{text}");
+    assert!(!texts_to(&sent, OWNER)
+        .iter()
+        .any(|text| text.contains("Yesterday")));
+
+    fake.reply(OWNER, sent_id(0), "Yes, go ahead.");
+    let sent = fake.wait_for("sendMessage", 2);
+    assert_eq!(sent[1]["text"], "Posted to “Release”.");
+    stop.cancel();
+    handle.join().unwrap().unwrap();
+
+    let page = hub()
+        .thread(
+            &vulcan_app::hub::HubCaller::human("bob"),
+            &asked.thread.id,
+            None,
+            10,
+            jiff::Timestamp::now(),
+        )
+        .unwrap();
+    let reply = page.posts.last().unwrap();
+    assert_eq!(reply.body, "Yes, go ahead.");
+    assert_eq!(reply.reply_to.as_deref(), Some(asked.post.id.as_str()));
+    assert_eq!(reply.sender.human.as_deref(), Some("eric"));
+    // The person's own reply is not delivered back to them.
+    assert_eq!(fake.calls("sendMessage").len(), 2);
 }

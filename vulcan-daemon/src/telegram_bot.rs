@@ -277,6 +277,7 @@ struct Bot<'a> {
     next_plan_ms: i64,
     next_digest_ms: i64,
     next_validation_ms: i64,
+    next_hub_ms: i64,
 }
 
 struct RecipientPlan {
@@ -312,6 +313,7 @@ pub fn run_telegram_bot(
         next_plan_ms: 0,
         next_digest_ms: 0,
         next_validation_ms: 0,
+        next_hub_ms: 0,
     };
     bot.status.state = "starting".to_string();
     bot.status.last_error = None;
@@ -361,6 +363,7 @@ pub fn run_telegram_bot(
                 bot.deliver_reminders();
                 bot.deliver_digests();
                 bot.deliver_validation_alerts();
+                bot.deliver_hub();
                 bot.save_status();
             }
             Err(TelegramError::Unauthorized) => return bot.fail(&TelegramError::Unauthorized),
@@ -717,6 +720,10 @@ impl Bot<'_> {
                             &ChatReply::text(chat_error_text(&error)),
                         ),
                     }
+                    return true;
+                }
+                Ok(Some((vault, ChatReplyTarget::HubPost { thread, post }))) => {
+                    self.reply_to_hub_post(user, chat_id, &vault, &thread, &post, text);
                     return true;
                 }
                 Ok(Some((_, ChatReplyTarget::Reminder { row }))) => self
@@ -1463,6 +1470,8 @@ fn sanitize_error(message: &str, vault_root: &Path) -> String {
         .replace(&root, "<vault>");
     message.chars().take(500).collect()
 }
+
+mod hub;
 
 #[cfg(test)]
 mod tests;

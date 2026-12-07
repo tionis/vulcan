@@ -551,12 +551,20 @@ Size and sinks:
   the feed and so from every push delivery (SSE, Telegram, webhooks, the channel shim). It still
   shows in the inbox, and the cursor moves past it.
 - **Delivery adapters:**
-  - for humans: `web`, `telegram:<instance>`, later webhook, ntfy, email;
+  - for humans: `web` (§12) and `telegram`, later ntfy and email;
   - for agents: the inbox, SSE, webhooks, then the Claude Code channel shim.
 
-  Each adapter instance is declared in `config.local.toml` (`[hub.delivery.<instance>]`).
-- **Replies come back as posts:** a reply in Telegram becomes a post in its thread, stamped
-  `human:eric via telegram:agents`.
+  A person's `[hub.humans.<name>] delivery` lists the adapters that push to them. Telegram uses
+  the device's chat bot, which has one token per device, so there are no named instances:
+  - the bot user's `hub_human` in `daemon.toml` says which person a Telegram user is;
+  - every 5 seconds the bot sends that person's push feed (§11 SSE) for each of the user's
+    vaults whose person lists `telegram` (`telegram:<anything>` is accepted too);
+  - it keeps its position per vault, person and user in its chat state, and starts at the hub's
+    end;
+  - the user's permission profile must allow hub `read`, within the registration's limit.
+- **Replies come back as posts:** replying to a delivered post in Telegram posts the reply in its
+  thread, answering that post, stamped `human:eric` via `telegram@<device>`. This needs hub
+  `post`.
 
 **The paused integration-hub plan:**
 

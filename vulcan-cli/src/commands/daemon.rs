@@ -898,6 +898,7 @@ fn handle_bot_config(
             reminders,
             alerts,
             digest,
+            hub_human,
             dry_run,
         } => bot_user(
             *telegram_id,
@@ -908,6 +909,7 @@ fn handle_bot_config(
                 reminders: *reminders,
                 alerts: *alerts,
                 digest: digest.clone(),
+                hub_human: hub_human.clone(),
             },
         )
         .and_then(|user| {
@@ -931,6 +933,7 @@ struct BotUserDeliveries {
     reminders: bool,
     alerts: bool,
     digest: Option<String>,
+    hub_human: Option<String>,
 }
 
 fn bot_user(
@@ -951,6 +954,7 @@ fn bot_user(
         reminders: deliveries.reminders,
         alerts: deliveries.alerts,
         digest: deliveries.digest,
+        hub_human: deliveries.hub_human,
     })
 }
 

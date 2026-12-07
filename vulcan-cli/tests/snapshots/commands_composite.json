@@ -14875,6 +14875,17 @@
                     ]
                   },
                   {
+                    "help": "The agent hub person ([hub.humans.<name>]) this user is: deliver their hub posts and post replies as them",
+                    "id": "hub_human",
+                    "long": "hub-human",
+                    "possible_values": [],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "NAME"
+                    ]
+                  },
+                  {
                     "help": "Report without writing daemon configuration",
                     "id": "dry_run",
                     "long": "dry-run",

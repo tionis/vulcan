@@ -338,6 +338,11 @@ pub struct DaemonBotUser {
     /// each vault's reminder timezone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
+    /// The hub person (`[hub.humans.<name>]`) this user is: their hub posts
+    /// are delivered here in vaults whose person lists `telegram` among
+    /// its deliveries, and replies post as them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_human: Option<String>,
 }
 
 fn default_bot_user_profile() -> String {
@@ -3973,6 +3978,7 @@ profile = "files_only"
             reminders: false,
             alerts: false,
             digest: None,
+            hub_human: None,
         };
         let invalid = |result: Result<DaemonConfig, RegistryError>| {
             matches!(result, Err(RegistryError::InvalidDaemonSetting(_)))

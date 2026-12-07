@@ -6016,6 +6016,12 @@ pub enum DaemonConfigCommand {
             help = "Send this user a daily digest of open tasks and reminders at this time"
         )]
         digest: Option<String>,
+        #[arg(
+            long,
+            value_name = "NAME",
+            help = "The agent hub person ([hub.humans.<name>]) this user is: deliver their hub posts and post replies as them"
+        )]
+        hub_human: Option<String>,
         #[arg(long, help = "Report without writing daemon configuration")]
         dry_run: bool,
     },
