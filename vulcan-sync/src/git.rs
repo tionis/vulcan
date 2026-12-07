@@ -648,6 +648,16 @@ pub trait GitEngine: Send + Sync {
     /// whether an operation was aborted.
     fn abort_branch_operation(&self, repository: &GitRepository) -> Result<bool, GitEngineError>;
 
+    /// Aborts a merge or rebase that `merge_branch` or `rebase_branch`
+    /// started but never finished, because the process was killed or the
+    /// device lost power while Git ran. Only an operation this engine
+    /// recorded starting, from the commit it recorded, is aborted; one a
+    /// person started is left alone. Returns the aborted operation.
+    fn recover_interrupted_operation(
+        &self,
+        repository: &GitRepository,
+    ) -> Result<Option<&'static str>, GitEngineError>;
+
     /// Fast-forwards the checked-out branch from `expected` to `target`
     /// without touching worktree bytes. The normal index takes the two-way
     /// index-only merge of a fast-forward checkout: entries equal to
@@ -2087,6 +2097,38 @@ impl GitCliEngine {
     /// stderr, or a growing Git LFS progress file. It is stopped after the
     /// command timeout of silence, or after [`MAX_COMMAND_DURATION`] however
     /// active, so a large transfer is limited by progress, not by size.
+    /// Runs a merge or rebase with a record that this engine started it. A
+    /// command stopped halfway (cancelled or stalled) is aborted at once,
+    /// so the branch is back where it was; if the process dies instead,
+    /// the record lets the next sync recover.
+    fn execute_owned_operation(
+        &self,
+        repository: &GitRepository,
+        operation: &'static str,
+        command: Command,
+    ) -> Result<std::process::Output, GitEngineError> {
+        let marker = repository.git_dir.join(OWNED_OPERATION_MARKER);
+        if let Some(head) = self.head_commit(repository)? {
+            std::fs::write(&marker, format!("{operation} {}\n", head.as_str()))?;
+        }
+        match self.execute(command) {
+            Ok(output) => {
+                if branch_operation_in_progress(repository).is_none() {
+                    let _ = std::fs::remove_file(&marker);
+                }
+                Ok(output)
+            }
+            Err(error) => {
+                if branch_operation_in_progress(repository).is_some() {
+                    self.abort_branch_operation(repository)?;
+                } else {
+                    let _ = std::fs::remove_file(&marker);
+                }
+                Err(error)
+            }
+        }
+    }
+
     fn wait_while_active(
         &self,
         child: &mut Child,
@@ -2906,6 +2948,36 @@ fn vault_work_tree_prefix(repository: &GitRepository, vault_root: &Path) -> Stri
         prefix.push('/');
     }
     prefix
+}
+
+/// The file in the Git directory recording a merge or rebase this engine is
+/// running: `<operation> <commit it started from>`.
+const OWNED_OPERATION_MARKER: &str = "VULCAN_SYNC_OPERATION";
+
+fn branch_operation_in_progress(repository: &GitRepository) -> Option<&'static str> {
+    if repository.git_dir.join("rebase-merge").exists()
+        || repository.git_dir.join("rebase-apply").exists()
+    {
+        Some("rebase")
+    } else if repository.git_dir.join("MERGE_HEAD").exists() {
+        Some("merge")
+    } else {
+        None
+    }
+}
+
+/// The commit Git recorded the operation started from.
+fn operation_origin(repository: &GitRepository, operation: &str) -> Option<String> {
+    let path = if operation == "merge" {
+        repository.git_dir.join("ORIG_HEAD")
+    } else if repository.git_dir.join("rebase-merge").exists() {
+        repository.git_dir.join("rebase-merge/orig-head")
+    } else {
+        repository.git_dir.join("rebase-apply/orig-head")
+    };
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|text| text.trim().to_string())
 }
 
 /// Git directory markers for an in-progress operation, shared by the safety
@@ -4373,7 +4445,7 @@ impl GitEngine for GitCliEngine {
             command.arg("--no-ff");
         }
         command.arg(target.as_str());
-        let output = self.execute(command)?;
+        let output = self.execute_owned_operation(repository, "merge", command)?;
         if output.status.success() {
             return Ok(
                 if bounded_lossy(&output.stdout).contains("Already up to date.") {
@@ -4610,7 +4682,7 @@ impl GitEngine for GitCliEngine {
             command.arg("--rebase-merges");
         }
         command.arg(upstream.as_str());
-        let output = self.execute(command)?;
+        let output = self.execute_owned_operation(repository, "rebase", command)?;
         if output.status.success() {
             return Ok(if bounded_lossy(&output.stdout).contains("is up to date") {
                 RebaseOutcome::UpToDate
@@ -4642,23 +4714,47 @@ impl GitEngine for GitCliEngine {
 
     fn abort_branch_operation(&self, repository: &GitRepository) -> Result<bool, GitEngineError> {
         repository.require_work_tree()?;
-        let operation = if repository.git_dir.join("rebase-merge").exists()
-            || repository.git_dir.join("rebase-apply").exists()
-        {
-            "rebase"
-        } else if repository.git_dir.join("MERGE_HEAD").exists() {
-            "merge"
-        } else {
+        let Some(operation) = branch_operation_in_progress(repository) else {
+            let _ = std::fs::remove_file(repository.git_dir.join(OWNED_OPERATION_MARKER));
             return Ok(false);
         };
-        let mut command = self.repository_command(repository);
+        // An abort must finish even when the sync that asks for it is being
+        // cancelled: stopping it halfway is what leaves a stuck operation.
+        let mut engine = self.clone();
+        engine.cancellation = None;
+        let mut command = engine.repository_command(repository);
         command.arg(operation).arg("--abort");
-        let output = self.execute(command)?;
+        let output = engine.execute(command)?;
         if output.status.success() {
+            let _ = std::fs::remove_file(repository.git_dir.join(OWNED_OPERATION_MARKER));
             Ok(true)
         } else {
             Err(command_failed("abort the branch operation", &output))
         }
+    }
+
+    fn recover_interrupted_operation(
+        &self,
+        repository: &GitRepository,
+    ) -> Result<Option<&'static str>, GitEngineError> {
+        let marker = repository.git_dir.join(OWNED_OPERATION_MARKER);
+        let Ok(recorded) = std::fs::read_to_string(&marker) else {
+            return Ok(None);
+        };
+        let Some(operation) = branch_operation_in_progress(repository) else {
+            // Finished or aborted after all; the record is stale.
+            let _ = std::fs::remove_file(&marker);
+            return Ok(None);
+        };
+        let ours = recorded.split_once(' ').is_some_and(|(kind, origin)| {
+            kind == operation
+                && operation_origin(repository, operation).as_deref() == Some(origin.trim())
+        });
+        if !ours {
+            return Ok(None);
+        }
+        self.abort_branch_operation(repository)?;
+        Ok(Some(operation))
     }
 
     fn advance_checked_out_branch(
@@ -7195,6 +7291,119 @@ mod tests {
                 .rebase_branch(&repository, &rebased, false)
                 .expect("repeat rebase"),
             RebaseOutcome::UpToDate
+        );
+    }
+
+    #[test]
+    fn an_interrupted_rebase_of_ours_is_recovered_and_a_person_s_is_left() {
+        let (temporary, remote, writer) = init_branch_remote();
+        let (engine, repository, remote_name, branch) = branch_fixture(&writer);
+        let upstream = engine
+            .branch_upstream(&repository, &branch)
+            .expect("upstream")
+            .expect("tracking upstream");
+        fs::write(writer.join("Home.md"), "local edit\n").expect("local edit");
+        let local = commit_all(&writer, "local");
+        advance_remote(&temporary, &remote, "other", "advanced\n");
+        let fetched = engine
+            .fetch_ref(
+                &repository,
+                &remote_name,
+                &upstream.merge_ref,
+                &upstream.tracking_ref,
+            )
+            .expect("fetch branch");
+        // A conflicted rebase left in place stands for one whose process
+        // died before the sync could abort it.
+        assert_eq!(
+            engine
+                .rebase_branch(&repository, &fetched, false)
+                .expect("rebase"),
+            RebaseOutcome::Conflicted
+        );
+        assert!(repository.git_dir.join(OWNED_OPERATION_MARKER).exists());
+        assert_eq!(
+            engine
+                .recover_interrupted_operation(&repository)
+                .expect("recover"),
+            Some("rebase")
+        );
+        assert!(!repository.git_dir.join("rebase-merge").exists());
+        assert!(!repository.git_dir.join(OWNED_OPERATION_MARKER).exists());
+        assert_eq!(
+            engine.head_commit(&repository).expect("head"),
+            Some(local.clone())
+        );
+        assert_eq!(
+            engine.head_reference(&repository).expect("head ref"),
+            Some(branch)
+        );
+
+        // A rebase someone started by hand carries no record and stays.
+        let output = std::process::Command::new("git")
+            .current_dir(&writer)
+            .args(["rebase", fetched.as_str()])
+            .output()
+            .expect("run git rebase");
+        assert!(!output.status.success());
+        assert_eq!(
+            engine
+                .recover_interrupted_operation(&repository)
+                .expect("recover"),
+            None
+        );
+        assert!(repository.git_dir.join("rebase-merge").exists());
+        assert!(engine.abort_branch_operation(&repository).expect("abort"));
+    }
+
+    #[test]
+    #[cfg(unix)] // the hanging editor is a shell command
+    fn a_cancelled_merge_is_aborted_before_the_error_returns() {
+        let (temporary, remote, writer) = init_branch_remote();
+        let (engine, repository, remote_name, branch) = branch_fixture(&writer);
+        let upstream = engine
+            .branch_upstream(&repository, &branch)
+            .expect("upstream")
+            .expect("tracking upstream");
+        fs::write(writer.join("Local.md"), "local\n").expect("local note");
+        let local = commit_all(&writer, "local");
+        advance_remote(&temporary, &remote, "other", "advanced\n");
+        let fetched = engine
+            .fetch_ref(
+                &repository,
+                &remote_name,
+                &upstream.merge_ref,
+                &upstream.tracking_ref,
+            )
+            .expect("fetch branch");
+        // An editor that hangs stands for a merge stopped halfway.
+        let token = crate::SyncCancellationToken::default();
+        let cancelling = engine.clone().with_cancellation(token.clone());
+        let canceller = {
+            let token = token.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(500));
+                token.cancel();
+            })
+        };
+        let mut command = cancelling.repository_command(&repository);
+        command
+            .env("GIT_EDITOR", "sleep 30 #")
+            .args(["merge", "--edit", fetched.as_str()]);
+        let error = cancelling
+            .execute_owned_operation(&repository, "merge", command)
+            .expect_err("cancelled merge");
+        canceller.join().unwrap();
+        assert!(
+            matches!(error, GitEngineError::CommandCancelled { .. }),
+            "{error:?}"
+        );
+        assert!(!repository.git_dir.join("MERGE_HEAD").exists());
+        assert!(!repository.git_dir.join(OWNED_OPERATION_MARKER).exists());
+        assert_eq!(engine.head_commit(&repository).expect("head"), Some(local));
+        assert_eq!(
+            engine.head_reference(&repository).expect("head ref"),
+            Some(branch)
         );
     }
 

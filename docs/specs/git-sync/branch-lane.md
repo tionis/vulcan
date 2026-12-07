@@ -29,6 +29,14 @@ contract.
   unattended checkout is never left mid-operation, where the next commit by an agent or hook would
   record conflict markers. Only if the abort fails does the conflict stay for the
   in-progress-operation pause.
+- The lane records each merge or rebase it runs in `VULCAN_SYNC_OPERATION` in the Git directory
+  (the operation and the commit it started from). A merge or rebase stopped halfway because the
+  sync was cancelled (for example by the daemon's final-sync grace period at shutdown) or its Git
+  command stalled is aborted before the error returns, by an abort that is itself never
+  cancelled. If the process died instead, the next sync finds the record with the operation still
+  in progress from the same commit and aborts it before its safety check, so the vault does not
+  stay paused on `operation_in_progress`. An operation without that record, or from another
+  commit, was started by someone else and is left for them.
 - A daemon whose conflict worker lists the wiki, under a `rebase` or `guarded-rebase` policy, may
   afterwards replay the paused branch with the resolution agent: `GitEngine::prepare_branch_replay`
   cherry-picks the local commits onto the upstream in a scratch worktree (removed by a drop guard,

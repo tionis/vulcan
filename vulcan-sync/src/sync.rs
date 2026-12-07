@@ -1191,6 +1191,12 @@ pub fn sync_git_once_with_write_gate(
     require_git_version(&installation)?;
     let repository = engine.discover_repository(vault_path)?;
     let refs = GitSyncRefs::for_options(options)?;
+    if !options.dry_run {
+        // A merge or rebase an earlier run started and never finished
+        // (killed mid-way) would otherwise pause sync until someone
+        // aborted it by hand.
+        engine.recover_interrupted_operation(&repository)?;
+    }
     let safety = engine.safety_state(&repository)?;
     let requirements = engine.repository_requirements(&repository, vault_path)?;
     let head_before = engine.head_commit(&repository)?;

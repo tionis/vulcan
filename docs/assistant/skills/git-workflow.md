@@ -1,7 +1,7 @@
 ---
 name: git-workflow
 description: Inspect vault changes, review history, create intentional commits, or synchronize a Git-backed vault's committed history with `vulcan sync`.
-version: 70
+version: 71
 tools:
   - git_status
   - git_diff
@@ -65,7 +65,9 @@ A vault can be one directory of a larger Git repository, such as the `docs/` dir
 - Daemon and companion status use explicit states: `dirty` means watcher work is queued; `capture_pending`, `capturing`, `captured_unpushed`, `fetching`, `fetched`, `merging`, and `pushing` describe an active or recoverable transaction; `paused`, `offline`, and `error` require the indicated review or retry. Durable journal evidence takes precedence over stale terminal job state after restart.
 - If a finite cycle reports `paused`, inspect `pause.reason`: `operation_in_progress`,
   `head_moved`, or `branch_paused`. Vulcan has already snapshotted current bytes but has not
-  integrated the branch while that state is unsafe. Resolve the normal Git state yourself, then
+  integrated the branch while that state is unsafe. A merge or rebase Vulcan itself left behind
+  (an interrupted sync) is aborted by the next sync on its own; an `operation_in_progress` pause
+  that persists is someone's own operation. Resolve the normal Git state yourself, then
   rerun sync; do not delete the retained journal or Vulcan refs. `branch_paused` means the branch
   diverged past fast-forward-only pulls, an interactive rebase was requested, or a merge/rebase
   conflict was aborted, leaving the checkout as it was; `branch.pause` names which (see
