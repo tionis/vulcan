@@ -168,7 +168,9 @@ impl McpProtocolCore {
         } else {
             params
         }
-        .map_or(Value::Null, crate::request_log::cap_arguments);
+        .map_or(Value::Null, |arguments| {
+            crate::request_log::cap_arguments_into(arguments, Some(log.sink.as_ref()))
+        });
         let (outcome, result_bytes, truncated, paged) = match result {
             Ok(outcome) => crate::request_log::summarize_response(outcome.response.as_ref()),
             Err(McpMethodError::JsonRpc { code, .. }) => {

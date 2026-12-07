@@ -9093,8 +9093,8 @@ default, PicoMQ on Citadel); the hub's SQLite is a rebuildable index. Contract:
 `docs/specs/agent-hub.md`. Design decided in Grimoire's *Agent Hub* note (2026-12-06).
 
 **Status (2026-12-07):** phases 1–4 are implemented. Files use a local content-addressed store
-behind a `BlobStore` trait; the shared S3 adapter waits for the *Blob Store* note, and large
-request-log bodies wait for a device-level store.
+behind a `BlobStore` trait; the shared S3 adapter waits for the *Blob Store* note. Large
+request-log arguments are kept in a local content-addressed store beside the device's log.
 
 ### 9.45.1 Core messaging (phase 1)
 
@@ -9117,7 +9117,7 @@ request-log bodies wait for a device-level store.
 ### 9.45.3 Files and webhooks (phase 3)
 
 - [x] `upload` and attachments through the blob store (local content-addressed backend, `BlobStore` trait for the S3 Blob Store, HTTP `blobs` routes, `hub post --attach`)
-- [ ] Large request-log bodies by hash: waits for a device-level blob store (the hub's store is per vault)
+- [x] Large request-log arguments by hash: the record keeps `{sha256, size, kept}`, the bytes go to a local blob store under `<state dir>/request-log/arguments/`, `requests show` shows them in full, and they are pruned with the last record naming them
 - [x] Webhook delivery (notification webhooks with the `hub` event and `hub_human`, opted in per vault with `delivery = ["webhook:<sink>"]`; `worker.hub-delivery`)
 
 ### 9.45.4 Claude Code channel shim (phase 4)

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "MCP request logged",
-  "description": "Data of a `dev.tionis.vulcan.request.logged.v1` record: one MCP request a Vulcan device served. Arguments over 64 KiB are replaced by `{sha256, size}`; results are never logged, only their size.",
+  "description": "Data of a `dev.tionis.vulcan.request.logged.v1` record: one MCP request a Vulcan device served. Arguments over 64 KiB are replaced by `{sha256, size, kept?}`; results are never logged, only their size.",
   "type": "object",
   "required": [
     "id",
@@ -61,7 +61,7 @@
       "description": "Tool name, for `tools/call`."
     },
     "arguments": {
-      "description": "Tool arguments (or request params), or `{sha256, size}` when larger than 64 KiB."
+      "description": "Tool arguments (or request params), or `{sha256, size, kept?}` when larger than 64 KiB (`kept`: the bytes are on the logging device)."
     },
     "outcome": {
       "type": "string",

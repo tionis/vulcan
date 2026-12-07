@@ -4,7 +4,9 @@
 //!
 //! Records go to a [`RequestLogSink`]; [`LocalRequestLog`] keeps daily JSONL
 //! files under `<state dir>/request-log/` and answers queries. Arguments
-//! larger than [`MAX_ARGUMENT_BYTES`] are replaced by their hash and size;
+//! larger than [`MAX_ARGUMENT_BYTES`] are replaced by their hash and size in
+//! the record, and their bytes are kept beside the log (up to
+//! [`MAX_KEPT_ARGUMENT_BYTES`], for as long as a record names them);
 //! results are never kept, only their size.
 
 use std::fs::{self, File, OpenOptions};
@@ -18,10 +20,16 @@ use sha2::{Digest, Sha256};
 
 /// Arguments above this many bytes (as compact JSON) are logged by hash.
 pub const MAX_ARGUMENT_BYTES: usize = 64 * 1024;
+/// Oversized arguments up to this size are kept beside the log; larger ones
+/// keep only their hash.
+pub const MAX_KEPT_ARGUMENT_BYTES: usize = crate::hub::blobs::MAX_BLOB_BYTES;
 /// Daily files older than this many days are removed when a new day starts.
 pub const RETENTION_DAYS: i64 = 90;
 
 const DIRECTORY: &str = "request-log";
+/// The content-addressed store of oversized arguments, inside the log's
+/// private directory.
+const ARGUMENTS_DIRECTORY: &str = "arguments";
 
 /// One MCP request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -64,12 +72,25 @@ pub struct RequestRecord {
 /// cannot write reports it and the request goes on.
 pub trait RequestLogSink: Send + Sync {
     fn record(&self, record: &RequestRecord) -> Result<(), String>;
+
+    /// Keeps the bytes of oversized arguments so the record can name them by
+    /// hash; whether they were kept. Sinks without storage keep nothing.
+    fn keep_arguments(&self, _bytes: &[u8]) -> bool {
+        false
+    }
 }
 
 /// `value`, or its hash and size when its compact JSON exceeds
 /// [`MAX_ARGUMENT_BYTES`].
 #[must_use]
 pub fn cap_arguments(value: &Value) -> Value {
+    cap_arguments_into(value, None)
+}
+
+/// [`cap_arguments`], handing oversized bytes to `sink` to keep; the
+/// placeholder says `"kept": true` when it did.
+#[must_use]
+pub fn cap_arguments_into(value: &Value, sink: Option<&dyn RequestLogSink>) -> Value {
     let bytes = serde_json::to_vec(value).unwrap_or_default();
     if bytes.len() <= MAX_ARGUMENT_BYTES {
         return value.clone();
@@ -80,7 +101,18 @@ pub fn cap_arguments(value: &Value) -> Value {
         let _ = write!(text, "{byte:02x}");
         text
     });
-    json!({ "sha256": hex, "size": bytes.len() })
+    let mut placeholder = json!({ "sha256": hex, "size": bytes.len() });
+    if sink.is_some_and(|sink| sink.keep_arguments(&bytes)) {
+        placeholder["kept"] = Value::Bool(true);
+    }
+    placeholder
+}
+
+/// The hash of arguments a record kept beside the log.
+fn kept_hash(arguments: &Value) -> Option<&str> {
+    (arguments.get("kept").and_then(Value::as_bool) == Some(true))
+        .then(|| arguments.get("sha256").and_then(Value::as_str))
+        .flatten()
 }
 
 /// The outcome, size and flags of a JSON-RPC response (or of an error).
@@ -169,6 +201,53 @@ impl LocalRequestLog {
         }
     }
 
+    fn arguments_store(&self) -> crate::hub::blobs::LocalBlobStore {
+        crate::hub::blobs::LocalBlobStore::at(self.directory.join(ARGUMENTS_DIRECTORY))
+    }
+
+    /// The arguments a record kept beside the log, when they are still there.
+    #[must_use]
+    pub fn kept_arguments(&self, record: &RequestRecord) -> Option<Value> {
+        use crate::hub::blobs::BlobStore as _;
+        let hash = kept_hash(&record.arguments)?;
+        let bytes = self.arguments_store().get(hash).ok().flatten()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    /// Removes kept arguments no remaining record names.
+    fn prune_arguments(&self) {
+        let root = self.directory.join(ARGUMENTS_DIRECTORY).join("sha256");
+        let Ok(shards) = fs::read_dir(&root) else {
+            return;
+        };
+        let mut named = std::collections::BTreeSet::new();
+        for file in self.day_files() {
+            let Ok(records) = read_records(&file) else {
+                // An unreadable day may still name kept arguments.
+                return;
+            };
+            named.extend(
+                records
+                    .iter()
+                    .filter_map(|record| kept_hash(&record.arguments).map(str::to_string)),
+            );
+        }
+        for shard in shards.filter_map(Result::ok) {
+            let Ok(entries) = fs::read_dir(shard.path()) else {
+                continue;
+            };
+            for entry in entries.filter_map(Result::ok) {
+                let path = entry.path();
+                let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                    continue;
+                };
+                if crate::hub::blobs::valid_sha256(stem) && !named.contains(stem) {
+                    let _ = fs::remove_file(&path);
+                }
+            }
+        }
+    }
+
     fn day_file(&self, time: &str) -> PathBuf {
         let day = time.get(..10).unwrap_or("unknown");
         self.directory.join(format!("{day}.jsonl"))
@@ -201,6 +280,7 @@ impl LocalRequestLog {
         let Ok(cutoff) = today.checked_sub(jiff::Span::new().days(RETENTION_DAYS)) else {
             return;
         };
+        let mut removed = false;
         for file in self.day_files() {
             let old = file
                 .file_stem()
@@ -208,8 +288,11 @@ impl LocalRequestLog {
                 .and_then(|stem| stem.parse::<jiff::civil::Date>().ok())
                 .is_some_and(|day| day < cutoff);
             if old {
-                let _ = fs::remove_file(file);
+                removed |= fs::remove_file(file).is_ok();
             }
+        }
+        if removed {
+            self.prune_arguments();
         }
     }
 
@@ -241,8 +324,18 @@ impl LocalRequestLog {
         Ok(found)
     }
 
-    /// The record with `id`.
+    /// The record with `id`, with its kept arguments in place of their
+    /// placeholder when they are still there.
     pub fn show(&self, id: &str) -> Result<Option<RequestRecord>, String> {
+        Ok(self.find(id)?.map(|mut record| {
+            if let Some(arguments) = self.kept_arguments(&record) {
+                record.arguments = arguments;
+            }
+            record
+        }))
+    }
+
+    fn find(&self, id: &str) -> Result<Option<RequestRecord>, String> {
         // A ULID starts with its time, so its day file is the place to look;
         // fall back to every file for ids from elsewhere.
         let day = ulid::Ulid::from_string(id)
@@ -304,6 +397,16 @@ fn read_records(file: &Path) -> Result<Vec<RequestRecord>, String> {
 }
 
 impl RequestLogSink for LocalRequestLog {
+    fn keep_arguments(&self, bytes: &[u8]) -> bool {
+        use crate::hub::blobs::BlobStore as _;
+        bytes.len() <= MAX_KEPT_ARGUMENT_BYTES
+            && create_private_dir(&self.directory).is_ok()
+            && self
+                .arguments_store()
+                .put(bytes, "application/json", None, jiff::Timestamp::now())
+                .is_ok()
+    }
+
     fn record(&self, record: &RequestRecord) -> Result<(), String> {
         let error = |error: std::io::Error| format!("{}: {error}", self.directory.display());
         let path = self.day_file(&record.time);
@@ -472,6 +575,10 @@ impl ForwardingRequestLog {
 
 #[cfg(feature = "web")]
 impl RequestLogSink for ForwardingRequestLog {
+    fn keep_arguments(&self, bytes: &[u8]) -> bool {
+        self.local.keep_arguments(bytes)
+    }
+
     fn record(&self, record: &RequestRecord) -> Result<(), String> {
         self.local.record(record)?;
         if self.queue.try_send(record.clone()).is_err() {
@@ -621,6 +728,49 @@ mod tests {
         assert_eq!(summarize_response(Some(&failed)).0, "not_found");
         let protocol = json!({"error": {"code": -32602, "message": "bad"}});
         assert_eq!(summarize_response(Some(&protocol)).0, "jsonrpc:-32602");
+    }
+
+    #[test]
+    fn large_arguments_are_kept_beside_the_log_until_no_record_names_them() {
+        let temporary = tempfile::tempdir().unwrap();
+        let log = LocalRequestLog::at(temporary.path());
+        let large = json!({"text": "x".repeat(MAX_ARGUMENT_BYTES)});
+        let capped = cap_arguments_into(&large, Some(&log));
+        assert_eq!(capped["kept"], json!(true));
+        let mut old = record("old", "2026-08-01T10:00:00.000Z", "note_set", "ok");
+        old.arguments = capped.clone();
+        log.record(&old).unwrap();
+
+        // The record keeps the placeholder; showing it brings the bytes back.
+        let day = fs::read_to_string(log.directory().join("2026-08-01.jsonl")).unwrap();
+        assert!(!day.contains("xxxx"), "the day file holds only the hash");
+        assert_eq!(log.show("old").unwrap().unwrap().arguments, large);
+        assert!(log
+            .query(&RequestQuery {
+                limit: 5,
+                ..RequestQuery::default()
+            })
+            .unwrap()[0]
+            .arguments
+            .get("sha256")
+            .is_some());
+
+        // Too large to keep: the hash alone, and nothing is stored.
+        let huge = json!({"text": "y".repeat(MAX_KEPT_ARGUMENT_BYTES)});
+        assert!(cap_arguments_into(&huge, Some(&log)).get("kept").is_none());
+
+        // Once the day that named them is past retention, they go with it.
+        log.record(&record("new", "2026-12-06T10:00:00.000Z", "note_get", "ok"))
+            .unwrap();
+        assert!(log.show("old").unwrap().is_none());
+        let hash = capped["sha256"].as_str().unwrap();
+        let kept = log
+            .directory()
+            .join(ARGUMENTS_DIRECTORY)
+            .join("sha256")
+            .join(&hash[..2])
+            .join(hash);
+        assert!(!kept.exists(), "unnamed arguments are removed");
     }
 
     #[cfg(feature = "web")]

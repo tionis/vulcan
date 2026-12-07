@@ -419,9 +419,9 @@ Posts attach files from a blob store, behind the `BlobStore` trait (`vulcan-app:
   as `application/octet-stream` downloads (`Content-Disposition: attachment`, `nosniff`, the
   uploaded type in `X-Vulcan-Blob-Type`), so an uploaded page never runs in the hub's origin. The
   web UI links attachments, and Telegram lists them under the post.
-- **Request log:** oversized arguments keep their `{sha256, size}` placeholder. The request log
-  is device-wide and the blob store belongs to a vault's hub, so storing the bytes waits for a
-  device-level store.
+- **Request log:** oversized arguments keep their `{sha256, size}` placeholder in the record and
+  their bytes in a local content-addressed store inside the device's private request-log
+  directory (§10), not in a vault's hub.
 
 ## 8. Permissions
 
@@ -506,8 +506,12 @@ Every MCP request is logged by the transport, whatever its outcome. A record hol
 
 Size and sinks:
 
-- **Arguments** larger than 64 KiB are replaced by `{"sha256": …, "size": …}`. Once the blob store
-  exists, the bytes are uploaded and the record keeps the descriptor.
+- **Arguments** larger than 64 KiB are replaced by `{"sha256": …, "size": …, "kept": true}`, and
+  the bytes (up to 4 MiB; larger ones keep only the hash) go to a local content-addressed store
+  at `<state dir>/request-log/arguments/`. `vulcan mcp requests show <id>` and the web UI's
+  request detail show the full arguments while they are kept; listings and the PicoMQ stream
+  carry only the placeholder. Kept arguments are removed once no record within the 90-day
+  retention names them.
 - **Results** are not logged, only their size. The 64 KiB cap applies the same way once
   response bodies are kept (phase 3, with the blob store).
 - **Device-level:** the request log is operational data about Vulcan, so it spans vaults. It
@@ -701,8 +705,8 @@ in `[hub.humans]`.
    - the request log with the local sink (PicoMQ sink next).
 2. Subscriptions and `wiki.changed`, SSE `/events`, the web UI, the Telegram delivery adapter,
    loop protection.
-3. Files through the blob store (`upload`, attachments; large request-log bodies wait for a
-   device-level store), webhook delivery to people.
+3. Files through the blob store (`upload`, attachments, large request-log arguments), webhook
+   delivery to people.
 4. `vulcan hub channel`, the Claude Code channel shim.
 
 ## 14. Testing
@@ -718,4 +722,4 @@ in `[hub.humans]`.
 - **Unread count:** present on hub and non-hub results.
 - **Golden `tools/list`** per built-in profile with the hub enabled and disabled.
 - **Request log:** records for success, tool error, JSON-RPC error and cancellation, plus the
-  64 KiB argument cap.
+  64 KiB argument cap, kept arguments shown in full and pruned with their records.

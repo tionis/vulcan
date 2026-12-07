@@ -755,6 +755,10 @@ struct ReportingRequestLog {
 }
 
 impl vulcan_app::request_log::RequestLogSink for ReportingRequestLog {
+    fn keep_arguments(&self, bytes: &[u8]) -> bool {
+        self.inner.keep_arguments(bytes)
+    }
+
     fn record(&self, record: &vulcan_app::request_log::RequestRecord) -> Result<(), String> {
         let result = self.inner.record(record);
         if let Err(error) = &result {
