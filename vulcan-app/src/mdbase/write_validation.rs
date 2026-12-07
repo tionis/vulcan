@@ -349,6 +349,7 @@ mod tests {
     use vulcan_core::VaultPaths;
 
     fn fixture(rules: &str) -> (tempfile::TempDir, VaultPaths) {
+        crate::trust::isolate_device_config();
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("mdbase.yaml"), "spec_version: '0.3.0'\n").unwrap();
         fs::create_dir(dir.path().join("_types")).unwrap();

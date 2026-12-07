@@ -2018,6 +2018,7 @@ mod tests {
     }
 
     pub(super) fn fixture() -> (tempfile::TempDir, VaultPaths) {
+        crate::trust::isolate_device_config();
         let directory = tempdir().expect("temp directory");
         fs::write(
             directory.path().join("mdbase.yaml"),

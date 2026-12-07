@@ -7,6 +7,7 @@ use vulcan_core::mdbase::{
 use vulcan_core::VaultPaths;
 
 fn fixture(policy: &str, collection: &str) -> (tempfile::TempDir, VaultPaths) {
+    crate::trust::isolate_device_config();
     let dir = tempfile::tempdir().unwrap();
     fs::write(
         dir.path().join("mdbase.yaml"),
@@ -449,6 +450,7 @@ fn note_set_returns_authoritative_post_lifecycle_source() {
 
 #[test]
 fn blocking_write_hooks_run_once_outside_the_lock_and_skip_replays() {
+    crate::trust::isolate_device_config();
     let _lock = crate::trust::test_env_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);

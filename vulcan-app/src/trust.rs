@@ -25,6 +25,24 @@ pub(crate) fn test_env_lock() -> &'static Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
+/// Points the process at an empty config home once, so tests never read this
+/// device's real Vulcan configuration. Tests that compare configuration read
+/// at two moments (mdbase write plans) need this: the tests that swap
+/// `XDG_CONFIG_HOME` restore whatever was there, and a real device-wide
+/// `[embedding]` default would otherwise come and go between the two reads.
+#[cfg(test)]
+pub(crate) fn isolate_device_config() {
+    static ISOLATED: OnceLock<std::path::PathBuf> = OnceLock::new();
+    ISOLATED.get_or_init(|| {
+        let _lock = test_env_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().expect("isolated config home").keep();
+        std::env::set_var("XDG_CONFIG_HOME", &home);
+        home
+    });
+}
+
 /// Points the trust store at a temporary config home for the test's
 /// lifetime, under the lock that serializes environment changes.
 #[cfg(test)]

@@ -12,6 +12,7 @@ use vulcan_core::{scan_vault, PermissionFilter, ScanMode, VaultPaths};
 const BASE: &str = "filters:\n  and:\n    - 'file.ext == \"md\"'\nproperties:\n  status:\n    displayName: Status\nviews:\n  - name: Open Work\n    type: table\n    filters:\n      - 'status == \"open\"'\n    order:\n      - file.name\n      - status\n  - name: Open Work\n    type: board\n    order:\n      - file.name\n    groupBy:\n      property: status\n      direction: ASC\n";
 
 fn fixture() -> (tempfile::TempDir, VaultPaths) {
+    crate::trust::isolate_device_config();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     for (path, contents) in [
