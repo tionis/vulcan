@@ -212,6 +212,12 @@ impl EmbeddingProvider for OpenAICompatibleProvider {
     }
 }
 
+/// An endpoint refused the request as it is (HTTP 400); retrying it
+/// unchanged cannot help.
+fn rejected(error: &EmbeddingError) -> bool {
+    error.status_code == Some(400)
+}
+
 struct EmbeddingRequestContext<'a> {
     client: &'a Client,
     endpoint_url: &'a reqwest::Url,
@@ -229,12 +235,34 @@ impl EmbeddingRequestContext<'_> {
     /// OpenAI-style API answers all or nothing per request and does not
     /// say which input it refused.
     fn embed(&self, inputs: &[String]) -> Vec<EmbeddingResult> {
-        match self.embed_with_retry(inputs) {
+        let attempt = self.embed_with_retry(inputs);
+        self.settle(inputs, attempt)
+    }
+
+    fn settle(
+        &self,
+        inputs: &[String],
+        attempt: Result<Vec<EmbeddingResult>, EmbeddingError>,
+    ) -> Vec<EmbeddingResult> {
+        match attempt {
             Ok(results) => results,
-            Err(error) if error.status_code == Some(400) && inputs.len() > 1 => {
+            Err(error) if rejected(&error) && inputs.len() > 1 => {
                 let (left, right) = inputs.split_at(inputs.len() / 2);
-                let mut results = self.embed(left);
-                results.extend(self.embed(right));
+                let left_attempt = self.embed_with_retry(left);
+                let right_attempt = self.embed_with_retry(right);
+                // Both halves refused for the same reason as the whole: the
+                // request itself is wrong (a model the endpoint does not
+                // serve, say), not one of its inputs.
+                let same = |attempt: &Result<_, EmbeddingError>| {
+                    attempt
+                        .as_ref()
+                        .is_err_and(|other| rejected(other) && other.message == error.message)
+                };
+                if same(&left_attempt) && same(&right_attempt) {
+                    return vec![Err(error); inputs.len()];
+                }
+                let mut results = self.settle(left, left_attempt);
+                results.extend(self.settle(right, right_attempt));
                 results
             }
             Err(error) => vec![Err(error); inputs.len()],
@@ -730,6 +758,27 @@ mod tests {
                 vec!["d"]
             ]
         );
+    }
+
+    #[test]
+    fn a_request_the_endpoint_refuses_as_a_whole_is_not_split_further() {
+        let refused = || {
+            MockResponse::json(
+                400,
+                r#"{"error":{"code":null,"message":"model is required"}}"#,
+            )
+        };
+        let server = MockServer::spawn(vec![refused(), refused(), refused()], 3);
+        let provider = OpenAICompatibleProvider::new(OpenAICompatibleConfig {
+            base_url: server.base_url(),
+            max_batch_size: 8,
+            max_concurrency: 1,
+            ..OpenAICompatibleConfig::default()
+        })
+        .unwrap();
+        let results = provider.embed_batch(&inputs(&["a", "b", "c", "d", "e", "f", "g", "h"]));
+        assert!(results.iter().all(Result::is_err));
+        assert_eq!(server.finish().len(), 3, "the batch and its two halves");
     }
 
     #[test]
