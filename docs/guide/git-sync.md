@@ -449,8 +449,10 @@ still starts and synchronizes. The agent is unavailable and the worker is listed
 VULCAN_RESOLUTION_KEY is not set`). This lets one shared `daemon.toml` enable branch replay only on
 the device that holds the key. Provider keys remain environment-only; foreground and installed
 Linux/macOS services can read them from `$XDG_CONFIG_HOME/vulcan/daemon.env` (normally
-`~/.config/vulcan/daemon.env`). Keep that file mode `0600` on Unix and use literal `NAME=value`
-records; inherited environment variables take precedence.
+`~/.config/vulcan/daemon.env`). On Unix that file must be owned by the user the daemon runs as,
+with mode `0600`, or the daemon refuses to start and names the file; use literal `NAME=value`
+records. The daemon reads it itself, and inherited environment variables (for example from a
+systemd `EnvironmentFile`) take precedence.
 
 The worker skips paused or actively syncing wikis and applies the registration's Git and network
 permission profile. A provider failure is reported in durable status and backs off for five minutes

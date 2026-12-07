@@ -40,6 +40,9 @@ vulcan-core = { path = "../vulcan-core", version = "0.4.0", default-features = f
 vulcan-secrets = { path = "../vulcan-secrets", version = "0.4.0" }
 vulcan-sync = { path = "../vulcan-sync", version = "0.4.0" }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", default-features = false, features = ["process", "std"] }
+
 [dev-dependencies]
 hedgesync-testserver.workspace = true
 ssh-key.workspace = true

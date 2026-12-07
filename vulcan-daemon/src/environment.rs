@@ -12,6 +12,8 @@ const MAX_DAEMON_ENV_BYTES: u64 = 64 * 1024;
 #[derive(Debug)]
 pub enum DaemonEnvironmentError {
     Invalid(PathBuf, String),
+    /// The file exists but could not be read.
+    Read(PathBuf, std::io::Error),
     Io(std::io::Error),
 }
 
@@ -25,6 +27,12 @@ impl Display for DaemonEnvironmentError {
                     path.display()
                 )
             }
+            Self::Read(path, error) => write!(
+                formatter,
+                "cannot read daemon environment at {}: {error}; it must be a regular file owned \
+                 by the user the daemon runs as, with mode 0600",
+                path.display()
+            ),
             Self::Io(error) => Display::fmt(error, formatter),
         }
     }
@@ -62,7 +70,7 @@ fn read_environment_file(path: &Path) -> Result<Option<String>, DaemonEnvironmen
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(DaemonEnvironmentError::Read(path.to_path_buf(), error)),
     };
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err(DaemonEnvironmentError::Invalid(
@@ -77,7 +85,9 @@ fn read_environment_file(path: &Path) -> Result<Option<String>, DaemonEnvironmen
         ));
     }
     validate_owner_only(&metadata, path)?;
-    fs::read_to_string(path).map(Some).map_err(Into::into)
+    fs::read_to_string(path)
+        .map(Some)
+        .map_err(|error| DaemonEnvironmentError::Read(path.to_path_buf(), error))
 }
 
 fn parse_environment(
@@ -145,11 +155,25 @@ fn invalid_line(path: &Path, index: usize, detail: &str) -> DaemonEnvironmentErr
 
 #[cfg(unix)]
 fn validate_owner_only(metadata: &fs::Metadata, path: &Path) -> Result<(), DaemonEnvironmentError> {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let user = rustix::process::geteuid().as_raw();
+    if metadata.uid() != user {
+        return Err(DaemonEnvironmentError::Invalid(
+            path.to_path_buf(),
+            format!(
+                "file must be owned by the user the daemon runs as (uid {user}), not uid {}; \
+                 chown it and keep mode 0600",
+                metadata.uid()
+            ),
+        ));
+    }
     if metadata.permissions().mode() & 0o077 != 0 {
         return Err(DaemonEnvironmentError::Invalid(
             path.to_path_buf(),
-            "file must not be accessible by group or other users (use mode 0600)".to_string(),
+            format!(
+                "file must not be accessible by group or other users (mode {:04o}; use 0600)",
+                metadata.permissions().mode() & 0o7777
+            ),
         ));
     }
     Ok(())
@@ -228,6 +252,33 @@ mod tests {
             load_daemon_environment(temporary.path()),
             Err(DaemonEnvironmentError::Invalid(error_path, _)) if error_path == path
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn errors_name_the_file_and_what_it_must_be() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temporary = tempdir().expect("temporary directory");
+        let path = temporary.path().join(DAEMON_ENV_FILE);
+        fs::write(&path, "TOKEN=secret\n").expect("environment fixture");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("permissions");
+        let message = load_daemon_environment(temporary.path())
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains(&path.display().to_string()), "{message}");
+        assert!(message.contains("mode 0644; use 0600"), "{message}");
+
+        let error = DaemonEnvironmentError::Read(
+            path.clone(),
+            std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        )
+        .to_string();
+        assert!(error.contains(&path.display().to_string()), "{error}");
+        assert!(
+            error.contains("owned by the user the daemon runs as"),
+            "{error}"
+        );
     }
 
     #[cfg(unix)]
