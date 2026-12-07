@@ -1682,11 +1682,14 @@ mod tests {
                 supervisor.claim_next().unwrap()
             })
         };
-        // A third executor waits too: every registered executor is woken.
+        // A third executor waits too. It is woken with the others, but once
+        // mimir is claimed only the blocked grimoire job is left, so it may
+        // park again; its own shutdown signal releases it at the end.
+        let idle_stop = std::sync::Arc::new(crate::shutdown::ShutdownSignal::default());
         let idle = {
             let supervisor = std::sync::Arc::clone(&supervisor);
+            let stop = std::sync::Arc::clone(&idle_stop);
             std::thread::spawn(move || {
-                let stop = crate::shutdown::ShutdownSignal::default();
                 supervisor.wait_for_work(&stop).unwrap();
             })
         };
@@ -1706,6 +1709,7 @@ mod tests {
         let claimed = waiting.join().unwrap().expect("mimir runs beside grimoire");
         assert_eq!(claimed.job.job.wiki_id.as_deref(), Some("mimir"));
         // The second grimoire job waits for the stuck one: one job per vault.
+        idle_stop.cancel();
         idle.join().unwrap();
         assert!(supervisor.claim_next().unwrap().is_none());
     }
