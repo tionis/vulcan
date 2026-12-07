@@ -1,7 +1,7 @@
 //! `vulcan hub`: the vault's agent hub from the terminal.
 
 use std::io::Read as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use vulcan_app::hub::{
     fixed_grant_name, Hub, HubCaller, HubError, InboxPage, PostRequest, Priority, ThreadList,
@@ -198,6 +198,7 @@ fn run_post(
         resolve,
         reopen,
         refs,
+        attach,
         idempotency_key,
         file,
         dry_run,
@@ -215,6 +216,13 @@ fn run_post(
                 "give the post's body, or --file to read it",
             ))
         }
+    };
+    let files = read_attachments(attach)?;
+    let attachments = if *dry_run {
+        // Nothing is uploaded on a dry run, so the check leaves files out.
+        Vec::new()
+    } else {
+        upload_attachments(hub, &caller, &files, now)?
     };
     let request = PostRequest {
         to: to
@@ -237,12 +245,15 @@ fn run_post(
             None
         },
         refs: refs.clone(),
+        attachments,
         idempotency_key: idempotency_key.clone(),
     };
     if *dry_run {
         let plan = hub.check_post(&caller, &request, now).map_err(hub_error)?;
         if cli.output == OutputFormat::Json {
-            return print_json(&serde_json::json!({"dry_run": true, "post": plan}));
+            return print_json(
+                &serde_json::json!({"dry_run": true, "post": plan, "attachments": files.len()}),
+            );
         }
         if plan.replay {
             println!("Would return the earlier post with this idempotency key");
@@ -275,6 +286,41 @@ fn run_post(
         outcome.post.position
     );
     Ok(())
+}
+
+fn read_attachments(paths: &[PathBuf]) -> Result<Vec<(&PathBuf, Vec<u8>)>, CliError> {
+    paths
+        .iter()
+        .map(|path| {
+            std::fs::read(path)
+                .map(|bytes| (path, bytes))
+                .map_err(|error| {
+                    CliError::operation(format!("--attach {}: {error}", path.display()))
+                })
+        })
+        .collect()
+}
+
+/// Uploads each file and returns the references a post attaches.
+fn upload_attachments(
+    hub: &Hub,
+    caller: &HubCaller,
+    files: &[(&PathBuf, Vec<u8>)],
+    now: jiff::Timestamp,
+) -> Result<Vec<String>, CliError> {
+    files
+        .iter()
+        .map(|(path, bytes)| {
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned());
+            let media_type =
+                vulcan_app::hub::blobs::media_type_for_name(name.as_deref().unwrap_or_default());
+            hub.upload(caller, bytes, media_type, name.as_deref(), now)
+                .map(|descriptor| format!("sha256:{}", descriptor.sha256))
+                .map_err(hub_error)
+        })
+        .collect()
 }
 
 /// Who the CLI acts as: a declared person with `--as-human`, otherwise the

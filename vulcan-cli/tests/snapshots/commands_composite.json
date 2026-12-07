@@ -16113,6 +16113,17 @@
                 ]
               },
               {
+                "help": "Upload this file and attach it (repeatable)",
+                "id": "attach",
+                "long": "attach",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "PATH"
+                ]
+              },
+              {
                 "help": "Repeating a post with the same key and arguments returns the first post",
                 "id": "idempotency_key",
                 "long": "idempotency-key",

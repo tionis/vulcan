@@ -61,7 +61,7 @@ fn hub_tools_are_listed_only_with_a_hub_and_hub_access() {
     let names = |profile: &PermissionProfile| hub_tool_names(&paths, profile);
     assert_eq!(
         names(&PermissionProfile::writer()),
-        ["inbox", "post", "thread", "subscribe"]
+        ["inbox", "post", "thread", "subscribe", "upload"]
     );
     assert_eq!(
         names(&PermissionProfile::readonly()),
@@ -421,4 +421,54 @@ fn subscribing_to_a_topic_brings_its_posts_to_the_inbox() {
     assert_eq!(listed["subscriptions"].as_array().unwrap().len(), 1);
     let removed = call_ok(&paths, &writer, &bob, "subscribe", json!({"remove": id}));
     assert!(removed["subscriptions"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn uploaded_files_attach_to_posts() {
+    let (_temporary, paths) = vault(HUB);
+    let writer = PermissionProfile::writer();
+    let alice = client("01ALICE", "claude-code@normandy");
+    let text = call_ok(
+        &paths,
+        &writer,
+        &alice,
+        "upload",
+        json!({"content": "# Plan\n", "name": "plan.md", "type": "text/markdown"}),
+    );
+    assert_eq!(text["file"]["size"], 7);
+    let binary = call_ok(
+        &paths,
+        &writer,
+        &alice,
+        "upload",
+        json!({"content_base64": "AAEC"}),
+    );
+    assert_eq!(binary["file"]["type"], "application/octet-stream");
+    assert_eq!(binary["file"]["size"], 3);
+    let posted = call_ok(
+        &paths,
+        &writer,
+        &alice,
+        "post",
+        json!({
+            "to": "topic:coordination", "body": "See attached",
+            "attachments": [text["attach"], binary["attach"]],
+        }),
+    );
+    let attachments = posted["post"]["attachments"].as_array().unwrap();
+    assert_eq!(attachments.len(), 2);
+    assert_eq!(attachments[0]["name"], "plan.md");
+
+    let both = call_hub_tool(
+        &paths,
+        &writer,
+        "writer",
+        &alice,
+        "upload",
+        &args(&json!({"content": "a", "content_base64": "YQ=="})),
+    )
+    .unwrap();
+    assert!(both.is_err());
+    // Reading is not enough to upload.
+    assert!(!hub_tool_names(&paths, &PermissionProfile::readonly()).contains(&"upload".to_string()));
 }

@@ -89,7 +89,11 @@ function postCard(post, extra) {
       " · ", when(post.time), " · #", post.position),
     extra || null,
     el("div", { class: "body" }, post.body),
-    post.refs && post.refs.length ? el("div", { class: "meta" }, "refs: " + post.refs.join(", ")) : null);
+    post.refs && post.refs.length ? el("div", { class: "meta" }, "refs: " + post.refs.join(", ")) : null,
+    (post.attachments || []).map(file => el("div", { class: "meta" }, "📎 ",
+      el("a", { href: url("api/blobs/" + encodeURIComponent(file.sha256)), download: file.name || file.sha256 },
+        file.name || file.sha256.slice(0, 12)),
+      " · " + file.type + " · " + file.size + " bytes")));
 }
 function threadLink(id, title) { return el("a", { onclick: () => openThread(id) }, title || id); }
 

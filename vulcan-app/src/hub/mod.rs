@@ -8,6 +8,7 @@
 
 pub mod address;
 pub mod api;
+pub mod blobs;
 pub mod feed;
 pub mod index;
 #[cfg(feature = "web")]
@@ -31,6 +32,7 @@ use vulcan_core::{HubAccess, HubConfig, HubGrant, HubStoreBackend, SourceScope, 
 
 pub use address::Address;
 pub use api::{handle_hub_api, is_operator, HubApiRequest, HubApiResponse};
+pub use blobs::{BlobDescriptor, BlobStore, LocalBlobStore};
 pub use feed::{FeedEvent, FeedPage};
 pub use index::{HubIndex, IndexedPost, IndexedThread};
 pub use record::{format_time, Priority, Sender};
@@ -322,6 +324,9 @@ pub struct PostRequest {
     pub reply_to: Option<String>,
     pub resolve: Option<bool>,
     pub refs: Vec<String>,
+    /// Files from `upload`, by SHA-256 (`<hex>` or `sha256:<hex>`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
     pub idempotency_key: Option<String>,
 }
 
@@ -342,6 +347,8 @@ pub struct PostView {
     pub resolve: Option<bool>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<BlobDescriptor>,
     pub time: String,
 }
 
@@ -386,6 +393,7 @@ impl From<IndexedPost> for PostView {
             reply_to: post.reply_to,
             resolve: post.resolve,
             refs: post.refs,
+            attachments: post.attachments,
             time: post.time,
         }
     }
@@ -478,6 +486,7 @@ pub struct Hub {
     config: HubConfig,
     store: Arc<dyn HubStreamStore>,
     index: HubIndex,
+    blobs: Option<Arc<dyn BlobStore>>,
 }
 
 impl Hub {
@@ -506,7 +515,15 @@ impl Hub {
             config.clone(),
             store,
             HubIndex::at(directory.join("index.sqlite")),
-        ))
+        )
+        .with_blobs(Arc::new(LocalBlobStore::at(directory.join("blobs")))))
+    }
+
+    /// The same hub with files kept in `blobs`.
+    #[must_use]
+    pub fn with_blobs(mut self, blobs: Arc<dyn BlobStore>) -> Self {
+        self.blobs = Some(blobs);
+        self
     }
 
     /// A hub over an explicit store and index (tests, adapters).
@@ -516,6 +533,7 @@ impl Hub {
             config,
             store,
             index,
+            blobs: None,
         }
     }
 
@@ -776,6 +794,7 @@ impl Hub {
             resolve: request.resolve,
             participants,
             refs: request.refs.clone(),
+            attachments: self.resolve_attachments(&request.attachments)?,
             idempotency_key: request.idempotency_key.clone(),
             request_digest: request.idempotency_key.as_ref().map(|_| digest.clone()),
             reaches_human,
@@ -789,6 +808,65 @@ impl Hub {
             thread_id,
             data: Box::new(data),
         })
+    }
+
+    /// Stores a file for posts to attach (the `upload` tool).
+    pub fn upload(
+        &self,
+        caller: &HubCaller,
+        bytes: &[u8],
+        media_type: &str,
+        name: Option<&str>,
+        now: jiff::Timestamp,
+    ) -> Result<BlobDescriptor, HubError> {
+        if caller.access.access < HubAccess::Post {
+            return Err(HubError::PermissionDenied(
+                "this connection may not upload to the hub (its hub access is not `post`)"
+                    .to_string(),
+            ));
+        }
+        blobs::check_upload(media_type, name, bytes.len())?;
+        self.blob_store()?.put(bytes, media_type, name, now)
+    }
+
+    /// A stored file's descriptor and bytes. Its hash is the capability:
+    /// whoever may read the hub and knows it may fetch it.
+    pub fn blob(
+        &self,
+        caller: &HubCaller,
+        sha256: &str,
+    ) -> Result<(BlobDescriptor, Vec<u8>), HubError> {
+        Self::require_read(caller)?;
+        let store = self.blob_store()?;
+        let missing = || HubError::NotFound(format!("no file `{sha256}` in this hub"));
+        let descriptor = store.describe(sha256)?.ok_or_else(missing)?;
+        let bytes = store.get(sha256)?.ok_or_else(missing)?;
+        Ok((descriptor, bytes))
+    }
+
+    fn blob_store(&self) -> Result<&dyn BlobStore, HubError> {
+        self.blobs
+            .as_deref()
+            .ok_or_else(|| HubError::Config("this hub has no blob store".to_string()))
+    }
+
+    fn resolve_attachments(&self, references: &[String]) -> Result<Vec<BlobDescriptor>, HubError> {
+        if references.is_empty() {
+            return Ok(Vec::new());
+        }
+        let store = self.blob_store()?;
+        references
+            .iter()
+            .map(|reference| {
+                let hash = blobs::attachment_hash(reference)?;
+                store.describe(hash)?.ok_or_else(|| {
+                    HubError::argument(
+                        "attachments",
+                        format!("no uploaded file `{hash}`; upload it first"),
+                    )
+                })
+            })
+            .collect()
     }
 
     pub fn inbox(
@@ -1500,6 +1578,12 @@ fn validate_post(request: &PostRequest) -> Result<(), HubError> {
                 "the body has {} bytes; a post may have at most {MAX_BODY_BYTES}",
                 request.body.len()
             ),
+        ));
+    }
+    if request.attachments.len() > blobs::MAX_ATTACHMENTS {
+        return Err(HubError::argument(
+            "attachments",
+            format!("at most {} attachments", blobs::MAX_ATTACHMENTS),
         ));
     }
     if request.refs.len() > MAX_REFS {

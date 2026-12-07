@@ -201,6 +201,9 @@ pub struct PostData {
     /// References such as `request:<id>`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<String>,
+    /// Files attached from the blob store.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<super::blobs::BlobDescriptor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
     /// Digest of the arguments an idempotency key was used with.

@@ -113,6 +113,23 @@
       },
       "description": "References such as `request:<id>`."
     },
+    "attachments": {
+      "type": "array",
+      "maxItems": 16,
+      "description": "Files from the blob store.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "size": { "type": "integer", "minimum": 1 },
+          "type": { "type": "string" },
+          "uploaded": { "type": "string", "format": "date-time" },
+          "name": { "type": "string" },
+          "url": { "type": "string" }
+        },
+        "required": ["sha256", "size", "type", "uploaded"]
+      }
+    },
     "idempotency_key": {
       "type": "string",
       "maxLength": 128

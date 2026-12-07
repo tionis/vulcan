@@ -6404,6 +6404,12 @@ pub enum HubCommand {
         )]
         refs: Vec<String>,
         #[arg(
+            long = "attach",
+            value_name = "PATH",
+            help = "Upload this file and attach it (repeatable)"
+        )]
+        attach: Vec<PathBuf>,
+        #[arg(
             long,
             help = "Repeating a post with the same key and arguments returns the first post"
         )]

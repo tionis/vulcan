@@ -9,8 +9,8 @@ use serde_json::{json, Value};
 use vulcan_core::VaultPaths;
 
 use super::{
-    Hub, HubCaller, HubError, PostRequest, Priority, SubscribeRequest, ThreadStateFilter,
-    DEFAULT_PAGE,
+    BlobDescriptor, Hub, HubCaller, HubError, PostRequest, Priority, SubscribeRequest,
+    ThreadStateFilter, DEFAULT_PAGE,
 };
 use crate::request_log::{LocalRequestLog, RequestQuery};
 
@@ -23,23 +23,32 @@ pub struct HubApiRequest<'a> {
     /// The raw query string.
     pub query: &'a str,
     pub body: &'a [u8],
+    /// The body's `Content-Type`, the default media type of an upload.
+    pub content_type: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct HubApiResponse {
     pub status: u16,
     pub body: Value,
+    /// A file to send as the response instead of `body`.
+    pub file: Option<Box<(BlobDescriptor, Vec<u8>)>>,
 }
 
 impl HubApiResponse {
     fn ok(body: Value) -> Self {
-        Self { status: 200, body }
+        Self {
+            status: 200,
+            body,
+            file: None,
+        }
     }
 
     fn error(status: u16, code: &str, message: impl Into<String>) -> Self {
         Self {
             status,
             body: json!({ "error": { "code": code, "message": message.into() } }),
+            file: None,
         }
     }
 
@@ -70,6 +79,7 @@ pub fn is_operator(config: &vulcan_core::HubConfig, human: &str) -> bool {
 /// Serves one API request for `caller` in the vault at `paths`. The request
 /// log is device-wide: only pass `request_log` for operators.
 #[must_use]
+#[allow(clippy::too_many_lines)] // one route table, read top to bottom
 pub fn handle_hub_api(
     paths: &VaultPaths,
     caller: &HubCaller,
@@ -151,6 +161,17 @@ pub fn handle_hub_api(
                 now,
             )
             .map(|page| to_value(&page)),
+        ("POST", "blobs") => return upload(&hub, caller, request, &query, now),
+        ("GET", blob) if blob.starts_with("blobs/") => {
+            return match hub.blob(caller, &blob["blobs/".len()..]) {
+                Ok(file) => HubApiResponse {
+                    status: 200,
+                    body: Value::Null,
+                    file: Some(Box::new(file)),
+                },
+                Err(error) => HubApiResponse::from_hub(&error),
+            };
+        }
         ("GET", requests_path)
             if requests_path == "requests" || requests_path.starts_with("requests/") =>
         {
@@ -159,7 +180,7 @@ pub fn handle_hub_api(
         (
             _,
             "me" | "topics" | "inbox" | "threads" | "post" | "subscriptions" | "subscribe" | "feed"
-            | "requests",
+            | "requests" | "blobs",
         ) => {
             return HubApiResponse::error(405, "method_not_allowed", "method not allowed");
         }
@@ -167,6 +188,26 @@ pub fn handle_hub_api(
     };
     match result {
         Ok(body) => HubApiResponse::ok(body),
+        Err(error) => HubApiResponse::from_hub(&error),
+    }
+}
+
+fn upload(
+    hub: &Hub,
+    caller: &HubCaller,
+    request: &HubApiRequest<'_>,
+    query: &Query,
+    now: jiff::Timestamp,
+) -> HubApiResponse {
+    let media_type = query
+        .get("type")
+        .or(request.content_type)
+        .unwrap_or("application/octet-stream");
+    match hub.upload(caller, request.body, media_type, query.get("name"), now) {
+        Ok(descriptor) => HubApiResponse::ok(json!({
+            "attach": format!("sha256:{}", descriptor.sha256),
+            "file": to_value(&descriptor),
+        })),
         Err(error) => HubApiResponse::from_hub(&error),
     }
 }
@@ -268,6 +309,8 @@ struct PostBody {
     #[serde(default)]
     refs: Vec<String>,
     #[serde(default)]
+    attachments: Vec<String>,
+    #[serde(default)]
     idempotency_key: Option<String>,
 }
 
@@ -291,6 +334,7 @@ impl PostBody {
             reply_to: self.reply_to,
             resolve: self.resolve,
             refs: self.refs,
+            attachments: self.attachments,
             idempotency_key: self.idempotency_key,
         })
     }
@@ -354,6 +398,7 @@ mod tests {
                 path,
                 query,
                 body: body.as_bytes(),
+                content_type: Some("application/json"),
             },
         )
     }
@@ -387,6 +432,46 @@ mod tests {
         assert_eq!(call(&paths, "POST", "post", "", "{").status, 400);
         assert_eq!(call(&paths, "GET", "requests", "", "").status, 403);
         assert_eq!(call(&paths, "GET", "unknown", "", "").status, 404);
+
+        // Files: upload, attach, fetch.
+        let uploaded = call(
+            &paths,
+            "POST",
+            "blobs",
+            "type=text/plain&name=a.txt",
+            "file body",
+        );
+        assert_eq!(uploaded.status, 200, "{}", uploaded.body);
+        let attach = uploaded.body["attach"].as_str().unwrap().to_string();
+        let posted = call(
+            &paths,
+            "POST",
+            "post",
+            "",
+            &format!(r#"{{"thread":"{thread}","body":"See file","attachments":["{attach}"]}}"#),
+        );
+        assert_eq!(posted.status, 200, "{}", posted.body);
+        assert_eq!(posted.body["post"]["attachments"][0]["name"], "a.txt");
+        let hash = &attach["sha256:".len()..];
+        let fetched = call(&paths, "GET", &format!("blobs/{hash}"), "", "");
+        let (descriptor, bytes) = *fetched.file.unwrap();
+        assert_eq!(bytes, b"file body");
+        assert_eq!(descriptor.media_type, "text/plain");
+        assert_eq!(
+            call(&paths, "GET", &format!("blobs/{}", "0".repeat(64)), "", "").status,
+            404
+        );
+        let missing = call(
+            &paths,
+            "POST",
+            "post",
+            "",
+            &format!(
+                r#"{{"thread":"{thread}","body":"x","attachments":["sha256:{}"]}}"#,
+                "0".repeat(64)
+            ),
+        );
+        assert_eq!(missing.status, 400);
     }
 
     #[test]

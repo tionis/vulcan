@@ -19,7 +19,7 @@ use crate::mcp_authority::McpClientAttribution;
 use crate::mcp_catalog::McpToolAnnotations;
 use crate::mcp_protocol::{McpMethodError, McpToolErrorCode};
 
-pub const HUB_TOOL_NAMES: &[&str] = &["inbox", "post", "thread", "subscribe"];
+pub const HUB_TOOL_NAMES: &[&str] = &["inbox", "post", "thread", "subscribe", "upload"];
 
 /// The `_meta` key carrying the unread count on every tool result.
 pub const HUB_META_KEY: &str = "vulcan/hub";
@@ -92,6 +92,20 @@ const HUB_TOOLS: &[HubTool] = &[
         },
         input_schema: subscribe_input_schema,
         output_schema: subscribe_output_schema,
+    },
+    HubTool {
+        name: "upload",
+        title: "Upload File to Hub",
+        description: "Store a file in the hub (text as `content`, binary as `content_base64`) and get its SHA-256; pass that in a post's `attachments` to attach it. The same bytes are stored once.",
+        access: HubAccess::Post,
+        annotations: McpToolAnnotations {
+            read_only_hint: false,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        },
+        input_schema: upload_input_schema,
+        output_schema: upload_output_schema,
     },
 ];
 
@@ -268,6 +282,25 @@ fn call(
             let mut value = to_value(&hub.subscribe(&caller, &request, now).map_err(hub_error)?)?;
             value["unread"] = json!(hub.unread(&caller, now).map_err(hub_error)?);
             value
+        }
+        "upload" => {
+            let args: UploadArgs = parse(arguments)?;
+            let caller = hub_caller(profile, client, args.session.clone());
+            let bytes = args.bytes()?;
+            let descriptor = hub
+                .upload(
+                    &caller,
+                    &bytes,
+                    &args.media_type(),
+                    args.name.as_deref(),
+                    now,
+                )
+                .map_err(hub_error)?;
+            json!({
+                "file": to_value(&descriptor)?,
+                "attach": format!("sha256:{}", descriptor.sha256),
+                "unread": hub.unread(&caller, now).map_err(hub_error)?,
+            })
         }
         _ => unreachable!("hub tools are matched by name"),
     };
@@ -540,9 +573,59 @@ struct PostArgs {
     #[serde(default)]
     refs: Vec<String>,
     #[serde(default)]
+    attachments: Vec<String>,
+    #[serde(default)]
     session: Option<String>,
     #[serde(default)]
     idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UploadArgs {
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    content_base64: Option<String>,
+    #[serde(default, rename = "type")]
+    media_type: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    session: Option<String>,
+}
+
+impl UploadArgs {
+    fn bytes(&self) -> Result<Vec<u8>, McpMethodError> {
+        use base64::Engine as _;
+        match (&self.content, &self.content_base64) {
+            (Some(text), None) => Ok(text.as_bytes().to_vec()),
+            (None, Some(encoded)) => base64::engine::general_purpose::STANDARD
+                .decode(encoded.trim())
+                .map_err(|error| {
+                    McpMethodError::invalid_argument(
+                        format!("content_base64 is not base64: {error}"),
+                        Some("content_base64".to_string()),
+                    )
+                }),
+            _ => Err(McpMethodError::invalid_argument(
+                "give the file as `content` (text) or `content_base64` (binary), one of them",
+                Some("content".to_string()),
+            )),
+        }
+    }
+
+    /// The media type given, else text for `content` and bytes for
+    /// `content_base64`.
+    fn media_type(&self) -> String {
+        self.media_type.clone().unwrap_or_else(|| {
+            if self.content.is_some() {
+                "text/plain; charset=utf-8".to_string()
+            } else {
+                "application/octet-stream".to_string()
+            }
+        })
+    }
 }
 
 impl PostArgs {
@@ -566,6 +649,7 @@ impl PostArgs {
             reply_to: self.reply_to,
             resolve: self.resolve,
             refs: self.refs,
+            attachments: self.attachments,
             idempotency_key: self.idempotency_key,
         })
     }
@@ -634,6 +718,7 @@ fn post_input_schema() -> Value {
             "reply_to": { "type": "string", "description": "A post id in the same thread." },
             "resolve": { "type": "boolean", "description": "true resolves the thread, false reopens it." },
             "refs": { "type": "array", "items": { "type": "string" }, "maxItems": 16, "description": "References such as `request:<id>`." },
+            "attachments": { "type": "array", "items": { "type": "string" }, "maxItems": crate::hub::blobs::MAX_ATTACHMENTS, "description": "Files from `upload`, by `sha256:<hex>`." },
             "session": session_schema(),
             "idempotency_key": { "type": "string", "maxLength": 128, "description": "Repeating a post with the same key and arguments returns the first post." }
         },
@@ -687,6 +772,7 @@ fn post_schema() -> Value {
             "reply_to": { "type": "string" },
             "resolve": { "type": "boolean" },
             "refs": { "type": "array", "items": { "type": "string" } },
+            "attachments": { "type": "array", "items": file_schema() },
             "time": { "type": "string" },
             "thread_title": { "type": "string" },
             "topic": { "type": "string" },
@@ -766,6 +852,47 @@ fn inbox_output_schema() -> Value {
             }
         },
         "required": ["items", "position", "next_position", "has_more", "unread", "topics"]
+    })
+}
+
+fn file_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "sha256": { "type": "string" },
+            "size": { "type": "integer" },
+            "type": { "type": "string" },
+            "uploaded": { "type": "string" },
+            "name": { "type": "string" },
+            "url": { "type": "string" }
+        },
+        "required": ["sha256", "size", "type", "uploaded"]
+    })
+}
+
+fn upload_input_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "content": { "type": "string", "description": "The file as text (UTF-8)." },
+            "content_base64": { "type": "string", "description": "The file as base64, for binary files." },
+            "type": { "type": "string", "description": "Media type (default `text/plain; charset=utf-8` for content, `application/octet-stream` for base64)." },
+            "name": { "type": "string", "description": "A file name, without slashes." },
+            "session": session_schema()
+        },
+        "additionalProperties": false
+    })
+}
+
+fn upload_output_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "file": file_schema(),
+            "attach": { "type": "string", "description": "The value to put in a post's `attachments`." },
+            "unread": { "type": "integer" }
+        },
+        "required": ["file", "attach", "unread"]
     })
 }
 

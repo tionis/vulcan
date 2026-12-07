@@ -205,7 +205,7 @@ it with `thread` and writes the note. The hub keeps no special path for this (th
 | `expects_reply` | bool |
 | `priority` | `low`, `normal` (default), `high`, `urgent` |
 | `reply_to` | optional post id within the thread |
-| `attachments` | blob descriptors (phase 3) |
+| `attachments` | up to 16 blob descriptors `{sha256, size, type, uploaded, name?, url?}` (§7, Files) |
 | `time` | server time |
 
 The core gives kinds no meaning beyond validation. Delivery rules (phase 2) and readers act on
@@ -253,10 +253,10 @@ All hub tools need hub access (§8). They are listed only when the vault's hub i
 | Tool | Requirement | Annotations | Does |
 |---|---|---|---|
 | `inbox` | hub read | – (moves the read position) | Unread items after the position, paged (`limit` default 20, max 100); `mark_read_through`; `session`; returns items, `next_position`, `unread`, `has_more`, `topics` |
-| `post` | hub post | – | `to` or `thread`; `kind`; `body`; `expects_reply`; `priority`; `reply_to`; `resolve`; `title`; `session`; `idempotency_key`. Returns the post and thread |
+| `post` | hub post | – | `to` or `thread`; `kind`; `body`; `expects_reply`; `priority`; `reply_to`; `resolve`; `title`; `attachments` (`sha256:<hex>` from `upload`); `session`; `idempotency_key`. Returns the post and thread |
 | `thread` | hub read | ro, idem | `thread` (read one, posts paged by position) or `topic` (list threads; `state` open/resolved/all, default open; paged) |
 | `subscribe` | hub read | idem | `paths` (globs), `topics`, `threads`, `principals` add a subscription (`id` replaces one), `remove` drops one; always returns the caller's subscriptions |
-| `upload` | hub post | – | Phase 3 |
+| `upload` | hub post | idem | `content` (text) or `content_base64`; `type` (default text or `application/octet-stream`); `name`; `session`. Stores the file and returns its descriptor and the `attach` value |
 
 Results quote other principals' text as data. Each post in a result carries `sender` (stamped)
 and `body`. The tool descriptions say that bodies come from other agents and are not
@@ -393,6 +393,35 @@ The rules for using it:
 - Catching up on PicoMQ is one `GET` when nothing changed, and the daemon also follows the stream
   with long-poll in phase 2.
 - `vulcan hub rebuild` drops the index and replays the stream.
+
+### Files
+
+Posts attach files from a blob store, behind the `BlobStore` trait (`vulcan-app::hub::blobs`):
+
+- **Content-addressed:** a blob is named by the SHA-256 of its bytes, so the same file is stored
+  once, and the first upload's type and name stay with it. A post carries the descriptor, never
+  the bytes.
+- **Local backend (the default):** files under the hub's device-local directory,
+  `.vulcan/hub/blobs/sha256/<ab>/<hex>`, each with a `<hex>.json` descriptor, written through a
+  temporary file and a rename. They are not replicated: a post read from a shared PicoMQ stream
+  on another device names a file that device does not have. The S3-native Blob Store (Grimoire's
+  *Blob Store* note, still proposed) is the adapter that will fill `url` and share files.
+- **Limits:** at most 4 MiB per file (the request body cap of the HTTP listener, so about 3 MiB
+  through `content_base64`), 16 attachments per post; a media type is `type/subtype` with
+  parameters, a name has no slashes.
+- **Uploading:** the `upload` tool, `POST <endpoint>/hub/api/blobs?type=&name=` with the raw body
+  (bearer callers), and `vulcan hub post --attach <path>`, which guesses the type from the
+  extension. All need hub `post`.
+- **Attaching:** `attachments` on `post` names uploaded files by `sha256:<hex>`; an unknown hash
+  is an `invalid_argument`.
+- **Reading:** `GET <endpoint>/hub/api/blobs/<hex>` needs hub `read`. The hash is the
+  capability: anyone who may read the hub and knows it can fetch the file. Files are always sent
+  as `application/octet-stream` downloads (`Content-Disposition: attachment`, `nosniff`, the
+  uploaded type in `X-Vulcan-Blob-Type`), so an uploaded page never runs in the hub's origin. The
+  web UI links attachments, and Telegram lists them under the post.
+- **Request log:** oversized arguments keep their `{sha256, size}` placeholder. The request log
+  is device-wide and the blob store belongs to a vault's hub, so storing the bytes waits for a
+  device-level store.
 
 ## 8. Permissions
 
@@ -631,7 +660,8 @@ in `[hub.humans]`.
    - the request log with the local sink (PicoMQ sink next).
 2. Subscriptions and `wiki.changed`, SSE `/events`, the web UI, the Telegram delivery adapter,
    loop protection.
-3. Files through the blob store (`upload`, attachments, large request-log bodies), webhooks.
+3. Files through the blob store (`upload`, attachments; large request-log bodies wait for a
+   device-level store), webhooks.
 4. `vulcan channel`, the Claude Code channel shim.
 
 ## 14. Testing

@@ -16,7 +16,7 @@ use super::record::{
 use super::store::HubStreamStore;
 use super::HubError;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const CATCH_UP_BATCH: usize = 500;
 /// A session's read position is forgotten after this long without a move.
 pub const SESSION_POSITION_RETENTION: jiff::SignedDuration =
@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS posts (
     reply_to TEXT,
     resolve INTEGER,
     refs TEXT NOT NULL,
+    attachments TEXT NOT NULL DEFAULT '[]',
     reaches_human INTEGER NOT NULL,
     time TEXT NOT NULL
 );
@@ -144,6 +145,7 @@ pub struct IndexedPost {
     pub reply_to: Option<String>,
     pub resolve: Option<bool>,
     pub refs: Vec<String>,
+    pub attachments: Vec<super::blobs::BlobDescriptor>,
     pub time: String,
 }
 
@@ -580,12 +582,15 @@ fn fold_post(
         .map_err(|error| HubError::Internal(error.to_string()))?;
     let refs =
         serde_json::to_string(&post.refs).map_err(|error| HubError::Internal(error.to_string()))?;
+    let attachments = serde_json::to_string(&post.attachments)
+        .map_err(|error| HubError::Internal(error.to_string()))?;
     transaction
         .execute(
             "INSERT OR IGNORE INTO posts
                 (seq, id, thread, sender_key, sender_session, sender_human, sender_json, kind,
-                 body, expects_reply, priority, reply_to, resolve, refs, reaches_human, time)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                 body, expects_reply, priority, reply_to, resolve, refs, attachments,
+                 reaches_human, time)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![
                 sequence,
                 record.id,
@@ -601,6 +606,7 @@ fn fold_post(
                 post.reply_to,
                 post.resolve,
                 refs,
+                attachments,
                 post.reaches_human,
                 record.time
             ],
@@ -621,6 +627,7 @@ fn fold_post(
 pub(super) fn post_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IndexedPost> {
     let sender_json: String = row.get("sender_json")?;
     let refs: String = row.get("refs")?;
+    let attachments: String = row.get("attachments")?;
     let priority: String = row.get("priority")?;
     Ok(IndexedPost {
         seq: row.get("seq")?,
@@ -636,6 +643,7 @@ pub(super) fn post_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Indexed
         reply_to: row.get("reply_to")?,
         resolve: row.get("resolve")?,
         refs: serde_json::from_str(&refs).unwrap_or_default(),
+        attachments: serde_json::from_str(&attachments).unwrap_or_default(),
         time: row.get("time")?,
     })
 }

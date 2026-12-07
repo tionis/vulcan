@@ -9113,7 +9113,8 @@ for its *Blob Store* note.
 
 ### 9.45.3 Files and webhooks (phase 3)
 
-- [ ] `upload` and attachments through the blob store; large request-log bodies by hash
+- [x] `upload` and attachments through the blob store (local content-addressed backend, `BlobStore` trait for the S3 Blob Store, HTTP `blobs` routes, `hub post --attach`)
+- [ ] Large request-log bodies by hash: waits for a device-level blob store (the hub's store is per vault)
 - [ ] Webhook delivery
 
 ### 9.45.4 Claude Code channel shim (phase 4)

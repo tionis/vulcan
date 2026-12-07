@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use base64::prelude::{Engine as _, BASE64_URL_SAFE_NO_PAD};
 
-use vulcan_app::hub::{handle_hub_api, HubApiRequest, HubCaller};
+use vulcan_app::hub::{handle_hub_api, HubApiRequest, HubApiResponse, HubCaller};
 use vulcan_app::request_log::LocalRequestLog;
 use vulcan_core::VaultPaths;
 
@@ -499,6 +499,7 @@ fn hub_web_api<C: McpRequestCore>(
         path,
         query: &request.query,
         body: &request.body,
+        content_type: request.headers.get("content-type").map(String::as_str),
     };
     if let Some((subject, human)) = web_human(context, request, &paths) {
         let Some(human) = human else {
@@ -550,7 +551,7 @@ fn hub_web_api<C: McpRequestCore>(
                 object.insert("sign_in".into(), sign_in_available(context).into());
             }
         }
-        return json_response(response.status, &body);
+        return api_response(HubApiResponse { body, ..response });
     }
     let authority = match authenticate_mcp_http_request(context, request) {
         Ok(authority) => authority,
@@ -573,12 +574,46 @@ fn hub_web_api<C: McpRequestCore>(
         .find(|(key, _)| key == "session")
         .map(|(_, value)| value.into_owned());
     match core.hub_api(session.as_deref(), &api_request) {
-        Some(response) => json_response(response.status, &response.body),
+        Some(response) => api_response(response),
         None => json_error(404, "not_found", "this connection has no hub API"),
     }
 }
 
 /// The connection grants of this named remote's vault, with their state.
+/// An API response over HTTP. Files are always downloads of opaque bytes,
+/// so an uploaded page or script never runs in the hub's origin.
+fn api_response(response: HubApiResponse) -> McpHttpResponse {
+    let Some(file) = response.file else {
+        return json_response(response.status, &response.body);
+    };
+    let (descriptor, bytes) = *file;
+    let name = descriptor
+        .name
+        .as_deref()
+        .unwrap_or(&descriptor.sha256)
+        .replace(
+            |character: char| !character.is_ascii_alphanumeric() && !".-_".contains(character),
+            "_",
+        );
+    McpHttpResponse {
+        status: 200,
+        content_type: Some("application/octet-stream"),
+        body: bytes,
+        extra_headers: vec![
+            (
+                "Content-Disposition".to_string(),
+                format!("attachment; filename=\"{name}\""),
+            ),
+            ("X-Content-Type-Options".to_string(), "nosniff".to_string()),
+            ("X-Vulcan-Blob-Type".to_string(), descriptor.media_type),
+            (
+                "Cache-Control".to_string(),
+                "private, max-age=31536000, immutable".to_string(),
+            ),
+        ],
+    }
+}
+
 fn web_grants<C: McpRequestCore>(
     context: &McpHttpDriver<'_, C>,
     vault: Option<&str>,

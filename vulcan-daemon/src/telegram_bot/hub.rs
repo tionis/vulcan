@@ -4,6 +4,8 @@
 //! lists `telegram`; replying to a delivered post posts the reply in its
 //! thread as `human:<name>` via `telegram@<device>`.
 
+use std::fmt::Write as _;
+
 use vulcan_app::chat::ChatReplyTarget;
 use vulcan_app::hub::{FeedEvent, Hub, HubCaller, PostRequest};
 use vulcan_core::{load_vault_config, HubAccess, HubGrant, VaultPaths};
@@ -226,6 +228,15 @@ fn hub_message_text(vault: &str, event: &FeedEvent) -> String {
         .is_some_and(|full| full.chars().count() > HUB_BODY_CHARS)
     {
         body.push('…');
+    }
+    for file in data["attachments"].as_array().into_iter().flatten() {
+        let _ = write!(
+            body,
+            "\n📎 {} ({}, {} bytes)",
+            file["name"].as_str().unwrap_or("file"),
+            file["type"].as_str().unwrap_or_default(),
+            file["size"].as_u64().unwrap_or_default()
+        );
     }
     let kind = data["kind"].as_str().unwrap_or("message");
     let question = if data["expects_reply"].as_bool() == Some(true) {

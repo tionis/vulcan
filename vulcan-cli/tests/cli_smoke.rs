@@ -44378,6 +44378,21 @@ fn hub_cli_posts_reads_threads_and_acts_as_a_declared_human() {
     ]);
     assert_eq!(asked["post"]["sender"]["display"], "cli@testbox");
     let thread = asked["thread"]["id"].as_str().unwrap().to_string();
+    fs::write(root.join("diff.patch"), "--- a\n+++ b\n").unwrap();
+    let attached = json(&[
+        "hub",
+        "post",
+        "--thread",
+        &thread,
+        "--attach",
+        root.join("diff.patch").to_str().unwrap(),
+        "The diff.",
+    ]);
+    assert_eq!(attached["post"]["attachments"][0]["name"], "diff.patch");
+    assert_eq!(
+        attached["post"]["attachments"][0]["type"],
+        "text/x-diff; charset=utf-8"
+    );
 
     // The owner answers at the terminal, as the person the hub declares.
     let inbox = json(&["hub", "inbox", "--as-human", "eric"]);
@@ -44408,7 +44423,7 @@ fn hub_cli_posts_reads_threads_and_acts_as_a_declared_human() {
     let mine = json(&["hub", "inbox"]);
     assert_eq!(mine["items"][0]["body"], "Yes.");
     let read = json(&["hub", "thread", &thread]);
-    assert_eq!(read["posts"].as_array().unwrap().len(), 2);
+    assert_eq!(read["posts"].as_array().unwrap().len(), 3);
 
     let rebuilt = json(&["hub", "rebuild"]);
     assert_eq!(rebuilt["rebuilt"], true);
@@ -44713,4 +44728,39 @@ fn mcp_http_hub_api_serves_the_page_and_bearer_callers() {
     assert!(status.starts_with("HTTP/1.1 403"), "{status}");
     let (status, _) = call("GET", "/mcp/hub/api/nope", Some("secret"), None);
     assert!(status.starts_with("HTTP/1.1 404"), "{status}");
+
+    // Files go up as raw bodies and come back as downloads.
+    let (status, uploaded) = call(
+        "POST",
+        "/mcp/hub/api/blobs?type=text/html&name=page.html",
+        Some("secret"),
+        Some("<script>alert(1)</script>"),
+    );
+    assert_eq!(status, "HTTP/1.1 200 OK", "{uploaded}");
+    let uploaded: Value = serde_json::from_str(uploaded.trim()).unwrap();
+    let hash = uploaded["file"]["sha256"].as_str().unwrap().to_string();
+    let mut stream = TcpStream::connect(&session.bind_addr).unwrap();
+    write!(
+        stream,
+        "GET /mcp/hub/api/blobs/{hash} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer secret\r\nConnection: close\r\n\r\n",
+        session.bind_addr
+    )
+    .unwrap();
+    let mut reader = BufReader::new(stream);
+    let (status, headers) = read_http_status_and_headers(&mut reader);
+    assert_eq!(status, "HTTP/1.1 200 OK");
+    let header = |name: &str| headers.get(name).cloned();
+    // An uploaded page is never served as a page.
+    assert_eq!(
+        header("content-type").as_deref(),
+        Some("application/octet-stream")
+    );
+    assert_eq!(header("x-content-type-options").as_deref(), Some("nosniff"));
+    assert_eq!(
+        header("content-disposition").as_deref(),
+        Some("attachment; filename=\"page.html\"")
+    );
+    let mut bytes = String::new();
+    reader.read_to_string(&mut bytes).unwrap();
+    assert_eq!(bytes, "<script>alert(1)</script>");
 }
