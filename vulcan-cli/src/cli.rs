@@ -6841,6 +6841,8 @@ pub enum McpRequestsCommand {
         #[arg(help = "Request id")]
         id: String,
     },
+    #[command(about = "Show how forwarding the request log to a stream is going")]
+    Status,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]

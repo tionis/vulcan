@@ -43,6 +43,9 @@ pub(crate) fn handle_mcp_command(cli: &Cli, command: &McpCommand) -> Result<(), 
             let log = vulcan_app::request_log::LocalRequestLog::at(
                 context.state_root.join("request-log"),
             );
+            if let Some(McpRequestsCommand::Status) = command {
+                return print_forward_status(cli, &log);
+            }
             if let Some(McpRequestsCommand::Show { id }) = command {
                 let record = log
                     .show(id)
@@ -88,6 +91,35 @@ pub(crate) fn handle_mcp_command(cli: &Cli, command: &McpCommand) -> Result<(), 
             Ok(())
         }
     }
+}
+
+fn print_forward_status(
+    cli: &Cli,
+    log: &vulcan_app::request_log::LocalRequestLog,
+) -> Result<(), CliError> {
+    let status = log.forward_status().map_err(CliError::operation)?;
+    if cli.output == OutputFormat::Json {
+        return print_json(&serde_json::json!({ "forwarding": status }));
+    }
+    let Some(status) = status else {
+        println!("The request log is not forwarded to a stream on this device ([request_log] in daemon.toml).");
+        return Ok(());
+    };
+    println!("Stream:        {}", status.stream);
+    println!("Since:         {}", status.started);
+    println!("Appended:      {}", status.appended);
+    println!("Failed:        {}", status.failed);
+    println!("Dropped:       {}", status.dropped);
+    if let Some(time) = &status.last_appended {
+        println!("Last appended: {time}");
+    }
+    if let Some(error) = &status.last_error {
+        println!(
+            "Last error:    {error} ({})",
+            status.last_error_time.as_deref().unwrap_or("-")
+        );
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_lines)]

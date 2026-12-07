@@ -157,6 +157,18 @@ impl LocalRequestLog {
         &self.directory
     }
 
+    /// What the forwarder last reported, when this device forwards its log
+    /// to a stream.
+    pub fn forward_status(&self) -> Result<Option<ForwardStatus>, String> {
+        match fs::read(self.directory.join(FORWARD_STATUS_FILE)) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map(Some)
+                .map_err(|error| error.to_string()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
     fn day_file(&self, time: &str) -> PathBuf {
         let day = time.get(..10).unwrap_or("unknown");
         self.directory.join(format!("{day}.jsonl"))
@@ -356,6 +368,44 @@ pub const TYPE_REQUEST_LOGGED: &str = "dev.tionis.vulcan.request.logged.v1";
 #[cfg(feature = "web")]
 const FORWARD_QUEUE: usize = 1024;
 
+/// Where the forwarder keeps its status, beside the day files.
+const FORWARD_STATUS_FILE: &str = "forward.json";
+
+/// How forwarding the log to a stream is going, as the forwarder last
+/// wrote it (`vulcan mcp requests status`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForwardStatus {
+    /// The stream's URL.
+    pub stream: String,
+    /// When the forwarder started.
+    pub started: String,
+    /// Records appended to the stream since it started.
+    pub appended: u64,
+    /// Records the stream refused or could not be reached for.
+    pub failed: u64,
+    /// Records left out because the queue was full.
+    pub dropped: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_appended: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error_time: Option<String>,
+}
+
+#[cfg(feature = "web")]
+fn write_forward_status(directory: &Path, status: &ForwardStatus) {
+    // Best effort: the status is a convenience, the local log is the record.
+    let _ = fs::create_dir_all(directory);
+    let path = directory.join(FORWARD_STATUS_FILE);
+    let temporary = directory.join(format!("{FORWARD_STATUS_FILE}.tmp"));
+    if let Ok(bytes) = serde_json::to_vec_pretty(status) {
+        if fs::write(&temporary, bytes).is_ok() {
+            let _ = fs::rename(&temporary, &path);
+        }
+    }
+}
+
 /// The local log plus a stream it forwards every record to, from a
 /// background thread so a slow or unreachable stream never delays a
 /// request. The local file stays the record of what this device served:
@@ -364,6 +414,7 @@ const FORWARD_QUEUE: usize = 1024;
 pub struct ForwardingRequestLog {
     local: LocalRequestLog,
     queue: std::sync::mpsc::SyncSender<RequestRecord>,
+    dropped: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 #[cfg(feature = "web")]
@@ -372,6 +423,16 @@ impl ForwardingRequestLog {
     pub fn start(local: LocalRequestLog, store: crate::hub::picomq::PicoMqStore) -> Self {
         use crate::hub::HubStreamStore as _;
         let (queue, records) = std::sync::mpsc::sync_channel::<RequestRecord>(FORWARD_QUEUE);
+        let dropped = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let dropped_count = std::sync::Arc::clone(&dropped);
+        let directory = local.directory().to_path_buf();
+        let now = || crate::hub::format_time(jiff::Timestamp::now());
+        let mut status = ForwardStatus {
+            stream: store.url().to_string(),
+            started: now(),
+            ..ForwardStatus::default()
+        };
+        write_forward_status(&directory, &status);
         std::thread::spawn(move || {
             for record in records {
                 let Ok(mut event) = crate::hub::record::HubRecord::new(
@@ -386,10 +447,26 @@ impl ForwardingRequestLog {
                 event.id.clone_from(&record.id);
                 event.source = "vulcan:request-log".to_string();
                 event.time.clone_from(&record.time);
-                let _ = store.append(&[event]);
+                match store.append(&[event]) {
+                    Ok(_) => {
+                        status.appended += 1;
+                        status.last_appended = Some(now());
+                    }
+                    Err(error) => {
+                        status.failed += 1;
+                        status.last_error = Some(error.to_string());
+                        status.last_error_time = Some(now());
+                    }
+                }
+                status.dropped = dropped_count.load(std::sync::atomic::Ordering::Relaxed);
+                write_forward_status(&directory, &status);
             }
         });
-        Self { local, queue }
+        Self {
+            local,
+            queue,
+            dropped,
+        }
     }
 }
 
@@ -397,7 +474,10 @@ impl ForwardingRequestLog {
 impl RequestLogSink for ForwardingRequestLog {
     fn record(&self, record: &RequestRecord) -> Result<(), String> {
         self.local.record(record)?;
-        let _ = self.queue.try_send(record.clone());
+        if self.queue.try_send(record.clone()).is_err() {
+            self.dropped
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         Ok(())
     }
 }
@@ -582,6 +662,21 @@ mod tests {
                 assert_eq!(event["type"], TYPE_REQUEST_LOGGED);
                 assert_eq!(event["id"], "01KBX6Z9Y8X7W6V5T4S3R2Q1P0");
                 assert_eq!(event["data"]["tool"], "note_get");
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "never forwarded");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // The forwarder reports how it went.
+        loop {
+            let status = local.forward_status().unwrap().unwrap();
+            assert!(
+                status.stream.ends_with("/vulcan/daemons/box/requests"),
+                "{status:?}"
+            );
+            if status.appended == 1 {
+                assert_eq!(status.failed, 0);
+                assert!(status.last_appended.is_some());
                 break;
             }
             assert!(std::time::Instant::now() < deadline, "never forwarded");

@@ -44520,6 +44520,8 @@ fn mcp_requests_lists_what_the_stdio_server_served() {
     assert_eq!(failures.as_array().unwrap().len(), 1);
     let id = all[0]["id"].as_str().unwrap();
     assert_eq!(requests(&["show", id])["arguments"]["note"], "Missing");
+    // Without [request_log] nothing is forwarded.
+    assert_eq!(requests(&["status"])["forwarding"], Value::Null);
 }
 
 #[test]

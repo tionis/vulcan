@@ -499,7 +499,9 @@ Size and sinks:
     token_env = "VULCAN_PICOMQ_TOKEN"
     ```
 
-    A broken setting falls back to the local files with a warning.
+    A broken setting falls back to the local files with a warning. The forwarder appends from a
+    background thread and keeps its counts (appended, failed, dropped, the last error) in
+    `forward.json` beside the day files; `vulcan mcp requests status` shows them.
 - **Readers:** operators (web UI, phase 2) and the device's CLI
   (`vulcan mcp requests [--grant] [--tool] [--outcome] [--since]`, `vulcan mcp requests show <id>`).
 - **Feedback links:** a post may cite request ids (`refs: ["request:<id>"]`), and the web UI

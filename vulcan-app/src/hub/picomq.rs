@@ -35,6 +35,12 @@ pub struct PicoMqStore {
 }
 
 impl PicoMqStore {
+    /// The stream's URL (it holds no credential).
+    #[must_use]
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
     pub fn from_config(config: &HubStoreConfig) -> Result<Self, HubError> {
         let missing = |key: &str| {
             HubError::Config(format!(
