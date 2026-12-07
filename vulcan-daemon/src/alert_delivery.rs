@@ -1667,6 +1667,7 @@ mod tests {
                 token_env: None,
                 secret_env: secret_env.map(str::to_string),
                 events: vec![NotificationEvent::Sync],
+                hub_human: None,
             },
             event,
             &client,
@@ -1962,6 +1963,7 @@ mod tests {
             token_env: None,
             secret_env: None,
             events: vec![NotificationEvent::Sync],
+            hub_human: None,
         });
         let command = DeliverySink::Command(DaemonCommandNotificationConfig {
             name: "local".to_string(),
@@ -2031,6 +2033,7 @@ mod tests {
                 token_env: Some("SECRET_TOKEN".to_string()),
                 secret_env: None,
                 events: vec![NotificationEvent::Sync],
+                hub_human: None,
             }],
             commands: Vec::new(),
             ..DaemonNotificationConfig::default()
@@ -2317,6 +2320,7 @@ mod tests {
                 token_env: None,
                 secret_env: None,
                 events,
+                hub_human: None,
             })
         };
         let routes_only = webhook(vec![NotificationEvent::IntegrationRouteFailed]);

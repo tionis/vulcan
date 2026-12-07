@@ -768,6 +768,20 @@ fn daemon_worker_registrations(
         context, config, runtime, scheduler,
     )?);
 
+    let hub_definition = worker_definition(
+        "worker.hub-delivery",
+        crate::hub_delivery::hub_webhooks(&config.notifications.webhooks),
+        false,
+        &[],
+        optional_worker_restart(),
+    )?;
+    let hub_registry = context.registry.clone();
+    let hub_state_root = context.state_root.clone();
+    registrations.push(ServiceRegistration::new(hub_definition, move |service| {
+        service.ready()?;
+        crate::hub_delivery::run_hub_delivery(&hub_registry, &hub_state_root, service.stop())
+    }));
+
     Ok(registrations)
 }
 
@@ -996,6 +1010,7 @@ fn graceful_shutdown_services() -> Result<BTreeSet<ServiceId>, DaemonProcessErro
         "worker.sync-trigger",
         "worker.conflict",
         "worker.telegram-bot",
+        "worker.hub-delivery",
     ]
     .into_iter()
     .map(service_id)
@@ -2142,7 +2157,7 @@ mod tests {
         });
 
         let status = wait_until_running(&context, &result_receiver);
-        assert_eq!(status.services.len(), 8);
+        assert_eq!(status.services.len(), 9);
         assert!(status.services.iter().any(|service| {
             service.id.as_str() == "listener.test-ingress"
                 && service.state == crate::host::ServiceLifecycleState::Ready
@@ -2404,7 +2419,7 @@ mod tests {
         let status = wait_until_running(&context, &result_receiver);
         assert_eq!(status.registered_wikis.len(), 1);
         assert_eq!(status.wiki_statuses.len(), 1);
-        assert_eq!(status.services.len(), 7);
+        assert_eq!(status.services.len(), 8);
         assert!(status.services.iter().any(|service| {
             service.id.as_str() == "worker.telegram-bot"
                 && service.state == crate::host::ServiceLifecycleState::Disabled

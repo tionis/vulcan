@@ -1,7 +1,7 @@
 ---
 name: configuration-and-permissions
 description: Configure Vulcan safely, manage device-local wiki registrations and groups, inspect settings, manage permission profiles, schedule vault jobs, and understand trust boundaries. Use when the user asks about registered vaults, daemon.toml, setting up a device (`daemon plan`/`apply`), config, permissions, profiles, access control, sandboxing, trust, scheduled or recurring jobs, the Telegram chat bot, setup, or why a command/tool is denied.
-version: 47
+version: 48
 tools:
   - config_get
   - config_get
@@ -53,7 +53,9 @@ permission profiles, or diagnoses permission and trust failures.
     current retained terminal job into the durable alert ledger once; successful delivery prevents
     repeat alerts on later restarts.
 18. Add remote alerts with `daemon config set-notification-webhook <name> --url <url>
-    --format json|ntfy [--token-env <name>] [--secret-env <name>] [--event <kind>]... --dry-run`,
+    --format json|ntfy [--token-env <name>] [--secret-env <name>] [--event <kind>]... [--hub-human <name>] --dry-run`
+    (`--hub-human` delivers that agent-hub person's posts in vaults whose person lists
+    `webhook:<sink name>` in `delivery`),
     or an absolute shell-free local bridge with
     `set-notification-command <name> --program <path> [--arg <literal>]... [--event <kind>]... --dry-run`.
     Sinks get sync alerts by default; `--event integration_route_completed` and

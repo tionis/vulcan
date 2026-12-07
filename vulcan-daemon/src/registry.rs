@@ -490,6 +490,11 @@ pub struct DaemonWebhookNotificationConfig {
         skip_serializing_if = "is_default_notification_events"
     )]
     pub events: Vec<NotificationEvent>,
+    /// With the `hub` event: the agent-hub person (`[hub.humans.<name>]`)
+    /// whose push feed this sink receives, in vaults whose person lists
+    /// `webhook:<sink name>` among its deliveries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_human: Option<String>,
 }
 
 /// An event kind a webhook or command sink can receive.
@@ -502,6 +507,8 @@ pub enum NotificationEvent {
     IntegrationRouteCompleted,
     /// A live integration route run that failed or was interrupted.
     IntegrationRouteFailed,
+    /// Agent-hub posts and subscribed changes for the sink's `hub_human`.
+    Hub,
 }
 
 impl NotificationEvent {
@@ -511,6 +518,7 @@ impl NotificationEvent {
             Self::Sync => "sync",
             Self::IntegrationRouteCompleted => "integration_route_completed",
             Self::IntegrationRouteFailed => "integration_route_failed",
+            Self::Hub => "hub",
         }
     }
 }
@@ -2209,6 +2217,23 @@ fn validate_webhook(webhook: &DaemonWebhookNotificationConfig) -> Result<(), Reg
     if let Some(name) = &webhook.secret_env {
         validate_environment_name(name, "notification signing secret")?;
     }
+    let hub = webhook.events.contains(&NotificationEvent::Hub);
+    match (&webhook.hub_human, hub) {
+        (Some(human), true) if vulcan_core::valid_hub_name(human) => {}
+        (None, false) => {}
+        (Some(human), true) => {
+            return Err(RegistryError::InvalidDaemonSetting(format!(
+                "notification webhook `{}` names hub person `{human}`, which is not a valid name",
+                webhook.name
+            )))
+        }
+        _ => {
+            return Err(RegistryError::InvalidDaemonSetting(format!(
+                "notification webhook `{}` needs both the `hub` event and `hub_human`, or neither",
+                webhook.name
+            )))
+        }
+    }
     validate_notification_events(&webhook.name, &webhook.events)
 }
 
@@ -2228,6 +2253,12 @@ fn validate_notification_events(
 fn validate_notification_command(
     command: &DaemonCommandNotificationConfig,
 ) -> Result<(), RegistryError> {
+    if command.events.contains(&NotificationEvent::Hub) {
+        return Err(RegistryError::InvalidDaemonSetting(format!(
+            "notification command `{}` cannot receive hub events; use a webhook",
+            command.name
+        )));
+    }
     validate_notification_name(&command.name)?;
     if !command.program.is_absolute() {
         return Err(RegistryError::InvalidDaemonSetting(format!(
@@ -3678,6 +3709,7 @@ profile = "files_only"
             token_env: Some("VULCAN_NTFY_TOKEN".to_string()),
             secret_env: None,
             events: vec![NotificationEvent::Sync],
+            hub_human: None,
         };
         let configured = registry
             .set_notification_webhook(webhook.clone(), false)
@@ -3704,6 +3736,49 @@ profile = "files_only"
     }
 
     #[test]
+    fn hub_webhooks_need_the_hub_event_and_a_person_together() {
+        let temporary = tempdir().expect("temporary directory");
+        let registry = WikiRegistry::at(temporary.path().join("daemon.toml"));
+        let webhook =
+            |events: Vec<NotificationEvent>, human: Option<&str>| DaemonWebhookNotificationConfig {
+                name: "phone".to_string(),
+                url: "https://ntfy.example.test/eric".to_string(),
+                format: DaemonWebhookFormat::Ntfy,
+                token_env: None,
+                secret_env: None,
+                events,
+                hub_human: human.map(str::to_string),
+            };
+        let configured = registry
+            .set_notification_webhook(webhook(vec![NotificationEvent::Hub], Some("eric")), false)
+            .expect("hub webhook");
+        assert_eq!(
+            configured.notifications.webhooks[0].hub_human.as_deref(),
+            Some("eric")
+        );
+        for (events, human) in [
+            (vec![NotificationEvent::Hub], None),
+            (vec![NotificationEvent::Sync], Some("eric")),
+            (vec![NotificationEvent::Hub], Some("not a name")),
+        ] {
+            assert!(registry
+                .set_notification_webhook(webhook(events, human), true)
+                .is_err());
+        }
+        assert!(registry
+            .set_notification_command(
+                DaemonCommandNotificationConfig {
+                    name: "local".to_string(),
+                    program: absolute_notification_program(),
+                    args: vec![],
+                    events: vec![NotificationEvent::Hub],
+                },
+                true,
+            )
+            .is_err());
+    }
+
+    #[test]
     fn notification_sinks_keep_their_events_and_signing_secret_name() {
         let temporary = tempdir().expect("temporary directory");
         let registry = WikiRegistry::at(temporary.path().join("daemon.toml"));
@@ -3717,6 +3792,7 @@ profile = "files_only"
                 NotificationEvent::IntegrationRouteCompleted,
                 NotificationEvent::IntegrationRouteFailed,
             ],
+            hub_human: None,
         };
         registry
             .set_notification_webhook(webhook.clone(), false)
@@ -3743,6 +3819,7 @@ profile = "files_only"
                     token_env: None,
                     secret_env: None,
                     events: vec![NotificationEvent::Sync],
+                    hub_human: None,
                 },
                 false,
             )
@@ -3767,6 +3844,7 @@ profile = "files_only"
                         token_env: None,
                         secret_env: secret,
                         events,
+                        hub_human: None,
                     },
                     true,
                 ),
@@ -3792,6 +3870,7 @@ profile = "files_only"
                     token_env: None,
                     secret_env: None,
                     events: vec![NotificationEvent::Sync],
+                    hub_human: None,
                 },
                 true,
             );

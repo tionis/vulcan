@@ -1,0 +1,198 @@
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
+
+use super::*;
+use crate::registry::{AddWikiRequest, WikiId};
+
+/// A received request's headers and body.
+type Received = (BTreeMap<String, String>, String);
+
+/// A webhook endpoint that refuses its first request and records the rest.
+#[derive(Clone, Default)]
+struct Endpoint(Arc<Mutex<Vec<Received>>>);
+
+impl Endpoint {
+    fn serve(&self) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::clone(&self.0);
+        let mut refused = false;
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut headers = BTreeMap::new();
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                loop {
+                    line.clear();
+                    reader.read_line(&mut line).unwrap();
+                    let trimmed = line.trim_end();
+                    if trimmed.is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = trimmed.split_once(':') {
+                        headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
+                    }
+                }
+                let length = headers
+                    .get("content-length")
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or(0);
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let status = if refused {
+                    requests
+                        .lock()
+                        .unwrap()
+                        .push((headers, String::from_utf8(body).unwrap()));
+                    "200 OK"
+                } else {
+                    refused = true;
+                    "503 Service Unavailable"
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+            }
+        });
+        format!("http://{address}/hook")
+    }
+
+    fn wait_for(&self, count: usize) -> Vec<Received> {
+        let start = Instant::now();
+        loop {
+            let requests = self.0.lock().unwrap().clone();
+            if requests.len() >= count {
+                return requests;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "timed out waiting for {count} deliveries; got {requests:?}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+fn post(paths: &VaultPaths, sender: &str, body: &str) {
+    let hub = Hub::open(paths, &load_vault_config(paths).config.hub).unwrap();
+    hub.post(
+        &HubCaller::human(sender),
+        &vulcan_app::hub::PostRequest {
+            to: Some("human:eric".parse().unwrap()),
+            title: Some("Release".to_string()),
+            body: body.to_string(),
+            expects_reply: true,
+            ..vulcan_app::hub::PostRequest::default()
+        },
+        jiff::Timestamp::now(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_person_s_posts_reach_their_webhook_signed_once_accepted() {
+    let temporary = tempfile::tempdir().unwrap();
+    let vault = temporary.path().join("vault");
+    std::fs::create_dir_all(vault.join(".vulcan")).unwrap();
+    std::fs::write(
+        vault.join(".vulcan/config.toml"),
+        "[hub]\nenabled = true\n\n[hub.humans.eric]\ndelivery = [\"webhook:phone\"]\n\n[hub.humans.bob]\n",
+    )
+    .unwrap();
+    let registry = WikiRegistry::at(temporary.path().join("daemon.toml"));
+    registry
+        .add(
+            &AddWikiRequest {
+                source: None,
+                profile: None,
+                id: WikiId::parse("notes").unwrap(),
+                path: vault.clone(),
+                groups: vec![],
+                git_dir: None,
+                permissions_profile: Some("unrestricted".to_string()),
+                sync_backend: Some("none".to_string()),
+                platform_profile: None,
+            },
+            false,
+        )
+        .unwrap();
+    let endpoint = Endpoint::default();
+    std::env::set_var("VULCAN_TEST_HUB_HOOK_SECRET", "s3cret");
+    registry
+        .set_notification_webhook(
+            DaemonWebhookNotificationConfig {
+                name: "phone".to_string(),
+                url: endpoint.serve(),
+                format: DaemonWebhookFormat::Json,
+                token_env: None,
+                secret_env: Some("VULCAN_TEST_HUB_HOOK_SECRET".to_string()),
+                events: vec![NotificationEvent::Hub],
+                hub_human: Some("eric".to_string()),
+            },
+            false,
+        )
+        .unwrap();
+    let paths = VaultPaths::new(&vault);
+    post(&paths, "bob", "Before the worker started.");
+
+    let state = temporary.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let stop = Arc::new(ShutdownSignal::new(false));
+    let worker = {
+        let stop = Arc::clone(&stop);
+        let state = state.clone();
+        std::thread::spawn(move || run_hub_delivery(&registry, &state, &stop))
+    };
+    // The first round settles at the hub's end.
+    let start = Instant::now();
+    while !state.join(STATE_FILE).exists() {
+        assert!(start.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    post(&paths, "bob", "Ship it?");
+
+    // Refused once, then delivered: nothing is lost or sent twice.
+    endpoint.wait_for(1);
+    std::thread::sleep(Duration::from_millis(600));
+    stop.cancel();
+    worker.join().unwrap().unwrap();
+    let requests = endpoint.0.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    let (headers, body) = &requests[0];
+    let payload: Value = serde_json::from_str(body).unwrap();
+    assert_eq!(payload["type"], HUB_DELIVERY_TYPE);
+    assert_eq!(payload["data"]["human"], "eric");
+    assert_eq!(payload["data"]["event"]["body"], "Ship it?");
+    assert!(headers["idempotency-key"].starts_with("vulcan-hub-notes-eric-"));
+    let signature = &headers["vulcan-signature"];
+    let timestamp: u64 = signature
+        .strip_prefix("t=")
+        .and_then(|rest| rest.split(',').next())
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        signature,
+        &crate::rest_integrations::sign_webhook(b"s3cret", body.as_bytes(), timestamp)
+    );
+}
+
+#[test]
+fn ntfy_messages_carry_the_sender_title_and_priority() {
+    let event = FeedEvent {
+        position: 3,
+        kind: "post.created".to_string(),
+        data: json!({
+            "body": "Merge?", "expects_reply": true, "priority": "urgent",
+            "sender": {"display": "gandalf\n(claude)"}, "thread_title": "Release",
+        }),
+    };
+    let (title, body, priority) = ntfy_message("notes", &event);
+    assert_eq!(title, "gandalf (claude) · Release");
+    assert_eq!(body, "Merge?\n\n(asks for a reply)");
+    assert_eq!(priority, "urgent");
+}

@@ -9115,7 +9115,7 @@ for its *Blob Store* note.
 
 - [x] `upload` and attachments through the blob store (local content-addressed backend, `BlobStore` trait for the S3 Blob Store, HTTP `blobs` routes, `hub post --attach`)
 - [ ] Large request-log bodies by hash: waits for a device-level blob store (the hub's store is per vault)
-- [ ] Webhook delivery
+- [x] Webhook delivery (notification webhooks with the `hub` event and `hub_human`, opted in per vault with `delivery = ["webhook:<sink>"]`; `worker.hub-delivery`)
 
 ### 9.45.4 Claude Code channel shim (phase 4)
 

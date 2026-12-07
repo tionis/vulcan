@@ -389,6 +389,11 @@ email service or another notification system. URLs must use HTTPS (or loopback H
 credentials/query/fragment data, and redirects are not followed. The affected wiki's permission
 profile must allow network access to the endpoint.
 
+A webhook can also carry the agent hub to a person: `--hub-human eric` adds the `hub` event, and
+each vault opts in by naming the sink in the person's deliveries (`[hub.humans.eric] delivery =
+["webhook:phone"]`). With `--format ntfy` the person's questions and messages arrive as phone
+notifications. See `docs/specs/agent-hub.md` §11.
+
 Local adapters receive the same JSON on stdin. For example, the NATS CLI reads a publication body
 from stdin when no message argument is supplied:
 

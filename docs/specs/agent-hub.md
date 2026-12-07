@@ -580,8 +580,8 @@ Size and sinks:
   the feed and so from every push delivery (SSE, Telegram, webhooks, the channel shim). It still
   shows in the inbox, and the cursor moves past it.
 - **Delivery adapters:**
-  - for humans: `web` (§12) and `telegram`, later ntfy and email;
-  - for agents: the inbox, SSE, webhooks, then the Claude Code channel shim.
+  - for humans: `web` (§12), `telegram`, and `webhook:<sink>` (JSON or ntfy), later email;
+  - for agents: the inbox, SSE, then the Claude Code channel shim (§13 phase 4).
 
   A person's `[hub.humans.<name>] delivery` lists the adapters that push to them. Telegram uses
   the device's chat bot, which has one token per device, so there are no named instances:
@@ -594,6 +594,23 @@ Size and sinks:
 - **Replies come back as posts:** replying to a delivered post in Telegram posts the reply in its
   thread, answering that post, stamped `human:eric` via `telegram@<device>`. This needs hub
   `post`.
+- **Webhooks:** a device notification webhook (`daemon.toml` `[[notifications.webhooks]]`) with
+  the `hub` event and `hub_human = "<name>"` receives that person's push feed:
+  - in each registered vault whose person lists `webhook:<sink name>` in `delivery`, so a vault
+    opts in by sink name and the URL and secrets stay device-local;
+  - the vault registration's permission profile must allow network access to the URL;
+  - the `worker.hub-delivery` daemon worker reads the feeds every 5 seconds and keeps its
+    positions in `hub-delivery.json` in daemon state, starting at the hub's end;
+  - delivery is at least once and in order: a position advances only when the endpoint answers
+    2xx; a failing sink retries with exponential backoff (up to 5 minutes) without holding back
+    other sinks or vaults;
+  - `json` sends a `CloudEvents` envelope of type `dev.tionis.vulcan.hub.delivery.v1` whose `data`
+    is `{vault, human, position, kind, event}` (the feed event as `/events` sends it); `ntfy`
+    sends the sender and thread title as the title, the body, and the post's priority;
+  - every request has `Idempotency-Key: vulcan-hub-<vault>-<person>-<position>`, the optional
+    bearer token, and, with `secret_env`, the `Vulcan-Signature` header of route webhooks;
+  - the URL rules of all notification webhooks hold: HTTPS or loopback HTTP, no credentials or
+    query, no redirects. Configuration changes take effect after a daemon restart.
 
 **The paused integration-hub plan:**
 
@@ -661,7 +678,7 @@ in `[hub.humans]`.
 2. Subscriptions and `wiki.changed`, SSE `/events`, the web UI, the Telegram delivery adapter,
    loop protection.
 3. Files through the blob store (`upload`, attachments; large request-log bodies wait for a
-   device-level store), webhooks.
+   device-level store), webhook delivery to people.
 4. `vulcan channel`, the Claude Code channel shim.
 
 ## 14. Testing

@@ -5899,6 +5899,12 @@ pub enum DaemonConfigCommand {
         events: Vec<NotificationEventArg>,
         #[arg(
             long,
+            value_name = "NAME",
+            help = "Deliver this agent-hub person's posts (adds the hub event); vaults opt in with delivery = [\"webhook:<sink>\"]"
+        )]
+        hub_human: Option<String>,
+        #[arg(
+            long,
             help = "Validate and report without writing daemon configuration"
         )]
         dry_run: bool,
@@ -6049,6 +6055,8 @@ pub enum NotificationEventArg {
     IntegrationRouteCompleted,
     /// Live integration route runs that failed or were interrupted.
     IntegrationRouteFailed,
+    /// Agent-hub posts for the sink's hub person (webhooks only).
+    Hub,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]

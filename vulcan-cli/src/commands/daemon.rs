@@ -988,6 +988,7 @@ fn handle_notification_config(
             token_env,
             secret_env,
             events,
+            hub_human,
             dry_run,
         } => context.registry.set_notification_webhook(
             DaemonWebhookNotificationConfig {
@@ -999,7 +1000,8 @@ fn handle_notification_config(
                 },
                 token_env: token_env.clone(),
                 secret_env: secret_env.clone(),
-                events: notification_events(events),
+                events: webhook_events(events, hub_human.is_some()),
+                hub_human: hub_human.clone(),
             },
             *dry_run,
         ),
@@ -1026,6 +1028,23 @@ fn handle_notification_config(
     Some(result.map_err(CliError::operation))
 }
 
+/// A webhook's events: with a hub person, the hub event (alone unless
+/// others are named) is added.
+fn webhook_events(events: &[NotificationEventArg], hub: bool) -> Vec<NotificationEvent> {
+    if !hub {
+        return notification_events(events);
+    }
+    let mut selected = if events.is_empty() {
+        Vec::new()
+    } else {
+        notification_events(events)
+    };
+    if !selected.contains(&NotificationEvent::Hub) {
+        selected.push(NotificationEvent::Hub);
+    }
+    selected
+}
+
 /// The events a sink receives: those named, or sync alerts by default.
 fn notification_events(events: &[NotificationEventArg]) -> Vec<NotificationEvent> {
     if events.is_empty() {
@@ -1041,6 +1060,7 @@ fn notification_events(events: &[NotificationEventArg]) -> Vec<NotificationEvent
             NotificationEventArg::IntegrationRouteFailed => {
                 NotificationEvent::IntegrationRouteFailed
             }
+            NotificationEventArg::Hub => NotificationEvent::Hub,
         };
         if !selected.contains(&event) {
             selected.push(event);
