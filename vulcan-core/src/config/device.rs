@@ -11,7 +11,9 @@
 
 #![allow(clippy::wildcard_imports)]
 
-use super::partial::{PartialPermissionsConfig, PartialVulcanConfig};
+use super::partial::{
+    PartialEmbeddingProviderConfig, PartialPermissionsConfig, PartialVulcanConfig,
+};
 use super::*;
 
 pub const DAEMON_CONFIG_FILE_NAME: &str = "daemon.toml";
@@ -24,6 +26,8 @@ pub(super) struct DeviceLayer {
     pub(super) permissions_raw: Option<TomlValue>,
     /// The vault entry's `config` table, as written.
     pub(super) vault_raw: Option<TomlValue>,
+    /// Device-wide `[embedding]`, the default for every vault, as written.
+    pub(super) embedding_raw: Option<TomlValue>,
 }
 
 impl DeviceLayer {
@@ -41,6 +45,25 @@ impl DeviceLayer {
             .and_then(|config| config.permissions)
     }
 
+    /// The device-wide embedding default, parsed.
+    pub(super) fn embedding(
+        &self,
+        diagnostics: &mut Vec<ConfigDiagnostic>,
+    ) -> Option<PartialEmbeddingProviderConfig> {
+        let wrapped = self.embedding_raw.as_ref().map(|embedding| {
+            let mut table = toml::map::Map::new();
+            table.insert("embedding".to_string(), embedding.clone());
+            TomlValue::Table(table)
+        })?;
+        parse_validated(
+            &wrapped,
+            "device embedding default",
+            &self.path,
+            diagnostics,
+        )
+        .and_then(|config| config.embedding)
+    }
+
     /// The vault entry's `config` table, parsed.
     pub(super) fn vault_config(
         &self,
@@ -54,7 +77,9 @@ impl DeviceLayer {
         )
     }
 
-    /// Both device layers as one table, the way they combine.
+    /// Both device layers as one table, the way they combine. The
+    /// device-wide embedding default is left out: a vault overriding a
+    /// default is ordinary, and `config list` reports it as its own source.
     fn combined_raw(&self) -> toml::map::Map<String, TomlValue> {
         let mut combined = toml::map::Map::new();
         if let Some(permissions) = &self.permissions_raw {
@@ -65,6 +90,19 @@ impl DeviceLayer {
         }
         combined
     }
+}
+
+/// The device-wide defaults `daemon.toml` gives every vault, as raw TOML in
+/// the vault config schema (today only `[embedding]`). Below the vault's
+/// own `[[vault]]` entry and `config.local.toml`, above its shared config.
+#[must_use]
+pub fn device_default_config_toml(vault_root: &Path) -> Option<TomlValue> {
+    let mut ignored = Vec::new();
+    let layer = load_device_layer(vault_root, &mut ignored)?;
+    let embedding = layer.embedding_raw?;
+    let mut table = toml::map::Map::new();
+    table.insert("embedding".to_string(), embedding);
+    Some(TomlValue::Table(table))
 }
 
 /// `daemon.toml` in the user configuration directory, or the file a caller
@@ -153,6 +191,7 @@ pub(super) fn load_device_layer_from(
         }
     };
     let permissions_raw = document.get("permissions").cloned();
+    let embedding_raw = document.get("embedding").cloned();
     let canonical_root = fs::canonicalize(vault_root).ok();
     let vault_raw = canonical_root.and_then(|root| {
         document
@@ -169,13 +208,14 @@ pub(super) fn load_device_layer_from(
             })
             .and_then(|entry| entry.get("config").cloned())
     });
-    if permissions_raw.is_none() && vault_raw.is_none() {
+    if permissions_raw.is_none() && vault_raw.is_none() && embedding_raw.is_none() {
         return None;
     }
     Some(DeviceLayer {
         path: path.to_path_buf(),
         permissions_raw,
         vault_raw,
+        embedding_raw,
     })
 }
 

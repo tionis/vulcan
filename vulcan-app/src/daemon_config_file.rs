@@ -296,9 +296,20 @@ pub enum DeviceSection {
     Permissions,
     /// The `config` table of the `[[vault]]` entry for this vault root.
     Vault(PathBuf),
+    /// The device-wide `[embedding]` default every vault starts from.
+    Embedding,
 }
 
 impl DeviceSection {
+    /// The top-level `daemon.toml` table a device-wide section is.
+    fn global_key(&self) -> Option<&'static str> {
+        match self {
+            Self::Permissions => Some("permissions"),
+            Self::Embedding => Some("embedding"),
+            Self::Vault(_) => None,
+        }
+    }
+
     /// Permission profiles are device-wide; every other setting belongs to
     /// the vault's own entry.
     #[must_use]
@@ -324,9 +335,10 @@ pub fn read_device_section(
     };
     let mut result = toml::map::Map::new();
     match section {
-        DeviceSection::Permissions => {
-            if let Some(permissions) = document.get("permissions") {
-                result.insert("permissions".to_string(), permissions.clone());
+        DeviceSection::Permissions | DeviceSection::Embedding => {
+            let key = section.global_key().unwrap_or_default();
+            if let Some(value) = document.get(key) {
+                result.insert(key.to_string(), value.clone());
             }
         }
         DeviceSection::Vault(root) => {
@@ -369,18 +381,19 @@ pub fn write_device_section(
     let before_value = toml::from_str::<toml::Value>(&source).map_err(|error| error.to_string())?;
     let mut next_position = max_position(file.as_table()) + 1;
     match section {
-        DeviceSection::Permissions => {
-            match (file.get_mut("permissions"), desired.get("permissions")) {
+        DeviceSection::Permissions | DeviceSection::Embedding => {
+            let key = section.global_key().unwrap_or_default();
+            match (file.get_mut(key), desired.get(key)) {
                 (Some(current), Some(wanted)) => {
                     merge_item(current, wanted, None, &mut next_position);
                 }
                 (None, Some(wanted)) => {
                     let mut item = wanted.clone();
                     place(&mut item, None, &mut next_position);
-                    file.insert("permissions", item);
+                    file.insert(key, item);
                 }
                 (Some(_), None) => {
-                    file.remove("permissions");
+                    file.remove(key);
                 }
                 (None, None) => {}
             }

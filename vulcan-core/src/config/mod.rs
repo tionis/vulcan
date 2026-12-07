@@ -65,8 +65,8 @@ mod partial;
 
 mod device;
 pub use device::{
-    daemon_config_file, device_config_toml, expand_home, with_daemon_config_file,
-    DAEMON_CONFIG_FILE_NAME,
+    daemon_config_file, device_config_toml, device_default_config_toml, expand_home,
+    with_daemon_config_file, DAEMON_CONFIG_FILE_NAME,
 };
 
 #[cfg(test)]
@@ -3963,6 +3963,9 @@ fn validate_partial_vulcan_config(config: &PartialVulcanConfig) -> Result<(), Co
 #[must_use]
 pub fn load_vault_config(paths: &VaultPaths) -> ConfigLoadResult {
     let mut loaded = load_vault_config_base(paths);
+    // Whether only an untrusted shared config asked for embeddings, which
+    // then wait for an endpoint from a device layer or the local config.
+    let mut embedding_awaits_endpoint = false;
 
     if let Some(mut vulcan_config) = load_vulcan_overrides(
         paths.config_file(),
@@ -3975,6 +3978,8 @@ pub fn load_vault_config(paths: &VaultPaths) -> ConfigLoadResult {
                 paths.config_file(),
                 &mut loaded.diagnostics,
             );
+            embedding_awaits_endpoint =
+                loaded.config.embedding.is_none() && vulcan_config.embedding.is_some();
             remove_untrusted_executable_overrides(
                 &mut vulcan_config,
                 paths.config_file(),
@@ -4004,7 +4009,9 @@ pub fn load_vault_config(paths: &VaultPaths) -> ConfigLoadResult {
         apply_vulcan_overrides(&mut loaded.config, vulcan_config);
     }
 
-    apply_device_layers(&mut loaded.config, paths, &mut loaded.diagnostics);
+    let device_sets_embedding =
+        apply_device_layers(&mut loaded.config, paths, &mut loaded.diagnostics);
+    let mut local_sets_embedding = false;
 
     if let Some(mut local_config) = load_vulcan_overrides(
         paths.local_config_file(),
@@ -4028,7 +4035,12 @@ pub fn load_vault_config(paths: &VaultPaths) -> ConfigLoadResult {
             paths.local_config_file(),
             &mut loaded.diagnostics,
         );
+        local_sets_embedding = local_config.embedding.is_some();
         apply_vulcan_overrides(&mut loaded.config, local_config);
+    }
+
+    if embedding_awaits_endpoint && !device_sets_embedding && !local_sets_embedding {
+        loaded.config.embedding = None;
     }
 
     loaded
@@ -4223,14 +4235,31 @@ fn remove_untrusted_executable_overrides(
     }
 }
 
+/// Drops the settings of an untrusted shared config that could reach the
+/// network or name a secret: `[web.search]` and the endpoint half of
+/// `[embedding]` (`provider`, `base_url`, `api_key_env`). The rest of
+/// `[embedding]` (model, cache key, normalization, limits) stays, so every
+/// clone agrees on the model and its vectors; it takes effect only once a
+/// device layer or `config.local.toml` gives the endpoint.
 fn remove_untrusted_network_overrides(
     config: &mut PartialVulcanConfig,
     path: &Path,
     diagnostics: &mut Vec<ConfigDiagnostic>,
 ) {
     let mut removed = Vec::new();
-    if config.embedding.take().is_some() {
-        removed.push("embedding");
+    if let Some(embedding) = config.embedding.as_mut() {
+        if embedding.provider.take().is_some() {
+            removed.push("embedding.provider");
+        }
+        if embedding.base_url.take().is_some() {
+            removed.push("embedding.base_url");
+        }
+        if embedding.api_key_env.take().is_some() {
+            removed.push("embedding.api_key_env");
+        }
+        if embedding.is_empty() {
+            config.embedding = None;
+        }
     }
     if config
         .web
@@ -4421,14 +4450,28 @@ pub fn load_device_permission_profiles(paths: &VaultPaths) -> PermissionProfiles
 
 /// Applies `daemon.toml`'s device-global permissions and the vault entry's
 /// `config` table, reporting keys `config.local.toml` sets differently.
+/// Applies `daemon.toml`'s layers in order: device-global permissions, the
+/// device-wide `[embedding]` default, then the vault's own entry. Returns
+/// whether they set any embedding settings.
 fn apply_device_layers(
     config: &mut VaultConfig,
     paths: &VaultPaths,
     diagnostics: &mut Vec<ConfigDiagnostic>,
-) {
+) -> bool {
     let Some(device) = device::load_device_layer(paths.vault_root(), diagnostics) else {
-        return;
+        return false;
     };
+    let mut sets_embedding = false;
+    if let Some(embedding) = device.embedding(diagnostics) {
+        sets_embedding = true;
+        apply_vulcan_overrides(
+            config,
+            PartialVulcanConfig {
+                embedding: Some(embedding),
+                ..PartialVulcanConfig::default()
+            },
+        );
+    }
     if let Some(permissions) = device.permissions(diagnostics) {
         apply_vulcan_overrides(
             config,
@@ -4446,9 +4489,11 @@ fn apply_device_layers(
             ));
         }
         remove_retired_sync_keys(&mut vault_config, &device.path, diagnostics);
+        sets_embedding |= vault_config.embedding.is_some();
         apply_vulcan_overrides(config, vault_config);
     }
     device::report_local_conflicts(&device, paths.local_config_file(), None, diagnostics);
+    sets_embedding
 }
 
 /// The permission-profile part of [`apply_device_layers`].

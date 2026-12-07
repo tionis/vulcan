@@ -143,6 +143,20 @@ pub(super) struct PartialEmbeddingProviderConfig {
     pub(super) cache_key: Option<String>,
 }
 
+impl PartialEmbeddingProviderConfig {
+    pub(super) fn is_empty(&self) -> bool {
+        self.provider.is_none()
+            && self.base_url.is_none()
+            && self.model.is_none()
+            && self.api_key_env.is_none()
+            && self.normalized.is_none()
+            && self.max_batch_size.is_none()
+            && self.max_input_tokens.is_none()
+            && self.max_concurrency.is_none()
+            && self.cache_key.is_none()
+    }
+}
+
 #[derive(Debug, Deserialize, Default)]
 pub(super) struct PartialAttachmentExtractionConfig {
     pub(super) command: Option<String>,

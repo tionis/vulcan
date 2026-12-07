@@ -3415,6 +3415,9 @@ pub enum ConfigTargetArg {
     /// The device's daemon.toml: permission profiles go to its device-global
     /// [permissions], other settings to this vault's [[vault]] entry.
     Device,
+    /// The device-wide defaults in daemon.toml, for every vault on the
+    /// device; only [embedding] has one.
+    DeviceWide,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]

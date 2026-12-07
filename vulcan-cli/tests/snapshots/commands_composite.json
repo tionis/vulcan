@@ -8929,7 +8929,8 @@
                 "possible_values": [
                   "shared",
                   "local",
-                  "device"
+                  "device",
+                  "device-wide"
                 ],
                 "required": false,
                 "short": null,
@@ -8990,7 +8991,8 @@
                 "possible_values": [
                   "shared",
                   "local",
-                  "device"
+                  "device",
+                  "device-wide"
                 ],
                 "required": false,
                 "short": null,
@@ -9073,7 +9075,8 @@
                     "possible_values": [
                       "shared",
                       "local",
-                      "device"
+                      "device",
+                      "device-wide"
                     ],
                     "required": false,
                     "short": null,
@@ -9134,7 +9137,8 @@
                     "possible_values": [
                       "shared",
                       "local",
-                      "device"
+                      "device",
+                      "device-wide"
                     ],
                     "required": false,
                     "short": null,
@@ -9242,7 +9246,8 @@
                         "possible_values": [
                           "shared",
                           "local",
-                          "device"
+                          "device",
+                          "device-wide"
                         ],
                         "required": false,
                         "short": null,
@@ -9325,7 +9330,8 @@
                         "possible_values": [
                           "shared",
                           "local",
-                          "device"
+                          "device",
+                          "device-wide"
                         ],
                         "required": false,
                         "short": null,
@@ -9464,7 +9470,8 @@
                         "possible_values": [
                           "shared",
                           "local",
-                          "device"
+                          "device",
+                          "device-wide"
                         ],
                         "required": false,
                         "short": null,
@@ -22674,7 +22681,8 @@
                 "possible_values": [
                   "shared",
                   "local",
-                  "device"
+                  "device",
+                  "device-wide"
                 ],
                 "required": false,
                 "short": null,
@@ -22735,7 +22743,8 @@
                 "possible_values": [
                   "shared",
                   "local",
-                  "device"
+                  "device",
+                  "device-wide"
                 ],
                 "required": false,
                 "short": null,
@@ -22969,7 +22978,8 @@
                 "possible_values": [
                   "shared",
                   "local",
-                  "device"
+                  "device",
+                  "device-wide"
                 ],
                 "required": false,
                 "short": null,
@@ -23030,7 +23040,8 @@
                 "possible_values": [
                   "shared",
                   "local",
-                  "device"
+                  "device",
+                  "device-wide"
                 ],
                 "required": false,
                 "short": null,

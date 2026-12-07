@@ -256,6 +256,11 @@ pub struct DaemonConfig {
     /// vault. `vulcan-core` reads them from this file directly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<OpaqueToml>,
+    /// The device-wide `[embedding]` default for every vault, below each
+    /// vault's own `config` and above its shared config. `vulcan-core` reads
+    /// it from this file directly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<OpaqueToml>,
     /// The configuration management tool that renders this file, such as
     /// `chezmoi` or `gandalf`. CLI edits are then refused with the snippet
     /// to add to that tool's source, unless `--force-local-edit` is given.
@@ -365,6 +370,7 @@ impl Default for DaemonConfig {
     fn default() -> Self {
         Self {
             permissions: None,
+            embedding: None,
             managed_by: None,
             bind: default_bind(),
             resolution_agent: None,
@@ -4395,7 +4401,7 @@ profile = "files_only"
         let temporary = tempdir().unwrap();
         let config_path = temporary.path().join("daemon.toml");
         // The path need not exist: loading does not check it.
-        let source = "bind = \"127.0.0.1:3210\"\n\n[permissions.profiles.device-rw]\nread = \"all\"\nwrite = \"all\"\n\n[[vault]]\nid = \"personal\"\npath = \"~/vulcan-test-missing/personal\"\n\n[vault.config.chunking]\ntarget_size = 256\n";
+        let source = "bind = \"127.0.0.1:3210\"\n\n[permissions.profiles.device-rw]\nread = \"all\"\nwrite = \"all\"\n\n[embedding]\nmodel = \"device-model\"\n\n[[vault]]\nid = \"personal\"\npath = \"~/vulcan-test-missing/personal\"\n\n[vault.config.chunking]\ntarget_size = 256\n";
         fs::write(&config_path, source).unwrap();
         let registry = WikiRegistry::at(config_path.clone());
         let loaded = registry.load().unwrap();
@@ -4404,6 +4410,7 @@ profile = "files_only"
             home.join("vulcan-test-missing/personal")
         );
         assert!(loaded.permissions.is_some());
+        assert!(loaded.embedding.is_some());
         assert!(loaded.vaults[0].config.is_some());
         registry.set_bind("127.0.0.1:3211", false).unwrap();
         assert_eq!(

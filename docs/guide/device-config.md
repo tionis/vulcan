@@ -100,6 +100,28 @@ vulcan config set permissions.profiles.notes-rw --target device '{
   index = "allow", git = "allow", execute = "deny", shell = "deny", network = "deny" }'
 ```
 
+## One embedding endpoint for every vault
+
+A top-level `[embedding]` is the device's default for every vault, so the endpoint is declared once:
+
+```toml
+[embedding]
+base_url = "https://embeddings.example/v1"
+model = "qwen/qwen3-embedding-8b"
+api_key_env = "EMBEDDING_API_KEY"
+```
+
+```sh
+vulcan config set embedding.base_url https://embeddings.example/v1 --target device-wide
+```
+
+A vault's `[vault.config.embedding]` or `config.local.toml` overrides it key by key, and its synced
+`.vulcan/config.toml` sits below it. Put the model in the synced config so every clone embeds with
+the same model: an untrusted synced config keeps `model`, `cache_key`, `normalized` and the limits,
+and drops only `provider`, `base_url` and `api_key_env`. Those settings wait for the device to
+supply an endpoint, so an untrusted vault cannot turn embeddings on by itself. `config list` shows
+the device-wide keys as `device_default`.
+
 ## Plan and apply
 
 `vulcan daemon plan` reports each item as `ok`, `create`, `update`, `clone`, `drift`, `skip` or

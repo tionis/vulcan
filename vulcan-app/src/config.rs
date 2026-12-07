@@ -83,6 +83,9 @@ pub enum ConfigTarget {
     /// device-global `[permissions]`, other settings to the vault's
     /// `[[vault]]` entry (`docs/specs/declarative-device-config.md`).
     Device,
+    /// The device-wide defaults in `daemon.toml` that apply to every vault
+    /// on the device; only `[embedding]` has one.
+    DeviceWide,
 }
 
 impl ConfigTarget {
@@ -91,7 +94,9 @@ impl ConfigTarget {
         match self {
             Self::Shared => paths.config_file().to_path_buf(),
             Self::Local => paths.local_config_file().to_path_buf(),
-            Self::Device => vulcan_core::config::daemon_config_file().unwrap_or_default(),
+            Self::Device | Self::DeviceWide => {
+                vulcan_core::config::daemon_config_file().unwrap_or_default()
+            }
         }
     }
 
@@ -101,6 +106,7 @@ impl ConfigTarget {
             Self::Shared => ".vulcan/config.toml",
             Self::Local => ".vulcan/config.local.toml",
             Self::Device => "the device's daemon.toml",
+            Self::DeviceWide => "the device-wide defaults in daemon.toml",
         }
     }
 }
@@ -119,7 +125,10 @@ impl ConfigTargetSupport {
         matches!(
             (self, target),
             (Self::SharedOnly, ConfigTarget::Shared)
-                | (Self::LocalOnly, ConfigTarget::Local | ConfigTarget::Device)
+                | (
+                    Self::LocalOnly,
+                    ConfigTarget::Local | ConfigTarget::Device | ConfigTarget::DeviceWide
+                )
                 | (Self::SharedAndLocal, _)
         )
     }
@@ -142,8 +151,10 @@ pub enum ConfigValueSource {
     Default,
     ObsidianImport,
     SharedOverride,
-    /// Set in the device's `daemon.toml`.
+    /// Set in the device's `daemon.toml` for this vault.
     DeviceOverride,
+    /// Set in the device-wide defaults of `daemon.toml`, for every vault.
+    DeviceDefault,
     LocalOverride,
     Unset,
 }
@@ -2596,7 +2607,7 @@ pub fn build_config_list_report(
         descriptors.insert(descriptor.key.clone(), descriptor.clone());
     }
 
-    let device_toml = load_device_toml(paths);
+    let device_toml = DeviceTomls::load(paths);
     let known_paths =
         collect_known_display_paths(&display.toml, &shared_toml, &local_toml, &device_toml);
     for path in &known_paths {
@@ -2649,7 +2660,7 @@ pub fn build_config_list_report_from_overrides(
         descriptors.insert(descriptor.key.clone(), descriptor.clone());
     }
 
-    let device_toml = load_device_toml(paths);
+    let device_toml = DeviceTomls::load(paths);
     let known_paths =
         collect_known_display_paths(&display.toml, shared_toml, local_toml, &device_toml);
     for path in &known_paths {
@@ -2694,14 +2705,43 @@ fn load_device_toml(paths: &VaultPaths) -> TomlValue {
         .unwrap_or_else(|| TomlValue::Table(toml::map::Map::new()))
 }
 
+/// The device-wide defaults `daemon.toml` gives every vault, or an empty
+/// table.
+fn load_device_default_toml(paths: &VaultPaths) -> TomlValue {
+    vulcan_core::config::device_default_config_toml(paths.vault_root())
+        .unwrap_or_else(|| TomlValue::Table(toml::map::Map::new()))
+}
+
+/// The device layers as one: the vault's own entry over the device-wide
+/// defaults.
+struct DeviceTomls {
+    vault: TomlValue,
+    defaults: TomlValue,
+}
+
+impl DeviceTomls {
+    fn load(paths: &VaultPaths) -> Self {
+        Self {
+            vault: load_device_toml(paths),
+            defaults: load_device_default_toml(paths),
+        }
+    }
+}
+
 fn collect_known_display_paths(
     effective_toml: &TomlValue,
     shared_toml: &TomlValue,
     local_toml: &TomlValue,
-    device_toml: &TomlValue,
+    device_toml: &DeviceTomls,
 ) -> BTreeSet<String> {
     let mut paths = BTreeSet::new();
-    for value in [effective_toml, shared_toml, local_toml, device_toml] {
+    for value in [
+        effective_toml,
+        shared_toml,
+        local_toml,
+        &device_toml.vault,
+        &device_toml.defaults,
+    ] {
         let mut raw_paths = BTreeSet::<Vec<String>>::new();
         collect_toml_all_paths(value, &mut Vec::new(), &mut raw_paths);
         for path in raw_paths {
@@ -2796,7 +2836,7 @@ fn build_config_list_entry(
     effective_toml: &TomlValue,
     shared_toml: &TomlValue,
     local_toml: &TomlValue,
-    device_toml: &TomlValue,
+    device_toml: &DeviceTomls,
 ) -> Result<ConfigListEntry, AppError> {
     let effective_value = if descriptor.key.contains('<') {
         None
@@ -2816,7 +2856,12 @@ fn build_config_list_entry(
     let device_value = if descriptor.key.contains('<') {
         None
     } else {
-        get_toml_value_by_key(device_toml, &descriptor.storage_key, true)
+        get_toml_value_by_key(&device_toml.vault, &descriptor.storage_key, true)
+    };
+    let device_default_value = if descriptor.key.contains('<') {
+        None
+    } else {
+        get_toml_value_by_key(&device_toml.defaults, &descriptor.storage_key, true)
     };
 
     let effective_json = effective_value
@@ -2827,6 +2872,8 @@ fn build_config_list_entry(
         ConfigValueSource::LocalOverride
     } else if device_value.is_some() {
         ConfigValueSource::DeviceOverride
+    } else if device_default_value.is_some() {
+        ConfigValueSource::DeviceDefault
     } else if shared_value.is_some() {
         ConfigValueSource::SharedOverride
     } else if effective_json.is_none() {
@@ -2970,7 +3017,7 @@ fn ensure_target_allowed(
 }
 
 fn reject_device_target(target: ConfigTarget) -> Result<(), AppError> {
-    if target == ConfigTarget::Device {
+    if matches!(target, ConfigTarget::Device | ConfigTarget::DeviceWide) {
         return Err(AppError::operation(
             "this command cannot write the device's daemon.toml; use `vulcan config set --target device`",
         ));
@@ -3084,7 +3131,7 @@ fn load_mutation_target(
     storage_refs: &[&str],
 ) -> Result<MutationTarget, AppError> {
     let absolute_path = target.path(paths);
-    if target != ConfigTarget::Device {
+    if !matches!(target, ConfigTarget::Device | ConfigTarget::DeviceWide) {
         return Ok(MutationTarget {
             created: !absolute_path.exists(),
             existing: fs::read_to_string(&absolute_path).ok(),
@@ -3098,7 +3145,16 @@ fn load_mutation_target(
             "no user configuration directory for the device's daemon.toml",
         ));
     }
-    let section = DeviceSection::for_key(storage_refs, paths.vault_root());
+    let section = if target == ConfigTarget::DeviceWide {
+        if storage_refs.first() != Some(&"embedding") {
+            return Err(AppError::operation(
+                "only [embedding] has a device-wide default; use `--target device` for this vault's entry",
+            ));
+        }
+        DeviceSection::Embedding
+    } else {
+        DeviceSection::for_key(storage_refs, paths.vault_root())
+    };
     let value = read_device_section(&absolute_path, &section).map_err(AppError::operation)?;
     Ok(MutationTarget {
         created: !absolute_path.exists(),

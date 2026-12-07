@@ -5950,6 +5950,11 @@ undeclared state is reported as drift and removed only with `--prune`. Design:
     changed one blocks apply until `daemon apply --accept-remote <id>`; invalid settings leave only
     that remote stopped. Built-in profiles `researcher`, `writer` and `maintainer` and
     `profile pin --target device` came with it.
+- [x] 10.12.8 Device-wide `[embedding]` default in `daemon.toml` for every vault (between the shared
+    config and the vault entry; `config list` source `device_default`; `config set --target
+    device-wide`; plan and apply), and a narrower trust gate: an untrusted shared config loses only
+    `provider`, `base_url` and `api_key_env`, keeps the model and limits, and enables embeddings
+    only once a device layer or `config.local.toml` gives the endpoint.
 
 **Acceptance:** Copying a `daemon.toml` to a fresh device and running `vulcan daemon apply` clones
 its vaults and defines its remotes, with ceilings from the same file; a second `plan` is empty;

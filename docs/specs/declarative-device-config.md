@@ -145,7 +145,7 @@ required today: named remote ceilings, API tokens, scheduled jobs, chat bot auth
 Resolution (`resolve_device_permission_profile`) gains this source. `vulcan-core` reads
 `daemon.toml` from the user configuration directory itself, as it already reads
 `trusted_vaults.json`, so every code path that loads profiles or vault configuration sees the same
-layers whether or not the CLI or daemon wired anything up. It reads only `[permissions]` and the
+layers whether or not the CLI or daemon wired anything up. It reads only `[permissions]`, `[embedding]`, and the
 `path` and `config` of `[[vault]]` entries and stays synchronous. Order:
 
 1. Built-in profiles.
@@ -203,13 +203,40 @@ read = "all"
 ```
 
 Effective vault configuration, lowest to highest: built-in defaults, synced `.vulcan/config.toml`,
-the device-global `[permissions]`, the `[[vault]]` `config` table, `.vulcan/config.local.toml`. The
+the device-global `[permissions]`, the device-wide `[embedding]` default, the `[[vault]]` `config`
+table, `.vulcan/config.local.toml`. The
 two device-local sources are merged key by key. A setting both set to different values is reported
 with both file names and `config.local.toml` wins; failing every command over a setting would be
 worse than a visible warning. Permission profiles fail closed as described above. A vault entry
 matches when its `path` (after `~` expansion) and the vault root canonicalize to the same
 directory; `[folder_notes]` stays shared-only, as in `config.local.toml`. `config.local.toml` keeps working and stays the place for settings on an
 unregistered vault.
+
+### Device-wide embedding default
+
+A top-level `[embedding]` in `daemon.toml` (same keys as a vault's `[embedding]`) applies to every
+vault on the device, registered or not, so a device that embeds through one endpoint declares it
+once instead of in every `[[vault]]` entry:
+
+```toml
+[embedding]
+base_url = "https://embeddings.example/v1"
+model = "qwen/qwen3-embedding-8b"
+api_key_env = "EMBEDDING_API_KEY"
+max_batch_size = 64
+```
+
+It sits above the synced config and below the vault's own entry and `config.local.toml`, which
+override it key by key without a conflict report (overriding a default is ordinary). `config list`
+reports its keys as `device_default`, `vulcan config set|unset embedding.<key> --target device-wide`
+edits it, and `daemon plan`/`apply` treat it like the other device sections. The daemon does not
+restart for it: `vulcan-core` rereads it.
+
+A synced config the device does not trust loses only the endpoint half of `[embedding]`
+(`provider`, `base_url`, `api_key_env`), which could reach the network or name a secret, and the
+warning names those keys. The model, `cache_key`, `normalized` and the limits stay, so every clone
+agrees on the model and its vectors stay compatible. They take effect only once a device layer or
+`config.local.toml` sets `[embedding]`: an untrusted vault cannot switch embeddings on by itself.
 
 This holds for direct CLI use without the daemon, because `vulcan-core` reads the file itself (see
 above). Unit tests of `vulcan-core` never read the developer's real `daemon.toml`; they set a device

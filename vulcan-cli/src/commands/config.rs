@@ -239,7 +239,7 @@ fn config_import_target(target: ConfigTargetArg) -> Result<ImportTarget, CliErro
     match target {
         ConfigTargetArg::Shared => Ok(ImportTarget::Shared),
         ConfigTargetArg::Local => Ok(ImportTarget::Local),
-        ConfigTargetArg::Device => Err(CliError::operation(
+        ConfigTargetArg::Device | ConfigTargetArg::DeviceWide => Err(CliError::operation(
             "settings imports write vault config files; use --target shared or --target local",
         )),
     }
@@ -1131,6 +1131,7 @@ fn print_config_list_report(
                     app_config::ConfigValueSource::SharedOverride => "shared_override",
                     app_config::ConfigValueSource::LocalOverride => "local_override",
                     app_config::ConfigValueSource::DeviceOverride => "device_override",
+                    app_config::ConfigValueSource::DeviceDefault => "device_default",
                     app_config::ConfigValueSource::Unset => "unset",
                 };
                 println!(
@@ -1357,6 +1358,7 @@ fn config_target(target: ConfigTargetArg) -> ConfigTarget {
         ConfigTargetArg::Shared => ConfigTarget::Shared,
         ConfigTargetArg::Local => ConfigTarget::Local,
         ConfigTargetArg::Device => ConfigTarget::Device,
+        ConfigTargetArg::DeviceWide => ConfigTarget::DeviceWide,
     }
 }
 

@@ -169,6 +169,63 @@ fn target_device_writes_settings_and_profiles_into_daemon_toml() {
 }
 
 #[test]
+fn target_device_wide_writes_the_embedding_default_every_vault_starts_from() {
+    let device = Device::new();
+    fs::write(
+        device.vault.join(".vulcan/config.toml"),
+        "[embedding]\nmodel = \"shared-model\"\n",
+    )
+    .expect("shared config");
+
+    device.json(&[
+        "config",
+        "set",
+        "embedding.base_url",
+        "https://embeddings.example/v1",
+        "--target",
+        "device-wide",
+    ]);
+    let file = device.device_file();
+    assert_eq!(
+        file["embedding"]["base_url"].as_str(),
+        Some("https://embeddings.example/v1")
+    );
+    let vault = &file["vault"].as_array().expect("vaults")[0];
+    assert!(vault.get("config").is_none(), "not the vault's own entry");
+
+    let list = device.json(&["config", "list", "embedding"]);
+    assert_eq!(
+        list_entry(&list, "embedding.base_url")["value_source"],
+        "device_default"
+    );
+    assert_eq!(
+        list_entry(&list, "embedding.model")["value_source"],
+        "shared_override"
+    );
+    let value = device.json(&["config", "get", "embedding.model"]);
+    assert_eq!(value["value"], "shared-model");
+
+    let error = device.fails(&[
+        "config",
+        "set",
+        "periodic.daily.template",
+        "Day",
+        "--target",
+        "device-wide",
+    ]);
+    assert!(error.contains("only [embedding]"), "{error}");
+
+    device.json(&[
+        "config",
+        "unset",
+        "embedding.base_url",
+        "--target",
+        "device-wide",
+    ]);
+    assert!(device.device_file().get("embedding").is_none());
+}
+
+#[test]
 fn target_device_refuses_an_unregistered_vault() {
     let device = Device::new();
     fs::write(device.daemon_toml(), "").expect("empty daemon.toml");

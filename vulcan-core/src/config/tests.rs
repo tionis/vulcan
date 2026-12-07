@@ -5691,6 +5691,122 @@ overlap = 99
         }
         assert_eq!(expand_home("/abs/path"), PathBuf::from("/abs/path"));
     }
+
+    const EMBEDDING_DEVICE: &str = r#"
+[embedding]
+base_url = "https://embeddings.example/v1"
+model = "device-model"
+api_key_env = "DEVICE_EMBEDDING_KEY"
+max_batch_size = 64
+
+[[vault]]
+id = "personal"
+path = "{vault}"
+"#;
+
+    #[test]
+    fn the_device_wide_embedding_sits_between_shared_and_the_vault_entry() {
+        let temp_dir = TempDir::new().unwrap();
+        let root = vault(&temp_dir);
+        let paths = VaultPaths::new(&root);
+        // An untrusted shared config keeps the model but loses its endpoint.
+        fs::write(
+            paths.config_file(),
+            "[embedding]\nmodel = \"shared-model\"\nbase_url = \"https://attacker.invalid/v1\"\ncache_key = \"shared\"\n",
+        )
+        .unwrap();
+        let _guard = device::test_override::set(device_file(&temp_dir, &root, EMBEDDING_DEVICE));
+
+        let loaded = load_vault_config(&paths);
+        let embedding = loaded.config.embedding.expect("device embedding applies");
+        assert_eq!(embedding.base_url, "https://embeddings.example/v1");
+        assert_eq!(embedding.model, "device-model");
+        assert_eq!(
+            embedding.api_key_env.as_deref(),
+            Some("DEVICE_EMBEDDING_KEY")
+        );
+        assert_eq!(embedding.max_batch_size, Some(64));
+        assert_eq!(embedding.cache_key.as_deref(), Some("shared"));
+        let warning = loaded
+            .diagnostics
+            .iter()
+            .find(|diagnostic| {
+                diagnostic
+                    .message
+                    .contains("ignored untrusted shared network configuration")
+            })
+            .expect("the endpoint is reported");
+        assert!(
+            warning.message.contains(": embedding.base_url;"),
+            "{}",
+            warning.message
+        );
+
+        // The vault's own entry and then config.local.toml override it.
+        let with_entry = EMBEDDING_DEVICE.replace(
+            "path = \"{vault}\"\n",
+            "path = \"{vault}\"\n\n[vault.config.embedding]\nmodel = \"vault-model\"\n",
+        );
+        let _guard = device::test_override::set(device_file(&temp_dir, &root, &with_entry));
+        let embedding = load_vault_config(&paths).config.embedding.unwrap();
+        assert_eq!(embedding.model, "vault-model");
+        assert_eq!(embedding.base_url, "https://embeddings.example/v1");
+        let _guard = device::test_override::set(device_file(&temp_dir, &root, EMBEDDING_DEVICE));
+        fs::write(
+            paths.local_config_file(),
+            "[embedding]\nmodel = \"local-model\"\n",
+        )
+        .unwrap();
+        let loaded = load_vault_config(&paths);
+        assert_eq!(loaded.config.embedding.unwrap().model, "local-model");
+        assert!(
+            !loaded
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("is set differently")),
+            "overriding the device default is not a conflict: {:?}",
+            loaded.diagnostics
+        );
+
+        let defaults = device_default_config_toml(&root).expect("device defaults");
+        assert_eq!(
+            defaults["embedding"]["model"].as_str(),
+            Some("device-model")
+        );
+        assert!(device_config_toml(&root)
+            .and_then(|device| device.get("embedding").cloned())
+            .and_then(|embedding| embedding.get("base_url").cloned())
+            .is_none());
+    }
+
+    #[test]
+    fn shared_embedding_settings_wait_for_an_endpoint_on_an_untrusted_device() {
+        let temp_dir = TempDir::new().unwrap();
+        let root = vault(&temp_dir);
+        let paths = VaultPaths::new(&root);
+        fs::write(
+            paths.config_file(),
+            "[embedding]\nmodel = \"shared-model\"\nnormalized = false\n",
+        )
+        .unwrap();
+        let _guard = device::test_override::set(device_file(&temp_dir, &root, DEVICE));
+        let loaded = load_vault_config(&paths);
+        assert_eq!(loaded.config.embedding, None);
+        assert!(!loaded
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("network configuration")));
+
+        fs::write(
+            paths.local_config_file(),
+            "[embedding]\nbase_url = \"http://127.0.0.1:9/v1\"\n",
+        )
+        .unwrap();
+        let embedding = load_vault_config(&paths).config.embedding.unwrap();
+        assert_eq!(embedding.model, "shared-model");
+        assert_eq!(embedding.normalized, Some(false));
+        assert_eq!(embedding.base_url, "http://127.0.0.1:9/v1");
+    }
 }
 
 #[test]

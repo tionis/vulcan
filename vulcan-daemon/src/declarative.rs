@@ -154,6 +154,7 @@ pub fn restart_digest(config: &DaemonConfig) -> String {
     let mut fixed = config.clone();
     fixed.vaults.clear();
     fixed.permissions = None;
+    fixed.embedding = None;
     fixed.managed_by = None;
     let serialized = serde_json::to_vec(&fixed).unwrap_or_default();
     blake3::hash(&serialized).to_hex().to_string()
@@ -1073,6 +1074,9 @@ mod tests {
         let digest = restart_digest(&config);
         config.managed_by = Some("chezmoi".to_string());
         config.permissions = Some(crate::registry::OpaqueToml(toml::Value::Table(
+            toml::map::Map::new(),
+        )));
+        config.embedding = Some(crate::registry::OpaqueToml(toml::Value::Table(
             toml::map::Map::new(),
         )));
         assert_eq!(restart_digest(&config), digest);

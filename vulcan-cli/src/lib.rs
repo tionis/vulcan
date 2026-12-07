@@ -8755,6 +8755,7 @@ fn config_target(target: ConfigTargetArg) -> app_config::ConfigTarget {
         ConfigTargetArg::Shared => app_config::ConfigTarget::Shared,
         ConfigTargetArg::Local => app_config::ConfigTarget::Local,
         ConfigTargetArg::Device => app_config::ConfigTarget::Device,
+        ConfigTargetArg::DeviceWide => app_config::ConfigTarget::DeviceWide,
     }
 }
 
