@@ -528,11 +528,28 @@ fn remote_edits_wait_for_a_pause_in_typing() {
     client.until("the live status", |client| {
         client.state().as_deref() == Some("live")
     });
-    vault.server.edit("plan", "a\ntheirs\n");
+    // Typing starts before the remote edit exists: an edit that arrives more
+    // than the pause after the last keystroke (here, the open) rightly applies.
     let mut typed = String::from("a\n");
-    for key in ["x", "y", "z", "w", "v", "u", "t", "s"] {
+    for (index, key) in ["x", "y", "z", "w", "v", "u", "t", "s"]
+        .into_iter()
+        .enumerate()
+    {
         typed = format!("{key}{typed}");
         client.change("Plan.md", &format!("{FRONT}{typed}"));
+        if index == 0 {
+            // Once the server holds the keystroke, nothing is in flight, so
+            // the remote edit appends to it instead of undoing it.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while vault.server.text("plan").as_deref() != Some(typed.as_str()) {
+                assert!(
+                    Instant::now() < deadline,
+                    "the keystroke reached the server"
+                );
+                client.pump(Duration::from_millis(5));
+            }
+            vault.server.edit("plan", &format!("{typed}theirs\n"));
+        }
         client.pump(Duration::from_millis(100));
         assert!(
             !client.text("Plan.md").contains("theirs"),
