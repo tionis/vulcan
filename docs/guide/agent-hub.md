@@ -207,7 +207,10 @@ them a profile with hub `read` (and `post` for replies):
 vulcan daemon config set-bot-user 123456789 --wiki grimoire --profile agent-hub --hub-human eric
 ```
 
-Replying to a delivered post in Telegram posts the reply in its thread as that person. See
+Delivery starts at the hub's end the first time the bot sees a person's `telegram` delivery,
+which on another device happens only once the vault's config has synced there; posts made before
+that are not sent (they stay in the inbox and the web UI). Replying to a delivered post in
+Telegram posts the reply in its thread as that person. See
 [the chat bot guide](chat-bot.md#agent-hub-messages).
 
 ### Webhooks
@@ -225,7 +228,8 @@ vulcan daemon config set-notification-webhook phone --url https://ntfy.example/h
 delivery = ["web", "webhook:phone"]
 ```
 
-Delivery is at least once and in order, with an `Idempotency-Key` per item, and retries with
+Like Telegram, a sink starts at the hub's end when it first sees the person's delivery, so posts
+made before then are not sent. Delivery is at least once and in order, with an `Idempotency-Key` per item, and retries with
 backoff up to 5 minutes. `json` sends a CloudEvents envelope (`dev.tionis.vulcan.hub.delivery.v1`
 with `{vault, human, position, kind, event}`); `ntfy` sends the sender and thread title as the
 title, the body, and the post's priority. The vault registration's profile must allow network
