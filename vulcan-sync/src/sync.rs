@@ -586,6 +586,10 @@ pub enum GitBranchPause {
     RebaseConflict,
     /// The merge conflicted and was aborted.
     MergeConflict,
+    /// The branch and its upstream share no commit: the upstream history
+    /// was rewritten (a force-pushed `git lfs migrate` or filter) or
+    /// replaced, so neither a merge nor a rebase can join them.
+    UnrelatedHistory,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1885,9 +1889,14 @@ fn abort_conflicted_branch_operation(
     }
 }
 
+fn short_oid(oid: &GitOid) -> &str {
+    &oid.as_str()[..oid.as_str().len().min(12)]
+}
+
 /// Applies the configured rebase-or-merge strategy after fast-forward was
 /// impossible or disabled. Conflicts pause the lane; the live pause check
 /// then pauses the attempt on the resulting operation state.
+#[allow(clippy::too_many_lines)] // one decision table over the pull settings
 fn pull_branch_with_strategy(
     engine: &dyn GitEngine,
     report: &mut GitSyncReport,
@@ -1896,6 +1905,26 @@ fn pull_branch_with_strategy(
     policy: BranchPullPolicy,
     lane: &mut GitBranchSync,
 ) -> Result<(), GitSyncError> {
+    if let Some(local) = engine.head_commit(&report.repository)? {
+        if engine
+            .merge_base(&report.repository, &local, fetched)?
+            .is_none()
+        {
+            lane.action = GitBranchSyncAction::Paused;
+            lane.pause = Some(GitBranchPause::UnrelatedHistory);
+            lane.detail = Some(format!(
+                "the upstream history was rewritten: {} and the upstream {} share no commit \
+                 (as after a force-pushed history rewrite such as `git lfs migrate`), so no \
+                 merge or rebase can join them; nothing was changed. If the local commits are \
+                 already upstream in rewritten form, keep a backup ref and move the branch with \
+                 `git reset --keep {}`; otherwise carry the local changes over by hand",
+                short_oid(&local),
+                short_oid(fetched),
+                fetched.as_str()
+            ));
+            return Ok(());
+        }
+    }
     match config.rebase {
         PullRebase::Interactive => {
             lane.action = GitBranchSyncAction::Paused;
@@ -4748,6 +4777,50 @@ mod tests {
         assert_eq!(
             fs::read_to_string(writer.join("Other.md")).expect("dirty note"),
             "dirty local edit\n"
+        );
+    }
+
+    #[test]
+    fn a_rewritten_upstream_pauses_with_its_own_reason() {
+        let (temporary, remote, writer) = setup_tracked_branch();
+        let engine = GitCliEngine::default();
+        // Someone rewrites the upstream history and force-pushes it.
+        let other = temporary.path().join("rewriter");
+        run_git(
+            temporary.path(),
+            &[
+                "clone",
+                "--quiet",
+                "-b",
+                "main",
+                remote.to_str().expect("remote path"),
+                other.to_str().expect("clone path"),
+            ],
+        );
+        run_git(&other, &["config", "user.name", "Vulcan Test"]);
+        run_git(&other, &["config", "user.email", "vulcan@example.invalid"]);
+        run_git(&other, &["checkout", "--quiet", "--orphan", "rewritten"]);
+        fs::write(other.join("Home.md"), "rewritten\n").expect("rewritten note");
+        commit_all(&other, "rewritten history");
+        run_git(
+            &other,
+            &["push", "--quiet", "--force", "origin", "rewritten:main"],
+        );
+        let before = engine
+            .head_commit(&engine.discover_repository(&writer).expect("repository"))
+            .expect("head");
+
+        let report = sync_git_once(&engine, &writer, &commits_only()).expect("sync");
+
+        let lane = report.branch.as_ref().expect("branch lane report");
+        assert_eq!(lane.pause, Some(GitBranchPause::UnrelatedHistory));
+        let detail = lane.detail.clone().unwrap_or_default();
+        assert!(detail.contains("rewritten"), "{detail}");
+        assert!(detail.contains("git reset --keep"), "{detail}");
+        assert_eq!(
+            engine.head_commit(&report.repository).expect("head"),
+            before,
+            "nothing is changed"
         );
     }
 

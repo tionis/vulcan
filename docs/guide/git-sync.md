@@ -347,8 +347,9 @@ A paused branch is announced too: when local commits could not be combined with 
 alert carries `reason: "branch_paused"` and `branch_pause`, which says why:
 `fast_forward_only` (diverged under fast-forward-only pulls), `interactive_rebase`
 (`pull.rebase=interactive`), `shared_commits` or `merge_commits` (a guarded rebase would strand
-another branch or flatten merges), or `rebase_conflict` / `merge_conflict` (the attempt conflicted
-and was undone). The message gives the matching fix (rebasing, merging instead, or resolving the
+another branch or flatten merges), `rebase_conflict` / `merge_conflict` (the attempt conflicted
+and was undone), or `unrelated_history` (the upstream history was rewritten and force-pushed, for
+example by `git lfs migrate`, so the branch and the upstream share no commit; nothing is tried). The message gives the matching fix (rebasing, merging instead, or resolving the
 conflict by hand), then `vulcan sync refresh <wiki>`. The next cycle after that push clears it.
 
 Jobs held back on purpose raise nothing: a paused registration (`vulcan sync pause`) or this device's

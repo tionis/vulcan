@@ -54,7 +54,7 @@ tips, so an unchanged cycle costs one remote round trip.
 Outcomes are `pulled` (the branch moved), `pushed` (it published), `up_to_date`, `paused`, or
 `planned` for a dry run. A branch that cannot be reconciled pauses the cycle with `branch_paused`
 and a typed reason (`fast_forward_only`, `interactive_rebase`, `shared_commits`, `merge_commits`,
-`rebase_conflict`, `merge_conflict`) whose alert text gives the fix; only a conflict whose abort
+`rebase_conflict`, `merge_conflict`, `unrelated_history`) whose alert text gives the fix; only a conflict whose abort
 failed pauses on the in-progress operation. A pull deferred by overlapping uncommitted edits is a
 detail of a successful cycle and alerts (`sync_branch_deferred`) only after 30 minutes; so is a
 rejected or failed push. A failed fetch or pull is a retryable failure. A missing checked-out

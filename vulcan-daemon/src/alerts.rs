@@ -285,6 +285,10 @@ impl SyncAlert {
                     "it diverged and only fast-forwards are allowed",
                     "Run `git pull --rebase && git push` in the wiki",
                 ),
+                Some(Pause::UnrelatedHistory) => (
+                    "the upstream history was rewritten (a force-pushed rewrite such as `git lfs migrate`), so the branch shares no commit with it",
+                    "If the local commits are already upstream in rewritten form, keep a backup ref and run `git reset --keep @{upstream}` in the wiki; otherwise carry the local changes over by hand",
+                ),
                 Some(Pause::RebaseConflict | Pause::MergeConflict) => (
                     "combining the local commits with the upstream conflicted, and the attempt was undone",
                     "Run `git pull --rebase` in the wiki, resolve the conflicts, and `git push`",
