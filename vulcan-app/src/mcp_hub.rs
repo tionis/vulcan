@@ -732,7 +732,7 @@ fn thread_input_schema() -> Value {
         "type": "object",
         "properties": {
             "thread": { "type": "string", "description": "Read this thread's posts." },
-            "topic": { "type": "string", "description": "List threads in this topic (without `thread`); omit both to list every thread you can see." },
+            "topic": { "type": "string", "description": "List threads in this topic (`coordination` or `topic:coordination`; without `thread`); omit both to list every thread you can see." },
             "state": { "type": "string", "enum": ["open", "resolved", "all"], "default": "open" },
             "after": { "type": "integer", "minimum": 0, "description": "Page a thread's posts after this position." },
             "before": { "type": "integer", "minimum": 0, "description": "Page a thread list before this position (next_before)." },
@@ -908,7 +908,7 @@ fn subscribe_input_schema() -> Value {
             "session": session_schema(),
             "id": { "type": "string", "description": "Replace this subscription of yours instead of adding one." },
             "paths": list("Vault path globs; `*` stays in one folder, `**` crosses folders."),
-            "topics": list("Topics whose every post should reach your inbox."),
+            "topics": list("Topics whose every post should reach your inbox (`coordination` or `topic:coordination`)."),
             "threads": list("Thread ids whose every post should reach your inbox."),
             "principals": list("Senders whose posts you can see should reach your inbox."),
             "remove": { "type": "string", "description": "Drop this subscription of yours." }

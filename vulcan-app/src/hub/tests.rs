@@ -501,6 +501,69 @@ fn resolving_and_reopening_threads() {
 }
 
 #[test]
+fn topics_take_their_address_form_and_replies_take_their_thread_s_kind() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let alice = writer("g1", "alice");
+
+    // A new thread in a topic that takes no messages must choose a kind.
+    let error = hub
+        .post(&alice, &post("topic:feedback", "the search is slow"), now())
+        .unwrap_err();
+    assert!(error.to_string().contains("pass `kind`"), "{error}");
+    let opened = hub
+        .post(
+            &alice,
+            &PostRequest {
+                kind: Some("idea".to_string()),
+                ..post("topic:feedback", "cache the search")
+            },
+            now(),
+        )
+        .unwrap();
+
+    // A reply without a kind takes the thread's.
+    let reply = hub
+        .post(
+            &writer("g2", "bob"),
+            &PostRequest {
+                thread: Some(opened.thread.id.clone()),
+                body: "agreed".to_string(),
+                ..PostRequest::default()
+            },
+            now(),
+        )
+        .unwrap();
+    assert_eq!(reply.post.kind, "idea");
+    // Elsewhere the default stays a message.
+    let plain = hub
+        .post(&alice, &post("topic:coordination", "hello"), now())
+        .unwrap();
+    assert_eq!(plain.post.kind, "message");
+
+    // `thread` and `subscribe` name a topic either way.
+    for name in ["feedback", "topic:feedback"] {
+        let list = hub
+            .threads(&alice, Some(name), ThreadStateFilter::All, None, 10, now())
+            .unwrap();
+        assert_eq!(list.threads.len(), 1, "{name}");
+    }
+    let subscribed = hub
+        .subscribe(
+            &alice,
+            &SubscribeRequest {
+                topics: vec!["topic:coordination".to_string()],
+                ..SubscribeRequest::default()
+            },
+            now(),
+        )
+        .unwrap();
+    let text = serde_json::to_string(&subscribed).unwrap();
+    assert!(text.contains("\"coordination\""), "{text}");
+    assert!(!text.contains("topic:coordination"), "{text}");
+}
+
+#[test]
 fn an_index_of_an_older_shape_is_recreated_on_open_and_by_rebuild() {
     let fixture = fixture(config());
     let alice = writer("g1", "alice");

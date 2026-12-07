@@ -169,6 +169,10 @@ Kinds:
 - Kinds a topic lists must be declared in `[hub.kinds]` or be one of the defaults. A topic that
   lists none allows every declared kind.
 - The kind of a direct post (to a principal or role) may be any declared kind.
+- A post without `kind` is a `message`. In a topic whose kinds exclude `message`, a reply takes
+  its thread's first kind (or the topic's first, when that kind is no longer listed), and a new
+  thread must name its kind.
+- `thread` and `subscribe` take a topic as its bare name or as its address (`topic:<name>`).
 - `kinds` on a topic may name kinds that only that topic uses (`bug`, `friction`, `idea`). These
   are declared implicitly with an empty description.
 

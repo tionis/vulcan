@@ -696,10 +696,10 @@ impl Hub {
             }
         }
 
-        let kind = request
-            .kind
-            .clone()
-            .unwrap_or_else(|| "message".to_string());
+        let kind = match &request.kind {
+            Some(kind) => kind.clone(),
+            None => self.default_kind(&connection, caller, request)?,
+        };
         let kinds = self.config.effective_kinds();
         if !kinds.contains_key(&kind) {
             return Err(HubError::argument(
@@ -1045,6 +1045,8 @@ impl Hub {
         now: jiff::Timestamp,
     ) -> Result<ThreadList, HubError> {
         Self::require_read(caller)?;
+        // `topic:coordination`, as `post` addresses it, names the same topic.
+        let topic = topic.map(bare_topic);
         if let Some(topic) = topic {
             if !self.config.topics.contains_key(topic) {
                 return Err(HubError::argument(
@@ -1141,6 +1143,46 @@ impl Hub {
         }
     }
 
+    /// The kind of a post that names none: `message`, unless it goes to a
+    /// topic that does not take messages. A reply there takes its thread's
+    /// first kind (or the topic's first, if that kind is no longer listed);
+    /// a new thread must choose, which `check_topic_kind` says once the
+    /// caller may post there at all.
+    fn default_kind(
+        &self,
+        connection: &Connection,
+        caller: &HubCaller,
+        request: &PostRequest,
+    ) -> Result<String, HubError> {
+        let message = "message".to_string();
+        let Some(thread) = &request.thread else {
+            return Ok(message);
+        };
+        if request.to.is_some() {
+            return Ok(message);
+        }
+        let topic = self.visible_thread(connection, caller, thread)?.topic;
+        let Some(kinds) = topic
+            .as_ref()
+            .and_then(|topic| self.config.topics.get(topic))
+            .map(|config| &config.kinds)
+            .filter(|kinds| !kinds.is_empty() && !kinds.contains(&message))
+        else {
+            return Ok(message);
+        };
+        let first: Option<String> = connection
+            .query_row(
+                "SELECT kind FROM posts WHERE thread = ?1 ORDER BY seq LIMIT 1",
+                [thread],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| HubError::Index(error.to_string()))?;
+        Ok(first
+            .filter(|kind| kinds.contains(kind))
+            .unwrap_or_else(|| kinds[0].clone()))
+    }
+
     fn check_topic_kind(&self, topic: &str, kind: &str) -> Result<(), HubError> {
         let Some(config) = self.config.topics.get(topic) else {
             return Ok(());
@@ -1151,7 +1193,7 @@ impl Hub {
             Err(HubError::argument(
                 "kind",
                 format!(
-                    "topic `{topic}` takes the kinds {}",
+                    "topic `{topic}` takes the kinds {}; pass `kind` to say which this is",
                     config.kinds.join(", ")
                 ),
             ))
@@ -1511,6 +1553,11 @@ fn participants(connection: &Connection, thread_id: &str) -> Result<Vec<String>,
         shown.insert(text);
     }
     Ok(shown.into_iter().collect())
+}
+
+/// A topic name with or without the `topic:` prefix of its address.
+pub(crate) fn bare_topic(topic: &str) -> &str {
+    topic.strip_prefix("topic:").unwrap_or(topic)
 }
 
 fn post_by_id(connection: &Connection, id: &str) -> Result<IndexedPost, HubError> {

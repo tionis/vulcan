@@ -249,7 +249,12 @@ impl Hub {
         for glob in &request.paths {
             check_glob(caller, glob)?;
         }
-        for topic in &request.topics {
+        let topics: Vec<String> = request
+            .topics
+            .iter()
+            .map(|topic| super::bare_topic(topic).to_string())
+            .collect();
+        for topic in &topics {
             if !self.config.topics.contains_key(topic) {
                 return Err(HubError::argument(
                     "topics",
@@ -280,7 +285,7 @@ impl Hub {
             id,
             owner,
             paths: dedupe(&request.paths),
-            topics: dedupe(&request.topics),
+            topics: dedupe(&topics),
             threads: dedupe(&request.threads),
             principals: dedupe(&principals),
         })
