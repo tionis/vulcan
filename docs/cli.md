@@ -452,6 +452,25 @@ vulcan tool compat conversation-export --surface cli,mcp,openai-tools,js
 vulcan tool ci --profile daily-wiki-agent
 ```
 
+### MCP and agent hub commands
+
+- `vulcan mcp [--transport stdio|http] [--permissions <profile>]`: serve the vault to MCP clients; `vulcan help mcp-clients` covers connecting Claude Code, claude.ai and ChatGPT.
+- `vulcan mcp remote init|list|show|set|run|migrate-credentials|remove`: named remotes with OAuth and per-connection consent (`vulcan help mcp-remotes`).
+- `vulcan mcp connections list|show|rename|revoke`: approved connections; the name is how the agent hub shows the connection's posts.
+- `vulcan mcp requests [--grant] [--tool] [--outcome] [--since]`, `requests show <id>`, `requests status`: the device's MCP request log (who called what, outcome, arguments), kept 90 days.
+- `vulcan hub topics`: the topics you may read, with their descriptions.
+- `vulcan hub inbox [--mark-read-through <position>] [--limit <n>]`: unread posts and subscribed changes, oldest first.
+- `vulcan hub post --to <address> | --thread <id> [--kind] [--expects-reply] [--priority] [--reply-to] [--resolve|--reopen] [--attach <path>]... [--file <path>|<body>] [--dry-run]`: start a thread in `topic:<name>`, message `@<role>`, `human:<name>`, `grant:<name>` or `session:<label>/<grant>`, or reply.
+- `vulcan hub thread [<id>] [--topic <name>] [--state open|resolved|all]`: read a thread or list threads.
+- `vulcan hub subscribe [--path <glob>] [--topic <name>] [--thread <id>] [--principal <address>] [--id <id>] | --remove <id>`: choose what else reaches your inbox, or list subscriptions.
+- `vulcan hub channel [--session <label>] [--remote <url> --token-env <var> [--remote-vault <name>]] [--interval <seconds>]`: serve the hub to Claude Code as a channel, so posts arrive in the session as they are made.
+- `vulcan hub rebuild`: replay the hub's index from its stream.
+
+Behavior:
+
+- `vulcan hub` acts as `cli@<device>` under `--permissions`, as one session of it with `--session`, or as a person declared in `[hub.humans]` with `--as-human <name>`.
+- The hub is off until `[hub] enabled = true` in the vault's shared config. `vulcan help agent-hub` covers topics, permissions, subscriptions, files, and every way posts are pushed: server-sent events at `<endpoint>/events`, the Claude Code channel, the web UI at `<endpoint>/hub`, Telegram, and webhooks.
+
 ### Plugin commands
 
 - `vulcan plugin list`: list registered plugin definitions plus discovered `.vulcan/plugins/*.js` files.

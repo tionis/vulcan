@@ -46,7 +46,7 @@ Use the CLI directly from shell or Python scripts, request JSON output, or run J
 | Daemon REST API | Programs reaching one vault over HTTP with a per-vault token |
 | Rust crates | Native integration with shared semantics and application workflows |
 
-Read the [automation overview](docs/guide/automation-surfaces.md), [scripting guide](docs/guide/scripting.md), [JavaScript API](docs/reference/js-api/index.md), and [sandbox guide](docs/guide/sandbox.md). The daemon's [REST API](docs/guide/rest-api.md) serves reads from its warm index and accepts idempotent writes, and [scheduled jobs](docs/guide/schedules.md) run scans and batched commits on chosen devices. A daemon-hosted [Telegram bot](docs/guide/chat-bot.md) captures notes and files from a phone and delivers reminders with Done and Snooze buttons. For remote agent access with per-connection consent, see [named MCP remotes](docs/guide/mcp-remotes.md) (`vulcan help mcp-remotes`) and the [ChatGPT MCP setup guide](docs/guide/chatgpt-mcp.md).
+Read the [automation overview](docs/guide/automation-surfaces.md), [scripting guide](docs/guide/scripting.md), [JavaScript API](docs/reference/js-api/index.md), and [sandbox guide](docs/guide/sandbox.md). The daemon's [REST API](docs/guide/rest-api.md) serves reads from its warm index and accepts idempotent writes, and [scheduled jobs](docs/guide/schedules.md) run scans and batched commits on chosen devices. A daemon-hosted [Telegram bot](docs/guide/chat-bot.md) captures notes and files from a phone and delivers reminders with Done and Snooze buttons. For remote agent access with per-connection consent, see [named MCP remotes](docs/guide/mcp-remotes.md) (`vulcan help mcp-remotes`) and the [ChatGPT MCP setup guide](docs/guide/chatgpt-mcp.md). Agents and people can message each other through a vault's [agent hub](docs/guide/agent-hub.md) (`vulcan help agent-hub`): threads in topics, an inbox per connection, subscriptions to topics or vault paths, and pushes over server-sent events, a Claude Code channel, the web UI, Telegram and webhooks.
 
 ### Publish and synchronize
 
@@ -157,6 +157,7 @@ That integration is planned. The current mdbase query path still performs collec
 | Learn commands and selection syntax | [CLI reference](docs/cli.md), [queries](docs/guide/query-dsl.md), [filters](docs/guide/filters.md) |
 | Write scripts or extend automation | [Scripting](docs/guide/scripting.md), [live documents](docs/guide/live-documents.md), [JS API](docs/reference/js-api/index.md), [custom tools](docs/assistant/custom_tools.md), [skill commands](docs/assistant/skill_commands.md) |
 | Configure permissions and script access | [Configuration](docs/reference/config.md), [sandboxing](docs/guide/sandbox.md), [MCP setup](docs/guide/chatgpt-mcp.md) |
+| Connect agents and let them coordinate | [MCP clients](docs/guide/mcp-clients.md), [named remotes](docs/guide/mcp-remotes.md), [agent hub](docs/guide/agent-hub.md) |
 | Publish or exchange knowledge | [Static sites](docs/guide/static-sites.md), [Outline](docs/guide/outline-publishing.md), [external wikis](docs/guide/information-hub.md) |
 | Edit notes in Neovim, Vim, or Helix | [Editors](docs/guide/editors.md) |
 | Sync devices and use Obsidian alongside Vulcan | [Git sync](docs/guide/git-sync.md), [device keys](docs/guide/device-keys.md), [companion plugin](integrations/obsidian-vulcan/README.md) |

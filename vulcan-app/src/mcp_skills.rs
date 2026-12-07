@@ -201,7 +201,8 @@ pub fn visible_skills(
         .map(|skill| skill.name.clone())
         .collect::<Vec<_>>();
     for summary in vault_skills {
-        if !skill_visible(paths, guard, &summary) || !tools_visible(&summary.tools, profile) {
+        if !skill_visible(paths, guard, &summary) || !tools_visible(paths, &summary.tools, profile)
+        {
             continue;
         }
         if let Some(skill) = load_vault_skill(
@@ -228,7 +229,7 @@ pub fn visible_skills(
         let Ok(parsed) = parse_assistant_skill_source(&rendered, skill_md.path) else {
             continue;
         };
-        if !tools_visible(&parsed.summary.tools, profile) {
+        if !tools_visible(paths, &parsed.summary.tools, profile) {
             continue;
         }
         let files = files
@@ -256,16 +257,26 @@ pub fn visible_skills(
     Ok(skills)
 }
 
-/// A skill is useful to the caller when it names no built-in MCP tool or
-/// at least one the caller may call; names that are not built-in MCP tools
-/// (CLI commands, custom tools) do not count. A read-only connection still
-/// gets the note skill for its reading half.
-fn tools_visible(tools: &[String], profile: &PermissionProfile) -> bool {
-    let mut named = tools
-        .iter()
-        .filter_map(|name| tool_by_name(name))
-        .peekable();
-    named.peek().is_none() || named.any(|tool| tool_visible(tool, profile))
+/// A skill is useful to the caller when it names no built-in MCP or hub tool,
+/// or at least one the caller may call; other names (CLI commands, custom
+/// tools) do not count. A read-only connection still gets the note skill for
+/// its reading half, and the hub skill only where the hub is on for it.
+fn tools_visible(paths: &VaultPaths, tools: &[String], profile: &PermissionProfile) -> bool {
+    let mut named_any = false;
+    for name in tools {
+        if let Some(tool) = tool_by_name(name) {
+            named_any = true;
+            if tool_visible(tool, profile) {
+                return true;
+            }
+        } else if crate::mcp_hub::HUB_TOOL_NAMES.contains(&name.as_str()) {
+            named_any = true;
+            if crate::mcp_hub::hub_tool_visible(paths, profile, name) {
+                return true;
+            }
+        }
+    }
+    !named_any
 }
 
 fn load_vault_skill(
@@ -443,6 +454,30 @@ mod tests {
         assert!(listed
             .iter()
             .any(|resource| resource["uri"] == "skill://note-operations/SKILL.md"));
+    }
+
+    #[test]
+    fn the_hub_skill_is_served_only_where_the_hub_is_on_for_the_connection() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        let paths = VaultPaths::new(root);
+        vulcan_core::paths::initialize_vulcan_dir(&paths).unwrap();
+        let has_hub_skill = |profile: &str| {
+            skills(root, profile)
+                .iter()
+                .any(|skill| skill.name == "agent-hub")
+        };
+        assert!(!has_hub_skill("unrestricted"), "the hub is off");
+
+        std::fs::write(paths.config_file(), "[hub]\nenabled = true\n").unwrap();
+        assert!(has_hub_skill("unrestricted"));
+        assert!(has_hub_skill("readonly"), "reading the inbox is enough");
+        std::fs::write(
+            paths.config_file(),
+            "[hub]\nenabled = true\n\n[permissions.profiles.no-hub]\nread = \"all\"\n",
+        )
+        .unwrap();
+        assert!(!has_hub_skill("no-hub"));
     }
 
     #[test]

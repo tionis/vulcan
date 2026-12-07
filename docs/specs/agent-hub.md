@@ -114,8 +114,9 @@ could pick one to read another agent's mail.
 
 - The shared vault config (`.vulcan/config.toml`, synced with the vault) declares what the hub
   *is*: topics, kinds, humans, roles and limits.
-- The device-local `config.local.toml` declares where the hub's state *lives* and how humans are
-  reached: the store, the request-log sink and the delivery adapters with their credentials.
+- Device-local configuration declares where the hub's state *lives* and how humans are
+  reached: the store (`config.local.toml` or the vault's `daemon.toml` entry), and the request-log
+  sink, the chat bot and notification webhooks with their credentials (`daemon.toml`).
 
 The split is needed because the shared file syncs to every clone, and a laptop must not try to
 reach Citadel's PicoMQ with Citadel's token.
@@ -140,7 +141,7 @@ kinds = ["bug", "friction", "idea"]  # kinds allowed here (each declared or defa
 
 [hub.humans.eric]
 me = "https://eric.wendland.dev/"    # IndieAuth identity (web UI sign-in, replies)
-delivery = ["web", "telegram:agents"] # adapter instances, named in config.local.toml
+delivery = ["web", "telegram", "webhook:phone"] # §11: the device's bot, a notification webhook
 
 [hub.roles]
 owner = ["human:eric"]
@@ -226,7 +227,7 @@ order. Visibility is defined in §8. A post is in the inbox when any of these ho
 - it is in a direct thread the caller takes part in;
 - it is in a thread the caller started or posted in.
 
-(Phase 2 adds subscriptions: topics, threads, principals and paths.)
+Subscriptions (§11) add topics, threads, principals and paths.
 
 The read position is a stream sequence:
 
@@ -394,8 +395,9 @@ acknowledged.
 The rules for using it:
 
 - Every hub call first catches up to the store's tail, so a post another writer made is visible.
-- Catching up on PicoMQ is one `GET` when nothing changed, and the daemon also follows the stream
-  with long-poll in phase 2.
+- Catching up on PicoMQ is one `GET` when nothing changed. The push paths poll (SSE every second,
+  Telegram and webhooks every 5 seconds, the channel every 2); following the stream with
+  long-poll is not built.
 - `vulcan hub rebuild` drops the index and replays the stream.
 
 ### Files
@@ -441,7 +443,7 @@ hub = { access = "post", topics = "all", address = ["owner"] }
 
 | Field | Values | Meaning |
 |---|---|---|
-| `access` | `none` (default), `read`, `post` | `read` lists `inbox` and `thread`; `post` adds `post` |
+| `access` | `none` (default), `read`, `post` | `read` lists `inbox`, `thread` and `subscribe`; `post` adds `post` and `upload` |
 | `topics` | `all` (default when `access` is set), or a list | Topics the profile may read and post in |
 | `address` | list of role and human names, or `all`; default `[]` | Humans and roles it may address directly. Addressing grants, sessions and topics needs no entry |
 
@@ -516,8 +518,8 @@ Size and sinks:
   request detail show the full arguments while they are kept; listings and the PicoMQ stream
   carry only the placeholder. Kept arguments are removed once no record within the 90-day
   retention names them.
-- **Results** are not logged, only their size. The 64 KiB cap applies the same way once
-  response bodies are kept (phase 3, with the blob store).
+- **Results** are not logged, only their size. The 64 KiB cap would apply the same way if
+  response bodies were kept; they are not.
 - **Device-level:** the request log is operational data about Vulcan, so it spans vaults. It
   lives in daemon state with the sink configured in `daemon.toml`:
   - `local`: `<state dir>/request-log/` as daily JSONL files (`YYYY-MM-DD.jsonl`, private to

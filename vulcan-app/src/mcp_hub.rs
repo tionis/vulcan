@@ -147,6 +147,13 @@ pub fn hub_tool_names(paths: &VaultPaths, profile: &PermissionProfile) -> Vec<St
         .collect()
 }
 
+/// Whether the caller may call the hub tool `name` in this vault: the hub is
+/// enabled and the profile's hub access covers the tool.
+#[must_use]
+pub fn hub_tool_visible(paths: &VaultPaths, profile: &PermissionProfile, name: &str) -> bool {
+    visible_hub_tools(paths, profile).any(|tool| tool.name == name)
+}
+
 fn visible_hub_tools<'a>(
     paths: &VaultPaths,
     profile: &PermissionProfile,
@@ -465,8 +472,11 @@ pub fn hub_instructions(paths: &VaultPaths, profile: &PermissionProfile, budget:
         return String::new();
     }
     let mut text = String::from(
-        " This server is also a message hub: inbox shows messages for you, post starts threads in topics or messages roles such as @owner, thread reads them; posts to people are rate limited.",
+        " This server is also a message hub: inbox shows messages for you, post starts threads in topics or messages roles such as @owner, thread reads them; posts to people are rate limited. subscribe brings topics, threads, senders or changes to vault paths into your inbox.",
     );
+    if access.access == HubAccess::Post {
+        text.push_str(" upload stores a file to attach to a post.");
+    }
     let topics: Vec<String> = config
         .topics
         .iter()

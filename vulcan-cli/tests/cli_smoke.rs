@@ -19363,6 +19363,7 @@ fn skill_list_and_get_surface_bundled_skills() {
         "artifact-import",
         "portable-exchange",
         "sync-workflow",
+        "agent-hub",
     ] {
         assert!(
             list_json["skills"]

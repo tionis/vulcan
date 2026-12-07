@@ -391,6 +391,13 @@ pub fn builtin_help_topics() -> Vec<HelpTopicReport> {
             &["mcp", "chatgpt-mcp", "config", "permissions"],
         ),
         static_help_topic(
+            "agent-hub",
+            HelpTopicKind::Guide,
+            "Agent hub: topics, threads, inbox, subscriptions, files, and how posts are pushed (SSE, Claude Code channel, web UI, Telegram, webhooks).",
+            include_str!("../../docs/guide/agent-hub.md"),
+            &["hub", "mcp-clients", "mcp-remotes", "permissions", "daemon"],
+        ),
+        static_help_topic(
             "device-config",
             HelpTopicKind::Guide,
             "Declarative daemon.toml: vaults with source, device profiles, per-vault settings, daemon plan/apply, drift and --prune, managed_by.",

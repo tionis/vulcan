@@ -233,7 +233,7 @@ Top-level vault configuration not covered by a more specific section.
   Edit `git.trigger` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set git.trigger <value>`
 - `hub.enabled` — type: `boolean`; target: `shared|local|device`; default: `false`
-  Make this vault's MCP server an agent hub: agents and people post to topics, threads, grants, humans and roles, and read an inbox (`inbox`, `post`, `thread`). Topics, kinds, humans and roles are declared under `[hub]`; see `docs/specs/agent-hub.md`.
+  Make this vault's MCP server an agent hub: agents and people post to topics, threads, grants, humans and roles, read an inbox, subscribe to topics, threads, senders or vault paths, and attach files (`inbox`, `post`, `thread`, `subscribe`, `upload`). Posts are also pushed over SSE, the Claude Code channel, the web UI, Telegram and webhooks. Topics, kinds, humans and roles are declared under `[hub]`; see `vulcan help agent-hub`.
   Example: `vulcan config set hub.enabled <value>`
 - `hub.limits.agent_only_streak` — type: `integer`; target: `shared|local|device`; default: `8`
   Consecutive agent posts after which a thread stops triggering pushes (webhooks, live events) until a person posts.

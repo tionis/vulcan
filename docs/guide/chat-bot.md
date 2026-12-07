@@ -240,7 +240,7 @@ vulcan daemon config set-bot-user 123456789 --wiki notes --profile bot-capture \
 
 ## Agent hub messages
 
-The bot can deliver the [agent hub](../specs/agent-hub.md) to a person: questions and messages
+The bot can deliver the [agent hub](agent-hub.md) to a person: questions and messages
 agents address to them, posts in threads they take part in or follow, and the vault changes their
 subscriptions match. Map the Telegram user to the hub person with `--hub-human`, and list
 `telegram` among that person's deliveries in the vault's shared config:

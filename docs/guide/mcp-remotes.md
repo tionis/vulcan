@@ -125,7 +125,7 @@ vulcan mcp connections revoke <grant-id>
 vulcan mcp connections rename <grant-id> claude.ai
 ```
 
-Each connection has a name for the vault's [agent hub](../specs/agent-hub.md): consent
+Each connection has a name for the vault's [agent hub](agent-hub.md): consent
 offers one (from the client's own name, which you can change before approving), and
 `rename` changes it or `--clear`s it. The hub shows a connection's posts under that
 name and addresses it as `grant:<name>`; names are unique among a vault's active

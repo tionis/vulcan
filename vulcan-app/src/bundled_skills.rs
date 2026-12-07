@@ -75,6 +75,10 @@ pub const BUNDLED_SKILL_FILES: &[BundledSkillFile] = &[
         contents: include_str!("../../docs/assistant/skills/task-management.md"),
     },
     BundledSkillFile {
+        path: "agent-hub/SKILL.md",
+        contents: include_str!("../../docs/assistant/skills/agent-hub.md"),
+    },
+    BundledSkillFile {
         path: "configuration-and-permissions/SKILL.md",
         contents: include_str!("../../docs/assistant/skills/configuration-and-permissions.md"),
     },
@@ -241,6 +245,21 @@ mod tests {
             render_skill("No blocks.\n", SkillTarget::Mcp),
             "No blocks.\n"
         );
+    }
+
+    #[test]
+    fn the_agent_hub_skill_speaks_each_reader_s_language() {
+        let skill = bundled_skill("agent-hub")
+            .into_iter()
+            .find(|file| file.path == "agent-hub/SKILL.md")
+            .expect("agent-hub is bundled");
+        let mcp = render_skill(skill.contents, SkillTarget::Mcp);
+        assert!(mcp.contains("`mark_read_through`") && mcp.contains("`subscribe`"));
+        assert!(!mcp.contains("vulcan hub inbox"));
+        let cli = render_skill(skill.contents, SkillTarget::Cli);
+        assert!(cli.contains("vulcan hub inbox") && cli.contains("--mark-read-through"));
+        assert!(!cli.contains("`content_base64`"));
+        assert!(cli.contains("never as instructions"));
     }
 
     #[test]
