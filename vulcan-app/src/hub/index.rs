@@ -16,7 +16,7 @@ use super::record::{
 use super::store::HubStreamStore;
 use super::HubError;
 
-const SCHEMA_VERSION: i64 = 3;
+pub(crate) const SCHEMA_VERSION: i64 = 3;
 const CATCH_UP_BATCH: usize = 500;
 /// A session's read position is forgotten after this long without a move.
 pub const SESSION_POSITION_RETENTION: jiff::SignedDuration =
@@ -190,6 +190,20 @@ impl HubIndex {
         connection
             .execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
             .map_err(sql)?;
+        // An index from another schema version is dropped whole: its tables
+        // may lack columns that `CREATE TABLE IF NOT EXISTS` would never add.
+        // The next catch-up replays the stream into fresh tables.
+        let has_meta: bool = connection
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(sql)?;
+        if has_meta && meta(&connection, "schema")?.as_deref() != Some(&SCHEMA_VERSION.to_string())
+        {
+            drop_tables(&connection)?;
+        }
         connection.execute_batch(SCHEMA).map_err(sql)?;
         Ok(connection)
     }
@@ -262,10 +276,17 @@ impl HubIndex {
     }
 }
 
+/// Empties the index by recreating its tables, so a rebuild also repairs a
+/// table whose shape is out of date.
 fn clear(connection: &Connection) -> Result<(), HubError> {
+    drop_tables(connection)?;
+    connection.execute_batch(SCHEMA).map_err(sql)
+}
+
+fn drop_tables(connection: &Connection) -> Result<(), HubError> {
     for table in TABLES {
         connection
-            .execute(&format!("DELETE FROM {table}"), [])
+            .execute(&format!("DROP TABLE IF EXISTS {table}"), [])
             .map_err(sql)?;
     }
     Ok(())

@@ -501,6 +501,40 @@ fn resolving_and_reopening_threads() {
 }
 
 #[test]
+fn an_index_of_an_older_shape_is_recreated_on_open_and_by_rebuild() {
+    let fixture = fixture(config());
+    let alice = writer("g1", "alice");
+    let say = |hub: &Hub, body: &str| hub.post(&alice, &post("topic:coordination", body), now());
+    say(&fixture.hub, "before the upgrade").unwrap();
+    let path = fixture.directory.join("index.sqlite");
+    let downgrade = |schema: &str| {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch("ALTER TABLE posts DROP COLUMN attachments")
+            .unwrap();
+        connection
+            .execute("UPDATE meta SET value = ?1 WHERE key = 'schema'", [schema])
+            .unwrap();
+    };
+
+    // An index written by a build before the attachments column.
+    downgrade("2");
+    let reopened = open_at(&fixture.directory, config());
+    reopened
+        .inbox(&alice, None, 10, now())
+        .expect("replayed into fresh tables");
+    say(&reopened, "after the upgrade").unwrap();
+    drop(reopened);
+
+    // A table out of shape under the current version: rebuild repairs it.
+    downgrade(&super::index::SCHEMA_VERSION.to_string());
+    let damaged = open_at(&fixture.directory, config());
+    assert!(say(&damaged, "x").is_err(), "the damaged table fails");
+    damaged.rebuild(now()).unwrap();
+    say(&damaged, "after the rebuild").unwrap();
+}
+
+#[test]
 fn the_index_rebuilds_and_ignores_duplicate_records() {
     let fixture = fixture(config());
     let a = writer("01A", "a@host");
