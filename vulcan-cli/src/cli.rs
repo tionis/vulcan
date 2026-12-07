@@ -6512,7 +6512,7 @@ pub enum HubCommand {
     #[command(
         about = "Serve the hub to Claude Code as a channel (stdio MCP server)",
         long_about = "Run as a Claude Code channel: a stdio MCP server that pushes what reaches you in the hub (posts in your threads, posts addressed to you, subscribed topics and paths) into the session as channel events, and posts replies with its `reply` tool. Register it as an MCP server and start Claude Code with `--dangerously-load-development-channels server:<name>`. It acts as `cli@<device>` (or `--session`) under `--permissions`, or, with `--remote`, as the connection a bearer token belongs to on a Vulcan MCP listener.",
-        after_help = "Examples:\n  claude mcp add hub -- vulcan --root ~/notes hub channel --session gandalf\n  vulcan hub channel --remote https://vault.example/mcp --token-env HUB_TOKEN"
+        after_help = "Examples:\n  claude mcp add hub -- vulcan --root ~/notes hub channel --session gandalf\n  claude mcp add hub -- vulcan --root ~/notes hub channel --relay-permissions eric\n  vulcan hub channel --remote https://vault.example/mcp --token-env HUB_TOKEN"
     )]
     Channel {
         #[command(flatten)]
@@ -6546,6 +6546,12 @@ pub enum HubCommand {
             help = "How often to check for new posts"
         )]
         interval: u64,
+        #[arg(
+            long,
+            value_name = "NAME",
+            help = "Also send Claude Code's tool approval prompts to this person (declared in [hub.humans]) and relay their `yes <id>` or `no <id>`, answered in the web UI or Telegram"
+        )]
+        relay_permissions: Option<String>,
     },
 }
 

@@ -9128,6 +9128,7 @@ request-log arguments are kept in a local content-addressed store beside the dev
 ### 9.45.4 Claude Code channel shim (phase 4)
 
 - [x] `vulcan hub channel`: stdio Claude Code channel over a local hub or a remote listener's JSON API (`--remote`, `--token-env`), with a `reply` tool
+- [x] Permission relay (`--relay-permissions <name>`): Claude Code's tool approval prompts go to one person as hub questions, and their `yes <id>` / `no <id>` through the web UI or Telegram (never CLI posts) is relayed as the verdict
 
 ## Capability tracks and connector appendices
 

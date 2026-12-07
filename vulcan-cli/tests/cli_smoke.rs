@@ -44787,6 +44787,8 @@ fn hub_channel_pushes_posts_to_claude_code_and_posts_replies() {
             "gandalf",
             "--interval",
             "1",
+            "--relay-permissions",
+            "eric",
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -44815,6 +44817,10 @@ fn hub_channel_pushes_posts_to_claude_code_and_posts_replies() {
     let initialized = next("initialize answer");
     assert_eq!(
         initialized["result"]["capabilities"]["experimental"]["claude/channel"],
+        serde_json::json!({})
+    );
+    assert_eq!(
+        initialized["result"]["capabilities"]["experimental"]["claude/channel/permission"],
         serde_json::json!({})
     );
     writeln!(
@@ -44881,6 +44887,37 @@ fn hub_channel_pushes_posts_to_claude_code_and_posts_replies() {
     drop(stdin);
     let status = child.wait().unwrap();
     assert!(status.success());
+}
+
+#[test]
+fn hub_channel_relays_permissions_only_to_a_declared_person() {
+    let temporary = TempDir::new().expect("temp dir should be created");
+    let root = temporary.path();
+    fs::create_dir_all(root.join(".vulcan")).unwrap();
+    fs::write(
+        root.join(".vulcan/config.toml"),
+        "[hub]\nenabled = true\n\n[hub.humans.eric]\n",
+    )
+    .unwrap();
+    let output = Command::cargo_bin("vulcan")
+        .unwrap()
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "hub",
+            "channel",
+            "--relay-permissions",
+            "mallory",
+        ])
+        .write_stdin("")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("not declared in [hub.humans]"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]

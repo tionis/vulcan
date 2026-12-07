@@ -643,8 +643,30 @@ Size and sinks:
     `--remote <endpoint> --token-env <VAR> [--remote-vault <name>]` it follows a hub on a Vulcan
     MCP listener through the JSON API (§12) as the token's connection, over HTTPS or loopback
     HTTP.
-  - It answers MCP versions up to 2025-06-18, does not relay permission prompts, and gates
-    nothing itself: who may post is the hub's permission model.
+  - It answers MCP versions up to 2025-06-18 and gates nothing itself: who may post is the hub's
+    permission model.
+  - **Permission relay** (`--relay-permissions <name>`, off by default). The channel then also
+    declares `claude/channel/permission`, and Claude Code sends it each tool approval prompt
+    (`notifications/claude/channel/permission_request` with `request_id`, `tool_name`,
+    `description`, `input_preview`) while its own dialog stays open:
+    - the channel posts the prompt to `human:<name>` (a person declared in `[hub.humans]`; the
+      channel's profile must be allowed to address them) as a high-priority `question` that
+      expects a reply: the first starts a direct thread titled "Claude Code permission
+      requests", later ones reply in it. The preview is capped at 3,500 characters and fenced;
+    - a post that is exactly `yes <id>` or `no <id>` (also `y`, `allow`, `approve`, `n`, `deny`;
+      the word alone answers the only open prompt) is a verdict when its stamped sender is that
+      person **through the web UI or Telegram** (a human sender whose grant is `web@…` or
+      `telegram@…`). The channel sends `notifications/claude/channel/permission` with
+      `{request_id, behavior: "allow"|"deny"}` and does not push the post as a message.
+      Posts from the CLI (`--as-human`, grant `cli@…`) never count, because any process with a
+      shell on a device serving the hub, the asking agent included, can make them;
+    - the first answer wins, in the terminal or the hub; a later verdict for the same id is
+      dropped by Claude Code. The channel remembers the 32 newest open prompts;
+    - prompts count against the channel's `human_posts_per_hour`. A prompt the hub refuses
+      (rate limit, permission) is reported on standard error and must be answered in the
+      terminal;
+    - only tool approvals are relayed: Claude Code keeps trust and MCP-consent dialogs local, and
+      masks credentials in previews (v2.1.234 and later).
 
 **The paused integration-hub plan:**
 
@@ -713,7 +735,7 @@ in `[hub.humans]`.
    loop protection.
 3. Files through the blob store (`upload`, attachments, large request-log arguments), webhook
    delivery to people.
-4. `vulcan hub channel`, the Claude Code channel shim.
+4. `vulcan hub channel`, the Claude Code channel shim, and its permission relay.
 
 ## 14. Testing
 

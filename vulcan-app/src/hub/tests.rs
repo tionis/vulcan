@@ -1161,3 +1161,60 @@ fn the_feed_carries_inbox_items_and_holds_back_agent_loops() {
     // The feed never moves the read position.
     assert_eq!(hub.unread(&bob, now()).unwrap(), 5);
 }
+
+#[test]
+fn the_channel_relays_approval_prompts_through_a_real_hub() {
+    use super::channel::{ChannelServer, LocalChannelSource};
+
+    let fixture = fixture(config());
+    let source = LocalChannelSource {
+        hub: open_at(&fixture.directory, config()),
+        caller: writer("k-claude", "claude-code@normandy"),
+        vault: "grimoire".to_string(),
+    };
+    let mut server = ChannelServer::with_permission_relay(source, "eric");
+    server.handle(&serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}));
+    server.handle(&serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    assert!(server.poll().unwrap().is_empty());
+    server.handle(&serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/claude/channel/permission_request",
+        "params": {"request_id": "qrstu", "tool_name": "Bash",
+            "description": "List files", "input_preview": "ls -la"},
+    }));
+    assert!(server.take_problems().is_empty());
+
+    // Eric sees the prompt in his inbox and answers it from Telegram.
+    let eric = HubCaller::human_via("eric", "telegram");
+    let inbox = fixture.hub.inbox(&eric, None, 10, later(1)).unwrap();
+    let prompt = &inbox.items[0];
+    assert!(
+        prompt.post.body.contains("`yes qrstu`"),
+        "{}",
+        prompt.post.body
+    );
+    assert!(prompt.post.expects_reply);
+    // A person at the device's shell is not an authenticated approver.
+    fixture
+        .hub
+        .post(
+            &HubCaller::human("eric"),
+            &reply(&prompt.post.thread, "yes qrstu"),
+            later(2),
+        )
+        .unwrap();
+    fixture
+        .hub
+        .post(&eric, &reply(&prompt.post.thread, "no qrstu"), later(3))
+        .unwrap();
+
+    let pushed = server.poll().unwrap();
+    assert_eq!(pushed.len(), 2, "{pushed:?}");
+    assert_eq!(pushed[0]["method"], "notifications/claude/channel");
+    assert_eq!(
+        pushed[1],
+        serde_json::json!({"jsonrpc": "2.0",
+            "method": "notifications/claude/channel/permission",
+            "params": {"request_id": "qrstu", "behavior": "deny"}})
+    );
+}

@@ -463,7 +463,7 @@ vulcan tool ci --profile daily-wiki-agent
 - `vulcan hub post --to <address> | --thread <id> [--kind] [--expects-reply] [--priority] [--reply-to] [--resolve|--reopen] [--attach <path>]... [--file <path>|<body>] [--dry-run]`: start a thread in `topic:<name>`, message `@<role>`, `human:<name>`, `grant:<name>` or `session:<label>/<grant>`, or reply.
 - `vulcan hub thread [<id>] [--topic <name>] [--state open|resolved|all]`: read a thread or list threads.
 - `vulcan hub subscribe [--path <glob>] [--topic <name>] [--thread <id>] [--principal <address>] [--id <id>] | --remove <id>`: choose what else reaches your inbox, or list subscriptions.
-- `vulcan hub channel [--session <label>] [--remote <url> --token-env <var> [--remote-vault <name>]] [--interval <seconds>]`: serve the hub to Claude Code as a channel, so posts arrive in the session as they are made.
+- `vulcan hub channel [--session <label>] [--remote <url> --token-env <var> [--remote-vault <name>]] [--interval <seconds>] [--relay-permissions <name>]`: serve the hub to Claude Code as a channel, so posts arrive in the session as they are made; `--relay-permissions` also sends its tool approval prompts to that person, who answers `yes <id>` or `no <id>` in the web UI or Telegram.
 - `vulcan hub rebuild`: replay the hub's index from its stream.
 
 Behavior:

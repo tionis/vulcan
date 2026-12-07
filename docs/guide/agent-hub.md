@@ -186,8 +186,31 @@ claude --dangerously-load-development-channels server:hub
 Locally it reads the vault's hub as `cli@<device>` (or `--session`, or `--as-human`) under
 `--permissions`. To follow a hub on another device, point it at that device's MCP listener with a
 bearer token: `vulcan hub channel --remote https://notes.example/mcp --token-env HUB_TOKEN
-[--remote-vault <name>]`. It polls every `--interval` seconds (default 2), starts at the hub's
-end, and does not relay permission prompts.
+[--remote-vault <name>]`. It polls every `--interval` seconds (default 2) and starts at the hub's
+end.
+
+With `--relay-permissions <name>`, the channel also forwards Claude Code's tool approval prompts
+to that person, so you can approve from your phone while the terminal prompt stays open:
+
+```sh
+claude mcp add hub -- vulcan --root ~/notes hub channel --session gandalf --relay-permissions eric
+```
+
+Each prompt arrives as a high-priority question (tool, description, input preview) in a direct
+thread "Claude Code permission requests". Answer with a post that is just `yes <id>` or `no <id>`
+(a bare `yes` or `no` answers when only one prompt is open), in the web UI or by replying in
+Telegram. Whichever answer comes first, terminal or hub, wins.
+
+- Only that person's answers count, and only through the web UI or Telegram, where the hub knows
+  who they are. `vulcan hub post --as-human` does not count: any program with a shell on the
+  device could post that, including the agent asking.
+- The channel's profile must be allowed to address the person (`hub.address`), and each prompt
+  is a post to a person, so it counts against `human_posts_per_hour` (12 by default). A prompt
+  that cannot be posted is reported on standard error; answer it in the terminal.
+- The preview can contain whatever the tool would run or write, and it is stored in the hub's
+  stream and sent to Telegram. Claude Code masks credentials in previews (v2.1.234 and later);
+  leave the relay off for sessions that handle secrets.
+- Trust and MCP-consent dialogs are never relayed.
 
 ### Web UI
 

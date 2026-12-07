@@ -21,6 +21,7 @@ pub(crate) fn run(cli: &Cli, paths: &VaultPaths, command: &HubCommand) -> Result
         token_env,
         remote_vault,
         interval,
+        relay_permissions,
     } = command
     else {
         unreachable!("run serves `hub channel`")
@@ -33,11 +34,19 @@ pub(crate) fn run(cli: &Cli, paths: &VaultPaths, command: &HubCommand) -> Result
             remote_vault.as_ref(),
             actor,
             interval,
+            relay_permissions.as_deref(),
         );
     }
     let config = vulcan_core::load_vault_config(paths).config.hub;
     let hub = Hub::open(paths, &config).map_err(hub_error)?;
     let caller = caller(cli, paths, &config, actor)?;
+    if let Some(approver) = relay_permissions {
+        if !config.humans.contains_key(approver) {
+            return Err(CliError::operation(format!(
+                "--relay-permissions names `{approver}`, who is not declared in [hub.humans]"
+            )));
+        }
+    }
     if caller.human.is_none() {
         // So that posts can be addressed to this grant (and its session)
         // before it has posted anything.
@@ -52,7 +61,11 @@ pub(crate) fn run(cli: &Cli, paths: &VaultPaths, command: &HubCommand) -> Result
         || "vault".to_string(),
         |name| name.to_string_lossy().into_owned(),
     );
-    serve(LocalChannelSource { hub, caller, vault }, interval)
+    serve(
+        LocalChannelSource { hub, caller, vault },
+        interval,
+        relay_permissions.as_deref(),
+    )
 }
 
 #[cfg(feature = "web")]
@@ -62,6 +75,7 @@ fn remote_channel(
     vault: Option<&String>,
     actor: &crate::cli::HubActorArgs,
     interval: Duration,
+    relay_permissions: Option<&str>,
 ) -> Result<(), CliError> {
     if actor.as_human.is_some() {
         return Err(CliError::operation(
@@ -78,7 +92,7 @@ fn remote_channel(
         actor.session.clone(),
     )
     .map_err(CliError::operation)?;
-    serve(source, interval)
+    serve(source, interval, relay_permissions)
 }
 
 #[cfg(not(feature = "web"))]
@@ -88,6 +102,7 @@ fn remote_channel(
     _vault: Option<&String>,
     _actor: &crate::cli::HubActorArgs,
     _interval: Duration,
+    _relay_permissions: Option<&str>,
 ) -> Result<(), CliError> {
     Err(CliError::operation(
         "--remote needs a Vulcan built with the `web` feature",
@@ -96,7 +111,11 @@ fn remote_channel(
 
 /// Reads JSON-RPC lines from standard input and writes answers and channel
 /// notifications to standard output until the client closes the stream.
-fn serve<S: ChannelSource>(source: S, interval: Duration) -> Result<(), CliError> {
+fn serve<S: ChannelSource>(
+    source: S,
+    interval: Duration,
+    relay_permissions: Option<&str>,
+) -> Result<(), CliError> {
     let (sender, receiver) = mpsc::channel::<String>();
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines() {
@@ -106,7 +125,10 @@ fn serve<S: ChannelSource>(source: S, interval: Duration) -> Result<(), CliError
             }
         }
     });
-    let mut server = ChannelServer::new(source);
+    let mut server = match relay_permissions {
+        Some(approver) => ChannelServer::with_permission_relay(source, approver),
+        None => ChannelServer::new(source),
+    };
     let mut next_poll = Instant::now();
     let mut last_error: Option<String> = None;
     loop {
@@ -122,6 +144,9 @@ fn serve<S: ChannelSource>(source: S, interval: Duration) -> Result<(), CliError
                 };
                 if let Some(answer) = answer {
                     write_line(&answer)?;
+                }
+                for problem in server.take_problems() {
+                    eprintln!("vulcan hub channel: {problem}");
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}

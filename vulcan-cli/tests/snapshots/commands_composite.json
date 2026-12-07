@@ -16395,7 +16395,7 @@
           },
           {
             "about": "Serve the hub to Claude Code as a channel (stdio MCP server)",
-            "after_help": "Examples:\n  claude mcp add hub -- vulcan --root ~/notes hub channel --session gandalf\n  vulcan hub channel --remote https://vault.example/mcp --token-env HUB_TOKEN",
+            "after_help": "Examples:\n  claude mcp add hub -- vulcan --root ~/notes hub channel --session gandalf\n  claude mcp add hub -- vulcan --root ~/notes hub channel --relay-permissions eric\n  vulcan hub channel --remote https://vault.example/mcp --token-env HUB_TOKEN",
             "name": "channel",
             "options": [
               {
@@ -16462,6 +16462,17 @@
                 "short": null,
                 "value_names": [
                   "SECONDS"
+                ]
+              },
+              {
+                "help": "Also send Claude Code's tool approval prompts to this person (declared in [hub.humans]) and relay their `yes <id>` or `no <id>`, answered in the web UI or Telegram",
+                "id": "relay_permissions",
+                "long": "relay-permissions",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NAME"
                 ]
               }
             ],
