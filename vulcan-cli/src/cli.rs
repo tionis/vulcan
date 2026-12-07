@@ -5855,7 +5855,7 @@ pub enum DaemonConfigCommand {
         #[arg(
             long,
             value_enum,
-            help = "Native network notices: immediate, ignore, count, or duration"
+            help = "When network failures notify any sink (desktop, Telegram, webhooks, commands): immediate, ignore, count, or duration"
         )]
         network_mode: Option<NetworkNotificationModeArg>,
         #[arg(

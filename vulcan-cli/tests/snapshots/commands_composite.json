@@ -14392,7 +14392,7 @@
                     ]
                   },
                   {
-                    "help": "Native network notices: immediate, ignore, count, or duration",
+                    "help": "When network failures notify any sink (desktop, Telegram, webhooks, commands): immediate, ignore, count, or duration",
                     "id": "network_mode",
                     "long": "network-mode",
                     "possible_values": [

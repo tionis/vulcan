@@ -1,7 +1,7 @@
 ---
 name: sync-workflow
 description: Synchronize one or more Vulcan wikis safely, tune how often the daemon checks remotes, inspect daemon or direct-mode state, diagnose Git-backed sync, inspect retained conflict records, recover detached Android layouts, or recover another device's backup. Use this whenever a user asks about `vulcan sync`, multi-device vault updates, how quickly other devices' changes arrive, the Vulcan daemon or Obsidian companion, Termux sync, sync conflicts, paused branches, or interrupted synchronization. Do not use it for ordinary human-authored Git commits with no device-sync concern; use git-workflow for that.
-version: 41
+version: 42
 metadata:
   vulcan:
     managed: true
@@ -464,9 +464,12 @@ it with the repository. Never hand-edit a pointer to name a directory outside th
   retryability, job ID, and a status command; the full error remains on authenticated status.
   To quiet transient network failures, add `--network-mode ignore`, or choose
   `--network-mode count --network-count 3` or
-  `--network-mode duration --network-minutes 15`. These settings affect only native daemon
-  delivery; logs and remote sinks retain their existing event policy. Count and duration show one
-  native alert per observed network outage and reset after a successful or non-network result.
+  `--network-mode duration --network-minutes 15`. These settings apply to every sink (desktop,
+  Telegram, webhooks, commands); the journal and `vulcan sync failures` still record every attempt.
+  Count and duration send one notice per observed network outage, nothing per retry, and one
+  `sync_recovered` when it ends; a failure that clears before the threshold sends neither. Notices
+  within 30 seconds of each other are combined, so one forge outage that breaks several wikis is one
+  notice whose `wikis` lists them. Other failures (authentication, conflicts, pauses) notify at once.
   Duration starts when the daemon first observes the failure, so a restart resets its timer;
   its delivery worker checks deadlines every 30 seconds. `vulcan daemon alert-status` shows the
   effective policy. The independently installed `sync termux-install` periodic wrapper still

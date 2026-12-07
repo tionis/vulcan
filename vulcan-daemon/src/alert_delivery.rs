@@ -1,6 +1,6 @@
 //! Durable, best-effort delivery of daemon attention events.
 
-use crate::alerts::{deliver_desktop, DesktopNetworkPolicy, SyncAlert};
+use crate::alerts::{deliver_desktop, NetworkNoticePolicy, SyncAlert};
 use crate::registry::{
     DaemonCommandNotificationConfig, DaemonConfig, DaemonNotificationConfig,
     DaemonTelegramBotConfig, DaemonWebhookFormat, DaemonWebhookNotificationConfig,
@@ -173,6 +173,14 @@ impl DeliveryEvent {
         }
     }
 
+    /// Every wiki the event names; a combined network notice names several.
+    fn wikis(&self) -> Vec<&str> {
+        match self {
+            Self::Sync(alert) => alert.wikis(),
+            Self::Route(event) => vec![event.wiki_id.as_str()],
+        }
+    }
+
     fn name(&self) -> &str {
         match self {
             Self::Sync(alert) => &alert.event,
@@ -269,7 +277,7 @@ pub struct AlertDeliverySender {
     sender: mpsc::SyncSender<SyncAlert>,
     ledger: Option<Arc<Mutex<DeliveryLedger>>>,
     sink_ids: Vec<String>,
-    desktop_policy: Arc<Mutex<DesktopNetworkPolicy>>,
+    policy: Arc<Mutex<NetworkNoticePolicy>>,
 }
 
 impl AlertDeliverySender {
@@ -278,43 +286,29 @@ impl AlertDeliverySender {
         self.enqueue_targets(alert, &self.sink_ids)
     }
 
+    /// Passes a finished job's notice to every sink once the network
+    /// notice policy says it is news.
     pub fn observe_job(
         &self,
         job: &vulcan_sync::SyncJob,
         reported: Option<&SyncAlert>,
     ) -> Result<(), AlertDeliveryError> {
-        let remote_ids = self
-            .sink_ids
-            .iter()
-            .filter(|id| id.as_str() != "desktop")
-            .cloned()
-            .collect::<Vec<_>>();
-        let remote_result = reported.map_or(Ok(()), |alert| {
-            self.enqueue_targets(alert.clone(), &remote_ids)
-        });
-        let desktop_result = if self.sink_ids.iter().any(|id| id == "desktop") {
-            let selected = self
-                .desktop_policy
-                .lock()
-                .map_err(|_| {
-                    AlertDeliveryError::InvalidState(
-                        "desktop notification policy lock is poisoned".to_string(),
-                    )
-                })?
-                .observe(job, reported);
-            selected.map_or(Ok(()), |alert| {
-                let result = self.enqueue_targets(alert.clone(), &["desktop".to_string()]);
-                if result.is_err() {
-                    if let Ok(mut policy) = self.desktop_policy.lock() {
-                        policy.rearm(&alert);
-                    }
+        let selected = self
+            .policy
+            .lock()
+            .map_err(|_| {
+                AlertDeliveryError::InvalidState("notification policy lock is poisoned".to_string())
+            })?
+            .observe(job, reported);
+        selected.map_or(Ok(()), |alert| {
+            let result = self.enqueue_targets(alert.clone(), &self.sink_ids);
+            if result.is_err() {
+                if let Ok(mut policy) = self.policy.lock() {
+                    policy.rearm(&alert);
                 }
-                result
-            })
-        } else {
-            Ok(())
-        };
-        remote_result.and(desktop_result)
+            }
+            result
+        })
     }
 
     fn enqueue_targets(
@@ -515,7 +509,7 @@ impl AlertDeliveryWorker {
 pub fn spawn_best_effort_desktop_delivery(
     config: DaemonNotificationConfig,
 ) -> (AlertDeliverySender, AlertDeliveryWorker) {
-    let policy = Arc::new(Mutex::new(DesktopNetworkPolicy::new(config)));
+    let policy = Arc::new(Mutex::new(NetworkNoticePolicy::new(config)));
     let worker_policy = Arc::clone(&policy);
     let (sender, receiver) = mpsc::sync_channel(32);
     let handle = thread::spawn(move || loop {
@@ -538,7 +532,7 @@ pub fn spawn_best_effort_desktop_delivery(
             sender,
             ledger: None,
             sink_ids: vec!["desktop".to_string()],
-            desktop_policy: policy,
+            policy,
         },
         AlertDeliveryWorker { handle },
     )
@@ -564,31 +558,25 @@ pub fn spawn_alert_delivery(
     let retained = supervisor
         .list()
         .map_err(|error| AlertDeliveryError::InvalidState(error.to_string()))?;
-    let mut policy = DesktopNetworkPolicy::new(config.clone());
+    let mut policy = NetworkNoticePolicy::new(config.clone());
     policy.prime(&retained);
     let mut ledger = DeliveryLedger::load(state_root.join("daemon").join(LEDGER_FILE))?;
     ledger.retire_missing_sinks(&all_sink_ids)?;
     for record in &ledger.state.records {
         if let DeliveryEvent::Sync(alert) = &record.event {
-            if record
-                .targets
-                .iter()
-                .any(|target| target.sink_id == "desktop")
-            {
-                policy.acknowledge_existing(alert);
-            }
+            policy.acknowledge_existing(alert);
         }
     }
     if config.network_mode == NetworkNotificationMode::Ignore {
-        ledger.retire_ignored_network_desktop()?;
+        ledger.retire_ignored_network()?;
     }
     reconcile_retained_jobs(&mut ledger, &retained, &sink_ids, &policy)?;
-    let desktop_policy = Arc::new(Mutex::new(policy));
-    let worker_policy = Arc::clone(&desktop_policy);
+    let policy = Arc::new(Mutex::new(policy));
+    let worker_policy = Arc::clone(&policy);
     let ledger = Some(Arc::new(Mutex::new(ledger)));
     let (sender, receiver) = mpsc::sync_channel(32);
     let worker_ledger = ledger.clone();
-    let desktop_enabled = config.desktop;
+    let due_sink_ids = sink_ids.clone();
     let handle = thread::spawn(move || {
         let client = reqwest::blocking::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -610,9 +598,7 @@ pub fn spawn_alert_delivery(
             ) {
                 break;
             }
-            if desktop_enabled {
-                record_due_desktop(worker_ledger.as_ref(), &worker_policy);
-            }
+            record_due(worker_ledger.as_ref(), &worker_policy, &due_sink_ids);
             collect_route_events(worker_ledger.as_ref(), &sinks, &registry);
             process_pending(
                 worker_ledger.as_ref(),
@@ -628,15 +614,16 @@ pub fn spawn_alert_delivery(
             sender,
             ledger,
             sink_ids,
-            desktop_policy,
+            policy,
         },
         AlertDeliveryWorker { handle },
     )))
 }
 
-fn record_due_desktop(
+fn record_due(
     ledger: Option<&Arc<Mutex<DeliveryLedger>>>,
-    policy: &Arc<Mutex<DesktopNetworkPolicy>>,
+    policy: &Arc<Mutex<NetworkNoticePolicy>>,
+    sink_ids: &[String],
 ) {
     let due = policy
         .lock()
@@ -645,13 +632,13 @@ fn record_due_desktop(
         if let Some(ledger) = ledger {
             if ledger.lock().map_or(true, |mut ledger| {
                 ledger
-                    .record(DeliveryEvent::Sync(alert.clone()), &["desktop".to_string()])
+                    .record(DeliveryEvent::Sync(alert.clone()), sink_ids)
                     .is_err()
             }) {
                 if let Ok(mut policy) = policy.lock() {
                     policy.rearm(&alert);
                 }
-                log_delivery_failure("desktop", "ledger_write", 1);
+                log_delivery_failure("dispatcher", "ledger_write", 1);
             }
         }
     }
@@ -661,7 +648,7 @@ fn reconcile_retained_jobs(
     ledger: &mut DeliveryLedger,
     jobs: &[crate::supervisor::SupervisedSyncJob],
     sink_ids: &[String],
-    policy: &DesktopNetworkPolicy,
+    policy: &NetworkNoticePolicy,
 ) -> Result<(), AlertDeliveryError> {
     let mut latest = BTreeMap::new();
     for job in jobs {
@@ -671,13 +658,8 @@ fn reconcile_retained_jobs(
     }
     for job in latest.into_values() {
         if let Some(alert) = SyncAlert::from_job(job) {
-            let selected = sink_ids
-                .iter()
-                .filter(|id| id.as_str() != "desktop" || policy.reconcile_desktop(&alert))
-                .cloned()
-                .collect::<Vec<_>>();
-            if !selected.is_empty() {
-                ledger.record(DeliveryEvent::Sync(alert), &selected)?;
+            if !sink_ids.is_empty() && policy.reconcile(&alert) {
+                ledger.record(DeliveryEvent::Sync(alert), sink_ids)?;
             }
         }
     }
@@ -855,7 +837,13 @@ fn process_pending(
             continue;
         };
         let result =
-            authorize_sink(registry, event.wiki_id(), sink).and_then(|()| match (sink, &event) {
+            // A combined notice goes out only where every wiki it names may
+            // send it.
+            event
+                .wikis()
+                .into_iter()
+                .try_for_each(|wiki| authorize_sink(registry, wiki, sink))
+                .and_then(|()| match (sink, &event) {
                 (DeliverySink::Telegram(fallback), DeliveryEvent::Sync(alert)) => {
                     deliver_telegram(registry, fallback, alert)
                 }
@@ -947,17 +935,21 @@ pub(crate) fn deliver_telegram(
         .bot
         .telegram;
     let telegram = current.as_ref().unwrap_or(fallback);
+    // Each user hears only of the wikis they may use.
     let recipients = telegram
         .users
         .iter()
-        .filter(|user| {
-            user.alerts
-                && user
-                    .vaults
-                    .iter()
-                    .any(|wiki| wiki.as_str() == alert.wiki_id)
+        .filter(|user| user.alerts)
+        .filter_map(|user| {
+            let visible = alert
+                .wikis()
+                .into_iter()
+                .filter(|wiki| user.vaults.iter().any(|allowed| allowed.as_str() == *wiki))
+                .collect::<Vec<_>>();
+            alert
+                .narrowed(&visible)
+                .map(|narrowed| (user.telegram_id, narrowed))
         })
-        .map(|user| user.telegram_id)
         .collect::<Vec<_>>();
     if recipients.is_empty() || current.is_none() {
         return Ok(());
@@ -971,8 +963,8 @@ pub(crate) fn deliver_telegram(
     } else {
         "⚠️"
     };
-    let text = format!("{icon} {}\n{}", alert.desktop_title(), alert.desktop_body());
-    for chat_id in recipients {
+    for (chat_id, alert) in recipients {
+        let text = format!("{icon} {}\n{}", alert.desktop_title(), alert.desktop_body());
         match client.send_message(chat_id, &text, &[]) {
             // A user who blocked the bot must not hold back everyone else.
             Ok(_) | Err(crate::telegram_api::TelegramError::Api { code: 403, .. }) => {}
@@ -1382,7 +1374,9 @@ impl DeliveryLedger {
         Ok(())
     }
 
-    fn retire_ignored_network_desktop(&mut self) -> Result<(), AlertDeliveryError> {
+    /// Drops undelivered network failure notices when `network_mode` is
+    /// `ignore`.
+    fn retire_ignored_network(&mut self) -> Result<(), AlertDeliveryError> {
         let previous = self.state.clone();
         let mut changed = false;
         for record in &mut self.state.records {
@@ -1390,9 +1384,7 @@ impl DeliveryLedger {
                 if alert.category == Some(vulcan_sync::SyncErrorCategory::Network))
             {
                 let before = record.targets.len();
-                record
-                    .targets
-                    .retain(|target| target.sink_id != "desktop" || target.delivered);
+                record.targets.retain(|target| target.delivered);
                 changed |= record.targets.len() != before;
             }
         }
@@ -1602,6 +1594,7 @@ mod tests {
             reason: None,
             branch_pause: None,
             detail: None,
+            wikis: Vec::new(),
         }
     }
 
@@ -1790,7 +1783,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn ignoring_network_alerts_retires_pending_native_delivery_only() {
+    fn ignoring_network_alerts_retires_their_pending_delivery_on_every_sink() {
         let temporary = tempdir().expect("temporary directory");
         let path = temporary.path().join("alerts.json");
         let mut ledger = DeliveryLedger::load(path.clone()).expect("ledger");
@@ -1801,17 +1794,16 @@ mod tests {
             )
             .expect("record");
         ledger
-            .retire_ignored_network_desktop()
-            .expect("retire native target");
+            .retire_ignored_network()
+            .expect("retire undelivered targets");
         let pending = DeliveryLedger::load(path)
             .expect("reload")
             .pending(u64::MAX);
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].1, "webhook:primary");
+        assert!(pending.is_empty(), "{pending:?}");
     }
 
     #[test]
-    fn native_network_threshold_does_not_delay_remote_delivery() {
+    fn the_network_threshold_holds_back_every_sink_until_a_failure_persists() {
         use vulcan_sync::{SyncError, SyncJob, SyncJobTrigger, SYNC_CONTRACT_VERSION};
 
         let temporary = tempdir().expect("temporary directory");
@@ -1829,7 +1821,7 @@ mod tests {
             sender: queue,
             ledger: Some(Arc::clone(&ledger)),
             sink_ids: vec!["desktop".to_string(), "webhook:primary".to_string()],
-            desktop_policy: Arc::new(Mutex::new(DesktopNetworkPolicy::new(config))),
+            policy: Arc::new(Mutex::new(NetworkNoticePolicy::new(config))),
         };
         let job = |id: &str| SyncJob {
             version: SYNC_CONTRACT_VERSION,
@@ -1846,16 +1838,26 @@ mod tests {
         sender
             .observe_job(&first, SyncAlert::from_job(&first).as_ref())
             .expect("first failure");
-        let pending = ledger.lock().expect("ledger").pending(u64::MAX);
-        assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].1, "webhook:primary");
+        assert!(
+            ledger.lock().expect("ledger").pending(u64::MAX).is_empty(),
+            "one network failure reaches no sink"
+        );
         let second = job("job-2");
         sender.observe_job(&second, None).expect("second failure");
+        let due = sender
+            .policy
+            .lock()
+            .expect("policy")
+            .due_at(std::time::Instant::now() + crate::alerts::NETWORK_GROUP_WINDOW);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].job_id, "job-2");
+        ledger
+            .lock()
+            .expect("ledger")
+            .record(DeliveryEvent::Sync(due[0].clone()), &sender.sink_ids)
+            .expect("record");
         let pending = ledger.lock().expect("ledger").pending(u64::MAX);
-        assert_eq!(pending.len(), 2);
-        assert!(pending
-            .iter()
-            .any(|entry| entry.0 == "job-2" && entry.1 == "desktop"));
+        assert_eq!(pending.len(), 2, "every sink hears of it: {pending:?}");
     }
 
     #[test]
@@ -1870,7 +1872,7 @@ mod tests {
             sender,
             ledger: Some(Arc::new(Mutex::new(ledger))),
             sink_ids: vec!["webhook:primary".to_string()],
-            desktop_policy: Arc::new(Mutex::new(DesktopNetworkPolicy::new(
+            policy: Arc::new(Mutex::new(NetworkNoticePolicy::new(
                 DaemonNotificationConfig::default(),
             ))),
         };
@@ -1920,7 +1922,7 @@ mod tests {
             &mut ledger,
             &jobs,
             &["webhook:primary".to_string()],
-            &DesktopNetworkPolicy::new(DaemonNotificationConfig::default()),
+            &NetworkNoticePolicy::new(DaemonNotificationConfig::default()),
         )
         .expect("reconcile");
         assert_eq!(ledger.pending(u64::MAX).len(), 1);

@@ -869,6 +869,7 @@ fn sync_alerts_reach_alert_users_of_the_wiki_only() {
         reason: None,
         branch_pause: None,
         detail: None,
+        wikis: Vec::new(),
     };
     let config = fixture.registry.load().unwrap();
     let telegram = config.bot.telegram.clone().unwrap();
@@ -895,6 +896,18 @@ fn sync_alerts_reach_alert_users_of_the_wiki_only() {
         text.starts_with("⚠️ Vulcan sync needs resolution\nWiki `notes`"),
         "{text}"
     );
+
+    // A notice combining several wikis names only those the user may use.
+    let mut combined = alert("notes");
+    combined.event = "sync_failed".to_string();
+    combined.state = vulcan_sync::SyncJobState::Failed;
+    combined.wikis = vec!["notes".to_string(), "other".to_string()];
+    crate::alert_delivery::deliver_telegram(&fixture.registry, &telegram, &combined).unwrap();
+    let sent = fake.calls("sendMessage");
+    assert_eq!(sent.len(), 2);
+    let text = sent[1]["text"].as_str().unwrap();
+    assert!(text.contains("Wiki `notes` sync failed"), "{text}");
+    assert!(!text.contains("other"), "{text}");
 }
 
 #[test]

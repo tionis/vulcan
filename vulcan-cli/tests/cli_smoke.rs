@@ -10252,7 +10252,7 @@ fn daemon_config_cli_persists_only_non_secret_agent_settings() {
         .assert()
         .success()
         .stdout(predicate::str::contains(
-            "Native network alerts: count (count 4, duration 10 min)",
+            "Network failure notices (every sink): count (count 4, duration 10 min)",
         ))
         .stdout(predicate::str::contains(
             "routes (webhook, signed): integration_route_completed, integration_route_failed",

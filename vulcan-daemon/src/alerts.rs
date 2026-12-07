@@ -54,6 +54,10 @@ pub struct SyncAlert {
     /// text is in the failure log (`vulcan sync failures`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Every wiki a combined notice covers, when one network outage failed
+    /// or recovered several at once; `wiki_id` and `job_id` are the first's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wikis: Vec<String>,
 }
 
 /// A secret-free reason code; delivery turns it into guidance.
@@ -132,6 +136,7 @@ impl SyncAlert {
                 reason: Some(SyncAlertReason::BranchPaused),
                 branch_pause: None,
                 detail: None,
+                wikis: Vec::new(),
             }),
             None => None,
         }
@@ -180,7 +185,65 @@ impl SyncAlert {
             .then_some(SyncAlertReason::BranchPaused),
             branch_pause: None,
             detail: job_detail(job),
+            wikis: Vec::new(),
         })
+    }
+
+    /// The wikis this notice is about.
+    #[must_use]
+    pub fn wikis(&self) -> Vec<&str> {
+        if self.wikis.is_empty() {
+            vec![self.wiki_id.as_str()]
+        } else {
+            self.wikis.iter().map(String::as_str).collect()
+        }
+    }
+
+    /// One notice for several of the same event; the detail survives when
+    /// they all share it.
+    pub(crate) fn combine(mut alerts: Vec<Self>) -> Self {
+        alerts.sort_by(|left, right| left.wiki_id.cmp(&right.wiki_id));
+        let mut wikis = alerts
+            .iter()
+            .flat_map(|alert| alert.wikis().into_iter().map(str::to_string))
+            .collect::<Vec<_>>();
+        wikis.dedup();
+        let shared_detail = alerts.iter().all(|alert| alert.detail == alerts[0].detail);
+        let mut combined = alerts.swap_remove(0);
+        if wikis.len() > 1 {
+            combined.wikis = wikis;
+            if !shared_detail {
+                combined.detail = None;
+            }
+        }
+        combined
+    }
+
+    /// The notice limited to `keep`, for a reader who may not see every
+    /// wiki it names; `None` when none is left.
+    #[must_use]
+    pub fn narrowed(&self, keep: &[&str]) -> Option<Self> {
+        let wikis = self.wikis();
+        if keep.len() == wikis.len() {
+            return Some(self.clone());
+        }
+        let first = *keep.first()?;
+        let mut narrowed = self.clone();
+        narrowed.wiki_id = first.to_string();
+        narrowed.wikis = if keep.len() > 1 {
+            keep.iter().map(|wiki| (*wiki).to_string()).collect()
+        } else {
+            Vec::new()
+        };
+        Some(narrowed)
+    }
+
+    fn wiki_list(&self) -> String {
+        self.wikis()
+            .iter()
+            .map(|wiki| format!("`{wiki}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     /// The notice that `job` succeeded for a wiki whose failure was reported.
@@ -201,6 +264,7 @@ impl SyncAlert {
             reason: None,
             branch_pause: None,
             detail: None,
+            wikis: Vec::new(),
         }
     }
 
@@ -209,7 +273,8 @@ impl SyncAlert {
         if self.event == SYNC_RECOVERED {
             return format!(
                 "level=info event={SYNC_RECOVERED} wiki={} job={}; syncs again",
-                self.wiki_id, self.job_id
+                self.wikis().join(","),
+                self.job_id
             );
         }
         let category = self.category.map_or("none".to_string(), |category| {
@@ -223,7 +288,7 @@ impl SyncAlert {
             "level={} event={} wiki={} job={} category={} retryable={}; {detail}details: vulcan sync failures {}",
             self.severity.as_str(),
             self.event,
-            self.wiki_id,
+            self.wikis().join(","),
             self.job_id,
             category,
             self.retryable,
@@ -264,6 +329,9 @@ impl SyncAlert {
 
     pub(crate) fn desktop_body(&self) -> String {
         if self.event == SYNC_RECOVERED {
+            if !self.wikis.is_empty() {
+                return format!("Wikis {} sync again.", self.wiki_list());
+            }
             return format!("Wiki `{}` syncs again.", self.wiki_id);
         }
         if self.reason == Some(SyncAlertReason::BranchPaused) {
@@ -340,6 +408,17 @@ impl SyncAlert {
         } else {
             ""
         };
+        if !self.wikis.is_empty() {
+            let retry = if self.retryable {
+                " They will be retried."
+            } else {
+                ""
+            };
+            return format!(
+                "Wikis {} {what}{reason}{detail}.{retry} Details: `vulcan sync failures <wiki>`.",
+                self.wiki_list()
+            );
+        }
         format!(
             "Wiki `{wiki}` {what}{reason}{detail}.{retry} Details: `vulcan sync failures {wiki}`.",
             wiki = self.wiki_id
@@ -540,6 +619,7 @@ impl SyncAlertTracker {
             reason: Some(SyncAlertReason::MirrorBehind),
             branch_pause: None,
             detail: None,
+            wikis: Vec::new(),
         })
     }
 
@@ -571,6 +651,7 @@ impl SyncAlertTracker {
             reason: Some(SyncAlertReason::SharedDeviceIdentity),
             branch_pause: None,
             detail: None,
+            wikis: Vec::new(),
         })
     }
 
@@ -608,6 +689,7 @@ impl SyncAlertTracker {
             reason: Some(SyncAlertReason::BranchDeferred),
             branch_pause: None,
             detail: None,
+            wikis: Vec::new(),
         })
     }
 }
@@ -622,19 +704,33 @@ struct NetworkStreak {
     notified_job_id: Option<String>,
 }
 
-/// Native desktop policy only. Logging and remote sinks retain their own
-/// deduplication and are never suppressed by a local preference.
+/// How long notices of network trouble wait for others like them, so one
+/// outage that breaks several wikis (a forge restarting) is one notice, and
+/// so is their recovery.
+pub(crate) const NETWORK_GROUP_WINDOW: Duration = Duration::from_secs(30);
+
+/// When network failures reach the people and programs behind every sink
+/// (desktop, Telegram, webhooks, commands): `network_mode` decides whether
+/// one failure is news or only one that persists, a recovery is announced
+/// only for a failure that was, and notices close together are combined.
+/// Other failures pass at once. The journal and the failure log record every
+/// attempt either way.
 #[derive(Debug)]
-pub(crate) struct DesktopNetworkPolicy {
+pub(crate) struct NetworkNoticePolicy {
     config: DaemonNotificationConfig,
     streaks: BTreeMap<String, NetworkStreak>,
+    /// Network notices waiting for [`NETWORK_GROUP_WINDOW`], and since when.
+    batch: Vec<SyncAlert>,
+    batch_since: Option<Instant>,
 }
 
-impl DesktopNetworkPolicy {
+impl NetworkNoticePolicy {
     pub(crate) fn new(config: DaemonNotificationConfig) -> Self {
         Self {
             config,
             streaks: BTreeMap::new(),
+            batch: Vec::new(),
+            batch_since: None,
         }
     }
 
@@ -648,6 +744,9 @@ impl DesktopNetworkPolicy {
             }
             let _ = self.observe(&retained.job, None);
         }
+        // Restart state, not news.
+        self.batch.clear();
+        self.batch_since = None;
     }
 
     pub(crate) fn observe(
@@ -668,7 +767,25 @@ impl DesktopNetworkPolicy {
         if job.state != SyncJobState::Failed
             || job.error.as_ref().map(|error| error.category) != Some(SyncErrorCategory::Network)
         {
-            self.streaks.remove(wiki);
+            let streak = self.streaks.remove(wiki);
+            let recovered = reported.filter(|alert| alert.event == SYNC_RECOVERED);
+            if let (Some(streak), Some(recovered)) = (streak, recovered) {
+                // A failure nobody heard of needs no all-clear; one still
+                // waiting in the batch is withdrawn.
+                if !streak.notified {
+                    return None;
+                }
+                let before = self.batch.len();
+                self.batch.retain(|alert| alert.wiki_id != wiki);
+                if self.batch.len() != before {
+                    if self.batch.is_empty() {
+                        self.batch_since = None;
+                    }
+                    return None;
+                }
+                self.hold(recovered.clone(), now);
+                return None;
+            }
             return reported.cloned();
         }
         if self.config.network_mode == NetworkNotificationMode::Immediate {
@@ -702,52 +819,84 @@ impl DesktopNetworkPolicy {
         {
             streak.notified = true;
             streak.notified_job_id = Some(streak.latest.job_id.clone());
-            return Some(streak.latest.clone());
+            let latest = streak.latest.clone();
+            self.hold(latest, now);
         }
         None
     }
 
+    fn hold(&mut self, alert: SyncAlert, now: Instant) {
+        self.batch.push(alert);
+        self.batch_since.get_or_insert(now);
+    }
+
+    /// Notices whose time has come: failures that crossed the duration
+    /// threshold join the batch, and a batch older than
+    /// [`NETWORK_GROUP_WINDOW`] goes out, one notice per event.
     pub(crate) fn due(&mut self) -> Vec<SyncAlert> {
         self.due_at(Instant::now())
     }
 
-    fn due_at(&mut self, now: Instant) -> Vec<SyncAlert> {
-        if self.config.network_mode != NetworkNotificationMode::Duration {
+    pub(crate) fn due_at(&mut self, now: Instant) -> Vec<SyncAlert> {
+        if self.config.network_mode == NetworkNotificationMode::Duration {
+            let deadline = Duration::from_secs(u64::from(self.config.network_failure_minutes) * 60);
+            let crossed = self
+                .streaks
+                .values_mut()
+                .filter_map(|streak| {
+                    if streak.notified || now.duration_since(streak.first_observed) < deadline {
+                        return None;
+                    }
+                    streak.notified = true;
+                    streak.notified_job_id = Some(streak.latest.job_id.clone());
+                    Some(streak.latest.clone())
+                })
+                .collect::<Vec<_>>();
+            for alert in crossed {
+                self.hold(alert, now);
+            }
+        }
+        let Some(since) = self.batch_since else {
+            return Vec::new();
+        };
+        if now.duration_since(since) < NETWORK_GROUP_WINDOW {
             return Vec::new();
         }
-        let deadline = Duration::from_secs(u64::from(self.config.network_failure_minutes) * 60);
-        self.streaks
-            .values_mut()
-            .filter_map(|streak| {
-                if streak.notified || now.duration_since(streak.first_observed) < deadline {
-                    return None;
-                }
-                streak.notified = true;
-                streak.notified_job_id = Some(streak.latest.job_id.clone());
-                Some(streak.latest.clone())
-            })
-            .collect()
+        self.batch_since = None;
+        let mut by_event: BTreeMap<String, Vec<SyncAlert>> = BTreeMap::new();
+        for alert in std::mem::take(&mut self.batch) {
+            by_event.entry(alert.event.clone()).or_default().push(alert);
+        }
+        by_event.into_values().map(SyncAlert::combine).collect()
     }
 
     pub(crate) fn acknowledge_existing(&mut self, alert: &SyncAlert) {
-        if let Some(streak) = self.streaks.get_mut(&alert.wiki_id) {
-            if streak.job_ids.contains(&alert.job_id) {
+        for wiki in alert.wikis() {
+            if let Some(streak) = self.streaks.get_mut(wiki) {
+                if alert.wikis.is_empty() && !streak.job_ids.contains(&alert.job_id) {
+                    continue;
+                }
                 streak.notified = true;
-                streak.notified_job_id = Some(alert.job_id.clone());
+                streak.notified_job_id = Some(streak.latest.job_id.clone());
             }
         }
     }
 
+    /// Lets a notice that could not be recorded be sent again later.
     pub(crate) fn rearm(&mut self, alert: &SyncAlert) {
-        if let Some(streak) = self.streaks.get_mut(&alert.wiki_id) {
-            if streak.latest.job_id == alert.job_id {
+        if alert.event == SYNC_RECOVERED {
+            return;
+        }
+        for wiki in alert.wikis() {
+            if let Some(streak) = self.streaks.get_mut(wiki) {
                 streak.notified = false;
                 streak.notified_job_id = None;
             }
         }
     }
 
-    pub(crate) fn reconcile_desktop(&self, alert: &SyncAlert) -> bool {
+    /// Whether the retained state of a wiki at daemon start is still news.
+    pub(crate) fn reconcile(&self, alert: &SyncAlert) -> bool {
         if alert.category != Some(SyncErrorCategory::Network) {
             return true;
         }
@@ -1193,16 +1342,18 @@ mod tests {
             network_failure_count: 3,
             ..DaemonNotificationConfig::default()
         };
-        let mut policy = DesktopNetworkPolicy::new(config);
+        let mut policy = NetworkNoticePolicy::new(config);
         let now = Instant::now();
         assert!(policy.observe_at(&network_job("one"), None, now).is_none());
         assert!(policy.observe_at(&network_job("one"), None, now).is_none());
         assert!(policy.observe_at(&network_job("two"), None, now).is_none());
-        let third = policy
+        assert!(policy
             .observe_at(&network_job("three"), None, now)
-            .expect("threshold");
+            .is_none());
+        assert!(policy.due_at(now).is_empty(), "held for the group window");
+        let third = policy.due_at(now + NETWORK_GROUP_WINDOW).remove(0);
         assert_eq!(third.job_id, "three");
-        assert!(policy.reconcile_desktop(&third));
+        assert!(policy.reconcile(&third));
         assert!(policy.observe_at(&network_job("four"), None, now).is_none());
         let healthy = execution(SyncJobState::Succeeded, None).job.job;
         assert!(policy.observe_at(&healthy, None, now).is_none());
@@ -1216,15 +1367,16 @@ mod tests {
             network_failure_minutes: 2,
             ..DaemonNotificationConfig::default()
         };
-        let mut policy = DesktopNetworkPolicy::new(config);
+        let mut policy = NetworkNoticePolicy::new(config);
         let now = Instant::now();
         assert!(policy.observe_at(&network_job("one"), None, now).is_none());
         assert!(policy.due_at(now + Duration::from_secs(119)).is_empty());
+        assert!(policy.due_at(now + Duration::from_secs(120)).is_empty());
         assert_eq!(
-            policy.due_at(now + Duration::from_secs(120))[0].job_id,
+            policy.due_at(now + Duration::from_secs(150))[0].job_id,
             "one"
         );
-        assert!(policy.due_at(now + Duration::from_secs(121)).is_empty());
+        assert!(policy.due_at(now + Duration::from_secs(181)).is_empty());
     }
 
     #[test]
@@ -1243,13 +1395,11 @@ mod tests {
         queued.job.id = "recovery".to_string();
         queued.job.state = SyncJobState::Queued;
         queued.job.error = None;
-        let mut policy = DesktopNetworkPolicy::new(config);
+        let mut policy = NetworkNoticePolicy::new(config);
         policy.prime(&[failed, queued]);
+        assert!(policy.observe(&network_job("second"), None).is_none());
         assert_eq!(
-            policy
-                .observe(&network_job("second"), None)
-                .expect("threshold")
-                .job_id,
+            policy.due_at(Instant::now() + NETWORK_GROUP_WINDOW)[0].job_id,
             "second"
         );
     }
@@ -1262,7 +1412,7 @@ mod tests {
             ..DaemonNotificationConfig::default()
         };
         let now = Instant::now();
-        let mut restarted = DesktopNetworkPolicy::new(config);
+        let mut restarted = NetworkNoticePolicy::new(config);
         let first = network_job("one");
         let next = network_job("two");
         restarted.observe_at(&first, None, now);
@@ -1280,11 +1430,11 @@ mod tests {
             network_mode: NetworkNotificationMode::Ignore,
             ..DaemonNotificationConfig::default()
         };
-        let mut policy = DesktopNetworkPolicy::new(config);
+        let mut policy = NetworkNoticePolicy::new(config);
         let network = network_job("one");
         let reported = SyncAlert::from_job(&network).expect("network alert");
         assert!(policy.observe(&network, Some(&reported)).is_none());
-        assert!(!policy.reconcile_desktop(&reported));
+        assert!(!policy.reconcile(&reported));
         let repository = execution(
             SyncJobState::Failed,
             Some(SyncError::new(
@@ -1297,6 +1447,138 @@ mod tests {
         .job;
         let reported = SyncAlert::from_job(&repository).expect("repository alert");
         assert_eq!(policy.observe(&repository, Some(&reported)), Some(reported));
+    }
+
+    fn wiki_network_job(wiki: &str, id: &str) -> SyncJob {
+        let mut job = network_job(id);
+        job.wiki_id = Some(wiki.to_string());
+        job
+    }
+
+    fn wiki_success(wiki: &str, id: &str) -> (SyncJob, SyncAlert) {
+        let mut job = execution(SyncJobState::Succeeded, None).job.job;
+        job.wiki_id = Some(wiki.to_string());
+        job.id = id.to_string();
+        let recovered = SyncAlert::recovered(&job);
+        (job, recovered)
+    }
+
+    fn fifteen_minutes() -> NetworkNoticePolicy {
+        NetworkNoticePolicy::new(DaemonNotificationConfig {
+            network_mode: NetworkNotificationMode::Duration,
+            network_failure_minutes: 15,
+            ..DaemonNotificationConfig::default()
+        })
+    }
+
+    #[test]
+    fn a_short_network_blip_and_its_recovery_reach_nobody() {
+        let mut policy = fifteen_minutes();
+        let now = Instant::now();
+        for wiki in ["comics", "games", "grimoire"] {
+            let job = wiki_network_job(wiki, &format!("{wiki}-1"));
+            let reported = SyncAlert::from_job(&job);
+            assert!(policy.observe_at(&job, reported.as_ref(), now).is_none());
+        }
+        for wiki in ["comics", "games", "grimoire"] {
+            let (job, recovered) = wiki_success(wiki, &format!("{wiki}-2"));
+            assert!(
+                policy
+                    .observe_at(&job, Some(&recovered), now + Duration::from_secs(40))
+                    .is_none(),
+                "no all-clear for a failure nobody heard of"
+            );
+        }
+        assert!(policy.due_at(now + Duration::from_secs(3600)).is_empty());
+    }
+
+    #[test]
+    fn one_outage_of_several_wikis_is_one_notice_and_one_recovery() {
+        let mut policy = fifteen_minutes();
+        let now = Instant::now();
+        for (offset, wiki) in ["games", "comics", "grimoire"].iter().enumerate() {
+            let job = wiki_network_job(wiki, &format!("{wiki}-1"));
+            policy.observe_at(&job, None, now + Duration::from_secs(offset as u64));
+        }
+        let crossed = now + Duration::from_mins(15);
+        assert!(policy.due_at(crossed).is_empty());
+        assert!(policy.due_at(crossed + Duration::from_secs(2)).is_empty());
+        let notices = policy.due_at(crossed + NETWORK_GROUP_WINDOW + Duration::from_secs(2));
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        let notice = &notices[0];
+        assert_eq!(notice.wikis, ["comics", "games", "grimoire"]);
+        assert_eq!(notice.wiki_id, "comics");
+        assert_eq!(
+            notice.desktop_body(),
+            "Wikis `comics`, `games`, `grimoire` sync failed (network): offline. They will be retried. Details: `vulcan sync failures <wiki>`."
+        );
+        assert!(notice.log_line().contains("wiki=comics,games,grimoire "));
+        let json = serde_json::to_value(notice).unwrap();
+        assert_eq!(json["wikis"][2], "grimoire");
+
+        // Retries in between are not news.
+        let later = crossed + Duration::from_mins(5);
+        let retry = wiki_network_job("games", "games-2");
+        assert!(policy
+            .observe_at(&retry, SyncAlert::from_job(&retry).as_ref(), later)
+            .is_none());
+        assert!(policy.due_at(later + NETWORK_GROUP_WINDOW).is_empty());
+
+        let back = crossed + Duration::from_mins(20);
+        for (offset, wiki) in ["grimoire", "comics", "games"].iter().enumerate() {
+            let (job, recovered) = wiki_success(wiki, &format!("{wiki}-3"));
+            assert!(policy
+                .observe_at(
+                    &job,
+                    Some(&recovered),
+                    back + Duration::from_secs(offset as u64)
+                )
+                .is_none());
+        }
+        let recovered = policy.due_at(back + NETWORK_GROUP_WINDOW);
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].event, SYNC_RECOVERED);
+        assert_eq!(
+            recovered[0].desktop_body(),
+            "Wikis `comics`, `games`, `grimoire` sync again."
+        );
+    }
+
+    #[test]
+    fn a_failure_that_recovers_inside_the_group_window_is_withdrawn() {
+        let config = DaemonNotificationConfig {
+            network_mode: NetworkNotificationMode::Count,
+            network_failure_count: 1,
+            ..DaemonNotificationConfig::default()
+        };
+        let mut policy = NetworkNoticePolicy::new(config);
+        let now = Instant::now();
+        policy.observe_at(&wiki_network_job("alpha", "one"), None, now);
+        let (job, recovered) = wiki_success("alpha", "two");
+        assert!(policy
+            .observe_at(&job, Some(&recovered), now + Duration::from_secs(5))
+            .is_none());
+        assert!(policy.due_at(now + Duration::from_mins(10)).is_empty());
+    }
+
+    #[test]
+    fn failures_that_are_not_network_trouble_pass_at_once() {
+        let mut policy = fifteen_minutes();
+        let job = execution(
+            SyncJobState::Failed,
+            Some(SyncError::new(
+                SyncErrorCategory::Authentication,
+                "denied",
+                false,
+            )),
+        )
+        .job
+        .job;
+        let reported = SyncAlert::from_job(&job).unwrap();
+        assert_eq!(policy.observe(&job, Some(&reported)), Some(reported));
+        // Its recovery passes too: no network streak held it back.
+        let (job, recovered) = wiki_success("alpha", "two");
+        assert_eq!(policy.observe(&job, Some(&recovered)), Some(recovered));
     }
 
     #[test]

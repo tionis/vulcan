@@ -346,7 +346,7 @@ fn print_alert_delivery_status(
         }
     );
     println!(
-        "Native network alerts: {} (count {}, duration {} min)",
+        "Network failure notices (every sink): {} (count {}, duration {} min)",
         format!("{:?}", status.network_mode).to_ascii_lowercase(),
         status.network_failure_count,
         status.network_failure_minutes,

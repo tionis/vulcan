@@ -51,8 +51,12 @@ Part of the [Git synchronization and daemon architecture](../git-sync-architectu
   job after a reported attention state emits `sync_recovered` (severity `info`) through the same
   sinks; cancelled and held-back jobs neither announce recovery nor clear the reported state. Native desktop delivery is an opt-in consumer
   of the same attention event. A device-local policy can ignore network failures or delay a single
-  native alert until a failed-job count or observed duration; operational logs and remote sinks
-  retain their independent event policy. Native notices identify the wiki, category, retryability,
+  notice until a failed-job count or observed duration, for every sink (desktop, Telegram,
+  webhooks, commands). Under count or duration a recovery is announced only for an outage that
+  was, and network notices within 30 seconds are combined into one whose `wikis` names every
+  affected wiki (`wiki_id` and `job_id` are the first's; each sink's permission check and each
+  Telegram user's wiki list apply to every named wiki). Operational logs and the failure log record
+  every attempt. Native notices identify the wiki, category, retryability,
   and the one-line `detail`; the full error text stays in the failure log. It runs on a bounded background
   queue, invokes the platform helper without a shell, times the helper out, and reports delivery
   failure without delaying or rewriting synchronization results. Remote JSON webhooks, ntfy
