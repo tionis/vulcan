@@ -1,10 +1,12 @@
 use crate::provider::{
     EmbeddingError, EmbeddingInput, EmbeddingProvider, EmbeddingResult, ModelMetadata,
 };
+use base64::Engine as _;
 use reqwest::blocking::Client;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -58,6 +60,9 @@ pub struct OpenAICompatibleProvider {
     max_concurrency: usize,
     max_retries: usize,
     retry_base_delay: Duration,
+    /// Set once the endpoint refused `encoding_format`; vectors are then
+    /// asked for as JSON numbers.
+    floats_only: Arc<AtomicBool>,
 }
 
 impl OpenAICompatibleProvider {
@@ -111,6 +116,7 @@ impl OpenAICompatibleProvider {
             max_concurrency: config.max_concurrency.max(1),
             max_retries: config.max_retries.max(1),
             retry_base_delay: config.retry_base_delay,
+            floats_only: Arc::new(AtomicBool::new(false)),
         })
     }
 }
@@ -156,21 +162,23 @@ impl EmbeddingProvider for OpenAICompatibleProvider {
                     let model_name = self.metadata().model_name;
                     let max_retries = self.max_retries;
                     let retry_base_delay = self.retry_base_delay;
+                    let floats_only = Arc::clone(&self.floats_only);
 
                     handles.push(scope.spawn(move || {
                         let texts = batch
                             .iter()
                             .map(|input| input.text.clone())
                             .collect::<Vec<_>>();
-                        let results = request_embeddings(
-                            &client,
-                            &endpoint_url,
-                            api_key.as_deref(),
-                            &model_name,
-                            &texts,
+                        let request = EmbeddingRequestContext {
+                            client: &client,
+                            endpoint_url: &endpoint_url,
+                            api_key: api_key.as_deref(),
+                            model_name: &model_name,
                             max_retries,
                             retry_base_delay,
-                        );
+                            floats_only: &floats_only,
+                        };
+                        let results = request.embed(&texts);
                         (group_index, results)
                     }));
                 }
@@ -204,25 +212,77 @@ impl EmbeddingProvider for OpenAICompatibleProvider {
     }
 }
 
-fn request_embeddings(
-    client: &Client,
-    endpoint_url: &reqwest::Url,
-    api_key: Option<&str>,
-    model_name: &str,
-    inputs: &[String],
+struct EmbeddingRequestContext<'a> {
+    client: &'a Client,
+    endpoint_url: &'a reqwest::Url,
+    api_key: Option<&'a str>,
+    model_name: &'a str,
     max_retries: usize,
     retry_base_delay: Duration,
-) -> Vec<EmbeddingResult> {
-    let mut attempt = 0_usize;
+    floats_only: &'a AtomicBool,
+}
 
-    loop {
-        match execute_embedding_request(client, endpoint_url, api_key, model_name, inputs) {
-            Ok(results) => return results,
-            Err(error) if error.retryable && attempt + 1 < max_retries => {
-                thread::sleep(backoff_delay(retry_base_delay, attempt));
-                attempt += 1;
+impl EmbeddingRequestContext<'_> {
+    /// Embeds `inputs` in one request, retrying transient failures. A batch
+    /// the endpoint rejects outright (HTTP 400) is split in half until the
+    /// input it rejects is alone, so one bad input fails only itself: the
+    /// OpenAI-style API answers all or nothing per request and does not
+    /// say which input it refused.
+    fn embed(&self, inputs: &[String]) -> Vec<EmbeddingResult> {
+        match self.embed_with_retry(inputs) {
+            Ok(results) => results,
+            Err(error) if error.status_code == Some(400) && inputs.len() > 1 => {
+                let (left, right) = inputs.split_at(inputs.len() / 2);
+                let mut results = self.embed(left);
+                results.extend(self.embed(right));
+                results
             }
-            Err(error) => return vec![Err(error); inputs.len()],
+            Err(error) => vec![Err(error); inputs.len()],
+        }
+    }
+
+    fn embed_with_retry(&self, inputs: &[String]) -> Result<Vec<EmbeddingResult>, EmbeddingError> {
+        let mut attempt = 0_usize;
+        loop {
+            match self.execute(inputs) {
+                Ok(results) => return Ok(results),
+                Err(error) if error.retryable && attempt + 1 < self.max_retries => {
+                    thread::sleep(backoff_delay(self.retry_base_delay, attempt));
+                    attempt += 1;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    fn execute(&self, inputs: &[String]) -> Result<Vec<EmbeddingResult>, EmbeddingError> {
+        let base64 = !self.floats_only.load(Ordering::Relaxed);
+        match execute_embedding_request(
+            self.client,
+            self.endpoint_url,
+            self.api_key,
+            self.model_name,
+            inputs,
+            base64,
+        ) {
+            // An endpoint that knows no `encoding_format` is asked for
+            // numbers from now on.
+            Err(error)
+                if base64
+                    && error.status_code == Some(400)
+                    && error.message.contains("encoding_format") =>
+            {
+                self.floats_only.store(true, Ordering::Relaxed);
+                execute_embedding_request(
+                    self.client,
+                    self.endpoint_url,
+                    self.api_key,
+                    self.model_name,
+                    inputs,
+                    false,
+                )
+            }
+            result => result,
         }
     }
 }
@@ -233,6 +293,7 @@ fn execute_embedding_request(
     api_key: Option<&str>,
     model_name: &str,
     inputs: &[String],
+    base64: bool,
 ) -> Result<Vec<EmbeddingResult>, EmbeddingError> {
     let mut request = client
         .post(endpoint_url.clone())
@@ -245,6 +306,7 @@ fn execute_embedding_request(
         .json(&EmbeddingsRequest {
             model: model_name,
             input: inputs,
+            encoding_format: base64.then_some("base64"),
         })
         .send()
         .map_err(|error| classify_transport_error(&error))?;
@@ -292,10 +354,18 @@ fn execute_embedding_request(
 
     let mut ordered = parsed.data;
     ordered.sort_by_key(|row| row.index);
-    Ok(ordered
+    let vectors = ordered
         .into_iter()
-        .map(|row| Ok(row.embedding))
-        .collect::<Vec<_>>())
+        .map(|row| row.embedding.into_vector())
+        .collect::<Result<Vec<_>, _>>()?;
+    if let Some(first) = vectors.first() {
+        if vectors.iter().any(|vector| vector.len() != first.len()) {
+            return Err(EmbeddingError::new(
+                "embeddings response mixed vectors of different dimensions",
+            ));
+        }
+    }
+    Ok(vectors.into_iter().map(Ok).collect())
 }
 
 fn classify_transport_error(error: &reqwest::Error) -> EmbeddingError {
@@ -317,6 +387,10 @@ fn backoff_delay(base_delay: Duration, attempt: usize) -> Duration {
 struct EmbeddingsRequest<'a> {
     model: &'a str,
     input: &'a [String],
+    /// `base64`: each vector as its little-endian `f32` bytes, a quarter of
+    /// the JSON numbers' size and nothing to parse.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    encoding_format: Option<&'static str>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -327,7 +401,43 @@ struct EmbeddingsResponse {
 #[derive(Debug, Deserialize)]
 struct EmbeddingResponseRow {
     index: usize,
-    embedding: Vec<f32>,
+    embedding: EmbeddingValue,
+}
+
+/// A vector as base64 of little-endian `f32` bytes, or as JSON numbers from
+/// an endpoint that ignored `encoding_format`.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum EmbeddingValue {
+    Base64(String),
+    Floats(Vec<f32>),
+}
+
+impl EmbeddingValue {
+    fn into_vector(self) -> Result<Vec<f32>, EmbeddingError> {
+        match self {
+            Self::Floats(vector) => Ok(vector),
+            Self::Base64(encoded) => {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(encoded.as_bytes())
+                    .map_err(|error| {
+                        EmbeddingError::new(format!("embedding is not valid base64: {error}"))
+                    })?;
+                if bytes.len() % 4 != 0 {
+                    return Err(EmbeddingError::new(format!(
+                        "base64 embedding has {} bytes, not a whole number of float32 values",
+                        bytes.len()
+                    )));
+                }
+                Ok(bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|chunk| f32::from_le_bytes(*chunk))
+                    .collect())
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -502,6 +612,157 @@ mod tests {
             error.message
         );
         assert_eq!(error.status_code, Some(502));
+    }
+
+    fn base64_vector(values: &[f32]) -> String {
+        let bytes = values
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect::<Vec<_>>();
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    fn inputs(texts: &[&str]) -> Vec<EmbeddingInput> {
+        texts
+            .iter()
+            .map(|text| EmbeddingInput {
+                id: Ulid::new(),
+                text: (*text).to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn vectors_are_asked_for_and_read_as_base64() {
+        let body = format!(
+            r#"{{"data":[{{"index":0,"embedding":"{}"}},{{"index":1,"embedding":"{}"}}]}}"#,
+            base64_vector(&[0.25, -1.5, 3.0]),
+            base64_vector(&[1.0, 0.0, f32::MIN_POSITIVE]),
+        );
+        let server = MockServer::spawn(vec![MockResponse::json(200, &body)], 1);
+        let provider = OpenAICompatibleProvider::new(OpenAICompatibleConfig {
+            base_url: server.base_url(),
+            max_concurrency: 1,
+            ..OpenAICompatibleConfig::default()
+        })
+        .unwrap();
+        let results = provider.embed_batch(&inputs(&["a", "b"]));
+        assert_eq!(results[0].as_ref().unwrap(), &vec![0.25, -1.5, 3.0]);
+        assert_eq!(
+            results[1].as_ref().unwrap(),
+            &vec![1.0, 0.0, f32::MIN_POSITIVE]
+        );
+        let requests = server.finish();
+        assert_eq!(requests[0].body["encoding_format"], "base64");
+    }
+
+    #[test]
+    fn malformed_base64_vectors_are_errors() {
+        assert!(EmbeddingValue::Base64("AAAAAAA=".to_string())
+            .into_vector()
+            .unwrap_err()
+            .message
+            .contains("whole number"));
+        assert!(EmbeddingValue::Base64("not base64!".to_string())
+            .into_vector()
+            .is_err());
+    }
+
+    #[test]
+    fn one_rejected_input_fails_only_itself() {
+        let ok = |values: &[&[f32]]| {
+            let rows = values
+                .iter()
+                .enumerate()
+                .map(|(index, vector)| {
+                    format!(
+                        r#"{{"index":{index},"embedding":"{}"}}"#,
+                        base64_vector(vector)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            MockResponse::json(200, &format!(r#"{{"data":[{rows}]}}"#))
+        };
+        let rejected = || {
+            MockResponse::json(
+                400,
+                r#"{"error":{"code":"upstream_rejected_request","type":"invalid_request_error","message":"input too long"}}"#,
+            )
+        };
+        let server = MockServer::spawn(
+            vec![
+                rejected(),            // a b c d
+                ok(&[&[1.0], &[2.0]]), // a b
+                rejected(),            // c d
+                ok(&[&[3.0]]),         // c
+                rejected(),            // d
+            ],
+            5,
+        );
+        let provider = OpenAICompatibleProvider::new(OpenAICompatibleConfig {
+            base_url: server.base_url(),
+            max_batch_size: 4,
+            max_concurrency: 1,
+            retry_base_delay: Duration::from_millis(1),
+            ..OpenAICompatibleConfig::default()
+        })
+        .unwrap();
+        let results = provider.embed_batch(&inputs(&["a", "b", "c", "d"]));
+        assert_eq!(results[0].as_ref().unwrap(), &vec![1.0]);
+        assert_eq!(results[1].as_ref().unwrap(), &vec![2.0]);
+        assert_eq!(results[2].as_ref().unwrap(), &vec![3.0]);
+        let error = results[3].as_ref().unwrap_err();
+        assert_eq!(error.status_code, Some(400));
+        assert!(error.message.contains("upstream_rejected_request"));
+        let sent = server
+            .finish()
+            .iter()
+            .map(request_inputs)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            sent,
+            [
+                vec!["a", "b", "c", "d"],
+                vec!["a", "b"],
+                vec!["c", "d"],
+                vec!["c"],
+                vec!["d"]
+            ]
+        );
+    }
+
+    #[test]
+    fn an_endpoint_without_encoding_format_is_asked_for_numbers() {
+        let server = MockServer::spawn(
+            vec![
+                MockResponse::json(400, r#"{"error":"unknown field encoding_format"}"#),
+                MockResponse::json(200, r#"{"data":[{"index":0,"embedding":[0.5]}]}"#),
+                MockResponse::json(200, r#"{"data":[{"index":0,"embedding":[0.25]}]}"#),
+            ],
+            3,
+        );
+        let provider = OpenAICompatibleProvider::new(OpenAICompatibleConfig {
+            base_url: server.base_url(),
+            max_concurrency: 1,
+            ..OpenAICompatibleConfig::default()
+        })
+        .unwrap();
+        assert_eq!(
+            provider.embed_batch(&inputs(&["a"]))[0].as_ref().unwrap(),
+            &vec![0.5]
+        );
+        assert_eq!(
+            provider.embed_batch(&inputs(&["b"]))[0].as_ref().unwrap(),
+            &vec![0.25]
+        );
+        let requests = server.finish();
+        assert_eq!(requests[0].body["encoding_format"], "base64");
+        assert!(requests[1].body.get("encoding_format").is_none());
+        assert!(
+            requests[2].body.get("encoding_format").is_none(),
+            "remembered"
+        );
     }
 
     fn request_inputs(request: &CapturedRequest) -> Vec<String> {

@@ -5781,6 +5781,7 @@ dependencies = [
 name = "vulcan-embed"
 version = "0.4.0"
 dependencies = [
+ "base64 0.22.1",
  "reqwest",
  "rusqlite",
  "serde",
