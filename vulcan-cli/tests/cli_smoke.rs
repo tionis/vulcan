@@ -44764,3 +44764,240 @@ fn mcp_http_hub_api_serves_the_page_and_bearer_callers() {
     reader.read_to_string(&mut bytes).unwrap();
     assert_eq!(bytes, "<script>alert(1)</script>");
 }
+
+#[test]
+fn hub_channel_pushes_posts_to_claude_code_and_posts_replies() {
+    let temporary = TempDir::new().expect("temp dir should be created");
+    let root = temporary.path();
+    fs::create_dir_all(root.join(".vulcan")).unwrap();
+    fs::write(
+        root.join(".vulcan/config.toml"),
+        "[hub]\nenabled = true\n\n[hub.topics.coordination]\ndescription = \"Between agents.\"\n\n[hub.humans.eric]\n",
+    )
+    .unwrap();
+    let mut child = ProcessCommand::new(assert_cmd::cargo::cargo_bin("vulcan"))
+        .env("VULCAN_DEVICE_NAME", "testbox")
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "hub",
+            "channel",
+            "--session",
+            "gandalf",
+            "--interval",
+            "1",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let (lines, received) = std::sync::mpsc::channel::<Value>();
+    let stdout = child.stdout.take().unwrap();
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            let _ = lines.send(serde_json::from_str(&line).unwrap());
+        }
+    });
+    let next = |what: &str| {
+        received
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap_or_else(|_| panic!("no {what} from the channel"))
+    };
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18","capabilities":{{}},"clientInfo":{{"name":"test","version":"0"}}}}}}"#
+    )
+    .unwrap();
+    let initialized = next("initialize answer");
+    assert_eq!(
+        initialized["result"]["capabilities"]["experimental"]["claude/channel"],
+        serde_json::json!({})
+    );
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
+    )
+    .unwrap();
+    // Let the first round find the hub's end.
+    thread::sleep(std::time::Duration::from_millis(1500));
+
+    let posted = Command::cargo_bin("vulcan")
+        .unwrap()
+        .env("VULCAN_DEVICE_NAME", "testbox")
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "--output",
+            "json",
+            "hub",
+            "post",
+            "--as-human",
+            "eric",
+            "--to",
+            "session:gandalf/cli@testbox",
+            "--expects-reply",
+            "Ready to merge?",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        posted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&posted.stderr)
+    );
+    let event = next("channel event");
+    assert_eq!(event["method"], "notifications/claude/channel");
+    assert_eq!(event["params"]["content"], "Ready to merge?");
+    assert_eq!(event["params"]["meta"]["sender"], "eric via cli@testbox");
+    assert_eq!(event["params"]["meta"]["expects_reply"], "true");
+    let thread = event["params"]["meta"]["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let post = event["params"]["meta"]["post"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": "reply", "arguments": {"thread": thread, "body": "Yes, merging.", "reply_to": post}
+        }})
+    )
+    .unwrap();
+    let replied = next("reply answer");
+    assert_eq!(replied["id"], 2);
+    assert_ne!(replied["result"]["isError"], true, "{replied}");
+    assert_eq!(
+        replied["result"]["structuredContent"]["post"]["sender"]["display"],
+        "gandalf (cli@testbox)"
+    );
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert!(status.success());
+}
+
+#[test]
+fn hub_channel_follows_a_remote_hub_with_a_bearer_token() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        "[hub]\nenabled = true\n\n[hub.topics.coordination]\ndescription = \"Between agents.\"\n\n[hub.humans.eric]\n",
+    )
+    .unwrap();
+    let env = [("VULCAN_DEVICE_NAME", "testbox")];
+    let session = McpHttpSession::start_with_env(&vault_root, "/mcp", Some("secret"), &[], &env);
+    let local = |arguments: &[&str]| -> Value {
+        let output = Command::cargo_bin("vulcan")
+            .unwrap()
+            .env("VULCAN_DEVICE_NAME", "testbox")
+            .args(["--root", vault_root.to_str().unwrap(), "--output", "json"])
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let started = local(&[
+        "hub",
+        "post",
+        "--as-human",
+        "eric",
+        "--to",
+        "topic:coordination",
+        "Who takes the release?",
+    ]);
+    let thread = started["thread"]["id"].as_str().unwrap().to_string();
+
+    let elsewhere = temp_dir.path().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let mut child = ProcessCommand::new(assert_cmd::cargo::cargo_bin("vulcan"))
+        .env("HUB_TOKEN", "secret")
+        .current_dir(&elsewhere)
+        .args([
+            "hub",
+            "channel",
+            "--remote",
+            &format!("http://{}/mcp", session.bind_addr),
+            "--token-env",
+            "HUB_TOKEN",
+            "--interval",
+            "1",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let (lines, received) = std::sync::mpsc::channel::<Value>();
+    let stdout = child.stdout.take().unwrap();
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            let _ = lines.send(serde_json::from_str(&line).unwrap());
+        }
+    });
+    let next = |what: &str| {
+        received
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap_or_else(|_| panic!("no {what} from the channel"))
+    };
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{}}}}"#
+    )
+    .unwrap();
+    next("initialize answer");
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
+    )
+    .unwrap();
+    thread::sleep(std::time::Duration::from_millis(1500));
+
+    // Replying makes the token's connection part of the thread ...
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": "reply", "arguments": {"thread": thread, "body": "I will."}
+        }})
+    )
+    .unwrap();
+    let replied = next("reply answer");
+    assert_ne!(replied["result"]["isError"], true, "{replied}");
+    assert!(
+        replied["result"]["structuredContent"]["post"]["sender"]["display"]
+            .as_str()
+            .unwrap()
+            .starts_with("token@")
+    );
+    // ... so the next post in it reaches the channel.
+    local(&[
+        "hub",
+        "post",
+        "--as-human",
+        "eric",
+        "--thread",
+        &thread,
+        "Thanks!",
+    ]);
+    let event = next("channel event");
+    assert_eq!(event["method"], "notifications/claude/channel");
+    assert_eq!(event["params"]["content"], "Thanks!");
+    assert_eq!(event["params"]["meta"]["thread"], thread.as_str());
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}

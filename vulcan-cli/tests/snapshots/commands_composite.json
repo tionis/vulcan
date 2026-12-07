@@ -16385,6 +16385,80 @@
               }
             ],
             "subcommands": []
+          },
+          {
+            "about": "Serve the hub to Claude Code as a channel (stdio MCP server)",
+            "after_help": "Examples:\n  claude mcp add hub -- vulcan --root ~/notes hub channel --session gandalf\n  vulcan hub channel --remote https://vault.example/mcp --token-env HUB_TOKEN",
+            "name": "channel",
+            "options": [
+              {
+                "help": "Act as this person, declared in `[hub.humans]`, instead of as `cli@<device>`",
+                "id": "as_human",
+                "long": "as-human",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "Act as this session of `cli@<device>`",
+                "id": "session",
+                "long": "session",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "LABEL"
+                ]
+              },
+              {
+                "help": "Follow a hub on a Vulcan MCP listener: its endpoint URL (HTTPS, or HTTP to loopback)",
+                "id": "remote",
+                "long": "remote",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "URL"
+                ]
+              },
+              {
+                "help": "Environment variable holding the bearer token for --remote",
+                "id": "token_env",
+                "long": "token-env",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "VAR"
+                ]
+              },
+              {
+                "help": "Vault on a named --remote",
+                "id": "remote_vault",
+                "long": "remote-vault",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "How often to check for new posts",
+                "id": "interval",
+                "long": "interval",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "SECONDS"
+                ]
+              }
+            ],
+            "subcommands": []
           }
         ]
       },

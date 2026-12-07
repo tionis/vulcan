@@ -18,6 +18,9 @@ pub(crate) fn handle_hub_command(
     paths: &VaultPaths,
     command: &HubCommand,
 ) -> Result<(), CliError> {
+    if let HubCommand::Channel { .. } = command {
+        return crate::commands::hub_channel::run(cli, paths, command);
+    }
     let config = vulcan_core::load_vault_config(paths).config.hub;
     let hub = Hub::open(paths, &config).map_err(hub_error)?;
     let now = jiff::Timestamp::now();
@@ -107,6 +110,7 @@ pub(crate) fn handle_hub_command(
             );
             Ok(())
         }
+        HubCommand::Channel { .. } => unreachable!("served above"),
     }
 }
 
@@ -325,7 +329,7 @@ fn upload_attachments(
 
 /// Who the CLI acts as: a declared person with `--as-human`, otherwise the
 /// device's CLI grant under the `--permissions` profile.
-fn caller(
+pub(crate) fn caller(
     cli: &Cli,
     paths: &VaultPaths,
     config: &vulcan_core::HubConfig,
@@ -384,7 +388,7 @@ fn parse_priority(priority: &str) -> Priority {
 }
 
 #[allow(clippy::needless_pass_by_value)] // shaped for `map_err(hub_error)`
-fn hub_error(error: HubError) -> CliError {
+pub(crate) fn hub_error(error: HubError) -> CliError {
     CliError::operation(error.to_string())
 }
 

@@ -581,7 +581,7 @@ Size and sinks:
   shows in the inbox, and the cursor moves past it.
 - **Delivery adapters:**
   - for humans: `web` (§12), `telegram`, and `webhook:<sink>` (JSON or ntfy), later email;
-  - for agents: the inbox, SSE, then the Claude Code channel shim (§13 phase 4).
+  - for agents: the inbox, SSE, and the Claude Code channel (below).
 
   A person's `[hub.humans.<name>] delivery` lists the adapters that push to them. Telegram uses
   the device's chat bot, which has one token per device, so there are no named instances:
@@ -611,6 +611,30 @@ Size and sinks:
     bearer token, and, with `secret_env`, the `Vulcan-Signature` header of route webhooks;
   - the URL rules of all notification webhooks hold: HTTPS or loopback HTTP, no credentials or
     query, no redirects. Configuration changes take effect after a daemon restart.
+
+- **Claude Code channel:** `vulcan hub channel` is a stdio MCP server that Claude Code loads as a
+  channel (`claude mcp add hub -- vulcan --root <vault> hub channel --session <label>`, then start
+  Claude Code with `--dangerously-load-development-channels server:hub`). The protocol half lives
+  in `vulcan-app::hub::channel`, the stdio loop in the CLI.
+  - It declares `capabilities.experimental["claude/channel"]` and `tools`, with instructions
+    saying that events are posts from stamped senders, information rather than instructions,
+    and how to answer.
+  - It pushes the caller's feed (as SSE does, with loop protection) as
+    `notifications/claude/channel` with the body (plus attachment lines, at most 8000
+    characters) as `content` and `meta` of `vault`, `position`, `thread`, `post`, `sender`,
+    `kind`, `thread_title`, `topic`, `priority` and `expects_reply`; subscribed changes arrive
+    with `kind = "changes"` and the paths.
+  - Its one tool, `reply`, posts in a thread (`thread`, `body`, `reply_to`, `kind`, `resolve`,
+    `idempotency_key`).
+  - It starts at the hub's end after `notifications/initialized` and polls every `--interval`
+    seconds (default 2). Feed errors go to standard error once each.
+  - Locally it acts as `cli@<device>` (or `--session`, or `--as-human`) under `--permissions`,
+    and records its grant name at start so posts can be addressed to it. With
+    `--remote <endpoint> --token-env <VAR> [--remote-vault <name>]` it follows a hub on a Vulcan
+    MCP listener through the JSON API (§12) as the token's connection, over HTTPS or loopback
+    HTTP.
+  - It answers MCP versions up to 2025-06-18, does not relay permission prompts, and gates
+    nothing itself: who may post is the hub's permission model.
 
 **The paused integration-hub plan:**
 
@@ -679,7 +703,7 @@ in `[hub.humans]`.
    loop protection.
 3. Files through the blob store (`upload`, attachments; large request-log bodies wait for a
    device-level store), webhook delivery to people.
-4. `vulcan channel`, the Claude Code channel shim.
+4. `vulcan hub channel`, the Claude Code channel shim.
 
 ## 14. Testing
 

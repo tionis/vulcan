@@ -9090,8 +9090,11 @@ Design: `docs/specs/editor-integration.md`, sections "`vulcan.vim`" and "Other e
 principals and roles, read an inbox, subscribe to changes and pass files, using five generic tools
 and no use-case-specific shapes. State is replicated through a stream-store adapter (a local log by
 default, PicoMQ on Citadel); the hub's SQLite is a rebuildable index. Contract:
-`docs/specs/agent-hub.md`. Design decided in Grimoire's *Agent Hub* note (2026-12-06); files wait
-for its *Blob Store* note.
+`docs/specs/agent-hub.md`. Design decided in Grimoire's *Agent Hub* note (2026-12-06).
+
+**Status (2026-12-07):** phases 1–4 are implemented. Files use a local content-addressed store
+behind a `BlobStore` trait; the shared S3 adapter waits for the *Blob Store* note, and large
+request-log bodies wait for a device-level store.
 
 ### 9.45.1 Core messaging (phase 1)
 
@@ -9119,7 +9122,7 @@ for its *Blob Store* note.
 
 ### 9.45.4 Claude Code channel shim (phase 4)
 
-- [ ] `vulcan channel`
+- [x] `vulcan hub channel`: stdio Claude Code channel over a local hub or a remote listener's JSON API (`--remote`, `--token-env`), with a `reply` tool
 
 ## Capability tracks and connector appendices
 

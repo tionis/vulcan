@@ -9,6 +9,7 @@
 pub mod address;
 pub mod api;
 pub mod blobs;
+pub mod channel;
 pub mod feed;
 pub mod index;
 #[cfg(feature = "web")]

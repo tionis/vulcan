@@ -7,7 +7,7 @@
 
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{params, params_from_iter, Connection};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::index::{post_from_row, sql};
@@ -15,7 +15,7 @@ use super::{Hub, HubCaller, HubError, InboxItem, MAX_PAGE};
 
 /// One event of the feed. `position` is the stream sequence, which is also
 /// the event stream's event id.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FeedEvent {
     pub position: u64,
     /// `post.created` (data: the post with its thread's title, topic and
@@ -25,7 +25,7 @@ pub struct FeedEvent {
     pub data: Value,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FeedPage {
     pub events: Vec<FeedEvent>,
     /// The position to continue after.

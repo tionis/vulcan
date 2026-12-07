@@ -19,6 +19,7 @@ pub(crate) mod enroll;
 pub(crate) mod graph;
 pub(crate) mod hedgedoc;
 pub(crate) mod hub;
+pub(crate) mod hub_channel;
 pub(crate) mod inbox;
 pub(crate) mod index;
 pub(crate) mod integration;
