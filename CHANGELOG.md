@@ -1,5 +1,193 @@
 # Changelog
 
+## 0.5.0 — 2026-12-08
+
+Vulcan 0.5.0 opens the vault to agents and other knowledge systems. The MCP server is rebuilt for
+MCP 2026-07-28 and any OAuth client, agents can stage their work in changesets and commit it under
+their own name, and an agent hub lets agents and people message each other through a vault. Vaults
+now exchange notes with SilverBullet, HedgeDoc (including live editing sessions), Git-backed wikis,
+and rpg-engine, read calendars and contacts from CalDAV, CardDAV, and webcal, and the daemon hosts
+a Telegram bot for capture and reminders. A device can be set up from one `daemon.toml`. Git sync
+is simplified to committed history only. Vulcan is still pre-alpha: keep independent backups and
+review mutations with `--dry-run`.
+
+### Highlights
+
+- **Redesigned MCP server.** One consolidated tool set with typed results, correctable errors,
+  cursor paging, notes as resources, skills served over MCP, progress and tasks for long calls,
+  and both the 2026-07-28 and earlier protocol versions over stdio and HTTP. The permission profile
+  alone decides which tools a connection sees. Named remotes accept any OAuth client (claude.ai,
+  ChatGPT, Claude Code, opencode, n8n, MCP Inspector) through dynamic registration or client ID
+  metadata documents, and the consent page shows where the authorization goes.
+- **Agents that commit their own work.** MCP clients can review history and diffs, move notes,
+  read and write attachments, start and resume sync, commit their writes attributed to the client,
+  and stage larger changes in changesets backed by Git worktrees until they land. Stale-read
+  guards and idempotent appends keep retried writes safe, and a new `destructive` permission
+  separates adding to a vault from overwriting or deleting.
+- **Agent hub.** `vulcan hub` gives agents and people topics, threads, an inbox, subscriptions to
+  vault changes, and file attachments over a local log or PicoMQ, served over MCP, an SSE
+  `/events` stream, a web UI, Telegram, webhooks, and as a Claude Code channel. See
+  `docs/guide/agent-hub.md`.
+- **External knowledge connectors.** Integration routes pull, push, and mirror between vault
+  folders and SilverBullet 3.0 spaces, Git-backed wikis (GitHub, Gitea, Gollum layouts), HedgeDoc
+  notes, and rpg-engine wikis, next to Outline. Routes run from the CLI, daemon schedules, REST,
+  and signed webhooks, with dependencies, time and change budgets, removal limits, and
+  connector-neutral error codes. `vulcan hedgedoc share` holds live HedgeDoc sessions in a
+  terminal, the daemon, or open editor buffers through `vulcan lsp`.
+- **Calendars and contacts.** Read-only CalDAV, CardDAV, and webcal reference sources with a
+  device-local replica feed `vulcan calendar agenda|event|inspect|expand`, `vulcan contact
+  search|show`, Bases sources, and MCP, with RFC 5545 recurrence expansion and time zone
+  resolution. Meeting notes can be created from events.
+- **Chat bot.** The daemon hosts a Telegram bot for allowlisted users: capture text, links, files,
+  and voice messages, run QuickAdd choices, get due reminders with Done and snooze buttons, a
+  morning agenda digest, sync alerts, and `/undo`.
+- **Declarative device setup.** `daemon.toml` describes a device's vaults, profiles, and settings;
+  `vulcan daemon plan` shows the drift and `vulcan daemon apply` converges to it, with `--prune`.
+- **More Obsidian plugins.** Dataview and DataviewJS now match Obsidian closely (Luxon dates, Link
+  objects, `DataArray`, `dv.view`, `dv.el`, grouped task lists) and render dashboards over 50
+  years of daily notes. Meta Bind fields, inputs, and buttons, Numerals calculator blocks, CustomJS
+  classes, Bases chart, calendar, and canvas views, and Templater startup templates are supported.
+
+### Upgrade notes
+
+- **`--vault` takes a registered vault ID.** The global `--vault` flag (and `VULCAN_VAULT`) now
+  names a vault from `vulcan vault list`, so `vulcan --vault personal today` works from any
+  directory. The former directory behaviour is `--root <dir>` (`VULCAN_ROOT`); `-C <dir>` runs as
+  if started in that directory, like `git -C`. Update scripts, aliases, and editor configs that
+  pass a directory to `--vault`.
+- **Committed-history-only sync is the only sync mode.** `sync.worktree = "all"` and `"paths"`
+  are removed with their live ref, path scopes, live-tree conflict resolution, semantic history,
+  checkpoints, and retention commands (`sync resolve|propose|reject|checkpoint|semantic-*|
+  retention-*`). Sync now syncs commits only; commit your edits (or enable auto-commit) for them
+  to sync. Old settings are reported as diagnostics and ignored, and earlier conflict records stay
+  readable and archivable. The realtime wake-up (`sync advertise|unadvertise|notifications`) is
+  replaced by adaptive polling; a repository can drop the leftover ref with
+  `git push origin :refs/vulcan/notifications`.
+- **MCP HTTP authorization is loopback, a static bearer token, or a named remote.** Running the
+  OAuth issuer directly from `vulcan mcp --transport http` (`--public-url`, `--oauth-*`) and
+  validating tokens from an external OIDC provider are removed; use `vulcan mcp remote
+  init|run`. The issuer's approval-token form, static client, and per-user bindings are gone. The
+  static `--auth-token` is read only from `Authorization: Bearer`. Named remotes use a single `mcp`
+  scope; existing grants keep working.
+- **MCP tool packs are removed.** `--tool-pack` and `--tool-pack-mode` are refused with an
+  explanation; the permission profile decides the tools. Overwriting or deleting over MCP needs
+  the new `destructive` permission (allowed in the `writer`, `maintainer`, and `unrestricted`
+  profiles); earlier grants keep what their write access allowed.
+- **Unknown config keys no longer discard the whole file.** Each unknown or misspelled key is
+  ignored and reported by its dotted path in `vulcan doctor`; permission profiles stay strict.
+- **JavaScript defaults.** Scripts get 2 GB and 120 seconds by default (was 256 MB and 30 s); the
+  built-in permission profiles keep their 64 MB and 5 s caps. The JavaScript runtime is always
+  built: the `js_runtime` cargo feature is removed (the `[js_runtime]` config section stays).
+- **Network failure notices wait 15 minutes.** The daemon's `[notifications] network_mode`
+  defaults to `duration` with `network_failure_minutes = 15`; set `immediate` to keep the old
+  behaviour.
+- **`agent install` no longer writes example prompts**, and `--example-tool` is removed.
+- **The first scan after upgrading re-parses every note** to fill the new cache columns; the vault
+  is untouched.
+- **Building from source needs Rust 1.100.**
+
+### Added
+
+- MCP: modern 2026-07-28 serving without sessions, `subscriptions/listen`, list-change
+  notifications from one watcher, progress for scan, sync, and land, tasks for long calls,
+  elicitation of ambiguous note names, confirmation before destructive calls when the vault asks
+  for it, skills through the skills extension, MCP help in MCP terms, `operation_get`, and the
+  build version as server version. Hosted mutations on named remotes can run as tasks.
+- MCP: `git_status|diff|log|blame|commit`, `note_move`, `file_get|put`, `sync_status|doctor|
+  conflicts|refresh|resume`, `changeset_begin|land|abandon|list`, TaskNotes reminder tools, and
+  `expected_hash` and idempotency keys on writes. MCP results say when the vault's sync is failing,
+  a commit failed, or the vault is busy.
+- MCP: a request log on every device, forwardable to a PicoMQ stream, with JSON Schemas for hub
+  and request-log records; named connection grants with lifetimes up to a year; a vault can
+  describe its MCP remote and each device opt in to serve it; named remotes can bind any address.
+- Agent hub (9.45): `vulcan hub` topics, inbox, post, thread, subscribe, and rebuild; hub MCP tools
+  and the unread count; `wiki.changed` events; content-addressed attachments; the operator web UI
+  and JSON API at `<endpoint>/hub`; delivery through the Telegram bot and notification webhooks;
+  `vulcan hub channel` for Claude Code, which also relays its permission prompts.
+- Changesets: MCP sessions stage work on worktree-backed branches, run the vault's skill tools
+  with its trust and grants, and land or abandon them; idle changesets are pruned, and
+  `vulcan git changeset list|show|land|abandon` handles them from the CLI.
+- Integration routes: SilverBullet 3.0 pull, push, and mirror routes; Git-backed wiki routes
+  (`connector = "gitwiki"`); HedgeDoc routes over `hedgesync-core` with link translation, images,
+  HedgeDoc's metadata block, importing history notes, and creating notes for unbound ones;
+  rpg-engine pull and push routes with `vulcan integration adopt|detach`; route dependencies,
+  budgets, retries, removal limits, schedules, REST endpoints, signed webhooks, and webhook
+  delivery of finished runs; one connector descriptor per connector in `docs/reference/connectors.md`.
+- HedgeDoc: `vulcan hedgedoc create|open|share|sessions|stop`, live sessions held in a terminal,
+  the daemon, or editor buffers (`vulcan lsp`, vulcan.nvim, vulcan.vim), note bindings shown by
+  `note info` and checked by `doctor`, and migration of HedgeSync bindings.
+- Outline: shared publish and pull bindings so another device or CI continues a route, adopting
+  unmanaged documents that match notes, `local_roots`, and audience-safe publication
+  (permission-bound publications, link redaction, and a publication gate with a doctor check).
+- Calendars and contacts (15.11): lossless iCalendar and vCard parsing, typed events and contacts,
+  RRULE expansion in civil time, Windows and VTIMEZONE zone names, CalDAV, CardDAV, and webcal
+  sources, permission-profile scoping, Bases sources, MCP tools, an agenda feed beside
+  `tasks.ics`, Full Calendar Remastered settings, starter mdbase event and person types, and
+  frontmatter bindings between notes and remote objects.
+- Chat bot: Telegram bot in the daemon with capture, file saving, voice transcription through an
+  OpenAI-compatible service, `/qa`, `/agenda`, `/reminders`, `/undo`, reminder buttons and snooze
+  replies, a morning digest, sync and mdbase validation alerts, and `vulcan daemon bot-status`.
+- Device configuration (10.12): `daemon.toml` as the device manifest with device profiles and
+  per-vault settings, `vulcan daemon plan|apply`, drift and `--prune`, `managed_by`, and the
+  `writer`, `researcher`, and `maintainer` built-in profiles.
+- Sync: an activity signal so a wiki syncs before someone works in it, session-start hooks for
+  agent harnesses, adaptive polling, guarded rebase, branch-conflict replay, mirror remotes (with
+  Git LFS), submodule support, `vault enroll --switch-to-ssh`, registering a plain folder without
+  sync, Syncthing conflict-copy checks, and sync jobs for different vaults running side by side.
+- Dataview and DataviewJS: Luxon dates and durations, Link objects, `DataArray` methods,
+  `dv.view` with `view.css`, `dv.el` options, `dv.io`, `QueryResult` from `dv.query`, a small DOM,
+  `this`, `dataview`, and `moment`, Dataview's string, regex, and date functions, and Dataview's own
+  parser and expression tests.
+- Meta Bind fields, inputs, math views, JS views, and buttons (`vulcan metabind`, REST, editors);
+  Numerals calculator blocks with a bundled mathjs; CustomJS classes callable from DQL; Bases chart
+  views (Charts for Bases, Agate, chart-ai), TaskNotes and Calendar calendar views, and Canvas
+  Bases boards; `bases view-add|view-edit` view types; `vulcan template run-startup`.
+- Tasks and TaskNotes: relative dates and ranges in filters, the global filter and query,
+  TaskNotes reminders from the CLI and MCP, recurrence to the next occurrence on completion, task
+  lookup by title, `blockedBy` links, ICS export of open tasks with alarms served as a daemon feed
+  with read-only tokens, and postponed tasks and yesterday's captures in the agenda.
+- CLI: `move --stdin`, `--dry-run` on `note append` and periodic appends, `agent install --dry-run`
+  and a target directory, vault ID completion, a failing vault's last error in `vault list|show`,
+  recent alerts in `daemon alert-status`, and a note when the installed build is ahead of its
+  update channel.
+- Embeddings: a device-wide embedding default, base64 vectors, and isolation of rejected inputs.
+- Packaging: signed apt repositories for rolling and stable packages, and container images built
+  from the checked release packages.
+
+### Changed
+
+- Every note writer goes through validated mdbase writes, which refuse only problems they
+  introduce and recover interrupted writes automatically.
+- Config commands keep comments and formatting in `config.toml`; daemon config changes show as a
+  diff and no longer write defaults.
+- Dates use `jiff` throughout (chrono only remains at the CEL boundary); task dates, completions,
+  recurrences, and template dates follow the local day and time zone.
+- MCP and previews are served over hyper; the MCP core is stateless with an adapter for legacy
+  `initialize`.
+- The daemon does much less work when idle: reminder plans, bot validation, schedules, registry
+  files, and vault config are reread only when they changed, and status files are rewritten only
+  when they change.
+- Large vaults: frontmatter and list-item geometry are stored at scan time, DataviewJS pages and
+  list items load lazily and are shared across a renderer's notes, and rendered notes are reused by
+  the daemon's REST and MCP `note_get`.
+- Sync gives up rather than waiting forever for the vault, lets writes proceed while it waits on
+  the remote, stops stalled Git commands, aborts merges and rebases a cancelled sync left behind,
+  and classifies a missing remote as a configuration error.
+- Sync failures are logged and explained in notifications, and a wiki announces when it syncs again.
+
+### Fixed
+
+- `/oauth/authorize` accepts any port on loopback redirect URIs, as RFC 8252 requires for native
+  clients such as opencode.
+- A write whose commit failed is reported as written, not as failed.
+- Moves keep each link's style, aliases byte for byte, and relative vault paths.
+- Windows: Git commands that stall end their whole process tree, the HTTP listener no longer hangs,
+  Git wiki clones stay byte-exact, and QuickJS has enough stack for mathjs and DataviewJS.
+- Bracket inline fields end at their balanced closing bracket, and comma-separated inline atoms
+  read as lists, as Dataview does.
+- Security advisories in dependencies (url, zip, rustls, serde_json, hyper, SQLite and others) are
+  cleared.
+
 ## 0.4.0 — 2026-10-19
 
 Vulcan 0.4.0 brings Vulcan into text editors and lets other programs use a vault through the

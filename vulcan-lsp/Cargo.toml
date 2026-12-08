@@ -14,13 +14,13 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 url.workspace = true
-vulcan-app = { path = "../vulcan-app", version = "0.4.0", default-features = false }
-vulcan-core = { path = "../vulcan-core", version = "0.4.0", default-features = false }
+vulcan-app = { path = "../vulcan-app", version = "0.5.0", default-features = false }
+vulcan-core = { path = "../vulcan-core", version = "0.5.0", default-features = false }
 
 [dev-dependencies]
 hedgesync-testserver.workspace = true
 tempfile.workspace = true
-vulcan-app = { path = "../vulcan-app", version = "0.4.0", features = ["web"] }
+vulcan-app = { path = "../vulcan-app", version = "0.5.0", features = ["web"] }
 
 [lints]
 workspace = true
