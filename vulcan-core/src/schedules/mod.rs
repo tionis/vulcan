@@ -579,6 +579,8 @@ fn revision(job: &ScheduleJob) -> String {
 mod tests {
     use super::*;
 
+    // Elsewhere file stamps never prove a file unchanged, so it is reread.
+    #[cfg(unix)]
     #[test]
     fn schedules_are_reread_only_after_the_configuration_changed() {
         let (_temporary, paths) = vault(JOB);

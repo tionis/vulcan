@@ -689,7 +689,8 @@ fn reminder_plans_follow_the_daemon_index_instead_of_walking_the_vault() {
     let mut user = fixture.config.users[0].clone();
     user.reminders = true;
     fixture.registry.set_bot_user(user, false).unwrap();
-    let paths = VaultPaths::new(&fixture.vault);
+    // The daemon routes the vault by its registered (canonical) path.
+    let paths = VaultPaths::new(registered_path(&fixture, "notes"));
     vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Full).unwrap();
     let tracker = Arc::new(VaultScanTracker::default());
     let indexed = |generation: u64| {
@@ -866,6 +867,18 @@ fn users_with_alerts_hear_about_invalid_notes_once() {
     );
 }
 
+fn registered_path(fixture: &Fixture, id: &str) -> std::path::PathBuf {
+    fixture
+        .registry
+        .load()
+        .unwrap()
+        .vaults
+        .into_iter()
+        .find(|wiki| wiki.id.as_str() == id)
+        .unwrap()
+        .path
+}
+
 #[test]
 fn validation_alerts_follow_the_daemon_index_instead_of_revalidating() {
     use crate::scan_runtime::{CacheFreshnessState, ScanCompletion, VaultScanTracker};
@@ -886,7 +899,8 @@ fn validation_alerts_follow_the_daemon_index_instead_of_revalidating() {
     let mut user = fixture.config.users[0].clone();
     user.alerts = true;
     fixture.registry.set_bot_user(user, false).unwrap();
-    let paths = VaultPaths::new(&fixture.vault);
+    // The daemon routes the vault by its registered (canonical) path.
+    let paths = VaultPaths::new(registered_path(&fixture, "notes"));
     vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Full).unwrap();
     let tracker = Arc::new(VaultScanTracker::default());
     let indexed = |generation: u64| {

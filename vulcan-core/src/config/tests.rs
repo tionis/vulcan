@@ -6404,6 +6404,8 @@ fn misspelled_keys_in_lenient_sections_are_reported() {
     );
 }
 
+// Elsewhere file stamps never prove a file unchanged, so every load reads.
+#[cfg(unix)]
 #[test]
 fn loads_are_reused_while_every_consulted_file_is_unchanged() {
     let temp_dir = TempDir::new().expect("temp dir");

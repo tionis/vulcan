@@ -2,13 +2,16 @@
 //! alone, so pollers can skip reading and parsing an unchanged file.
 
 use std::path::Path;
-use std::time::{Duration, SystemTime};
+#[cfg(unix)]
+use std::time::Duration;
+use std::time::SystemTime;
 
 /// How close to the moment a stamp is taken a file's timestamps may be for
 /// the stamp to still prove anything. File timestamps advance in coarse
 /// ticks (a few milliseconds on Linux, up to two seconds on FAT), so a
 /// same-size rewrite within one tick leaves the metadata unchanged; Git
 /// calls such entries "racily clean" and re-reads them.
+#[cfg(unix)]
 const RACY_WINDOW: Duration = Duration::from_secs(2);
 
 /// A file's identity, size and change times, or its absence.
@@ -62,6 +65,7 @@ impl FileStamp {
     /// Whether an equal stamp taken later proves the file unchanged since
     /// this one was taken at `observed`.
     #[must_use]
+    #[cfg_attr(not(unix), allow(unused_variables))]
     pub fn settled(&self, observed: SystemTime) -> bool {
         match self {
             Self::Missing => true,

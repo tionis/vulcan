@@ -2781,6 +2781,8 @@ mod tests {
         );
     }
 
+    // Elsewhere file stamps never prove a file unchanged, so polls read.
+    #[cfg(unix)]
     #[test]
     fn polling_skips_reading_files_whose_metadata_proves_them_unchanged() {
         let temporary = tempdir().unwrap();

@@ -107,12 +107,12 @@ thread_local! {
     static LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn loads_on_this_thread() -> usize {
     LOADS.with(std::cell::Cell::get)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn consulted_paths(vault_root: &Path) -> Vec<PathBuf> {
     lock(entries())
         .iter()
