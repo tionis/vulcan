@@ -404,6 +404,172 @@ task. No collection is ever synchronized both ways.
   - Endpoint overrides and credential references live in device-local config, never in synced
     files. Secrets are held by environment variables or `vulcan-secrets`.
 
+## Implementation notes
+
+Settled 2026-12-08 so that 15.11.5, 15.11.7 and 15.11.8 can be built without further design
+decisions. Names and defaults here are binding unless an implementation finds them unworkable; then
+change this section in the same commit and say why.
+
+### Configuration
+
+New route fields, valid only on `webcal`, `caldav` and `carddav` routes. Declare them in the
+connectors' descriptors (`vulcan-app/src/integrations/connectors.rs`) so other connectors reject
+them, and regenerate `docs/reference/connectors.md` and `docs/reference/config.md`:
+
+```toml
+[integrations.routes.personal]
+connector = "caldav"
+profile = "stalwart"
+direction = "pull"
+authority = "remote"
+owner_device = "<device id of the hub>"
+max_age_seconds = 300        # refresh on read when older; default 300 (webcal 3600)
+poll_min_seconds = 30        # adaptive polling bounds; defaults 30 and 900 (webcal 900 and 3600)
+poll_max_seconds = 900
+push = "auto"                # "auto" (JMAP when discovered), "jmap" (required), "off"
+
+[integrations.routes.personal.reminders]
+mode = "rules"               # "none" (default), "alarms", "rules"
+rules = [
+  { before = "15m", kinds = ["timed"] },
+  { at = "08:00", kinds = ["all_day", "birthday"] },
+]
+recipients = ["eric"]        # bot users; empty or unset means every user with reminders on
+
+[integrations.routes.shopping]
+connector = "caldav"
+# ... as above ...
+task_inbox = { folder = "Inbox/Tasks", after = "complete" }   # optional; "complete" or "delete"
+```
+
+- Rule kinds are `timed`, `all_day`, `birthday` and `task` (task-list sources with a due time).
+  `before` takes the duration syntax of `bot.reminders.snooze_options`; `at` is a local time on the
+  day of the item. Message privacy follows `bot.reminders.privacy`.
+- `task_inbox` requires `owner_device` and a task-list source.
+- Profiles keep their existing `url`/`url_env`, `username`, `password_env`/`token_env`. JMAP
+  discovery uses the same credentials; there is no separate JMAP profile.
+
+Permission profiles extend the existing `sources` scope (`vulcan-core/src/permissions.rs`,
+`PermissionGrant::sources_read|sources_write`):
+
+```toml
+[permissions.profiles.agent]
+sources = { read = "all", write = ["personal", "shopping"], operations = { personal = ["create", "update"] }, confirm = "remote" }
+```
+
+- `operations` maps a source to a subset of `create`, `update`, `delete`, `complete`. A writable
+  source missing from the map allows all four for local principals (CLI, plugins, scripts, the
+  bot) and all but `delete` for remote principals (MCP remotes, REST tokens).
+- `confirm` is `"none"`, `"remote"` (the default: remote principals only), `"all"`, or a list of
+  source names. If `PermissionGuard` cannot tell a remote principal from a local one, add that
+  distinction to the guard rather than to each surface.
+- Stored grants without the new fields keep today's behaviour: deny.
+
+### Refresh delta and generation
+
+- `refresh_source`/`refresh_route` (`vulcan-app/src/pim/sources.rs`) return a `RefreshReport`
+  with counts today. Extend it with `generation: u64` and `delta: SourceDelta { baseline: bool,
+  added, changed, removed: Vec<ItemKey> }`, where `ItemKey { uid, recurrence_id: Option<String> }`.
+  `calendar refresh --output json` prints them.
+- The generation lives in the replica's metadata (`vulcan_core::pim::replica`) and increases only
+  when the delta is non-empty. A replaced replica starts from the previous file's generation plus
+  one when it can be read, so consumers never see the counter go backwards.
+- Changed means the ETag (or, for webcal, the item bytes) changed. An override added to or removed
+  from a series is a change of the series' master key plus the override's key.
+
+### Source watcher
+
+- Lives in `vulcan-daemon` as one tokio task per enabled source route of each hosted vault.
+  Refreshes run in `spawn_blocking` through the same route lock as `integration run`, so CLI and
+  daemon never refresh one replica at once. Triggers within 2 seconds of each other share one
+  refresh.
+- Adaptive polling reuses `vulcan-daemon/src/adaptive_poll.rs`: after a change or a local write
+  the interval drops to `poll_min_seconds`, then doubles on quiet refreshes up to
+  `poll_max_seconds`. While a JMAP connection is healthy, polling runs at `poll_max_seconds`
+  only.
+- JMAP: fetch the session from `https://<profile host>/.well-known/jmap` (follow redirects on the
+  same host). Open `eventSourceUrl` with `types=*`, `closeafter=no`, `ping=60` using the existing
+  reqwest dependency and a small hand-written `text/event-stream` parser; add no crate unless that
+  proves impractical. One connection per session URL and username, shared by every route on it.
+  On a `state` event, refresh the routes of that account whose kind matches a changed type
+  (`Calendar`, `CalendarEvent`, `Task*` for CalDAV; `AddressBook`, `ContactCard` for CardDAV),
+  and every route of the account if the types are not recognized. Two missed pings or a closed
+  stream count as a disconnect: back off from 1 s to 5 min, and refresh once after every
+  reconnect. With `push = "auto"`, a server without a JMAP session (404 or no `eventSourceUrl`)
+  is remembered for an hour before trying again.
+- `vulcan daemon status` and `calendar list` show each source's trigger state (push connected,
+  polling interval, last refresh, last error).
+
+### Change event fan-out
+
+- Fan-out happens in the process that ran the refresh, after the replica commit, and only if that
+  device is the route's `owner_device` (or the route has none and the vault has one daemon).
+  Other devices refresh their replicas silently.
+- Hub: add `HubEvent::SourceChanged(SourceChangedData)` beside `WikiChanged` in
+  `vulcan-app/src/hub/record.rs`, with `vault`, `source`, `generation`, `baseline` and the three
+  counts, and nothing else. Subscriptions address it as `source:<name>`.
+- Plugin hook: `on_source_change(event, ctx)` is a post hook. Payload:
+  `{ kind: "source_change", source, connector, generation, baseline, added, changed, removed }`,
+  each list holding `{ uid, recurrence_id? }`. Registration as for other hooks
+  (`events = ["on_source_change"]`), plus `source_change_baseline = true` to also receive
+  baseline deltas. The plugin's profile must read the source or the hook is skipped with a
+  diagnostic. A thrown error is logged and shown as the plugin's last failure in `vulcan plugin
+  list` (add that column); the refresh still succeeds and the hook is not retried.
+- Note creation from hooks goes through `vault.calendar.materialize(source, uid, recurrenceId?,
+  { path?, template? })`, which shares `vulcan-app/src/pim/meeting.rs`'s binding check (one note
+  per item or occurrence; a second call returns the existing note instead of failing) and needs
+  the `fs` tier.
+- Document the hook in `docs/reference/js-api/plugins.md`.
+
+### Reminders
+
+- The planner in `vulcan-app/src/chat/reminders.rs` gains source reminders over the next 48
+  hours, recomputed on each change event and on the bot's existing planning schedule. Ledger keys
+  are `pim:<source>:<uid>:<recurrence-id or start>:<rule index>` so replanning never sends
+  twice; a moved event gets a new key and the old one is dropped unsent.
+- `mode = "alarms"` plans one reminder per `DISPLAY` or `AUDIO` VALARM with a relative or
+  absolute trigger, and ignores alarms with `ACKNOWLEDGED` set.
+
+### Write journal
+
+- One SQLite file per route under `VaultPaths::operational_state_dir()` at
+  `integrations/pim/<route>/journal.sqlite`, owner-only, device-local, never synced.
+- Table `entries`: `id` (ULID), `created_at`, `principal`, `operation` (`create`, `update`,
+  `delete`, `complete`, `reopen`), `uid`, `recurrence_id`, `href`, `base_etag`, `new_bytes` (for
+  creates), `patch` (JSON: touched property names with old and new content lines), `state`,
+  `attempts`, `next_attempt_at`, `last_error`, `resolved_at`.
+- States: `awaiting_confirmation` (needs approval), `pending` (to replay), `conflict` (412 that
+  could not be rebased), `failed` (any other refusal, such as 403, 415 or a validation error),
+  `done`. Done and rejected entries are kept for 30 days for `calendar journal`, then pruned.
+- Replay order is creation order per item. Backoff starts at 30 s and doubles up to 15 min; a
+  watcher reconnect or successful refresh replays at once. Entries older than 7 days that are not
+  done are reported by `vulcan doctor` and the bot as stale.
+- Overlay: queries apply `pending` entries over the replica and mark the items
+  `pending: true`. Items with a `conflict` entry show the server version with
+  `conflict: "<entry id>"`. `awaiting_confirmation` entries are not overlaid.
+- Commands (CLI, with MCP equivalents where noted):
+  - `calendar journal [--route] [--state]` (MCP `calendar_journal`);
+  - `calendar approve|reject <id>` (companion and bot buttons; not exposed to remote principals);
+  - `calendar conflicts` and `calendar conflicts resolve <id> --keep server|local|copy`, where
+    `copy` creates the local version as a new item with a new UID;
+  - `calendar replay [--route]`.
+- MCP and JS writes return `{ status: "applied" | "pending" | "awaiting_confirmation", entry,
+  item? }`. Agent surfaces call with `dry_run: true` first and show the preview; the write call
+  then repeats the same arguments.
+
+### Steps that need Eric
+
+These cannot be done by an agent alone. When an implementation reaches one, it stops, says what is
+needed, and continues with the remaining items:
+
+- an app password for the Stalwart account, stored where the hub's daemon reads environment
+  variables, and the Mimir source routes with the hub's device ID as `owner_device`;
+- credentials for `VULCAN_TEST_DAV_URL`, `VULCAN_TEST_DAV_USER` and `VULCAN_TEST_DAV_PASSWORD`
+  for running the live tests against Stalwart, and for the JMAP spike;
+- the JMAP spike's results (which `StateChange` types appear when an event, a contact and a task
+  change, and whether the stream survives the reverse proxy for 30 minutes), to be recorded in
+  this section before the push trigger is merged.
+
 ## Tests
 
 - Corpus and goldens for the parser and recurrence engine. Byte-exact round trips for untouched
