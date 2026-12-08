@@ -59,7 +59,10 @@ token-family revocation, and bearer-token validation. The upstream IndieAuth hop
 IndieAuth authenticates the human; it does not itself grant vault access.
 Registered OAuth redirect URIs may be any HTTPS URL, `http` to a loopback address, or a private-use
 app scheme, without credentials or fragments; a named remote's `redirect_hosts` restricts them to HTTPS on listed hosts. The consent page shows where the
-authorization goes. Existing query parameters are preserved when Vulcan redirects with an
+authorization goes. An authorization request's `redirect_uri` must match a registered one exactly,
+except that an `http` loopback redirect (`127.0.0.1`, `[::1]` or `localhost`) may name any port, as
+RFC 8252 §7.3 requires for native apps such as opencode that listen on a port the system picks;
+scheme, host, path and query still match. Existing query parameters are preserved when Vulcan redirects with an
 authorization code.
 At the token endpoint, dynamically registered clients must use their declared authentication method:
 `client_secret_basic`, `client_secret_post`, or public-client `none`. The authorization-server metadata

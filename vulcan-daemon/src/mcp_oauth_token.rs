@@ -1,6 +1,6 @@
 //! Local MCP OAuth token exchange shared by foreground and resident listeners.
 
-use crate::http_policy::mcp_oauth_redirect_uri_allowed;
+use crate::http_policy::{mcp_oauth_redirect_uri_allowed, mcp_oauth_redirect_uri_matches};
 use crate::mcp_http_codec::{McpHttpRequest, McpHttpResponse};
 use crate::mcp_oauth_clients::OAuthClientRegistry;
 use crate::mcp_oauth_codes::{redeem_mcp_authorization_code, McpAuthorizationCodeMap};
@@ -220,8 +220,12 @@ pub fn validate_client_id_metadata(
             .redirect_uris
             .iter()
             .all(|uri| mcp_oauth_redirect_uri_allowed(uri, allowed_redirect_hosts))
-        && redirect_uri
-            .is_none_or(|redirect| metadata.redirect_uris.iter().any(|uri| uri == redirect))
+        && redirect_uri.is_none_or(|redirect| {
+            metadata
+                .redirect_uris
+                .iter()
+                .any(|uri| mcp_oauth_redirect_uri_matches(uri, redirect))
+        })
 }
 
 fn token_response(
@@ -371,6 +375,43 @@ mod tests {
             &metadata,
             &["chatgpt.com".into()],
         ));
+    }
+
+    #[test]
+    fn client_id_metadata_loopback_redirects_accept_any_port() {
+        // opencode's client metadata registers port-less loopback redirects
+        // and signs in on a port the system picks (RFC 8252 §7.3).
+        let metadata = ClientIdMetadataDocument {
+            client_id: "https://opencode.ai/oauth/opencode/client.json".to_string(),
+            redirect_uris: vec![
+                "http://127.0.0.1/callback".to_string(),
+                "http://localhost/callback".to_string(),
+                "http://127.0.0.1/mcp/oauth/callback".to_string(),
+            ],
+            token_endpoint_auth_method: "none".to_string(),
+            token_endpoint_auth_methods_supported: None,
+        };
+        for redirect in [
+            "http://127.0.0.1:42873/callback",
+            "http://localhost:42873/callback",
+            "http://127.0.0.1:19876/mcp/oauth/callback",
+            "http://127.0.0.1/callback",
+        ] {
+            assert!(
+                validate_client_id_metadata(&metadata.client_id, Some(redirect), &metadata, &[]),
+                "{redirect}"
+            );
+        }
+        for redirect in [
+            "http://127.0.0.1:42873/other",
+            "https://127.0.0.1:42873/callback",
+            "http://[::1]:42873/callback",
+        ] {
+            assert!(
+                !validate_client_id_metadata(&metadata.client_id, Some(redirect), &metadata, &[]),
+                "{redirect}"
+            );
+        }
     }
 
     #[test]

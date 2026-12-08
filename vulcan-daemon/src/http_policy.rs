@@ -257,6 +257,36 @@ pub fn mcp_oauth_redirect_uri_allowed(redirect_uri: &str, allowed_hosts: &[Strin
     })
 }
 
+/// Whether a requested `redirect_uri` matches one a client registered.
+/// Redirects compare exactly, except that an `http` loopback redirect
+/// (`127.0.0.1`, `[::1]` or `localhost`) may carry any port: native apps
+/// listen on a port the system picks, and RFC 8252 §7.3 has the server
+/// accept any port there. Scheme, host, path and query must still match.
+#[must_use]
+pub fn mcp_oauth_redirect_uri_matches(registered: &str, requested: &str) -> bool {
+    if registered == requested {
+        return true;
+    }
+    let (
+        Some(McpOAuthRedirectTarget::Loopback { .. }),
+        Some(McpOAuthRedirectTarget::Loopback { .. }),
+    ) = (
+        mcp_oauth_redirect_target(registered),
+        mcp_oauth_redirect_target(requested),
+    )
+    else {
+        return false;
+    };
+    let (Ok(registered), Ok(requested)) = (Url::parse(registered), Url::parse(requested)) else {
+        return false;
+    };
+    registered.scheme() == "http"
+        && requested.scheme() == "http"
+        && registered.host() == requested.host()
+        && registered.path() == requested.path()
+        && registered.query() == requested.query()
+}
+
 pub fn apply_cors_headers(
     response: &mut Response,
     origin: Option<&str>,
@@ -410,6 +440,83 @@ mod tests {
             "cursor://anysphere.cursor-retrieval/oauth/callback",
         ] {
             assert!(!mcp_oauth_redirect_uri_allowed(uri, &allowed), "{uri}");
+        }
+    }
+
+    #[test]
+    fn loopback_redirects_match_on_any_port_and_others_match_exactly() {
+        for (registered, requested) in [
+            ("https://claude.ai/callback", "https://claude.ai/callback"),
+            (
+                "http://127.0.0.1/callback",
+                "http://127.0.0.1:42873/callback",
+            ),
+            (
+                "http://127.0.0.1:8080/callback",
+                "http://127.0.0.1:42873/callback",
+            ),
+            (
+                "http://127.0.0.1:8080/callback",
+                "http://127.0.0.1/callback",
+            ),
+            (
+                "http://localhost/callback",
+                "http://localhost:6274/callback",
+            ),
+            (
+                "http://LOCALHOST/callback",
+                "http://localhost:6274/callback",
+            ),
+            ("http://[::1]/cb", "http://[::1]:8080/cb"),
+            (
+                "http://127.0.0.1/cb?app=x",
+                "http://127.0.0.1:1234/cb?app=x",
+            ),
+            ("cursor://app/callback", "cursor://app/callback"),
+        ] {
+            assert!(
+                mcp_oauth_redirect_uri_matches(registered, requested),
+                "{registered} -> {requested}"
+            );
+        }
+        for (registered, requested) in [
+            (
+                "https://claude.ai/callback",
+                "https://claude.ai:8443/callback",
+            ),
+            ("https://claude.ai/callback", "https://claude.ai/other"),
+            ("http://127.0.0.1/callback", "http://127.0.0.1:42873/other"),
+            (
+                "http://127.0.0.1/callback",
+                "http://localhost:42873/callback",
+            ),
+            (
+                "http://localhost/callback",
+                "http://127.0.0.1:42873/callback",
+            ),
+            (
+                "http://127.0.0.1/callback",
+                "https://127.0.0.1:42873/callback",
+            ),
+            (
+                "https://127.0.0.1/callback",
+                "https://127.0.0.1:42873/callback",
+            ),
+            (
+                "http://127.0.0.1/cb?app=x",
+                "http://127.0.0.1:1234/cb?app=y",
+            ),
+            ("http://127.0.0.1/cb", "http://127.0.0.1:1234/cb#frag"),
+            ("http://127.0.0.1/cb", "http://user@127.0.0.1:1234/cb"),
+            (
+                "http://127.0.0.1/cb",
+                "http://127.0.0.2.evil.example:1234/cb",
+            ),
+        ] {
+            assert!(
+                !mcp_oauth_redirect_uri_matches(registered, requested),
+                "{registered} -> {requested}"
+            );
         }
     }
 

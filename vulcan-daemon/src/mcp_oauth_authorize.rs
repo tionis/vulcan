@@ -6,6 +6,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use base64::Engine as _;
 use vulcan_core::{exchange_indieauth_code, pkce_s256_challenge, LocalOAuthIssuer, OAuthError};
 
+use crate::http_policy::mcp_oauth_redirect_uri_matches;
 use crate::mcp_http_codec::McpHttpResponse;
 use crate::mcp_oauth_browser::{
     begin_consent, begin_indieauth, redirect_to_indieauth, take_indieauth, BeginError, ConsentPage,
@@ -177,7 +178,12 @@ impl McpAuthorizeEndpoint<'_> {
             .get(client_id)
             .ok()
             .flatten()
-            .is_some_and(|client| client.redirect_uris.iter().any(|uri| uri == redirect_uri))
+            .is_some_and(|client| {
+                client
+                    .redirect_uris
+                    .iter()
+                    .any(|uri| mcp_oauth_redirect_uri_matches(uri, redirect_uri))
+            })
             || client_id_metadata_valid(client_id, Some(redirect_uri), self.allowed_redirect_hosts)
     }
 }
@@ -298,6 +304,16 @@ mod tests {
             })
             .expect("register client");
         clients
+            .register(crate::mcp_oauth_clients::RegisteredOAuthClient {
+                client_id: "native-client".into(),
+                client_secret: String::new(),
+                redirect_uris: vec!["http://127.0.0.1/callback".into()],
+                client_name: None,
+                token_endpoint_auth_method: "none".into(),
+                client_id_issued_at: 0,
+            })
+            .expect("register native client");
+        clients
     }
 
     fn fake_exchange(_: &str, code: &str, _: &str, _: &str, _: &str) -> Result<String, OAuthError> {
@@ -335,6 +351,20 @@ mod tests {
         );
         assert_eq!(endpoint.authorize("GET", &params).status, 400);
         assert!(codes.lock().unwrap().is_empty());
+        // A native client's port-less loopback registration accepts the
+        // port it listens on (RFC 8252 §7.3), but not another path.
+        let mut params = authorize_params();
+        params.insert("client_id".into(), "native-client".into());
+        params.insert(
+            "redirect_uri".into(),
+            "http://127.0.0.1:42873/callback".into(),
+        );
+        assert_eq!(endpoint.authorize("GET", &params).status, 503);
+        params.insert("redirect_uri".into(), "http://127.0.0.1:42873/other".into());
+        assert_eq!(endpoint.authorize("GET", &params).status, 400);
+        assert!(
+            !endpoint.client_redirect_allowed("native-client", "http://localhost:42873/callback")
+        );
         // There is no approval-token form: without IndieAuth nothing is issued.
         let mut params = authorize_params();
         params.insert("approval_token".into(), "approval-secret".into());
