@@ -149,7 +149,10 @@ Part of the [Git synchronization and daemon architecture](../git-sync-architectu
   named permission profile are revalidated immediately before execution. Automatic triggers stop at
   a paused registration without discovering Git, while explicit manual jobs retain direct-mode
   semantics. Terminal success, conflict, pause, cancellation, or typed failure is atomically
-  retained with the job and can be projected by later CLI or companion transports. Engine
+  retained with the job and can be projected by later CLI or companion transports. A job that only
+  remote polling asked for is retained once it ends: while queued or running it is kept in memory,
+  because a restart's startup sync of every vault replaces it, so idle polling does not fsync the
+  ledger for every poll. Engine
   classifications such as network, busy, repository, configuration, and invariant cross the
   application boundary as structured data; the daemon must not flatten them into retryable `unknown`
   errors, because offline projection and repair guidance depend on category and retryability. A

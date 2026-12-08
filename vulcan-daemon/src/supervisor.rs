@@ -309,6 +309,9 @@ impl SyncSupervisor {
             let committed = self.inner.lock().map_err(|_| SupervisorError::Poisoned)?;
             LedgerChanges::between(&committed.state, &inner.state)
         };
+        if changes.only_pending_polls() {
+            return self.publish_volatile(inner.clone());
+        }
         let mut store = self.store.lock().map_err(|_| SupervisorError::Poisoned)?;
         changes.write(store.open()?)?;
         *self.inner.lock().map_err(|_| SupervisorError::Poisoned)? = inner.clone();
@@ -758,7 +761,9 @@ impl SyncSupervisor {
         // the in-memory queue. An empty claim must not serialize and fsync the
         // entire retained history on every idle worker iteration.
         // A claim stays durable: a restart must know the job was interrupted
-        // so it can requeue it with the `Recovery` trigger.
+        // so it can requeue it with the `Recovery` trigger. Jobs only remote
+        // polling asked for are the exception (see `persist`): the startup
+        // sync of every vault replaces them.
         if claimed.is_some() {
             self.persist(&inner)?;
         } else {
@@ -1375,6 +1380,21 @@ impl<'a> LedgerChanges<'a> {
         changes
     }
 
+    /// Whether the change only queues or starts jobs that remote polling
+    /// alone asked for. Those need not be durable: a restart forgets them,
+    /// and its startup sync of every vault replaces them, so an idle daemon
+    /// polling its remotes does not fsync the ledger twice per poll. The
+    /// job's terminal state is written in full and stays durable.
+    fn only_pending_polls(&self) -> bool {
+        !self.puts.is_empty()
+            && self.deletes.is_empty()
+            && self.puts.iter().all(|(_, _, row)| {
+                matches!(row, LedgerRow::Job(job)
+                    if matches!(job.job.state, SyncJobState::Queued | SyncJobState::Running)
+                        && job.triggers.iter().all(|trigger| *trigger == SyncJobTrigger::Poll))
+            })
+    }
+
     /// Every row of `state`, for an initial write.
     fn all(state: &'a PersistedSupervisorState) -> Self {
         Self::between(&PersistedSupervisorState::default(), state)
@@ -1554,6 +1574,47 @@ mod tests {
 
     fn supervisor(root: &Path) -> SyncSupervisor {
         SyncSupervisor::at(root.join("jobs.json")).expect("supervisor")
+    }
+
+    #[test]
+    fn pending_poll_jobs_stay_in_memory_until_they_finish() {
+        let temporary = tempdir().unwrap();
+        let supervisor = supervisor(temporary.path());
+        let alpha = temporary.path().join("alpha");
+        let queued = supervisor
+            .enqueue("alpha", &alpha, SyncJobTrigger::Poll)
+            .unwrap();
+        let reopened = || SyncSupervisor::at(temporary.path().join("jobs.json")).unwrap();
+        assert!(reopened().list().unwrap().is_empty(), "queued poll");
+        let claimed = supervisor.claim_next().unwrap().unwrap();
+        assert_eq!(claimed.job.job.id, queued.job.job.id);
+        assert!(reopened().list().unwrap().is_empty(), "running poll");
+        supervisor
+            .complete(&queued.job.job.id, SyncJobState::Succeeded, None, None)
+            .unwrap();
+        let retained = reopened().list().unwrap();
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].job.state, SyncJobState::Succeeded);
+        assert_eq!(retained[0].triggers, vec![SyncJobTrigger::Poll]);
+
+        // Any other trigger, alone or joined with a poll, stays durable.
+        supervisor
+            .enqueue("alpha", &alpha, SyncJobTrigger::Poll)
+            .unwrap();
+        supervisor
+            .enqueue("alpha", &alpha, SyncJobTrigger::Manual)
+            .unwrap();
+        let pending = reopened()
+            .list()
+            .unwrap()
+            .into_iter()
+            .filter(|job| job.job.state == SyncJobState::Queued)
+            .collect::<Vec<_>>();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(
+            pending[0].triggers,
+            vec![SyncJobTrigger::Poll, SyncJobTrigger::Manual]
+        );
     }
 
     #[test]
