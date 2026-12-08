@@ -64,10 +64,12 @@ pub use hub::{
 mod partial;
 
 mod device;
+mod memo;
 pub use device::{
     daemon_config_file, device_config_toml, device_default_config_toml, expand_home,
     with_daemon_config_file, DAEMON_CONFIG_FILE_NAME,
 };
+pub(crate) use memo::consulted as memo_consulted;
 
 #[cfg(test)]
 use importers::{
@@ -3960,8 +3962,15 @@ fn validate_partial_vulcan_config(config: &PartialVulcanConfig) -> Result<(), Co
     Ok(())
 }
 
+/// The vault's effective configuration: Obsidian settings, the shared and
+/// local Vulcan configs, and the device layers. An earlier result is reused
+/// while every file it was read from is provably unchanged.
 #[must_use]
 pub fn load_vault_config(paths: &VaultPaths) -> ConfigLoadResult {
+    memo::load_cached(paths.vault_root(), || load_vault_config_uncached(paths))
+}
+
+fn load_vault_config_uncached(paths: &VaultPaths) -> ConfigLoadResult {
     let mut loaded = load_vault_config_base(paths);
     // Whether only an untrusted shared config asked for embeddings, which
     // then wait for an endpoint from a device layer or the local config.
@@ -4855,6 +4864,7 @@ fn load_vulcan_overrides(
     description: &str,
     diagnostics: &mut Vec<ConfigDiagnostic>,
 ) -> Option<PartialVulcanConfig> {
+    memo::consulted(path);
     if !path.exists() {
         return None;
     }
@@ -4904,6 +4914,7 @@ fn load_json_file<T: serde::de::DeserializeOwned>(
     path: &Path,
     diagnostics: &mut Vec<ConfigDiagnostic>,
 ) -> Option<T> {
+    memo::consulted(path);
     if !path.exists() {
         return None;
     }

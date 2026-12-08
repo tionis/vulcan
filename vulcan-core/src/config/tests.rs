@@ -6403,3 +6403,57 @@ fn misspelled_keys_in_lenient_sections_are_reported() {
         "{messages:#?}"
     );
 }
+
+#[test]
+fn loads_are_reused_while_every_consulted_file_is_unchanged() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let vault = temp_dir.path().join("vault");
+    fs::create_dir_all(vault.join(".vulcan")).expect("vault dir");
+    let paths = VaultPaths::new(&vault);
+    let device = temp_dir.path().join("daemon.toml");
+    fs::write(paths.config_file(), "[inbox]\npath = \"A.md\"\n").expect("config");
+    with_daemon_config_file(&device, || {
+        // Files written within the racy window prove nothing: reloaded.
+        let before = memo::loads_on_this_thread();
+        assert_eq!(load_vault_config(&paths).config.inbox.path, "A.md");
+        assert_eq!(load_vault_config(&paths).config.inbox.path, "A.md");
+        assert_eq!(memo::loads_on_this_thread() - before, 2);
+
+        std::thread::sleep(std::time::Duration::from_millis(2_100));
+        let loaded = load_vault_config(&paths);
+        let consulted = memo::consulted_paths(&vault);
+        for file in [
+            paths.config_file().to_path_buf(),
+            paths.local_config_file().to_path_buf(),
+            vault.join(".obsidian/app.json"),
+            device.clone(),
+        ] {
+            assert!(
+                consulted.contains(&file),
+                "{} in {consulted:?}",
+                file.display()
+            );
+        }
+        let before = memo::loads_on_this_thread();
+        for _ in 0..5 {
+            assert_eq!(load_vault_config(&paths), loaded);
+        }
+        assert_eq!(memo::loads_on_this_thread(), before, "reused");
+
+        // A file that was missing appears; one that existed changes.
+        fs::write(paths.local_config_file(), "[inbox]\npath = \"B.md\"\n").expect("local");
+        assert_eq!(load_vault_config(&paths).config.inbox.path, "B.md");
+        fs::remove_file(paths.local_config_file()).expect("remove local");
+        fs::write(paths.config_file(), "[inbox]\npath = \"C.md\"\n").expect("config");
+        assert_eq!(load_vault_config(&paths).config.inbox.path, "C.md");
+        fs::write(
+            &device,
+            format!(
+                "[[vault]]\npath = {:?}\n[vault.config.inbox]\npath = \"D.md\"\n",
+                vault.display().to_string()
+            ),
+        )
+        .expect("device");
+        assert_eq!(load_vault_config(&paths).config.inbox.path, "D.md");
+    });
+}

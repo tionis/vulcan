@@ -168,6 +168,7 @@ pub(super) fn load_device_layer_from(
     vault_root: &Path,
     diagnostics: &mut Vec<ConfigDiagnostic>,
 ) -> Option<DeviceLayer> {
+    super::memo::consulted(path);
     let source = match fs::read_to_string(path) {
         Ok(source) => source,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
@@ -229,6 +230,7 @@ pub(super) fn report_local_conflicts(
     only: Option<&str>,
     diagnostics: &mut Vec<ConfigDiagnostic>,
 ) {
+    super::memo::consulted(local_path);
     let Ok(source) = fs::read_to_string(local_path) else {
         return;
     };

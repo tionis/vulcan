@@ -260,6 +260,7 @@ pub fn is_trusted_vault(vault_root: &Path) -> bool {
     let Some(path) = trusted_vaults_file() else {
         return false;
     };
+    crate::config::memo_consulted(&path);
     let Ok(canonical_root) = vault_root.canonicalize() else {
         return false;
     };
