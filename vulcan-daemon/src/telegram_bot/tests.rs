@@ -513,6 +513,67 @@ fn the_report_shows_configuration_without_the_token() {
 }
 
 #[test]
+fn the_status_file_is_rewritten_only_for_changes_and_a_heartbeat() {
+    let status = TelegramBotStatus {
+        state: "polling".to_string(),
+        last_poll_ms: Some(1_000_000),
+        ..TelegramBotStatus::default()
+    };
+    let polled = |at: i64| TelegramBotStatus {
+        last_poll_ms: Some(at),
+        ..status.clone()
+    };
+    assert!(status_unchanged(&status, &polled(1_008_000)));
+    assert!(!status_unchanged(
+        &status,
+        &polled(1_000_000 + STATUS_HEARTBEAT_MS)
+    ));
+    assert!(!status_unchanged(
+        &status,
+        &TelegramBotStatus {
+            handled_updates: 1,
+            ..polled(1_008_000)
+        }
+    ));
+    assert!(!status_unchanged(
+        &status,
+        &TelegramBotStatus {
+            last_error: Some("timed out".to_string()),
+            ..polled(1_008_000)
+        }
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_idle_bot_does_not_rewrite_its_status_after_every_poll() {
+    use std::os::unix::fs::MetadataExt;
+    let fake = Fake::default();
+    let fixture = fixture(&serve(&fake), None, "readonly");
+    let (stop, handle) = start(&fixture);
+    let path = telegram_bot_status_path(&fixture.state);
+    let polling = || {
+        read_telegram_bot_status(&fixture.state)
+            .unwrap()
+            .is_some_and(|status| status.state == "polling")
+    };
+    let waiting = Instant::now();
+    while !polling() {
+        assert!(waiting.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let written = std::fs::metadata(&path).unwrap().ino();
+    let polls = fake.calls("getUpdates").len();
+    fake.wait_for("getUpdates", polls + 10);
+    // Every write replaces the file by a rename, giving it a new inode.
+    assert_eq!(std::fs::metadata(&path).unwrap().ino(), written);
+    stop.cancel();
+    handle.join().unwrap().unwrap();
+    let stopped = read_telegram_bot_status(&fixture.state).unwrap().unwrap();
+    assert_eq!(stopped.state, "stopped");
+}
+
+#[test]
 fn ignored_senders_are_counted_within_a_bound() {
     let temporary = tempfile::tempdir().unwrap();
     let registry = WikiRegistry::at(temporary.path().join("daemon.toml"));
@@ -524,6 +585,7 @@ fn ignored_senders_are_counted_within_a_bound() {
         routed: None,
         state: ChatStateStore::open(temporary.path()).unwrap(),
         status: TelegramBotStatus::default(),
+        saved_status: None,
         plans: Vec::new(),
         next_plan_ms: 0,
         next_digest_ms: 0,

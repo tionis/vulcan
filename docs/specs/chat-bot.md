@@ -290,7 +290,8 @@ bot message acts on (a created task, or a "Later…" question about a reminder).
 writes
 `daemon/telegram-bot.json`: state (`starting`, `polling`, `backoff`, `rate_limited`, `conflict`,
 `failed`, `stopped`), bot username, last poll, last error, handled updates, reminders sent, and
-ignored senders.
+ignored senders. It is rewritten when any of these change except the last poll, which alone
+refreshes it every 5 minutes: often enough for the 10-minute stale-status hint.
 
 ## CLI
 

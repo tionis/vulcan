@@ -182,6 +182,9 @@ pub fn telegram_bot_report(
 
 /// A `polling` status older than this means the service is not running.
 const STALE_STATUS_MS: i64 = 10 * 60 * 1000;
+/// How old the saved `last_poll_ms` may get before an otherwise unchanged
+/// status is written again: well inside [`STALE_STATUS_MS`].
+const STATUS_HEARTBEAT_MS: i64 = 5 * 60 * 1000;
 
 /// Hints for a report read at `now_ms`: state left behind by a bot that now
 /// runs elsewhere, two hosts polling one token, a stale status, a missing
@@ -281,6 +284,9 @@ struct Bot<'a> {
     routed: Option<&'a RoutedReadRegistry>,
     state: ChatStateStore,
     status: TelegramBotStatus,
+    /// The status as last written, so an unchanged one is not rewritten
+    /// after every poll.
+    saved_status: Option<TelegramBotStatus>,
     /// Each reminder recipient's plan per vault, checked every minute.
     plans: Vec<RecipientPlan>,
     next_plan_ms: i64,
@@ -336,6 +342,7 @@ pub fn run_telegram_bot(
             .ok()
             .flatten()
             .unwrap_or_default(),
+        saved_status: None,
         plans: Vec::new(),
         next_plan_ms: 0,
         next_digest_ms: 0,
@@ -419,15 +426,42 @@ pub fn run_telegram_bot(
     Ok(())
 }
 
+/// Whether `current` needs no write over `saved`: equal but for a poll time
+/// that is less than [`STATUS_HEARTBEAT_MS`] newer.
+fn status_unchanged(saved: &TelegramBotStatus, current: &TelegramBotStatus) -> bool {
+    let poll_fresh = match (saved.last_poll_ms, current.last_poll_ms) {
+        (Some(saved), Some(current)) => current.saturating_sub(saved) < STATUS_HEARTBEAT_MS,
+        (saved, current) => saved == current,
+    };
+    poll_fresh
+        && *saved
+            == TelegramBotStatus {
+                last_poll_ms: saved.last_poll_ms,
+                ..current.clone()
+            }
+}
+
 impl Bot<'_> {
-    fn save_status(&self) {
+    /// Write the status file when something besides the poll time changed,
+    /// or when the saved poll time nears [`STALE_STATUS_MS`]. Rewriting it
+    /// after every 8-second poll replaced a file on disk 450 times an hour.
+    fn save_status(&mut self) {
+        if self
+            .saved_status
+            .as_ref()
+            .is_some_and(|saved| status_unchanged(saved, &self.status))
+        {
+            return;
+        }
         let path = telegram_bot_status_path(self.state_root);
         if let (Some(parent), Ok(bytes)) = (path.parent(), serde_json::to_vec_pretty(&self.status))
         {
             let _ = std::fs::create_dir_all(parent);
             let temporary = path.with_extension("json.tmp");
-            if std::fs::write(&temporary, bytes).is_ok() {
-                let _ = std::fs::rename(&temporary, &path);
+            if std::fs::write(&temporary, bytes).is_ok()
+                && std::fs::rename(&temporary, &path).is_ok()
+            {
+                self.saved_status = Some(self.status.clone());
             }
         }
     }
