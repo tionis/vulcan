@@ -814,6 +814,9 @@ struct RegistrySnapshot {
     identities_source: Option<String>,
     config: Option<DaemonConfig>,
     checked: Option<Instant>,
+    /// Both files' metadata when `source` and `identities_source` were
+    /// read: while they prove the files unchanged, polls skip reading them.
+    stamps: Option<vulcan_core::file_stamp::FileStamps>,
     #[cfg(test)]
     reads: usize,
     #[cfg(test)]
@@ -892,6 +895,22 @@ impl WikiRegistry {
                 return Ok(config.clone());
             }
         }
+        if allow_cached {
+            if let (Some(stamps), Some(config)) = (&snapshot.stamps, &snapshot.config) {
+                if stamps.unchanged() {
+                    let config = config.clone();
+                    snapshot.checked = Some(Instant::now());
+                    return Ok(config);
+                }
+            }
+        }
+        // Taken before reading: a change in between leaves a stamp that no
+        // longer matches, so the next poll reads again.
+        let stamps = vulcan_core::file_stamp::FileStamps::of([
+            self.path.clone(),
+            config_file::identities_path(&self.path),
+        ]);
+        snapshot.stamps = None;
         #[cfg(test)]
         {
             snapshot.reads += 1;
@@ -910,6 +929,7 @@ impl WikiRegistry {
         if source == snapshot.source && identities_source == snapshot.identities_source {
             if let Some(config) = snapshot.config.clone() {
                 snapshot.checked = Some(Instant::now());
+                snapshot.stamps = Some(stamps);
                 return Ok(config);
             }
         }
@@ -927,6 +947,7 @@ impl WikiRegistry {
         snapshot.identities_source = identities_source;
         snapshot.config = Some(config.clone());
         snapshot.checked = Some(Instant::now());
+        snapshot.stamps = Some(stamps);
         Ok(config)
     }
 
@@ -2756,6 +2777,32 @@ mod tests {
         eprintln!(
             "registry: 60 windows x 2 consumers: reads=60 (baseline 120), parses=0 (baseline 120)"
         );
+    }
+
+    #[test]
+    fn polling_skips_reading_files_whose_metadata_proves_them_unchanged() {
+        let temporary = tempdir().unwrap();
+        let registry = WikiRegistry::at(temporary.path().join("daemon.toml"));
+        registry.set_bind("127.0.0.1:3210", false).unwrap();
+        let baseline = registry.poll().unwrap();
+        // Until the files' timestamps are older than the racy window, a
+        // same-size rewrite could leave them unchanged: every poll reads.
+        registry.snapshot.lock().unwrap().checked = None;
+        assert_eq!(registry.poll().unwrap(), baseline);
+        std::thread::sleep(Duration::from_millis(2_100));
+        registry.snapshot.lock().unwrap().checked = None;
+        registry.poll().unwrap();
+        let reads = registry.snapshot.lock().unwrap().reads;
+        for _ in 0..10 {
+            registry.snapshot.lock().unwrap().checked = None;
+            assert_eq!(registry.poll().unwrap(), baseline);
+        }
+        assert_eq!(registry.snapshot.lock().unwrap().reads, reads);
+
+        registry.set_bind("127.0.0.1:3211", false).unwrap();
+        registry.snapshot.lock().unwrap().checked = None;
+        assert_eq!(registry.poll().unwrap().bind, "127.0.0.1:3211");
+        assert!(registry.snapshot.lock().unwrap().reads > reads);
     }
 
     #[test]

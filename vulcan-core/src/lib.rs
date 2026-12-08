@@ -75,6 +75,7 @@ pub mod exchange;
 pub mod expression;
 mod extraction;
 mod file_metadata;
+pub mod file_stamp;
 pub mod fingerprint;
 pub mod folder_notes;
 pub mod git;
