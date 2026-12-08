@@ -741,7 +741,7 @@ fn collect_route_events(
     if completed.is_empty() && failed.is_empty() {
         return;
     }
-    let Ok(config) = registry.load() else {
+    let Ok(config) = registry.poll() else {
         return;
     };
     let now = unix_time_ms().unwrap_or_default() / 1000;

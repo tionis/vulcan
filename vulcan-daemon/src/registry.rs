@@ -865,9 +865,11 @@ impl WikiRegistry {
         self.load_snapshot(false)
     }
 
-    /// Shared by the runtime clones wired in process.rs. Content is reread at
-    /// least every 500ms (plus the consumer's polling interval), even when file
-    /// size and timestamps are preserved. Direct/API reads never use the TTL.
+    /// Shared by the runtime clones wired in process.rs. Past a 500ms reuse
+    /// window the files are stamped, and read again only when their stamps
+    /// no longer prove them unchanged (see [`vulcan_core::file_stamp`]): a
+    /// rewrite that keeps the size and modification time still changes the
+    /// status change time. Direct/API reads never use either shortcut.
     /// Invalid input fails closed; runtime supervisors retain their existing
     /// stop/restart behavior and a repaired file is read on the next attempt.
     pub(crate) fn poll(&self) -> Result<DaemonConfig, RegistryError> {
