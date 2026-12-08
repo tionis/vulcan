@@ -535,6 +535,10 @@ mod tests {
         core.keep_operations(Arc::clone(&operations) as Arc<dyn McpOperationLookup>);
         let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": "note_get", "arguments": {"note": "Home.md"}}});
+        std::fs::create_dir_all(paths.vulcan_dir()).unwrap();
+        // A writer holds the vault, so the read waits past its zero deadline
+        // instead of racing it: a fast worker could otherwise answer first.
+        let writer = vulcan_core::write_lock::acquire_write_lock(&paths).unwrap();
         let messages = run_call(
             core.clone(),
             call,
@@ -545,6 +549,7 @@ mod tests {
         let structured = &messages[0]["result"]["structuredContent"];
         assert_eq!(structured["error"]["code"], "indeterminate", "{messages:?}");
         let operation_id = structured["operation_id"].as_str().unwrap().to_string();
+        drop(writer);
 
         // The call was not stopped; once it ends, operation_get has it.
         let deadline = Instant::now() + Duration::from_secs(10);
