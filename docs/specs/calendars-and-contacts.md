@@ -1,9 +1,11 @@
 # Calendars and contacts
 
-Status: design contract for Roadmap 15.11, agreed 2026-11-30 after review. 15.11.1, the
-network-free core, is implemented in `vulcan_core::pim` together with `vulcan calendar
-inspect|expand`. Sources, replicas, linking, views, writes and publication (15.11.2 onwards) are
-not built yet. The open questions at the end do not block 15.11.2.
+Status: design contract for Roadmap 15.11, agreed 2026-11-30 after review and amended
+2026-12-08 with Eric's decisions on live refresh, change events, tasks, offline writes and
+permissions. The network-free core (15.11.1), read-only sources and the agenda (15.11.2), linking
+(15.11.3) and the read-only views (15.11.4) are implemented, apart from the items the roadmap
+leaves open. Live refresh and change events (15.11.7), task lists, the JS API and writes
+(15.11.5) are not built yet. Publication (15.11.6) is deferred.
 
 ## Goal and scope
 
@@ -63,9 +65,12 @@ four conditions:
 2. **Nothing canonical depends on its identity.** A note refers to an item only through a 15.2
    `reference` binding that names the source and the item's immutable UID. If the item disappears,
    that is a diagnostic, not data loss.
-3. **Materialization is explicit and happens once.** A note comes from an item only when someone acts
-   on it, for example "meeting note from event" (15.11.4). After that the note is ordinary vault
-   content and is not refreshed from the item.
+3. **Materialization is deliberate and happens once.** A note comes from an item only when someone
+   acts on it, for example "meeting note from event" (15.11.4), or when a rule the vault owner
+   configured does so on their behalf: a trusted plugin's `on_source_change` hook (see
+   [Change events](#change-events)). Reading, refreshing or querying never creates notes. Each
+   item or occurrence is materialized at most once, enforced through its `reference` binding.
+   After that the note is ordinary vault content and is not refreshed from the item.
 4. **Results are marked non-reproducible.** They depend on the device and the time of the last
    refresh. Snapshot tests, evaluated exports and publication exclude them by default. 9.41's
    publication gate treats every reference source as denied unless a profile names it.
@@ -80,8 +85,11 @@ four conditions:
 - Contents: collection properties, item hrefs, ETags, raw bytes, the parsed projection, the
   sync token or CTag, and the time of the last successful refresh.
 - Deleting it is always safe. The next refresh fetches everything again. Durable state never lives
-  here. Publication mappings and write journals belong in `.vulcan/integrations/` (see
-  [Writes](#writes)).
+  here. Publication mappings and the write journal belong in `.vulcan/integrations/` (see
+  [Writes](#writes)); queries overlay pending journal entries on the replica, so the replica stays
+  discardable while offline writes are pending.
+- Each replica carries a **generation** that increases with every refresh that changed something.
+  Agenda caches, feeds and companion views use it to tell whether they are stale.
 - Every device holds its own replica. That is expected, and is why results are non-reproducible.
 
 ### Refresh
@@ -95,9 +103,59 @@ four conditions:
   default 20 MiB), with timeouts and limited redirects. `webcal://` is treated as `https://`.
   Feeds whose UIDs repeat across unrelated events get stable disambiguated UIDs inside the replica,
   never on the wire.
-- Refresh is a finite workflow: `vulcan calendar refresh`, or a scheduled `integration run`. The
-  daemon schedules it through vault schedules (`docs/specs/scheduled-execution.md`); there is no
-  connector-specific timer.
+- Refresh itself is a finite workflow: `vulcan calendar refresh`, or an `integration run`. What
+  starts it is described in [Live refresh](#live-refresh).
+- **Delta.** Every refresh reports the UIDs it added, changed and removed, with the new
+  generation. A refresh that rebuilt the replica (the first load, a full resync after an invalid
+  token, a replaced replica file) marks its delta as a `baseline`: consumers update their state
+  from it but do not treat its items as news, so it never sets off reminders, hooks or
+  notifications in bulk.
+
+### Live refresh
+
+The goal is that a change on the server shows up in Vulcan within seconds wherever the server
+allows it. The daemon runs a **source watcher** for every source in the vaults it hosts; without
+a daemon the CLI falls back to refresh on read. Triggers, combined:
+
+- **JMAP push.** For a CalDAV/CardDAV source whose server also offers JMAP (found through
+  `/.well-known/jmap` on the source's host with the same credentials), the watcher holds the
+  session's EventSource connection (RFC 8620 §7.3; WebSocket per RFC 8887 where offered) and
+  refreshes the affected sources when a `StateChange` names a calendar, event, address book,
+  contact or task type of the account. JMAP is only the wake-up signal: the data still comes
+  through CalDAV/CardDAV, so items keep their exact bytes and the replica stays server-neutral.
+  One connection serves every source on the same account. It reconnects with backoff, and every
+  (re)connect is followed by one refresh so nothing that happened while disconnected is missed.
+- **Adaptive polling.** For servers without JMAP, and as a safety net while a push connection
+  is down, the watcher polls with the same adaptive scheme as Git sync
+  (`vulcan-daemon/src/adaptive_poll.rs`): short intervals after recent changes or local writes,
+  backing off when quiet, within per-source bounds (`poll_min_seconds`, `poll_max_seconds`). A
+  `sync-collection` with a current token, or a conditional webcal GET, is one cheap request.
+- **Webhooks.** The daemon's signed route webhook triggers a refresh, for servers that can call
+  out.
+- **Refresh on read.** CLI and MCP reads refresh a source first when its last refresh is older
+  than its `max_age`, unless `--offline` is given or the server is unreachable, in which case they
+  answer from the replica and say how old it is.
+
+Every daemon may run watchers for its own replicas. Side effects of changes (hooks, reminders,
+notifications, note creation) run only on the route's `owner_device`, which is enforced as for
+other routes (`vulcan-app/src/integrations.rs`), so two devices never both act on one change.
+
+## Change events
+
+A refresh with a non-empty, non-baseline delta emits a **source change**: source name, generation,
+and the added, changed and removed UIDs (with RECURRENCE-IDs for overrides). It goes to:
+
+- the agenda, feeds and companion views, which invalidate their caches;
+- the reminder planner (see [Surfaces](#surfaces));
+- plugins, through the post hook `on_source_change(event)`. The hook runs on the owner device only,
+  only for plugins whose permission profile can read the source, and receives item projections
+  through `vault.calendar` and `vault.contacts`, not in the payload. A trusted plugin may create
+  notes from it; that is configured materialization (condition 3 above), so it must go
+  through the binding check that allows one note per item or occurrence. Hooks also receive
+  baseline deltas, marked as such, and ignore them unless they opt in.
+- the agent hub, as a `source.changed` record carrying only the source name, generation and
+  counts. Hub streams may live on a remote store (PicoMQ), and condition 1 forbids sending item
+  content there. Subscribers read the items through the normal scoped surfaces.
 
 ## Data model
 
@@ -180,11 +238,30 @@ can be dry-run.
 ## Surfaces
 
 - **Agenda.** `vulcan-app/src/agenda.rs` (`VaultAgenda`) gains calendar events and birthdays from
-  vCards next to tasks and daily-note events. Its consumers are the CLI, MCP, the chat bot's agenda
-  and digest, and reminders.
-- **CLI and MCP.** `calendar list|refresh|agenda`, `event show|create|update|delete`,
-  `contact search|show|update`, plus the stateless `calendar inspect|expand <file.ics>` from
-  15.11.1. All commands work without the daemon and support `--output json`. Mutating commands
+  vCards next to tasks and daily-note events, and the open tasks of task-list sources (see
+  [Task lists](#task-lists)). Its consumers are the CLI, MCP, the chat bot's agenda and digest,
+  reminders, and `calendar free`, which finds open slots of a given length in a window.
+- **Reminders.** Reminders for source events are configurable per source and per recipient, and
+  off by default because phones already ring for their own alarms: `none`; `alarms`, which mirrors
+  the item's VALARMs; or rules such as "15 minutes before every timed event" or "the morning of
+  each birthday". They are planned by the chat bot's reminder ledger
+  (`vulcan-app/src/chat/reminders.rs`) on the owner device, replanned on every change event, and
+  delivered through its channels.
+- **JS API.** The scripting runtime gains `vault.calendar` (`sources()`, `agenda({from, to})`,
+  `events({source?, from, to, query?})`, `event(source, uid, recurrenceId?)`, `free({from, to,
+  minutes})`, and `tasks({source?, status?})` for task-list sources) and `vault.contacts`
+  (`search(text)`, `get(source, uid)`, `forNote(note)`). Reads need the `strict` tier and the profile's
+  `sources.read`; results carry `reproducible: false`, and reproducible renders get the existing
+  notice instead of data. Writes go through `vault.calendar.plan()` / `vault.contacts.plan()`,
+  which return a preview to apply, need `sources.write` for the operation and enter the write
+  journal; they are deliberately separate from `vault.plan()` and `vault.transaction()`, which
+  are atomic over vault files and cannot be over a network. DataviewJS gets `dv.calendar()` and
+  `dv.contacts()` over the same functions; DQL's `FROM` is not extended, so Dataview syntax stays
+  compatible.
+- **CLI and MCP.** `calendar list|refresh|agenda|free|conflicts`, `event show|create|update|delete`,
+  `task list|create|complete|update` for task-list sources, `contact search|show|update`, plus the
+  stateless `calendar inspect|expand <file.ics>` from 15.11.1. `event create --from invite.ics`
+  creates an event from a received invitation, without its attendees. All commands work without the daemon and support `--output json`. Mutating commands
   support `--dry-run`.
 - **Queries.** Calendar and contact sources for DQL and Bases (the Bases custom-source precedent
   of 4.5.1). Their results carry the non-reproducible mark.
@@ -200,7 +277,13 @@ can be dry-run.
   - Vulcan never writes generated agendas into notes.
 - **Permissions.** Permission profiles gain per-collection read and write scopes. Remote principals
   (MCP remotes, REST tokens) are denied calendar and contact collections unless their profile names
-  them. This applies from the first slice that reads remote data.
+  them. This applies from the first slice that reads remote data. Write scopes are per operation:
+  `sources.write` names the sources a profile may write at all, and an optional
+  `sources.operations` map narrows each source to `create`, `update`, `delete` and `complete`
+  (tasks). A profile can also require confirmation (`sources.confirm`): writes are then planned and
+  shown, and a person approves them in the CLI, the companion or the bot before they enter the
+  journal. The defaults for remote principals are no delete and confirmation required; text from
+  shared calendars and feeds is untrusted input to agents.
 
 ## Writes
 
@@ -215,19 +298,45 @@ Writes to remote-authority collections are a route action, not an ad hoc client 
 4. Every write is followed by a GET of the result, because servers may return the item in a
    different vCard version or with normalized properties. Each collection pins one vCard version
    in `address-data`.
-5. Writes are synchronous and need the server to be reachable. There is no offline queue, which
-   would make the replica non-discardable.
+5. **Offline.** A write never needs the server at the time it is made. The journal entry is the
+   commitment: it records the operation, the target, the base ETag, and for edits the touched
+   properties with their old and new values. The writer replays it at once when online and
+   otherwise on the next successful contact (the watcher's reconnect, a refresh, or a backoff
+   timer). Until then queries overlay pending entries on the replica, marked `pending`, so the
+   agenda, the bot and agents see their own writes. The journal lives on the device that made the
+   write, in its device-local integration state outside the replica, so deleting the replica never
+   loses a pending write, and that device replays it. Unlike route runs, write-through is not
+   limited to the route's `owner_device`: the `owner_device` rule exists so that only one device
+   allocates remote identities, and here the UID and href are derived before the first attempt,
+   so two devices cannot create duplicates. `owner_device` still decides who runs side effects.
+6. **Replay and conflicts.** A create is safe to repeat because of step 1. An edit or delete whose
+   `If-Match` fails is rebased: Vulcan refetches the item and reapplies the edit if none of its
+   touched properties changed on the server since the base; a delete of an item that is already
+   gone succeeds. Otherwise the entry becomes a **conflict**: it stays in the journal, is reported
+   through `calendar conflicts`, `vulcan doctor`, a change notification and the bot, and is
+   resolved by keeping the server's version, reapplying the local change over it, or saving the
+   local version as a new item. Nothing is dropped silently. Entries older than a configurable age
+   are reported as stale but never discarded without a decision.
+7. After a successful write, the re-GET updates the replica directly and the entry leaves the
+   journal, so reading one's own write never waits for the next refresh.
 
 Limits for the first write slice:
 
+- **Creating events:** single or with a simple RRULE, without attendees. A create may carry
+  alarms, so events created by agents or the bot ring on phones.
 - **Event properties that may be edited:** summary, start/end, location and description. On a
   time change Vulcan bumps `SEQUENCE`, and on every edit it updates `DTSTAMP` and `LAST-MODIFIED`.
   It adds a `VTIMEZONE` when it introduces a TZID.
+- **Deleting:** whole items without `ORGANIZER` or `ATTENDEE`, and single occurrences of a series
+  by adding an `EXDATE` (and removing a matching override).
 - **Refused edits:**
   - any write to an event with `ORGANIZER` or `ATTENDEE`, since a scheduling server would send
     iTIP mail;
   - time edits to anything with `RRULE` or `RECURRENCE-ID`;
-  - edits to alarms.
+  - edits to existing alarms.
+- **Tasks:** create, complete and reopen (`STATUS`, `COMPLETED`, `PERCENT-COMPLETE`), and edit
+  summary, due date, priority and description. Completing a recurring task follows RFC 5545: the
+  client advances `DTSTART`/`DUE` to the next occurrence rather than marking the series done.
 - **Contact properties that may be edited:** FN/N, EMAIL, TEL, ADR, NOTE, BDAY, ORG and
   CATEGORIES, in both vCard dialects. A grouped property (Apple's `item1.EMAIL` with
   `item1.X-ABLabel`) is replaced or removed together with its group siblings.
@@ -235,11 +344,33 @@ Limits for the first write slice:
 
 Writes to local-authority data edit the notes; publication follows (15.11.6).
 
+## Task lists
+
+CalDAV task lists (calendars whose component set includes VTODO) are sources like calendars, with
+`connector = "caldav"` and the same replica, live refresh and write journal. The projection gains
+tasks: summary, status, due, start, completion, priority, categories, parent (`RELATED-TO`) and
+recurrence, expanded by the same engine.
+
+There are two classes of tasks, and nothing merges them:
+
+- **TaskNotes** stay vault-authoritative, as today. Phones see them through `tasks.ics` and
+  `agenda.ics`, and the bot's Done button completes them.
+- **Server task lists** (a shared shopping list, phone reminders) are remote-authority sources:
+  shown in the agenda and by `vault.calendar.tasks()`, and changed through write-through.
+
+An optional route can treat one server list as an inbox: on the owner device it turns each new
+task into a TaskNote once, with a `reference` binding, and then completes or deletes the server
+task. No collection is ever synchronized both ways.
+
 ## Coexisting clients
 
-- Only one tool should write the tasks (VTODO) of a collection. Full Calendar Remastered, TaskNotes
-  CalDAV and a future Vulcan publication each write VTODO. Vulcan's diagnostics warn when more than
-  one is configured against the same collection.
+- Only one tool should write the tasks (VTODO) of a collection besides the phones and people
+  using it. Full Calendar Remastered, TaskNotes CalDAV, Vulcan's write-through and a future Vulcan
+  publication each write VTODO. Vulcan's diagnostics warn when more than one is configured against
+  the same collection.
+- A feed that a server-side job already mirrors into a CalDAV calendar (for example vdirsyncer)
+  must not also be read as a `webcal` source, or its events appear twice. `vulcan doctor` warns
+  when two sources hold the same UIDs.
 - Some clients rewrite whole components on edit. As of 2026-11, Full Calendar Remastered rebuilds
   each VEVENT from its own model (`src/providers/ics/formatter.ts`). It drops ATTENDEE, ORGANIZER,
   SEQUENCE, STATUS, CATEGORIES and X- properties, and reduces alarms to "minutes before". The user
@@ -261,8 +392,10 @@ Writes to local-authority data edit the notes; publication follows (15.11.6).
 
   `libdav` (ISC) is async over hyper; at most its request types may be borrowed after a spike.
 - **`vulcan-cli`:** thin commands.
-- **`vulcan-daemon`:** scheduling through vault schedules, the agenda feed, and companion
-  endpoints.
+- **`vulcan-daemon`:** the source watchers (JMAP EventSource client, adaptive polling, webhook
+  triggers) and journal replay, change-event fan-out to the reminder planner, plugins and the hub,
+  the agenda feed, and companion endpoints. JMAP is used only for session discovery and push; no
+  JMAP data methods are called.
 - **Configuration:**
   - Sources and routes use `[integrations.profiles.<name>]` and `[integrations.routes.<name>]`
     (15.3) in the shared config. A source is a route with `connector = "webcal"`, `"caldav"` or
@@ -278,20 +411,36 @@ Writes to local-authority data edit the notes; publication follows (15.11.6).
 - CalDAV and CardDAV integration against Stalwart and Radicale in CI:
   - discovery, sync tokens, token invalidation and truncation;
   - missing tombstones and the full reconcile;
-  - 412 races, retried creates, and vCard version pinning.
+  - 412 races, retried creates, and vCard version pinning;
+  - offline writes replayed after reconnect, rebased edits, and conflicts;
+  - JMAP push against Stalwart: wake-up on change, reconnect with catch-up refresh, and the
+    polling fallback while the push connection is down.
+- Baseline deltas never trigger reminders, hooks or notifications. Side effects run only on the
+  owner device.
 - Replica deletion between runs gives identical query results after refresh. Removing `cache.db`
   never touches the replica.
 - Permission denial for remote principals. Exclusion from publication and snapshots.
 - Adapter round trips for Full Calendar Remastered notes and VCF Contacts, with loss reports.
 
+## Decisions (2026-12-08)
+
+- The device that runs the chat bot and MCP servers (citadel at the time) is the owner device for
+  calendar and contact routes, and so runs side effects and replays the write journal.
+- As close to realtime as possible: JMAP push where the server offers it, adaptive polling
+  otherwise.
+- Trusted plugin hooks may create notes from source changes.
+- Reminders for source events are configurable.
+- CalDAV task lists are in scope.
+- Writes work offline, with journaled replay and visible conflicts.
+- Write permissions are configurable per source and operation.
+- Publication (15.11.6) is deferred until it is needed.
+
 ## Open questions
 
-These do not block 15.11.1:
-
-- Where events are mostly created (phone, web client, Obsidian, agents). This decides how early
-  15.11.5 lands.
 - Whether a person note or the vCard leads for contact details. This decides whether OBS.5 or
   15.11.5 comes first for contacts.
-- Which single tool owns VTODO for a given setup.
 - How much Obsidian mobile matters, which decides how early remote companion views land.
 - Whether TaskNotes recurrence should eventually move to the new engine.
+- Which JMAP `StateChange` types Stalwart reports for calendars, contacts and tasks, and whether
+  its EventSource survives the reverse proxy; a spike settles both before the push trigger is
+  built.

@@ -7179,7 +7179,7 @@ Use this subphase only when an entire SilverBullet space should behave as a file
 
 **Replaces:** the deferred [Calendar integration research](#deferred-calendar-integration) entry. It extends 15.9's CardDAV item and builds on OBS.5.
 
-**Order:** 15.11.1 needs no network and comes first. Phases 15.11.2–15.11.4 then follow in order. 15.11.3's adapters can run in parallel at any time. 15.11.5 and 15.11.6 wait for an explicit go-ahead after 15.11.4.
+**Order:** 15.11.1 needs no network and comes first. Phases 15.11.2–15.11.4 then follow in order. 15.11.3's adapters can run in parallel at any time. After 15.11.4 (amended 2026-12-08 with Eric's decisions, recorded in the contract): 15.11.7 (live refresh and change events), then 15.11.8 (task lists and the JS API), then 15.11.5 (writes, with offline support). Passing the live DAV tests against Stalwart gates 15.11.5. 15.11.6 is deferred until it is needed.
 
 #### 15.11.1 Network-free core
 
@@ -7262,19 +7262,22 @@ Done (2026-11-30):
 
 - [ ] Add a journaled route action:
   - Vulcan generates the UID and derives the href from it;
-  - the pending action is recorded under `.vulcan/integrations/<route>/` before mutation;
-  - `If-None-Match: *` on create and `If-Match` on edit;
-  - after a 412, refetch and re-apply only if the touched properties are unchanged;
-  - re-GET after every write;
-  - synchronous and online only, with no offline queue.
-- [ ] First slice: create non-recurring events without attendees, and edit allowlisted contact properties. Grouped vCard properties move with their siblings.
+  - the pending action is recorded in device-local integration state before mutation, with the base ETag and the touched properties' old and new values;
+  - `If-None-Match: *` on create and `If-Match` on edit and delete;
+  - after a 412, refetch and re-apply only if the touched properties are unchanged, otherwise keep the entry as a conflict;
+  - re-GET after every write and update the replica from it.
+- [ ] Offline writes (decided 2026-12-08): a write succeeds once journaled. The device that made it replays it when the server is reachable (on watcher reconnect, refresh or a backoff timer). Queries overlay pending entries on the replica, marked `pending`. Conflicts are listed by `calendar conflicts`, `vulcan doctor`, a change notification and the bot, and are resolved by keeping the server's version, reapplying the local change, or saving it as a new item. Old entries are reported as stale, never dropped silently. Write-through is not limited to `owner_device`.
+- [ ] First slice: create single or simply recurring events without attendees (alarms allowed), delete events and single occurrences (EXDATE), and edit allowlisted contact properties. Grouped vCard properties move with their siblings. `event create --from <invite.ics>` drops attendees.
 - [ ] Then patch edits to events: summary, time, location and description. Bump `SEQUENCE` on time changes, update `DTSTAMP` and `LAST-MODIFIED`, and add a `VTIMEZONE` for a new TZID. Refuse:
   - writes to events with `ORGANIZER` or `ATTENDEE`;
   - time edits on `RRULE` or `RECURRENCE-ID` items;
   - alarm edits.
-- [ ] Gate writes with per-collection write scopes and a mandatory dry-run preview on agent surfaces. Test 412 races, retried creates, scheduling refusals and vCard dialects.
+- [ ] Gate writes with per-source, per-operation permissions (`sources.write`, `sources.operations` with `create`, `update`, `delete`, `complete`) and optional human confirmation (`sources.confirm`). Remote principals default to no delete and confirmation required. Agent surfaces always show a dry-run preview. Test 412 races, retried creates, offline replay, rebases and conflicts, scheduling refusals and vCard dialects.
+- [ ] Expose writes on every surface: CLI, MCP (`event_create|update|delete`, `task_create|complete|update`, `contact_update`), the JS API (`vault.calendar.plan()`, `vault.contacts.plan()`), and the chat bot (create with a confirmation button).
 
 #### 15.11.6 Publication of vault-owned collections
+
+**Deferred (2026-12-08)** until a concrete need appears: the agenda feed shows vault events on phones, and write-through lets agents create events on server calendars directly.
 
 - [ ] Publish vault-owned events and people one-way into a Vulcan-owned calendar or address book with `authority = "local"`, reusing the Outline publication model:
   - durable mappings and pending creates;
@@ -7283,6 +7286,30 @@ Done (2026-11-30):
 
   Prefer the agenda feed when a feed is enough.
 - [ ] Require a server-side read-only ACL where available, and otherwise fail-closed drift detection on established mappings.
+
+#### 15.11.7 Live refresh and change events
+
+Decided 2026-12-08: as close to realtime as possible; the device that runs the bot and MCP servers (citadel) is the owner device. Contract: [Live refresh](specs/calendars-and-contacts.md#live-refresh) and [Change events](specs/calendars-and-contacts.md#change-events).
+
+- [ ] Configure the Stalwart calendars, address books and task lists as sources in Mimir on the owner device, and run `vulcan-app/src/pim/dav/live_tests.rs` against Stalwart (`VULCAN_TEST_DAV_*`). Add a Stalwart job to `dav-conformance` CI.
+- [ ] Make every refresh return a delta (added, changed, removed UIDs with RECURRENCE-IDs) and bump a per-replica generation; mark first loads, full resyncs and replaced replicas as `baseline`.
+- [ ] Add refresh on read with a per-source `max_age`, and `--offline`.
+- [ ] Add a daemon source watcher with adaptive polling (reusing `vulcan-daemon/src/adaptive_poll.rs`), per-source `poll_min_seconds`/`poll_max_seconds`, and signed webhook triggers.
+- [ ] Spike JMAP push against Stalwart: which `StateChange` types it reports for calendars, contacts and tasks, and whether EventSource survives the reverse proxy.
+- [ ] Add the JMAP wake-up trigger: discover `/.well-known/jmap` on the source host, hold one EventSource (or RFC 8887 WebSocket) connection per account, refresh affected sources on a matching `StateChange`, refresh once after every reconnect, and fall back to polling while disconnected. No JMAP data methods.
+- [ ] Fan change events out on the owner device: agenda and feed invalidation by generation, a content-free `source.changed` hub record, and the post hook `on_source_change` for plugins that can read the source. Hooks may create notes, at most one per item or occurrence through its binding, and skip baseline deltas unless they opt in.
+- [ ] Configurable reminders for source events per source and recipient (`none`, `alarms` mirroring VALARMs, or rules such as minutes before timed events or the morning of birthdays), planned by the bot's reminder ledger and replanned on change events. Off by default.
+- [ ] Live companion views: refetch the agenda and person panels when the generation changes.
+- [ ] `vulcan doctor`: stale sources, and two sources holding the same UIDs (for example a feed read as `webcal` that a server job also mirrors into CalDAV).
+- [ ] Tests: baseline deltas cause no side effects, side effects only on the owner device, reconnect catch-up, and the polling fallback.
+
+#### 15.11.8 Task lists and the JS API
+
+- [ ] Project VTODO (summary, status, due, start, completion, priority, categories, `RELATED-TO`, recurrence through the same engine) and read CalDAV task lists as sources. Show open tasks in the agenda; `task list` on the CLI and MCP. TaskNotes stay vault-authoritative and are never merged with server lists.
+- [ ] Optional inbox route: on the owner device, turn each new task of one server list into a TaskNote once, with a `reference` binding, then complete or delete the server task.
+- [ ] JS API: `vault.calendar` (`sources`, `agenda`, `events`, `event`, `free`, `tasks`) and `vault.contacts` (`search`, `get`, `forNote`) in the `strict` tier behind `sources.read`, with `reproducible: false`; `dv.calendar()` and `dv.contacts()` for DataviewJS. Closes the open DQL item in 15.11.2 without extending `FROM`. Document in `docs/reference/js-api/`.
+- [ ] `calendar free`: open slots of a given length in a window, over the merged agenda, on the CLI, MCP and JS.
+- [ ] Contact lookup output for mail clients (mutt/aerc `query-command` format) from `contact search`.
 
 ---
 
