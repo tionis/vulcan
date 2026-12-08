@@ -304,7 +304,43 @@ fn start(
     let state = fixture.state.clone();
     let signal = Arc::clone(&stop);
     let handle = std::thread::spawn(move || {
-        run_telegram_bot(&config, TOKEN.to_string(), &registry, &state, None, &signal)
+        run_telegram_bot(
+            &config,
+            TOKEN.to_string(),
+            &registry,
+            &state,
+            None,
+            None,
+            &signal,
+        )
+    });
+    (stop, handle)
+}
+
+/// [`start`] with the daemon's index consumers in `routed`.
+fn start_routed(
+    fixture: &Fixture,
+    routed: &RoutedReadRegistry,
+) -> (
+    Arc<ShutdownSignal>,
+    std::thread::JoinHandle<Result<(), String>>,
+) {
+    let stop = Arc::new(ShutdownSignal::default());
+    let config = fixture.config.clone();
+    let registry = fixture.registry.clone();
+    let state = fixture.state.clone();
+    let routed = routed.clone();
+    let signal = Arc::clone(&stop);
+    let handle = std::thread::spawn(move || {
+        run_telegram_bot(
+            &config,
+            TOKEN.to_string(),
+            &registry,
+            &state,
+            None,
+            Some(&routed),
+            &signal,
+        )
     });
     (stop, handle)
 }
@@ -485,6 +521,7 @@ fn ignored_senders_are_counted_within_a_bound() {
         registry: &registry,
         state_root: temporary.path(),
         gate: None,
+        routed: None,
         state: ChatStateStore::open(temporary.path()).unwrap(),
         status: TelegramBotStatus::default(),
         plans: Vec::new(),
@@ -569,6 +606,74 @@ fn delivers_due_reminders_once_and_updates_them_when_done_elsewhere() {
     assert_eq!(report.reminders.get("expired"), Some(&1));
     assert_eq!(report.reminders.get("resolved"), Some(&1));
     assert_eq!(report.status.unwrap().reminders_sent, 1);
+}
+
+#[test]
+fn reminder_plans_follow_the_daemon_index_instead_of_walking_the_vault() {
+    use crate::scan_runtime::{CacheFreshnessState, ScanCompletion, VaultScanTracker};
+    let fake = Fake::default();
+    let fixture = fixture(&serve(&fake), None, "readonly");
+    std::fs::write(
+        fixture.vault.join(".vulcan/config.toml"),
+        "[tasks.reminders]\ntimezone = \"UTC\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        fixture.vault.join("Calls.md"),
+        format!("- [ ] Call the bank ⏰ {}\n", remind_at(-1)),
+    )
+    .unwrap();
+    let mut user = fixture.config.users[0].clone();
+    user.reminders = true;
+    fixture.registry.set_bot_user(user, false).unwrap();
+    let paths = VaultPaths::new(&fixture.vault);
+    vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Full).unwrap();
+    let tracker = Arc::new(VaultScanTracker::default());
+    let indexed = |generation: u64| {
+        tracker
+            .complete(&ScanCompletion {
+                generation,
+                state: CacheFreshnessState::Fresh,
+                completed_unix_ms: Some(generation),
+                fingerprint: None,
+                error: None,
+            })
+            .unwrap();
+    };
+    indexed(1);
+    let routed = RoutedReadRegistry::default();
+    routed.insert(
+        "notes",
+        crate::routed_reads::RoutedVault::new(paths.clone(), Arc::clone(&tracker), None),
+    );
+
+    let (stop, handle) = start_routed(&fixture, &routed);
+    fake.wait_for("sendMessage", 1);
+
+    // Done in the vault but not yet indexed: the daemon's index has not
+    // changed, so the bot keeps its plan rather than walking the vault.
+    let calls = std::fs::read_to_string(fixture.vault.join("Calls.md")).unwrap();
+    std::fs::write(
+        fixture.vault.join("Calls.md"),
+        calls.replacen("- [ ] Call the bank", "- [x] Call the bank", 1),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(1_000));
+    assert!(fake.calls("editMessageText").is_empty());
+
+    // Once the index consumer has scanned, the next check plans again.
+    vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Incremental).unwrap();
+    indexed(2);
+    let edits = fake.wait_for("editMessageText", 1);
+    assert!(
+        edits[0]["text"]
+            .as_str()
+            .unwrap()
+            .ends_with("No longer open: completed, cancelled, or removed."),
+        "{edits:?}"
+    );
+    stop.cancel();
+    handle.join().unwrap().unwrap();
 }
 
 #[test]

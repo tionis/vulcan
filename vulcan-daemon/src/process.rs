@@ -765,7 +765,11 @@ fn daemon_worker_registrations(
     ));
 
     registrations.push(telegram_bot_registration(
-        context, config, runtime, scheduler,
+        context,
+        config,
+        runtime,
+        scheduler,
+        routed_reads,
     )?);
 
     let hub_definition = worker_definition(
@@ -792,8 +796,10 @@ fn telegram_bot_registration(
     config: &crate::registry::DaemonConfig,
     runtime: &tokio::runtime::Handle,
     scheduler: &Arc<MutationScheduler>,
+    routed_reads: &crate::routed_reads::RoutedReadRegistry,
 ) -> Result<ServiceRegistration, DaemonProcessError> {
     let telegram = config.bot.telegram.clone();
+    let routed_reads = routed_reads.clone();
     let token_set = telegram
         .as_ref()
         .and_then(crate::telegram_bot::telegram_bot_token)
@@ -828,6 +834,7 @@ fn telegram_bot_registration(
             &registry,
             &state_root,
             Some(&gate),
+            Some(&routed_reads),
             service.stop(),
         )
     }))

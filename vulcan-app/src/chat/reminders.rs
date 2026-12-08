@@ -73,6 +73,13 @@ pub struct ReminderPlan {
 /// Plan the open reminders of `vault` visible to its guard.
 pub fn plan_chat_reminders(vault: &ChatVault<'_>) -> Result<ReminderPlan, AppError> {
     ensure_fresh(vault)?;
+    plan_chat_reminders_from_index(vault)
+}
+
+/// [`plan_chat_reminders`] for a caller that knows the index is current,
+/// such as the daemon, whose index consumer keeps it fresh: it skips proving
+/// freshness, which walks the whole vault.
+pub fn plan_chat_reminders_from_index(vault: &ChatVault<'_>) -> Result<ReminderPlan, AppError> {
     let config = load_vault_config(vault.paths).config;
     let settings = ReminderSettings::from_config(&config.tasks.reminders)?;
     let catch_up_ms = parse_duration_string(config.bot.reminders.catch_up_window.trim())

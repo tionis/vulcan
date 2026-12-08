@@ -199,8 +199,12 @@ occurrence. Vulcan never writes IDs only to make reminders work.
 - The `telegram-bot` service plans, once a minute, the open reminders of each vault for each
   allowlisted user with `reminders = true`, through that user's permission guard, so a user is
   never told about a note they may not read. Planning first proves the cache fresh or scans
-  incrementally. Due occurrences are checked on every poll cycle (at most about 8 s apart), so a
-  reminder arrives within seconds of its time and edits in the vault take effect within a minute.
+  incrementally. A vault whose index the daemon's index consumer reports fresh is planned from
+  the index without that proof, and only when its scan generation, its configuration, the user's
+  entry, or the local date changed, or the plan is an hour old; an idle daemon then neither walks
+  the vault nor opens its cache. Due occurrences are checked on every poll cycle (at most about
+  8 s apart), so a reminder arrives within seconds of its time and edits in the vault take effect
+  within a minute.
   A plain timer loop was chosen over a wakeable sleep: the poll loop already wakes that often and
   this keeps the Telegram client and ledger on one thread.
 - Reminders are delivered only after a successful `getUpdates`: a device in conflict with another

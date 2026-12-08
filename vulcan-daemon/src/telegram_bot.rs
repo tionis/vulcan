@@ -7,6 +7,8 @@
 //! permit. Messages from anyone else get no reply at all.
 
 use crate::registry::{DaemonBotUser, DaemonTelegramBotConfig, WikiRegistration, WikiRegistry};
+use crate::routed_reads::RoutedReadRegistry;
+use crate::scan_runtime::CacheFreshnessState;
 use crate::shutdown::ShutdownSignal;
 use crate::telegram_api::{
     InlineButton, TelegramCallbackQuery, TelegramClient, TelegramError, TelegramFileRef,
@@ -44,9 +46,13 @@ const CALLBACK_PREFIX: &str = "a:";
 /// Reminder buttons: `r:<ledger row>:<offered action index>`.
 const REMINDER_PREFIX: &str = "r:";
 const MAX_REJECTED_USERS: usize = 32;
-/// How often reminder plans are rebuilt from the vaults. Due reminders are
-/// checked on every poll cycle in between.
+/// How often reminder plans are checked against the vaults. Due reminders
+/// are checked on every poll cycle in between.
 const REPLAN_MS: i64 = if cfg!(test) { 200 } else { 60 * 1_000 };
+/// How long a plan for a vault whose index the daemon keeps fresh is reused
+/// while nothing it depends on changed. Other vaults are planned at every
+/// check, after proving their index fresh.
+const PLAN_MAX_AGE_MS: i64 = 60 * 60 * 1_000;
 /// How often vaults are validated for users with alerts on.
 const VALIDATION_MS: i64 = if cfg!(test) { 200 } else { 15 * 60 * 1_000 };
 
@@ -270,9 +276,12 @@ struct Bot<'a> {
     registry: &'a WikiRegistry,
     state_root: &'a Path,
     gate: Option<&'a HostedWorkerGate>,
+    /// The daemon's index consumers, whose scan generations tell when a
+    /// vault's index changed.
+    routed: Option<&'a RoutedReadRegistry>,
     state: ChatStateStore,
     status: TelegramBotStatus,
-    /// Each reminder recipient's plan per vault, refreshed every minute.
+    /// Each reminder recipient's plan per vault, checked every minute.
     plans: Vec<RecipientPlan>,
     next_plan_ms: i64,
     next_digest_ms: i64,
@@ -284,6 +293,22 @@ struct RecipientPlan {
     chat_id: i64,
     vault: String,
     plan: ReminderPlan,
+    /// What the plan was built from, when the daemon's index for the vault
+    /// was fresh then; `None` plans again at the next check.
+    inputs: Option<PlanInputs>,
+    planned_ms: i64,
+}
+
+/// Everything a reminder plan depends on besides the clock: while these are
+/// unchanged, planning again would give the same plan.
+#[derive(Debug, PartialEq, Eq)]
+struct PlanInputs {
+    user: DaemonBotUser,
+    wiki: WikiRegistration,
+    config: vulcan_core::VaultConfig,
+    today: jiff::civil::Date,
+    /// The daemon's completed index scan: generation and completion time.
+    index: (u64, Option<u64>),
 }
 
 /// Run the bot until `stop` is cancelled. Returns an error when the token
@@ -294,6 +319,7 @@ pub fn run_telegram_bot(
     registry: &WikiRegistry,
     state_root: &Path,
     gate: Option<&HostedWorkerGate>,
+    routed: Option<&RoutedReadRegistry>,
     stop: &ShutdownSignal,
 ) -> Result<(), String> {
     let client = TelegramClient::new(config.api_base.as_deref(), token)
@@ -304,6 +330,7 @@ pub fn run_telegram_bot(
         registry,
         state_root,
         gate,
+        routed,
         state,
         status: read_telegram_bot_status(state_root)
             .ok()
@@ -656,8 +683,13 @@ impl Bot<'_> {
         if let Err(error) = self.state.put_reminder(PLATFORM, &entry) {
             self.status.last_error = Some(format!("reminder ledger: {error}"));
         }
-        // The snoozed or next occurrence is planned without waiting a minute.
+        // The snoozed or next occurrence is planned without waiting a minute,
+        // and without waiting for the daemon's index consumer to notice the
+        // write: the action refreshed the cache itself.
         self.next_plan_ms = 0;
+        for plan in &mut self.plans {
+            plan.inputs = None;
+        }
     }
 
     /// Ask when to remind again; the reply snoozes reminder `row`.
@@ -995,7 +1027,7 @@ impl Bot<'_> {
     fn deliver_reminders(&mut self) {
         let now = vulcan_core::current_utc_timestamp_ms();
         if now >= self.next_plan_ms {
-            self.plans = self.plan_reminders();
+            self.plans = self.plan_reminders(now);
             self.next_plan_ms = now + REPLAN_MS;
         }
         let plans = std::mem::take(&mut self.plans);
@@ -1151,7 +1183,11 @@ impl Bot<'_> {
     /// Plans for every allowlisted user with reminders on, per vault they
     /// may use. A vault that fails to plan is skipped, so its open messages
     /// are left alone rather than resolved.
-    fn plan_reminders(&mut self) -> Vec<RecipientPlan> {
+    ///
+    /// A vault whose index the daemon keeps fresh keeps its previous plan
+    /// while the plan's inputs are unchanged, so an idle daemon neither walks
+    /// the vault nor opens its cache every minute.
+    fn plan_reminders(&mut self, now: i64) -> Vec<RecipientPlan> {
         let Some(users) = self
             .registry
             .poll()
@@ -1161,21 +1197,42 @@ impl Bot<'_> {
         else {
             return Vec::new();
         };
+        let mut previous = std::mem::take(&mut self.plans)
+            .into_iter()
+            .map(|plan| ((plan.chat_id, plan.vault.clone()), plan))
+            .collect::<std::collections::HashMap<_, _>>();
         let mut plans = Vec::new();
         for user in users.iter().filter(|user| user.reminders) {
             for vault in &user.vaults {
-                let planned = self.user_vault(user, vault.as_str()).and_then(|wiki| {
-                    self.with_vault(
-                        user,
-                        &wiki,
-                        vulcan_app::chat::reminders::plan_chat_reminders,
-                    )
-                });
+                let wiki = self.user_vault(user, vault.as_str());
+                let inputs = wiki
+                    .as_ref()
+                    .ok()
+                    .and_then(|wiki| self.plan_inputs(user, wiki, now));
+                if let Some(reused) = previous
+                    .remove(&(user.telegram_id, vault.to_string()))
+                    .filter(|plan| {
+                        inputs.is_some()
+                            && plan.inputs == inputs
+                            && now.saturating_sub(plan.planned_ms) < PLAN_MAX_AGE_MS
+                    })
+                {
+                    plans.push(reused);
+                    continue;
+                }
+                let plan_vault = if inputs.is_some() {
+                    vulcan_app::chat::reminders::plan_chat_reminders_from_index
+                } else {
+                    vulcan_app::chat::reminders::plan_chat_reminders
+                };
+                let planned = wiki.and_then(|wiki| self.with_vault(user, &wiki, plan_vault));
                 match planned {
                     Ok(plan) => plans.push(RecipientPlan {
                         chat_id: user.telegram_id,
                         vault: vault.to_string(),
                         plan,
+                        inputs,
+                        planned_ms: now,
                     }),
                     Err(error) => {
                         self.status.last_error = Some(format!("reminders for {vault}: {error}"));
@@ -1184,6 +1241,40 @@ impl Bot<'_> {
             }
         }
         plans
+    }
+
+    /// The inputs of a plan for `wiki`, when the daemon's index consumer
+    /// reports its index fresh; `None` when only proving freshness by walking
+    /// the vault can tell.
+    fn plan_inputs(
+        &self,
+        user: &DaemonBotUser,
+        wiki: &WikiRegistration,
+        now: i64,
+    ) -> Option<PlanInputs> {
+        let routed = self.routed?.get(wiki.id.as_str())?;
+        if routed.paths.vault_root() != wiki.path.as_path() {
+            return None;
+        }
+        let status = routed.tracker.status();
+        if !matches!(
+            status.state,
+            CacheFreshnessState::Fresh | CacheFreshnessState::Following
+        ) {
+            return None;
+        }
+        let config = load_vault_config(&routed.paths).config;
+        let today = ReminderSettings::from_config(&config.tasks.reminders)
+            .ok()?
+            .timezone
+            .date_at(now);
+        Some(PlanInputs {
+            user: user.clone(),
+            wiki: wiki.clone(),
+            config,
+            today,
+            index: (status.generation, status.completed_unix_ms),
+        })
     }
 
     fn perform_reminder_step(&mut self, recipient: &RecipientPlan, step: ReminderStep, now: i64) {

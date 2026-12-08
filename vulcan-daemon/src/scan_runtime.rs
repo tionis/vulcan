@@ -211,7 +211,7 @@ impl VaultScanTracker {
             .ok_or(ScanBarrierError::BarrierTimeout { barrier })
     }
 
-    fn complete(&self, completion: &ScanCompletion) -> Result<(), String> {
+    pub(crate) fn complete(&self, completion: &ScanCompletion) -> Result<(), String> {
         let mut state = self.state.lock().expect("scan tracker lock");
         if completion.generation >= state.requested_generation {
             self.persist(completion)?;
