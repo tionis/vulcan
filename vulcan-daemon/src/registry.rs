@@ -395,7 +395,13 @@ pub struct DaemonNotificationConfig {
     /// require human attention. Operational warning/error logs are always on.
     #[serde(default, skip_serializing_if = "is_false")]
     pub desktop: bool,
-    #[serde(default, skip_serializing_if = "NetworkNotificationMode::is_immediate")]
+    /// When network failures notify any sink. Defaults to `duration` (15
+    /// minutes) so a forge restart or a brief outage stays quiet; an explicit
+    /// `immediate` is written out and kept.
+    #[serde(
+        default = "default_network_mode",
+        skip_serializing_if = "is_default_network_mode"
+    )]
     pub network_mode: NetworkNotificationMode,
     #[serde(
         default = "default_network_failure_count",
@@ -423,13 +429,16 @@ pub enum NetworkNotificationMode {
     Duration,
 }
 
-impl NetworkNotificationMode {
-    #[allow(clippy::trivially_copy_pass_by_ref)] // serde skip_serializing_if requires &Self.
-    const fn is_immediate(&self) -> bool {
-        matches!(self, Self::Immediate)
-    }
+/// The daemon's default network policy. The enum's own `Default`
+/// (`immediate`) remains what a Termux sync job uses when its manifest omits
+/// the mode.
+const fn default_network_mode() -> NetworkNotificationMode {
+    NetworkNotificationMode::Duration
 }
-
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde skip_serializing_if requires &Self.
+const fn is_default_network_mode(value: &NetworkNotificationMode) -> bool {
+    matches!(value, NetworkNotificationMode::Duration)
+}
 const fn default_network_failure_count() -> u32 {
     3
 }
@@ -449,7 +458,7 @@ impl Default for DaemonNotificationConfig {
     fn default() -> Self {
         Self {
             desktop: false,
-            network_mode: NetworkNotificationMode::Immediate,
+            network_mode: default_network_mode(),
             network_failure_count: default_network_failure_count(),
             network_failure_minutes: default_network_failure_minutes(),
             webhooks: Vec::new(),
@@ -461,7 +470,7 @@ impl Default for DaemonNotificationConfig {
 impl DaemonNotificationConfig {
     const fn is_default(&self) -> bool {
         !self.desktop
-            && self.network_mode.is_immediate()
+            && is_default_network_mode(&self.network_mode)
             && is_default_network_failure_count(&self.network_failure_count)
             && is_default_network_failure_minutes(&self.network_failure_minutes)
             && self.webhooks.is_empty()
@@ -3633,7 +3642,7 @@ profile = "files_only"
         assert_eq!(config.notifications, DaemonNotificationConfig::default());
         assert_eq!(
             config.notifications.network_mode,
-            NetworkNotificationMode::Immediate
+            NetworkNotificationMode::Duration
         );
         assert_eq!(config.notifications.network_failure_count, 3);
         assert_eq!(config.notifications.network_failure_minutes, 15);
@@ -3641,6 +3650,31 @@ profile = "files_only"
         assert!(!serialized.contains("notifications"));
         // The unused legacy device ULID is dropped on the next save.
         assert!(!serialized.contains("device_id"));
+    }
+
+    #[test]
+    fn explicit_immediate_network_mode_survives_a_save() {
+        let config: DaemonConfig = toml::from_str(
+            "bind = \"127.0.0.1:3210\"\n[notifications]\nnetwork_mode = \"immediate\"\n",
+        )
+        .expect("daemon config");
+        assert_eq!(
+            config.notifications.network_mode,
+            NetworkNotificationMode::Immediate
+        );
+        let serialized = toml::to_string(&config).expect("serialize");
+        assert!(serialized.contains("network_mode = \"immediate\""));
+        let reloaded: DaemonConfig = toml::from_str(&serialized).expect("reload");
+        assert_eq!(
+            reloaded.notifications.network_mode,
+            NetworkNotificationMode::Immediate
+        );
+
+        let mut duration = DaemonConfig::default();
+        duration.notifications.network_mode = NetworkNotificationMode::Duration;
+        assert!(!toml::to_string(&duration)
+            .expect("serialize default")
+            .contains("network_mode"));
     }
 
     #[test]

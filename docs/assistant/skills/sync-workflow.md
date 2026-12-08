@@ -462,9 +462,10 @@ it with the repository. Never hand-edit a pointer to name a directory outside th
   `vulcan daemon config set-notifications --desktop true --dry-run` and then without `--dry-run`,
   then restart the daemon. Native desktop/Android daemon notices include the wiki, error category,
   retryability, job ID, and a status command; the full error remains on authenticated status.
-  To quiet transient network failures, add `--network-mode ignore`, or choose
-  `--network-mode count --network-count 3` or
-  `--network-mode duration --network-minutes 15`. These settings apply to every sink (desktop,
+  Network failures notify only once they have lasted 15 minutes by default
+  (`--network-mode duration --network-minutes 15`). Change that with `--network-mode ignore`,
+  `--network-mode count --network-count 3`, a different `--network-minutes`, or
+  `--network-mode immediate` to hear of every new failure. These settings apply to every sink (desktop,
   Telegram, webhooks, commands); the journal and `vulcan sync failures` still record every attempt.
   Count and duration send one notice per observed network outage, nothing per retry, and one
   `sync_recovered` when it ends; a failure that clears before the threshold sends neither. Notices

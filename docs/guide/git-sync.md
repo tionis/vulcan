@@ -357,13 +357,15 @@ background policy (battery, metered network) needs nobody. A device backup that 
 history another checkout wrote raises `reason: "shared_device_identity"` once it has happened three
 times in a daemon run: an extra checkout or a copied device key syncs under this device's ID.
 
-Network failures are often a blip: a forge restarting, a laptop changing networks. Set how long
-one must last before anyone hears of it; the setting applies to every sink (desktop, Telegram,
-webhooks, commands):
+Network failures are often a blip: a forge restarting, a laptop changing networks. By default
+the daemon waits until one has lasted 15 minutes before anyone hears of it (`network_mode =
+"duration"`, `network_failure_minutes = 15` under `[notifications]`). The setting applies to every
+sink (desktop, Telegram, webhooks, commands); change it with:
 
 ```sh
-vulcan daemon config set-notifications --network-mode duration --network-minutes 15 --dry-run
+vulcan daemon config set-notifications --network-mode duration --network-minutes 30 --dry-run
 vulcan daemon config set-notifications --network-mode count --network-count 3   # or after 3 failed jobs
+vulcan daemon config set-notifications --network-mode immediate                 # every new failure
 ```
 
 Restart the daemon afterwards; `vulcan daemon alert-status` shows the policy in effect.
@@ -372,7 +374,7 @@ Under `duration` or `count`, a failure that clears before the threshold sends no
 `sync_recovered`; one that persists sends one notice, nothing per retry, and one `sync_recovered`
 when it ends. Network notices within 30 seconds of each other are combined, so a forge outage that
 breaks five wikis is one notice ("Wikis `comics`, `games`, … sync failed (network)") whose JSON
-carries `wikis`. `immediate` (the default) notifies on every new failure and `ignore` never
+carries `wikis`. `immediate` notifies on every new failure and `ignore` never
 notifies of network failures. Authentication, conflict, and pause notices always go out at once,
 and the journal and `vulcan sync failures` record every attempt either way.
 

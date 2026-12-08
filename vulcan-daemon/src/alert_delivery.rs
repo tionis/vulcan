@@ -1922,7 +1922,11 @@ mod tests {
             &mut ledger,
             &jobs,
             &["webhook:primary".to_string()],
-            &NetworkNoticePolicy::new(DaemonNotificationConfig::default()),
+            // `immediate`, so the one network failure is due at once.
+            &NetworkNoticePolicy::new(DaemonNotificationConfig {
+                network_mode: NetworkNotificationMode::Immediate,
+                ..DaemonNotificationConfig::default()
+            }),
         )
         .expect("reconcile");
         assert_eq!(ledger.pending(u64::MAX).len(), 1);
@@ -2049,7 +2053,7 @@ mod tests {
         let json = serde_json::to_string(&status).expect("serialize");
         assert!(json.contains("phone"));
         assert!(json.contains("job-1"));
-        assert_eq!(status.network_mode, NetworkNotificationMode::Immediate);
+        assert_eq!(status.network_mode, NetworkNotificationMode::Duration);
         assert_eq!(status.network_failure_count, 3);
         assert_eq!(status.network_failure_minutes, 15);
         assert!(!json.contains("secret-endpoint"));
