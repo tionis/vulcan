@@ -158,11 +158,58 @@ impl CacheDatabase {
     }
 }
 
+/// Largest `-wal` file kept between checkpoints; on the last close it is
+/// truncated to zero bytes.
+const JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
+
+/// Keep this connection's `-wal` and `-shm` files when it is the last one to
+/// close, instead of deleting them, and truncate the WAL to zero bytes then.
+///
+/// `SQLite` otherwise deletes both files whenever the last connection closes
+/// and creates them again on the next open. A daemon or editor that opens
+/// the cache for every request turned that into a steady create/unlink churn
+/// in `.vulcan/`. The decision is made by whichever connection closes last,
+/// so every connection to a vault database should go through this; an empty
+/// leftover WAL is harmless, also when the database is deleted to rebuild it.
+pub fn keep_wal_files(connection: &Connection) -> Result<(), rusqlite::Error> {
+    connection.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT_BYTES)?;
+    let mut persist: std::ffi::c_int = 1;
+    // SAFETY: the handle is the live connection's own, used on this thread for
+    // the duration of the call; PERSIST_WAL reads and writes one `int` through
+    // the pointer, which outlives the call.
+    let code = unsafe {
+        rusqlite::ffi::sqlite3_file_control(
+            connection.handle(),
+            c"main".as_ptr(),
+            rusqlite::ffi::SQLITE_FCNTL_PERSIST_WAL,
+            std::ptr::addr_of_mut!(persist).cast(),
+        )
+    };
+    if code == rusqlite::ffi::SQLITE_OK || code == rusqlite::ffi::SQLITE_NOTFOUND {
+        // NOTFOUND: an in-memory or non-unix VFS without the control.
+        Ok(())
+    } else {
+        Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(code),
+            None,
+        ))
+    }
+}
+
+/// A plain connection to the vault's cache database, with [`keep_wal_files`]
+/// applied, for readers that do not need [`CacheDatabase`]'s setup.
+pub fn open_cache_connection(paths: &VaultPaths) -> Result<Connection, rusqlite::Error> {
+    let connection = Connection::open(paths.cache_db())?;
+    keep_wal_files(&connection)?;
+    Ok(connection)
+}
+
 fn configure_connection(connection: &Connection) -> Result<(), CacheError> {
     // page_size must be set before any writes on a new database; silently ignored on existing ones.
     // Benchmarked on 10K-note vault: 4096→6.83s, 8192→6.53s (+26% peak throughput), 16384→6.56s.
     connection.pragma_update(None, "page_size", 8192)?;
     connection.pragma_update(None, "journal_mode", "WAL")?;
+    keep_wal_files(connection)?;
     connection.pragma_update(None, "foreign_keys", "ON")?;
     connection.pragma_update(None, "synchronous", "NORMAL")?;
     connection.pragma_update(None, "cache_size", -16_000)?; // 16 MB
@@ -347,6 +394,60 @@ mod tests {
             "expected actionable init guidance: {error}"
         );
         assert!(!paths.cache_db().exists());
+    }
+
+    #[test]
+    fn closing_the_last_connection_keeps_wal_files_and_empties_the_wal() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let paths = VaultPaths::new(temp_dir.path());
+        crate::initialize_vulcan_dir(&paths).expect(".vulcan dir should be created");
+        let wal = paths.cache_db().with_extension("db-wal");
+        let shm = paths.cache_db().with_extension("db-shm");
+        let inode = |path: &std::path::Path| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                std::fs::metadata(path).expect("file exists").ino()
+            }
+            #[cfg(not(unix))]
+            {
+                u64::from(path.exists())
+            }
+        };
+
+        let mut database = CacheDatabase::open(&paths).expect("database should open");
+        database
+            .with_transaction(|transaction| {
+                transaction.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES ('probe', 'one')",
+                    [],
+                )?;
+                Ok::<_, CacheError>(())
+            })
+            .expect("write should commit");
+        assert!(std::fs::metadata(&wal).expect("wal exists").len() > 0);
+        drop(database);
+
+        // The last close checkpoints and truncates the WAL but deletes
+        // neither file, so the next open creates nothing.
+        assert_eq!(std::fs::metadata(&wal).expect("wal kept").len(), 0);
+        assert!(shm.exists(), "shm kept");
+        let (wal_inode, shm_inode) = (inode(&wal), inode(&shm));
+        let database = CacheDatabase::open(&paths).expect("database should reopen");
+        assert_eq!(
+            database.meta_value("probe").expect("meta readable"),
+            Some("one".to_string())
+        );
+        drop(database);
+        let plain = open_cache_connection(&paths).expect("plain connection opens");
+        drop(plain);
+        assert_eq!((inode(&wal), inode(&shm)), (wal_inode, shm_inode));
+
+        // A leftover empty WAL is harmless when the cache is deleted to be
+        // rebuilt from scratch.
+        std::fs::remove_file(paths.cache_db()).expect("cache removable");
+        let database = CacheDatabase::open(&paths).expect("fresh cache opens");
+        assert_eq!(database.meta_value("probe").expect("meta readable"), None);
     }
 
     #[test]

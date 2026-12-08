@@ -577,7 +577,7 @@ fn open_existing_cache(paths: &VaultPaths) -> Result<Option<Connection>, DoctorE
         return Ok(None);
     }
 
-    Ok(Some(Connection::open(paths.cache_db())?))
+    Ok(Some(crate::open_cache_connection(paths)?))
 }
 
 struct Reconciliation {

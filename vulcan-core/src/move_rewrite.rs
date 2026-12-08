@@ -626,7 +626,7 @@ fn open_existing_cache(paths: &VaultPaths) -> Result<Connection, MoveError> {
         return Err(MoveError::Graph(GraphQueryError::CacheMissing));
     }
 
-    Ok(Connection::open(paths.cache_db())?)
+    Ok(crate::open_cache_connection(paths)?)
 }
 
 fn resolve_move_source(

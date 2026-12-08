@@ -2115,7 +2115,7 @@ fn open_existing_cache(paths: &VaultPaths) -> Result<Connection, GraphQueryError
         return Err(GraphQueryError::CacheMissing);
     }
 
-    Ok(Connection::open(paths.cache_db())?)
+    Ok(crate::open_cache_connection(paths)?)
 }
 
 fn load_indexed_notes(connection: &Connection) -> Result<IndexedNoteSet, GraphQueryError> {

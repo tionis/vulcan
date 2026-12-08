@@ -419,7 +419,7 @@ fn open_existing_cache(paths: &VaultPaths) -> Result<Connection, AppError> {
             "cache is missing; run `vulcan scan` before splitting a note",
         ));
     }
-    Connection::open(paths.cache_db()).map_err(AppError::operation)
+    vulcan_core::open_cache_connection(paths).map_err(AppError::operation)
 }
 
 fn ensure_cached_document_is_current(

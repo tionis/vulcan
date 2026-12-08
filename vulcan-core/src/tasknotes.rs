@@ -1501,7 +1501,7 @@ pub fn tasknote_paths_by_title(
     if !paths.cache_db().exists() {
         return Ok(Vec::new());
     }
-    let connection = rusqlite::Connection::open(paths.cache_db())?;
+    let connection = crate::open_cache_connection(paths)?;
     let candidates = connection
         .prepare(
             "SELECT documents.path FROM tasknotes_tasks

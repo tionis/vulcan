@@ -1063,7 +1063,7 @@ fn open_existing_cache(paths: &VaultPaths) -> Result<Connection, SuggestionError
     if !paths.cache_db().exists() {
         return Err(SuggestionError::CacheMissing);
     }
-    Ok(Connection::open(paths.cache_db())?)
+    Ok(crate::open_cache_connection(paths)?)
 }
 
 fn load_note_identities(connection: &Connection) -> Result<Vec<NoteIdentity>, SuggestionError> {

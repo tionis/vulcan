@@ -151,6 +151,7 @@ impl ScheduleLedger {
                  PRAGMA user_version = 1;",
             )
             .map_err(AppError::operation)?;
+        vulcan_core::keep_wal_files(&connection).map_err(AppError::operation)?;
         Ok(Self { connection })
     }
 

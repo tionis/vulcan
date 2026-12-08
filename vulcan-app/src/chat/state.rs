@@ -111,6 +111,7 @@ impl ChatStateStore {
                  );",
             )
             .map_err(AppError::operation)?;
+        vulcan_core::keep_wal_files(&connection).map_err(AppError::operation)?;
         if version == 2 {
             connection
                 .execute_batch("ALTER TABLE reminders ADD COLUMN actions TEXT NOT NULL DEFAULT '';")

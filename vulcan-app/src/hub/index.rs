@@ -190,6 +190,7 @@ impl HubIndex {
         connection
             .execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
             .map_err(sql)?;
+        vulcan_core::keep_wal_files(&connection).map_err(sql)?;
         // An index from another schema version is dropped whole: its tables
         // may lack columns that `CREATE TABLE IF NOT EXISTS` would never add.
         // The next catch-up replays the stream into fresh tables.

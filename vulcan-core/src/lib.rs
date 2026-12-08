@@ -163,7 +163,10 @@ pub use bases::{
     BasesFileViewInfo, BasesGroupBy, BasesRow, BasesSource, BasesSourceRequest,
     BasesViewEditReport, FileSource, TaskNotesSource,
 };
-pub use cache::{CacheDatabase, CacheError, Migration, MigrationRegistry, BUSY_TIMEOUT_MS};
+pub use cache::{
+    keep_wal_files, open_cache_connection, CacheDatabase, CacheError, Migration, MigrationRegistry,
+    BUSY_TIMEOUT_MS,
+};
 pub use config::{
     all_importers, annotate_import_conflicts, create_default_config, default_config_template,
     import_core_plugin_config, import_dataview_plugin_config, import_folder_notes_plugin_config,

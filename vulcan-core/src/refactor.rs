@@ -1509,7 +1509,7 @@ fn open_existing_cache(paths: &VaultPaths) -> Result<Connection, RefactorError> 
         return Err(RefactorError::Graph(GraphQueryError::CacheMissing));
     }
 
-    Ok(Connection::open(paths.cache_db())?)
+    Ok(crate::open_cache_connection(paths)?)
 }
 
 fn load_subpath_links(

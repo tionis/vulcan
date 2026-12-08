@@ -271,6 +271,7 @@ impl KeyedStateStore {
                  CREATE INDEX IF NOT EXISTS claims_by_key ON claims (namespace, key);",
             )
             .map_err(AppError::operation)?;
+        vulcan_core::keep_wal_files(&connection).map_err(AppError::operation)?;
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(AppError::operation)?;

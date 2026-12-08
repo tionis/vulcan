@@ -10,7 +10,6 @@ use pulldown_cmark::{
     Tag as MarkdownTag,
 };
 use regex::Regex;
-use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -438,7 +437,7 @@ fn render_export_origin_context(origin: OriginContext) -> String {
 fn load_export_resolution_documents(
     paths: &VaultPaths,
 ) -> Result<(ResolverIndex, HashMap<String, ExportResolvedDocument>), AppError> {
-    let connection = Connection::open(paths.cache_db()).map_err(AppError::operation)?;
+    let connection = vulcan_core::open_cache_connection(paths).map_err(AppError::operation)?;
 
     let mut alias_statement = connection
         .prepare("SELECT document_id, alias_text FROM aliases ORDER BY document_id, alias_text")
@@ -537,7 +536,7 @@ fn load_export_links_for_document_ids(
          WHERE links.source_document_id IN (SELECT value FROM json_each(?1))
          ORDER BY source.path ASC, links.byte_offset ASC";
 
-    let connection = Connection::open(paths.cache_db()).map_err(AppError::operation)?;
+    let connection = vulcan_core::open_cache_connection(paths).map_err(AppError::operation)?;
     let mut statement = connection.prepare(sql).map_err(AppError::operation)?;
     let rows = statement
         .query_map([&id_list], |row| {
