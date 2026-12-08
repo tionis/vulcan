@@ -1561,11 +1561,11 @@ fn sync_git_vault_cycle(
     effective_options.device_id = state_store
         .load_or_create_device_id(!options.dry_run)?
         .unwrap_or_else(GitSyncDeviceId::anonymous);
-    if !options.dry_run {
-        state_store.save(&journal)?;
-    }
+    // The observer writes the journal at the first phase the engine reports,
+    // before anything changes; a failure before then is written below.
     let mut observer = JournalSyncObserver {
         state_store,
+        saved: None,
         journal: &mut journal,
         persist: !options.dry_run,
         delegate,
@@ -2039,8 +2039,35 @@ fn load_sync_config(paths: &VaultPaths) -> Result<VaultConfig, AppError> {
     Ok(loaded.config)
 }
 
+/// Whether `current` must be written over `saved` before its phase is
+/// reported: it records something new (the repository, the local snapshot,
+/// or the expected tree), changes whether an interruption needs recovery, or
+/// enters a phase that is handled on its own (applying, paused, conflicted).
+/// Moving between the phases before applying changes only how precisely an
+/// interrupted sync's last step is reported, and every one of them is
+/// recovered the same way, by syncing again; writing the journal durably for
+/// each would create and rename a file several times in every remote poll.
+fn journal_change_matters(saved: &SyncJournal, current: &SyncJournal) -> bool {
+    let same_phase = SyncJournal {
+        phase: current.phase,
+        ..saved.clone()
+    };
+    same_phase != *current
+        || saved.phase.requires_recovery() != current.phase.requires_recovery()
+        || (saved.phase != current.phase
+            && matches!(
+                current.phase,
+                SyncJournalPhase::Applying
+                    | SyncJournalPhase::Paused
+                    | SyncJournalPhase::Conflicted
+                    | SyncJournalPhase::Error
+            ))
+}
+
 struct JournalSyncObserver<'a> {
     state_store: &'a SyncStateStore,
+    /// The journal as last written by this sync, if it was.
+    saved: Option<SyncJournal>,
     journal: &'a mut SyncJournal,
     persist: bool,
     delegate: &'a mut dyn GitSyncObserver,
@@ -2082,9 +2109,19 @@ impl GitSyncObserver for JournalSyncObserver<'_> {
         self.journal.expected_worktree_tree = progress.local_tree.as_ref().map(ToString::to_string);
         self.journal.error = None;
         if self.persist {
-            self.state_store
-                .save(self.journal)
-                .map_err(|error| GitSyncObserverError::new(error.to_string()))?;
+            // A completed sync's journal is written by the caller right
+            // after, with the repository and snapshot the report gives.
+            let write = progress.phase != GitSyncPhase::Completed
+                && self
+                    .saved
+                    .as_ref()
+                    .is_none_or(|saved| journal_change_matters(saved, self.journal));
+            if write {
+                self.state_store
+                    .save(self.journal)
+                    .map_err(|error| GitSyncObserverError::new(error.to_string()))?;
+                self.saved = Some(self.journal.clone());
+            }
             if progress.phase == GitSyncPhase::Applying {
                 let marker = SyncApplyMarker::from_journal(self.journal)
                     .map_err(|error| GitSyncObserverError::new(error.to_string()))?;
@@ -3284,6 +3321,56 @@ mod tests {
         let snapshot = report.sync.local_snapshot.as_ref().expect("local snapshot");
         let message = git_stdout(&writer, &["show", "-s", "--format=%B", snapshot.as_str()]);
         assert!(message.contains(&format!("Vulcan-Sync-Device: {}", device_id.as_str())));
+    }
+
+    #[test]
+    fn the_journal_is_rewritten_only_for_changes_recovery_needs() {
+        use SyncJournalPhase as Phase;
+        let temporary = tempdir().expect("temporary directory");
+        let preparing =
+            SyncJournal::preparing(temporary.path(), "origin".to_string(), "main".to_string())
+                .expect("journal");
+        let at = |phase: Phase| SyncJournal {
+            phase,
+            ..preparing.clone()
+        };
+        // Steps before applying, with nothing new recorded, are not written.
+        for (from, to) in [
+            (Phase::Preparing, Phase::Fetching),
+            (Phase::Fetching, Phase::Fetched),
+            (Phase::Fetched, Phase::Merging),
+            (Phase::Merging, Phase::Pushing),
+            (Phase::Pushing, Phase::Verifying),
+            (Phase::Verifying, Phase::Verifying),
+        ] {
+            assert!(
+                !journal_change_matters(&at(from), &at(to)),
+                "{from:?} -> {to:?}"
+            );
+        }
+        // Applying, pausing, conflicts, and errors always are.
+        for to in [
+            Phase::Applying,
+            Phase::Paused,
+            Phase::Conflicted,
+            Phase::Error,
+        ] {
+            assert!(
+                journal_change_matters(&at(Phase::Fetched), &at(to)),
+                "{to:?}"
+            );
+        }
+        // So is anything new recovery reads, in any phase.
+        let captured = SyncJournal {
+            local_snapshot: Some("0123456789abcdef0123456789abcdef01234567".to_string()),
+            ..at(Phase::Captured)
+        };
+        assert!(journal_change_matters(&at(Phase::Capturing), &captured));
+        let git_dir = SyncJournal {
+            git_dir: Some(temporary.path().join(".git")),
+            ..at(Phase::Preparing)
+        };
+        assert!(journal_change_matters(&at(Phase::Preparing), &git_dir));
     }
 
     #[test]

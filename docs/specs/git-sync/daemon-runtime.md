@@ -145,7 +145,10 @@ Part of the [Git synchronization and daemon architecture](../git-sync-architectu
   Automatic sync can reuse the policy with its own defaults without changing manual sync semantics.
 - A claimed daemon job invokes `vulcan-app`'s finite transaction rather than a daemon-specific Git
   path. The app observer persists its journal/apply marker first and only then forwards each phase
-  to the supervisor's retained `SyncStatus`; registration identity, path, backend, pause state, and
+  to the supervisor's retained `SyncStatus`. It rewrites the journal only when the phase changes what
+  recovery needs (the repository, local snapshot or expected tree, whether recovery is required,
+  or entering applying, pause, conflict or error); moving between earlier phases is not written, so
+  a crash may report an earlier step than the one reached, and a failure records its exact phase; registration identity, path, backend, pause state, and
   named permission profile are revalidated immediately before execution. Automatic triggers stop at
   a paused registration without discovering Git, while explicit manual jobs retain direct-mode
   semantics. Terminal success, conflict, pause, cancellation, or typed failure is atomically
