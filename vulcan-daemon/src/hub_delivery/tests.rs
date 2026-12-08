@@ -158,6 +158,16 @@ fn a_person_s_posts_reach_their_webhook_signed_once_accepted() {
     // Refused once, then delivered: nothing is lost or sent twice.
     endpoint.wait_for(1);
     std::thread::sleep(Duration::from_millis(600));
+    // Idle rounds leave the state file alone (a save replaces it by a
+    // rename, giving it a new inode).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let inode = || std::fs::metadata(state.join(STATE_FILE)).unwrap().ino();
+        let saved = inode();
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(inode(), saved);
+    }
     stop.cancel();
     worker.join().unwrap().unwrap();
     let requests = endpoint.0.lock().unwrap().clone();

@@ -90,7 +90,7 @@ pub fn run_hub_delivery(
     let mut state = DeliveryState::load(&path);
     let mut backoff: BTreeMap<String, Backoff> = BTreeMap::new();
     loop {
-        if let Ok(config) = registry.load() {
+        if let Ok(config) = registry.poll() {
             let sinks = config
                 .notifications
                 .webhooks
@@ -111,6 +111,7 @@ pub fn run_hub_delivery(
                     {
                         continue;
                     }
+                    let before = state.positions.get(&key).copied();
                     match deliver_vault(&client, sink, vault, &key, &mut state) {
                         Ok(()) => {
                             backoff.remove(&key);
@@ -133,7 +134,11 @@ pub fn run_hub_delivery(
                             }
                         }
                     }
-                    let _ = state.save(&path);
+                    // Saved only when a position moved: rewriting it every
+                    // round replaced a file every 5 s per sink and vault.
+                    if state.positions.get(&key).copied() != before {
+                        let _ = state.save(&path);
+                    }
                 }
             }
         }
