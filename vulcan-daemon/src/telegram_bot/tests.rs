@@ -590,6 +590,7 @@ fn ignored_senders_are_counted_within_a_bound() {
         next_plan_ms: 0,
         next_digest_ms: 0,
         next_validation_ms: 0,
+        validated: std::collections::HashMap::new(),
         next_hub_ms: 0,
     };
     for id in 1..=100 {
@@ -862,6 +863,75 @@ fn users_with_alerts_hear_about_invalid_notes_once() {
     assert_eq!(
         status.invalid_notes,
         BTreeMap::from([("notes".to_string(), 1)])
+    );
+}
+
+#[test]
+fn validation_alerts_follow_the_daemon_index_instead_of_revalidating() {
+    use crate::scan_runtime::{CacheFreshnessState, ScanCompletion, VaultScanTracker};
+    let fake = Fake::default();
+    let fixture = fixture(&serve(&fake), None, "unrestricted");
+    std::fs::write(fixture.vault.join("mdbase.yaml"), "spec_version: '0.3.0'\n").unwrap();
+    std::fs::create_dir_all(fixture.vault.join("_types")).unwrap();
+    std::fs::write(
+        fixture.vault.join("_types/task.md"),
+        "---\nkind: mdbase.type\nname: task\nmatch:\n  where:\n    type: task\nschema:\n  dialect: json-schema-2020-12\n  value: {type: object, properties: {due: {type: string, format: date}}}\n---\n",
+    )
+    .unwrap();
+    std::fs::write(
+        fixture.vault.join("bad.md"),
+        "---\ntype: task\ndue: soon\n---\n",
+    )
+    .unwrap();
+    let mut user = fixture.config.users[0].clone();
+    user.alerts = true;
+    fixture.registry.set_bot_user(user, false).unwrap();
+    let paths = VaultPaths::new(&fixture.vault);
+    vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Full).unwrap();
+    let tracker = Arc::new(VaultScanTracker::default());
+    let indexed = |generation: u64| {
+        tracker
+            .complete(&ScanCompletion {
+                generation,
+                state: CacheFreshnessState::Fresh,
+                completed_unix_ms: Some(generation),
+                fingerprint: None,
+                error: None,
+            })
+            .unwrap();
+    };
+    indexed(1);
+    let routed = RoutedReadRegistry::default();
+    routed.insert(
+        "notes",
+        crate::routed_reads::RoutedVault::new(paths.clone(), Arc::clone(&tracker), None),
+    );
+
+    let (stop, handle) = start_routed(&fixture, &routed);
+    fake.wait_for("sendMessage", 1);
+
+    // A new problem the daemon's index has not seen yet: the unchanged
+    // vault is not validated again.
+    std::fs::write(
+        fixture.vault.join("worse.md"),
+        "---\ntype: task\ndue: later\n---\n",
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(1_000));
+    assert_eq!(fake.calls("sendMessage").len(), 1);
+
+    vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Incremental).unwrap();
+    indexed(2);
+    let sent = fake.wait_for("sendMessage", 2);
+    let text = sent[1]["text"].as_str().unwrap();
+    assert!(text.contains("worse.md"), "{text}");
+    assert!(!text.contains("bad.md"), "told once: {text}");
+    stop.cancel();
+    handle.join().unwrap().unwrap();
+    let status = read_telegram_bot_status(&fixture.state).unwrap().unwrap();
+    assert_eq!(
+        status.invalid_notes,
+        BTreeMap::from([("notes".to_string(), 2)])
     );
 }
 

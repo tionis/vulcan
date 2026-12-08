@@ -292,6 +292,10 @@ struct Bot<'a> {
     next_plan_ms: i64,
     next_digest_ms: i64,
     next_validation_ms: i64,
+    /// Each user's last validation of a vault the daemon indexes, with the
+    /// inputs it ran on and the problems it found, so an unchanged vault is
+    /// not validated again.
+    validated: std::collections::HashMap<(i64, String), (PlanInputs, u64)>,
     next_hub_ms: i64,
 }
 
@@ -347,6 +351,7 @@ pub fn run_telegram_bot(
         next_plan_ms: 0,
         next_digest_ms: 0,
         next_validation_ms: 0,
+        validated: std::collections::HashMap::new(),
         next_hub_ms: 0,
     };
     bot.status.state = "starting".to_string();
@@ -1181,6 +1186,22 @@ impl Bot<'_> {
                 let Ok(wiki) = self.user_vault(user, vault.as_str()) else {
                     continue;
                 };
+                // An unchanged vault has the same problems, all reported
+                // already: validating it again would find nothing to send.
+                let key = (user.telegram_id, vault.to_string());
+                let inputs = self.plan_inputs(user, &wiki, now);
+                if let Some((_, problems)) = self
+                    .validated
+                    .get(&key)
+                    .filter(|(validated, _)| inputs.as_ref() == Some(validated))
+                {
+                    if *problems > 0 {
+                        let count = counts.entry(vault.to_string()).or_insert(0);
+                        *count = (*count).max(*problems);
+                    }
+                    continue;
+                }
+                self.validated.remove(&key);
                 let reported = self
                     .state
                     .reported_problems(PLATFORM, user.telegram_id, vault.as_str())
@@ -1201,13 +1222,21 @@ impl Bot<'_> {
                 if let Some(alert) = &check.alert {
                     self.send_reply(user.telegram_id, Some(vault.as_str()), alert);
                 }
-                if let Err(error) = self.state.set_reported_problems(
+                match self.state.set_reported_problems(
                     PLATFORM,
                     user.telegram_id,
                     vault.as_str(),
                     &check.problems,
                 ) {
-                    self.status.last_error = Some(format!("validation state: {error}"));
+                    Ok(()) => {
+                        if let Some(inputs) = inputs {
+                            self.validated
+                                .insert(key, (inputs, check.problems.len() as u64));
+                        }
+                    }
+                    Err(error) => {
+                        self.status.last_error = Some(format!("validation state: {error}"));
+                    }
                 }
             }
         }

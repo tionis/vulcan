@@ -91,7 +91,8 @@ api_key_env = "OPENAI_API_KEY"          # omit for a local server without authen
   last report (`chat::validation::chat_validation_check`). The reported set is device-local chat
   state per chat and vault, so each problem is sent once and a fixed problem that returns is
   sent again; counts per vault go into the status file as `invalid_notes`. Vaults without
-  `mdbase.yaml` are skipped.
+  `mdbase.yaml` are skipped, and a vault whose index the daemon keeps fresh is validated again
+  only when its scan generation, its configuration, the user's entry, or the local date changed.
 - Replying to a bot message with a time acts on it: a reminder is snoozed to that time, a
   "Later…" question snoozes the reminder it asked about, and a `/task` reply reschedules that task
   (`scheduled` when it has only that, `due` otherwise). Times are durations (`in 2h`, `90m`), clock
