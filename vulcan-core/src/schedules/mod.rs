@@ -226,8 +226,50 @@ const fn default_true() -> bool {
 
 /// Reads the vault's schedules from `.vulcan/config.toml`. A missing file
 /// or a file without `[schedules]` has no jobs.
+///
+/// The result is kept while neither file changed, as their metadata proves
+/// ([`crate::file_stamp`]), so a scheduler reloading every few seconds does
+/// not read and parse an unchanged `config.toml` each time.
 #[must_use]
 pub fn load_schedules(paths: &VaultPaths) -> ScheduleSet {
+    use crate::file_stamp::FileStamps;
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::sync::{Mutex, OnceLock};
+    /// Vaults a process tracks; past this the memo starts over.
+    const MEMO_LIMIT: usize = 64;
+    static MEMO: OnceLock<Mutex<HashMap<PathBuf, (FileStamps, ScheduleSet)>>> = OnceLock::new();
+    let memo = MEMO.get_or_init(Mutex::default);
+    let key = paths.config_file().to_path_buf();
+    let kept = memo.lock().ok().and_then(|memo| {
+        memo.get(key.as_path())
+            .filter(|(stamps, _)| stamps.unchanged())
+            .map(|(_, set)| set.clone())
+    });
+    if let Some(set) = kept {
+        return set;
+    }
+    // Stamped before reading: a write during the read changes the stamp, so
+    // the next call reads again.
+    let stamps = FileStamps::of([paths.local_config_file(), paths.config_file()]);
+    let set = read_schedules(paths);
+    if let Ok(mut memo) = memo.lock() {
+        if memo.len() >= MEMO_LIMIT {
+            memo.clear();
+        }
+        memo.insert(key, (stamps, set.clone()));
+    }
+    set
+}
+
+#[cfg(test)]
+thread_local! {
+    static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn read_schedules(paths: &VaultPaths) -> ScheduleSet {
+    #[cfg(test)]
+    READS.with(|reads| reads.set(reads.get() + 1));
     let mut set = ScheduleSet::default();
     if let Ok(local) = std::fs::read_to_string(paths.local_config_file()) {
         if toml::from_str::<toml::Table>(&local).is_ok_and(|table| table.contains_key("schedules"))
@@ -536,6 +578,24 @@ fn revision(job: &ScheduleJob) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schedules_are_reread_only_after_the_configuration_changed() {
+        let (_temporary, paths) = vault(JOB);
+        let reads = || READS.with(std::cell::Cell::get);
+        let before = reads();
+        assert_eq!(load_schedules(&paths).jobs.len(), 2);
+        // Freshly written files prove nothing until their timestamps settle.
+        std::thread::sleep(std::time::Duration::from_millis(2_100));
+        assert_eq!(load_schedules(&paths).jobs.len(), 2);
+        assert_eq!(reads(), before + 2);
+        assert_eq!(load_schedules(&paths).jobs.len(), 2);
+        assert_eq!(reads(), before + 2, "an unchanged file is not read again");
+
+        std::fs::write(paths.config_file(), "").unwrap();
+        assert!(load_schedules(&paths).jobs.is_empty());
+        assert_eq!(reads(), before + 3);
+    }
 
     fn vault(config: &str) -> (tempfile::TempDir, VaultPaths) {
         let temporary = tempfile::tempdir().unwrap();
