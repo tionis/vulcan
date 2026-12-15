@@ -278,6 +278,15 @@ fn sources_refresh_into_a_replica_outside_the_vault_content() {
     let refreshed = json(&run(&["calendar", "refresh"]).success());
     assert_eq!(refreshed["refreshed"][0]["outcome"], "updated");
     assert_eq!(refreshed["refreshed"][0]["events"], 3);
+    assert_eq!(refreshed["refreshed"][0]["generation"], 1);
+    assert_eq!(refreshed["refreshed"][0]["delta"]["baseline"], true);
+    assert_eq!(
+        refreshed["refreshed"][0]["delta"]["added"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
     assert!(vault.path().join(".vulcan/pim/team.sqlite").is_file());
 
     let again = json(&run(&["integration", "run", "team"]).success());

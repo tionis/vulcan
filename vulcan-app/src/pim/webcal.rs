@@ -16,6 +16,8 @@ use vulcan_core::config::{
     IntegrationConnectorConfig, IntegrationProfileConfig, IntegrationRouteConfig,
 };
 
+use super::delta::SourceDelta;
+use super::delta::FEED_HREF;
 use super::replica::{meta, Replica};
 use super::sources::{
     endpoint_digest, normalize_feed_url, resolve_auth, resolve_endpoint, resource,
@@ -24,9 +26,6 @@ use super::sources::{
 };
 use crate::integrations::check_endpoint_url;
 use crate::AppError;
-
-/// The single resource a feed is stored as. Not the URL, which may be secret.
-const FEED_HREF: &str = "feed";
 
 #[cfg(not(test))]
 const RETRY_BASE: Duration = Duration::from_millis(500);
@@ -55,6 +54,9 @@ pub(super) fn refresh(
     let digest = endpoint_digest(&url, &auth);
     let same_endpoint = replica.meta(meta::ENDPOINT)?.as_deref() == Some(digest.as_str())
         && replica.meta(meta::CONNECTOR)?.as_deref() == Some("webcal");
+    if !same_endpoint {
+        replica.mark_baseline();
+    }
     let (etag, last_modified) = if same_endpoint {
         (
             replica.meta(meta::ETAG)?,
@@ -97,6 +99,8 @@ pub(super) fn refresh(
                 contacts: 0,
                 bytes: 0,
                 refreshed_unix_seconds: now,
+                generation: 0,
+                delta: SourceDelta::default(),
             })
         }
         Fetched::Body {
@@ -134,6 +138,8 @@ pub(super) fn refresh(
                 contacts: 0,
                 bytes: size,
                 refreshed_unix_seconds: now,
+                generation: 0,
+                delta: SourceDelta::default(),
             })
         }
     }
@@ -406,6 +412,73 @@ mod tests {
         assert!(listed[0].refreshed_unix_seconds.is_some());
         assert_eq!(listed[0].last_error, None);
         assert!(replica_path(&paths, "team").is_file());
+    }
+
+    #[test]
+    fn refreshes_report_deltas_and_a_generation() {
+        let changed = FEED.replace("Two", "Two moved").replace("UID:a", "UID:c");
+        let (base, _requests) = server(vec![
+            ok(FEED, "ETag: \"v1\"\r\n"),
+            status(304, ""),
+            ok(&changed, "ETag: \"v2\"\r\n"),
+        ]);
+        let (_dir, paths, config) = setup();
+        let env = env_for(format!("{base}/team.ics"));
+        let key = |uid: &str| crate::pim::ItemKey {
+            uid: uid.into(),
+            recurrence_id: None,
+        };
+
+        // The first load is a baseline: every item is added, none is news.
+        let first = refresh_source(&paths, &config, "team", &env).unwrap();
+        assert!(first.delta.baseline);
+        assert_eq!(first.delta.added, [key("a"), key("b")]);
+        assert_eq!(first.generation, 1);
+
+        // Nothing changed: the generation stays.
+        let second = refresh_source(&paths, &config, "team", &env).unwrap();
+        assert!(second.delta.is_empty());
+        assert!(!second.delta.baseline);
+        assert_eq!(second.generation, 1);
+
+        let third = refresh_source(&paths, &config, "team", &env).unwrap();
+        assert!(!third.delta.baseline);
+        assert_eq!(third.delta.added, [key("c")]);
+        assert_eq!(third.delta.changed, [key("b")]);
+        assert_eq!(third.delta.removed, [key("a")]);
+        assert_eq!(third.generation, 2);
+
+        let guard = vulcan_core::ProfilePermissionGuard::new(
+            &paths,
+            vulcan_core::resolve_permission_profile(&paths, None).unwrap(),
+        );
+        assert_eq!(
+            list_sources(&paths, &config, &guard).unwrap()[0].generation,
+            2
+        );
+    }
+
+    #[test]
+    fn a_changed_endpoint_makes_the_next_delta_a_baseline() {
+        let (first_base, _) = server(vec![ok(FEED, "")]);
+        let (second_base, _) = server(vec![ok(FEED, "")]);
+        let (_dir, paths, config) = setup();
+        refresh_source(
+            &paths,
+            &config,
+            "team",
+            &env_for(format!("{first_base}/team.ics")),
+        )
+        .unwrap();
+        let moved = refresh_source(
+            &paths,
+            &config,
+            "team",
+            &env_for(format!("{second_base}/team.ics")),
+        )
+        .unwrap();
+        assert!(moved.delta.baseline);
+        assert!(moved.generation >= 1);
     }
 
     #[test]

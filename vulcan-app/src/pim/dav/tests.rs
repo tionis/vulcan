@@ -329,6 +329,7 @@ fn invalid_tokens_resync_and_truncated_results_are_paged() {
     let route = route(IntegrationConnectorConfig::Caldav);
     let profile = profile(format!("{base}/c/"));
     refresh(&mut replica, &route, &profile, &env, 1_000).unwrap();
+    assert!(replica.is_baseline(), "a first load rebuilds the replica");
     replica
         .apply_changes(
             &[],
@@ -336,9 +337,13 @@ fn invalid_tokens_resync_and_truncated_results_are_paged() {
             &[(meta::SYNC_TOKEN, Some("stale"))],
         )
         .unwrap();
+    drop(replica);
+    let mut replica = open_replica(&dir);
+    assert!(!replica.is_baseline());
 
     let report = refresh(&mut replica, &route, &profile, &env, 2_000).unwrap();
     assert_eq!(report.events, 2);
+    assert!(replica.is_baseline(), "a full resync is a baseline");
     assert_eq!(
         replica.meta(meta::SYNC_TOKEN).unwrap().as_deref(),
         Some("done")

@@ -83,6 +83,9 @@ pub mod meta {
     pub const ATTEMPTED: &str = "attempted_unix_seconds";
     /// The last refresh error, already free of URLs and credentials.
     pub const LAST_ERROR: &str = "last_error";
+    /// The replica's generation: it increases with every refresh that changed
+    /// something, and never goes backwards, even across a replaced file.
+    pub const GENERATION: &str = "generation";
 }
 
 /// One stored resource: a whole feed body, or one DAV object.
@@ -95,6 +98,9 @@ pub struct Resource {
 
 pub struct Replica {
     connection: Connection,
+    /// Set when this handle rebuilt the replica (a replaced file, another
+    /// endpoint, a full resync), so the refresh's delta is a baseline.
+    baseline: bool,
 }
 
 /// The replica file of source `name`.
@@ -113,8 +119,16 @@ impl Replica {
         if let Ok(replica) = Self::open_existing(path) {
             return Ok(replica);
         }
+        // A replaced replica carries the old generation forward, when the old
+        // file can still be read, so consumers never see the counter go back.
+        let previous = previous_generation(path);
         remove_replica_files(path)?;
-        Self::open_existing(path)
+        let mut replica = Self::open_existing(path)?;
+        replica.baseline = true;
+        if previous > 0 {
+            replica.set_generation(previous + 1)?;
+        }
+        Ok(replica)
     }
 
     fn open_existing(path: &Path) -> Result<Self, ReplicaError> {
@@ -146,7 +160,33 @@ impl Replica {
                  PRAGMA user_version = {SCHEMA_VERSION};"
             ))
             .map_err(ReplicaError::from_display)?;
-        Ok(Self { connection })
+        Ok(Self {
+            connection,
+            baseline: false,
+        })
+    }
+
+    /// Marks this refresh as rebuilding the replica: its delta is a baseline.
+    pub fn mark_baseline(&mut self) {
+        self.baseline = true;
+    }
+
+    /// Whether this handle rebuilt the replica since it was opened.
+    #[must_use]
+    pub fn is_baseline(&self) -> bool {
+        self.baseline
+    }
+
+    /// The replica's generation; zero until something was stored.
+    pub fn generation(&self) -> Result<u64, ReplicaError> {
+        Ok(self
+            .meta(meta::GENERATION)?
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0))
+    }
+
+    pub fn set_generation(&self, generation: u64) -> Result<(), ReplicaError> {
+        self.set_meta(meta::GENERATION, Some(&generation.to_string()))
     }
 
     /// Opens an existing replica without creating or changing anything.
@@ -165,7 +205,10 @@ impl Replica {
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .ok()?;
-        (version == SCHEMA_VERSION).then_some(Self { connection })
+        (version == SCHEMA_VERSION).then_some(Self {
+            connection,
+            baseline: false,
+        })
     }
 
     pub fn meta(&self, key: &str) -> Result<Option<String>, ReplicaError> {
@@ -299,6 +342,24 @@ impl Replica {
     }
 }
 
+/// The generation stored in a file `open` is about to replace; zero when it
+/// cannot be read.
+fn previous_generation(path: &Path) -> u64 {
+    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .ok()
+        .and_then(|connection| {
+            connection
+                .query_row(
+                    "SELECT value FROM meta WHERE key = ?1",
+                    [meta::GENERATION],
+                    |row| row.get::<_, String>(0),
+                )
+                .ok()
+        })
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0)
+}
+
 /// Deletes a replica and its SQLite companions.
 pub fn remove_replica_files(path: &Path) -> Result<(), ReplicaError> {
     for suffix in ["", "-wal", "-shm"] {
@@ -407,6 +468,33 @@ mod tests {
         Replica::open(&path).unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_replaced_replica_continues_the_generation_and_is_a_baseline() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("team.sqlite");
+        let replica = Replica::open(&path).unwrap();
+        assert!(!replica.is_baseline());
+        assert_eq!(replica.generation().unwrap(), 0);
+        replica.set_generation(7).unwrap();
+        drop(replica);
+
+        // An unsupported schema version is replaced, yet its generation is readable.
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("PRAGMA user_version = 99")
+            .unwrap();
+        let replica = Replica::open(&path).unwrap();
+        assert!(replica.is_baseline());
+        assert_eq!(replica.generation().unwrap(), 8);
+
+        // A corrupt file has no readable generation; the counter restarts.
+        drop(replica);
+        fs::write(&path, b"not a database").unwrap();
+        let replica = Replica::open(&path).unwrap();
+        assert!(replica.is_baseline());
+        assert_eq!(replica.generation().unwrap(), 0);
     }
 
     #[test]

@@ -10,6 +10,7 @@ use vulcan_core::pim::contentline::Document;
 use vulcan_core::pim::ical::project;
 use vulcan_core::{PermissionGuard, VaultPaths};
 
+use super::delta::{diff, snapshot, SourceDelta};
 use super::replica::{meta, replica_path, Replica, Resource};
 use crate::integrations::{begin_route_run, validate_routes, RouteDiagnosticSeverity};
 use crate::AppError;
@@ -39,6 +40,8 @@ pub struct SourceStatus {
     pub resources: usize,
     pub events: usize,
     pub contacts: usize,
+    /// Increases with every refresh that changed something.
+    pub generation: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -60,6 +63,10 @@ pub struct RefreshReport {
     pub contacts: usize,
     pub bytes: usize,
     pub refreshed_unix_seconds: u64,
+    /// The replica's generation after this refresh.
+    pub generation: u64,
+    /// The items this refresh added, changed and removed.
+    pub delta: SourceDelta,
 }
 
 #[cfg_attr(not(feature = "web"), allow(dead_code))]
@@ -106,8 +113,10 @@ pub fn list_sources(
             resources: 0,
             events: 0,
             contacts: 0,
+            generation: 0,
         };
         if let Some(replica) = replica {
+            status.generation = replica.generation()?;
             status.refreshed_unix_seconds = seconds(replica.meta(meta::REFRESHED)?);
             status.attempted_unix_seconds = seconds(replica.meta(meta::ATTEMPTED)?);
             status.last_error = replica.meta(meta::LAST_ERROR)?;
@@ -172,10 +181,20 @@ pub fn refresh_source(
     let mut replica = Replica::open(&path)?;
     let now = unix_seconds();
     replica.set_meta(meta::ATTEMPTED, Some(&now.to_string()))?;
+    let first_load = replica.meta(meta::REFRESHED)?.is_none();
+    let before = snapshot(&replica.resources()?);
     match refresh_into(&mut replica, route, profile, env, now) {
         Ok(mut report) => {
             replica.set_meta(meta::LAST_ERROR, None)?;
             report.source = name.to_string();
+            let after = snapshot(&replica.resources()?);
+            report.delta = diff(&before, &after, first_load || replica.is_baseline());
+            let mut generation = replica.generation()?;
+            if !report.delta.is_empty() {
+                generation += 1;
+                replica.set_generation(generation)?;
+            }
+            report.generation = generation;
             Ok(report)
         }
         Err(error) => {

@@ -27,6 +27,7 @@ use vulcan_core::config::{
     IntegrationConnectorConfig, IntegrationProfileConfig, IntegrationRouteConfig,
 };
 
+use super::delta::SourceDelta;
 use super::replica::{meta, Replica, Resource};
 use super::sources::{
     count_contacts, count_events, endpoint_digest, resolve_auth, resolve_endpoint, Auth,
@@ -104,6 +105,7 @@ pub(super) fn refresh(
         && replica.meta(meta::CONNECTOR)?.as_deref() == Some(kind.connector.as_str());
     if !same_endpoint {
         // Another server, account or connector: nothing stored still applies.
+        replica.mark_baseline();
         replica.replace_all(
             &[],
             &[
@@ -174,6 +176,8 @@ pub(super) fn refresh(
         contacts,
         bytes: dav.received.get(),
         refreshed_unix_seconds: now,
+        generation: 0,
+        delta: SourceDelta::default(),
     })
 }
 
@@ -200,10 +204,14 @@ impl Sync<'_> {
             let token = self.replica.meta(meta::SYNC_TOKEN)?;
             match self.sync_collection(token.as_deref())? {
                 SyncResult::Done => return Ok(()),
-                SyncResult::InvalidToken => match self.sync_collection(None)? {
-                    SyncResult::Done => return Ok(()),
-                    SyncResult::InvalidToken | SyncResult::Unsupported => {}
-                },
+                SyncResult::InvalidToken => {
+                    // The server forgot our token: what follows is a full resync.
+                    self.replica.mark_baseline();
+                    match self.sync_collection(None)? {
+                        SyncResult::Done => return Ok(()),
+                        SyncResult::InvalidToken | SyncResult::Unsupported => {}
+                    }
+                }
                 SyncResult::Unsupported => {}
             }
         }
