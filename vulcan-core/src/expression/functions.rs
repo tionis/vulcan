@@ -799,25 +799,35 @@ fn func_link(args: &[Expr], ctx: &EvalContext) -> Result<Value, String> {
             if path.is_null() {
                 return Ok(Value::Null);
             }
-
-            let path_str = value_to_display(&path);
-            if display.is_null() {
-                Ok(Value::String(format!("[[{path_str}]]")))
-            } else {
-                Ok(Value::String(format!(
-                    "[[{path_str}|{}]]",
-                    value_to_display(&display)
-                )))
-            }
+            let display = (!display.is_null()).then(|| value_to_display(&display));
+            Ok(Value::String(link_with_display(&path, display)))
         })
     } else {
         vectorize_unary(path, &|path| {
             if path.is_null() {
                 return Ok(Value::Null);
             }
-            let path_str = value_to_display(&path);
-            Ok(Value::String(format!("[[{path_str}]]")))
+            Ok(Value::String(link_with_display(&path, None)))
         })
+    }
+}
+
+/// Builds the link `link()` returns. As in Dataview, a value that already is
+/// a link (such as `file.link`) is kept and only takes the new display text;
+/// anything else is a path.
+fn link_with_display(path: &Value, display: Option<String>) -> String {
+    if let Value::String(text) = path {
+        if let Some(mut link) = parse_wikilink(text) {
+            if display.is_some() {
+                link.display = display;
+            }
+            return rebuild_link(&link, link.embed);
+        }
+    }
+    let path = value_to_display(path);
+    match display {
+        Some(display) => format!("[[{path}|{display}]]"),
+        None => format!("[[{path}]]"),
     }
 }
 

@@ -1326,6 +1326,21 @@ mod tests {
             eval(r#"link(["A", "B"], ["Alpha", "Beta"])"#),
             serde_json::json!(["[[A|Alpha]]", "[[B|Beta]]"])
         );
+        // As in Dataview, a link passed to link() is kept and takes the
+        // display text instead of being wrapped in a second link.
+        assert_eq!(
+            eval(r#"link("[[wiki/Tasks/x]]", "Title")"#),
+            serde_json::json!("[[wiki/Tasks/x|Title]]")
+        );
+        assert_eq!(
+            eval(r#"link("[[x#Heading|Old]]", "New")"#),
+            serde_json::json!("[[x#Heading|New]]")
+        );
+        assert_eq!(eval(r#"link("[[x|Old]]")"#), serde_json::json!("[[x|Old]]"));
+        assert_eq!(
+            eval(r#"link("[[x|Old]]", null)"#),
+            serde_json::json!("[[x|Old]]")
+        );
         assert_eq!(
             eval(r#"embed(link(["A", "B"]), [true, false])"#),
             serde_json::json!(["![[A]]", "[[B]]"])
