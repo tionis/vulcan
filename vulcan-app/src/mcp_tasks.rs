@@ -52,6 +52,8 @@ pub fn task_create(
         || !args.tags.is_empty()
         || !args.blocked_by.is_empty()
         || !args.fields.is_empty()
+        || args.filename.is_some()
+        || args.body.is_some()
         || args.no_nlp;
     let kind = args.kind.unwrap_or_else(|| {
         let default_source = vulcan_core::load_vault_config(paths)
@@ -69,7 +71,7 @@ pub fn task_create(
     });
     match kind {
         McpTaskCreateKind::Inline if tasknote_only => Err(McpMethodError::tool(
-            "status, scheduled, contexts, projects, tags, blocked_by, fields, and no_nlp make a TaskNotes task; drop them or use kind `tasknote`",
+            "status, scheduled, contexts, projects, tags, blocked_by, fields, filename, body, and no_nlp make a TaskNotes task; drop them or use kind `tasknote`",
         )),
         McpTaskCreateKind::Inline => {
             task_create_inline(paths, guard, profile_name, args)
@@ -141,6 +143,8 @@ fn task_create_tasknote(
         reminders: Vec::new(),
         blocked_by: args.blocked_by,
         fields,
+        file: args.filename,
+        body: args.body,
         dry_run: true,
     };
     if !args.dry_run {
@@ -571,6 +575,53 @@ mod tests {
         assert_eq!(fs::read_to_string(&task_path).unwrap(), written);
         task_reminder_remove(&paths, &writable, "unrestricted", remove_args(false)).unwrap();
         assert!(!fs::read_to_string(&task_path).unwrap().contains(&id));
+    }
+
+    #[test]
+    fn task_create_names_the_task_file_and_writes_its_body() {
+        let temporary = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(temporary.path());
+        initialize_vulcan_dir(&paths).unwrap();
+        let writable = ProfilePermissionGuard::new(
+            &paths,
+            resolve_permission_profile(&paths, Some("unrestricted")).unwrap(),
+        );
+        let create = |args: serde_json::Value| {
+            task_create(
+                &paths,
+                &writable,
+                "unrestricted",
+                serde_json::from_value(args).unwrap(),
+            )
+        };
+        // filename and body alone make a TaskNotes task.
+        let created = create(json!({
+            "text": "phoenix: still running?",
+            "filename": "phoenix-check",
+            "body": "Check the unit.",
+            "no_commit": true,
+        }))
+        .unwrap();
+        let McpTaskCreateReport::Tasknote(created) = created else {
+            panic!("filename makes a TaskNotes task");
+        };
+        assert_eq!(created.path, "TaskNotes/Tasks/phoenix-check.md");
+        let source = fs::read_to_string(temporary.path().join(&created.path)).unwrap();
+        assert!(
+            source.contains("title: 'phoenix: still running?'"),
+            "{source}"
+        );
+        assert!(source.trim_end().ends_with("Check the unit."), "{source}");
+
+        let again = create(json!({"text": "Again", "filename": "phoenix-check"})).unwrap_err();
+        assert!(format!("{again:?}").contains("already exists"), "{again:?}");
+        let escape = create(json!({"text": "Out", "filename": "../Out"})).unwrap_err();
+        assert!(format!("{escape:?}").contains("file name"), "{escape:?}");
+        let inline = create(json!({"text": "x", "kind": "inline", "body": "b"})).unwrap_err();
+        assert!(
+            format!("{inline:?}").contains("TaskNotes task"),
+            "{inline:?}"
+        );
     }
 
     #[test]

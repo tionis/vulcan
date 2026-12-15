@@ -65,6 +65,11 @@ pub struct TaskAddRequest {
     pub blocked_by: Vec<String>,
     /// Further fields, custom ones included; they win over the fields above.
     pub fields: Vec<super::TaskFieldAssignment>,
+    /// The new note's file name in the tasks folder, with or without `.md`,
+    /// in place of the one `tasknotes.filename_format` gives.
+    pub file: Option<String>,
+    /// Markdown written below the frontmatter (after a template's body).
+    pub body: Option<String>,
     pub dry_run: bool,
 }
 

@@ -897,6 +897,10 @@
             },
             "type": "array"
           },
+          "body": {
+            "description": "Markdown written below the frontmatter in the same change (tasknote only).",
+            "type": "string"
+          },
           "changeset": {
             "description": "Work in this changeset (an id from `changeset_begin`) instead of the vault.",
             "type": "string"
@@ -921,6 +925,10 @@
             "additionalProperties": true,
             "description": "Further frontmatter fields, custom ones included, as JSON values (`{\"owner\": \"agent\", \"needs\": [\"approval\"]}`); they win over the arguments above (tasknote only).",
             "type": "object"
+          },
+          "filename": {
+            "description": "File name for the new task note in the tasks folder, such as `phoenix-check` (`.md` is added), instead of one made from the title by `tasknotes.filename_format`. No folders or `..`; an existing file is refused (tasknote only).",
+            "type": "string"
           },
           "kind": {
             "description": "`tasknote` makes a TaskNotes note; `inline` adds a checkbox line to `note` or the inbox. Default: `tasknote` when a TaskNotes-only argument is given or `tasks.default_source` is `tasknotes`, else `inline`.",

@@ -498,6 +498,13 @@ pub fn task_create_input_schema() -> Value {
                 ),
             ),
             (
+                "filename",
+                schema_string("File name for the new task note in the tasks folder, such as `phoenix-check` (`.md` is added), instead of one made from the title by `tasknotes.filename_format`. No folders or `..`; an existing file is refused (tasknote only)."),
+            ),
+            (
+                "body",
+                schema_string("Markdown written below the frontmatter in the same change (tasknote only)."),
+            ),            (
                 "no_nlp",
                 schema_boolean("Use `text` as the title without natural-language parsing (tasknote only)."),
             ),

@@ -85,11 +85,22 @@ pub(crate) fn handle_tasks_command(
             reminders,
             blocked_by,
             fields,
+            filename,
+            body,
             dry_run,
             no_commit,
         } => {
             let auto_commit = AutoCommitPolicy::for_mutation(paths, *no_commit);
             warn_auto_commit_if_needed(&auto_commit, cli.verbosity());
+            let body = match body.as_deref() {
+                Some("-") => {
+                    let mut text = String::new();
+                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+                        .map_err(CliError::operation)?;
+                    Some(text)
+                }
+                other => other.map(ToOwned::to_owned),
+            };
             let fields = fields
                 .iter()
                 .map(|pair| TaskFieldAssignment::parse_cli_pair(pair))
@@ -111,6 +122,8 @@ pub(crate) fn handle_tasks_command(
                 reminders,
                 blocked_by,
                 fields,
+                filename.as_deref(),
+                body,
                 *dry_run,
             )?;
             if !*dry_run {
@@ -635,6 +648,8 @@ fn run_tasks_add_command(
     reminders: &[String],
     blocked_by: &[String],
     fields: Vec<TaskFieldAssignment>,
+    filename: Option<&str>,
+    body: Option<String>,
     dry_run: bool,
 ) -> Result<TaskAddReport, CliError> {
     let report = apply_task_add_with_guard(
@@ -653,6 +668,8 @@ fn run_tasks_add_command(
             reminders: reminders.to_vec(),
             blocked_by: blocked_by.to_vec(),
             fields,
+            file: filename.map(ToOwned::to_owned),
+            body,
             dry_run,
         },
         Some(guard),

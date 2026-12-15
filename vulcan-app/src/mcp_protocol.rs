@@ -642,6 +642,12 @@ pub struct McpTaskCreateArgs {
     pub blocked_by: Vec<String>,
     #[serde(default)]
     pub fields: serde_json::Map<String, serde_json::Value>,
+    /// The task note's file name in the tasks folder.
+    #[serde(default)]
+    pub filename: Option<String>,
+    /// Markdown for the task note below its frontmatter.
+    #[serde(default)]
+    pub body: Option<String>,
     #[serde(default)]
     pub no_nlp: bool,
     #[serde(default)]

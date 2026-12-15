@@ -7242,6 +7242,19 @@ pub enum TasksCommand {
             help = "Further frontmatter field, custom ones included, with a YAML value (owner=agent, needs=[shell]); repeat for several"
         )]
         fields: Vec<String>,
+        #[arg(
+            long,
+            value_name = "NAME",
+            help = "File name for the new task note in the tasks folder, such as phoenix-check (.md is added), instead of one made from the title; no folders or `..`, and an existing file is refused"
+        )]
+        filename: Option<String>,
+        #[arg(
+            long,
+            value_name = "TEXT",
+            allow_hyphen_values = true,
+            help = "Markdown written below the frontmatter in the same change; `-` reads it from standard input"
+        )]
+        body: Option<String>,
         #[arg(long, help = "Report the planned task file without writing it")]
         dry_run: bool,
         #[arg(long, help = "Skip auto-commit even when enabled in config")]

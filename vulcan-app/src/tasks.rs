@@ -910,7 +910,10 @@ pub fn apply_task_add_with_guard(
     extra_fields.extend(request.fields.iter().cloned());
     let extra_fields = fields::validate_task_fields(&config, &extra_fields)?;
 
-    let relative_path = new_tasknote_path(paths, &config.tasknotes, &title, jiff::Zoned::now());
+    let relative_path = match request.file.as_deref() {
+        Some(file) => named_tasknote_path(&config.tasknotes, file)?,
+        None => new_tasknote_path(paths, &config.tasknotes, &title, jiff::Zoned::now()),
+    };
     let absolute_path = paths.vault_root().join(&relative_path);
     if let Some(guard) = guard {
         guard
@@ -1052,10 +1055,28 @@ pub fn apply_task_add_with_guard(
         )?,
         None => (None, String::new()),
     };
+    let body = match request.body.as_deref() {
+        Some(body) if !body.trim().is_empty() => {
+            let mut combined = template_body.clone();
+            if !combined.is_empty() && !combined.ends_with("\n\n") {
+                combined.push_str(if combined.ends_with('\n') {
+                    "\n"
+                } else {
+                    "\n\n"
+                });
+            }
+            combined.push_str(body);
+            if !combined.ends_with('\n') {
+                combined.push('\n');
+            }
+            combined
+        }
+        _ => template_body,
+    };
     let merged_frontmatter =
         merge_template_frontmatter(Some(frontmatter), template_frontmatter).unwrap_or_default();
-    let rendered = render_note_from_parts(Some(&merged_frontmatter), &template_body)
-        .map_err(AppError::operation)?;
+    let rendered =
+        render_note_from_parts(Some(&merged_frontmatter), &body).map_err(AppError::operation)?;
     let frontmatter_json = tasknote_frontmatter_json(&merged_frontmatter);
 
     let routed = route_task_note_write(
@@ -1096,7 +1117,7 @@ pub fn apply_task_add_with_guard(
         recurrence,
         template: request.template.clone(),
         frontmatter: frontmatter_json,
-        body: template_body,
+        body,
         parsed_input,
         changed_paths: vec![relative_path],
     })
@@ -7374,6 +7395,36 @@ fn first_completed_tasknote_status(config: &VaultConfig) -> String {
 /// configured `TaskNotes` filename format. Title names keep the existing
 /// "destination task already exists" check; zettel and timestamp names move
 /// one second forward until the name is free, as `TaskNotes` does.
+/// The path of a new task note the caller named: `file` in the tasks folder,
+/// with `.md` added unless it ends in it. A name is one file name, never a
+/// path, so separators and `..` are refused.
+fn named_tasknote_path(
+    config: &vulcan_core::TaskNotesConfig,
+    file: &str,
+) -> Result<String, AppError> {
+    let name = file.trim();
+    let stem = name.strip_suffix(".md").unwrap_or(name).trim();
+    if stem.is_empty() {
+        return Err(AppError::operation("the task's file name is empty"));
+    }
+    if stem.contains(['/', '\\']) || stem.contains("..") || stem.starts_with('.') {
+        return Err(AppError::operation(format!(
+            "the task's file name `{name}` must be a plain file name: no folders, `..`, or leading `.`"
+        )));
+    }
+    if stem.chars().any(char::is_control) {
+        return Err(AppError::operation(
+            "the task's file name contains a control character",
+        ));
+    }
+    let folder = config.tasks_folder.trim_end_matches('/');
+    Ok(if folder.is_empty() {
+        format!("{stem}.md")
+    } else {
+        format!("{folder}/{stem}.md")
+    })
+}
+
 fn new_tasknote_path(
     paths: &VaultPaths,
     config: &vulcan_core::TaskNotesConfig,

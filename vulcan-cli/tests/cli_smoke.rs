@@ -15792,6 +15792,82 @@ fn tasks_set_json_output_updates_tasknote_frontmatter_and_rescans() {
 }
 
 #[test]
+fn tasks_add_names_the_file_and_reads_the_body_from_stdin_in_one_commit() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    copy_fixture_vault("tasknotes", &vault_root);
+    init_git_repo(&vault_root);
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir");
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        "[git]\nauto_commit = true\n",
+    )
+    .expect("config should write");
+    commit_all(&vault_root, "initial");
+    run_scan(&vault_root);
+    let vault = vault_root
+        .to_str()
+        .expect("vault path should be valid utf-8");
+    let commits = || {
+        let output = std::process::Command::new("git")
+            .args(["rev-list", "--count", "HEAD"])
+            .current_dir(&vault_root)
+            .output()
+            .expect("git should run");
+        String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse::<u32>()
+            .unwrap()
+    };
+    let before = commits();
+
+    let assert = Command::cargo_bin("vulcan")
+        .expect("binary should build")
+        .args([
+            "--root",
+            vault,
+            "--output",
+            "json",
+            "tasks",
+            "add",
+            "phoenix: still running?",
+            "--no-nlp",
+            "--filename",
+            "phoenix-check",
+            "--body",
+            "-",
+        ])
+        .write_stdin("Check the unit.\n")
+        .assert()
+        .success();
+    let json = parse_stdout_json(&assert);
+    let path = json["path"].as_str().expect("path");
+    assert!(path.ends_with("/phoenix-check.md"), "{json}");
+    let source = fs::read_to_string(vault_root.join(path)).expect("task should exist");
+    assert!(
+        source.contains("title: 'phoenix: still running?'"),
+        "{source}"
+    );
+    assert!(source.ends_with("Check the unit.\n"), "{source}");
+    assert_eq!(commits(), before + 1, "the note and its body in one commit");
+
+    Command::cargo_bin("vulcan")
+        .expect("binary should build")
+        .args([
+            "--root",
+            vault,
+            "tasks",
+            "add",
+            "Again",
+            "--filename",
+            "phoenix-check",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("already exists"));
+}
+
+#[test]
 fn tasks_set_writes_several_fields_in_one_commit() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
     let vault_root = temp_dir.path().join("vault");

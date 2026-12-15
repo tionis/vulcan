@@ -1023,6 +1023,8 @@ fn create_task(vault: &ChatVault<'_>, text: &str) -> Result<ChatReply, AppError>
                         reminders: Vec::new(),
                         blocked_by: Vec::new(),
                         fields: Vec::new(),
+                        file: None,
+                        body: None,
                         dry_run: false,
                     },
                     Some(vault.guard),

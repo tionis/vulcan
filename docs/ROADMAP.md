@@ -2221,6 +2221,9 @@ Requested 2026-12-15 by Grimoire's Task System (one TaskNotes note per cross-pro
 - [x] MCP `task_set`: several fields of one TaskNotes task in one write and one commit, with `expected_hash`; it returns the new `content_hash` and rechecks the resolved path against the connection's write grant, so a profile limited to the tasks folder can use it
 - [x] MCP `task_create` creates a TaskNotes task with `status`, `projects`, `blocked_by`, and custom `fields` (`kind` chooses between a TaskNotes note and an inline checkbox)
 - [x] `tasks list --filter` takes Dataview's `and`/`or` as well as `&&`/`||`; document that a missing value compares below every date there, as in Dataview
+- [x] An explicit file name for new task notes: `tasks add --filename <name>` and MCP `task_create` `filename`, put in `tasknotes.tasks_folder` with `.md` added; path separators, `..`, a leading `.`, and an existing file are refused
+- [x] Body text on creation: `tasks add --body <text>` (`-` reads standard input) and MCP `task_create` `body`, written below the frontmatter (after a template's body) in the same change and commit
+- [x] Dataview compatibility found while moving Grimoire's TODO into task notes: `link(file.link, title)` keeps the link and sets its display (it was wrapped in a second link), and an alias after `AS` that spells a keyword (`AS Task`) keeps its case
 - [ ] Commit messages that name the MCP grant or permission profile (a `{profile}` or `{grant}` placeholder in `git.message`), so a scheduled agent's commits can be told apart. Open design point: under `strategy = "batched"`, which synced MCP vaults use, one commit gathers many writes, so the batch must record who wrote what (or batch per grant) for the name to mean anything. Until then a scheduled agent can be told apart by a dedicated permission profile, which the MCP request log records per call.
 
 ### 9.16 Periodic notes (daily, weekly, monthly)

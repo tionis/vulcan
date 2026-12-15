@@ -1054,6 +1054,8 @@ fn guarded_task_add_uses_readable_template_without_hidden_shadowing() {
         reminders: Vec::new(),
         blocked_by: Vec::new(),
         fields: Vec::new(),
+        file: None,
+        body: None,
         dry_run: true,
     };
     let report = super::apply_task_add_with_guard(&paths, &request, Some(&guard)).unwrap();
@@ -1091,6 +1093,8 @@ fn task_add_template_dry_run_cannot_create_side_notes() {
         reminders: Vec::new(),
         blocked_by: Vec::new(),
         fields: Vec::new(),
+        file: None,
+        body: None,
         dry_run: true,
     };
     let _ = apply_task_add(&paths, &request);
@@ -2099,6 +2103,8 @@ fn apply_task_add_creates_tasknote_from_natural_language_input() {
             reminders: Vec::new(),
             blocked_by: Vec::new(),
             fields: Vec::new(),
+            file: None,
+            body: None,
             dry_run: false,
         },
     )
@@ -2193,6 +2199,8 @@ fn task_add_refuses_a_destination_created_while_waiting_for_the_vault_lock() {
                 reminders: Vec::new(),
                 blocked_by: Vec::new(),
                 fields: Vec::new(),
+                file: None,
+                body: None,
                 dry_run: false,
             },
         );
@@ -2238,6 +2246,8 @@ fn apply_task_add_dry_run_reports_changed_path() {
             reminders: Vec::new(),
             blocked_by: Vec::new(),
             fields: Vec::new(),
+            file: None,
+            body: None,
             dry_run: true,
         },
     )
@@ -2967,6 +2977,8 @@ fn managed_task_add_uses_create_journal() {
             reminders: Vec::new(),
             blocked_by: Vec::new(),
             fields: Vec::new(),
+            file: None,
+            body: None,
             dry_run: false,
         },
     )
@@ -4269,6 +4281,8 @@ fn task_add_uses_the_tasknotes_zettel_filename_setting() {
             reminders: Vec::new(),
             blocked_by: Vec::new(),
             fields: Vec::new(),
+            file: None,
+            body: None,
             dry_run: false,
         },
     )
@@ -4340,6 +4354,8 @@ fn tasknote_metadata_timestamps_use_local_offsets() {
             reminders: Vec::new(),
             blocked_by: Vec::new(),
             fields: Vec::new(),
+            file: None,
+            body: None,
             dry_run: false,
         },
     )
@@ -4799,6 +4815,8 @@ fn task_add_writes_blockers_and_custom_fields_in_the_new_note() {
                 TaskFieldAssignment::from_cli("needs", "[shell, approval]"),
                 TaskFieldAssignment::from_cli("review", "2026-12-31"),
             ],
+            file: None,
+            body: None,
             dry_run: false,
         },
     )
@@ -4826,6 +4844,8 @@ fn task_add_writes_blockers_and_custom_fields_in_the_new_note() {
             reminders: Vec::new(),
             blocked_by: Vec::new(),
             fields: vec![TaskFieldAssignment::from_cli("due", "not a date at all")],
+            file: None,
+            body: None,
             dry_run: false,
         },
     )
@@ -4949,4 +4969,81 @@ fn tasks_list_filter_takes_dataview_and_or_and_compares_missing_values_low() {
         titles(r#"owner = "agent" and review <= date("2026-12-31")"#),
         ["a", "b"]
     );
+}
+
+fn named_task_request(text: &str, file: Option<&str>, body: Option<&str>) -> TaskAddRequest {
+    TaskAddRequest {
+        text: text.to_string(),
+        no_nlp: true,
+        status: None,
+        priority: None,
+        due: None,
+        scheduled: None,
+        contexts: Vec::new(),
+        projects: Vec::new(),
+        tags: Vec::new(),
+        template: None,
+        reminders: Vec::new(),
+        blocked_by: Vec::new(),
+        fields: Vec::new(),
+        file: file.map(ToOwned::to_owned),
+        body: body.map(ToOwned::to_owned),
+        dry_run: false,
+    }
+}
+
+#[test]
+fn task_add_takes_a_file_name_and_a_body() {
+    let temp_dir = tempdir().expect("temp dir");
+    let paths = VaultPaths::new(temp_dir.path());
+    initialize_vulcan_dir(&paths).expect("init should succeed");
+    let report = apply_task_add(
+        &paths,
+        &named_task_request(
+            "phoenix: still running?",
+            Some("phoenix-check"),
+            Some("Check the unit.\n\n- [ ] look at the logs"),
+        ),
+    )
+    .expect("task add");
+    assert_eq!(report.path, "TaskNotes/Tasks/phoenix-check.md");
+    assert_eq!(report.title, "phoenix: still running?");
+    let source = fs::read_to_string(temp_dir.path().join(&report.path)).unwrap();
+    assert!(
+        source.contains("title: 'phoenix: still running?'"),
+        "{source}"
+    );
+    assert!(
+        source.ends_with("---\nCheck the unit.\n\n- [ ] look at the logs\n")
+            || source.ends_with("---\n\nCheck the unit.\n\n- [ ] look at the logs\n"),
+        "{source}"
+    );
+
+    // `.md` may be given; an existing file is refused, not overwritten.
+    let existing = apply_task_add(
+        &paths,
+        &named_task_request("Other", Some("phoenix-check.md"), None),
+    )
+    .unwrap_err();
+    assert!(
+        existing.to_string().contains("already exists"),
+        "{existing}"
+    );
+
+    for name in [
+        "../escape",
+        "sub/task",
+        "sub\\task",
+        "..",
+        ".hidden",
+        " ",
+        ".md",
+    ] {
+        let refused =
+            apply_task_add(&paths, &named_task_request("Other", Some(name), None)).unwrap_err();
+        assert!(
+            refused.to_string().contains("file name"),
+            "{name}: {refused}"
+        );
+    }
 }

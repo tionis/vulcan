@@ -2028,6 +2028,28 @@
                 ]
               },
               {
+                "help": "File name for the new task note in the tasks folder, such as phoenix-check (.md is added), instead of one made from the title; no folders or `..`, and an existing file is refused",
+                "id": "filename",
+                "long": "filename",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "Markdown written below the frontmatter in the same change; `-` reads it from standard input",
+                "id": "body",
+                "long": "body",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "TEXT"
+                ]
+              },
+              {
                 "help": "Report the planned task file without writing it",
                 "id": "dry_run",
                 "long": "dry-run",
