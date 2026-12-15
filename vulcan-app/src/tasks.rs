@@ -3569,12 +3569,20 @@ fn build_tasks_list_dql_filter(
     layout_source: &str,
     scope: TaskReadScope<'_>,
 ) -> Result<TasksQueryResult, AppError> {
-    let expression_source = tasks_dql_filter_expression(config, filter);
-    let expression = parse_expression(&expression_source).map_err(|expression_error| {
-        AppError::operation(format!(
-            "failed to parse filter as Tasks DSL ({tasks_error}); failed to parse as Dataview expression ({expression_error})"
-        ))
-    })?;
+    // `&&`/`||` read as the shared expression language; Dataview's `and`/`or`
+    // (in any case) read as a DQL clause does.
+    let expression = parse_expression(&tasks_dql_filter_expression(config, filter, "&&"))
+        .or_else(|expression_error| {
+            vulcan_core::dql::parse_dql_expression(&tasks_dql_filter_expression(
+                config, filter, "and",
+            ))
+            .map_err(|_| expression_error)
+        })
+        .map_err(|expression_error| {
+            AppError::operation(format!(
+                "failed to parse filter as Tasks DSL ({tasks_error}); failed to parse as Dataview expression ({expression_error})"
+            ))
+        })?;
 
     let base_source = tasks_query_source(config, prefilter_source, false);
     parse_tasks_query(&base_source).map_err(AppError::operation)?;
@@ -3723,7 +3731,11 @@ fn join_tasks_query_sections<'a>(sections: impl IntoIterator<Item = Option<&'a s
         .join("\n")
 }
 
-fn tasks_dql_filter_expression(config: &vulcan_core::config::TasksConfig, filter: &str) -> String {
+fn tasks_dql_filter_expression(
+    config: &vulcan_core::config::TasksConfig,
+    filter: &str,
+    and: &str,
+) -> String {
     let mut clauses = Vec::new();
     if let Some(tag) = config
         .global_filter
@@ -3735,7 +3747,7 @@ fn tasks_dql_filter_expression(config: &vulcan_core::config::TasksConfig, filter
         clauses.push(format!("contains(tags, {quoted})"));
     }
     clauses.push(format!("({})", filter.trim()));
-    clauses.join(" && ")
+    clauses.join(&format!(" {and} "))
 }
 
 fn task_dependency_key(task: &Value) -> Option<String> {

@@ -866,7 +866,8 @@ Examples:
 const TASKS_COMMAND_AFTER_HELP: &str = "\
 Notes:
   `tasks query` uses the Tasks DSL.
-  `tasks list --filter` accepts either the Tasks DSL or a Dataview expression.
+  `tasks list --filter` accepts either the Tasks DSL or a Dataview expression (`and`/`or` or `&&`/`||`).
+  As in Dataview, a missing field compares below every value: write `review != null and review <= date(\"2026-12-31\")`.
   `tasks list --source tasknotes` limits results to file-backed TaskNotes; `inline` keeps embedded checklist tasks only.
   `tasks list` excludes archived TaskNotes by default; pass `--include-archived` to include them.
   `tasks list` defaults `--source` from `[tasks] default_source` in `.vulcan/config.toml`.

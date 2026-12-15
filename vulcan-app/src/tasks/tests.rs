@@ -4893,3 +4893,60 @@ fn blocked_by_links_still_resolve_after_the_blocker_is_archived() {
     }
     assert_eq!(graph.edges.len(), 2, "{:?}", graph.edges);
 }
+
+#[test]
+fn tasks_list_filter_takes_dataview_and_or_and_compares_missing_values_low() {
+    let temp_dir = tempdir().expect("temp dir");
+    let paths = VaultPaths::new(temp_dir.path());
+    initialize_vulcan_dir(&paths).expect("init should succeed");
+    let config = load_vault_config(&paths).config;
+    let folder = &config.tasknotes.tasks_folder;
+    for (name, owner, review) in [
+        ("a", "agent", Some("2026-12-20")),
+        ("b", "agent", None),
+        ("c", "eric", Some("2026-12-20")),
+    ] {
+        let mut fields = vec![("owner", YamlValue::String(owner.to_string()))];
+        if let Some(review) = review {
+            fields.push(("review", YamlValue::String(review.to_string())));
+        }
+        seed_tasknote(
+            &paths,
+            &config,
+            &format!("{folder}/{name}.md"),
+            name,
+            "open",
+            &fields,
+            "",
+        )
+        .expect("seed task");
+    }
+    scan_vault_with_progress(&paths, ScanMode::Full, |_| {}).expect("scan");
+    let titles = |filter: &str| {
+        let report = build_tasks_list_report(
+            &paths,
+            &TaskListRequest {
+                filter: Some(filter.to_string()),
+                source: Some(vulcan_core::config::TasksDefaultSource::Tasknotes),
+                ..TaskListRequest::default()
+            },
+        )
+        .unwrap_or_else(|error| panic!("{filter}: {error}"));
+        let mut titles = report
+            .tasks
+            .iter()
+            .map(|task| task["title"].as_str().unwrap_or_default().to_string())
+            .collect::<Vec<_>>();
+        titles.sort();
+        titles
+    };
+    assert_eq!(titles(r#"owner = "agent" && review != null"#), ["a"]);
+    assert_eq!(titles(r#"owner = "agent" and review != null"#), ["a"]);
+    assert_eq!(titles(r#"owner = "agent" AND review != null"#), ["a"]);
+    assert_eq!(titles(r#"owner = "eric" or review = null"#), ["b", "c"]);
+    // As in Dataview, a missing value compares below every date.
+    assert_eq!(
+        titles(r#"owner = "agent" and review <= date("2026-12-31")"#),
+        ["a", "b"]
+    );
+}

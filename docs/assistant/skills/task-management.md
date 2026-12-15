@@ -1,7 +1,7 @@
 ---
 name: task-management
 description: Query task state across notes and periodic workflows.
-version: 32
+version: 33
 tools:
   - tasks_query
   - query
@@ -30,6 +30,7 @@ Use this skill when the task depends on extracting, filtering, reviewing, or upd
 - Reach for `tasks create`, `tasks complete`, `tasks next`, or `tasks blocked` when the workflow is task-specific.
 - `tasks add` and `tasks create` name new task notes with the vault's TaskNotes filename format (`tasknotes.filename_format`: `title`, `zettel`, or `timestamp`, read from TaskNotes' own settings), so take the created path from the command output instead of deriving it from the title. The title is always written to frontmatter.
 - `tasks blocked` and `tasks graph` resolve TaskNotes `blockedBy` links by path or unique basename, ignoring aliases; a done blocker no longer blocks, and an `unresolved` blocker names a missing, ambiguous, or unreadable task note.
+- `tasks list --filter` takes a Tasks DSL query or a Dataview expression over task fields, custom ones included (`owner = "agent" and status != "done"`; `and`/`or` and `&&`/`||` both work). As in Dataview, a missing field compares below every value, so `review <= date("2026-12-31")` also matches tasks without `review`: write `review != null and review <= date("2026-12-31")`. Add `--source tasknotes` to leave inline checkbox tasks out.
 - Change TaskNotes fields with `tasks set <task> <property> <value> [<property> <value> ...]`: every pair is written in one change and one auto-commit, so set all the fields of one step together. Values are YAML (`null` removes a field, `[shell, approval]` is a list); a lone `[[wikilink]]` stays a string. Values are checked before anything is written: `status` and `priority` must be configured values, `due`, `scheduled`, and user fields of type date must be dates (`tomorrow` resolves to one), list fields (`projects`, `contexts`, `blockedBy`, list user fields) take a list or a single value, and `tasknotes.user_fields` keep their declared type. Undeclared custom fields (`owner`, `review`) take any value.
 - Create a TaskNotes task with its whole frontmatter in one commit: `tasks add <title> --status <s> --project '[[Page]]' --blocked-by '[[other-task]]' --field owner=agent --field 'needs=[shell]'`, rather than `tasks add` followed by several `tasks set` runs.
 - Combine task views with daily note review when date-based workflows matter.
