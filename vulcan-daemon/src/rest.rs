@@ -1739,6 +1739,7 @@ mod tests {
                 temporary.path().join("rest-state"),
             ))),
             route_triggers: Arc::default(),
+            source_triggers: Arc::default(),
             live_sessions: Arc::default(),
         };
         Served {
@@ -3043,6 +3044,66 @@ mod tests {
             std::fs::read_to_string(projects.join("Private/Diary.md")).unwrap(),
             "---\nhedgedoc: plan\n---\n"
         );
+    }
+
+    #[cfg(feature = "web")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn signed_webhooks_trigger_the_source_watcher_for_calendar_sources() {
+        let served = served();
+        let secret_variable = "VULCAN_TEST_SOURCE_WEBHOOK_SECRET";
+        std::env::set_var(secret_variable, "source-secret");
+        std::fs::write(
+            served
+                .temporary
+                .path()
+                .join("notes")
+                .join(".vulcan/config.toml"),
+            format!(
+                r#"
+[integrations.profiles.team]
+connector = "caldav"
+url = "https://dav.invalid/"
+
+[integrations.routes.team]
+connector = "caldav"
+profile = "team"
+direction = "pull"
+authority = "remote"
+webhook_secret_env = "{secret_variable}"
+"#
+            ),
+        )
+        .unwrap();
+        let body: &'static [u8] = br#"{"event":"changed"}"#;
+        let post = |signature: Option<String>, route: &str| {
+            let mut request = HttpRequest::builder()
+                .method(Method::POST)
+                .uri(format!("/notes/integrations/routes/{route}/webhook"));
+            if let Some(signature) = signature {
+                request = request.header("Outline-Signature", signature);
+            }
+            crate::http::companion_router(served.state.clone())
+                .oneshot(request.body(Body::from(body)).unwrap())
+        };
+
+        // An unsigned or wrongly signed request starts nothing.
+        for signature in [None, Some(webhook_signature(b"wrong", body))] {
+            let response = post(signature, "team").await.unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+        assert!(served.state.source_triggers.drain().is_empty());
+
+        // A signed one asks the watcher to refresh the source; no route run
+        // is started.
+        let response = post(Some(webhook_signature(b"source-secret", body)), "team")
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        assert_eq!(
+            served.state.source_triggers.drain(),
+            std::collections::BTreeSet::from(["notes/team".to_string()])
+        );
+        assert!(!served.state.route_triggers.is_running("notes", "team"));
     }
 
     #[cfg(feature = "web")]

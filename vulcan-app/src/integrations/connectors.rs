@@ -114,6 +114,8 @@ pub enum RouteField {
     MaxDocuments,
     MaxContentBytes,
     MaxAgeSeconds,
+    PollMinSeconds,
+    PollMaxSeconds,
     MaxAttachments,
     MaxAttachmentBytes,
     MaxTotalAttachmentBytes,
@@ -138,6 +140,8 @@ impl RouteField {
         Self::MaxDocuments,
         Self::MaxContentBytes,
         Self::MaxAgeSeconds,
+        Self::PollMinSeconds,
+        Self::PollMaxSeconds,
         Self::MaxAttachments,
         Self::MaxAttachmentBytes,
         Self::MaxTotalAttachmentBytes,
@@ -163,6 +167,8 @@ impl RouteField {
             Self::MaxDocuments => "max_documents",
             Self::MaxContentBytes => "max_content_bytes",
             Self::MaxAgeSeconds => "max_age_seconds",
+            Self::PollMinSeconds => "poll_min_seconds",
+            Self::PollMaxSeconds => "poll_max_seconds",
             Self::MaxAttachments => "max_attachments",
             Self::MaxAttachmentBytes => "max_attachment_bytes",
             Self::MaxTotalAttachmentBytes => "max_total_attachment_bytes",
@@ -192,6 +198,8 @@ impl RouteField {
             Self::MaxDocuments => route.max_documents.is_some(),
             Self::MaxContentBytes => route.max_content_bytes.is_some(),
             Self::MaxAgeSeconds => route.max_age_seconds.is_some(),
+            Self::PollMinSeconds => route.poll_min_seconds.is_some(),
+            Self::PollMaxSeconds => route.poll_max_seconds.is_some(),
             Self::MaxAttachments => route.max_attachments.is_some(),
             Self::MaxAttachmentBytes => route.max_attachment_bytes.is_some(),
             Self::MaxTotalAttachmentBytes => route.max_total_attachment_bytes.is_some(),
@@ -287,6 +295,8 @@ const REFERENCE_FIELDS: &[RouteField] = &[
     RouteField::MaxDocuments,
     RouteField::MaxContentBytes,
     RouteField::MaxAgeSeconds,
+    RouteField::PollMinSeconds,
+    RouteField::PollMaxSeconds,
 ];
 
 const FOLDER_MODES: &[RouteMode] = &[
@@ -791,6 +801,8 @@ mod tests {
             max_documents = 1
             max_content_bytes = 1
             max_age_seconds = 1
+            poll_min_seconds = 1
+            poll_max_seconds = 1
             max_attachments = 1
             max_attachment_bytes = 1
             max_total_attachment_bytes = 1

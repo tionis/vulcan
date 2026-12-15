@@ -479,8 +479,8 @@ sources = { read = "all", write = ["personal", "shopping"], operations = { perso
 
 ### Source watcher
 
-- Lives in `vulcan-daemon` as one tokio task per enabled source route of each hosted vault.
-  Refreshes run in `spawn_blocking` through the same route lock as `integration run`, so CLI and
+- Lives in `vulcan-daemon` as the `worker.source-watcher` service: one adaptive schedule per enabled source route of each hosted vault, one thread per running refresh (the daemon's workers are threads, not tokio tasks; changed from the original plan for that reason).
+  Refreshes run through the same route lock as `integration run`, so CLI and
   daemon never refresh one replica at once. Triggers within 2 seconds of each other share one
   refresh.
 - Adaptive polling reuses `vulcan-daemon/src/adaptive_poll.rs`: after a change or a local write

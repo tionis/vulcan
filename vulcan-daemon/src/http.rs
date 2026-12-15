@@ -64,6 +64,9 @@ pub struct CompanionHttpState {
     pub idempotency: Option<Arc<crate::rest_idempotency::IdempotencyStore>>,
     /// Integration route runs started over REST or by webhooks.
     pub route_triggers: Arc<crate::rest_integrations::RouteTriggers>,
+    /// Refresh requests for calendar and contact sources, which the source
+    /// watcher serves (signed webhooks).
+    pub source_triggers: Arc<crate::source_watcher::SourceTriggers>,
     /// Live HedgeDoc sessions this daemon holds.
     pub live_sessions: Arc<crate::rest_hedgedoc::LiveSessions>,
 }
@@ -1050,6 +1053,7 @@ mod tests {
             write_gate: None,
             idempotency: None,
             route_triggers: Arc::default(),
+            source_triggers: Arc::default(),
             live_sessions: Arc::default(),
         };
         (temporary, state)

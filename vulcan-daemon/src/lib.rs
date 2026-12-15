@@ -74,6 +74,7 @@ pub mod scan_runtime;
 pub mod scheduler;
 pub mod service;
 pub mod shutdown;
+pub mod source_watcher;
 pub mod status;
 pub mod supervisor;
 pub mod sync;

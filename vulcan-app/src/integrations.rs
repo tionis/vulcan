@@ -851,6 +851,28 @@ fn validate_reference_route(
             );
         }
     }
+    for (field, seconds) in [
+        ("poll_min_seconds", route.poll_min_seconds),
+        ("poll_max_seconds", route.poll_max_seconds),
+    ] {
+        if seconds == Some(0) {
+            error(
+                diagnostics,
+                name,
+                field,
+                "polling intervals must be greater than zero",
+            );
+        }
+    }
+    let (poll_min, poll_max) = crate::pim::sources::route_poll_bounds_seconds(route);
+    if route.poll_min_seconds.is_some() && route.poll_max_seconds.is_some() && poll_min > poll_max {
+        error(
+            diagnostics,
+            name,
+            "poll_min_seconds",
+            "`poll_min_seconds` must not exceed `poll_max_seconds`",
+        );
+    }
     if let Some(schedule) = route.schedule.as_deref() {
         if !valid_schedule(schedule) {
             error(

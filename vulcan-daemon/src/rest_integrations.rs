@@ -417,6 +417,22 @@ pub(crate) async fn webhook(
     if verify_webhook_signature(&headers, &body, secret.as_bytes(), now).is_err() {
         return refused();
     }
+    // A calendar or contact source is refreshed by the source watcher, which
+    // shares one refresh between triggers that arrive together.
+    let is_source = vulcan_core::load_vault_config(&paths)
+        .config
+        .integrations
+        .routes
+        .get(&name)
+        .is_some_and(|route| route.enabled && route.connector.is_reference_source());
+    if is_source {
+        state.source_triggers.request(wiki.id.as_str(), &name);
+        return (
+            StatusCode::ACCEPTED,
+            Json(json!({ "route": name, "run": "started" })),
+        )
+            .into_response();
+    }
     // Loop prevention: an event that cannot need a run, above all Outline
     // reporting the route's own writes back, starts nothing.
     let classified = {

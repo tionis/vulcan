@@ -225,6 +225,22 @@ pub fn route_max_age_seconds(route: &IntegrationRouteConfig) -> u64 {
         })
 }
 
+/// Adaptive polling bounds of the daemon's source watcher, in seconds:
+/// `(poll_min_seconds, poll_max_seconds)`, 30 and 900 unless the route sets
+/// them (900 and 3600 for `webcal`).
+#[must_use]
+pub fn route_poll_bounds_seconds(route: &IntegrationRouteConfig) -> (u64, u64) {
+    let (min, max) = if route.connector == IntegrationConnectorConfig::Webcal {
+        (900, 3600)
+    } else {
+        (30, 900)
+    };
+    (
+        route.poll_min_seconds.unwrap_or(min),
+        route.poll_max_seconds.unwrap_or(max),
+    )
+}
+
 /// A source that could not be refreshed for a read, so the read answers from
 /// the replica.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

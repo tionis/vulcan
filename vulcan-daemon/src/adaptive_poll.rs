@@ -167,6 +167,124 @@ impl AdaptivePolling {
     }
 }
 
+/// Adaptive polling of calendar and contact sources, keyed by
+/// `<vault id>/<source>`. The same scheme as for wikis: activity (a refresh
+/// that found changes, a trigger) drops a source to its minimum interval and
+/// every quiet refresh doubles it up to the maximum. While a push
+/// connection is healthy, polling is only a safety net and runs at the
+/// maximum.
+#[derive(Debug, Default)]
+pub(crate) struct SourcePolling {
+    schedules: BTreeMap<String, SourceSchedule>,
+}
+
+#[derive(Debug, Clone)]
+struct SourceSchedule {
+    bounds: PollBounds,
+    interval: Duration,
+    next_due: Instant,
+    pushed: bool,
+}
+
+impl SourcePolling {
+    /// Brings schedules in line with the configured sources. New sources
+    /// start at their minimum interval; changed bounds apply at once.
+    pub(crate) fn reconcile<I>(&mut self, desired: I, now: Instant)
+    where
+        I: IntoIterator<Item = (String, PollBounds)>,
+    {
+        let mut seen = BTreeSet::new();
+        for (key, bounds) in desired {
+            seen.insert(key.clone());
+            match self.schedules.get_mut(&key) {
+                Some(schedule) => {
+                    if schedule.bounds != bounds {
+                        schedule.bounds = bounds;
+                        schedule.interval = schedule.interval.clamp(bounds.min, bounds.max);
+                        schedule.next_due = schedule.next_due.min(now + schedule.interval);
+                    }
+                }
+                None => {
+                    self.schedules.insert(
+                        key,
+                        SourceSchedule {
+                            bounds,
+                            interval: bounds.min,
+                            next_due: now + bounds.min,
+                            pushed: false,
+                        },
+                    );
+                }
+            }
+        }
+        self.schedules.retain(|key, _| seen.contains(key));
+    }
+
+    /// Drops a source to its minimum interval, after a refresh that found
+    /// changes or a local write.
+    pub(crate) fn mark_active(&mut self, key: &str, now: Instant) {
+        if let Some(schedule) = self.schedules.get_mut(key) {
+            schedule.interval = schedule.bounds.min;
+            schedule.next_due = schedule.next_due.min(now + schedule.bounds.min);
+        }
+    }
+
+    #[cfg(test)]
+    /// Records whether a push connection currently covers the source. While
+    /// it does, the poll interval is the maximum; when it drops, polling
+    /// returns to the minimum so nothing missed lingers.
+    pub(crate) fn set_pushed(&mut self, key: &str, pushed: bool, now: Instant) {
+        let Some(schedule) = self.schedules.get_mut(key) else {
+            return;
+        };
+        if schedule.pushed == pushed {
+            return;
+        }
+        schedule.pushed = pushed;
+        schedule.interval = if pushed {
+            schedule.bounds.max
+        } else {
+            schedule.bounds.min
+        };
+        schedule.next_due = now + schedule.interval;
+    }
+
+    /// The sources whose poll is due, each backed off for next time.
+    pub(crate) fn take_due(&mut self, now: Instant) -> Vec<String> {
+        let mut due = Vec::new();
+        for (key, schedule) in &mut self.schedules {
+            if schedule.next_due > now {
+                continue;
+            }
+            schedule.interval = if schedule.pushed {
+                schedule.bounds.max
+            } else {
+                schedule
+                    .interval
+                    .saturating_mul(2)
+                    .clamp(schedule.bounds.min, schedule.bounds.max)
+            };
+            schedule.next_due = now + schedule.interval;
+            due.push(key.clone());
+        }
+        due
+    }
+
+    #[cfg(test)]
+    pub(crate) fn next_due(&self) -> Option<Instant> {
+        self.schedules
+            .values()
+            .map(|schedule| schedule.next_due)
+            .min()
+    }
+
+    #[cfg(test)]
+    /// The current polling interval of a source.
+    pub(crate) fn interval(&self, key: &str) -> Option<Duration> {
+        self.schedules.get(key).map(|schedule| schedule.interval)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,5 +416,49 @@ mod tests {
             PollBounds::from_seconds((30, 10)).max,
             Duration::from_secs(30)
         );
+    }
+    #[test]
+    fn source_polls_back_off_reset_on_activity_and_follow_push() {
+        let start = Instant::now();
+        let mut polling = SourcePolling::default();
+        let bounds = PollBounds { min: MIN, max: MAX };
+        polling.reconcile([("v/team".to_string(), bounds)], start);
+        assert_eq!(polling.next_due(), Some(start + MIN));
+        assert!(polling.take_due(start).is_empty());
+
+        let mut intervals = Vec::new();
+        for _ in 0..4 {
+            let now = polling.next_due().expect("scheduled");
+            assert_eq!(polling.take_due(now), ["v/team"]);
+            intervals.push(polling.interval("v/team").expect("interval").as_secs());
+        }
+        assert_eq!(intervals, [30, 60, 120, 120]);
+
+        // A refresh that found changes drops it to the minimum again.
+        let later = start + Duration::from_secs(1_000);
+        polling.mark_active("v/team", later);
+        assert_eq!(polling.interval("v/team"), Some(MIN));
+        assert!(polling.next_due().is_some_and(|due| due <= later + MIN));
+
+        // A healthy push connection leaves polling at the maximum; losing it
+        // returns to the minimum at once.
+        polling.set_pushed("v/team", true, later);
+        assert_eq!(polling.interval("v/team"), Some(MAX));
+        let due = polling.next_due().expect("scheduled");
+        assert_eq!(polling.take_due(due), ["v/team"]);
+        assert_eq!(polling.interval("v/team"), Some(MAX));
+        polling.set_pushed("v/team", false, due);
+        assert_eq!(polling.interval("v/team"), Some(MIN));
+        assert_eq!(polling.next_due(), Some(due + MIN));
+
+        // Changed bounds apply, and removed sources stop polling.
+        let tighter = PollBounds {
+            min: Duration::from_secs(5),
+            max: Duration::from_secs(10),
+        };
+        polling.reconcile([("v/team".to_string(), tighter)], due);
+        assert_eq!(polling.interval("v/team"), Some(Duration::from_secs(10)));
+        polling.reconcile(Vec::new(), due);
+        assert_eq!(polling.next_due(), None);
     }
 }

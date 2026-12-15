@@ -422,6 +422,7 @@ where
             &context.state_root,
         ))),
         route_triggers: Arc::default(),
+        source_triggers: Arc::default(),
         live_sessions: Arc::default(),
     };
     let mut registrations = daemon_worker_registrations(
@@ -434,6 +435,7 @@ where
         &scheduler,
         &routed_reads,
         &watcher_health,
+        &state.source_triggers,
     )?;
     registrations.extend(
         additional_services(context, &config, &scheduler)
@@ -523,6 +525,7 @@ fn daemon_worker_registrations(
     scheduler: &Arc<MutationScheduler>,
     routed_reads: &crate::routed_reads::RoutedReadRegistry,
     watcher_health: &crate::watcher_health::WatcherHealthRegistry,
+    source_triggers: &Arc<crate::source_watcher::SourceTriggers>,
 ) -> Result<Vec<ServiceRegistration>, DaemonProcessError> {
     validate_worker_agents(config, agents)?;
     let telegram_alerts = crate::alert_delivery::telegram_alert_sink(config).cloned();
@@ -785,6 +788,33 @@ fn daemon_worker_registrations(
         service.ready()?;
         crate::hub_delivery::run_hub_delivery(&hub_registry, &hub_state_root, service.stop())
     }));
+
+    // Calendar and contact sources: adaptive polling and webhook triggers.
+    // Idle without sources, so it is always registered; it refreshes only
+    // this device's replicas.
+    let sources_definition = worker_definition(
+        "worker.source-watcher",
+        true,
+        false,
+        &[],
+        optional_worker_restart(),
+    )?;
+    let sources_registry = context.registry.clone();
+    let watch_triggers = Arc::clone(source_triggers);
+    let sources_health = watcher_health.clone();
+    registrations.push(ServiceRegistration::new(
+        sources_definition,
+        move |service| {
+            service.ready()?;
+            crate::source_watcher::run_source_watcher(
+                &sources_registry,
+                &watch_triggers,
+                &sources_health,
+                crate::source_watcher::route_refresher(),
+                service.stop(),
+            )
+        },
+    ));
 
     Ok(registrations)
 }
@@ -2164,7 +2194,7 @@ mod tests {
         });
 
         let status = wait_until_running(&context, &result_receiver);
-        assert_eq!(status.services.len(), 9);
+        assert_eq!(status.services.len(), 10);
         assert!(status.services.iter().any(|service| {
             service.id.as_str() == "listener.test-ingress"
                 && service.state == crate::host::ServiceLifecycleState::Ready
@@ -2426,7 +2456,7 @@ mod tests {
         let status = wait_until_running(&context, &result_receiver);
         assert_eq!(status.registered_wikis.len(), 1);
         assert_eq!(status.wiki_statuses.len(), 1);
-        assert_eq!(status.services.len(), 8);
+        assert_eq!(status.services.len(), 9);
         assert!(status.services.iter().any(|service| {
             service.id.as_str() == "worker.telegram-bot"
                 && service.state == crate::host::ServiceLifecycleState::Disabled
@@ -2436,6 +2466,10 @@ mod tests {
             .services
             .iter()
             .any(|service| service.id.as_str() == "worker.schedules"));
+        assert!(status.services.iter().any(|service| {
+            service.id.as_str() == "worker.source-watcher"
+                && service.state == crate::host::ServiceLifecycleState::Ready
+        }));
         assert!(status.services.iter().any(|service| {
             service.id.as_str() == "listener.companion"
                 && service.state == crate::host::ServiceLifecycleState::Ready
