@@ -3234,6 +3234,11 @@ pub struct IntegrationRouteConfig {
     pub stale_attachment_archive: Option<PathBuf>,
     pub max_documents: Option<usize>,
     pub max_content_bytes: Option<usize>,
+    /// Calendar and contact sources: reads refresh the source first when its
+    /// last refresh is older than this many seconds. 300 by default, 3600 for
+    /// `webcal`; `0` refreshes on every read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age_seconds: Option<u64>,
     pub max_attachments: Option<usize>,
     pub max_attachment_bytes: Option<usize>,
     pub max_total_attachment_bytes: Option<usize>,
@@ -3314,6 +3319,7 @@ impl Default for IntegrationRouteConfig {
             stale_attachment_archive: None,
             max_documents: None,
             max_content_bytes: None,
+            max_age_seconds: None,
             max_attachments: None,
             max_attachment_bytes: None,
             max_total_attachment_bytes: None,

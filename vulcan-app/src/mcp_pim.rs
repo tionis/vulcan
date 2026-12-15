@@ -216,6 +216,13 @@ pub fn calendar_agenda(
             "the window may cover at most {MCP_AGENDA_MAX_DAYS} days"
         )));
     }
+    let stale = refresh_for_read(
+        paths,
+        &config,
+        guard,
+        crate::pim::ReadScope::Calendars,
+        &args.sources,
+    );
     let agenda = crate::pim::source_agenda(
         paths,
         &config,
@@ -227,7 +234,35 @@ pub fn calendar_agenda(
         DEFAULT_SERIES_LIMIT,
     )
     .map_err(tool_error)?;
-    serde_json::to_value(agenda).map_err(tool_error)
+    Ok(with_stale(
+        serde_json::to_value(agenda).map_err(tool_error)?,
+        &stale,
+    ))
+}
+
+/// Refreshes the sources a read is about to use that are older than their
+/// `max_age_seconds`; sources that cannot be refreshed are answered from their
+/// replica and listed in the result's `stale_sources`.
+fn refresh_for_read(
+    paths: &VaultPaths,
+    config: &vulcan_core::VaultConfig,
+    guard: &ProfilePermissionGuard,
+    scope: crate::pim::ReadScope,
+    only: &[String],
+) -> Vec<crate::pim::StaleSource> {
+    crate::pim::refresh_for_read(paths, config, guard, scope, only, false, &|name| {
+        std::env::var(name).ok()
+    })
+    .stale
+}
+
+fn with_stale(mut value: Value, stale: &[crate::pim::StaleSource]) -> Value {
+    if !stale.is_empty() {
+        if let Some(object) = value.as_object_mut() {
+            object.insert("stale_sources".into(), json!(stale));
+        }
+    }
+    value
 }
 
 pub fn event_show(
@@ -235,21 +270,27 @@ pub fn event_show(
     guard: &ProfilePermissionGuard,
     args: &McpEventShowArgs,
 ) -> Result<Value, McpMethodError> {
-    let events = crate::pim::find_events(
+    let config = config(paths);
+    let only: Vec<String> = args.source.iter().cloned().collect();
+    let stale = refresh_for_read(
         paths,
-        &config(paths),
+        &config,
         guard,
-        &args.uid,
-        args.source.as_deref(),
-    )
-    .map_err(tool_error)?;
+        crate::pim::ReadScope::Calendars,
+        &only,
+    );
+    let events = crate::pim::find_events(paths, &config, guard, &args.uid, args.source.as_deref())
+        .map_err(tool_error)?;
     if events.is_empty() {
         return Err(tool_error(format!(
             "no event with UID `{}` in the readable calendar sources",
             args.uid
         )));
     }
-    Ok(json!({ "events": events, "reproducible": false }))
+    Ok(with_stale(
+        json!({ "events": events, "reproducible": false }),
+        &stale,
+    ))
 }
 
 pub fn contact_search(
@@ -263,16 +304,28 @@ pub fn contact_search(
             "`limit` must be between 1 and {MCP_CONTACT_MAX_LIMIT}"
         )));
     }
+    let config = config(paths);
+    let only: Vec<String> = args.source.iter().cloned().collect();
+    let stale = refresh_for_read(
+        paths,
+        &config,
+        guard,
+        crate::pim::ReadScope::Contacts,
+        &only,
+    );
     let contacts = crate::pim::search_contacts(
         paths,
-        &config(paths),
+        &config,
         guard,
         &args.query,
         args.source.as_deref(),
         limit,
     )
     .map_err(tool_error)?;
-    Ok(json!({ "contacts": contacts, "reproducible": false }))
+    Ok(with_stale(
+        json!({ "contacts": contacts, "reproducible": false }),
+        &stale,
+    ))
 }
 
 pub fn contact_show(
@@ -280,21 +333,28 @@ pub fn contact_show(
     guard: &ProfilePermissionGuard,
     args: &McpContactShowArgs,
 ) -> Result<Value, McpMethodError> {
-    let contacts = crate::pim::find_contact(
+    let config = config(paths);
+    let only: Vec<String> = args.source.iter().cloned().collect();
+    let stale = refresh_for_read(
         paths,
-        &config(paths),
+        &config,
         guard,
-        &args.uid,
-        args.source.as_deref(),
-    )
-    .map_err(tool_error)?;
+        crate::pim::ReadScope::Contacts,
+        &only,
+    );
+    let contacts =
+        crate::pim::find_contact(paths, &config, guard, &args.uid, args.source.as_deref())
+            .map_err(tool_error)?;
     if contacts.is_empty() {
         return Err(tool_error(format!(
             "no contact with UID `{}` in the readable contact sources",
             args.uid
         )));
     }
-    Ok(json!({ "contacts": contacts, "reproducible": false }))
+    Ok(with_stale(
+        json!({ "contacts": contacts, "reproducible": false }),
+        &stale,
+    ))
 }
 
 /// Creates the meeting note for an event once: bound to it, attendees as

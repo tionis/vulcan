@@ -8106,6 +8106,11 @@ pub enum ContactCommand {
         source: Option<String>,
         #[arg(long, default_value_t = 50, help = "Most contacts to return")]
         limit: usize,
+        #[arg(
+            long,
+            help = "Answer from the replica without refreshing sources older than their `max_age_seconds`"
+        )]
+        offline: bool,
     },
     #[command(about = "Show one contact by UID")]
     Show {
@@ -8113,6 +8118,11 @@ pub enum ContactCommand {
         uid: String,
         #[arg(long, help = "Only this contact source")]
         source: Option<String>,
+        #[arg(
+            long,
+            help = "Answer from the replica without refreshing sources older than their `max_age_seconds`"
+        )]
+        offline: bool,
     },
 }
 
@@ -8274,6 +8284,11 @@ pub enum CalendarCommand {
         uid: String,
         #[arg(long, help = "Only this calendar source")]
         source: Option<String>,
+        #[arg(
+            long,
+            help = "Answer from the replica without refreshing sources older than their `max_age_seconds`"
+        )]
+        offline: bool,
     },
     #[command(
         about = "Create a meeting note from an event: bound to it, with attendees as [[Person]] links"
@@ -8294,6 +8309,11 @@ pub enum CalendarCommand {
         dry_run: bool,
         #[arg(long, help = "Suppress auto-commit for this invocation")]
         no_commit: bool,
+        #[arg(
+            long,
+            help = "Answer from the replica without refreshing sources older than their `max_age_seconds`"
+        )]
+        offline: bool,
     },
     #[command(about = "Read, migrate, and import the Full Calendar Remastered plugin's calendars")]
     FullCalendar {
@@ -8330,6 +8350,11 @@ pub enum CalendarCommand {
             help = "Occurrences generated per recurring event before it is cut short"
         )]
         series_limit: usize,
+        #[arg(
+            long,
+            help = "Answer from the replicas without refreshing sources older than their `max_age_seconds`"
+        )]
+        offline: bool,
     },
 }
 

@@ -16,7 +16,8 @@ use vulcan_core::pim::tz::ZoneSource;
 use serde_json::json;
 use vulcan_app::integrations::{ensure_route_owner, route_applies_on_this_device};
 use vulcan_app::pim::{
-    list_sources, reference_routes, refresh_route, source_agenda, RefreshOutcome, SourceAgenda,
+    list_sources, reference_routes, refresh_route, source_agenda, ReadScope, RefreshOutcome,
+    SourceAgenda,
 };
 use vulcan_core::config::IntegrationConnectorConfig;
 use vulcan_core::{load_vault_config, PermissionGuard, VaultConfig, VaultPaths};
@@ -42,23 +43,11 @@ pub(crate) fn handle_calendar_command(
             let config = load_config(paths)?;
             refresh_sources(cli, paths, &config, sources)
         }
-        CalendarCommand::Event { uid, source } => {
-            let guard = crate::selected_permission_guard(cli, paths)?;
-            let config = load_config(paths)?;
-            let events =
-                vulcan_app::pim::find_events(paths, &config, &guard, uid, source.as_deref())
-                    .map_err(CliError::operation)?;
-            if events.is_empty() {
-                return Err(CliError::operation(format!(
-                    "no event with UID `{uid}` in the readable calendar sources"
-                )));
-            }
-            if cli.output == OutputFormat::Json {
-                return print_json(&events);
-            }
-            print_events(&events);
-            Ok(())
-        }
+        CalendarCommand::Event {
+            uid,
+            source,
+            offline,
+        } => show_event(cli, paths, uid, source.as_deref(), *offline),
         CalendarCommand::MeetingNote {
             uid,
             source,
@@ -66,6 +55,7 @@ pub(crate) fn handle_calendar_command(
             folder,
             dry_run,
             no_commit,
+            offline,
         } => meeting_note(
             cli,
             paths,
@@ -75,6 +65,7 @@ pub(crate) fn handle_calendar_command(
             folder.as_deref(),
             *dry_run,
             *no_commit,
+            *offline,
         ),
         CalendarCommand::FullCalendar { command } => full_calendar(cli, paths, command),
         CalendarCommand::Types {
@@ -86,11 +77,20 @@ pub(crate) fn handle_calendar_command(
             zone,
             sources,
             series_limit,
+            offline,
         } => {
             let guard = crate::selected_permission_guard(cli, paths)?;
             let zone = resolve_zone(zone.as_deref())?;
             let (from, to) = window(from.as_deref(), to.as_deref(), &zone, DEFAULT_AGENDA_DAYS)?;
             let config = load_config(paths)?;
+            refresh_for_read(
+                paths,
+                &config,
+                &guard,
+                ReadScope::Calendars,
+                sources,
+                *offline,
+            );
             let agenda = source_agenda(
                 paths,
                 &config,
@@ -371,6 +371,31 @@ fn environment(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
+/// Refreshes the sources a read is about to use that are older than their
+/// `max_age_seconds`. A source that cannot be refreshed is reported on stderr
+/// and the read answers from its replica.
+fn refresh_for_read(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    guard: &impl vulcan_core::PermissionGuard,
+    scope: ReadScope,
+    only: &[String],
+    offline: bool,
+) {
+    let outcome =
+        vulcan_app::pim::refresh_for_read(paths, config, guard, scope, only, offline, &environment);
+    for stale in &outcome.stale {
+        let age = stale.refreshed_unix_seconds.map_or_else(
+            || "it was never refreshed on this device".to_string(),
+            |at| format!("showing data from {}", describe_time(at)),
+        );
+        eprintln!(
+            "warning: source `{}` could not be refreshed ({}); {age}",
+            stale.source, stale.error
+        );
+    }
+}
+
 fn refresh_sources(
     cli: &Cli,
     paths: &VaultPaths,
@@ -498,6 +523,94 @@ fn print_refresh_line(report: &vulcan_app::pim::RefreshReport) {
     }
 }
 
+/// The contacts a `contact` command asks for, after refreshing stale sources.
+fn find_contacts(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    guard: &impl vulcan_core::PermissionGuard,
+    command: &ContactCommand,
+) -> Result<Vec<vulcan_app::pim::SourceContact>, CliError> {
+    Ok(match command {
+        ContactCommand::Search {
+            query,
+            source,
+            limit,
+            offline,
+        } => {
+            refresh_for_read(
+                paths,
+                config,
+                guard,
+                ReadScope::Contacts,
+                source.as_slice(),
+                *offline,
+            );
+            vulcan_app::pim::search_contacts(
+                paths,
+                config,
+                guard,
+                query,
+                source.as_deref(),
+                (*limit).max(1),
+            )
+            .map_err(CliError::operation)?
+        }
+        ContactCommand::Show {
+            uid,
+            source,
+            offline,
+        } => {
+            refresh_for_read(
+                paths,
+                config,
+                guard,
+                ReadScope::Contacts,
+                source.as_slice(),
+                *offline,
+            );
+            let found = vulcan_app::pim::find_contact(paths, config, guard, uid, source.as_deref())
+                .map_err(CliError::operation)?;
+            if found.is_empty() {
+                return Err(CliError::operation(format!(
+                    "no contact with UID `{uid}` in the readable contact sources"
+                )));
+            }
+            found
+        }
+    })
+}
+
+fn show_event(
+    cli: &Cli,
+    paths: &VaultPaths,
+    uid: &str,
+    source: Option<&str>,
+    offline: bool,
+) -> Result<(), CliError> {
+    let guard = crate::selected_permission_guard(cli, paths)?;
+    let config = load_config(paths)?;
+    refresh_for_read(
+        paths,
+        &config,
+        &guard,
+        ReadScope::Calendars,
+        &source.map(str::to_string).into_iter().collect::<Vec<_>>(),
+        offline,
+    );
+    let events = vulcan_app::pim::find_events(paths, &config, &guard, uid, source)
+        .map_err(CliError::operation)?;
+    if events.is_empty() {
+        return Err(CliError::operation(format!(
+            "no event with UID `{uid}` in the readable calendar sources"
+        )));
+    }
+    if cli.output == OutputFormat::Json {
+        return print_json(&events);
+    }
+    print_events(&events);
+    Ok(())
+}
+
 fn describe_time(unix_seconds: u64) -> String {
     i64::try_from(unix_seconds)
         .ok()
@@ -526,32 +639,7 @@ pub(crate) fn handle_contact_command(
 ) -> Result<(), CliError> {
     let guard = crate::selected_permission_guard(cli, paths)?;
     let config = load_config(paths)?;
-    let contacts = match command {
-        ContactCommand::Search {
-            query,
-            source,
-            limit,
-        } => vulcan_app::pim::search_contacts(
-            paths,
-            &config,
-            &guard,
-            query,
-            source.as_deref(),
-            (*limit).max(1),
-        )
-        .map_err(CliError::operation)?,
-        ContactCommand::Show { uid, source } => {
-            let found =
-                vulcan_app::pim::find_contact(paths, &config, &guard, uid, source.as_deref())
-                    .map_err(CliError::operation)?;
-            if found.is_empty() {
-                return Err(CliError::operation(format!(
-                    "no contact with UID `{uid}` in the readable contact sources"
-                )));
-            }
-            found
-        }
-    };
+    let contacts = find_contacts(paths, &config, &guard, command)?;
     if cli.output == OutputFormat::Json {
         return print_json(&contacts);
     }
@@ -684,9 +772,18 @@ fn meeting_note(
     folder: Option<&str>,
     dry_run: bool,
     no_commit: bool,
+    offline: bool,
 ) -> Result<(), CliError> {
     let guard = crate::selected_permission_guard(cli, paths)?;
     let config = load_config(paths)?;
+    refresh_for_read(
+        paths,
+        &config,
+        &guard,
+        ReadScope::Calendars,
+        &source.map(str::to_string).into_iter().collect::<Vec<_>>(),
+        offline,
+    );
     let plan = vulcan_app::pim::meeting::plan_meeting_note(
         paths, &config, &guard, uid, source, occurrence, folder,
     )

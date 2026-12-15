@@ -1549,6 +1549,7 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
         "integrations.routes.<name>.max_changes",
         "integrations.routes.<name>.max_removals",
         "integrations.routes.<name>.webhook_debounce_seconds",
+        "integrations.routes.<name>.max_age_seconds",
     ] {
         push(
             key,

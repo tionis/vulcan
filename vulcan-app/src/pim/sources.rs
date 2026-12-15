@@ -204,6 +204,130 @@ pub fn refresh_source(
     }
 }
 
+/// Reads refresh a source older than this, unless its route sets
+/// `max_age_seconds`.
+pub const DEFAULT_MAX_AGE_SECONDS: u64 = 300;
+/// The default for `webcal` feeds, which are public and change slowly.
+pub const DEFAULT_WEBCAL_MAX_AGE_SECONDS: u64 = 3600;
+/// After a failed refresh on read, further reads answer from the replica for
+/// this long instead of waiting on an unreachable server again.
+pub const READ_RETRY_BACKOFF_SECONDS: u64 = 60;
+
+/// How old a source's data may be before a read refreshes it first.
+#[must_use]
+pub fn route_max_age_seconds(route: &IntegrationRouteConfig) -> u64 {
+    route
+        .max_age_seconds
+        .unwrap_or(if route.connector == IntegrationConnectorConfig::Webcal {
+            DEFAULT_WEBCAL_MAX_AGE_SECONDS
+        } else {
+            DEFAULT_MAX_AGE_SECONDS
+        })
+}
+
+/// A source that could not be refreshed for a read, so the read answers from
+/// the replica.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StaleSource {
+    pub source: String,
+    pub error: String,
+    /// Unix seconds of the last successful refresh; `None` if never refreshed.
+    pub refreshed_unix_seconds: Option<u64>,
+}
+
+/// Which kinds of source a read uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadScope {
+    Calendars,
+    Contacts,
+    All,
+}
+
+impl ReadScope {
+    fn covers(self, connector: IntegrationConnectorConfig) -> bool {
+        match self {
+            Self::All => true,
+            Self::Contacts => connector == IntegrationConnectorConfig::Carddav,
+            Self::Calendars => connector != IntegrationConnectorConfig::Carddav,
+        }
+    }
+}
+
+/// The outcome of [`refresh_for_read`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ReadRefresh {
+    pub refreshed: Vec<RefreshReport>,
+    pub stale: Vec<StaleSource>,
+}
+
+/// Refreshes the sources a read is about to use whose last refresh is older
+/// than their `max_age_seconds`. `only` names the sources the read covers
+/// (empty means every enabled source `guard` may read); `offline` skips the
+/// refresh altogether. A source that cannot be refreshed (the server is
+/// unreachable, the route is misconfigured) is reported in `stale` and the
+/// read answers from its replica.
+///
+/// This refreshes this device's own replica, so it does not check the route's
+/// `owner_device`: only side effects are owner-only.
+pub fn refresh_for_read(
+    paths: &VaultPaths,
+    config: &VaultConfig,
+    guard: &impl PermissionGuard,
+    scope: ReadScope,
+    only: &[String],
+    offline: bool,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> ReadRefresh {
+    let mut outcome = ReadRefresh::default();
+    if offline {
+        return outcome;
+    }
+    let now = unix_seconds();
+    for (name, route) in reference_routes(config) {
+        if !route.enabled
+            || !scope.covers(route.connector)
+            || (!only.is_empty() && !only.contains(name))
+            || guard.check_source_read(name).is_err()
+        {
+            continue;
+        }
+        let replica = Replica::open_read_only(&replica_path(paths, name));
+        let refreshed = replica
+            .as_ref()
+            .and_then(|replica| replica.meta(meta::REFRESHED).ok().flatten())
+            .and_then(|value| value.parse::<u64>().ok());
+        if refreshed.is_some_and(|at| now.saturating_sub(at) < route_max_age_seconds(route)) {
+            continue;
+        }
+        let failure = replica.as_ref().and_then(|replica| {
+            let error = replica.meta(meta::LAST_ERROR).ok().flatten()?;
+            let attempted = replica
+                .meta(meta::ATTEMPTED)
+                .ok()
+                .flatten()
+                .and_then(|value| value.parse::<u64>().ok())?;
+            (now.saturating_sub(attempted) < READ_RETRY_BACKOFF_SECONDS).then_some(error)
+        });
+        if let Some(error) = failure {
+            outcome.stale.push(StaleSource {
+                source: name.clone(),
+                error,
+                refreshed_unix_seconds: refreshed,
+            });
+            continue;
+        }
+        match refresh_route(paths, config, name, env) {
+            Ok(report) => outcome.refreshed.push(report),
+            Err(error) => outcome.stale.push(StaleSource {
+                source: name.clone(),
+                error: error.to_string(),
+                refreshed_unix_seconds: refreshed,
+            }),
+        }
+    }
+    outcome
+}
+
 /// [`refresh_source`] as a route run: under the route's run lock, with the
 /// outcome recorded in its run history, which `integration status` and
 /// `integration run --scheduled` read.

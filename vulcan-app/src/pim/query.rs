@@ -34,6 +34,9 @@ pub struct SourceFreshness {
     /// Unix seconds of the last successful refresh; `None` if never refreshed
     /// on this device.
     pub refreshed_unix_seconds: Option<u64>,
+    /// Why the last refresh failed, so the data may be older than expected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
 }
 
 /// A problem in one source's data.
@@ -109,6 +112,7 @@ pub fn source_agenda(
             agenda.sources.push(SourceFreshness {
                 source: name.clone(),
                 refreshed_unix_seconds: None,
+                last_error: None,
             });
             continue;
         };
@@ -117,6 +121,7 @@ pub fn source_agenda(
             refreshed_unix_seconds: replica
                 .meta(meta::REFRESHED)?
                 .and_then(|value| value.parse().ok()),
+            last_error: replica.meta(meta::LAST_ERROR)?,
         });
         for resource in replica.resources()? {
             let Ok(text) = std::str::from_utf8(&resource.body) else {

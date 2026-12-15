@@ -22043,6 +22043,20 @@
                 "value_names": [
                   "SOURCE"
                 ]
+              },
+              {
+                "help": "Answer from the replica without refreshing sources older than their `max_age_seconds`",
+                "id": "offline",
+                "long": "offline",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "OFFLINE"
+                ]
               }
             ],
             "subcommands": []
@@ -22121,6 +22135,20 @@
                 "short": null,
                 "value_names": [
                   "NO_COMMIT"
+                ]
+              },
+              {
+                "help": "Answer from the replica without refreshing sources older than their `max_age_seconds`",
+                "id": "offline",
+                "long": "offline",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "OFFLINE"
                 ]
               }
             ],
@@ -22295,6 +22323,20 @@
                 "value_names": [
                   "SERIES_LIMIT"
                 ]
+              },
+              {
+                "help": "Answer from the replicas without refreshing sources older than their `max_age_seconds`",
+                "id": "offline",
+                "long": "offline",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "OFFLINE"
+                ]
               }
             ],
             "subcommands": []
@@ -22343,6 +22385,20 @@
                 "value_names": [
                   "LIMIT"
                 ]
+              },
+              {
+                "help": "Answer from the replica without refreshing sources older than their `max_age_seconds`",
+                "id": "offline",
+                "long": "offline",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "OFFLINE"
+                ]
               }
             ],
             "subcommands": []
@@ -22371,6 +22427,20 @@
                 "short": null,
                 "value_names": [
                   "SOURCE"
+                ]
+              },
+              {
+                "help": "Answer from the replica without refreshing sources older than their `max_age_seconds`",
+                "id": "offline",
+                "long": "offline",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "OFFLINE"
                 ]
               }
             ],

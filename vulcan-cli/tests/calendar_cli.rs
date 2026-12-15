@@ -349,6 +349,7 @@ fn agenda_reads_refreshed_sources_in_a_window() {
         &run(&[
             "calendar",
             "agenda",
+            "--offline",
             "--from",
             "2026-12-01",
             "--zone",
@@ -537,6 +538,7 @@ fn replicas_survive_cache_rebuilds_and_refetch_after_deletion() {
             &run(&[
                 "calendar",
                 "agenda",
+                "--offline",
                 "--from",
                 "2026-12-01",
                 "--to",
@@ -814,4 +816,66 @@ fn full_calendar_notes_and_settings_are_adapted() {
         text.contains("type: event") && !text.contains("daysOfWeek"),
         "{text}"
     );
+}
+
+#[test]
+fn reads_refresh_stale_sources_and_fall_back_to_the_replica() {
+    let base = serve(vec![format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{FEED}",
+        FEED.len()
+    )]);
+    let vault = source_vault();
+    let root = vault.path().to_str().expect("utf-8 path");
+    let url = format!("{base}/team.ics");
+    let agenda = |url: &str, extra: &[&str]| {
+        let mut command = vulcan();
+        command
+            .env("TEAM_FEED_URL", url)
+            .args(["--root", root, "--output", "json", "calendar", "agenda"])
+            .args(extra)
+            .args(["--from", "2026-12-01", "--to", "2026-12-31"])
+            .args(["--zone", "Europe/Berlin"]);
+        command.assert().success()
+    };
+
+    // The first read refreshes the never-refreshed source by itself.
+    let first = agenda(&url, &[]);
+    let rows = json(&first)["occurrences"].as_array().map(Vec::len);
+    assert_eq!(rows, Some(4));
+    assert!(json(&first)["sources"][0]["refreshed_unix_seconds"].is_u64());
+
+    // Within `max_age_seconds` a read does not contact the server again (it
+    // served exactly one response and is gone).
+    let second = agenda(&url, &[]);
+    assert_eq!(
+        json(&second)["occurrences"].as_array().map(Vec::len),
+        Some(4)
+    );
+
+    // A source that is old enough but unreachable answers from the replica and
+    // says so, without printing the endpoint.
+    let replica = vault.path().join(".vulcan/pim/team.sqlite");
+    let connection = rusqlite::Connection::open(&replica).expect("replica");
+    connection
+        .execute(
+            "UPDATE meta SET value = '1000' WHERE key = 'refreshed_unix_seconds'",
+            [],
+        )
+        .expect("age the replica");
+    drop(connection);
+    let closed = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let port = listener.local_addr().expect("address").port();
+        format!("http://127.0.0.1:{port}/secret-token/team.ics")
+    };
+    let stale = agenda(&closed, &[]);
+    assert_eq!(
+        json(&stale)["occurrences"].as_array().map(Vec::len),
+        Some(4)
+    );
+    let stderr = String::from_utf8_lossy(&stale.get_output().stderr).to_string();
+    assert!(stderr.contains("could not be refreshed"), "{stderr}");
+    assert!(stderr.contains("showing data from"), "{stderr}");
+    assert!(!stderr.contains("secret-token"), "{stderr}");
+    assert!(json(&stale)["sources"][0]["last_error"].is_string());
 }

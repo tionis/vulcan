@@ -26,8 +26,9 @@ pub use query::{
     SourceBirthday, SourceContact, SourceEvent, SourceOccurrence,
 };
 pub use sources::{
-    list_sources, reference_routes, refresh_route, refresh_source, resolve_endpoint,
-    RefreshOutcome, RefreshReport, SourceStatus,
+    list_sources, reference_routes, refresh_for_read, refresh_route, refresh_source,
+    resolve_endpoint, route_max_age_seconds, ReadRefresh, ReadScope, RefreshOutcome, RefreshReport,
+    SourceStatus, StaleSource,
 };
 
 /// The zone calendar views use: the vault's reminder timezone

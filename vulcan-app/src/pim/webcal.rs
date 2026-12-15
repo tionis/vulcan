@@ -458,6 +458,90 @@ mod tests {
         );
     }
 
+    fn open_guard(paths: &VaultPaths) -> vulcan_core::ProfilePermissionGuard {
+        vulcan_core::ProfilePermissionGuard::new(
+            paths,
+            vulcan_core::resolve_permission_profile(paths, None).unwrap(),
+        )
+    }
+
+    #[test]
+    fn reads_refresh_only_sources_older_than_their_max_age() {
+        use crate::pim::sources::{refresh_for_read, ReadScope};
+        let (base, requests) = server(vec![ok(FEED, ""), ok(FEED, "")]);
+        let (_dir, paths, mut config) = setup();
+        let env = env_for(format!("{base}/team.ics"));
+        let guard = open_guard(&paths);
+
+        // Offline never contacts the server, even for a source never refreshed.
+        let offline = refresh_for_read(&paths, &config, &guard, ReadScope::All, &[], true, &env);
+        assert!(offline.refreshed.is_empty() && offline.stale.is_empty());
+        assert!(requests.lock().unwrap().is_empty());
+
+        // Never refreshed: the read refreshes it first.
+        let first = refresh_for_read(&paths, &config, &guard, ReadScope::All, &[], false, &env);
+        assert_eq!(first.refreshed.len(), 1);
+        assert!(first.refreshed[0].delta.baseline);
+
+        // Within the webcal default of an hour: answered from the replica.
+        let fresh = refresh_for_read(&paths, &config, &guard, ReadScope::All, &[], false, &env);
+        assert!(fresh.refreshed.is_empty() && fresh.stale.is_empty());
+        assert_eq!(requests.lock().unwrap().len(), 1);
+
+        // `max_age_seconds = 0` refreshes on every read.
+        config
+            .integrations
+            .routes
+            .get_mut("team")
+            .unwrap()
+            .max_age_seconds = Some(0);
+        let always = refresh_for_read(&paths, &config, &guard, ReadScope::All, &[], false, &env);
+        assert_eq!(always.refreshed.len(), 1);
+        assert_eq!(requests.lock().unwrap().len(), 2);
+
+        // A read about contacts leaves calendar sources alone.
+        let contacts = refresh_for_read(
+            &paths,
+            &config,
+            &guard,
+            ReadScope::Contacts,
+            &[],
+            false,
+            &env,
+        );
+        assert!(contacts.refreshed.is_empty());
+        assert_eq!(requests.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn an_unreachable_source_is_reported_stale_and_not_retried_at_once() {
+        use crate::pim::sources::{refresh_for_read, ReadScope};
+        let (base, requests) = server(vec![ok(FEED, ""), status(500, ""), status(500, "")]);
+        let (_dir, paths, mut config) = setup();
+        config
+            .integrations
+            .routes
+            .get_mut("team")
+            .unwrap()
+            .max_age_seconds = Some(0);
+        let env = env_for(format!("{base}/team.ics"));
+        let guard = open_guard(&paths);
+        refresh_for_read(&paths, &config, &guard, ReadScope::All, &[], false, &env);
+
+        let failed = refresh_for_read(&paths, &config, &guard, ReadScope::All, &[], false, &env);
+        assert_eq!(failed.stale.len(), 1);
+        assert_eq!(failed.stale[0].source, "team");
+        assert!(failed.stale[0].refreshed_unix_seconds.is_some());
+        assert!(!failed.stale[0].error.contains("127.0.0.1"));
+        let contacted = requests.lock().unwrap().len();
+
+        // The next read inside the backoff answers from the replica without
+        // waiting on the server again, and still says why the data is old.
+        let again = refresh_for_read(&paths, &config, &guard, ReadScope::All, &[], false, &env);
+        assert_eq!(again.stale, failed.stale);
+        assert_eq!(requests.lock().unwrap().len(), contacted);
+    }
+
     #[test]
     fn a_changed_endpoint_makes_the_next_delta_a_baseline() {
         let (first_base, _) = server(vec![ok(FEED, "")]);

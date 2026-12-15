@@ -113,6 +113,7 @@ pub enum RouteField {
     StaleAttachmentArchive,
     MaxDocuments,
     MaxContentBytes,
+    MaxAgeSeconds,
     MaxAttachments,
     MaxAttachmentBytes,
     MaxTotalAttachmentBytes,
@@ -136,6 +137,7 @@ impl RouteField {
         Self::StaleAttachmentArchive,
         Self::MaxDocuments,
         Self::MaxContentBytes,
+        Self::MaxAgeSeconds,
         Self::MaxAttachments,
         Self::MaxAttachmentBytes,
         Self::MaxTotalAttachmentBytes,
@@ -160,6 +162,7 @@ impl RouteField {
             Self::StaleAttachmentArchive => "stale_attachment_archive",
             Self::MaxDocuments => "max_documents",
             Self::MaxContentBytes => "max_content_bytes",
+            Self::MaxAgeSeconds => "max_age_seconds",
             Self::MaxAttachments => "max_attachments",
             Self::MaxAttachmentBytes => "max_attachment_bytes",
             Self::MaxTotalAttachmentBytes => "max_total_attachment_bytes",
@@ -188,6 +191,7 @@ impl RouteField {
             Self::StaleAttachmentArchive => route.stale_attachment_archive.is_some(),
             Self::MaxDocuments => route.max_documents.is_some(),
             Self::MaxContentBytes => route.max_content_bytes.is_some(),
+            Self::MaxAgeSeconds => route.max_age_seconds.is_some(),
             Self::MaxAttachments => route.max_attachments.is_some(),
             Self::MaxAttachmentBytes => route.max_attachment_bytes.is_some(),
             Self::MaxTotalAttachmentBytes => route.max_total_attachment_bytes.is_some(),
@@ -244,7 +248,28 @@ impl ConnectorDescriptor {
 
 const ALL_AUTHORITIES: &[Authority] = &[Authority::Local, Authority::Remote, Authority::Review];
 
-const OUTLINE_FIELDS: &[RouteField] = RouteField::ALL;
+/// Every field except those only reference sources take.
+const OUTLINE_FIELDS: &[RouteField] = &[
+    RouteField::LocalRoot,
+    RouteField::RemoteRoots,
+    RouteField::MaxDepth,
+    RouteField::ExcludedDocuments,
+    RouteField::DocumentBindings,
+    RouteField::ApplyRemoteMoves,
+    RouteField::MissingPolicy,
+    RouteField::MissingArchive,
+    RouteField::StaleAttachmentPolicy,
+    RouteField::StaleAttachmentArchive,
+    RouteField::MaxDocuments,
+    RouteField::MaxContentBytes,
+    RouteField::MaxAttachments,
+    RouteField::MaxAttachmentBytes,
+    RouteField::MaxTotalAttachmentBytes,
+    RouteField::PullProperties,
+    RouteField::SharedBindings,
+    RouteField::Permissions,
+    RouteField::MaxRemovals,
+];
 
 const FOLDER_FIELDS: &[RouteField] = &[
     RouteField::LocalRoot,
@@ -258,7 +283,11 @@ const FOLDER_FIELDS: &[RouteField] = &[
     RouteField::MaxRemovals,
 ];
 
-const REFERENCE_FIELDS: &[RouteField] = &[RouteField::MaxDocuments, RouteField::MaxContentBytes];
+const REFERENCE_FIELDS: &[RouteField] = &[
+    RouteField::MaxDocuments,
+    RouteField::MaxContentBytes,
+    RouteField::MaxAgeSeconds,
+];
 
 const FOLDER_MODES: &[RouteMode] = &[
     RouteMode {
@@ -761,6 +790,7 @@ mod tests {
             stale_attachment_archive = "C"
             max_documents = 1
             max_content_bytes = 1
+            max_age_seconds = 1
             max_attachments = 1
             max_attachment_bytes = 1
             max_total_attachment_bytes = 1

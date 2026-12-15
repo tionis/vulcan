@@ -497,6 +497,7 @@ sources = { read = "all", write = ["personal", "shopping"], operations = { perso
   stream count as a disconnect: back off from 1 s to 5 min, and refresh once after every
   reconnect. With `push = "auto"`, a server without a JMAP session (404 or no `eventSourceUrl`)
   is remembered for an hour before trying again.
+- Refreshes by the watcher and on read update this device's own replica and do not check `owner_device` (only side effects do). `calendar refresh` and `integration run` keep their owner check.
 - `vulcan daemon status` and `calendar list` show each source's trigger state (push connected,
   polling interval, last refresh, last error).
 
