@@ -518,6 +518,22 @@ fn sessions_can_be_turned_off_and_started_or_stopped_by_command() {
 
 #[test]
 fn remote_edits_wait_for_a_pause_in_typing() {
+    // The keystrokes come 100 ms apart, well inside the server's 300 ms
+    // pause, but a loaded runner can stall the test long enough that a gap
+    // exceeds the pause; the server then rightly applies the edit. Such a
+    // run proves nothing either way, so it is tried again.
+    for _ in 0..3 {
+        if typing_pause_attempt() {
+            return;
+        }
+    }
+    panic!("every attempt had a gap between keystrokes longer than the pause");
+}
+
+/// Runs the typing scenario once. Returns false, without judging the run,
+/// when a gap between keystrokes came close to the server's typing pause.
+fn typing_pause_attempt() -> bool {
+    const MAX_GAP: Duration = Duration::from_millis(250);
     let vault = vault("a\n", "a\n");
     let mut client = Client::start(
         &vault.root,
@@ -531,12 +547,18 @@ fn remote_edits_wait_for_a_pause_in_typing() {
     // Typing starts before the remote edit exists: an edit that arrives more
     // than the pause after the last keystroke (here, the open) rightly applies.
     let mut typed = String::from("a\n");
+    let mut last_key: Option<Instant> = None;
+    let mut stalled = false;
     for (index, key) in ["x", "y", "z", "w", "v", "u", "t", "s"]
         .into_iter()
         .enumerate()
     {
         typed = format!("{key}{typed}");
+        if last_key.is_some_and(|last| last.elapsed() >= MAX_GAP) {
+            stalled = true;
+        }
         client.change("Plan.md", &format!("{FRONT}{typed}"));
+        last_key = Some(Instant::now());
         if index == 0 {
             // Once the server holds the keystroke, nothing is in flight, so
             // the remote edit appends to it instead of undoing it.
@@ -551,16 +573,24 @@ fn remote_edits_wait_for_a_pause_in_typing() {
             vault.server.edit("plan", &format!("{typed}theirs\n"));
         }
         client.pump(Duration::from_millis(100));
+        if stalled {
+            break;
+        }
         assert!(
             !client.text("Plan.md").contains("theirs"),
             "an edit arrived while typing"
         );
+    }
+    if stalled {
+        client.shutdown();
+        return false;
     }
     client.until("the edit after the pause", |client| {
         client.text("Plan.md") == format!("{FRONT}{typed}theirs\n")
     });
     assert_eq!(client.refused, 0, "nothing crossed a keystroke");
     client.shutdown();
+    true
 }
 
 fn sha256(text: &str) -> String {
