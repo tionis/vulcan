@@ -5014,9 +5014,8 @@ fn task_add_takes_a_file_name_and_a_body() {
         "{source}"
     );
     assert!(
-        source.ends_with("---\nCheck the unit.\n\n- [ ] look at the logs\n")
-            || source.ends_with("---\n\nCheck the unit.\n\n- [ ] look at the logs\n"),
-        "{source}"
+        source.ends_with("---\n\nCheck the unit.\n\n- [ ] look at the logs\n"),
+        "a blank line separates the frontmatter from the body: {source}"
     );
 
     // `.md` may be given; an existing file is refused, not overwritten.

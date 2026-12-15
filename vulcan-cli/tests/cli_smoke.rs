@@ -15848,7 +15848,7 @@ fn tasks_add_names_the_file_and_reads_the_body_from_stdin_in_one_commit() {
         source.contains("title: 'phoenix: still running?'"),
         "{source}"
     );
-    assert!(source.ends_with("Check the unit.\n"), "{source}");
+    assert!(source.ends_with("---\n\nCheck the unit.\n"), "{source}");
     assert_eq!(commits(), before + 1, "the note and its body in one commit");
 
     Command::cargo_bin("vulcan")

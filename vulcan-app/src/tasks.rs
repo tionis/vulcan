@@ -1058,14 +1058,18 @@ pub fn apply_task_add_with_guard(
     let body = match request.body.as_deref() {
         Some(body) if !body.trim().is_empty() => {
             let mut combined = template_body.clone();
-            if !combined.is_empty() && !combined.ends_with("\n\n") {
+            if combined.trim().is_empty() {
+                // A blank line after the frontmatter, as `note append` and
+                // hand-written notes have.
+                combined = "\n".to_string();
+            } else if !combined.ends_with("\n\n") {
                 combined.push_str(if combined.ends_with('\n') {
                     "\n"
                 } else {
                     "\n\n"
                 });
             }
-            combined.push_str(body);
+            combined.push_str(body.trim_start_matches('\n'));
             if !combined.ends_with('\n') {
                 combined.push('\n');
             }
