@@ -45,9 +45,11 @@ use vulcan_core::{
 };
 use yaml_serde::{Mapping as YamlMapping, Value as YamlValue};
 
+mod fields;
 mod ics;
 pub(crate) mod reminders;
 mod types;
+pub use fields::TaskFieldAssignment;
 pub use ics::{TaskIcsExport, TaskIcsRequest, DEFAULT_TASK_ICS_WINDOW_DAYS};
 pub use reminders::{
     inline_task_key, reminder_occurrence_id, tasknote_task_key, ReminderSettings, ReminderTimezone,
@@ -388,6 +390,11 @@ pub fn apply_task_set_with_guard(
     request: &TaskSetRequest,
     guard: Option<&ProfilePermissionGuard>,
 ) -> Result<TaskMutationReport, AppError> {
+    if request.fields.is_empty() {
+        return Err(AppError::operation("no task fields to set"));
+    }
+    let config = load_vault_config(paths).config;
+    let fields = fields::validate_task_fields(&config, &request.fields)?;
     apply_tasknote_mutation(
         paths,
         &request.task,
@@ -395,39 +402,59 @@ pub fn apply_task_set_with_guard(
         request.dry_run,
         guard,
         |frontmatter, loaded| {
-            let key = tasknote_frontmatter_key(&loaded.config, &request.property);
-            let parsed = parse_tasknote_cli_value(&request.value);
+            crate::notes::check_expected_hash(
+                request.expected_hash.as_deref(),
+                &loaded.path,
+                &loaded.source,
+            )?;
+            let mapping = &loaded.config.tasknotes.field_mapping;
             let mut changes = Vec::new();
-            let value = (!matches!(parsed, YamlValue::Null)).then_some(parsed.clone());
-            if let Some(change) = set_tasknote_frontmatter_value(frontmatter, &key, value.clone()) {
-                changes.push(change);
-            }
-
-            if key == loaded.config.tasknotes.field_mapping.status
-                && loaded.indexed.recurrence.is_none()
-            {
-                let next_status = value.as_ref().and_then(yaml_string).unwrap_or_default();
-                let completed_key = &loaded.config.tasknotes.field_mapping.completed_date;
-                let completed_value =
-                    if tasknotes_status_state(&loaded.config.tasknotes, &next_status).completed {
-                        Some(YamlValue::String(current_task_date_string()))
-                    } else {
-                        None
-                    };
+            for field in &fields {
                 if let Some(change) =
-                    set_tasknote_frontmatter_value(frontmatter, completed_key, completed_value)
+                    set_tasknote_frontmatter_value(frontmatter, &field.key, field.value.clone())
                 {
                     changes.push(change);
                 }
             }
 
-            let modified_key = &loaded.config.tasknotes.field_mapping.date_modified;
-            if let Some(change) = set_tasknote_frontmatter_value(
-                frontmatter,
-                modified_key,
-                Some(YamlValue::String(tasknote_metadata_timestamp())),
-            ) {
-                changes.push(change);
+            // A status change stamps or clears the completion date, unless the
+            // same change sets that date itself.
+            let status = fields.iter().find(|field| field.key == mapping.status);
+            let sets_completed = fields
+                .iter()
+                .any(|field| field.key == mapping.completed_date);
+            if let Some(status) = status.filter(|_| !sets_completed) {
+                if loaded.indexed.recurrence.is_none() {
+                    let next_status = status
+                        .value
+                        .as_ref()
+                        .and_then(yaml_string)
+                        .unwrap_or_default();
+                    let completed_value =
+                        if tasknotes_status_state(&loaded.config.tasknotes, &next_status).completed
+                        {
+                            Some(YamlValue::String(current_task_date_string()))
+                        } else {
+                            None
+                        };
+                    if let Some(change) = set_tasknote_frontmatter_value(
+                        frontmatter,
+                        &mapping.completed_date,
+                        completed_value,
+                    ) {
+                        changes.push(change);
+                    }
+                }
+            }
+
+            if !changes.is_empty() {
+                if let Some(change) = set_tasknote_frontmatter_value(
+                    frontmatter,
+                    &mapping.date_modified,
+                    Some(YamlValue::String(tasknote_metadata_timestamp())),
+                ) {
+                    changes.push(change);
+                }
             }
 
             Ok(TaskMutationPlan {
@@ -867,6 +894,22 @@ pub fn apply_task_add_with_guard(
             )
         });
 
+    let mut extra_fields = Vec::new();
+    if !request.blocked_by.is_empty() {
+        extra_fields.push(TaskFieldAssignment {
+            property: "blockedBy".to_string(),
+            value: YamlValue::Sequence(
+                request
+                    .blocked_by
+                    .iter()
+                    .map(|blocker| YamlValue::String(blocker.trim().to_string()))
+                    .collect(),
+            ),
+        });
+    }
+    extra_fields.extend(request.fields.iter().cloned());
+    let extra_fields = fields::validate_task_fields(&config, &extra_fields)?;
+
     let relative_path = new_tasknote_path(paths, &config.tasknotes, &title, jiff::Zoned::now());
     let absolute_path = paths.vault_root().join(&relative_path);
     if let Some(guard) = guard {
@@ -984,6 +1027,19 @@ pub fn apply_task_add_with_guard(
             frontmatter.insert(YamlValue::String(property_name.clone()), value);
         }
     }
+
+    for field in &extra_fields {
+        set_tasknote_frontmatter_value(&mut frontmatter, &field.key, field.value.clone());
+    }
+    let mapped_text = |key: &str| {
+        frontmatter
+            .get(YamlValue::String(key.to_string()))
+            .and_then(yaml_string)
+    };
+    let status = mapped_text(&mapping.status).unwrap_or(status);
+    let priority = mapped_text(&mapping.priority).unwrap_or(priority);
+    let due = mapped_text(&mapping.due);
+    let scheduled = mapped_text(&mapping.scheduled);
 
     let (template_frontmatter, template_body) = match request.template.as_deref() {
         Some(template_name) => load_tasknote_template(

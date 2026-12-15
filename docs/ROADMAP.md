@@ -2211,6 +2211,18 @@ Deferred to post-Phase 9 enhancements. Calendar integration needs deeper researc
 
 Deferred. The Phase 10 daemon will expose task functionality through its own unified API design rather than replicating the TaskNotes plugin's REST endpoints. See [Deferred enhancements — Task daemon API](#deferred-task-daemon-api).
 
+#### 9.15.13 Task fields for agents
+
+Requested 2026-12-15 by Grimoire's Task System (one TaskNotes note per cross-project task with custom fields such as `owner`, `needs`, `claimedBy`, `review`, set by agents that may only reach the vault over MCP).
+
+- [x] `vulcan tasks set <task> <property> <value> [<property> <value> ...]` writes every pair in one change and one auto-commit; values are checked against the TaskNotes configuration first (configured statuses and priorities, dates, list fields, `tasknotes.user_fields` types, wikilinks YAML would read as nested lists)
+- [x] `vulcan tasks add --blocked-by <task> --field KEY=VALUE` creates a task with its whole frontmatter, custom fields included, in one commit
+- [x] `blockedBy` links (by basename or by path) still resolve after `tasks archive` moves the blocker (regression test)
+- [ ] MCP `task_set`: several fields of one TaskNotes task in one write and one commit, with `expected_hash`
+- [ ] MCP `task_create` creates a TaskNotes task with `status`, `projects`, `blocked_by`, and custom `fields`
+- [ ] `tasks list --filter` takes Dataview's `and`/`or` as well as `&&`/`||`; document that a missing value compares below every date there, as in Dataview
+- [ ] Commit messages that name the MCP grant or permission profile (a `{profile}` placeholder in `git.message`), so a scheduled agent's commits can be told apart
+
 ### 9.16 Periodic notes (daily, weekly, monthly)
 
 **Goal:** First-class support for periodic notes — daily notes, weekly notes, monthly notes, and custom periodic patterns. Multiple Phase 9 plugins depend on periodic note discovery and creation (TaskNotes pomodoro storage in daily notes, Kanban date-to-daily-note linking, QuickAdd capture to daily note, Calendar plugin integration, Dataview `file.day` resolution). This phase provides the shared infrastructure.

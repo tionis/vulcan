@@ -15792,6 +15792,96 @@ fn tasks_set_json_output_updates_tasknote_frontmatter_and_rescans() {
 }
 
 #[test]
+fn tasks_set_writes_several_fields_in_one_commit() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path().join("vault");
+    copy_fixture_vault("tasknotes", &vault_root);
+    init_git_repo(&vault_root);
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir");
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        "[git]\nauto_commit = true\n",
+    )
+    .expect("config should write");
+    commit_all(&vault_root, "initial");
+    run_scan(&vault_root);
+    let vault = vault_root
+        .to_str()
+        .expect("vault path should be valid utf-8");
+    let commits = || {
+        let output = std::process::Command::new("git")
+            .args(["rev-list", "--count", "HEAD"])
+            .current_dir(&vault_root)
+            .output()
+            .expect("git should run");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    let before = commits();
+
+    let set_assert = Command::cargo_bin("vulcan")
+        .expect("binary should build")
+        .args([
+            "--root",
+            vault,
+            "--output",
+            "json",
+            "tasks",
+            "set",
+            "Write Docs",
+            "due",
+            "2026-04-12",
+            "owner",
+            "agent",
+            "projects",
+            "[[Server Package]]",
+        ])
+        .assert()
+        .success();
+    let set_json = parse_stdout_json(&set_assert);
+    assert_eq!(set_json["action"], "set");
+    assert_eq!(
+        commits().parse::<u32>().unwrap(),
+        before.parse::<u32>().unwrap() + 1,
+        "one commit for all fields"
+    );
+    let source = fs::read_to_string(vault_root.join("TaskNotes/Tasks/Write Docs.md"))
+        .expect("task should read");
+    assert!(source.contains("owner: agent"), "{source}");
+    assert!(source.contains("- '[[Server Package]]'"), "{source}");
+    assert!(source.contains("due: 2026-04-12"), "{source}");
+
+    Command::cargo_bin("vulcan")
+        .expect("binary should build")
+        .args([
+            "--root",
+            vault,
+            "tasks",
+            "set",
+            "Write Docs",
+            "due",
+            "2026-04-13",
+            "owner",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("PROPERTY VALUE pairs"));
+    Command::cargo_bin("vulcan")
+        .expect("binary should build")
+        .args([
+            "--root",
+            vault,
+            "tasks",
+            "set",
+            "Write Docs",
+            "status",
+            "bogus",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not a configured status"));
+}
+
+#[test]
 fn tasks_reminder_commands_add_and_remove_reminders_from_the_cli() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
     let vault_root = temp_dir.path().join("vault");

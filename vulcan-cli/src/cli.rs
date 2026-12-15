@@ -7229,6 +7229,18 @@ pub enum TasksCommand {
             help = "Reminder to add: an offset such as -15m, due-1h, or scheduled+0m (relative to due, else scheduled), or a date-time such as 2026-11-05T14:00; repeat for several"
         )]
         reminders: Vec<String>,
+        #[arg(
+            long = "blocked-by",
+            value_name = "TASK",
+            help = "Task this one waits for, as a wikilink such as [[phoenix-check]]; repeat for several"
+        )]
+        blocked_by: Vec<String>,
+        #[arg(
+            long = "field",
+            value_name = "KEY=VALUE",
+            help = "Further frontmatter field, custom ones included, with a YAML value (owner=agent, needs=[shell]); repeat for several"
+        )]
+        fields: Vec<String>,
         #[arg(long, help = "Report the planned task file without writing it")]
         dry_run: bool,
         #[arg(long, help = "Skip auto-commit even when enabled in config")]
@@ -7250,10 +7262,13 @@ pub enum TasksCommand {
     Set {
         #[arg(help = "Task path, filename, alias, or title")]
         task: String,
-        #[arg(help = "Logical TaskNotes field name or raw frontmatter property")]
-        property: String,
-        #[arg(help = "New YAML value; use `null` to remove the property")]
-        value: String,
+        #[arg(
+            required = true,
+            num_args = 2..,
+            value_names = ["PROPERTY", "VALUE"],
+            help = "PROPERTY VALUE pairs, written in one change: a logical TaskNotes field name (status, due, blockedBy, ...) or any frontmatter property, then its new YAML value (`null` removes it, `[a, b]` is a list, a lone [[wikilink]] stays a string)"
+        )]
+        fields: Vec<String>,
         #[arg(long, help = "Report the planned change without writing the task file")]
         dry_run: bool,
         #[arg(long, help = "Skip auto-commit even when enabled in config")]

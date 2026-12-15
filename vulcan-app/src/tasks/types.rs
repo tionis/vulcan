@@ -18,8 +18,11 @@ pub struct TaskMutationReport {
 #[derive(Debug, Clone)]
 pub struct TaskSetRequest {
     pub task: String,
-    pub property: String,
-    pub value: String,
+    /// The fields to set, written together in one change.
+    pub fields: Vec<super::TaskFieldAssignment>,
+    /// Refuse with `stale_content` unless the task file still hashes to this
+    /// (`content_hash` from a read).
+    pub expected_hash: Option<String>,
     pub dry_run: bool,
 }
 
@@ -58,6 +61,10 @@ pub struct TaskAddRequest {
     /// Reminder specs, such as `-15m`, `due-1h`, or `2026-11-05T14:00`; see
     /// [`vulcan_core::tasknote_reminder_from_spec`].
     pub reminders: Vec<String>,
+    /// Tasks this one waits for (wikilinks or task paths).
+    pub blocked_by: Vec<String>,
+    /// Further fields, custom ones included; they win over the fields above.
+    pub fields: Vec<super::TaskFieldAssignment>,
     pub dry_run: bool,
 }
 

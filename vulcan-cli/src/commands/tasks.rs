@@ -29,8 +29,8 @@ use vulcan_app::tasks::{
     TaskAddReport, TaskAddRequest as AppTaskAddRequest,
     TaskArchiveRequest as AppTaskArchiveRequest, TaskCompleteRequest as AppTaskCompleteRequest,
     TaskConvertReport, TaskConvertRequest as AppTaskConvertRequest, TaskCreateReport,
-    TaskCreateRequest as AppTaskCreateRequest, TaskDueReport, TaskEvalRequest, TaskIcsExport,
-    TaskIcsRequest, TaskListRequest, TaskMutationReport, TaskNotesViewListReport,
+    TaskCreateRequest as AppTaskCreateRequest, TaskDueReport, TaskEvalRequest, TaskFieldAssignment,
+    TaskIcsExport, TaskIcsRequest, TaskListRequest, TaskMutationReport, TaskNotesViewListReport,
     TaskPomodoroReport, TaskPomodoroStartRequest as AppTaskPomodoroStartRequest,
     TaskPomodoroStatusReport, TaskPomodoroStopRequest as AppTaskPomodoroStopRequest,
     TaskReminderAddRequest, TaskReminderRemoveRequest, TaskRemindersReport,
@@ -83,11 +83,18 @@ pub(crate) fn handle_tasks_command(
             tags,
             template,
             reminders,
+            blocked_by,
+            fields,
             dry_run,
             no_commit,
         } => {
             let auto_commit = AutoCommitPolicy::for_mutation(paths, *no_commit);
             warn_auto_commit_if_needed(&auto_commit, cli.verbosity());
+            let fields = fields
+                .iter()
+                .map(|pair| TaskFieldAssignment::parse_cli_pair(pair))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(CliError::operation)?;
             let report = run_tasks_add_command(
                 paths,
                 &guard,
@@ -102,6 +109,8 @@ pub(crate) fn handle_tasks_command(
                 tags,
                 template.as_deref(),
                 reminders,
+                blocked_by,
+                fields,
                 *dry_run,
             )?;
             if !*dry_run {
@@ -146,14 +155,13 @@ pub(crate) fn handle_tasks_command(
         }
         TasksCommand::Set {
             task,
-            property,
-            value,
+            fields,
             dry_run,
             no_commit,
         } => {
             let auto_commit = AutoCommitPolicy::for_mutation(paths, *no_commit);
             warn_auto_commit_if_needed(&auto_commit, cli.verbosity());
-            let report = run_tasks_set_command(paths, &guard, task, property, value, *dry_run)?;
+            let report = run_tasks_set_command(paths, &guard, task, fields, *dry_run)?;
             if !*dry_run {
                 auto_commit
                     .commit(
@@ -625,6 +633,8 @@ fn run_tasks_add_command(
     tags: &[String],
     template: Option<&str>,
     reminders: &[String],
+    blocked_by: &[String],
+    fields: Vec<TaskFieldAssignment>,
     dry_run: bool,
 ) -> Result<TaskAddReport, CliError> {
     let report = apply_task_add_with_guard(
@@ -641,6 +651,8 @@ fn run_tasks_add_command(
             tags: tags.to_vec(),
             template: template.map(ToOwned::to_owned),
             reminders: reminders.to_vec(),
+            blocked_by: blocked_by.to_vec(),
+            fields,
             dry_run,
         },
         Some(guard),
@@ -919,16 +931,25 @@ fn run_tasks_set_command(
     paths: &VaultPaths,
     guard: &ProfilePermissionGuard,
     task: &str,
-    property: &str,
-    value: &str,
+    fields: &[String],
     dry_run: bool,
 ) -> Result<TaskMutationReport, CliError> {
+    if !fields.len().is_multiple_of(2) {
+        return Err(CliError::operation(format!(
+            "`tasks set` takes PROPERTY VALUE pairs; `{}` has no value",
+            fields.last().map_or("", String::as_str)
+        )));
+    }
+    let fields = fields
+        .chunks(2)
+        .map(|pair| TaskFieldAssignment::from_cli(&pair[0], &pair[1]))
+        .collect();
     let report = apply_task_set_with_guard(
         paths,
         &AppTaskSetRequest {
             task: task.to_string(),
-            property: property.to_string(),
-            value: value.to_string(),
+            fields,
+            expected_hash: None,
             dry_run,
         },
         Some(guard),

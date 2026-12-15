@@ -387,6 +387,12 @@ fn parses_tasks_add_command() {
         "-15m",
         "--reminder",
         "due-1h",
+        "--blocked-by",
+        "[[phoenix-check]]",
+        "--field",
+        "owner=agent",
+        "--field",
+        "needs=[shell]",
         "--dry-run",
         "--no-commit",
     ])
@@ -407,6 +413,8 @@ fn parses_tasks_add_command() {
                 tags: vec!["shopping".to_string()],
                 template: Some("task".to_string()),
                 reminders: vec!["-15m".to_string(), "due-1h".to_string()],
+                blocked_by: vec!["[[phoenix-check]]".to_string()],
+                fields: vec!["owner=agent".to_string(), "needs=[shell]".to_string()],
                 dry_run: true,
                 no_commit: true,
             },
@@ -518,8 +526,7 @@ fn parses_tasks_set_command() {
         Command::Tasks {
             command: TasksCommand::Set {
                 task: "Write Docs".to_string(),
-                property: "due".to_string(),
-                value: "2026-04-12".to_string(),
+                fields: vec!["due".to_string(), "2026-04-12".to_string()],
                 dry_run: true,
                 no_commit: true,
             },

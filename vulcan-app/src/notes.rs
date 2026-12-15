@@ -506,7 +506,11 @@ pub fn content_hash(source: &str) -> String {
 
 /// Refuses with `stale_content` when `expected` is given and the note's
 /// current text no longer hashes to it.
-fn check_expected_hash(expected: Option<&str>, path: &str, source: &str) -> Result<(), AppError> {
+pub(crate) fn check_expected_hash(
+    expected: Option<&str>,
+    path: &str,
+    source: &str,
+) -> Result<(), AppError> {
     let Some(expected) = expected else {
         return Ok(());
     };

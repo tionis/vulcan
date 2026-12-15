@@ -11,7 +11,7 @@ use super::{
     build_tasks_list_report, build_tasks_next_report, build_tasks_view_list_report,
     build_tasks_view_report, current_task_date_string, process_due_tasknote_auto_archives,
     write_ordinary_task_conversion, TaskAddRequest, TaskArchiveRequest, TaskCompleteRequest,
-    TaskConvertRequest, TaskCreateRequest, TaskEvalRequest, TaskListRequest,
+    TaskConvertRequest, TaskCreateRequest, TaskEvalRequest, TaskFieldAssignment, TaskListRequest,
     TaskPomodoroStartRequest, TaskPomodoroStopRequest, TaskReminderAddRequest,
     TaskReminderRemoveRequest, TaskRescheduleRequest, TaskSetRequest, TaskTrackStartRequest,
     TaskTrackStopRequest, TaskTrackSummaryPeriod,
@@ -723,8 +723,8 @@ fn guarded_task_source_reads_reject_file_and_directory_symlinks() {
                 &paths,
                 &TaskSetRequest {
                     task: task.into(),
-                    property: "status".into(),
-                    value: "done".into(),
+                    fields: vec![TaskFieldAssignment::from_cli("status", "done")],
+                    expected_hash: None,
                     dry_run,
                 },
                 Some(&guard),
@@ -1052,6 +1052,8 @@ fn guarded_task_add_uses_readable_template_without_hidden_shadowing() {
         tags: vec![],
         template: Some("Task".into()),
         reminders: Vec::new(),
+        blocked_by: Vec::new(),
+        fields: Vec::new(),
         dry_run: true,
     };
     let report = super::apply_task_add_with_guard(&paths, &request, Some(&guard)).unwrap();
@@ -1087,6 +1089,8 @@ fn task_add_template_dry_run_cannot_create_side_notes() {
         tags: vec![],
         template: Some("Task".into()),
         reminders: Vec::new(),
+        blocked_by: Vec::new(),
+        fields: Vec::new(),
         dry_run: true,
     };
     let _ = apply_task_add(&paths, &request);
@@ -1644,8 +1648,11 @@ fn apply_task_set_marks_completed_tasks_with_completed_date() {
         &paths,
         &TaskSetRequest {
             task: "Tasks/Alpha".to_string(),
-            property: "status".to_string(),
-            value: first_completed_status_for_test(&config),
+            fields: vec![TaskFieldAssignment::from_cli(
+                "status",
+                &first_completed_status_for_test(&config),
+            )],
+            expected_hash: None,
             dry_run: false,
         },
     )
@@ -2090,6 +2097,8 @@ fn apply_task_add_creates_tasknote_from_natural_language_input() {
             tags: Vec::new(),
             template: None,
             reminders: Vec::new(),
+            blocked_by: Vec::new(),
+            fields: Vec::new(),
             dry_run: false,
         },
     )
@@ -2182,6 +2191,8 @@ fn task_add_refuses_a_destination_created_while_waiting_for_the_vault_lock() {
                 tags: Vec::new(),
                 template: None,
                 reminders: Vec::new(),
+                blocked_by: Vec::new(),
+                fields: Vec::new(),
                 dry_run: false,
             },
         );
@@ -2225,6 +2236,8 @@ fn apply_task_add_dry_run_reports_changed_path() {
             tags: Vec::new(),
             template: None,
             reminders: Vec::new(),
+            blocked_by: Vec::new(),
+            fields: Vec::new(),
             dry_run: true,
         },
     )
@@ -2918,8 +2931,8 @@ fn managed_task_set_uses_validated_write_journal() {
         &paths,
         &TaskSetRequest {
             task: "Tasks/Managed".to_string(),
-            property: "status".to_string(),
-            value: "done".to_string(),
+            fields: vec![TaskFieldAssignment::from_cli("status", "done")],
+            expected_hash: None,
             dry_run: false,
         },
     )
@@ -2952,6 +2965,8 @@ fn managed_task_add_uses_create_journal() {
             tags: Vec::new(),
             template: None,
             reminders: Vec::new(),
+            blocked_by: Vec::new(),
+            fields: Vec::new(),
             dry_run: false,
         },
     )
@@ -3059,8 +3074,8 @@ fn invalid_managed_task_set_fails_before_writing() {
         &paths,
         &TaskSetRequest {
             task: "Tasks/Managed".to_string(),
-            property: "title".to_string(),
-            value: "null".to_string(),
+            fields: vec![TaskFieldAssignment::from_cli("title", "null")],
+            expected_hash: None,
             dry_run: false,
         },
     )
@@ -4252,6 +4267,8 @@ fn task_add_uses_the_tasknotes_zettel_filename_setting() {
             tags: vec![],
             template: None,
             reminders: Vec::new(),
+            blocked_by: Vec::new(),
+            fields: Vec::new(),
             dry_run: false,
         },
     )
@@ -4321,6 +4338,8 @@ fn tasknote_metadata_timestamps_use_local_offsets() {
             tags: vec![],
             template: None,
             reminders: Vec::new(),
+            blocked_by: Vec::new(),
+            fields: Vec::new(),
             dry_run: false,
         },
     )
@@ -4666,4 +4685,211 @@ fn tasknote_updates_keep_the_notes_yaml_style_and_body() {
         rendered,
         "---\ntitle: Inplement VM systemd generator\nstatus: done\npriority: \"0\"\ndateCreated: 2026-08-08T04:03:51.536+02:00\ndateModified: 2026-11-20T02:47:42.671+01:00\ntags:\n  - task\nprojects:\n  - \"[[my infrastructure|infrastructure]]\"\ncompletedDate: 2026-11-20\n---\n\nhttps://example.com\n"
     );
+}
+
+#[test]
+fn task_set_writes_several_fields_in_one_change_and_checks_the_hash() {
+    let temp_dir = tempdir().expect("temp dir");
+    let paths = VaultPaths::new(temp_dir.path());
+    initialize_vulcan_dir(&paths).expect("init should succeed");
+    let config = load_vault_config(&paths).config;
+    seed_tasknote(&paths, &config, "Tasks/Roll.md", "Roll", "open", &[], "").expect("seed task");
+    scan_vault_with_progress(&paths, ScanMode::Full, |_| {}).expect("scan should succeed");
+    let source = fs::read_to_string(temp_dir.path().join("Tasks/Roll.md")).unwrap();
+
+    let stale = apply_task_set(
+        &paths,
+        &TaskSetRequest {
+            task: "Tasks/Roll".to_string(),
+            fields: vec![TaskFieldAssignment::from_cli("owner", "agent")],
+            expected_hash: Some(crate::notes::content_hash("something else")),
+            dry_run: false,
+        },
+    )
+    .unwrap_err();
+    assert!(stale.to_string().contains("changed since it was read"));
+
+    let invalid = apply_task_set(
+        &paths,
+        &TaskSetRequest {
+            task: "Tasks/Roll".to_string(),
+            fields: vec![
+                TaskFieldAssignment::from_cli("owner", "agent"),
+                TaskFieldAssignment::from_cli("status", "nonsense"),
+            ],
+            expected_hash: None,
+            dry_run: false,
+        },
+    )
+    .unwrap_err();
+    assert!(invalid.to_string().contains("not a configured status"));
+    assert_eq!(
+        fs::read_to_string(temp_dir.path().join("Tasks/Roll.md")).unwrap(),
+        source,
+        "a refused set writes nothing"
+    );
+
+    let report = apply_task_set(
+        &paths,
+        &TaskSetRequest {
+            task: "Tasks/Roll".to_string(),
+            fields: vec![
+                TaskFieldAssignment::from_cli("status", "in-progress"),
+                TaskFieldAssignment::from_cli("owner", "agent"),
+                TaskFieldAssignment::from_cli("claimedBy", "normandy:grimoire"),
+                TaskFieldAssignment::from_cli("projects", "[[Server Package]]"),
+                TaskFieldAssignment::from_cli("blockedBy", "[[phoenix-check]]"),
+            ],
+            expected_hash: Some(crate::notes::content_hash(&source)),
+            dry_run: false,
+        },
+    )
+    .expect("multi-field set");
+    assert_eq!(report.changed_paths, vec!["Tasks/Roll.md".to_string()]);
+    let (frontmatter, _) = super::parse_frontmatter_document(
+        &fs::read_to_string(temp_dir.path().join("Tasks/Roll.md")).unwrap(),
+        false,
+    )
+    .unwrap();
+    let frontmatter = frontmatter.unwrap();
+    let get = |key: &str| frontmatter.get(YamlValue::String(key.to_string())).cloned();
+    assert_eq!(get("status"), Some(YamlValue::String("in-progress".into())));
+    assert_eq!(get("owner"), Some(YamlValue::String("agent".into())));
+    assert_eq!(
+        get("projects"),
+        Some(YamlValue::Sequence(vec![YamlValue::String(
+            "[[Server Package]]".into()
+        )]))
+    );
+    assert_eq!(
+        get("blockedBy"),
+        Some(YamlValue::Sequence(vec![YamlValue::String(
+            "[[phoenix-check]]".into()
+        )]))
+    );
+    assert_ne!(
+        get("dateModified"),
+        Some(YamlValue::String("2026-04-17T09:00:00Z".into()))
+    );
+}
+
+#[test]
+fn task_add_writes_blockers_and_custom_fields_in_the_new_note() {
+    let temp_dir = tempdir().expect("temp dir");
+    let paths = VaultPaths::new(temp_dir.path());
+    initialize_vulcan_dir(&paths).expect("init should succeed");
+    let report = apply_task_add(
+        &paths,
+        &TaskAddRequest {
+            text: "Roll out the server package".to_string(),
+            no_nlp: true,
+            status: None,
+            priority: None,
+            due: None,
+            scheduled: None,
+            contexts: Vec::new(),
+            projects: vec!["[[Server Package]]".to_string()],
+            tags: Vec::new(),
+            template: None,
+            reminders: Vec::new(),
+            blocked_by: vec!["[[phoenix-check]]".to_string()],
+            fields: vec![
+                TaskFieldAssignment::from_cli("status", "in-progress"),
+                TaskFieldAssignment::from_cli("owner", "agent"),
+                TaskFieldAssignment::from_cli("needs", "[shell, approval]"),
+                TaskFieldAssignment::from_cli("review", "2026-12-31"),
+            ],
+            dry_run: false,
+        },
+    )
+    .expect("task add");
+    assert_eq!(report.status, "in-progress");
+    let source = fs::read_to_string(temp_dir.path().join(&report.path)).unwrap();
+    assert!(source.contains("status: in-progress"), "{source}");
+    assert!(source.contains("owner: agent"), "{source}");
+    assert!(source.contains("- '[[phoenix-check]]'"), "{source}");
+    assert!(source.contains("review: 2026-12-31"), "{source}");
+
+    let refused = apply_task_add(
+        &paths,
+        &TaskAddRequest {
+            text: "Another".to_string(),
+            no_nlp: true,
+            status: None,
+            priority: None,
+            due: None,
+            scheduled: None,
+            contexts: Vec::new(),
+            projects: Vec::new(),
+            tags: Vec::new(),
+            template: None,
+            reminders: Vec::new(),
+            blocked_by: Vec::new(),
+            fields: vec![TaskFieldAssignment::from_cli("due", "not a date at all")],
+            dry_run: false,
+        },
+    )
+    .unwrap_err();
+    assert!(refused.to_string().contains("not a date"), "{refused}");
+}
+
+#[test]
+fn blocked_by_links_still_resolve_after_the_blocker_is_archived() {
+    let temp_dir = tempdir().expect("temp dir");
+    let paths = VaultPaths::new(temp_dir.path());
+    initialize_vulcan_dir(&paths).expect("init should succeed");
+    let config = load_vault_config(&paths).config;
+    let folder = &config.tasknotes.tasks_folder;
+    seed_tasknote(
+        &paths,
+        &config,
+        &format!("{folder}/phoenix-check.md"),
+        "Check whether phoenix still runs",
+        &first_completed_status_for_test(&config),
+        &[],
+        "",
+    )
+    .expect("seed blocker");
+    for (name, link) in [
+        ("rollout", "[[phoenix-check]]".to_string()),
+        ("by-path", format!("[[{folder}/phoenix-check]]")),
+    ] {
+        seed_tasknote(
+            &paths,
+            &config,
+            &format!("{folder}/{name}.md"),
+            name,
+            "open",
+            &[(
+                "blockedBy",
+                YamlValue::Sequence(vec![YamlValue::String(link)]),
+            )],
+            "",
+        )
+        .expect("seed blocked task");
+    }
+    scan_vault_with_progress(&paths, ScanMode::Full, |_| {}).expect("scan should succeed");
+
+    apply_task_archive(
+        &paths,
+        &TaskArchiveRequest {
+            task: format!("{folder}/phoenix-check"),
+            dry_run: false,
+        },
+    )
+    .expect("archive blocker");
+    scan_vault_with_progress(&paths, ScanMode::Incremental, |_| {}).expect("rescan");
+
+    let archived = format!("{}/phoenix-check.md", config.tasknotes.archive_folder);
+    let graph = build_tasks_graph_report(&paths).unwrap();
+    for edge in &graph.edges {
+        assert!(edge.resolved, "{edge:?}");
+        assert_eq!(
+            edge.blocker_path.as_deref(),
+            Some(archived.as_str()),
+            "{edge:?}"
+        );
+        assert_eq!(edge.blocker_completed, Some(true), "{edge:?}");
+    }
+    assert_eq!(graph.edges.len(), 2, "{:?}", graph.edges);
 }

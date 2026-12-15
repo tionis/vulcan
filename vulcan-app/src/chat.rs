@@ -763,8 +763,11 @@ pub fn run_chat_reschedule(
                     vault.paths,
                     &crate::tasks::TaskSetRequest {
                         task: task.to_string(),
-                        property: "scheduled".to_string(),
-                        value: value.clone(),
+                        fields: vec![crate::tasks::TaskFieldAssignment::from_cli(
+                            "scheduled",
+                            &value,
+                        )],
+                        expected_hash: None,
                         dry_run: false,
                     },
                     Some(vault.guard),
@@ -1018,6 +1021,8 @@ fn create_task(vault: &ChatVault<'_>, text: &str) -> Result<ChatReply, AppError>
                         tags: Vec::new(),
                         template: None,
                         reminders: Vec::new(),
+                        blocked_by: Vec::new(),
+                        fields: Vec::new(),
                         dry_run: false,
                     },
                     Some(vault.guard),

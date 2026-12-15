@@ -2006,6 +2006,28 @@
                 ]
               },
               {
+                "help": "Task this one waits for, as a wikilink such as [[phoenix-check]]; repeat for several",
+                "id": "blocked_by",
+                "long": "blocked-by",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "TASK"
+                ]
+              },
+              {
+                "help": "Further frontmatter field, custom ones included, with a YAML value (owner=agent, needs=[shell]); repeat for several",
+                "id": "fields",
+                "long": "field",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "KEY=VALUE"
+                ]
+              },
+              {
                 "help": "Report the planned task file without writing it",
                 "id": "dry_run",
                 "long": "dry-run",
@@ -2102,24 +2124,14 @@
                 ]
               },
               {
-                "help": "Logical TaskNotes field name or raw frontmatter property",
-                "id": "property",
+                "help": "PROPERTY VALUE pairs, written in one change: a logical TaskNotes field name (status, due, blockedBy, ...) or any frontmatter property, then its new YAML value (`null` removes it, `[a, b]` is a list, a lone [[wikilink]] stays a string)",
+                "id": "fields",
                 "long": null,
                 "possible_values": [],
                 "required": true,
                 "short": null,
                 "value_names": [
-                  "PROPERTY"
-                ]
-              },
-              {
-                "help": "New YAML value; use `null` to remove the property",
-                "id": "value",
-                "long": null,
-                "possible_values": [],
-                "required": true,
-                "short": null,
-                "value_names": [
+                  "PROPERTY",
                   "VALUE"
                 ]
               },
