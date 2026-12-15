@@ -65,6 +65,9 @@ pub struct DqlTokenizer<'a> {
     bytes: &'a [u8],
     pos: usize,
     wikilink_ends: WikilinkEndIndex,
+    /// The last token was `AS`: as in Dataview, the name after it is an
+    /// identifier even when it spells a keyword, and keeps its case.
+    after_as: bool,
 }
 
 impl<'a> DqlTokenizer<'a> {
@@ -75,6 +78,7 @@ impl<'a> DqlTokenizer<'a> {
             bytes: source.as_bytes(),
             pos: 0,
             wikilink_ends: WikilinkEndIndex::new(source.as_bytes()),
+            after_as: false,
         }
     }
 
@@ -225,6 +229,7 @@ impl<'a> DqlTokenizer<'a> {
             }
         };
 
+        self.after_as = token == DqlToken::As;
         Ok(token)
     }
 
@@ -458,6 +463,9 @@ impl<'a> DqlTokenizer<'a> {
             crate::expression::token::identifier_end(self.source, start).unwrap_or(start + 1);
 
         let text = &self.source[start..self.pos];
+        if self.after_as {
+            return DqlToken::Ident(text.to_string());
+        }
         match text.to_ascii_uppercase().as_str() {
             "TABLE" => DqlToken::Table,
             "LIST" => DqlToken::List,
@@ -593,7 +601,7 @@ mod tests {
                 DqlToken::Dot,
                 DqlToken::Ident("tasks".to_string()),
                 DqlToken::As,
-                DqlToken::Task,
+                DqlToken::Ident("task".to_string()),
             ]
         );
     }

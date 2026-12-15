@@ -747,6 +747,31 @@ FLATTEN file.tasks AS task"#,
     }
 
     #[test]
+    fn an_alias_that_spells_a_keyword_keeps_its_case() {
+        // Dataview reads the name after AS as an identifier, keywords
+        // included, and shows it as written.
+        let query = parse_dql(
+            r#"TABLE WITHOUT ID link(file.link, title) AS Task, status AS Status, due AS From
+FROM "wiki/Tasks"
+GROUP BY status AS List"#,
+        )
+        .expect("DQL should parse");
+        let aliases: Vec<_> = query
+            .table_columns
+            .iter()
+            .map(|column| column.alias.as_deref())
+            .collect();
+        assert_eq!(aliases, vec![Some("Task"), Some("Status"), Some("From")]);
+        assert_eq!(
+            query.commands.last(),
+            Some(&DqlDataCommand::GroupBy(DqlNamedExpr {
+                expr: parse_expression("status").expect("expression should parse"),
+                alias: Some("List".to_string()),
+            }))
+        );
+    }
+
+    #[test]
     fn parses_from_sources_with_outgoing_links_and_negation() {
         let query = parse_dql(
             r#"LIST
