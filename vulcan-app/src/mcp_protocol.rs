@@ -58,8 +58,8 @@ const INSTRUCTION_FAMILIES: &[(&[&str], &str)] = &[
         "Read or write non-Markdown files with file_get and file_put.",
     ),
     (
-        &["task_query", "task_create", "task_complete", "task_reschedule"],
-        "Tasks: task_query lists them (Tasks query source or filters); task_create, task_complete, task_reschedule, and the reminder tools change them.",
+        &["task_query", "task_create", "task_set", "task_complete", "task_reschedule"],
+        "Tasks: task_query lists them (Tasks query source or filters); task_create, task_set (TaskNotes fields, custom ones included), task_complete, task_reschedule, and the reminder tools change them.",
     ),
     (
         &["graph_communities", "link_suggestions"],
@@ -616,16 +616,55 @@ pub struct McpTaskQueryArgs {
     pub include_archived: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpTaskCreateArgs {
     pub text: String,
+    #[serde(default)]
+    pub kind: Option<McpTaskCreateKind>,
     #[serde(default)]
     pub note: Option<String>,
     #[serde(default)]
     pub due: Option<String>,
     #[serde(default)]
     pub priority: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub scheduled: Option<String>,
+    #[serde(default)]
+    pub contexts: Vec<String>,
+    #[serde(default)]
+    pub projects: Vec<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub blocked_by: Vec<String>,
+    #[serde(default)]
+    pub fields: serde_json::Map<String, serde_json::Value>,
+    #[serde(default)]
+    pub no_nlp: bool,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub no_commit: bool,
+}
+
+/// Which kind of task `task_create` makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum McpTaskCreateKind {
+    Tasknote,
+    Inline,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpTaskSetArgs {
+    pub task: String,
+    pub fields: serde_json::Map<String, serde_json::Value>,
+    #[serde(default)]
+    pub expected_hash: Option<String>,
     #[serde(default)]
     pub dry_run: bool,
     #[serde(default)]

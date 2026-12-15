@@ -19198,7 +19198,7 @@ fn init_agent_files_writes_agents_template_and_default_skills() {
         mcp_skill.contains("used or refreshed while its profile is narrower is durably narrowed")
     );
     assert!(mcp_skill.contains(
-        "`task_create`, `task_complete`, `task_reschedule`, `task_reminder_add`, and `task_reminder_remove` recheck"
+        "`task_create`, `task_set`, `task_complete`, `task_reschedule`, `task_reminder_add`, and `task_reminder_remove` recheck"
     ));
     assert!(mcp_skill.contains("final canonical HTTPS URL"));
     assert!(
@@ -35846,6 +35846,7 @@ fn mcp_daily_tasks_and_query_tools_support_wiki_workflows() {
         "task_query",
         "task_query",
         "task_create",
+        "task_set",
         "task_complete",
         "task_reschedule",
         "task_reminder_add",
@@ -35856,6 +35857,25 @@ fn mcp_daily_tasks_and_query_tools_support_wiki_workflows() {
             "the profile should expose `{expected}`"
         );
     }
+
+    let set = session.send(serde_json::json!({
+        "jsonrpc": "2.0", "id": 30, "method": "tools/call",
+        "params": { "name": "task_set", "arguments": {
+            "task": "Write Docs",
+            "fields": { "owner": "agent", "projects": ["[[Docs]]"], "review": "2026-12-31" },
+            "no_commit": true
+        } }
+    }));
+    let set = &set.last().expect("task_set")["result"];
+    assert_eq!(set["isError"], false, "{set}");
+    assert!(
+        set["structuredContent"]["content_hash"].is_string(),
+        "{set}"
+    );
+    let task_source =
+        fs::read_to_string(vault_root.join("TaskNotes/Tasks/Write Docs.md")).expect("task note");
+    assert!(task_source.contains("owner: agent"), "{task_source}");
+    assert!(task_source.contains("- '[[Docs]]'"), "{task_source}");
 
     let daily = session.send(serde_json::json!({
         "jsonrpc": "2.0",

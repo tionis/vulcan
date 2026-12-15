@@ -23,8 +23,9 @@ use crate::mcp_schemas::{
     search_input_schema, search_output_schema, status_output_schema, sync_conflicts_input_schema,
     sync_doctor_input_schema, sync_status_input_schema, task_complete_input_schema,
     task_create_input_schema, task_query_input_schema, task_reminder_add_input_schema,
-    task_reminder_remove_input_schema, task_reschedule_input_schema, web_fetch_input_schema,
-    web_fetch_output_schema, web_search_input_schema, web_search_output_schema,
+    task_reminder_remove_input_schema, task_reschedule_input_schema, task_set_input_schema,
+    web_fetch_input_schema, web_fetch_output_schema, web_search_input_schema,
+    web_search_output_schema,
 };
 use crate::mcp_schemas::{
     empty_input_schema, file_get_input_schema, file_put_input_schema, operation_get_input_schema,
@@ -53,6 +54,7 @@ pub enum McpToolId {
     Daily,
     TaskQuery,
     TaskCreate,
+    TaskSet,
     TaskComplete,
     TaskReschedule,
     TaskReminderAdd,
@@ -282,13 +284,28 @@ pub const MCP_TOOL_CATALOG: &[McpToolCatalogEntry] = &[
         id: McpToolId::TaskCreate,
         name: "task_create",
         title: "Create Task",
-        description: "Create a task using the configured task system. Prefer this over raw note edits for new tasks.",
+        description: "Create a task: a TaskNotes note with its whole frontmatter (status, projects, blocked_by, custom fields) in one commit, or an inline checkbox in a note or the inbox. Prefer this over raw note edits for new tasks.",
         visibility: McpVisibilityRequirement::Write,
         destructive: false,
         annotations: mcp_annotations(false, false, false, false),
         input_schema: task_create_input_schema,
         output_schema: None,
-        examples: &["task_create {\"text\":\"Call Alex\",\"due\":\"tomorrow\"}"],
+        examples: &[
+            "task_create {\"text\":\"Call Alex\",\"due\":\"tomorrow\"}",
+            "task_create {\"text\":\"Roll out the server package\",\"status\":\"open\",\"projects\":[\"[[Server Package]]\"],\"blocked_by\":[\"[[phoenix-check]]\"],\"fields\":{\"owner\":\"agent\"}}",
+        ],
+    },
+    McpToolCatalogEntry {
+        id: McpToolId::TaskSet,
+        name: "task_set",
+        title: "Set Task Fields",
+        description: "Set one or several fields of a TaskNotes task, custom ones included, in one write and one commit. Values are checked against the vault's task configuration first. Prefer this over patching task frontmatter by hand.",
+        visibility: McpVisibilityRequirement::Write,
+        destructive: false,
+        annotations: mcp_annotations(false, false, true, false),
+        input_schema: task_set_input_schema,
+        output_schema: None,
+        examples: &["task_set {\"task\":\"phoenix-check\",\"fields\":{\"status\":\"in-progress\",\"claimedBy\":\"normandy:grimoire\",\"claimedAt\":\"2026-12-15T10:00\"}}"],
     },
     McpToolCatalogEntry {
         id: McpToolId::TaskComplete,
@@ -775,6 +792,7 @@ pub fn accepts_changeset(id: McpToolId) -> bool {
             | McpToolId::Daily
             | McpToolId::TaskQuery
             | McpToolId::TaskCreate
+            | McpToolId::TaskSet
             | McpToolId::TaskComplete
             | McpToolId::TaskReschedule
             | McpToolId::TaskReminderAdd

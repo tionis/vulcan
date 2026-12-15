@@ -433,19 +433,74 @@ pub fn task_query_input_schema() -> Value {
     )
 }
 
+fn task_fields_schema(description: &str) -> Value {
+    serde_json::json!({
+        "type": "object",
+        "description": description,
+        "additionalProperties": true,
+    })
+}
+
 pub fn task_create_input_schema() -> Value {
     schema_object(
         vec![
             (
                 "text",
-                schema_string("Task text, optionally with NLP date/project/context hints."),
+                schema_string("Task text (the TaskNotes title), optionally with NLP date/project/context hints."),
+            ),
+            (
+                "kind",
+                schema_string_enum(
+                    "`tasknote` makes a TaskNotes note; `inline` adds a checkbox line to `note` or the inbox. Default: `tasknote` when a TaskNotes-only argument is given or `tasks.default_source` is `tasknotes`, else `inline`.",
+                    &["tasknote", "inline"],
+                ),
             ),
             (
                 "note",
-                schema_string("Optional note target for inline task creation."),
+                schema_string("Note to add an inline task to (inline only)."),
             ),
             ("due", schema_string("Optional due date.")),
             ("priority", schema_string("Optional priority.")),
+            (
+                "status",
+                schema_string("TaskNotes status, one of the configured values (tasknote only)."),
+            ),
+            (
+                "scheduled",
+                schema_string("TaskNotes scheduled date (tasknote only)."),
+            ),
+            (
+                "contexts",
+                schema_array(schema_string("Context."), "TaskNotes contexts (tasknote only)."),
+            ),
+            (
+                "projects",
+                schema_array(
+                    schema_string("Project, usually a wikilink such as `[[Server Package]]`."),
+                    "TaskNotes projects (tasknote only).",
+                ),
+            ),
+            (
+                "tags",
+                schema_array(schema_string("Tag."), "Tags (tasknote only)."),
+            ),
+            (
+                "blocked_by",
+                schema_array(
+                    schema_string("Blocking task, usually a wikilink such as `[[phoenix-check]]`."),
+                    "Tasks this one waits for (tasknote only).",
+                ),
+            ),
+            (
+                "fields",
+                task_fields_schema(
+                    "Further frontmatter fields, custom ones included, as JSON values (`{\"owner\": \"agent\", \"needs\": [\"approval\"]}`); they win over the arguments above (tasknote only).",
+                ),
+            ),
+            (
+                "no_nlp",
+                schema_boolean("Use `text` as the title without natural-language parsing (tasknote only)."),
+            ),
             ("dry_run", schema_boolean("Preview without writing.")),
             (
                 "no_commit",
@@ -453,6 +508,33 @@ pub fn task_create_input_schema() -> Value {
             ),
         ],
         &["text"],
+    )
+}
+
+pub fn task_set_input_schema() -> Value {
+    schema_object(
+        vec![
+            (
+                "task",
+                schema_string("TaskNotes task path, file name, alias, or title."),
+            ),
+            (
+                "fields",
+                task_fields_schema(
+                    "Fields to set, written in one change: logical TaskNotes names (`status`, `due`, `scheduled`, `priority`, `projects`, `contexts`, `blockedBy`, ...) or any frontmatter key, mapped to JSON values. `null` removes a field. Statuses and priorities must be configured values, dates must be dates (`tomorrow` resolves), list fields take a list or one value.",
+                ),
+            ),
+            (
+                "expected_hash",
+                schema_string("`content_hash` from an earlier read (`note_get`, or a previous `task_set`); the write is refused with `stale_content` if the task changed since."),
+            ),
+            ("dry_run", schema_boolean("Preview without writing.")),
+            (
+                "no_commit",
+                schema_boolean("Suppress auto-commit for this mutation."),
+            ),
+        ],
+        &["task", "fields"],
     )
 }
 

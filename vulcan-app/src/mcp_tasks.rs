@@ -6,18 +6,87 @@ use vulcan_core::{ProfilePermissionGuard, VaultPaths};
 use crate::commit::AutoCommitPolicy;
 use crate::mcp_access::check_write_path_access;
 use crate::mcp_protocol::{
-    McpMethodError, McpTaskCompleteArgs, McpTaskCreateArgs, McpTaskReminderAddArgs,
-    McpTaskReminderRemoveArgs, McpTaskRescheduleArgs,
+    McpMethodError, McpTaskCompleteArgs, McpTaskCreateArgs, McpTaskCreateKind,
+    McpTaskReminderAddArgs, McpTaskReminderRemoveArgs, McpTaskRescheduleArgs, McpTaskSetArgs,
 };
 use crate::scan::refresh_cache_for_paths;
+use serde::Serialize;
+
 use crate::tasks::{
-    apply_task_complete_with_guard, apply_task_create_with_guard,
+    apply_task_add_with_guard, apply_task_complete_with_guard, apply_task_create_with_guard,
     apply_task_reminder_add_with_guard, apply_task_reminder_remove_with_guard,
-    apply_task_reschedule_with_guard, TaskCompleteRequest, TaskCreateReport, TaskCreateRequest,
+    apply_task_reschedule_with_guard, apply_task_set_with_guard, TaskAddReport, TaskAddRequest,
+    TaskCompleteRequest, TaskCreateReport, TaskCreateRequest, TaskFieldAssignment,
     TaskMutationReport, TaskReminderAddRequest, TaskReminderRemoveRequest, TaskRescheduleRequest,
+    TaskSetRequest,
 };
 
+/// What `task_create` made: an inline checkbox line or a `TaskNotes` note.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum McpTaskCreateReport {
+    Inline(Box<TaskCreateReport>),
+    Tasknote(Box<TaskAddReport>),
+}
+
+impl McpTaskCreateReport {
+    #[must_use]
+    pub fn changed_paths(&self) -> &[String] {
+        match self {
+            Self::Inline(report) => &report.changed_paths,
+            Self::Tasknote(report) => &report.changed_paths,
+        }
+    }
+}
+
 pub fn task_create(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    profile_name: &str,
+    args: McpTaskCreateArgs,
+) -> Result<McpTaskCreateReport, McpMethodError> {
+    let tasknote_only = args.status.is_some()
+        || args.scheduled.is_some()
+        || !args.contexts.is_empty()
+        || !args.projects.is_empty()
+        || !args.tags.is_empty()
+        || !args.blocked_by.is_empty()
+        || !args.fields.is_empty()
+        || args.no_nlp;
+    let kind = args.kind.unwrap_or_else(|| {
+        let default_source = vulcan_core::load_vault_config(paths)
+            .config
+            .tasks
+            .default_source;
+        if args.note.is_none()
+            && (tasknote_only
+                || default_source == vulcan_core::config::TasksDefaultSource::Tasknotes)
+        {
+            McpTaskCreateKind::Tasknote
+        } else {
+            McpTaskCreateKind::Inline
+        }
+    });
+    match kind {
+        McpTaskCreateKind::Inline if tasknote_only => Err(McpMethodError::tool(
+            "status, scheduled, contexts, projects, tags, blocked_by, fields, and no_nlp make a TaskNotes task; drop them or use kind `tasknote`",
+        )),
+        McpTaskCreateKind::Inline => {
+            task_create_inline(paths, guard, profile_name, args)
+                .map(|report| McpTaskCreateReport::Inline(Box::new(report)))
+        }
+        McpTaskCreateKind::Tasknote if args.note.is_some() => Err(McpMethodError::tool(
+            "`note` is for inline tasks; a TaskNotes task is a note of its own in the tasks folder",
+        )),
+        McpTaskCreateKind::Tasknote => {
+            task_create_tasknote(paths, guard, profile_name, args)
+                .map(|report| McpTaskCreateReport::Tasknote(Box::new(report)))
+        }
+    }
+}
+
+/// `task_create` for an inline checkbox task.
+pub fn task_create_inline(
     paths: &VaultPaths,
     guard: &ProfilePermissionGuard,
     profile_name: &str,
@@ -49,6 +118,112 @@ pub fn task_create(
         args.no_commit,
     )?;
     Ok(report)
+}
+
+fn task_create_tasknote(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    profile_name: &str,
+    args: McpTaskCreateArgs,
+) -> Result<TaskAddReport, McpMethodError> {
+    let fields = json_task_fields(&args.fields)?;
+    let mut request = TaskAddRequest {
+        text: args.text,
+        no_nlp: args.no_nlp,
+        status: args.status,
+        priority: args.priority,
+        due: args.due,
+        scheduled: args.scheduled,
+        contexts: args.contexts,
+        projects: args.projects,
+        tags: args.tags,
+        template: None,
+        reminders: Vec::new(),
+        blocked_by: args.blocked_by,
+        fields,
+        dry_run: true,
+    };
+    if !args.dry_run {
+        let planned = apply_task_add_with_guard(paths, &request, Some(guard))
+            .map_err(|error| McpMethodError::tool(error.to_string()))?;
+        for path in &planned.changed_paths {
+            check_write_path_access(guard, path)?;
+        }
+    }
+    request.dry_run = args.dry_run;
+    let report = apply_task_add_with_guard(paths, &request, Some(guard))
+        .map_err(|error| McpMethodError::tool(error.to_string()))?;
+    refresh_and_commit(
+        paths,
+        profile_name,
+        "task-create",
+        &report.changed_paths,
+        args.dry_run,
+        args.no_commit,
+    )?;
+    Ok(report)
+}
+
+/// `task_set`'s result: the mutation report and the task's content hash
+/// after the change, for a following `expected_hash`.
+#[derive(Debug, Clone, Serialize)]
+pub struct McpTaskSetReport {
+    #[serde(flatten)]
+    pub report: TaskMutationReport,
+    pub content_hash: String,
+}
+
+pub fn task_set(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    profile_name: &str,
+    args: McpTaskSetArgs,
+) -> Result<McpTaskSetReport, McpMethodError> {
+    let mut request = TaskSetRequest {
+        task: args.task,
+        fields: json_task_fields(&args.fields)?,
+        expected_hash: args.expected_hash,
+        dry_run: true,
+    };
+    let planned = apply_task_set_with_guard(paths, &request, Some(guard))
+        .map_err(|error| McpMethodError::tool(error.to_string()))?;
+    for path in &planned.changed_paths {
+        check_write_path_access(guard, path)?;
+    }
+    let report = if args.dry_run {
+        planned
+    } else {
+        request.dry_run = false;
+        apply_task_set_with_guard(paths, &request, Some(guard))
+            .map_err(|error| McpMethodError::tool(error.to_string()))?
+    };
+    refresh_and_commit(
+        paths,
+        profile_name,
+        "task-set",
+        &report.changed_paths,
+        args.dry_run,
+        args.no_commit,
+    )?;
+    let source = vulcan_core::paths::secure_read_to_string(
+        paths.vault_root(),
+        std::path::Path::new(&report.path),
+    )
+    .map_err(|error| McpMethodError::tool(error.to_string()))?;
+    Ok(McpTaskSetReport {
+        content_hash: crate::notes::content_hash(&source),
+        report,
+    })
+}
+
+fn json_task_fields(
+    fields: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Vec<TaskFieldAssignment>, McpMethodError> {
+    fields
+        .iter()
+        .map(|(property, value)| TaskFieldAssignment::from_json(property, value))
+        .collect::<Result<_, _>>()
+        .map_err(|error| McpMethodError::tool(error.to_string()))
 }
 
 pub fn task_complete(
@@ -303,7 +478,11 @@ mod tests {
         };
         assert!(task_create(&paths, &readonly, "readonly", args()).is_err());
         assert!(!temporary.path().join("Tasks.md").exists());
-        let report = task_create(&paths, &writable, "unrestricted", args()).unwrap();
+        let McpTaskCreateReport::Inline(report) =
+            task_create(&paths, &writable, "unrestricted", args()).unwrap()
+        else {
+            panic!("a task with a note is inline");
+        };
         assert_eq!(report.changed_paths, vec!["Tasks.md"]);
         assert!(fs::read_to_string(temporary.path().join("Tasks.md"))
             .unwrap()
@@ -392,5 +571,135 @@ mod tests {
         assert_eq!(fs::read_to_string(&task_path).unwrap(), written);
         task_reminder_remove(&paths, &writable, "unrestricted", remove_args(false)).unwrap();
         assert!(!fs::read_to_string(&task_path).unwrap().contains(&id));
+    }
+
+    #[test]
+    fn task_create_makes_a_tasknote_with_custom_fields_and_task_set_changes_them() {
+        let temporary = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(temporary.path());
+        initialize_vulcan_dir(&paths).unwrap();
+        let writable = ProfilePermissionGuard::new(
+            &paths,
+            resolve_permission_profile(&paths, Some("unrestricted")).unwrap(),
+        );
+        let created = task_create(
+            &paths,
+            &writable,
+            "unrestricted",
+            serde_json::from_value(json!({
+                "text": "Roll out the server package",
+                "status": "in-progress",
+                "projects": ["[[Server Package]]"],
+                "blocked_by": ["[[phoenix-check]]"],
+                "fields": {"owner": "agent", "needs": ["approval"], "review": "2026-12-31"},
+                "no_commit": true,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let McpTaskCreateReport::Tasknote(created) = created else {
+            panic!("TaskNotes arguments make a TaskNotes task");
+        };
+        let source = fs::read_to_string(temporary.path().join(&created.path)).unwrap();
+        for expected in [
+            "status: in-progress",
+            "owner: agent",
+            "- '[[phoenix-check]]'",
+            "- '[[Server Package]]'",
+            "review: 2026-12-31",
+        ] {
+            assert!(source.contains(expected), "{expected} in {source}");
+        }
+
+        // Inline tasks cannot carry TaskNotes fields.
+        let mixed = task_create(
+            &paths,
+            &writable,
+            "unrestricted",
+            serde_json::from_value(json!({
+                "text": "x", "kind": "inline", "status": "open", "no_commit": true,
+            }))
+            .unwrap(),
+        )
+        .unwrap_err();
+        assert!(format!("{mixed:?}").contains("TaskNotes task"));
+
+        let set = |fields: serde_json::Value, expected_hash: Option<&str>| {
+            task_set(
+                &paths,
+                &writable,
+                "unrestricted",
+                serde_json::from_value(json!({
+                    "task": created.path,
+                    "fields": fields,
+                    "expected_hash": expected_hash,
+                    "no_commit": true,
+                }))
+                .unwrap(),
+            )
+        };
+        let stale = set(json!({"owner": "eric"}), Some("0000")).unwrap_err();
+        assert!(format!("{stale:?}").contains("changed since it was read"));
+        let first = set(
+            json!({"status": "done", "owner": null, "claimedBy": "normandy:grimoire"}),
+            Some(&crate::notes::content_hash(&source)),
+        )
+        .unwrap();
+        let after = fs::read_to_string(temporary.path().join(&created.path)).unwrap();
+        assert_eq!(first.content_hash, crate::notes::content_hash(&after));
+        assert!(after.contains("status: done"), "{after}");
+        assert!(after.contains("completedDate:"), "{after}");
+        assert!(!after.contains("owner:"), "{after}");
+        assert!(after.contains("claimedBy: normandy:grimoire"), "{after}");
+        // The returned hash guards the next write.
+        set(json!({"review": "2027-01-15"}), Some(&first.content_hash)).unwrap();
+        let invalid = set(json!({"status": "someday"}), None).unwrap_err();
+        assert!(
+            format!("{invalid:?}").contains("not a configured status"),
+            "{invalid:?}"
+        );
+    }
+
+    #[test]
+    fn task_set_is_limited_to_the_profiles_write_paths() {
+        let temporary = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(temporary.path());
+        initialize_vulcan_dir(&paths).unwrap();
+        fs::write(
+            temporary.path().join(".vulcan/config.toml"),
+            "[tasknotes]\ntasks_folder = \"wiki/Tasks\"\n\n\
+             [permissions.profiles.tasks_only]\nread = \"all\"\n\
+             write = { allow = [\"folder:wiki/Tasks/**\"] }\n",
+        )
+        .unwrap();
+        for (path, title) in [("wiki/Tasks/a.md", "A"), ("Elsewhere/b.md", "B")] {
+            fs::create_dir_all(temporary.path().join(path).parent().unwrap()).unwrap();
+            fs::write(
+                temporary.path().join(path),
+                format!("---\ntitle: {title}\nstatus: open\ntags:\n  - task\n---\n"),
+            )
+            .unwrap();
+        }
+        vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Full).unwrap();
+        let guard = ProfilePermissionGuard::new(
+            &paths,
+            resolve_permission_profile(&paths, Some("tasks_only")).unwrap(),
+        );
+        let set = |task: &str| {
+            task_set(
+                &paths,
+                &guard,
+                "tasks_only",
+                serde_json::from_value(json!({
+                    "task": task, "fields": {"owner": "agent"}, "no_commit": true,
+                }))
+                .unwrap(),
+            )
+        };
+        set("wiki/Tasks/a.md").unwrap();
+        assert!(set("Elsewhere/b.md").is_err());
+        assert!(!fs::read_to_string(temporary.path().join("Elsewhere/b.md"))
+            .unwrap()
+            .contains("owner"));
     }
 }

@@ -13,7 +13,7 @@ use crate::mcp_protocol::{
     McpNoteOutlineArgs, McpNotePatchArgs, McpNoteSetArgs, McpQueryArgs, McpSearchArgs,
     McpSyncConflictsArgs, McpSyncDoctorArgs, McpSyncTargetArgs, McpTaskCompleteArgs,
     McpTaskCreateArgs, McpTaskQueryArgs, McpTaskReminderAddArgs, McpTaskReminderRemoveArgs,
-    McpTaskRescheduleArgs, McpWebFetchArgs, McpWebSearchArgs,
+    McpTaskRescheduleArgs, McpTaskSetArgs, McpWebFetchArgs, McpWebSearchArgs,
 };
 use crate::{
     browse, mcp_changesets, mcp_config, mcp_custom, mcp_files, mcp_git, mcp_graph, mcp_notes,
@@ -223,6 +223,13 @@ impl McpToolExecution<'_> {
                     self.report(
                         tool.name,
                         &mcp_tasks::task_create(self.paths, self.guard, self.profile_name, args)?,
+                    )
+                }
+                McpToolId::TaskSet => {
+                    let args: McpTaskSetArgs = parse(arguments)?;
+                    self.report(
+                        tool.name,
+                        &mcp_tasks::task_set(self.paths, self.guard, self.profile_name, args)?,
                     )
                 }
                 McpToolId::TaskComplete => {
@@ -606,6 +613,7 @@ const fn reports_commit(tool: McpToolId) -> bool {
             | McpToolId::NoteMove
             | McpToolId::FilePut
             | McpToolId::TaskCreate
+            | McpToolId::TaskSet
             | McpToolId::TaskComplete
             | McpToolId::TaskReschedule
             | McpToolId::TaskReminderAdd

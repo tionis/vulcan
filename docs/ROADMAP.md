@@ -2218,8 +2218,8 @@ Requested 2026-12-15 by Grimoire's Task System (one TaskNotes note per cross-pro
 - [x] `vulcan tasks set <task> <property> <value> [<property> <value> ...]` writes every pair in one change and one auto-commit; values are checked against the TaskNotes configuration first (configured statuses and priorities, dates, list fields, `tasknotes.user_fields` types, wikilinks YAML would read as nested lists)
 - [x] `vulcan tasks add --blocked-by <task> --field KEY=VALUE` creates a task with its whole frontmatter, custom fields included, in one commit
 - [x] `blockedBy` links (by basename or by path) still resolve after `tasks archive` moves the blocker (regression test)
-- [ ] MCP `task_set`: several fields of one TaskNotes task in one write and one commit, with `expected_hash`
-- [ ] MCP `task_create` creates a TaskNotes task with `status`, `projects`, `blocked_by`, and custom `fields`
+- [x] MCP `task_set`: several fields of one TaskNotes task in one write and one commit, with `expected_hash`; it returns the new `content_hash` and rechecks the resolved path against the connection's write grant, so a profile limited to the tasks folder can use it
+- [x] MCP `task_create` creates a TaskNotes task with `status`, `projects`, `blocked_by`, and custom `fields` (`kind` chooses between a TaskNotes note and an inline checkbox)
 - [ ] `tasks list --filter` takes Dataview's `and`/`or` as well as `&&`/`||`; document that a missing value compares below every date there, as in Dataview
 - [ ] Commit messages that name the MCP grant or permission profile (a `{profile}` placeholder in `git.message`), so a scheduled agent's commits can be told apart
 

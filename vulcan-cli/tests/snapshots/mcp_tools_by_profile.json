@@ -13,6 +13,7 @@
       "link_suggestion_resolve",
       "task_query",
       "task_create",
+      "task_set",
       "task_complete",
       "task_reschedule",
       "task_reminder_add",
@@ -41,6 +42,7 @@
       "link_suggestion_resolve",
       "task_query",
       "task_create",
+      "task_set",
       "task_complete",
       "task_reschedule",
       "task_reminder_add",
@@ -883,7 +885,112 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Create a task using the configured task system. Prefer this over raw note edits for new tasks.",
+      "description": "Create a task: a TaskNotes note with its whole frontmatter (status, projects, blocked_by, custom fields) in one commit, or an inline checkbox in a note or the inbox. Prefer this over raw note edits for new tasks.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "blocked_by": {
+            "description": "Tasks this one waits for (tasknote only).",
+            "items": {
+              "description": "Blocking task, usually a wikilink such as `[[phoenix-check]]`.",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "changeset": {
+            "description": "Work in this changeset (an id from `changeset_begin`) instead of the vault.",
+            "type": "string"
+          },
+          "contexts": {
+            "description": "TaskNotes contexts (tasknote only).",
+            "items": {
+              "description": "Context.",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "dry_run": {
+            "description": "Preview without writing.",
+            "type": "boolean"
+          },
+          "due": {
+            "description": "Optional due date.",
+            "type": "string"
+          },
+          "fields": {
+            "additionalProperties": true,
+            "description": "Further frontmatter fields, custom ones included, as JSON values (`{\"owner\": \"agent\", \"needs\": [\"approval\"]}`); they win over the arguments above (tasknote only).",
+            "type": "object"
+          },
+          "kind": {
+            "description": "`tasknote` makes a TaskNotes note; `inline` adds a checkbox line to `note` or the inbox. Default: `tasknote` when a TaskNotes-only argument is given or `tasks.default_source` is `tasknotes`, else `inline`.",
+            "enum": [
+              "tasknote",
+              "inline"
+            ],
+            "type": "string"
+          },
+          "no_commit": {
+            "description": "Suppress auto-commit for this mutation.",
+            "type": "boolean"
+          },
+          "no_nlp": {
+            "description": "Use `text` as the title without natural-language parsing (tasknote only).",
+            "type": "boolean"
+          },
+          "note": {
+            "description": "Note to add an inline task to (inline only).",
+            "type": "string"
+          },
+          "priority": {
+            "description": "Optional priority.",
+            "type": "string"
+          },
+          "projects": {
+            "description": "TaskNotes projects (tasknote only).",
+            "items": {
+              "description": "Project, usually a wikilink such as `[[Server Package]]`.",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "scheduled": {
+            "description": "TaskNotes scheduled date (tasknote only).",
+            "type": "string"
+          },
+          "status": {
+            "description": "TaskNotes status, one of the configured values (tasknote only).",
+            "type": "string"
+          },
+          "tags": {
+            "description": "Tags (tasknote only).",
+            "items": {
+              "description": "Tag.",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "text": {
+            "description": "Task text (the TaskNotes title), optionally with NLP date/project/context hints.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "name": "task_create",
+      "title": "Create Task"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Set one or several fields of a TaskNotes task, custom ones included, in one write and one commit. Values are checked against the vault's task configuration first. Prefer this over patching task frontmatter by hand.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -895,34 +1002,32 @@
             "description": "Preview without writing.",
             "type": "boolean"
           },
-          "due": {
-            "description": "Optional due date.",
+          "expected_hash": {
+            "description": "`content_hash` from an earlier read (`note_get`, or a previous `task_set`); the write is refused with `stale_content` if the task changed since.",
             "type": "string"
+          },
+          "fields": {
+            "additionalProperties": true,
+            "description": "Fields to set, written in one change: logical TaskNotes names (`status`, `due`, `scheduled`, `priority`, `projects`, `contexts`, `blockedBy`, ...) or any frontmatter key, mapped to JSON values. `null` removes a field. Statuses and priorities must be configured values, dates must be dates (`tomorrow` resolves), list fields take a list or one value.",
+            "type": "object"
           },
           "no_commit": {
             "description": "Suppress auto-commit for this mutation.",
             "type": "boolean"
           },
-          "note": {
-            "description": "Optional note target for inline task creation.",
-            "type": "string"
-          },
-          "priority": {
-            "description": "Optional priority.",
-            "type": "string"
-          },
-          "text": {
-            "description": "Task text, optionally with NLP date/project/context hints.",
+          "task": {
+            "description": "TaskNotes task path, file name, alias, or title.",
             "type": "string"
           }
         },
         "required": [
-          "text"
+          "task",
+          "fields"
         ],
         "type": "object"
       },
-      "name": "task_create",
-      "title": "Create Task"
+      "name": "task_set",
+      "title": "Set Task Fields"
     },
     {
       "annotations": {
@@ -2575,6 +2680,7 @@
       "link_suggestion_resolve",
       "task_query",
       "task_create",
+      "task_set",
       "task_complete",
       "task_reschedule",
       "task_reminder_add",

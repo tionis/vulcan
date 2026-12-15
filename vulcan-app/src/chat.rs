@@ -1060,17 +1060,13 @@ fn create_task(vault: &ChatVault<'_>, text: &str) -> Result<ChatReply, AppError>
                 let before = inbox
                     .as_deref()
                     .and_then(|path| undo_before(vault.paths, path));
-                crate::mcp_tasks::task_create(
+                crate::mcp_tasks::task_create_inline(
                     vault.paths,
                     vault.guard,
                     vault.profile,
                     McpTaskCreateArgs {
                         text: text.to_string(),
-                        note: None,
-                        due: None,
-                        priority: None,
-                        dry_run: false,
-                        no_commit: false,
+                        ..McpTaskCreateArgs::default()
                     },
                 )
                 .map_err(mcp_error)
