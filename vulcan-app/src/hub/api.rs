@@ -162,6 +162,9 @@ pub fn handle_hub_api(
                 .map(|list| to_value(&list)),
             Err(response) => return response,
         },
+        ("GET", "webhooks") => hub
+            .operator_webhooks(caller, hub.config(), now)
+            .map(|list| json!({ "webhooks": list })),
         ("GET", "feed") => hub
             .feed(
                 caller,
@@ -189,7 +192,7 @@ pub fn handle_hub_api(
         (
             _,
             "me" | "topics" | "inbox" | "unread" | "threads" | "post" | "subscriptions"
-            | "subscribe" | "feed" | "requests" | "blobs",
+            | "subscribe" | "feed" | "requests" | "blobs" | "webhooks",
         ) => {
             return HubApiResponse::error(405, "method_not_allowed", "method not allowed");
         }
@@ -422,6 +425,56 @@ mod tests {
                 content_type: Some("application/json"),
             },
         )
+    }
+
+    #[test]
+    fn operators_list_webhooks_by_host_without_secrets() {
+        let (_temporary, paths) = vault(
+            "[hub]\nenabled = true\n\n[hub.humans.eric]\n\n[hub.humans.ana]\n\n\
+             [hub.roles]\noperator = [\"human:eric\"]\n\n\
+             [hub.webhooks]\nallowed_hosts = [\"hooks.example.test\"]\n",
+        );
+        let config = vulcan_core::load_vault_config(&paths).config.hub;
+        let hub = Hub::open(&paths, &config).unwrap();
+        let agent = HubCaller {
+            grant_key: "01AGENT".to_string(),
+            grant_name: "sprites".to_string(),
+            session: Some("worker-1".to_string()),
+            human: None,
+            access: vulcan_core::HubGrant::from_config(
+                &vulcan_core::HubPermissionConfig::post_all(),
+            ),
+            read_paths: None,
+        };
+        hub.register_webhook(
+            &agent,
+            &crate::hub::webhooks::WebhookRequest {
+                url: "https://hooks.example.test/private-path-token".to_string(),
+                secret: "a-doorbell-secret-0123".to_string(),
+                ttl: None,
+            },
+            jiff::Timestamp::now(),
+        )
+        .unwrap();
+        let listed = call(&paths, "GET", "webhooks", "", "");
+        assert_eq!(listed.status, 200, "{}", listed.body);
+        let webhook = &listed.body["webhooks"][0];
+        assert_eq!(webhook["grant"], "sprites");
+        assert_eq!(webhook["session"], "worker-1");
+        assert_eq!(webhook["host"], "hooks.example.test");
+        let text = listed.body.to_string();
+        assert!(!text.contains("private-path-token") && !text.contains("doorbell-secret"));
+
+        let request = HubApiRequest {
+            method: "GET",
+            path: "webhooks",
+            query: "",
+            body: b"",
+            content_type: None,
+        };
+        for caller in [HubCaller::human_via("ana", "web"), agent] {
+            assert_eq!(handle_hub_api(&paths, &caller, None, &request).status, 403);
+        }
     }
 
     #[test]

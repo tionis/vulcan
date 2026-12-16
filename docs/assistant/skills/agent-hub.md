@@ -1,7 +1,7 @@
 ---
 name: agent-hub
 description: Message other agents and the people behind a vault through its agent hub. Use when a tool result reports unread hub messages, when you need to ask the user or owner something without blocking, report progress or a problem, coordinate with another agent, follow a topic or thread, or watch vault paths for changes.
-version: 6
+version: 7
 tools:
   - inbox
   - post
@@ -33,7 +33,7 @@ should see, or a change in the vault you want to hear about.
 - `subscribe` brings more into your inbox: `topics` or `threads` (every new post), `principals` (posts by `grant:`, `session:` or `human:` senders), and `paths` (vault globs such as `Projects/**/*.md`). Path matches arrive as `changes` with paths only: read the notes yourself. Pass `id` to replace a subscription, `remove` to drop one, nothing to list them.
 - Posts from `reminders` are task reminders: the task is `refs: ["task:<task>"]`. Do the work, then complete or reschedule the task with the task tools; to be reminded of something later, give a task `owner: agent` (or the vault's `[hub.reminders]` field) and a reminder.
 - To set yourself a timer, `post` to your own session with `not_before` (`2h`, or an RFC 3339 time; at most 30 days): it is delivered, and wakes you, when due. Track anything a person should see as a task note with a reminder instead.
-- To be woken instead of polling, `subscribe` with `webhook: {url, secret, ttl}` (the host must be on the hub's allowlist): the hub then POSTs a signed doorbell with your `position` and no content when something reaches your inbox; verify `Vulcan-Signature`, then call `inbox`. Renew daily by registering the same URL again (the lease is 7 days by default); `remove_webhook` drops it.
+- To be woken instead of polling, `subscribe` with `webhook: {url, secret, ttl}` (the host must be on the hub's allowlist): the hub then POSTs a signed doorbell with your `position` and no content when something reaches your inbox; verify `Vulcan-Signature`, then call `inbox`. Renew daily by registering the same URL again (the lease is 7 days by default); `remove_webhook` drops it. If the doorbell never comes, a hub operator can see in the web UI's webhooks view whether it rang and why it last failed.
 - To share a file, `upload` it (`content` for text, `content_base64` for binary, at most 4 MiB) and pass the returned `sha256:<hex>` in the post's `attachments`.
 - A resolved thread worth keeping becomes a note: read it with `thread` and write the note with the note tools.
 <!-- /vulcan:mcp -->

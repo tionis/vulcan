@@ -815,11 +815,15 @@ in `[hub.humans]`.
   - `GET requests?grant=&tool=&outcome=&since=`, `GET requests/<id>`;
   - `GET grants` (each with `kind`, `oauth` or `service_token`, and `state`),
     `POST grants/<id>/rename` (`{"name": "…"}`, `null` clears it) and `POST grants/<id>/revoke`,
-    for grants of this remote's vault.
+    for grants of this remote's vault;
+  - `GET webhooks`: every live agent webhook (owner, connection name and session, host only,
+    lease end), with, on the web, `delivery`: how its doorbell went on this device
+    (`last_rung_at`, `last_failed_at`, `last_error`, `failures` in a row) from the delivery
+    worker's state. Never the secret or the URL's path, which may itself be a credential.
 
   Programs may call the API with the listener's bearer tokens instead of a cookie and act as
   their grant (`?session=` sets the session label). The request log and the grants are for
-  people with the `operator` role (`[hub.roles] operator = ["human:<name>"]`).
+  people with the `operator` role, as is the webhook list (`[hub.roles] operator = ["human:<name>"]`).
   `?vault=<id>` picks the vault on a named remote that serves several.
 - **The page:** a single static page with no data of its own. It is served with a strict
   content security policy (inline script and style only, `connect-src 'self'`, no framing).
@@ -830,7 +834,7 @@ in `[hub.humans]`.
   - live tail (polls the feed);
   - subscriptions;
   - for operators, the request log and grants (kind, profile, state, expiry and last use;
-    rename and revoke an active one).
+    rename and revoke an active one), and agent webhooks with their delivery.
 
   The feedback topic is a topic like any other.
 

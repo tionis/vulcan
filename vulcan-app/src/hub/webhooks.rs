@@ -50,6 +50,21 @@ pub struct WebhookView {
     pub expires_at: String,
 }
 
+/// A registered webhook as an operator sees it: whose it is and the host
+/// it rings, but neither its secret nor the rest of its URL, whose path
+/// may itself be a credential.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperatorWebhookView {
+    pub id: String,
+    pub owner: String,
+    /// The registering connection's name in the hub.
+    pub grant: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    pub host: String,
+    pub expires_at: String,
+}
+
 /// A live webhook with what delivery needs.
 #[derive(Debug, Clone)]
 pub struct ActiveWebhook {
@@ -173,6 +188,39 @@ impl Hub {
                 id: webhook.id,
                 owner: webhook.owner,
                 url: webhook.url,
+                expires_at: webhook.expires_at,
+            })
+            .collect())
+    }
+
+    /// Every live webhook, for operators. Only operators may list them.
+    pub fn operator_webhooks(
+        &self,
+        caller: &HubCaller,
+        config: &vulcan_core::HubConfig,
+        now: jiff::Timestamp,
+    ) -> Result<Vec<OperatorWebhookView>, HubError> {
+        if !caller
+            .human
+            .as_deref()
+            .is_some_and(|human| crate::hub::is_operator(config, human))
+        {
+            return Err(HubError::PermissionDenied(
+                "the webhook list is for operators".to_string(),
+            ));
+        }
+        let connection = self.connection(now)?;
+        Ok(live_webhooks(&connection, None, now)?
+            .into_iter()
+            .map(|(webhook, _)| OperatorWebhookView {
+                host: url::Url::parse(&webhook.url)
+                    .ok()
+                    .and_then(|url| url.host_str().map(str::to_string))
+                    .unwrap_or_default(),
+                id: webhook.id,
+                owner: webhook.owner,
+                grant: webhook.caller.grant_name,
+                session: webhook.caller.session,
                 expires_at: webhook.expires_at,
             })
             .collect())

@@ -175,6 +175,20 @@ const views = {
         el("td", {}, record.grant_name || record.grant || ""), el("td", {}, record.tool || record.method),
         el("td", {}, record.outcome), el("td", {}, record.latency_ms)))));
   },
+  webhooks: async () => {
+    const list = await api("webhooks");
+    if (!list.webhooks.length) { show(el("p", { class: "meta" }, "No agent has a live webhook.")); return; }
+    show(el("table", {}, el("tr", {}, el("th", {}, "Owner"), el("th", {}, "Host"), el("th", {}, "Lease ends"),
+      el("th", {}, "Last rung"), el("th", {}, "Last failure"), el("th", {}, "Failing")),
+      ...list.webhooks.map((hook) => {
+        const delivery = hook.delivery || {};
+        return el("tr", {}, el("td", {}, hook.grant + (hook.session ? " / " + hook.session : "")),
+          el("td", {}, hook.host), el("td", {}, when(hook.expires_at)),
+          el("td", {}, delivery.last_rung_at ? when(delivery.last_rung_at) : "never"),
+          el("td", {}, delivery.last_failed_at ? when(delivery.last_failed_at) + " · " + delivery.last_error : ""),
+          el("td", { class: delivery.failures ? "error" : "" }, delivery.failures ? delivery.failures + " in a row" : "no"));
+      })));
+  },
   grants: async () => {
     const list = await api("grants");
     const seconds = (value) => value ? new Date(value * 1000).toLocaleString() : "never";
@@ -255,7 +269,7 @@ async function start() {
     show(el("p", {}, reason), me.sign_in ? el("p", {}, el("a", { href: url("login") }, "Sign in")) : null);
     return;
   }
-  const names = ["inbox", "questions", "threads", "tail", "subscriptions"].concat(me.operator ? ["requests", "grants"] : []);
+  const names = ["inbox", "questions", "threads", "tail", "subscriptions"].concat(me.operator ? ["requests", "grants", "webhooks"] : []);
   document.getElementById("nav").replaceChildren(...names.map((name) =>
     el("button", { "data-view": name, onclick: () => { view = name; render(); } }, name)));
   who.replaceChildren(me.human + (me.vault ? " · " + me.vault : "") + " ",

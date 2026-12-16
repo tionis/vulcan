@@ -55,6 +55,31 @@ const DOORBELL_PAGES: usize = 10;
 struct DeliveryState {
     #[serde(default)]
     positions: BTreeMap<String, u64>,
+    /// How each agent webhook's doorbell went, per `<vault>/<webhook id>`,
+    /// for operators. Only live webhooks are kept.
+    #[serde(default)]
+    doorbells: BTreeMap<String, DoorbellStatus>,
+}
+
+/// How an agent webhook's doorbell went: when it last rang and last failed
+/// (RFC 3339), why it failed, and how many attempts in a row have.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoorbellStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_rung_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_failed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub failures: u32,
+}
+
+/// The doorbell status of every live agent webhook on this device, per
+/// `<vault>/<webhook id>`, as the delivery worker last saved it.
+#[must_use]
+pub fn doorbell_statuses(state_root: &Path) -> BTreeMap<String, DoorbellStatus> {
+    DeliveryState::load(&state_root.join(STATE_FILE)).doorbells
 }
 
 impl DeliveryState {
@@ -286,6 +311,17 @@ fn ring_doorbells(
     let Ok(webhooks) = hub.active_webhooks(now) else {
         return;
     };
+    // Statuses of webhooks that are gone go with them.
+    let prefix = format!("{}/", vault.id);
+    let live = webhooks
+        .iter()
+        .map(|webhook| format!("{prefix}{}", webhook.id))
+        .collect::<std::collections::BTreeSet<_>>();
+    let before_prune = state.doorbells.len();
+    state
+        .doorbells
+        .retain(|key, _| !key.starts_with(&prefix) || live.contains(key));
+    let mut changed = state.doorbells.len() != before_prune;
     for webhook in webhooks {
         let key = format!("doorbell/{}/{}", vault.id, webhook.id);
         if backoff
@@ -294,11 +330,21 @@ fn ring_doorbells(
         {
             continue;
         }
+        let status_key = format!("{prefix}{}", webhook.id);
         let before = state.positions.get(&key).copied();
+        let now = jiff::Timestamp::now().to_string();
         match ring(&hub, &config.webhooks, vault.id.as_str(), &webhook, before) {
-            Ok(position) => {
+            Ok((position, rung)) => {
                 backoff.remove(&key);
                 state.positions.insert(key.clone(), position);
+                let status = state.doorbells.entry(status_key).or_default();
+                if rung || status.failures > 0 {
+                    if rung {
+                        status.last_rung_at = Some(now);
+                    }
+                    status.failures = 0;
+                    changed = true;
+                }
             }
             Err(reason) => {
                 let entry = backoff.entry(key.clone()).or_insert(Backoff {
@@ -310,6 +356,11 @@ fn ring_doorbells(
                     .saturating_mul(1 << entry.failures.min(6))
                     .min(MAX_BACKOFF);
                 entry.until = Instant::now() + delay;
+                let status = state.doorbells.entry(status_key).or_default();
+                status.last_failed_at = Some(now);
+                status.last_error = Some(reason.to_string());
+                status.failures = entry.failures;
+                changed = true;
                 if entry.failures == 1 || entry.failures.is_multiple_of(10) {
                     eprintln!(
                         "level=warning event=hub_doorbell_failed vault={} webhook={} reason={reason} attempts={}",
@@ -318,22 +369,23 @@ fn ring_doorbells(
                 }
             }
         }
-        if state.positions.get(&key).copied() != before {
-            let _ = state.save(path);
-        }
+        changed |= state.positions.get(&key).copied() != before;
+    }
+    if changed {
+        let _ = state.save(path);
     }
 }
 
 /// Reads the webhook's feed after its position (its registration when it
 /// has none) and rings once when anything arrived; returns the position to
-/// keep.
+/// keep and whether it rang.
 fn ring(
     hub: &Hub,
     allowlist: &vulcan_core::HubWebhooksConfig,
     vault: &str,
     webhook: &vulcan_app::hub::webhooks::ActiveWebhook,
     after: Option<u64>,
-) -> Result<u64, &'static str> {
+) -> Result<(u64, bool), &'static str> {
     let mut position = after.unwrap_or(webhook.since).max(webhook.since);
     let mut latest = None;
     for _ in 0..DOORBELL_PAGES {
@@ -349,10 +401,10 @@ fn ring(
         }
     }
     let Some(latest) = latest else {
-        return Ok(position);
+        return Ok((position, false));
     };
     send_doorbell(allowlist, vault, webhook, latest)?;
-    Ok(position)
+    Ok((position, true))
 }
 
 fn send_doorbell(

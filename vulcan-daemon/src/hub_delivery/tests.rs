@@ -326,6 +326,14 @@ fn an_agent_s_webhook_is_rung_with_a_signed_doorbell_and_no_content() {
             timestamp
         )
     );
+
+    // Operators see how it went: the refusal, then a ring that cleared it.
+    let statuses = doorbell_statuses(&state);
+    let status = &statuses[&format!("notes/{}", webhook.id)];
+    assert!(status.last_rung_at.is_some(), "{status:?}");
+    assert!(status.last_failed_at.is_some(), "{status:?}");
+    assert!(status.last_error.is_some(), "{status:?}");
+    assert_eq!(status.failures, 0);
 }
 
 #[test]
@@ -424,4 +432,48 @@ fn the_worker_posts_due_reminders_of_tasks_for_agents() {
     worker.join().unwrap().unwrap();
     assert_eq!(inbox.items.len(), 1, "{inbox:?}");
     assert_eq!(inbox.items[0].thread_title, "Reminder: Deploy");
+}
+
+#[test]
+fn statuses_of_webhooks_that_are_gone_are_dropped() {
+    let temporary = tempfile::tempdir().unwrap();
+    let vault = temporary.path().join("vault");
+    std::fs::create_dir_all(vault.join(".vulcan")).unwrap();
+    std::fs::write(
+        vault.join(".vulcan/config.toml"),
+        "[hub]\nenabled = true\n\n[hub.webhooks]\nallowed_hosts = [\"127.0.0.1\"]\n",
+    )
+    .unwrap();
+    let registry = WikiRegistry::at(temporary.path().join("daemon.toml"));
+    registry
+        .add(
+            &AddWikiRequest {
+                source: None,
+                profile: None,
+                id: WikiId::parse("notes").unwrap(),
+                path: vault,
+                groups: vec![],
+                git_dir: None,
+                permissions_profile: None,
+                sync_backend: Some("none".to_string()),
+                platform_profile: None,
+            },
+            false,
+        )
+        .unwrap();
+    let registration = registry
+        .show(&WikiId::parse("notes").unwrap())
+        .unwrap()
+        .registration;
+    let path = temporary.path().join(STATE_FILE);
+    let mut state = DeliveryState::default();
+    state
+        .doorbells
+        .insert("notes/01GONE".to_string(), DoorbellStatus::default());
+    state
+        .doorbells
+        .insert("other/01KEPT".to_string(), DoorbellStatus::default());
+    ring_doorbells(&registration, &mut state, &mut BTreeMap::new(), &path);
+    assert_eq!(state.doorbells.keys().collect::<Vec<_>>(), ["other/01KEPT"]);
+    assert_eq!(doorbell_statuses(temporary.path()).len(), 1);
 }

@@ -545,6 +545,11 @@ fn hub_web_api<C: McpRequestCore>(
         let caller = HubCaller::human_via(&human, "web");
         let response = handle_hub_api(&paths, &caller, log.as_ref(), &api_request);
         let mut body = response.body;
+        if path == "webhooks" {
+            if let Some(state) = vulcan_core::vulcan_user_state_dir() {
+                with_doorbell_statuses(&mut body, &crate::hub_delivery::doorbell_statuses(&state));
+            }
+        }
         if path == "me" {
             if let Some(object) = body.as_object_mut() {
                 object.insert("signed_in".into(), true.into());
@@ -657,6 +662,39 @@ fn web_grants<C: McpRequestCore>(
     json_response(200, &serde_json::json!({ "grants": [] }))
 }
 
+/// Adds to each webhook of a `GET webhooks` result how its doorbell went
+/// (`delivery`), from the delivery worker's statuses. Webhook ids are
+/// unique, so a status is found by its key's webhook id alone.
+fn with_doorbell_statuses(
+    body: &mut serde_json::Value,
+    statuses: &BTreeMap<String, crate::hub_delivery::DoorbellStatus>,
+) {
+    let Some(webhooks) = body
+        .get_mut("webhooks")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    for webhook in webhooks {
+        let Some(id) = webhook.get("id").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let status = statuses
+            .iter()
+            .find(|(key, _)| {
+                key.rsplit_once('/')
+                    .is_some_and(|(_, webhook)| webhook == id)
+            })
+            .map_or_else(Default::default, |(_, status)| status.clone());
+        if let Some(object) = webhook.as_object_mut() {
+            object.insert(
+                "delivery".into(),
+                serde_json::to_value(status).unwrap_or_default(),
+            );
+        }
+    }
+}
+
 /// `POST grants/<id>/revoke`, or `POST grants/<id>/rename` with
 /// `{"name": "…"}` (`null` clears it), on a grant of this remote's vault.
 fn web_grant_action<C: McpRequestCore>(
@@ -725,6 +763,33 @@ fn web_grant_action<C: McpRequestCore>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn webhooks_carry_their_doorbell_status() {
+        let mut body = serde_json::json!({
+            "webhooks": [{"id": "01RUNG"}, {"id": "01NEW"}]
+        });
+        let statuses = BTreeMap::from([(
+            "notes/01RUNG".to_string(),
+            crate::hub_delivery::DoorbellStatus {
+                last_rung_at: Some("2026-12-16T22:00:00Z".to_string()),
+                last_failed_at: Some("2026-12-16T21:00:00Z".to_string()),
+                last_error: Some("http_503".to_string()),
+                failures: 0,
+            },
+        )]);
+        with_doorbell_statuses(&mut body, &statuses);
+        assert_eq!(
+            body["webhooks"][0]["delivery"]["last_rung_at"],
+            "2026-12-16T22:00:00Z"
+        );
+        assert_eq!(body["webhooks"][0]["delivery"]["last_error"], "http_503");
+        // One the worker has not tried yet has an empty status.
+        assert_eq!(body["webhooks"][1]["delivery"]["failures"], 0);
+        assert!(body["webhooks"][1]["delivery"]
+            .get("last_rung_at")
+            .is_none());
+    }
 
     fn request(headers: &[(&str, &str)]) -> McpHttpRequest {
         McpHttpRequest {
