@@ -14,9 +14,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
-      - uses: EmbarkStudios/cargo-deny-action@8f84122a46a358a27cb0625d85ad60ab436a1b87 # v2
-        with:
-          command: check advisories bans licenses sources
+      # Installed from crates.io rather than through cargo-deny-action, whose
+      # Docker build pulls from Docker Hub and fails when Docker Hub rate
+      # limits the runner. The same version, with its lockfile.
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --version 0.19.8 --locked
+      - name: Check advisories, bans, licenses and sources
+        run: cargo deny --all-features check advisories bans licenses sources
 
       - name: Test checked-in security automation
         run: python -m unittest discover -s scripts/security/tests -v
