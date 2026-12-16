@@ -96,6 +96,34 @@ jobs:
         shell: pwsh
         run: ./scripts/install.ps1 -Version 0.3.0 -DryRun
 
+  web:
+    name: web app
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: web/.node-version
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install locked dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Type-check
+        working-directory: web
+        run: npm run check
+
+      - name: Unit tests
+        working-directory: web
+        run: npm test
+
+      - name: Build
+        working-directory: web
+        run: npm run build
+
   test:
     strategy:
       fail-fast: false
@@ -130,6 +158,20 @@ jobs:
       - name: Check formatting
         if: matrix.os == 'ubuntu-latest' && matrix.suite == 'cli'
         run: cargo fmt --all --check
+
+      # Linux tests run against a built web app (the daemon embeds web/dist/);
+      # the other systems test the not-built notice.
+      - if: runner.os == 'Linux'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: web/.node-version
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build the web app
+        if: runner.os == 'Linux'
+        working-directory: web
+        run: npm ci && npm run build
 
       - name: Test workspace except CLI
         if: matrix.suite == 'core'

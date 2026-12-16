@@ -191,6 +191,8 @@ cargo clippy --workspace --all-targets --no-default-features -- -D warnings   # 
 cargo test --workspace           # run all tests
 ```
 
+If you changed the web app (`web/`), also run `mise run web` (or `npm ci && npm run check && npm test && npm run build` in `web/`); the daemon embeds `web/dist/`, and without a build it serves a not-built notice, so Rust checks pass either way.
+
 If you changed a specific crate, at minimum run tests for that crate (`cargo test -p vulcan-core`). Run the full workspace test suite before committing.
 
 Fix any formatting, lint, or test failures before committing. Do not skip these steps — CI will catch them and the resulting back-and-forth wastes time.

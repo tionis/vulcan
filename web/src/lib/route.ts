@@ -1,0 +1,74 @@
+// Client routes, relative to the app's base (`<endpoint>/app/`). Every route
+// names its vault, so a link shows the same thing on a remote serving
+// several (docs/specs/web-app.md §3).
+
+export type Route =
+  | { view: "home"; vault: string | null }
+  | { view: "note"; vault: string; path: string }
+  | { view: "search"; vault: string; query: string }
+  | { view: "graph"; vault: string }
+  | { view: "tags"; vault: string; tag: string | null }
+  | { view: "hub"; vault: string; section: string; id: string | null }
+  | { view: "missing"; path: string };
+
+const decode = (segments: string[]): string =>
+  segments.map((segment) => decodeURIComponent(segment)).join("/");
+
+/** Parses a path below the base (no leading slash) and its query string. */
+export function parseRoute(path: string, search = ""): Route {
+  const segments = path.split("/").filter((segment) => segment !== "");
+  const [vaultSegment, view, ...rest] = segments;
+  if (vaultSegment === undefined) return { view: "home", vault: null };
+  const vault = decodeURIComponent(vaultSegment);
+  const query = new URLSearchParams(search);
+  switch (view) {
+    case undefined:
+      return { view: "home", vault };
+    case "n":
+      return rest.length > 0
+        ? { view: "note", vault, path: decode(rest) }
+        : { view: "home", vault };
+    case "search":
+      return { view: "search", vault, query: query.get("q") ?? "" };
+    case "graph":
+      return { view: "graph", vault };
+    case "tags":
+      return { view: "tags", vault, tag: rest.length > 0 ? decode(rest) : null };
+    case "hub": {
+      const [section, ...id] = rest;
+      return {
+        view: "hub",
+        vault,
+        section: section ?? "inbox",
+        id: id.length > 0 ? decode(id) : null,
+      };
+    }
+    default:
+      return { view: "missing", path };
+  }
+}
+
+const encode = (path: string): string =>
+  path.split("/").map((segment) => encodeURIComponent(segment)).join("/");
+
+/** The path below the base that shows `route`. */
+export function routePath(route: Route): string {
+  switch (route.view) {
+    case "home":
+      return route.vault === null ? "" : `${encodeURIComponent(route.vault)}/`;
+    case "note":
+      return `${encodeURIComponent(route.vault)}/n/${encode(route.path)}`;
+    case "search":
+      return `${encodeURIComponent(route.vault)}/search?${new URLSearchParams({ q: route.query })}`;
+    case "graph":
+      return `${encodeURIComponent(route.vault)}/graph`;
+    case "tags":
+      return `${encodeURIComponent(route.vault)}/tags${route.tag === null ? "" : `/${encode(route.tag)}`}`;
+    case "hub":
+      return `${encodeURIComponent(route.vault)}/hub/${encodeURIComponent(route.section)}${
+        route.id === null ? "" : `/${encode(route.id)}`
+      }`;
+    case "missing":
+      return route.path;
+  }
+}

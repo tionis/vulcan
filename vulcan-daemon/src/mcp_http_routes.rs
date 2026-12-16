@@ -28,6 +28,9 @@ pub enum McpHttpRoute<'a> {
     /// `<endpoint>/hub…`: the hub's web UI and JSON API, with the rest of
     /// the path.
     HubWeb(&'a str),
+    /// `<endpoint>/app…`: the web app's files, API and live stream, with
+    /// the rest of the path.
+    WebApp(&'a str),
     McpEndpoint,
     NotFound,
 }
@@ -84,6 +87,17 @@ pub trait McpHttpRouteHandler {
     /// authenticates on its own: a web session cookie or a bearer token.
     fn hub_web(&self, _request: &McpHttpRequest, _rest: &str) -> McpHttpResponse {
         route_error(404, "Not Found")
+    }
+    /// The web app's API and live stream (`<endpoint>/app/api/…`,
+    /// `<endpoint>/app/live`), which authenticate on their own like the
+    /// hub's. Its static files are served without the handler.
+    fn web_app(
+        &self,
+        _request: &McpHttpRequest,
+        _rest: &str,
+        stream: &mut McpHttpConnection,
+    ) -> io::Result<()> {
+        stream.respond(route_error(404, "Not Found"))
     }
     /// A tool call that asked for progress, which may stream progress
     /// notifications before its response. Without streaming support it is
@@ -156,6 +170,10 @@ pub fn dispatch_mcp_http_request<H: McpHttpRouteHandler>(
         },
         McpHttpRoute::NotFound => route_error(404, "Not Found"),
         McpHttpRoute::HubWeb(rest) => handler.hub_web(request, rest),
+        McpHttpRoute::WebApp(rest) if rest.starts_with("/api/") || rest == "/live" => {
+            return handler.web_app(request, rest, stream);
+        }
+        McpHttpRoute::WebApp(rest) => crate::web_app::serve_static(options.endpoint, request, rest),
         McpHttpRoute::HubEvents => match handler.authenticate(request) {
             Ok(_) if request.method != "GET" => route_error(405, "Method Not Allowed"),
             Ok(authority) => return handler.hub_events(request, &authority, stream),
@@ -284,6 +302,12 @@ pub fn classify_mcp_http_route<'a>(
     if request.path == format!("{}/events", endpoint.trim_end_matches('/')) {
         return McpHttpRoute::HubEvents;
     }
+    let app = format!("{}/app", endpoint.trim_end_matches('/'));
+    if let Some(rest) = request.path.strip_prefix(app.as_str()) {
+        if rest.is_empty() || rest.starts_with('/') {
+            return McpHttpRoute::WebApp(rest);
+        }
+    }
     let hub = format!("{}/hub", endpoint.trim_end_matches('/'));
     if let Some(rest) = request.path.strip_prefix(hub.as_str()) {
         if rest.is_empty() || rest.starts_with('/') {
@@ -356,6 +380,25 @@ mod tests {
         }
         assert_eq!(
             classify_mcp_http_route(&request("GET", "/mcp/hubx"), "/mcp", false, false, false),
+            McpHttpRoute::NotFound
+        );
+    }
+
+    #[test]
+    fn the_web_app_lives_under_the_endpoint() {
+        for (endpoint, path, rest) in [
+            ("/mcp", "/mcp/app", ""),
+            ("/mcp", "/mcp/app/", "/"),
+            ("/mcp", "/mcp/app/grimoire/n/Home.md", "/grimoire/n/Home.md"),
+            ("/", "/app/api/me", "/api/me"),
+        ] {
+            assert_eq!(
+                classify_mcp_http_route(&request("GET", path), endpoint, false, false, false),
+                McpHttpRoute::WebApp(rest)
+            );
+        }
+        assert_eq!(
+            classify_mcp_http_route(&request("GET", "/mcp/apple"), "/mcp", false, false, false),
             McpHttpRoute::NotFound
         );
     }

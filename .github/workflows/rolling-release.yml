@@ -146,6 +146,23 @@ jobs:
       - name: Reject build-machine paths in generated assets
         run: '! grep -R -E "(/home/runner|target/debug|D:\\a\\)" release-assets'
 
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: web/.node-version
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build the web app
+        working-directory: web
+        run: npm ci && npm run check && npm test && npm run build
+
+      - name: Upload the web app build
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rolling-release-web-app
+          path: web/dist
+          retention-days: 1
+
       - name: Upload shared release assets
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -238,6 +255,16 @@ jobs:
         with:
           name: rolling-release-assets
           path: release-assets
+
+      - name: Download the web app build
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: rolling-release-web-app
+          path: web/dist
+
+      - name: Require the web app build
+        shell: bash
+        run: test -f web/dist/index.html
 
       - name: Build locked release binary
         env:

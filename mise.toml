@@ -3,6 +3,9 @@
 # toolchain on machines without rustup; rustup shims (and CI) keep
 # honoring rust-toolchain.toml itself.
 rust = "1.100.0"
+# The web app's toolchain (web/, docs/specs/web-app.md); mirrors
+# web/.node-version, which CI reads.
+node = "26.15.0"
 gitleaks = "8.30.1"
 osv-scanner = "2.4.0"
 trufflehog = "3.95.9"
@@ -23,6 +26,11 @@ run = "cargo clippy --workspace --all-targets -- -D warnings"
 description = "Run the full workspace test suite"
 run = "cargo test --workspace"
 
+[tasks.web]
+description = "Type-check, test and build the web app into web/dist/ (embedded by vulcan-daemon)"
+dir = "web"
+run = ["npm ci", "npm run check", "npm test", "npm run build"]
+
 [tasks.verify]
 description = "CI-equivalent gate: format check, lint, tests"
 depends = ["fmt-check", "lint", "test"]
@@ -36,4 +44,4 @@ run = [
 
 [tasks.audit]
 description = "Scan locked dependencies for known vulnerabilities"
-run = "osv-scanner --lockfile Cargo.lock --config osv-scanner.toml"
+run = "osv-scanner --lockfile Cargo.lock --lockfile web/package-lock.json --config osv-scanner.toml"
