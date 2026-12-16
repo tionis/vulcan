@@ -532,11 +532,13 @@ fn hub_web_api<C: McpRequestCore>(
         }
         let config = vulcan_core::load_vault_config(&paths).config.hub;
         let operator = vulcan_app::hub::is_operator(&config, &human);
-        if path == "grants" {
-            return if operator {
+        if path == "grants" || path.starts_with("grants/") {
+            return if !operator {
+                json_error(403, "permission_denied", "the grant list is for operators")
+            } else if path == "grants" && request.method == "GET" {
                 web_grants(context, vault.as_deref())
             } else {
-                json_error(403, "permission_denied", "the grant list is for operators")
+                web_grant_action(context, vault.as_deref(), request, path)
             };
         }
         let log = operator.then(LocalRequestLog::for_device).flatten();
@@ -653,6 +655,71 @@ fn web_grants<C: McpRequestCore>(
     }
     let _ = (context, vault);
     json_response(200, &serde_json::json!({ "grants": [] }))
+}
+
+/// `POST grants/<id>/revoke`, or `POST grants/<id>/rename` with
+/// `{"name": "…"}` (`null` clears it), on a grant of this remote's vault.
+fn web_grant_action<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    vault: Option<&str>,
+    request: &McpHttpRequest,
+    path: &str,
+) -> McpHttpResponse {
+    let mut parts = path.split('/').skip(1);
+    let (Some(id), Some(action), None) = (parts.next(), parts.next(), parts.next()) else {
+        return json_error(404, "not_found", "no such grant action");
+    };
+    if request.method != "POST" {
+        return json_error(405, "method_not_allowed", "grant actions are POSTs");
+    }
+    #[cfg(feature = "oauth")]
+    if let Some(runtime) = &context.named_runtime {
+        let Ok(id) = id.parse::<ulid::Ulid>() else {
+            return json_error(400, "invalid_argument", "a grant id is a ULID");
+        };
+        let store = &runtime.authorization_store;
+        let ours = store.show_grant(id).ok().filter(|grant| {
+            grant.remote_id == runtime.remote_id
+                && vault.is_none_or(|vault| grant.wiki_id.as_str() == vault)
+        });
+        if ours.is_none() {
+            return json_error(404, "not_found", "no such grant here");
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        let result = match action {
+            "revoke" => store.revoke_grant(id, now, false),
+            "rename" => {
+                let body: serde_json::Value =
+                    serde_json::from_slice(&request.body).unwrap_or_default();
+                let name = match body.get("name") {
+                    Some(serde_json::Value::String(name)) if !name.trim().is_empty() => {
+                        Some(name.trim().to_string())
+                    }
+                    Some(serde_json::Value::Null | serde_json::Value::String(_)) => None,
+                    _ => {
+                        return json_error(
+                            400,
+                            "invalid_argument",
+                            "rename takes {\"name\": \"…\"}, or null to clear it",
+                        )
+                    }
+                };
+                store.rename_grant(id, name, now, false)
+            }
+            _ => return json_error(404, "not_found", "no such grant action"),
+        };
+        return match result {
+            Ok(grant) => json_response(200, &serde_json::json!({ "grant": grant })),
+            Err(crate::mcp_state::McpStateError::Invalid(message)) => {
+                json_error(400, "invalid_argument", &message)
+            }
+            Err(error) => json_error(500, "failed", &error.to_string()),
+        };
+    }
+    let _ = (context, vault, id, action);
+    json_error(404, "not_found", "this listener has no grants")
 }
 
 #[cfg(test)]

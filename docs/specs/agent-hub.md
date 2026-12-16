@@ -813,10 +813,12 @@ in `[hub.humans]`.
   - `GET subscriptions`, `POST subscribe`;
   - `GET feed?after=` (the push feed of §11);
   - `GET requests?grant=&tool=&outcome=&since=`, `GET requests/<id>`;
-  - `GET grants`.
+  - `GET grants` (each with `kind`, `oauth` or `service_token`, and `state`),
+    `POST grants/<id>/rename` (`{"name": "…"}`, `null` clears it) and `POST grants/<id>/revoke`,
+    for grants of this remote's vault.
 
   Programs may call the API with the listener's bearer tokens instead of a cookie and act as
-  their grant (`?session=` sets the session label). The request log and the grant list are for
+  their grant (`?session=` sets the session label). The request log and the grants are for
   people with the `operator` role (`[hub.roles] operator = ["human:<name>"]`).
   `?vault=<id>` picks the vault on a named remote that serves several.
 - **The page:** a single static page with no data of its own. It is served with a strict
@@ -827,7 +829,8 @@ in `[hub.humans]`.
   - threads (read, reply, resolve, start one in a topic);
   - live tail (polls the feed);
   - subscriptions;
-  - for operators, the request log and grants.
+  - for operators, the request log and grants (kind, profile, state, expiry and last use;
+    rename and revoke an active one).
 
   The feedback topic is a topic like any other.
 

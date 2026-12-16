@@ -237,7 +237,8 @@ Telegram. Whichever answer comes first, terminal or hub, wins.
 
 People declared with an IndieAuth `me` sign in at `<endpoint>/hub` on a listener with IndieAuth:
 inbox, open questions, threads (read, reply, resolve, start one), a live tail and
-subscriptions; operators also see the request log and connection grants. The page is a client of
+subscriptions; operators also see the request log and connection grants, and rename or revoke a
+connection there (a leaked service token is cut off at once). The page is a client of
 a JSON API under `<endpoint>/hub/api/` that programs may call with the listener's bearer tokens
 (`GET feed?after=<position>` is the push feed).
 

@@ -177,11 +177,29 @@ const views = {
   },
   grants: async () => {
     const list = await api("grants");
-    show(el("table", {}, el("tr", {}, el("th", {}, "Name"), el("th", {}, "Client"), el("th", {}, "Profile"),
-      el("th", {}, "State"), el("th", {}, "Last used")),
-      ...list.grants.map((grant) => el("tr", {}, el("td", {}, grant.name || grant.id),
-        el("td", {}, grant.client_id), el("td", {}, grant.permission_profile), el("td", {}, grant.state),
-        el("td", {}, grant.last_used_at ? new Date(grant.last_used_at * 1000).toLocaleString() : "never")))));
+    const seconds = (value) => value ? new Date(value * 1000).toLocaleString() : "never";
+    const act = async (grant, action, body, status) => {
+      try { await api("grants/" + encodeURIComponent(grant.id) + "/" + action, null, body); render(); }
+      catch (error) { status.textContent = " " + error.message; }
+    };
+    show(el("p", { class: "meta" }, "Service tokens are created with vulcan mcp connections create-token; revoking one is immediate and final."),
+      el("table", {}, el("tr", {}, el("th", {}, "Name"), el("th", {}, "Kind"), el("th", {}, "Client"),
+        el("th", {}, "Profile"), el("th", {}, "State"), el("th", {}, "Expires"), el("th", {}, "Last used"), el("th", {}, "")),
+      ...list.grants.map((grant) => {
+        const status = el("span", { class: "error" });
+        const active = grant.state === "active";
+        const name = el("input", { value: grant.name || "", placeholder: grant.id, "aria-label": "Name" });
+        const actions = active ? el("div", { class: "row" },
+          el("button", { onclick: () => act(grant, "rename", { name: name.value.trim() || null }, status) }, "Rename"),
+          el("button", { onclick: () => {
+            if (confirm("Revoke " + (grant.name || grant.id) + "? Its client loses access at once.")) act(grant, "revoke", {}, status);
+          } }, "Revoke"), status) : null;
+        return el("tr", {}, el("td", {}, active ? name : (grant.name || grant.id)),
+          el("td", {}, grant.kind === "service_token" ? "service token" : "OAuth"),
+          el("td", {}, grant.kind === "service_token" ? "" : grant.client_id),
+          el("td", {}, grant.permission_profile), el("td", {}, grant.state),
+          el("td", {}, seconds(grant.expires_at)), el("td", {}, seconds(grant.last_used_at)), el("td", {}, actions));
+      })));
   },
 };
 

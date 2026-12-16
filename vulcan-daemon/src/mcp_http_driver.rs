@@ -1560,6 +1560,201 @@ mod tests {
         })
     }
 
+    /// A named listener on a hub whose operator is `eric`, signed in as
+    /// `https://identity.example.test/me`, with a `writer` ceiling.
+    #[cfg(feature = "oauth")]
+    fn operator_listener(root: &std::path::Path) -> McpHttpHost<McpProtocolCore> {
+        use crate::mcp_remote_runtime::{NamedMcpRuntime, NamedMcpVaultRuntime};
+        let vault = root.join("vault");
+        std::fs::create_dir_all(vault.join(".vulcan")).unwrap();
+        std::fs::write(
+            vault.join(".vulcan/config.toml"),
+            "[hub]\nenabled = true\n\n[hub.topics.general]\ndescription = \"All.\"\n\n\
+             [hub.humans.eric]\nme = \"https://identity.example.test/me\"\n\n\
+             [hub.humans.ana]\n\n[hub.roles]\noperator = [\"human:eric\"]\n",
+        )
+        .unwrap();
+        let paths = VaultPaths::new(&vault);
+        let mut listener = host::<McpProtocolCore>(&paths);
+        listener.oauth = Some(Arc::new(
+            vulcan_core::LocalOAuthIssuer::from_config(vulcan_core::LocalOAuthIssuerConfig {
+                public_url: "https://mcp.example.test/mcp".into(),
+                client_id: "static-client".into(),
+                client_secret: "static-secret".into(),
+                signing_key: "test-signing-key".into(),
+                subject: "https://identity.example.test/me".into(),
+                dcr_enabled: false,
+            })
+            .unwrap(),
+        ));
+        listener.oauth_indieauth = Some(crate::mcp_oauth_browser::IndieAuthConfig {
+            authorization_endpoint: "https://identity.example.test/authorize".into(),
+            token_endpoint: "https://identity.example.test/token".into(),
+            client_id: "https://mcp.example.test/".into(),
+            redirect_uri: "https://mcp.example.test/oauth/indieauth/callback".into(),
+            me: None,
+        });
+        listener.named_runtime = Some(NamedMcpRuntime {
+            remote_id: crate::mcp_remote::McpRemoteId::parse("personal").unwrap(),
+            vaults: BTreeMap::from([(
+                crate::registry::WikiId::parse("personal").unwrap(),
+                NamedMcpVaultRuntime {
+                    paths,
+                    ceiling_profile: "writer".into(),
+                    default_profile: "writer".into(),
+                },
+            )]),
+            authorization_store: crate::mcp_state::McpAuthorizationStore::at(root.join("state")),
+        });
+        listener
+    }
+
+    /// Signs in through the web UI and returns the session cookie's value.
+    #[cfg(feature = "oauth")]
+    fn web_session(driver: &McpHttpDriver<'_, McpProtocolCore>) -> String {
+        use crate::mcp_http_routes::{McpHttpRoute, McpHttpRouteHandler};
+        let get = |path: &str, query: &str| McpHttpRequest {
+            cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
+            method: "GET".into(),
+            path: path.into(),
+            query: query.into(),
+            headers: BTreeMap::new(),
+            body: Vec::new(),
+        };
+        let header = |response: &McpHttpResponse, name: &str| {
+            response
+                .extra_headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.clone())
+                .unwrap()
+        };
+        let login = crate::hub_web::handle_hub_web(driver, &get("/mcp/hub/login", ""), "/login");
+        let location = url::Url::parse(&header(&login, "Location")).unwrap();
+        let state = location
+            .query_pairs()
+            .find(|(key, _)| key == "state")
+            .unwrap()
+            .1
+            .into_owned();
+        let callback = driver.oauth(
+            &get(
+                "/oauth/indieauth/callback",
+                &format!("state={state}&code=ok"),
+            ),
+            McpHttpRoute::LocalOAuthIndieAuthCallback,
+        );
+        header(&callback, "Set-Cookie")
+            .strip_prefix("vulcan_hub_session=")
+            .and_then(|rest| rest.split(';').next())
+            .unwrap()
+            .to_string()
+    }
+
+    /// A JSON request to the hub API with the web session `cookie`.
+    #[cfg(feature = "oauth")]
+    fn web_call(
+        driver: &McpHttpDriver<'_, McpProtocolCore>,
+        cookie: &str,
+        method: &str,
+        path: &str,
+        body: &str,
+    ) -> (u16, Value) {
+        let request = McpHttpRequest {
+            cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
+            method: method.into(),
+            path: format!("/mcp/hub/api/{path}"),
+            query: String::new(),
+            headers: BTreeMap::from([
+                ("cookie".into(), format!("vulcan_hub_session={cookie}")),
+                ("content-type".into(), "application/json".into()),
+                ("origin".into(), "https://mcp.example.test".into()),
+            ]),
+            body: body.as_bytes().to_vec(),
+        };
+        let response = crate::hub_web::handle_hub_web(driver, &request, &format!("/api/{path}"));
+        let value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
+        (response.status, value)
+    }
+
+    #[cfg(feature = "oauth")]
+    #[test]
+    fn operators_rename_and_revoke_grants_on_the_web() {
+        use crate::mcp_remote_runtime::NamedServiceTokenCreation;
+        let temporary = tempfile::tempdir().unwrap();
+        let listener = operator_listener(temporary.path());
+        let named = listener.named_runtime.as_ref().unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let (grant, _) = named
+            .create_service_token(
+                &NamedServiceTokenCreation {
+                    remote_instance_id: listener.instance_id,
+                    subject: "https://identity.example.test/me",
+                    audience: "https://mcp.example.test/mcp",
+                    wiki_id: None,
+                    name: "sprites",
+                    permission_profile: None,
+                    expires: "7d",
+                    now,
+                },
+                false,
+            )
+            .unwrap();
+        let driver = McpHttpDriver {
+            inner: &listener,
+            hosted: None,
+            core_factory: factory,
+            indieauth_exchange: web_exchange,
+        };
+        let cookie = web_session(&driver);
+        let (status, list) = web_call(&driver, &cookie, "GET", "grants", "");
+        assert_eq!(status, 200, "{list}");
+        assert_eq!(list["grants"][0]["kind"], "service_token");
+        assert_eq!(list["grants"][0]["state"], "active");
+        let id = grant.id.to_string();
+
+        let (status, renamed) = web_call(
+            &driver,
+            &cookie,
+            "POST",
+            &format!("grants/{id}/rename"),
+            r#"{"name":"sprite-workers"}"#,
+        );
+        assert_eq!(status, 200, "{renamed}");
+        assert_eq!(renamed["grant"]["name"], "sprite-workers");
+        let (status, _) = web_call(
+            &driver,
+            &cookie,
+            "POST",
+            &format!("grants/{id}/rename"),
+            r#"{"name":"bad name"}"#,
+        );
+        assert_eq!(status, 400);
+        let (status, _) = web_call(
+            &driver,
+            &cookie,
+            "POST",
+            &format!("grants/{}/revoke", ulid::Ulid::new()),
+            "{}",
+        );
+        assert_eq!(status, 404);
+
+        let (status, revoked) = web_call(
+            &driver,
+            &cookie,
+            "POST",
+            &format!("grants/{id}/revoke"),
+            "{}",
+        );
+        assert_eq!(status, 200, "{revoked}");
+        assert!(revoked["grant"]["revoked_at"].is_u64());
+        let (_, list) = web_call(&driver, &cookie, "GET", "grants", "");
+        assert_eq!(list["grants"][0]["state"], "revoked");
+    }
+
     #[cfg(feature = "oauth")]
     #[test]
     #[allow(clippy::too_many_lines)] // Builds a named listener, a token and two hub calls.

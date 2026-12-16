@@ -131,7 +131,8 @@ offers one (from the client's own name, which you can change before approving), 
 name and addresses it as `grant:<name>`; names are unique among a vault's active
 connections. Connections approved before names existed show as `grant-<id prefix>`.
 
-Revocation also retires sessions and closes their SSE streams. Access tokens are
+Hub operators can also rename and revoke connections in the hub's web UI (`<endpoint>/hub`,
+grants view). Revocation also retires sessions and closes their SSE streams. Access tokens are
 short-lived; refresh tokens rotate. Requests and refreshes revalidate the approved
 snapshot against current policy. A connection used or refreshed under narrower
 permissions stays narrowed even if the profile is later widened: expansion needs
