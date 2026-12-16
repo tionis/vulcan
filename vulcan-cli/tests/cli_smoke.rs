@@ -9387,6 +9387,144 @@ fn named_mcp_credential_migration_is_explicit_locked_and_secret_free() {
 }
 
 #[test]
+fn service_tokens_are_created_once_and_managed_as_connections() {
+    let temporary = TempDir::new().expect("temporary directory");
+    let config_home = temporary.path().join("config");
+    let state_home = temporary.path().join("state");
+    let vault = temporary.path().join("personal");
+    fs::create_dir_all(&vault).expect("vault directory");
+    let binary = assert_cmd::cargo::cargo_bin("vulcan");
+    let run = |arguments: &[&str]| {
+        ProcessCommand::new(&binary)
+            .env("XDG_CONFIG_HOME", &config_home)
+            .env("XDG_STATE_HOME", &state_home)
+            .args(arguments)
+            .output()
+            .expect("Vulcan command should run")
+    };
+    let root = vault.to_str().expect("vault path");
+    assert!(run(&["vault", "add", "personal", root]).status.success());
+    assert!(run(&[
+        "--root",
+        root,
+        "mcp",
+        "remote",
+        "init",
+        "personal",
+        "--public-url",
+        "https://mcp.example.test/personal",
+        "--identity",
+        "https://identity.example.test/alice",
+    ])
+    .status
+    .success());
+
+    // A dry run shows the connection without a token or a grant.
+    let preview = successful_process_json(&run(&[
+        "--output",
+        "json",
+        "mcp",
+        "connections",
+        "create-token",
+        "sprites",
+        "--expires",
+        "365d",
+        "--dry-run",
+    ]));
+    assert_eq!(preview["token"], Value::Null);
+    assert_eq!(preview["connection"]["kind"], "service_token");
+    assert_eq!(
+        successful_process_json(&run(&["--output", "json", "mcp", "connections", "list"])),
+        serde_json::json!([])
+    );
+    // Expiry is required and bounded; the profile stays within the ceiling.
+    assert!(!run(&["mcp", "connections", "create-token", "sprites"])
+        .status
+        .success());
+    assert!(!run(&[
+        "mcp",
+        "connections",
+        "create-token",
+        "sprites",
+        "--expires",
+        "400d"
+    ])
+    .status
+    .success());
+    assert!(!run(&[
+        "mcp",
+        "connections",
+        "create-token",
+        "sprites",
+        "--expires",
+        "7d",
+        "--profile",
+        "unrestricted"
+    ])
+    .status
+    .success());
+
+    let created = run(&[
+        "--output",
+        "json",
+        "mcp",
+        "connections",
+        "create-token",
+        "sprites",
+        "--remote",
+        "personal",
+        "--expires",
+        "30d",
+    ]);
+    let created = successful_process_json(&created);
+    let token = created["token"].as_str().expect("token").to_string();
+    assert!(token.starts_with("vst_"));
+    let id = created["connection"]["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    assert_eq!(created["connection"]["name"], "sprites");
+    assert_eq!(created["connection"]["permission_profile"], "readonly");
+    let listed = successful_process_json(&run(&["--output", "json", "mcp", "connections", "list"]));
+    assert_eq!(listed[0]["id"], id);
+    assert_eq!(listed[0]["kind"], "service_token");
+    // Only its hash is kept, and it is never shown again.
+    let shown = run(&["mcp", "connections", "show", &id]);
+    assert!(String::from_utf8_lossy(&shown.stdout).contains("Kind: service token"));
+    assert!(!String::from_utf8_lossy(&shown.stdout).contains(&token));
+    let secret = token["vst_".len()..].split_once('_').expect("secret").1;
+    let daemon_state = state_home.join("vulcan").join("daemon");
+    assert!(daemon_state.join("mcp-authorizations.sqlite").is_file());
+    for entry in fs::read_dir(&daemon_state).into_iter().flatten().flatten() {
+        let bytes = fs::read(entry.path()).unwrap_or_default();
+        assert!(!String::from_utf8_lossy(&bytes).contains(secret));
+    }
+    // The name is taken while the token is active, and free once revoked.
+    assert!(!run(&[
+        "mcp",
+        "connections",
+        "create-token",
+        "sprites",
+        "--expires",
+        "7d"
+    ])
+    .status
+    .success());
+    assert!(run(&["mcp", "connections", "revoke", &id]).status.success());
+    let renewed = run(&[
+        "mcp",
+        "connections",
+        "create-token",
+        "sprites",
+        "--expires",
+        "7d",
+    ]);
+    assert!(renewed.status.success(), "{renewed:?}");
+    assert!(String::from_utf8_lossy(&renewed.stdout).contains("vst_"));
+    assert!(String::from_utf8_lossy(&renewed.stderr).contains("not shown again"));
+}
+
+#[test]
 fn named_mcp_remote_cli_lifecycle_is_device_global_and_dry_run_safe() {
     let temporary = TempDir::new().expect("temporary directory");
     let config_home = temporary.path().join("config");

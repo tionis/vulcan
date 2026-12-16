@@ -5,11 +5,14 @@ use ulid::Ulid;
 use vulcan_app::mcp_protocol::normalize_mcp_scopes;
 use vulcan_core::{resolve_device_permission_profile, resolve_permission_profile, VaultPaths};
 
-use crate::mcp_grant_expiry::{resolve_grant_expiry, GrantClock};
+use crate::mcp_grant_expiry::{
+    resolve_grant_expiry, GrantClock, CUSTOM_EXPIRY, EXPIRY_DATE_FIELD, EXPIRY_FIELD,
+};
 use crate::mcp_remote::McpRemoteId;
 use crate::mcp_session::McpSessionAuthority;
 use crate::mcp_state::{
-    CreateConnectionGrant, IssuedRefreshToken, McpAuthorizationStore, McpStateError,
+    ConnectionGrant, ConnectionGrantReport, CreateConnectionGrant, CreateServiceToken,
+    IssuedRefreshToken, McpAuthorizationStore, McpStateError, ServiceTokenSecret,
 };
 use crate::registry::WikiId;
 
@@ -57,6 +60,29 @@ pub struct NamedTokenRequest<'a> {
     pub scopes: &'a [String],
     pub resource: &'a str,
     pub credential: &'a str,
+    pub now: u64,
+}
+
+/// A service token presented as `Authorization: Bearer`.
+pub struct NamedServiceTokenRequest<'a> {
+    pub remote_instance_id: Ulid,
+    pub token: &'a str,
+    pub resource: &'a str,
+    pub now: u64,
+}
+
+/// What `vulcan mcp connections create-token` asks for.
+pub struct NamedServiceTokenCreation<'a> {
+    pub remote_instance_id: Ulid,
+    /// The remote's owner, who creates the token.
+    pub subject: &'a str,
+    pub audience: &'a str,
+    pub wiki_id: Option<&'a WikiId>,
+    pub name: &'a str,
+    /// The profile to use; the vault's default profile when `None`.
+    pub permission_profile: Option<&'a str>,
+    /// A consent-page preset such as `365d`, or a last day `YYYY-MM-DD`.
+    pub expires: &'a str,
     pub now: u64,
 }
 
@@ -337,14 +363,61 @@ impl NamedMcpRuntime {
                 request.now,
             )
             .map_err(|error| error.to_string())?;
+        if request.subject != Some(grant.subject.as_str())
+            || !scopes_within(request.scopes, &grant.scopes)
+        {
+            return Err("connection grant does not match this token authority".to_string());
+        }
+        self.authorize_grant(
+            grant,
+            request.remote_instance_id,
+            request.scopes.to_vec(),
+            request.credential,
+            request.now,
+        )
+    }
+
+    /// Authorize a service token: the grant it proves, revalidated like an
+    /// OAuth grant against this listener and current vault policy.
+    pub fn authorize_service_token(
+        &self,
+        request: &NamedServiceTokenRequest<'_>,
+    ) -> Result<McpSessionAuthority, String> {
+        let grant = self
+            .authorization_store
+            .authenticate_service_token(request.token, request.now)
+            .map_err(|error| error.to_string())?;
+        if grant.remote_instance_id != request.remote_instance_id
+            || grant.audience != request.resource
+        {
+            return Err("service token belongs to another listener".to_string());
+        }
+        let scopes = grant.scopes.clone();
+        self.authorize_grant(
+            grant,
+            request.remote_instance_id,
+            scopes,
+            request.token,
+            request.now,
+        )
+    }
+
+    /// The checks every authenticated grant passes: its vault is still
+    /// exposed, and the current profile is within both its approval and the
+    /// remote's ceiling. Records the use.
+    fn authorize_grant(
+        &self,
+        grant: ConnectionGrant,
+        remote_instance_id: Ulid,
+        scopes: Vec<String>,
+        credential: &str,
+        now: u64,
+    ) -> Result<McpSessionAuthority, String> {
         let vault = self
             .vaults
             .get(&grant.wiki_id)
             .ok_or("connection grant vault is no longer exposed")?;
-        if grant.remote_id != self.remote_id
-            || request.subject != Some(grant.subject.as_str())
-            || !scopes_within(request.scopes, &grant.scopes)
-        {
+        if grant.remote_id != self.remote_id {
             return Err("connection grant does not match this token authority".to_string());
         }
         let current_profile =
@@ -364,26 +437,88 @@ impl NamedMcpRuntime {
         }
         if !self
             .authorization_store
-            .settle_legacy_tool_packs(grant.id, &current_profile.profile, request.now)
+            .settle_legacy_tool_packs(grant.id, &current_profile.profile, now)
             .map_err(|error| error.to_string())?
         {
             return Err(LEGACY_PACKS_REVOKED.to_string());
         }
         self.authorization_store
-            .record_grant_use(grant.id, &current_profile.grant, request.now)
+            .record_grant_use(grant.id, &current_profile.grant, now)
             .map_err(|error| error.to_string())?;
         Ok(McpSessionAuthority::granted(
             self.remote_id.clone(),
-            request.remote_instance_id,
+            remote_instance_id,
             grant.id,
-            request.client_id.to_string(),
+            grant.client_id,
             grant.subject,
             grant.wiki_id,
             grant.audience,
             current_profile.name,
-            request.scopes.to_vec(),
-            request.credential,
+            scopes,
+            credential,
         ))
+    }
+
+    /// Create a service token for one exposed vault, under a profile within
+    /// the remote's ceiling and an expiry the consent page would allow.
+    /// The token is `None` on a dry run.
+    pub fn create_service_token(
+        &self,
+        request: &NamedServiceTokenCreation<'_>,
+        dry_run: bool,
+    ) -> Result<(ConnectionGrantReport, Option<ServiceTokenSecret>), String> {
+        let (wiki_id, vault) = match request.wiki_id {
+            Some(wiki) => self
+                .vaults
+                .get_key_value(wiki)
+                .ok_or_else(|| format!("vault `{wiki}` is not exposed by this remote"))?,
+            None if self.vaults.len() == 1 => self.vaults.iter().next().expect("one vault"),
+            None => return Err("this remote exposes several vaults: choose one with --wiki".into()),
+        };
+        let profile = request
+            .permission_profile
+            .unwrap_or(vault.default_profile.as_str());
+        let selected = resolve_permission_profile(&vault.paths, Some(profile))
+            .map_err(|error| error.to_string())?;
+        let ceiling = resolve_device_permission_profile(&vault.paths, Some(&vault.ceiling_profile))
+            .map_err(|error| error.to_string())?;
+        if !selected.grant.is_subset_of(&ceiling.grant) {
+            return Err(format!(
+                "permission profile `{profile}` exceeds this remote's ceiling `{}`",
+                vault.ceiling_profile
+            ));
+        }
+        let expires = request.expires.trim();
+        let form = if expires.len() == 10 && expires.as_bytes()[4] == b'-' {
+            BTreeMap::from([
+                (EXPIRY_FIELD.to_string(), CUSTOM_EXPIRY.to_string()),
+                (EXPIRY_DATE_FIELD.to_string(), expires.to_string()),
+            ])
+        } else {
+            BTreeMap::from([(EXPIRY_FIELD.to_string(), expires.to_string())])
+        };
+        let expires_at = resolve_grant_expiry(&form, &GrantClock::local(request.now))?;
+        self.authorization_store
+            .create_service_token(
+                CreateServiceToken {
+                    remote_id: self.remote_id.clone(),
+                    remote_instance_id: request.remote_instance_id,
+                    subject: request.subject.to_string(),
+                    wiki_id: wiki_id.clone(),
+                    permission_profile: selected.name,
+                    approved_permissions: selected.grant,
+                    scopes: crate::mcp_oauth_policy::DEFAULT_MCP_OAUTH_SCOPES
+                        .iter()
+                        .map(|scope| (*scope).to_string())
+                        .collect(),
+                    audience: request.audience.to_string(),
+                    name: request.name.to_string(),
+                    created_at: request.now,
+                    expires_at,
+                },
+                dry_run,
+            )
+            .map_err(|error| error.to_string())
     }
 
     pub fn create_connection_grant(
@@ -620,6 +755,120 @@ mod tests {
             .revoke_grant(grant_id, token.now, false)
             .expect("revoke grant");
         assert!(runtime.authorize_token(&token).is_err());
+    }
+
+    fn creation<'a>(
+        instance_id: Ulid,
+        name: &'a str,
+        expires: &'a str,
+    ) -> NamedServiceTokenCreation<'a> {
+        NamedServiceTokenCreation {
+            remote_instance_id: instance_id,
+            subject: "https://identity.example/alice",
+            audience: "https://mcp.example/personal",
+            wiki_id: None,
+            name,
+            permission_profile: None,
+            expires,
+            now: 1_700_000_000,
+        }
+    }
+
+    #[test]
+    fn a_service_token_acts_as_its_named_grant_until_revoked_or_expired() {
+        let (_temporary, runtime) = runtime();
+        let instance_id = Ulid::new();
+        let (report, token) = runtime
+            .create_service_token(&creation(instance_id, "sprites", "30d"), false)
+            .expect("created token");
+        let token = token.expect("token shown once");
+        assert!(token.expose().starts_with("vst_"));
+        assert_eq!(report.kind, crate::mcp_state::ConnectionKind::ServiceToken);
+        assert_eq!(report.name.as_deref(), Some("sprites"));
+        assert_eq!(report.permission_profile, "readonly");
+        assert_eq!(report.expires_at, 1_700_000_000 + 30 * 24 * 60 * 60);
+
+        let mut presented = NamedServiceTokenRequest {
+            remote_instance_id: instance_id,
+            token: token.expose(),
+            resource: "https://mcp.example/personal",
+            now: 1_700_000_001,
+        };
+        let authority = runtime
+            .authorize_service_token(&presented)
+            .expect("token authority");
+        assert_eq!(authority.grant_id, Some(report.id));
+        assert_eq!(authority.permission_profile.as_deref(), Some("readonly"));
+        let session = runtime
+            .session_config(&authority, instance_id)
+            .expect("session config");
+        assert_eq!(session.grant_name, "sprites");
+        assert!(runtime
+            .authorization_store
+            .show_grant(report.id)
+            .expect("grant")
+            .last_used_at
+            .is_some());
+
+        // Another listener, a wrong secret, or an expired token proves nothing.
+        presented.resource = "https://other.example/mcp";
+        assert!(runtime.authorize_service_token(&presented).is_err());
+        presented.resource = "https://mcp.example/personal";
+        presented.remote_instance_id = Ulid::new();
+        assert!(runtime.authorize_service_token(&presented).is_err());
+        presented.remote_instance_id = instance_id;
+        let forged = format!("{}x", token.expose());
+        presented.token = &forged;
+        assert!(runtime.authorize_service_token(&presented).is_err());
+        presented.token = token.expose();
+        presented.now = report.expires_at;
+        assert!(runtime.authorize_service_token(&presented).is_err());
+        presented.now = 1_700_000_002;
+
+        // Revoking drops the hash, so the token can never verify again.
+        runtime
+            .authorization_store
+            .revoke_grant(report.id, presented.now, false)
+            .expect("revoke");
+        assert!(runtime.authorize_service_token(&presented).is_err());
+    }
+
+    #[test]
+    fn service_tokens_need_a_free_name_a_profile_within_the_ceiling_and_a_bounded_expiry() {
+        let (_temporary, runtime) = runtime();
+        let instance_id = Ulid::new();
+        let (dry, dry_token) = runtime
+            .create_service_token(&creation(instance_id, "sprites", "365d"), true)
+            .expect("dry run");
+        assert!(dry_token.is_none());
+        assert!(runtime.authorization_store.show_grant(dry.id).is_err());
+        runtime
+            .create_service_token(&creation(instance_id, "sprites", "365d"), false)
+            .expect("created");
+        let taken = runtime
+            .create_service_token(&creation(instance_id, "sprites", "7d"), false)
+            .expect_err("name taken");
+        assert!(taken.contains("already named"), "{taken}");
+
+        let mut wide = creation(instance_id, "wide", "7d");
+        wide.permission_profile = Some("unrestricted");
+        let error = runtime
+            .create_service_token(&wide, false)
+            .expect_err("over the ceiling");
+        assert!(error.contains("ceiling"), "{error}");
+
+        for expires in ["400d", "forever", "2020-01-01", "2030-01-01"] {
+            assert!(
+                runtime
+                    .create_service_token(&creation(instance_id, "later", expires), false)
+                    .is_err(),
+                "{expires}"
+            );
+        }
+        let (dated, _) = runtime
+            .create_service_token(&creation(instance_id, "dated", "2024-06-30"), false)
+            .expect("a last day within a year");
+        assert!(dated.expires_at > 1_700_000_000);
     }
 
     #[test]

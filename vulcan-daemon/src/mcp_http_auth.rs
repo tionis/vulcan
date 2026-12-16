@@ -14,8 +14,10 @@ use vulcan_core::LocalOAuthIssuer;
 use crate::http_policy::{mcp_origin_allowed, mcp_public_origin_allowed};
 use crate::mcp_oauth_policy::DEFAULT_MCP_OAUTH_SCOPES;
 #[cfg(feature = "oauth")]
-use crate::mcp_remote_runtime::{NamedMcpRuntime, NamedTokenRequest};
+use crate::mcp_remote_runtime::{NamedMcpRuntime, NamedServiceTokenRequest, NamedTokenRequest};
 use crate::mcp_session::McpSessionAuthority;
+#[cfg(feature = "oauth")]
+use crate::mcp_state::SERVICE_TOKEN_PREFIX;
 
 /// The listener's OAuth authorization server: Vulcan's own issuer, which
 /// named remotes run. (External resource-server mode was removed.)
@@ -78,8 +80,16 @@ pub fn authenticate_mcp_http_request(
         .iter()
         .map(|scope| (*scope).to_string())
         .collect();
+    // A named remote also takes service tokens: static bearer tokens that
+    // each act as a connection grant.
     #[cfg(feature = "oauth")]
-    if let Some(oauth) = options.oauth {
+    let service_token = options
+        .named_runtime
+        .and(options.oauth)
+        .and_then(|_| bearer_token(headers))
+        .filter(|token| token.starts_with(SERVICE_TOKEN_PREFIX));
+    #[cfg(feature = "oauth")]
+    if let (Some(oauth), None) = (options.oauth, service_token.as_ref()) {
         let token = bearer_token(headers).ok_or_else(|| McpHttpAuthError::OAuth {
             message: "missing OAuth bearer token".to_string(),
             rejected_bearer: false,
@@ -126,19 +136,23 @@ pub fn authenticate_mcp_http_request(
             status: 500,
             message: "named MCP runtime requires OAuth".into(),
         })?;
+        if let Some(token) = &service_token {
+            return named
+                .authorize_service_token(&NamedServiceTokenRequest {
+                    remote_instance_id: options.instance_id,
+                    token,
+                    resource: oauth.public_url(),
+                    now: unix_now()?,
+                })
+                .map_err(|error| oauth_error(error, true));
+        }
         let grant_id = grant_id
             .as_deref()
             .and_then(|value| value.parse::<Ulid>().ok())
             .ok_or_else(|| oauth_error("access token is not bound to a connection grant", false))?;
         let client_id = client_id
             .ok_or_else(|| oauth_error("access token has no OAuth client binding", false))?;
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|error| McpHttpAuthError::Http {
-                status: 500,
-                message: error.to_string(),
-            })?
-            .as_secs();
+        let now = unix_now()?;
         return named
             .authorize_token(&NamedTokenRequest {
                 remote_instance_id: options.instance_id,
@@ -160,6 +174,17 @@ pub fn authenticate_mcp_http_request(
         permission_profile,
         scopes,
     ))
+}
+
+#[cfg(feature = "oauth")]
+fn unix_now() -> Result<u64, McpHttpAuthError> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| McpHttpAuthError::Http {
+            status: 500,
+            message: error.to_string(),
+        })?
+        .as_secs())
 }
 
 fn bearer_token(headers: &BTreeMap<String, String>) -> Option<String> {
@@ -252,6 +277,97 @@ mod tests {
         let invalid = BTreeMap::from([("authorization".into(), "Bearer invalid".into())]);
         assert!(matches!(
             authenticate(&invalid),
+            Err(McpHttpAuthError::OAuth {
+                rejected_bearer: true,
+                ..
+            })
+        ));
+    }
+
+    #[cfg(feature = "oauth")]
+    #[test]
+    fn a_named_remote_takes_its_service_tokens_as_their_grant() {
+        use crate::mcp_remote::McpRemoteId;
+        use crate::mcp_remote_runtime::{NamedMcpVaultRuntime, NamedServiceTokenCreation};
+        use crate::mcp_state::McpAuthorizationStore;
+        use crate::registry::WikiId;
+        use vulcan_core::VaultPaths;
+
+        let temporary = tempfile::tempdir().unwrap();
+        let vault = temporary.path().join("personal");
+        std::fs::create_dir_all(&vault).unwrap();
+        let paths = VaultPaths::new(&vault);
+        vulcan_core::initialize_vulcan_dir(&paths).unwrap();
+        let named = NamedMcpRuntime {
+            remote_id: McpRemoteId::parse("personal").unwrap(),
+            vaults: BTreeMap::from([(
+                WikiId::parse("personal").unwrap(),
+                NamedMcpVaultRuntime {
+                    paths,
+                    ceiling_profile: "readonly".into(),
+                    default_profile: "readonly".into(),
+                },
+            )]),
+            authorization_store: McpAuthorizationStore::at(temporary.path().join("state")),
+        };
+        let issuer: McpOAuthMode = Arc::new(
+            LocalOAuthIssuer::from_config(vulcan_core::LocalOAuthIssuerConfig {
+                public_url: "https://mcp.example.test/mcp".into(),
+                client_id: "static-client".into(),
+                client_secret: "static-secret".into(),
+                signing_key: "test-signing-key".into(),
+                subject: "https://identity.example.test/me".into(),
+                dcr_enabled: true,
+            })
+            .unwrap(),
+        );
+        let instance_id = Ulid::new();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let (report, token) = named
+            .create_service_token(
+                &NamedServiceTokenCreation {
+                    remote_instance_id: instance_id,
+                    subject: "https://identity.example.test/me",
+                    audience: "https://mcp.example.test/mcp",
+                    wiki_id: None,
+                    name: "sprites",
+                    permission_profile: None,
+                    expires: "7d",
+                    now,
+                },
+                false,
+            )
+            .unwrap();
+        let token = token.unwrap();
+        let authenticate = |headers: &BTreeMap<String, String>| {
+            let mut policy = options();
+            policy.instance_id = instance_id;
+            policy.auth_token = None;
+            policy.oauth = Some(&issuer);
+            policy.named_runtime = Some(&named);
+            authenticate_mcp_http_request(policy, headers)
+        };
+        let mut headers =
+            BTreeMap::from([("authorization".into(), format!("Bearer {}", token.expose()))]);
+        let authority = authenticate(&headers).unwrap();
+        assert_eq!(authority.grant_id, Some(report.id));
+        assert!(!format!("{authority:?}").contains(token.expose()));
+        // The Origin policy still applies.
+        headers.insert("origin".into(), "https://evil.example".into());
+        assert!(matches!(
+            authenticate(&headers),
+            Err(McpHttpAuthError::Http { status: 403, .. })
+        ));
+        headers.remove("origin");
+        named
+            .authorization_store
+            .revoke_grant(report.id, now, false)
+            .unwrap();
+        assert!(matches!(
+            authenticate(&headers),
             Err(McpHttpAuthError::OAuth {
                 rejected_bearer: true,
                 ..

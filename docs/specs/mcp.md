@@ -454,10 +454,22 @@ Named remotes:
   `resource` validated at authorize, token and refresh.
 - **Challenges:** 401 `WWW-Authenticate: Bearer resource_metadata="…", scope="mcp"` (no `error`
   when no token was sent); `error="invalid_token"` for bad or expired tokens.
+- **Service tokens:** for programs that cannot run OAuth (an agent's `[hub.remote]`, a worker
+  holding one credential). `vulcan mcp connections create-token <name> --expires <lifetime>`
+  creates a grant like consent does: one exposed vault, a profile within the remote's ceiling,
+  the remote's identity as subject, its public URL as audience, client
+  `vulcan:service-token`, and a required name. Expiry uses the consent page's choices (at most a
+  year); renewal is a new token. The token, `vst_<grant id>_<secret>`, is printed once; the grant
+  keeps the SHA-256 hash of its 256-bit secret, which revocation deletes. A named remote takes it
+  as `Authorization: Bearer` on the MCP endpoint, `/events` and `/hub/api`: it is matched by
+  hash in constant time, must belong to this listener instance and audience, and then passes the
+  same per-request checks as an OAuth grant (vault still exposed, profile within the approval and
+  the ceiling, use recorded). It is the Phase 17.5 opaque reference token, scoped to MCP.
 - Secrets and approval-style values compared in constant time.
 - Scopes: one scope, `mcp`. Authority comes from the grant's profile, not from scopes.
 
-Grants store vault, profile, expiry, client, audience and scope. The packs field is dropped.
+Grants store vault, profile, expiry, client, audience and scope, and a service token's hash.
+Reports carry `kind`: `oauth` or `service_token`. The packs field is dropped.
 
 ## 13. Migration
 

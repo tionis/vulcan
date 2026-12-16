@@ -140,6 +140,26 @@ with `--preserve-grants` remain unusable without their original instance.
 Expired and revoked approvals stay listed for 30 days and are then dropped,
 together with their refresh-token families, the next time a client connects.
 
+## Service tokens for programs
+
+A program that cannot sign in through a browser, such as agents using a hub on another device
+with `[hub.remote]`, gets a service token instead:
+
+```sh
+vulcan mcp connections create-token sprites --remote personal-agent --profile agent --expires 365d --dry-run
+vulcan mcp connections create-token sprites --remote personal-agent --profile agent --expires 365d
+```
+
+The token (`vst_…`) is printed once; store it where the program reads it, such as the
+environment variable `[hub.remote] token_env` names. Vulcan keeps only its hash. It is a
+connection like an approved one: the hub calls it `grant:sprites`, several agents sharing it
+tell themselves apart with session labels, and `connections list`, `show`, `rename` and
+`revoke` manage it. Its profile must stay within the remote's ceiling, and `--wiki` picks the
+vault when the remote exposes several. `--expires` takes `1h`, `1d`, `7d`, `30d`, `90d` or
+`365d`, or a last day such as `2027-06-30`, at most a year ahead; renew by creating a new token
+and revoking the old one. Give a program that holds a role its own token, so the role can name
+it (`[hub.roles] dispatcher = ["grant:hub-sprite"]`).
+
 ## Configuration, credentials, and recovery
 
 Definitions are device-global in Vulcan's user configuration, not in either vault

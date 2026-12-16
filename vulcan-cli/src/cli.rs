@@ -1301,7 +1301,7 @@ Notes:
   `mcp remote init|list|show|set|run|migrate-credentials|remove` manages device-global hosted-client instances.
   `vulcan help mcp-remotes` explains read-only setup, multi-vault hosting, consent, and recovery.
   Stop an instance before `remote set` or `remote remove`; `set --add-wiki`, `--wiki`, and `--remove-wiki` manage per-vault exposure and ceilings.
-  `mcp connections list|show|revoke` manages their durable consent grants.
+  `mcp connections list|show|rename|revoke` manages their durable consent grants; `create-token` makes a service token for a program that cannot run OAuth.
   Non-loopback HTTP binds require `--auth-token` or OAuth.
   Named remotes use IndieAuth login plus explicit Vulcan consent, audience-bound short access tokens, rotating refresh tokens, CIMD/DCR client validation, and revocable grants.
   Advanced direct local OAuth mode remains available through the long-form flags.
@@ -7091,6 +7091,34 @@ pub enum McpConnectionsCommand {
         #[arg(help = "Stable connection grant ID")]
         id: String,
         #[arg(long, help = "Validate and report without revoking the connection")]
+        dry_run: bool,
+    },
+    #[command(
+        about = "Create a static bearer token that acts as a named connection",
+        long_about = "Create a service token for a program that cannot run OAuth, such as an agent's `[hub.remote]`. The token is a connection like an approved one: the agent hub calls it `grant:<name>`, its permission profile must stay within the remote's ceiling, and `connections list`, `show`, `rename` and `revoke` manage it. It is accepted as `Authorization: Bearer` on the remote's MCP endpoint, `/events` and `/hub/api`. It is printed once; only its hash is kept. It must expire, after at most a year; renew it by creating a new token.",
+        after_help = "Examples:\n  vulcan mcp connections create-token sprites --remote citadel --profile agent --expires 365d\n  vulcan mcp connections create-token ci --expires 2027-06-30 --output json"
+    )]
+    CreateToken {
+        #[arg(help = "The connection's name in the agent hub: 1 to 64 letters, digits or `._-@+`")]
+        name: String,
+        #[arg(long, help = "Named remote; may be left out when the device has one")]
+        remote: Option<String>,
+        #[arg(
+            long,
+            help = "Exposed wiki; may be left out when the remote exposes one"
+        )]
+        wiki: Option<String>,
+        #[arg(
+            long,
+            help = "Permission profile; defaults to the remote's default profile"
+        )]
+        profile: Option<String>,
+        #[arg(
+            long,
+            help = "Lifetime: 1h, 1d, 7d, 30d, 90d or 365d, or a last day as YYYY-MM-DD within a year"
+        )]
+        expires: String,
+        #[arg(long, help = "Validate and report without creating the token")]
         dry_run: bool,
     },
     #[command(

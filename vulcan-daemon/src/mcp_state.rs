@@ -38,6 +38,11 @@ const MAX_GRANTS: usize = 4_096;
 const MAX_TOKEN_FAMILIES: usize = 8_192;
 const MAX_USED_REFRESH_TOKENS: usize = 64;
 const TOKEN_BYTES: usize = 32;
+/// The prefix of a service token: `vst_<grant id>_<secret>`.
+pub const SERVICE_TOKEN_PREFIX: &str = "vst_";
+/// The client a service token's grant records. No OAuth client can have it:
+/// their IDs are URLs or issued by this listener.
+pub const SERVICE_TOKEN_CLIENT_ID: &str = "vulcan:service-token";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectionGrant {
@@ -72,9 +77,39 @@ pub struct ConnectionGrant {
     pub last_used_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revoked_at: Option<u64>,
+    /// The SHA-256 hash of a service token's secret; `None` for grants
+    /// approved through OAuth consent, and once a service token is revoked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_hash: Option<String>,
+}
+
+/// How a connection authenticates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionKind {
+    /// OAuth: approved on the consent page, with short access tokens.
+    Oauth,
+    /// A static bearer token created with `vulcan mcp connections create-token`.
+    ServiceToken,
 }
 
 impl ConnectionGrant {
+    #[must_use]
+    pub fn kind(&self) -> ConnectionKind {
+        if self.client_id == SERVICE_TOKEN_CLIENT_ID {
+            ConnectionKind::ServiceToken
+        } else {
+            ConnectionKind::Oauth
+        }
+    }
+
+    /// Ends the grant at `at`. A service token's hash goes too, so nothing
+    /// that could verify the token is kept.
+    fn revoke(&mut self, at: u64) {
+        self.revoked_at.get_or_insert(at);
+        self.token_hash = None;
+    }
+
     #[must_use]
     pub fn is_active_at(&self, now: u64) -> bool {
         self.revoked_at.is_none() && now < self.expires_at
@@ -84,6 +119,7 @@ impl ConnectionGrant {
     pub fn report(&self) -> ConnectionGrantReport {
         ConnectionGrantReport {
             id: self.id,
+            kind: self.kind(),
             remote_id: self.remote_id.clone(),
             remote_instance_id: self.remote_instance_id,
             client_id: self.client_id.clone(),
@@ -118,9 +154,42 @@ pub struct CreateConnectionGrant {
     pub expires_at: u64,
 }
 
+/// A grant for a program that authenticates with a static bearer token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateServiceToken {
+    pub remote_id: McpRemoteId,
+    pub remote_instance_id: Ulid,
+    pub subject: String,
+    pub wiki_id: WikiId,
+    pub permission_profile: String,
+    pub approved_permissions: PermissionGrant,
+    pub scopes: Vec<String>,
+    pub audience: String,
+    pub name: String,
+    pub created_at: u64,
+    pub expires_at: u64,
+}
+
+/// A service token as handed out once; never stored.
+pub struct ServiceTokenSecret(String);
+
+impl ServiceTokenSecret {
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for ServiceTokenSecret {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ServiceTokenSecret(<redacted>)")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConnectionGrantReport {
     pub id: Ulid,
+    pub kind: ConnectionKind,
     pub remote_id: McpRemoteId,
     pub remote_instance_id: Ulid,
     pub client_id: String,
@@ -301,11 +370,104 @@ impl McpAuthorizationStore {
                 expires_at: request.expires_at,
                 last_used_at: None,
                 revoked_at: None,
+                token_hash: None,
             };
             let report = grant.report();
             state.grants.insert(grant.id.to_string(), grant);
             Ok(report)
         })
+    }
+
+    /// Creates a grant that authenticates with a static bearer token, and
+    /// returns the token, which is shown once: only its hash is kept.
+    pub fn create_service_token(
+        &self,
+        request: CreateServiceToken,
+        dry_run: bool,
+    ) -> Result<(ConnectionGrantReport, Option<ServiceTokenSecret>), McpStateError> {
+        let grant_request = CreateConnectionGrant {
+            remote_id: request.remote_id,
+            remote_instance_id: request.remote_instance_id,
+            client_id: SERVICE_TOKEN_CLIENT_ID.to_string(),
+            subject: request.subject,
+            wiki_id: request.wiki_id,
+            permission_profile: request.permission_profile,
+            approved_permissions: request.approved_permissions,
+            scopes: request.scopes,
+            audience: request.audience,
+            name: Some(request.name),
+            created_at: request.created_at,
+            expires_at: request.expires_at,
+        };
+        validate_create_grant(&grant_request)?;
+        let secret = generate_secret()?;
+        let hash = token_hash(secret.expose());
+        let id = Ulid::new();
+        let report = self.mutate(dry_run, |state| {
+            prune_inactive(state, grant_request.created_at);
+            let name = grant_request.name.as_deref().unwrap_or_default();
+            ensure_name_free(
+                state,
+                &grant_request.wiki_id,
+                name,
+                None,
+                grant_request.created_at,
+            )?;
+            let grant = ConnectionGrant {
+                version: MCP_CONNECTION_GRANT_VERSION,
+                id,
+                remote_id: grant_request.remote_id,
+                remote_instance_id: grant_request.remote_instance_id,
+                client_id: grant_request.client_id,
+                subject: grant_request.subject,
+                wiki_id: grant_request.wiki_id,
+                permission_profile: grant_request.permission_profile,
+                approved_permissions: grant_request.approved_permissions,
+                legacy_tool_packs: None,
+                scopes: sorted_unique(grant_request.scopes),
+                audience: grant_request.audience,
+                name: grant_request.name,
+                created_at: grant_request.created_at,
+                expires_at: grant_request.expires_at,
+                last_used_at: None,
+                revoked_at: None,
+                token_hash: Some(hash),
+            };
+            let report = grant.report();
+            state.grants.insert(grant.id.to_string(), grant);
+            Ok(report)
+        })?;
+        let token = (!dry_run)
+            .then(|| ServiceTokenSecret(format!("{SERVICE_TOKEN_PREFIX}{id}_{}", secret.expose())));
+        Ok((report, token))
+    }
+
+    /// The active grant a presented service token proves. The secret is
+    /// compared by hash in constant time; a revoked or expired grant, or a
+    /// token that is not a service token, proves nothing.
+    pub fn authenticate_service_token(
+        &self,
+        presented: &str,
+        now: u64,
+    ) -> Result<ConnectionGrant, McpStateError> {
+        let invalid = || McpStateError::Invalid("invalid service token".to_string());
+        let (id, secret) = presented
+            .strip_prefix(SERVICE_TOKEN_PREFIX)
+            .and_then(|rest| rest.split_once('_'))
+            .ok_or_else(invalid)?;
+        let id = id.parse::<Ulid>().map_err(|_| invalid())?;
+        let grant = self.grant(id)?.ok_or_else(invalid)?;
+        let matches = grant
+            .token_hash
+            .as_deref()
+            .is_some_and(|expected| hashes_equal(expected, &token_hash(secret)));
+        if !matches || grant.kind() != ConnectionKind::ServiceToken {
+            return Err(invalid());
+        }
+        if !grant.is_active_at(now) {
+            return Err(McpStateError::InactiveGrant(id));
+        }
+        Ok(grant)
     }
 
     pub fn list_grants(
@@ -391,7 +553,7 @@ impl McpAuthorizationStore {
                 .grants
                 .get_mut(&id.to_string())
                 .ok_or(McpStateError::UnknownGrant(id))?;
-            grant.revoked_at.get_or_insert(revoked_at);
+            grant.revoke(revoked_at);
             let report = grant.report();
             revoke_families(state, &BTreeSet::from([id]), revoked_at);
             Ok(report)
@@ -425,7 +587,7 @@ impl McpAuthorizationStore {
                 .ok_or(McpStateError::UnknownGrant(id))?;
             grant.legacy_tool_packs = None;
             if !covered {
-                grant.revoked_at.get_or_insert(now);
+                grant.revoke(now);
                 revoke_families(state, &BTreeSet::from([id]), now);
             }
             Ok(())
@@ -623,7 +785,7 @@ impl McpAuthorizationStore {
                     .grants
                     .get_mut(&id.to_string())
                     .expect("matched grant is present");
-                grant.revoked_at.get_or_insert(revoked_at);
+                grant.revoke(revoked_at);
                 reports.push(grant.report());
             }
             revoke_families(state, &ids, revoked_at);
@@ -979,6 +1141,15 @@ fn validate_grant(grant: &ConnectionGrant) -> Result<(), McpStateError> {
     if grant.version != MCP_CONNECTION_GRANT_VERSION {
         return Err(McpStateError::Invalid(
             "connection grants contain an unsupported version".to_string(),
+        ));
+    }
+    if grant
+        .token_hash
+        .as_ref()
+        .is_some_and(|hash| hash.len() != 43 || grant.kind() != ConnectionKind::ServiceToken)
+    {
+        return Err(McpStateError::Invalid(
+            "connection grants contain an invalid service token hash".to_string(),
         ));
     }
     McpRemoteId::parse(grant.remote_id.as_str())
@@ -1403,6 +1574,87 @@ mod tests {
             })
             .expect("legacy packs");
         (temporary, store, report.id)
+    }
+
+    fn service_token_request(remote: &str, name: &str) -> CreateServiceToken {
+        let grant = grant_request(
+            remote,
+            SERVICE_TOKEN_CLIENT_ID,
+            "https://identity.example.test/alice",
+        );
+        CreateServiceToken {
+            remote_id: grant.remote_id,
+            remote_instance_id: grant.remote_instance_id,
+            subject: grant.subject,
+            wiki_id: grant.wiki_id,
+            permission_profile: grant.permission_profile,
+            approved_permissions: grant.approved_permissions,
+            scopes: grant.scopes,
+            audience: grant.audience,
+            name: name.to_string(),
+            created_at: grant.created_at,
+            expires_at: grant.expires_at,
+        }
+    }
+
+    #[test]
+    fn service_tokens_keep_only_a_hash_that_revocation_removes() {
+        let temporary = tempdir().expect("temporary");
+        let store = McpAuthorizationStore::at(temporary.path());
+        let (report, token) = store
+            .create_service_token(service_token_request("personal", "sprites"), false)
+            .expect("token");
+        let token = token.expect("shown once");
+        assert!(!format!("{token:?}").contains(token.expose()));
+        let stored = store.grant(report.id).expect("read").expect("grant");
+        let secret = token.expose()[SERVICE_TOKEN_PREFIX.len()..]
+            .split_once('_')
+            .expect("secret")
+            .1;
+        assert_eq!(
+            stored.token_hash.as_deref(),
+            Some(token_hash(secret).as_str())
+        );
+        assert_eq!(stored.kind(), ConnectionKind::ServiceToken);
+        assert_eq!(
+            store
+                .authenticate_service_token(token.expose(), 2_000)
+                .expect("authenticated")
+                .id,
+            report.id
+        );
+        // An OAuth grant id with a made-up secret is no service token.
+        let oauth = store
+            .create_grant(
+                grant_request(
+                    "personal",
+                    "https://client.example.test/app.json",
+                    "https://identity.example.test/alice",
+                ),
+                false,
+            )
+            .expect("oauth grant");
+        assert_eq!(oauth.kind, ConnectionKind::Oauth);
+        assert!(store
+            .authenticate_service_token(
+                &format!("{SERVICE_TOKEN_PREFIX}{}_{secret}", oauth.id),
+                2_000
+            )
+            .is_err());
+        assert!(store
+            .authenticate_service_token("vst_nonsense", 2_000)
+            .is_err());
+
+        // Removing the remote revokes its grants and with them the hashes.
+        store
+            .revoke_remote_grants(&report.remote_id, 3_000, false)
+            .expect("revoked");
+        let stored = store.grant(report.id).expect("read").expect("grant");
+        assert_eq!(stored.revoked_at, Some(3_000));
+        assert_eq!(stored.token_hash, None);
+        assert!(store
+            .authenticate_service_token(token.expose(), 3_001)
+            .is_err());
     }
 
     #[test]

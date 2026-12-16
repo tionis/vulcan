@@ -1562,6 +1562,117 @@ mod tests {
 
     #[cfg(feature = "oauth")]
     #[test]
+    #[allow(clippy::too_many_lines)] // Builds a named listener, a token and two hub calls.
+    fn a_service_token_posts_to_the_hub_api_as_its_named_grant() {
+        use crate::mcp_remote_runtime::{
+            NamedMcpRuntime, NamedMcpVaultRuntime, NamedServiceTokenCreation,
+        };
+        let temporary = tempfile::tempdir().unwrap();
+        let vault = temporary.path().join("vault");
+        std::fs::create_dir_all(vault.join(".vulcan")).unwrap();
+        std::fs::write(
+            vault.join(".vulcan/config.toml"),
+            "[hub]\nenabled = true\n\n[hub.topics.general]\ndescription = \"All.\"\n",
+        )
+        .unwrap();
+        let paths = VaultPaths::new(&vault);
+        let mut listener = host::<McpProtocolCore>(&paths);
+        listener.oauth = Some(Arc::new(
+            vulcan_core::LocalOAuthIssuer::from_config(vulcan_core::LocalOAuthIssuerConfig {
+                public_url: "https://mcp.example.test/mcp".into(),
+                client_id: "static-client".into(),
+                client_secret: "static-secret".into(),
+                signing_key: "test-signing-key".into(),
+                subject: "https://identity.example.test/me".into(),
+                dcr_enabled: false,
+            })
+            .unwrap(),
+        ));
+        let named = NamedMcpRuntime {
+            remote_id: crate::mcp_remote::McpRemoteId::parse("personal").unwrap(),
+            vaults: BTreeMap::from([(
+                crate::registry::WikiId::parse("personal").unwrap(),
+                NamedMcpVaultRuntime {
+                    paths: paths.clone(),
+                    ceiling_profile: "writer".into(),
+                    default_profile: "writer".into(),
+                },
+            )]),
+            authorization_store: crate::mcp_state::McpAuthorizationStore::at(
+                temporary.path().join("state"),
+            ),
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let (_, token) = named
+            .create_service_token(
+                &NamedServiceTokenCreation {
+                    remote_instance_id: listener.instance_id,
+                    subject: "https://identity.example.test/me",
+                    audience: "https://mcp.example.test/mcp",
+                    wiki_id: None,
+                    name: "sprites",
+                    permission_profile: None,
+                    expires: "7d",
+                    now,
+                },
+                false,
+            )
+            .unwrap();
+        let token = token.unwrap();
+        listener.named_runtime = Some(named);
+        // As the CLI's factory does: the core speaks as the config's grant.
+        let driver = McpHttpDriver {
+            inner: &listener,
+            hosted: None,
+            core_factory: |config| {
+                let (key, name) = (config.grant_key.clone(), config.grant_name.clone());
+                let mut core = factory(config)?;
+                core.set_grant(key, name);
+                Ok(core)
+            },
+            indieauth_exchange: web_exchange,
+        };
+        let request = |method: &str, path: &str, body: &[u8]| McpHttpRequest {
+            cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
+            method: method.into(),
+            path: path.into(),
+            query: "session=worker-1".into(),
+            headers: BTreeMap::from([
+                ("authorization".into(), format!("Bearer {}", token.expose())),
+                ("content-type".into(), "application/json".into()),
+            ]),
+            body: body.to_vec(),
+        };
+        let body = |response: &McpHttpResponse| -> Value {
+            serde_json::from_slice(&response.body).unwrap()
+        };
+        let me = crate::hub_web::handle_hub_web(
+            &driver,
+            &request("GET", "/mcp/hub/api/me", b""),
+            "/api/me",
+        );
+        assert_eq!(me.status, 200, "{}", body(&me));
+        assert_eq!(body(&me)["grant"], "sprites");
+        let posted = crate::hub_web::handle_hub_web(
+            &driver,
+            &request(
+                "POST",
+                "/mcp/hub/api/post",
+                br#"{"to":"topic:general","title":"Hello","body":"From a sprite."}"#,
+            ),
+            "/api/post",
+        );
+        assert_eq!(posted.status, 200, "{}", body(&posted));
+        let sender = &body(&posted)["post"]["sender"];
+        assert_eq!(sender["grant"], "sprites", "{sender}");
+        assert_eq!(sender["session"], "worker-1", "{sender}");
+    }
+
+    #[cfg(feature = "oauth")]
+    #[test]
     #[allow(clippy::too_many_lines)]
     fn web_sign_in_gives_a_cookie_session_that_acts_as_the_hub_person() {
         use crate::mcp_http_routes::{McpHttpRoute, McpHttpRouteHandler};

@@ -463,6 +463,7 @@ vulcan tool ci --profile daily-wiki-agent
 - `vulcan mcp [--transport stdio|http] [--permissions <profile>]`: serve the vault to MCP clients; `vulcan help mcp-clients` covers connecting Claude Code, claude.ai and ChatGPT.
 - `vulcan mcp remote init|list|show|set|run|migrate-credentials|remove`: named remotes with OAuth and per-connection consent (`vulcan help mcp-remotes`).
 - `vulcan mcp connections list|show|rename|revoke`: approved connections; the name is how the agent hub shows the connection's posts.
+- `vulcan mcp connections create-token <name> --expires <lifetime> [--remote] [--wiki] [--profile] [--dry-run]`: a service token (a static bearer token, shown once) for a program that cannot run OAuth, such as `[hub.remote]`; it is managed like an approved connection.
 - `vulcan mcp requests [--grant] [--tool] [--outcome] [--since]`, `requests show <id>`, `requests status`: the device's MCP request log (who called what, outcome, arguments), kept 90 days.
 - `vulcan hub topics`: the topics you may read, with their descriptions.
 - `vulcan hub inbox [--mark-read-through <position>] [--limit <n>]`: unread posts and subscribed changes, oldest first.

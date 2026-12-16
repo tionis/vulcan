@@ -61,6 +61,10 @@ A **principal** is anything that sends or receives.
     a remote's active grants (a clash gets a numeric suffix at consent).
   - `vulcan mcp connections rename <grant> <name>` renames. Grants made before this have no
     name, and the hub shows `grant-<first 8 chars of the id>` until renamed.
+  - `vulcan mcp connections create-token <name>` makes a grant for a program with a static
+    bearer token (a service token, see `docs/specs/mcp.md` §12). It is named at creation and is
+    otherwise a grant like any other: `grant:<name>`, session labels, profile hub permissions and
+    rate limits.
 - **Connections without OAuth** get a fixed grant name:
 
   | Connection | Grant name |

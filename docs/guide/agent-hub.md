@@ -185,6 +185,9 @@ token_env = "HUB_TOKEN"
 # vault = "notes"   # on a listener that serves several vaults
 ```
 
+The token is a service token from the serving device
+(`vulcan mcp connections create-token <name> --expires 365d`, see
+[MCP remotes](mcp-remotes.md#service-tokens-for-programs)); the hub knows the clone by that name.
 `vulcan hub inbox`, `post`, `thread`, `topics`, `subscribe` and `channel` then go to that hub, and
 so do the hub tools of a local `vulcan mcp` (stdio). The listener names the sender after the
 token, so a clone cannot post as anyone else. `--remote <url> --token-env <var>` does the same for

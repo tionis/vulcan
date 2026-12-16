@@ -14,7 +14,12 @@ use vulcan_daemon::mcp_remote::{
     AddMcpRemoteRequest, McpRemoteAuthentication, McpRemoteDefinition, McpRemoteId, McpRemoteVault,
     UpdateMcpRemoteRequest,
 };
-use vulcan_daemon::mcp_state::{ConnectionGrantReport, McpAuthorizationStore};
+use vulcan_daemon::mcp_remote_runtime::{
+    NamedMcpRuntime, NamedMcpVaultRuntime, NamedServiceTokenCreation,
+};
+use vulcan_daemon::mcp_state::{
+    ConnectionGrantReport, ConnectionKind, McpAuthorizationStore, ServiceTokenSecret,
+};
 use vulcan_daemon::process::DaemonProcessContext;
 use vulcan_daemon::registry::{WikiId, WikiRegistration};
 
@@ -454,36 +459,7 @@ fn handle_connections(
             }
             Ok(())
         }
-        McpConnectionsCommand::Show { id } => {
-            let id = parse_ulid(id, "connection")?;
-            let report = store.show_grant(id).map_err(CliError::operation)?;
-            if cli.output == OutputFormat::Json {
-                print_json(&report)
-            } else {
-                println!("Connection: {}", report.id);
-                if let Some(name) = &report.name {
-                    println!("Name: {name}");
-                }
-                println!("Remote: {}", report.remote_id);
-                println!("Subject: {}", report.subject);
-                println!("Vault: {}", report.wiki_id);
-                println!("Permission profile: {}", report.permission_profile);
-                println!("Scopes: {}", report.scopes.join(" "));
-                println!("Approved: {}", unix_time(report.created_at));
-                println!("Expires: {}", unix_time(report.expires_at));
-                println!(
-                    "Last used: {}",
-                    report
-                        .last_used_at
-                        .map_or_else(|| "never".to_string(), unix_time)
-                );
-                if let Some(revoked_at) = report.revoked_at {
-                    println!("Revoked: {}", unix_time(revoked_at));
-                }
-                println!("State: {}", connection_state(&report, unix_timestamp()?));
-                Ok(())
-            }
-        }
+        McpConnectionsCommand::Show { id } => show_connection(cli, &store, id),
         McpConnectionsCommand::Revoke { id, dry_run } => {
             let id = parse_ulid(id, "connection")?;
             let report = store
@@ -506,6 +482,166 @@ fn handle_connections(
             clear,
             dry_run,
         } => rename_connection(cli, &store, id, name.as_deref(), *clear, *dry_run),
+        McpConnectionsCommand::CreateToken {
+            name,
+            remote,
+            wiki,
+            profile,
+            expires,
+            dry_run,
+        } => create_service_token(
+            cli,
+            context,
+            &ServiceTokenArgs {
+                name,
+                remote: remote.as_deref(),
+                wiki: wiki.as_deref(),
+                profile: profile.as_deref(),
+                expires,
+                dry_run: *dry_run,
+            },
+        ),
+    }
+}
+
+struct ServiceTokenArgs<'a> {
+    name: &'a str,
+    remote: Option<&'a str>,
+    wiki: Option<&'a str>,
+    profile: Option<&'a str>,
+    expires: &'a str,
+    dry_run: bool,
+}
+
+/// Create a service token on a named remote and print it once.
+fn create_service_token(
+    cli: &Cli,
+    context: &DaemonProcessContext,
+    args: &ServiceTokenArgs<'_>,
+) -> Result<(), CliError> {
+    let remote = if let Some(name) = args.remote {
+        show_remote(context, name)?
+    } else {
+        let mut remotes = context
+            .registry
+            .list_mcp_remotes()
+            .map_err(CliError::operation)?;
+        if remotes.len() != 1 {
+            return Err(CliError::operation(
+                "choose the named remote with --remote (see `vulcan mcp remote list`)",
+            ));
+        }
+        remotes.remove(0)
+    };
+    let mut vaults = std::collections::BTreeMap::new();
+    for vault in &remote.vaults {
+        let registration = context
+            .registry
+            .show(&vault.wiki_id)
+            .map_err(CliError::operation)?
+            .registration;
+        vaults.insert(
+            vault.wiki_id.clone(),
+            NamedMcpVaultRuntime {
+                paths: VaultPaths::new(registration.path),
+                ceiling_profile: vault.ceiling_profile.clone(),
+                default_profile: vault.default_profile.clone(),
+            },
+        );
+    }
+    let runtime = NamedMcpRuntime {
+        remote_id: remote.id.clone(),
+        vaults,
+        authorization_store: McpAuthorizationStore::at(&context.state_root),
+    };
+    let wiki = args
+        .wiki
+        .map(WikiId::parse)
+        .transpose()
+        .map_err(CliError::operation)?;
+    let McpRemoteAuthentication::IndieAuth { identity } = &remote.authentication;
+    let (report, token) = runtime
+        .create_service_token(
+            &NamedServiceTokenCreation {
+                remote_instance_id: remote.instance_id,
+                subject: identity,
+                audience: &remote.public_url,
+                wiki_id: wiki.as_ref(),
+                name: args.name,
+                permission_profile: args.profile,
+                expires: args.expires,
+                now: unix_timestamp()?,
+            },
+            args.dry_run,
+        )
+        .map_err(CliError::operation)?;
+    if cli.output == OutputFormat::Json {
+        return print_json(&serde_json::json!({
+            "dry_run": args.dry_run,
+            "connection": report,
+            "token": token.as_ref().map(ServiceTokenSecret::expose),
+        }));
+    }
+    if args.dry_run {
+        println!(
+            "Would create service token `{}` for {} with profile {}, expiring {}",
+            args.name,
+            report.wiki_id,
+            report.permission_profile,
+            unix_time(report.expires_at)
+        );
+        return Ok(());
+    }
+    println!(
+        "Created service token `{}` ({}) for {} with profile {}, expiring {}",
+        args.name,
+        report.id,
+        report.wiki_id,
+        report.permission_profile,
+        unix_time(report.expires_at)
+    );
+    if let Some(token) = token {
+        println!("{}", token.expose());
+    }
+    eprintln!("Store the token now: it is not shown again. Send it as `Authorization: Bearer`.");
+    Ok(())
+}
+
+fn show_connection(cli: &Cli, store: &McpAuthorizationStore, id: &str) -> Result<(), CliError> {
+    let id = parse_ulid(id, "connection")?;
+    let report = store.show_grant(id).map_err(CliError::operation)?;
+    if cli.output == OutputFormat::Json {
+        print_json(&report)
+    } else {
+        println!("Connection: {}", report.id);
+        if let Some(name) = &report.name {
+            println!("Name: {name}");
+        }
+        println!(
+            "Kind: {}",
+            match report.kind {
+                ConnectionKind::Oauth => "OAuth",
+                ConnectionKind::ServiceToken => "service token",
+            }
+        );
+        println!("Remote: {}", report.remote_id);
+        println!("Subject: {}", report.subject);
+        println!("Vault: {}", report.wiki_id);
+        println!("Permission profile: {}", report.permission_profile);
+        println!("Scopes: {}", report.scopes.join(" "));
+        println!("Approved: {}", unix_time(report.created_at));
+        println!("Expires: {}", unix_time(report.expires_at));
+        println!(
+            "Last used: {}",
+            report
+                .last_used_at
+                .map_or_else(|| "never".to_string(), unix_time)
+        );
+        if let Some(revoked_at) = report.revoked_at {
+            println!("Revoked: {}", unix_time(revoked_at));
+        }
+        println!("State: {}", connection_state(&report, unix_timestamp()?));
+        Ok(())
     }
 }
 
