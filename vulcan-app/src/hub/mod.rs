@@ -18,6 +18,7 @@ pub mod picomq;
 pub mod record;
 pub mod reminders;
 pub mod remote;
+pub mod scheduled;
 pub mod store;
 pub mod subscriptions;
 pub mod webhooks;
@@ -602,7 +603,7 @@ impl Hub {
             let earlier: Option<(String, Option<String>)> = connection
                 .query_row(
                     "SELECT records, digest FROM scheduled s
-                     WHERE sender_key = ?1 AND idempotency_key = ?2
+                     WHERE sender_key = ?1 AND idempotency_key = ?2 AND cancelled_at IS NULL
                        AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.id = s.post_id)",
                     params![caller.grant_key, key],
                     |row| Ok((row.get(0)?, row.get(1)?)),

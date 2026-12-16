@@ -44803,6 +44803,61 @@ fn hub_cli_posts_reads_threads_and_acts_as_a_declared_human() {
 }
 
 #[test]
+fn hub_cli_lists_and_calls_off_delayed_posts() {
+    let temporary = TempDir::new().expect("temp dir should be created");
+    let root = temporary.path();
+    fs::create_dir_all(root.join(".vulcan")).unwrap();
+    fs::write(
+        root.join(".vulcan/config.toml"),
+        "[hub]\nenabled = true\n\n[hub.topics.coordination]\ndescription = \"Between agents.\"\n",
+    )
+    .unwrap();
+    let json = |arguments: &[&str]| -> Value {
+        let output = Command::cargo_bin("vulcan")
+            .unwrap()
+            .env("VULCAN_DEVICE_NAME", "testbox")
+            .args(["--root", root.to_str().unwrap(), "--output", "json"])
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let scheduled = json(&[
+        "hub",
+        "post",
+        "--to",
+        "topic:coordination",
+        "--not-before",
+        "2h",
+        "Check the build.",
+    ]);
+    let id = scheduled["post"]["id"].as_str().unwrap().to_string();
+    let listed = json(&["hub", "scheduled"]);
+    assert_eq!(listed["scheduled"][0]["post"]["id"], id.as_str());
+    let plan = json(&["hub", "scheduled", "--cancel", &id, "--dry-run"]);
+    assert_eq!(plan["dry_run"], true);
+    assert_eq!(
+        json(&["hub", "scheduled"])["scheduled"][0]["post"]["id"],
+        id.as_str()
+    );
+    let cancelled = json(&["hub", "scheduled", "--cancel", &id]);
+    assert_eq!(cancelled["replayed"], false);
+    assert_eq!(
+        json(&["hub", "scheduled"])["scheduled"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        json(&["hub", "scheduled", "--cancel", &id])["replayed"],
+        true
+    );
+}
+
+#[test]
 fn mcp_requests_lists_what_the_stdio_server_served() {
     use std::io::Write as _;
     let temporary = TempDir::new().expect("temp dir should be created");

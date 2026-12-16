@@ -16526,6 +16526,107 @@
             "subcommands": []
           },
           {
+            "about": "List your delayed posts not yet delivered, or call one off",
+            "name": "scheduled",
+            "options": [
+              {
+                "help": "Act as this person, declared in `[hub.humans]`, instead of as `cli@<device>`",
+                "id": "as_human",
+                "long": "as-human",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "Act as this session of `cli@<device>`",
+                "id": "session",
+                "long": "session",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "LABEL"
+                ]
+              },
+              {
+                "help": "Use the hub on a Vulcan MCP listener: its endpoint URL (HTTPS, or HTTP to loopback). The listener stamps the sender from the token. Default: [hub.remote] in config.local.toml",
+                "id": "remote",
+                "long": "remote",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "URL"
+                ]
+              },
+              {
+                "help": "Environment variable holding the bearer token for --remote",
+                "id": "token_env",
+                "long": "token-env",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "VAR"
+                ]
+              },
+              {
+                "help": "Vault on a named --remote",
+                "id": "remote_vault",
+                "long": "remote-vault",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "Use this device's hub even when [hub.remote] is set",
+                "id": "local",
+                "long": "local",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "LOCAL"
+                ]
+              },
+              {
+                "help": "Call off this delayed post",
+                "id": "cancel",
+                "long": "cancel",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "POST_ID"
+                ]
+              },
+              {
+                "help": "Show the post --cancel would call off without calling it off",
+                "id": "dry_run",
+                "long": "dry-run",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DRY_RUN"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
             "about": "Rebuild the hub's index from its stream",
             "name": "rebuild",
             "options": [],

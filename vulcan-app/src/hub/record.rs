@@ -19,6 +19,7 @@ pub const TYPE_WIKI_CHANGED: &str = "dev.tionis.vulcan.hub.wiki.changed.v1";
 pub const TYPE_WEBHOOK_SET: &str = "dev.tionis.vulcan.hub.webhook.set.v1";
 pub const TYPE_WEBHOOK_REMOVED: &str = "dev.tionis.vulcan.hub.webhook.removed.v1";
 pub const TYPE_POST_SCHEDULED: &str = "dev.tionis.vulcan.hub.post.scheduled.v1";
+pub const TYPE_POST_CANCELLED: &str = "dev.tionis.vulcan.hub.post.cancelled.v1";
 
 /// One stored record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -106,6 +107,9 @@ impl HubRecord {
             TYPE_POST_SCHEDULED => HubEvent::PostScheduled(
                 serde_json::from_value(self.data.clone()).map_err(|_| parse("scheduled post"))?,
             ),
+            TYPE_POST_CANCELLED => HubEvent::PostCancelled(
+                serde_json::from_value(self.data.clone()).map_err(|_| parse("cancelled post"))?,
+            ),
             _ => return Ok(None),
         }))
     }
@@ -129,6 +133,7 @@ pub enum HubEvent {
     WebhookSet(WebhookData),
     WebhookRemoved(WebhookRemovedData),
     PostScheduled(ScheduledPostData),
+    PostCancelled(CancelledPostData),
 }
 
 /// Who sent a post, stamped by the server.
@@ -341,6 +346,18 @@ pub struct WebhookCaller {
 pub struct WebhookRemovedData {
     pub id: String,
     pub owner: String,
+}
+
+/// A delayed post called off before it was due. It is never released, and
+/// should another device have released it at the same moment, the release
+/// that comes after this record in the stream is ignored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CancelledPostData {
+    /// The id of the post that is not to be delivered.
+    pub post: String,
+    /// Who called it off: `grant:<key>`, `session:<label>/<key>` or
+    /// `human:<name>`.
+    pub by: String,
 }
 
 /// A post written now and delivered at `due`: `records` are the records

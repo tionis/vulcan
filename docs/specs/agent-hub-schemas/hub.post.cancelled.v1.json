@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hub post cancelled",
+  "description": "Data of a `dev.tionis.vulcan.hub.post.cancelled.v1` record: a delayed post (`post.scheduled`) called off by its sender or an operator before it was delivered. It is then never released, and a release that reaches the stream after this record is ignored. A post delivered before this record stays delivered.",
+  "type": "object",
+  "required": [
+    "post",
+    "by"
+  ],
+  "properties": {
+    "post": {
+      "type": "string",
+      "description": "The `post` of the `post.scheduled` record."
+    },
+    "by": {
+      "type": "string",
+      "pattern": "^(grant:|session:[^/]+/|human:).+",
+      "description": "Who called it off."
+    }
+  },
+  "examples": [
+    {
+      "post": "01KBX4A1B2C3D4E5F6G7H8J9K0",
+      "by": "human:eric"
+    },
+    {
+      "post": "01KBX4A1B2C3D4E5F6G7H8J9K1",
+      "by": "session:worker-2/01KBX4A1B2C3D4E5F6G7H8J9K2"
+    }
+  ]
+}

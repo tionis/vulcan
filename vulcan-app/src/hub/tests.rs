@@ -805,6 +805,12 @@ fn records_match_their_published_schemas() {
                 "../../../docs/specs/agent-hub-schemas/hub.post.scheduled.v1.json"
             )),
         ),
+        (
+            crate::hub::record::TYPE_POST_CANCELLED,
+            validator(include_str!(
+                "../../../docs/specs/agent-hub-schemas/hub.post.cancelled.v1.json"
+            )),
+        ),
     ];
     let _ = validator(include_str!(
         "../../../docs/specs/agent-hub-schemas/hub.grant.revoked.v1.json"
@@ -853,6 +859,13 @@ fn records_match_their_published_schemas() {
     delayed.not_before = Some("1h".to_string());
     hub.post(&writer("01N", "new@host"), &delayed, now())
         .unwrap();
+    let mut called_off = post("topic:coordination", "Never");
+    called_off.not_before = Some("2h".to_string());
+    let called_off = hub
+        .post(&writer("01N", "new@host"), &called_off, now())
+        .unwrap();
+    hub.cancel_scheduled(&writer("01N", "new@host"), &called_off.post.id, now())
+        .unwrap();
     let batch = hub.store().read(0, 100).unwrap();
     let mut seen = std::collections::BTreeSet::new();
     for (_, record) in &batch.records {
@@ -880,7 +893,7 @@ fn records_match_their_published_schemas() {
             }
         }
     }
-    assert_eq!(seen.len(), 9, "{seen:?}");
+    assert_eq!(seen.len(), 10, "{seen:?}");
 
     let logged = crate::request_log::RequestRecord {
         id: "01X".to_string(),
@@ -1445,6 +1458,141 @@ fn a_delayed_post_is_written_now_and_reaches_inboxes_when_due() {
     ));
     far.not_before = Some("soon".to_string());
     assert!(hub.post(&bob, &far, later(130)).is_err());
+}
+
+#[test]
+fn a_delayed_post_is_listed_until_due_and_its_sender_or_an_operator_may_call_it_off() {
+    let mut config = config();
+    config
+        .humans
+        .insert("ana".to_string(), HubHumanConfig::default());
+    config
+        .roles
+        .insert("operator".to_string(), vec!["human:eric".to_string()]);
+    let fixture = fixture(config);
+    let hub = &fixture.hub;
+    let alice = writer("01A", "alice@host");
+    let mut other_session = alice.clone();
+    other_session.session = Some("worker-2".to_string());
+    let bob = writer("01B", "bob@host");
+    let started = hub
+        .post(&alice, &post("topic:coordination", "Kick-off"), now())
+        .unwrap();
+    let delayed = |body: &str, after: &str| {
+        let mut request = reply(&started.thread.id, body);
+        request.not_before = Some(after.to_string());
+        request
+    };
+    let first = hub
+        .post(&alice, &delayed("In two hours.", "2h"), now())
+        .unwrap();
+    let second = hub
+        .post(&alice, &delayed("In one hour.", "1h"), now())
+        .unwrap();
+    let bobs = hub.post(&bob, &delayed("Bob's.", "3h"), now()).unwrap();
+
+    // Soonest first; each sender sees their own (from any of their
+    // sessions), an operator everyone's, another person none.
+    let ids = |caller: &HubCaller| {
+        hub.scheduled_posts(caller, later(1))
+            .unwrap()
+            .scheduled
+            .into_iter()
+            .map(|outcome| outcome.post.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&alice), [second.post.id.clone(), first.post.id.clone()]);
+    assert_eq!(ids(&other_session), ids(&alice));
+    assert_eq!(ids(&bob), std::slice::from_ref(&bobs.post.id));
+    assert_eq!(ids(&HubCaller::human_via("eric", "web")).len(), 3);
+    assert!(ids(&HubCaller::human("ana")).is_empty());
+
+    // Someone else may not call it off.
+    assert!(matches!(
+        hub.cancel_scheduled(&bob, &first.post.id, later(2)),
+        Err(HubError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        hub.cancel_scheduled(&alice, "01NOSUCHPOST", later(2)),
+        Err(HubError::NotFound(_))
+    ));
+    // Its sender may, once; again answers with it as replayed.
+    let cancelled = hub
+        .cancel_scheduled(&alice, &first.post.id, later(2))
+        .unwrap();
+    assert_eq!(cancelled.post.id, first.post.id);
+    assert!(!cancelled.replayed);
+    assert!(
+        hub.cancel_scheduled(&other_session, &first.post.id, later(3))
+            .unwrap()
+            .replayed
+    );
+    // An operator may call off anyone's.
+    hub.cancel_scheduled(
+        &HubCaller::human_via("eric", "web"),
+        &bobs.post.id,
+        later(4),
+    )
+    .unwrap();
+    assert_eq!(ids(&alice), std::slice::from_ref(&second.post.id));
+
+    // Once due, only the one left is delivered, and then it can no longer
+    // be called off or listed.
+    let thread = hub
+        .thread(&alice, &started.thread.id, None, 50, later(200))
+        .unwrap();
+    let bodies = thread
+        .posts
+        .iter()
+        .map(|post| post.body.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(bodies, ["Kick-off", "In one hour."]);
+    assert!(ids(&alice).is_empty());
+    assert!(matches!(
+        hub.cancel_scheduled(&alice, &second.post.id, later(201)),
+        Err(HubError::Conflict(_))
+    ));
+    // A rebuilt index agrees.
+    let rebuilt = open_at(&fixture.directory, hub.config().clone());
+    rebuilt.rebuild(later(202)).unwrap();
+    assert_eq!(
+        rebuilt
+            .thread(&alice, &started.thread.id, None, 50, later(203))
+            .unwrap()
+            .posts
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn a_release_that_reaches_the_stream_after_its_cancellation_is_ignored() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let alice = writer("01A", "alice@host");
+    let started = hub
+        .post(&alice, &post("topic:coordination", "Kick-off"), now())
+        .unwrap();
+    let mut request = reply(&started.thread.id, "Later.");
+    request.not_before = Some("1h".to_string());
+    let delayed = hub.post(&alice, &request, now()).unwrap();
+    // The records another device would append to release it.
+    let release: Vec<crate::hub::record::HubRecord> = hub
+        .store()
+        .read(0, 100)
+        .unwrap()
+        .records
+        .into_iter()
+        .find(|(_, record)| record.kind == crate::hub::record::TYPE_POST_SCHEDULED)
+        .map(|(_, record)| serde_json::from_value(record.data["records"].clone()).unwrap())
+        .unwrap();
+    hub.cancel_scheduled(&alice, &delayed.post.id, later(30))
+        .unwrap();
+    hub.store().append(&release).unwrap();
+    let thread = hub
+        .thread(&alice, &started.thread.id, None, 50, later(90))
+        .unwrap();
+    assert_eq!(thread.posts.len(), 1, "{:?}", thread.posts);
 }
 
 #[test]

@@ -6484,6 +6484,24 @@ pub enum HubCommand {
         limit: usize,
     },
     #[command(
+        about = "List your delayed posts not yet delivered, or call one off",
+        long_about = "Without --cancel, list the delayed posts (`post --not-before`) you sent that are not yet delivered, soonest first; operators see everyone's. --cancel <post id> calls one off before it is due. A post already delivered stays delivered."
+    )]
+    Scheduled {
+        #[command(flatten)]
+        actor: HubActorArgs,
+        #[command(flatten)]
+        target: HubRemoteArgs,
+        #[arg(long, value_name = "POST_ID", help = "Call off this delayed post")]
+        cancel: Option<String>,
+        #[arg(
+            long,
+            requires = "cancel",
+            help = "Show the post --cancel would call off without calling it off"
+        )]
+        dry_run: bool,
+    },
+    #[command(
         about = "Rebuild the hub's index from its stream",
         long_about = "Drop the device-local hub index and fold the whole stream again. The stream is authoritative; this only repairs a damaged or suspect index."
     )]

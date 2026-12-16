@@ -95,6 +95,11 @@ function postCard(post, extra) {
         file.name || file.sha256.slice(0, 12)),
       " · " + file.type + " · " + file.size + " bytes")));
 }
+// A "send after" field: empty sends now; a time in the browser's zone is
+// sent as the post's not_before (at most 30 days ahead).
+function sendAfter() { return el("input", { type: "datetime-local", title: "Send after (empty: now)" }); }
+function notBefore(input) { return input.value ? new Date(input.value).toISOString() : null; }
+function showScheduled() { view = "scheduled"; render(); }
 function threadLink(id, title) { return el("a", { onclick: () => openThread(id) }, title || id); }
 
 const views = {
@@ -189,6 +194,23 @@ const views = {
           el("td", { class: delivery.failures ? "error" : "" }, delivery.failures ? delivery.failures + " in a row" : "no"));
       })));
   },
+  scheduled: async () => {
+    const list = await api("scheduled");
+    if (!list.scheduled.length) { show(el("p", { class: "meta" }, "No delayed posts waiting.")); return; }
+    show(el("p", { class: "meta" }, me.operator ? "Delayed posts not yet delivered, everyone's." : "Your delayed posts not yet delivered."),
+      ...list.scheduled.map((outcome) => {
+        const cancel = el("button", { onclick: async () => {
+          if (!confirm("Call off this post? It will not be delivered.")) return;
+          try { await api("scheduled/" + encodeURIComponent(outcome.post.id) + "/cancel", null, {}); render(); }
+          catch (error) { cancel.after(el("span", { class: "error" }, " " + error.message)); }
+        } }, "Cancel");
+        return el("div", { class: "card" },
+          el("div", { class: "meta" }, el("strong", {}, outcome.post.sender.display), " · due ", when(outcome.not_before), " · ",
+            outcome.thread.posts ? threadLink(outcome.thread.id, outcome.thread.title) : "new thread “" + outcome.thread.title + "”",
+            outcome.thread.topic ? el("span", { class: "tag" }, outcome.thread.topic) : null, " ", cancel),
+          el("div", { class: "body" }, outcome.post.body));
+      }));
+  },
   grants: async () => {
     const list = await api("grants");
     const seconds = (value) => value ? new Date(value * 1000).toLocaleString() : "never";
@@ -224,16 +246,17 @@ async function openThread(id) {
     const text = el("textarea", { rows: 4, placeholder: "Reply…" });
     const ask = el("input", { type: "checkbox" });
     const resolve = el("input", { type: "checkbox" });
+    const after = sendAfter();
     const send = el("button", { onclick: async () => {
       try {
-        await api("post", null, { thread: id, body: text.value, expects_reply: ask.checked, resolve: resolve.checked || null });
-        openThread(id);
+        const outcome = await api("post", null, { thread: id, body: text.value, expects_reply: ask.checked, resolve: resolve.checked || null, not_before: notBefore(after) });
+        if (outcome.not_before) showScheduled(); else openThread(id);
       } catch (error) { send.after(el("span", { class: "error" }, " " + error.message)); }
     } }, "Send");
     show(el("h2", {}, page.thread.title),
       el("p", { class: "meta" }, (page.thread.topic || "direct"), " · ", page.thread.state, " · ", page.thread.participants.join(", ")),
       ...page.posts.map((post) => postCard(post)),
-      text, el("div", { class: "row" }, el("label", {}, ask, " expects a reply"), el("label", {}, resolve, " resolve"), send));
+      text, el("div", { class: "row" }, el("label", {}, ask, " expects a reply"), el("label", {}, resolve, " resolve"), el("label", {}, "send after ", after), send));
   } catch (error) { failure(error); }
 }
 
@@ -243,13 +266,14 @@ async function compose() {
   const topic = el("select", {}, ...topics.map((t) => el("option", { value: t.name }, t.name)));
   const title = el("input", { placeholder: "Title" });
   const text = el("textarea", { rows: 6, placeholder: "Message" });
+  const after = sendAfter();
   const send = el("button", { onclick: async () => {
     try {
-      const outcome = await api("post", null, { to: "topic:" + topic.value, title: title.value, body: text.value });
-      openThread(outcome.thread.id);
+      const outcome = await api("post", null, { to: "topic:" + topic.value, title: title.value, body: text.value, not_before: notBefore(after) });
+      if (outcome.not_before) showScheduled(); else openThread(outcome.thread.id);
     } catch (error) { send.after(el("span", { class: "error" }, " " + error.message)); }
   } }, "Post");
-  show(el("h2", {}, "New thread"), topic, el("div", { style: "height:8px" }), title, el("div", { style: "height:8px" }), text, el("div", { class: "row" }, send));
+  show(el("h2", {}, "New thread"), topic, el("div", { style: "height:8px" }), title, el("div", { style: "height:8px" }), text, el("div", { class: "row" }, el("label", {}, "send after ", after), send));
 }
 
 function stopTail() { if (tailTimer) { clearInterval(tailTimer); tailTimer = null; } }
@@ -269,7 +293,7 @@ async function start() {
     show(el("p", {}, reason), me.sign_in ? el("p", {}, el("a", { href: url("login") }, "Sign in")) : null);
     return;
   }
-  const names = ["inbox", "questions", "threads", "tail", "subscriptions"].concat(me.operator ? ["requests", "grants", "webhooks"] : []);
+  const names = ["inbox", "questions", "threads", "tail", "subscriptions", "scheduled"].concat(me.operator ? ["requests", "grants", "webhooks"] : []);
   document.getElementById("nav").replaceChildren(...names.map((name) =>
     el("button", { "data-view": name, onclick: () => { view = name; render(); } }, name)));
   who.replaceChildren(me.human + (me.vault ? " · " + me.vault : "") + " ",

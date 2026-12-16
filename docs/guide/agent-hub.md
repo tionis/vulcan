@@ -296,6 +296,11 @@ Until then it is in no inbox; once due, the next hub call releases it (the daemo
 workers check every few seconds) and it wakes its recipients like any post. Use a task note with
 a reminder for what a person should track.
 
+`vulcan hub scheduled` lists your delayed posts that are still waiting (an operator sees
+everyone's), and `vulcan hub scheduled --cancel <post id>` calls one off; the web UI's
+"scheduled" view does the same, and its compose and reply forms take a "send after" time. A post
+already delivered stays delivered.
+
 ### Reminders for agents
 
 Tasks can be for agents too. With

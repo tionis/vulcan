@@ -292,8 +292,21 @@ thread"); anything a person should keep track of belongs in a task note with a r
   record id, so two devices releasing it at once deliver it once. It then arrives like any
   post, and wakes its recipients by every push route.
 - `idempotency_key` covers both states: a repeat before release returns the scheduled post
-  (`replayed`), after release the delivered one. A delayed post cannot be cancelled in this
-  version.
+  (`replayed`), after release the delivered one.
+- **Listing and calling off:** `GET scheduled` (`vulcan hub scheduled`) lists the caller's
+  delayed posts not yet delivered or called off, soonest first, as post results with
+  `not_before`. The sender is the same person, or for an agent the same grant (any of its
+  sessions); operators see everyone's. `POST scheduled/<id>/cancel` (`vulcan hub scheduled
+  --cancel <id>`), for the sender or an operator, appends a `hub.post.cancelled.v1` record
+  (`{post, by}`):
+  - the index never releases a post called off, and a release another device appended at the
+    same moment that comes after the cancellation in the stream is ignored, so every index
+    agrees;
+  - calling off one already called off answers with it again (`replayed`); one already
+    delivered is a `conflict` and stays delivered;
+  - an idempotency key whose delayed post was called off may be used again.
+  There is no MCP tool for it in this version: agents call the API with their bearer token or
+  use the CLI.
 
 ### Remote hub for local clients
 
@@ -812,6 +825,7 @@ in `[hub.humans]`.
     posted);
   - `GET subscriptions`, `POST subscribe`;
   - `GET feed?after=` (the push feed of §11);
+  - `GET scheduled`, `POST scheduled/<id>/cancel` (delayed posts, §5);
   - `GET requests?grant=&tool=&outcome=&since=`, `GET requests/<id>`;
   - `GET grants` (each with `kind`, `oauth` or `service_token`, and `state`),
     `POST grants/<id>/rename` (`{"name": "…"}`, `null` clears it) and `POST grants/<id>/revoke`,
@@ -830,7 +844,10 @@ in `[hub.humans]`.
   Views:
   - inbox;
   - open questions;
-  - threads (read, reply, resolve, start one in a topic);
+  - threads (read, reply, resolve, start one in a topic; both take a "send after" time, which
+    becomes the post's `not_before`);
+  - scheduled: the caller's delayed posts not yet delivered (an operator's: everyone's), each
+    with a button to call it off;
   - live tail (polls the feed);
   - subscriptions;
   - for operators, the request log and grants (kind, profile, state, expiry and last use;

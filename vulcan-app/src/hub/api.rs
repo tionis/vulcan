@@ -162,6 +162,12 @@ pub fn handle_hub_api(
                 .map(|list| to_value(&list)),
             Err(response) => return response,
         },
+        ("GET", "scheduled") => hub.scheduled_posts(caller, now).map(|list| to_value(&list)),
+        ("POST", cancel) if cancel.starts_with("scheduled/") && cancel.ends_with("/cancel") => {
+            let post = &cancel["scheduled/".len()..cancel.len() - "/cancel".len()];
+            hub.cancel_scheduled(caller, post, now)
+                .map(|outcome| to_value(&outcome))
+        }
         ("GET", "webhooks") => hub
             .operator_webhooks(caller, hub.config(), now)
             .map(|list| json!({ "webhooks": list })),
@@ -192,7 +198,7 @@ pub fn handle_hub_api(
         (
             _,
             "me" | "topics" | "inbox" | "unread" | "threads" | "post" | "subscriptions"
-            | "subscribe" | "feed" | "requests" | "blobs" | "webhooks",
+            | "subscribe" | "feed" | "requests" | "blobs" | "webhooks" | "scheduled",
         ) => {
             return HubApiResponse::error(405, "method_not_allowed", "method not allowed");
         }
@@ -425,6 +431,40 @@ mod tests {
                 content_type: Some("application/json"),
             },
         )
+    }
+
+    #[test]
+    fn delayed_posts_are_listed_and_called_off_through_the_api() {
+        let (_temporary, paths) = vault(
+            "[hub]\nenabled = true\n\n[hub.topics.general]\ndescription = \"All.\"\n\n\
+             [hub.humans.eric]\n",
+        );
+        let posted = call(
+            &paths,
+            "POST",
+            "post",
+            "",
+            r#"{"to":"topic:general","title":"Later","body":"Tomorrow","not_before":"1d"}"#,
+        );
+        assert_eq!(posted.status, 200, "{}", posted.body);
+        let id = posted.body["post"]["id"].as_str().unwrap().to_string();
+        assert!(posted.body["not_before"].is_string());
+        let listed = call(&paths, "GET", "scheduled", "", "");
+        assert_eq!(listed.body["scheduled"][0]["post"]["id"], id.as_str());
+        assert_eq!(listed.body["scheduled"][0]["thread"]["title"], "Later");
+
+        let cancelled = call(&paths, "POST", &format!("scheduled/{id}/cancel"), "", "{}");
+        assert_eq!(cancelled.status, 200, "{}", cancelled.body);
+        assert_eq!(cancelled.body["replayed"], false);
+        assert_eq!(
+            call(&paths, "GET", "scheduled", "", "").body["scheduled"],
+            serde_json::json!([])
+        );
+        assert_eq!(
+            call(&paths, "POST", "scheduled/01NOSUCHPOST/cancel", "", "{}").status,
+            404
+        );
+        assert_eq!(call(&paths, "POST", "scheduled", "", "{}").status, 405);
     }
 
     #[test]

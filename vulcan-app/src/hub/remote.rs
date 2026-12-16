@@ -242,6 +242,30 @@ impl RemoteHub {
         })
     }
 
+    /// The caller's delayed posts not yet delivered.
+    pub fn scheduled(
+        &self,
+        session: Option<&str>,
+    ) -> Result<super::scheduled::ScheduledList, HubError> {
+        self.get("scheduled", &[], session)
+    }
+
+    /// Calls off one of the caller's delayed posts.
+    pub fn cancel_scheduled(
+        &self,
+        session: Option<&str>,
+        post: &str,
+    ) -> Result<PostOutcome, HubError> {
+        let post = url::form_urlencoded::byte_serialize(post.as_bytes()).collect::<String>();
+        self.send(
+            "POST",
+            &format!("scheduled/{post}/cancel"),
+            &[],
+            session,
+            Body::Json(json!({})),
+        )
+    }
+
     /// Adds, replaces or removes one of the caller's subscriptions.
     pub fn subscribe(
         &self,

@@ -16,7 +16,7 @@ use super::record::{
 use super::store::HubStreamStore;
 use super::HubError;
 
-pub(crate) const SCHEMA_VERSION: i64 = 5;
+pub(crate) const SCHEMA_VERSION: i64 = 6;
 const CATCH_UP_BATCH: usize = 500;
 /// A session's read position is forgotten after this long without a move.
 pub const SESSION_POSITION_RETENTION: jiff::SignedDuration =
@@ -129,7 +129,8 @@ CREATE TABLE IF NOT EXISTS scheduled (
     sender_key TEXT NOT NULL,
     idempotency_key TEXT,
     digest TEXT,
-    records TEXT NOT NULL
+    records TEXT NOT NULL,
+    cancelled_at TEXT
 );
 CREATE INDEX IF NOT EXISTS scheduled_due ON scheduled (due);
 ";
@@ -305,7 +306,8 @@ pub(crate) fn due_scheduled(
     let mut statement = connection
         .prepare(
             "SELECT s.records FROM scheduled s
-             WHERE s.due <= ?1 AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.id = s.post_id)
+             WHERE s.due <= ?1 AND s.cancelled_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.id = s.post_id)
              ORDER BY s.due, s.post_id LIMIT 100",
         )
         .map_err(sql)?;
@@ -449,6 +451,18 @@ fn fold(transaction: &Transaction<'_>, sequence: u64, record: &HubRecord) -> Res
             fold_webhook(transaction, sequence, record, &webhook)
         }
         Some(HubEvent::PostScheduled(scheduled)) => fold_scheduled(transaction, &scheduled),
+        Some(HubEvent::PostCancelled(cancelled)) => {
+            // Only a post not yet delivered can be called off.
+            transaction
+                .execute(
+                    "UPDATE scheduled SET cancelled_at = ?2
+                     WHERE post_id = ?1 AND cancelled_at IS NULL
+                       AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.id = ?1)",
+                    params![cancelled.post, record.time],
+                )
+                .map_err(sql)?;
+            Ok(())
+        }
         Some(HubEvent::WebhookRemoved(removed)) => {
             transaction
                 .execute(
@@ -686,6 +700,17 @@ fn fold_post(
     record: &HubRecord,
     post: &PostData,
 ) -> Result<(), HubError> {
+    // A release of a delayed post that was called off first is ignored.
+    let cancelled: bool = transaction
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM scheduled WHERE post_id = ?1 AND cancelled_at IS NOT NULL)",
+            [&record.id],
+            |row| row.get(0),
+        )
+        .map_err(sql)?;
+    if cancelled {
+        return Ok(());
+    }
     if let Some(start) = &post.start {
         transaction
             .execute(

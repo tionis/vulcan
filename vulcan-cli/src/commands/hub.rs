@@ -63,6 +63,7 @@ pub(crate) fn handle_hub_command(
             Ok(())
         }
         HubCommand::Post { .. } => run_post(cli, paths, &config, command),
+        HubCommand::Scheduled { .. } => run_scheduled(cli, paths, &config, command),
         HubCommand::Thread {
             actor,
             target,
@@ -361,6 +362,80 @@ fn run_post(
         return print_json(&outcome);
     }
     print_posted(&outcome);
+    Ok(())
+}
+
+fn run_scheduled(
+    cli: &Cli,
+    paths: &VaultPaths,
+    config: &vulcan_core::HubConfig,
+    command: &HubCommand,
+) -> Result<(), CliError> {
+    let HubCommand::Scheduled {
+        actor,
+        target,
+        cancel,
+        dry_run,
+    } = command
+    else {
+        unreachable!("run_scheduled handles `hub scheduled`");
+    };
+    let client = hub_client(cli, paths, config, actor, target)?;
+    let Some(post) = cancel else {
+        let list = client.scheduled().map_err(hub_error)?;
+        if cli.output == OutputFormat::Json {
+            return print_json(&list);
+        }
+        if list.scheduled.is_empty() {
+            println!("No delayed posts waiting.");
+        }
+        for outcome in &list.scheduled {
+            println!(
+                "{} {} for thread {} \"{}\" from {}\n  {}",
+                outcome.not_before.as_deref().unwrap_or_default(),
+                outcome.post.id,
+                outcome.thread.id,
+                outcome.thread.title,
+                outcome.post.sender.display,
+                outcome.post.body.lines().next().unwrap_or_default(),
+            );
+        }
+        return Ok(());
+    };
+    if *dry_run {
+        let list = client.scheduled().map_err(hub_error)?;
+        let Some(outcome) = list.scheduled.into_iter().find(|o| o.post.id == *post) else {
+            return Err(hub_error(HubError::NotFound(format!(
+                "no delayed post `{post}` of yours waiting"
+            ))));
+        };
+        if cli.output == OutputFormat::Json {
+            return print_json(&serde_json::json!({ "dry_run": true, "cancel": outcome }));
+        }
+        println!(
+            "Would call off {} for thread {} \"{}\", due at {}",
+            outcome.post.id,
+            outcome.thread.id,
+            outcome.thread.title,
+            outcome.not_before.as_deref().unwrap_or_default()
+        );
+        return Ok(());
+    }
+    let outcome = client.cancel_scheduled(post).map_err(hub_error)?;
+    if cli.output == OutputFormat::Json {
+        return print_json(&outcome);
+    }
+    println!(
+        "{} {} for thread {} \"{}\"",
+        if outcome.replayed {
+            "Already called off"
+        } else {
+            "Called off"
+        },
+        outcome.post.id,
+        outcome.thread.id,
+        outcome.thread.title,
+    );
     Ok(())
 }
 

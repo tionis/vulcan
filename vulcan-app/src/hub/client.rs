@@ -49,6 +49,25 @@ impl HubClient {
         }
     }
 
+    /// The caller's delayed posts not yet delivered (everyone's, for an
+    /// operator).
+    pub fn scheduled(&self) -> Result<super::scheduled::ScheduledList, HubError> {
+        match self {
+            Self::Local { hub, caller } => hub.scheduled_posts(caller, jiff::Timestamp::now()),
+            Self::Remote { hub, session } => hub.scheduled(session.as_deref()),
+        }
+    }
+
+    /// Calls off a delayed post.
+    pub fn cancel_scheduled(&self, post: &str) -> Result<PostOutcome, HubError> {
+        match self {
+            Self::Local { hub, caller } => {
+                hub.cancel_scheduled(caller, post, jiff::Timestamp::now())
+            }
+            Self::Remote { hub, session } => hub.cancel_scheduled(session.as_deref(), post),
+        }
+    }
+
     pub fn unread(&self) -> Result<u64, HubError> {
         match self {
             Self::Local { hub, caller } => hub.unread(caller, jiff::Timestamp::now()),
