@@ -1446,3 +1446,106 @@ fn a_delayed_post_is_written_now_and_reaches_inboxes_when_due() {
     far.not_before = Some("soon".to_string());
     assert!(hub.post(&bob, &far, later(130)).is_err());
 }
+
+#[test]
+fn reminders_of_tasks_for_agents_are_posted_once_while_open() {
+    use vulcan_core::{initialize_vulcan_dir, scan_vault_with_progress, ScanMode, VaultPaths};
+    let temporary = tempfile::tempdir().unwrap();
+    let paths = VaultPaths::new(temporary.path());
+    initialize_vulcan_dir(&paths).unwrap();
+    std::fs::write(
+        paths.config_file(),
+        "[tasks.reminders]\ntimezone = \"UTC\"\n",
+    )
+    .unwrap();
+    let now = jiff::Timestamp::now();
+    let ago = |minutes: i64| {
+        now.checked_sub(jiff::SignedDuration::from_mins(minutes))
+            .unwrap()
+            .strftime("%Y-%m-%dT%H:%M:%SZ")
+            .to_string()
+    };
+    let tasknote = |title: &str, owner: &str, minutes: i64| {
+        format!(
+            "---\ntitle: {title}\nstatus: open\ntags: [task]\nowner: {owner}\nscheduled: {}\n\
+             dateCreated: 2026-01-01T00:00:00Z\nreminders:\n  - id: r\n    type: relative\n\
+             \x20   relatedTo: scheduled\n    offset: -PT0M\n---\n",
+            ago(minutes)
+        )
+    };
+    let notes = [
+        ("Tasks/Deploy.md", tasknote("Deploy", "agent", 5)),
+        ("Tasks/Taxes.md", tasknote("Taxes", "eric", 5)),
+        ("Tasks/Stale.md", tasknote("Stale", "agent", 3 * 24 * 60)),
+        ("Tasks/Later.md", tasknote("Later", "agent", -60)),
+        (
+            "Tasks/Done.md",
+            tasknote("Done", "agent", 5).replace("status: open", "status: done"),
+        ),
+        (
+            "Ops.md",
+            format!(
+                "- [ ] Rotate keys [owner:: @ops] [remind:: {}]\n",
+                now.checked_sub(jiff::SignedDuration::from_mins(10))
+                    .unwrap()
+                    .strftime("%Y-%m-%d %H:%M")
+            ),
+        ),
+    ];
+    for (path, content) in &notes {
+        let file = temporary.path().join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, content).unwrap();
+    }
+    scan_vault_with_progress(&paths, ScanMode::Full, |_| {}).unwrap();
+
+    let mut hub_config = config();
+    hub_config.roles.insert(
+        "dispatcher".to_string(),
+        vec!["grant:hub-sprite".to_string()],
+    );
+    hub_config
+        .roles
+        .insert("ops".to_string(), vec!["grant:hub-sprite".to_string()]);
+    let hub = open_at(&temporary.path().join("hub"), hub_config);
+    let reminders = vulcan_core::HubRemindersConfig {
+        enabled: true,
+        recipients: [("agent".to_string(), "@dispatcher".to_string())].into(),
+        ..vulcan_core::HubRemindersConfig::default()
+    };
+
+    let first = reminders::deliver_hub_reminders(&paths, &hub, &reminders, now).unwrap();
+    assert_eq!(first.posted.len(), 2, "{first:?}");
+    let sprite = writer("01S", "hub-sprite");
+    let inbox = hub.inbox(&sprite, None, 10, now).unwrap();
+    let mut titles: Vec<_> = inbox
+        .items
+        .iter()
+        .map(|item| item.thread_title.clone())
+        .collect();
+    titles.sort();
+    assert_eq!(titles, ["Reminder: Deploy", "Reminder: Rotate keys"]);
+    let deploy = inbox
+        .items
+        .iter()
+        .find(|item| item.thread_title == "Reminder: Deploy")
+        .unwrap();
+    assert_eq!(deploy.post.sender.grant, "reminders");
+    assert!(
+        deploy.post.body.contains("Tasks/Deploy.md"),
+        "{}",
+        deploy.post.body
+    );
+
+    // Another pass, or another device on the same stream, posts nothing new.
+    let second = reminders::deliver_hub_reminders(&paths, &hub, &reminders, now).unwrap();
+    assert!(second.posted.is_empty());
+    assert_eq!(second.already, 2);
+
+    // Off, nothing is posted.
+    let off = vulcan_core::HubRemindersConfig::default();
+    assert_eq!(
+        reminders::deliver_hub_reminders(&paths, &hub, &off, now).unwrap(),
+        reminders::HubReminderReport::default()
+    );
+}

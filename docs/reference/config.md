@@ -244,6 +244,15 @@ Top-level vault configuration not covered by a more specific section.
 - `hub.limits.posts_per_hour` — type: `integer`; target: `shared|local|device`; default: `120`
   Posts each grant may make per hour.
   Example: `vulcan config set hub.limits.posts_per_hour <value>`
+- `hub.reminders.catch_up_window` — type: `string`; target: `shared|local|device`; default: `24h`
+  Missed reminders for agents older than this are not posted.
+  Example: `vulcan config set hub.reminders.catch_up_window <value>`
+- `hub.reminders.enabled` — type: `boolean`; target: `shared|local|device`; default: `false`
+  Post due reminders of tasks for agents to the hub (the daemon's delivery worker, every 30 seconds).
+  Example: `vulcan config set hub.reminders.enabled <value>`
+- `hub.reminders.field` — type: `string`; target: `shared|local|device`; default: `owner`
+  The task property that names whom a task is for, such as `owner` (frontmatter or an inline field).
+  Example: `vulcan config set hub.reminders.field <value>`
 - `hub.store.backend` — type: `string`; target: `local|device`; default: `local`
   Where this device keeps the hub's records: `local` (an append-only log in the vault's device-local state) or `picomq` (a PicoMQ stream, shared by every device that points at it). Device-local only.
   Example: `vulcan config set hub.store.backend <value>`

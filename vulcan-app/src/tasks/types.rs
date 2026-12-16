@@ -271,6 +271,10 @@ pub struct TaskReminderItem {
     /// already due then is not delivered as missed.
     #[serde(skip)]
     pub created_ms: Option<i64>,
+    /// The task's properties (a `TaskNotes` note's frontmatter, an inline
+    /// task's fields), for deliveries that route by them.
+    #[serde(skip)]
+    pub properties: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

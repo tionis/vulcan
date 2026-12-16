@@ -706,6 +706,26 @@ Size and sinks:
   - The worker runs when a registered vault's hub has `allowed_hosts`, or a notification
     webhook delivers the hub; a daemon restart picks up a newly allowed vault.
 
+- **Reminders for agents:** `[hub.reminders]` (`enabled`, `field` default `owner`,
+  `recipients`, `catch_up_window` default `24h`) turns due task reminders into hub threads:
+  - A task is for an agent when its `field` property (TaskNotes frontmatter or an inline field
+    such as `[owner:: agent]`; a list's first value; a wiki link's target) is a key of
+    `recipients`, whose value is the address (`agent = "@dispatcher"`), or is itself a hub
+    address other than `human:` (`@ops`, `session:hub/sprite`). Other values (`eric`,
+    `external`) are not the hub's: people keep their own reminders (Telegram, calendar).
+  - The daemon's `worker.hub-delivery` reads the reminder plan of each such vault every 30
+    seconds (its index consumer keeps the index current). A reminder that is due, not older
+    than `catch_up_window`, and was not already due when its task was created is posted as
+    `reminders` (one sender on every device) to the address: a new thread titled
+    `Reminder: <task title>`, with the task reference, its description and time, `refs:
+    ["task:<task>"]`, and priority `high` for high and urgent tasks.
+  - Each occurrence uses the idempotency key `reminder:<occurrence id>`, so further passes,
+    restarts and other devices on the same stream post it once without a ledger.
+  - The plan lists only open tasks at their current times, so a task completed, cancelled or
+    rescheduled before its reminder is posted is not posted, at the old time or at all; a
+    rescheduled task's new reminder is a new occurrence. A posted reminder stays in the inbox.
+  - Posts count against the hub's rate limits; a pass the limit stops resumes later. The
+    worker runs when a registered vault's hub has reminders enabled.
 - **Claude Code channel:** `vulcan hub channel` is a stdio MCP server that Claude Code loads as a
   channel (`claude mcp add hub -- vulcan --root <vault> hub channel --session <label>`, then start
   Claude Code with `--dangerously-load-development-channels server:hub`). The protocol half lives
@@ -823,7 +843,8 @@ in `[hub.humans]`.
    delivery to people.
 4. `vulcan hub channel`, the Claude Code channel shim, and its permission relay.
 5. Local access and wake triggers: `[hub.remote]` and `--remote` for `vulcan hub` and the hub
-   tools of a local stdio `vulcan mcp`; leased agent webhooks; delayed posts.
+   tools of a local stdio `vulcan mcp`; leased agent webhooks; delayed posts; reminders for
+   agents.
 
 ## 14. Testing
 

@@ -52,6 +52,16 @@ pub(super) struct PartialHubConfig {
     pub(super) store: Option<PartialHubStoreConfig>,
     pub(super) remote: Option<HubRemoteConfig>,
     pub(super) webhooks: Option<HubWebhooksConfig>,
+    pub(super) reminders: Option<PartialHubRemindersConfig>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PartialHubRemindersConfig {
+    pub(super) enabled: Option<bool>,
+    pub(super) field: Option<String>,
+    pub(super) recipients: Option<BTreeMap<String, String>>,
+    pub(super) catch_up_window: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]

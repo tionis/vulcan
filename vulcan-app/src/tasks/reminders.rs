@@ -368,6 +368,7 @@ pub(super) fn inline_reminder_items(
                 occurrence_id: reminder_occurrence_id(&task_key, reminder_id, notify_at),
                 task_key,
                 created_ms: None,
+                properties: Value::Object(task.properties.clone()),
             });
         }
     }

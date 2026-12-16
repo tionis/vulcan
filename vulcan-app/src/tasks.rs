@@ -1847,6 +1847,10 @@ fn task_reminders_report(
     let now_ms = current_utc_timestamp_ms();
     let deadline_ms = now_ms.saturating_add(window_ms.max(0));
     let mut reminders = Vec::new();
+    let properties_by_path = note_index
+        .values()
+        .map(|note| (note.document_path.as_str(), &note.properties))
+        .collect::<HashMap<_, _>>();
 
     for record in records
         .into_iter()
@@ -1864,6 +1868,9 @@ fn task_reminders_report(
             let task_key = tasknote_task_key(&record.path);
             let occurrence_id = reminder_occurrence_id(&task_key, &reminder.id, notify_at);
             reminders.push(TaskReminderItem {
+                properties: properties_by_path
+                    .get(record.path.as_str())
+                    .map_or(Value::Null, |properties| (*properties).clone()),
                 source: "tasknote".to_string(),
                 task: record.path.clone(),
                 task_key,

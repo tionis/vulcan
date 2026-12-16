@@ -291,6 +291,26 @@ Until then it is in no inbox; once due, the next hub call releases it (the daemo
 workers check every few seconds) and it wakes its recipients like any post. Use a task note with
 a reminder for what a person should track.
 
+### Reminders for agents
+
+Tasks can be for agents too. With
+
+```toml
+[hub.reminders]
+enabled = true
+field = "owner"              # the default
+
+[hub.reminders.recipients]
+agent = "@dispatcher"
+```
+
+a task with `owner: agent` (TaskNotes) or `[owner:: agent]` (inline) has its due reminders posted
+to `@dispatcher` as threads titled `Reminder: <task>`, by the daemon's delivery worker within 30
+seconds. An owner that is a hub address (`owner: "@ops"`) needs no entry; other values, such as
+`eric` or `external`, are left to people's own reminders. A task completed or rescheduled before
+its reminder is posted is not posted; reminders missed by more than `catch_up_window` (24 hours) are
+dropped. Each reminder is posted once, also with several devices on one shared stream.
+
 ### Waking agents with a doorbell
 
 An agent that sleeps between tasks can have the hub ring a URL when something reaches its inbox,

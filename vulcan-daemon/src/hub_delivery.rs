@@ -44,6 +44,8 @@ const STATE_FILE: &str = "hub-delivery.json";
 pub const HUB_DELIVERY_TYPE: &str = "dev.tionis.vulcan.hub.delivery.v1";
 /// The type of an agent's doorbell.
 pub const HUB_DOORBELL_TYPE: &str = "dev.tionis.vulcan.hub.doorbell.v1";
+/// How often each vault's reminders for agents are checked.
+const REMINDER_INTERVAL: Duration = Duration::from_secs(30);
 /// Feed pages read for one doorbell before it rings with what it has.
 const DOORBELL_PAGES: usize = 10;
 
@@ -83,7 +85,7 @@ pub fn hub_delivery_needed(config: &crate::registry::DaemonConfig) -> bool {
     hub_webhooks(&config.notifications.webhooks)
         || config.vaults.iter().any(|vault| {
             let hub = load_vault_config(&VaultPaths::new(&vault.path)).config.hub;
-            hub.enabled && !hub.webhooks.allowed_hosts.is_empty()
+            hub.enabled && (!hub.webhooks.allowed_hosts.is_empty() || hub.reminders.enabled)
         })
 }
 
@@ -112,6 +114,7 @@ pub fn run_hub_delivery(
     let path = state_root.join(STATE_FILE);
     let mut state = DeliveryState::load(&path);
     let mut backoff: BTreeMap<String, Backoff> = BTreeMap::new();
+    let mut reminders_checked: BTreeMap<String, Instant> = BTreeMap::new();
     loop {
         if let Ok(config) = registry.poll() {
             let sinks = config
@@ -166,6 +169,13 @@ pub fn run_hub_delivery(
             }
             for vault in &config.vaults {
                 ring_doorbells(vault, &mut state, &mut backoff, &path);
+                let due = reminders_checked
+                    .get(vault.id.as_str())
+                    .is_none_or(|last| last.elapsed() >= REMINDER_INTERVAL);
+                if due {
+                    reminders_checked.insert(vault.id.to_string(), Instant::now());
+                    post_reminders(vault);
+                }
             }
         }
         if stop.wait_timeout(ROUND_INTERVAL) {
@@ -221,6 +231,39 @@ fn deliver_vault(
     // Past what loop protection held back as well.
     state.positions.insert(key.to_string(), page.next);
     Ok(())
+}
+
+/// Posts the due reminders of `vault`'s tasks for agents.
+fn post_reminders(vault: &WikiRegistration) {
+    let paths = VaultPaths::new(&vault.path);
+    let config = load_vault_config(&paths).config.hub;
+    if !config.enabled || !config.reminders.enabled {
+        return;
+    }
+    let Ok(hub) = Hub::open(&paths, &config) else {
+        return;
+    };
+    match vulcan_app::hub::reminders::deliver_hub_reminders(
+        &paths,
+        &hub,
+        &config.reminders,
+        jiff::Timestamp::now(),
+    ) {
+        Ok(report) => {
+            if !report.posted.is_empty() || report.rate_limited {
+                eprintln!(
+                    "level=info event=hub_reminders vault={} posted={} rate_limited={}",
+                    vault.id,
+                    report.posted.len(),
+                    report.rate_limited
+                );
+            }
+        }
+        Err(error) => eprintln!(
+            "level=warning event=hub_reminders_failed vault={} reason={error}",
+            vault.id
+        ),
+    }
 }
 
 /// Rings the doorbell of each live webhook of `vault` that has something

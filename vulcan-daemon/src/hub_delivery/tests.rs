@@ -347,3 +347,81 @@ fn only_public_addresses_pass_for_wildcard_hosts() {
         assert!(is_public(public.parse().unwrap()), "{public}");
     }
 }
+
+#[test]
+fn the_worker_posts_due_reminders_of_tasks_for_agents() {
+    let temporary = tempfile::tempdir().unwrap();
+    let vault = temporary.path().join("vault");
+    std::fs::create_dir_all(&vault).unwrap();
+    let paths = VaultPaths::new(&vault);
+    vulcan_core::initialize_vulcan_dir(&paths).unwrap();
+    std::fs::write(
+        paths.config_file(),
+        "[tasks.reminders]\ntimezone = \"UTC\"\n\n[hub]\nenabled = true\n\n[hub.roles]\ndispatcher = [\"grant:hub-sprite\"]\n\n[hub.reminders]\nenabled = true\n\n[hub.reminders.recipients]\nagent = \"@dispatcher\"\n",
+    )
+    .unwrap();
+    let scheduled = jiff::Timestamp::now()
+        .checked_sub(jiff::SignedDuration::from_mins(2))
+        .unwrap()
+        .strftime("%Y-%m-%dT%H:%M:%SZ");
+    std::fs::create_dir_all(vault.join("Tasks")).unwrap();
+    std::fs::write(
+        vault.join("Tasks/Deploy.md"),
+        format!(
+            "---\ntitle: Deploy\nstatus: open\ntags: [task]\nowner: agent\nscheduled: {scheduled}\n\
+             dateCreated: 2026-01-01T00:00:00Z\nreminders:\n  - id: r\n    type: relative\n\
+             \x20   relatedTo: scheduled\n    offset: -PT0M\n---\n"
+        ),
+    )
+    .unwrap();
+    vulcan_core::scan_vault_with_progress(&paths, vulcan_core::ScanMode::Full, |_| {}).unwrap();
+    let registry = WikiRegistry::at(temporary.path().join("daemon.toml"));
+    registry
+        .add(
+            &AddWikiRequest {
+                source: None,
+                profile: None,
+                id: WikiId::parse("notes").unwrap(),
+                path: vault.clone(),
+                groups: vec![],
+                git_dir: None,
+                permissions_profile: Some("unrestricted".to_string()),
+                sync_backend: Some("none".to_string()),
+                platform_profile: None,
+            },
+            false,
+        )
+        .unwrap();
+    assert!(hub_delivery_needed(&registry.poll().unwrap()));
+
+    let state = temporary.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let stop = Arc::new(ShutdownSignal::new(false));
+    let worker = {
+        let stop = Arc::clone(&stop);
+        std::thread::spawn(move || run_hub_delivery(&registry, &state, &stop))
+    };
+    let hub = Hub::open(&paths, &load_vault_config(&paths).config.hub).unwrap();
+    let sprite = HubCaller {
+        grant_key: "01S".to_string(),
+        grant_name: "hub-sprite".to_string(),
+        session: None,
+        human: None,
+        access: vulcan_core::HubGrant::from_config(&vulcan_core::HubPermissionConfig::post_all()),
+        read_paths: None,
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let inbox = loop {
+        let inbox = hub
+            .inbox(&sprite, None, 10, jiff::Timestamp::now())
+            .unwrap();
+        if !inbox.items.is_empty() || Instant::now() > deadline {
+            break inbox;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    stop.cancel();
+    worker.join().unwrap().unwrap();
+    assert_eq!(inbox.items.len(), 1, "{inbox:?}");
+    assert_eq!(inbox.items[0].thread_title, "Reminder: Deploy");
+}

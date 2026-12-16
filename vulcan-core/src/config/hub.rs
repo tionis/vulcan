@@ -48,6 +48,50 @@ pub struct HubConfig {
     /// Webhooks agents register for their own feed.
     #[serde(default)]
     pub webhooks: HubWebhooksConfig,
+    /// Task reminders delivered to agents as hub posts.
+    #[serde(default)]
+    pub reminders: HubRemindersConfig,
+}
+
+/// `[hub.reminders]`: task reminders that are for agents, posted to the
+/// hub by the daemon instead of (or besides) reaching a person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HubRemindersConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// The task property that says whom a task is for (`TaskNotes`
+    /// frontmatter or an inline field such as `[owner:: agent]`).
+    #[serde(default = "default_reminder_field")]
+    pub field: String,
+    /// Values of `field` and the hub address their reminders go to, e.g.
+    /// `agent = "@dispatcher"`. A value that is itself an address
+    /// (`@role`, `grant:`, `session:`, `topic:`) needs no entry; any
+    /// other value is not the hub's.
+    #[serde(default)]
+    pub recipients: BTreeMap<String, String>,
+    /// Missed reminders older than this are not posted.
+    #[serde(default = "default_reminder_catch_up")]
+    pub catch_up_window: String,
+}
+
+impl Default for HubRemindersConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            field: default_reminder_field(),
+            recipients: BTreeMap::new(),
+            catch_up_window: default_reminder_catch_up(),
+        }
+    }
+}
+
+fn default_reminder_field() -> String {
+    "owner".to_string()
+}
+
+fn default_reminder_catch_up() -> String {
+    "24h".to_string()
 }
 
 /// `[hub.webhooks]`: where agents may have their doorbells rung.
@@ -248,6 +292,21 @@ impl HubConfig {
             if bare.is_empty() || bare.contains(['*', '/', ':', '@', ' ']) {
                 problems.push(format!(
                     "hub.webhooks.allowed_hosts: `{pattern}` must be a host name or `*.<domain>`"
+                ));
+            }
+        }
+        if self.reminders.field.trim().is_empty() {
+            problems.push("hub.reminders.field must not be empty".to_string());
+        }
+        for (value, address) in &self.reminders.recipients {
+            let address = address.trim();
+            let known = address.strip_prefix('@').is_some_and(valid_hub_name)
+                || ["role:", "grant:", "session:", "topic:", "human:"]
+                    .iter()
+                    .any(|prefix| address.len() > prefix.len() && address.starts_with(prefix));
+            if !known {
+                problems.push(format!(
+                    "hub.reminders.recipients.{value}: `{address}` is not a hub address (`@<role>`, `grant:<name>`, `session:<label>/<grant>`, `topic:<name>` or `human:<name>`)"
                 ));
             }
         }

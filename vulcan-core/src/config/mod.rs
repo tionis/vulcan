@@ -58,8 +58,9 @@ mod obsidian;
 mod hub;
 pub use hub::{
     valid_hub_name, HubAccess, HubConfig, HubHumanConfig, HubLimitsConfig, HubNameScopeConfig,
-    HubPermissionConfig, HubPermissionRules, HubRemoteConfig, HubScopeKeyword, HubStoreBackend,
-    HubStoreConfig, HubTopicConfig, HubWebhooksConfig, DEFAULT_HUB_KINDS, HUB_NAME_MAX,
+    HubPermissionConfig, HubPermissionRules, HubRemindersConfig, HubRemoteConfig, HubScopeKeyword,
+    HubStoreBackend, HubStoreConfig, HubTopicConfig, HubWebhooksConfig, DEFAULT_HUB_KINDS,
+    HUB_NAME_MAX,
 };
 mod partial;
 
@@ -4262,6 +4263,20 @@ fn apply_partial_hub_config(hub: &mut HubConfig, overrides: PartialHubConfig) {
     }
     if let Some(webhooks) = overrides.webhooks {
         hub.webhooks = webhooks;
+    }
+    if let Some(reminders) = overrides.reminders {
+        if let Some(enabled) = reminders.enabled {
+            hub.reminders.enabled = enabled;
+        }
+        if let Some(field) = reminders.field {
+            hub.reminders.field = field;
+        }
+        if let Some(recipients) = reminders.recipients {
+            hub.reminders.recipients = recipients;
+        }
+        if let Some(window) = reminders.catch_up_window {
+            hub.reminders.catch_up_window = window;
+        }
     }
 }
 

@@ -3618,6 +3618,44 @@ description = "Only here."
 }
 
 #[test]
+fn hub_reminders_default_layer_and_check_their_addresses() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path();
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir should exist");
+    let paths = VaultPaths::new(vault_root);
+    let defaults = load_vault_config(&paths).config.hub.reminders;
+    assert!(!defaults.enabled);
+    assert_eq!(defaults.field, "owner");
+    assert_eq!(defaults.catch_up_window, "24h");
+    assert!(defaults.recipients.is_empty());
+
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        "[hub]\nenabled = true\n\n[hub.reminders]\nenabled = true\n\n[hub.reminders.recipients]\nagent = \"@dispatcher\"\n",
+    )
+    .expect("config should be written");
+    fs::write(
+        vault_root.join(".vulcan/config.local.toml"),
+        "[hub.reminders]\nfield = \"assignee\"\n",
+    )
+    .expect("local config should be written");
+    let hub = load_vault_config(&paths).config.hub;
+    // A layer changes only the keys it names.
+    assert!(hub.reminders.enabled);
+    assert_eq!(hub.reminders.field, "assignee");
+    assert_eq!(hub.reminders.recipients["agent"], "@dispatcher");
+    assert!(hub.problems().is_empty(), "{:?}", hub.problems());
+    let mut bad = hub;
+    bad.reminders
+        .recipients
+        .insert("external".to_string(), "eric".to_string());
+    assert!(bad
+        .problems()
+        .iter()
+        .any(|problem| problem.contains("hub.reminders.recipients.external")));
+}
+
+#[test]
 fn hub_permissions_on_built_in_and_custom_profiles() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
     let vault_root = temp_dir.path();

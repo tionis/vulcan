@@ -16,6 +16,7 @@ pub mod index;
 #[cfg(feature = "web")]
 pub mod picomq;
 pub mod record;
+pub mod reminders;
 pub mod remote;
 pub mod store;
 pub mod subscriptions;
