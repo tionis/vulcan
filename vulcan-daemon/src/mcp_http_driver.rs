@@ -225,6 +225,19 @@ impl<C: McpRequestCore> McpHttpRouteHandler for McpHttpDriver<'_, C> {
         crate::hub_web::handle_hub_web(self, request, rest)
     }
 
+    fn web_app(
+        &self,
+        request: &McpHttpRequest,
+        rest: &str,
+        stream: &mut McpHttpConnection,
+    ) -> io::Result<()> {
+        let response = match rest.strip_prefix("/api/") {
+            Some(path) => crate::web_app_api::handle_web_app_api(self, request, path),
+            None => crate::hub_web::json_error(404, "not_found", "not found"),
+        };
+        stream.respond(response)
+    }
+
     fn hub_events(
         &self,
         request: &McpHttpRequest,
@@ -1645,7 +1658,7 @@ mod tests {
             McpHttpRoute::LocalOAuthIndieAuthCallback,
         );
         header(&callback, "Set-Cookie")
-            .strip_prefix("vulcan_hub_session=")
+            .strip_prefix("vulcan_web_session=")
             .and_then(|rest| rest.split(';').next())
             .unwrap()
             .to_string()
@@ -1666,7 +1679,7 @@ mod tests {
             path: format!("/mcp/hub/api/{path}"),
             query: String::new(),
             headers: BTreeMap::from([
-                ("cookie".into(), format!("vulcan_hub_session={cookie}")),
+                ("cookie".into(), format!("vulcan_web_session={cookie}")),
                 ("content-type".into(), "application/json".into()),
                 ("origin".into(), "https://mcp.example.test".into()),
             ]),
@@ -1675,6 +1688,111 @@ mod tests {
         let response = crate::hub_web::handle_hub_web(driver, &request, &format!("/api/{path}"));
         let value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
         (response.status, value)
+    }
+
+    /// A GET of the web app's API, `<endpoint>/app/api/<path>`, with the
+    /// web session `cookie` when one is given.
+    #[cfg(feature = "oauth")]
+    fn app_get(
+        driver: &McpHttpDriver<'_, McpProtocolCore>,
+        cookie: Option<&str>,
+        path: &str,
+    ) -> (u16, Value) {
+        let (path, query) = path.split_once('?').unwrap_or((path, ""));
+        let request = McpHttpRequest {
+            cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
+            method: "GET".into(),
+            path: format!("/mcp/app/api/{path}"),
+            query: query.into(),
+            headers: cookie
+                .map(|cookie| ("cookie".into(), format!("vulcan_web_session={cookie}")))
+                .into_iter()
+                .collect(),
+            body: Vec::new(),
+        };
+        let response = crate::web_app_api::handle_web_app_api(driver, &request, path);
+        let value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
+        (response.status, value)
+    }
+
+    #[cfg(feature = "oauth")]
+    #[test]
+    fn people_read_the_wiki_through_their_own_profile() {
+        let temporary = tempfile::tempdir().unwrap();
+        let listener = operator_listener(temporary.path());
+        let vault = temporary.path().join("vault");
+        for (path, content) in [
+            ("Public/Open.md", "# Open\n\nSee [[Private/Secret]].\n"),
+            (
+                "Private/Secret.md",
+                "# Secret\n\nBack to [[Public/Open]].\n",
+            ),
+        ] {
+            let file = vault.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, content).unwrap();
+        }
+        let config = |profile: &str| {
+            std::fs::write(
+                vault.join(".vulcan/config.toml"),
+                format!(
+                    "[hub]\nenabled = true\n\n\
+                     [hub.humans.eric]\nme = \"https://identity.example.test/me\"\n\
+                     profile = \"{profile}\"\n\n[hub.roles]\noperator = [\"human:eric\"]\n\n\
+                     [permissions.profiles.public]\nread = {{ allow = [\"folder:Public/**\"] }}\n\
+                     cpu_limit_ms = 5000\nmemory_limit_mb = 64\nstack_limit_kb = 256\n"
+                ),
+            )
+            .unwrap();
+        };
+        config("public");
+        vulcan_core::scan_vault(&VaultPaths::new(&vault), vulcan_core::ScanMode::Full).unwrap();
+        let driver = McpHttpDriver {
+            inner: &listener,
+            hosted: None,
+            core_factory: factory,
+            indieauth_exchange: web_exchange,
+        };
+
+        let (status, me) = app_get(&driver, None, "me");
+        assert_eq!(status, 200);
+        assert_eq!(me["signed_in"], false);
+        assert_eq!(me["vaults"], serde_json::json!([]));
+        assert_eq!(app_get(&driver, None, "personal/notes").0, 401);
+
+        let cookie = web_session(&driver);
+        let (status, me) = app_get(&driver, Some(&cookie), "me");
+        assert_eq!(status, 200, "{me}");
+        assert_eq!(me["signed_in"], true);
+        assert_eq!(me["vaults"][0]["id"], "personal", "{me}");
+        assert_eq!(me["vaults"][0]["human"], "eric", "{me}");
+        assert_eq!(me["vaults"][0]["profile"], "public");
+        assert_eq!(me["vaults"][0]["operator"], true);
+
+        let (status, notes) = app_get(&driver, Some(&cookie), "personal/notes");
+        assert_eq!(status, 200, "{notes}");
+        assert_eq!(notes["notes"][0]["path"], "Public/Open.md");
+        assert_eq!(notes["notes"].as_array().unwrap().len(), 1, "{notes}");
+        let (status, note) = app_get(&driver, Some(&cookie), "personal/note?path=Public/Open");
+        assert_eq!(status, 200, "{note}");
+        assert_eq!(note["path"], "Public/Open.md");
+        // The backlink from the hidden note is hidden too.
+        assert_eq!(note["backlinks"], serde_json::json!([]), "{note}");
+        assert!(!note.to_string().contains("/n/Private/Secret.md"), "{note}");
+        let (status, _) = app_get(
+            &driver,
+            Some(&cookie),
+            "personal/note?path=Private/Secret.md",
+        );
+        assert_eq!(status, 404);
+        assert_eq!(app_get(&driver, Some(&cookie), "elsewhere/notes").0, 404);
+
+        // A profile beyond the remote's ceiling (`writer`) is refused, not
+        // silently narrowed.
+        config("unrestricted");
+        let (status, refused) = app_get(&driver, Some(&cookie), "personal/notes");
+        assert_eq!(status, 403, "{refused}");
+        assert!(refused.to_string().contains("exceeds"), "{refused}");
     }
 
     #[cfg(feature = "oauth")]
@@ -1912,7 +2030,7 @@ mod tests {
             path: path.into(),
             query: query.into(),
             headers: cookie.map_or_default(|cookie| {
-                BTreeMap::from([("cookie".into(), format!("vulcan_hub_session={cookie}"))])
+                BTreeMap::from([("cookie".into(), format!("vulcan_web_session={cookie}"))])
             }),
             body: Vec::new(),
         };
@@ -1963,7 +2081,7 @@ mod tests {
             "{cookie}"
         );
         let token = cookie
-            .strip_prefix("vulcan_hub_session=")
+            .strip_prefix("vulcan_web_session=")
             .and_then(|rest| rest.split(';').next())
             .unwrap()
             .to_string();

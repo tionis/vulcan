@@ -4550,7 +4550,7 @@ fn folder_for_note(path: &str) -> String {
         .map_or_else(String::new, |(folder, _)| folder.to_string())
 }
 
-fn note_route_aliases(path: &str, folder_notes: &FolderNotesConfig) -> Vec<String> {
+pub(crate) fn note_route_aliases(path: &str, folder_notes: &FolderNotesConfig) -> Vec<String> {
     let normalized = normalize_path(path);
     let mut aliases = Vec::new();
     let mut push_alias = |candidate: String| {

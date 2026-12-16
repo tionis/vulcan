@@ -1,0 +1,436 @@
+//! The web app's wiki API (`docs/specs/web-app.md` §8): reads of one vault
+//! under one permission profile, shaped for the app.
+//!
+//! Every handler is an adapter over a guarded read the CLI, the MCP tools
+//! and the REST API share, so a note outside the profile's read paths is
+//! absent here as everywhere else. Notes are rendered by the shared HTML
+//! renderer with links pointing at the app's own routes.
+
+use std::collections::HashMap;
+
+use serde_json::{json, Value};
+use vulcan_core::{
+    resolve_permission_profile, HtmlLinkTargets, HtmlRenderOptions, PermissionGuard as _,
+    ProfilePermissionGuard, VaultHtmlRenderer, VaultPaths,
+};
+
+use crate::mcp_protocol::{
+    McpMethodError, McpNoteGetArgs, McpNoteInfoArgs, McpNoteOutlineArgs, McpSearchArgs,
+};
+use crate::mcp_read_tools;
+
+/// One request below `app/api/<vault>/`.
+#[derive(Debug, Clone, Copy)]
+pub struct WebApiRequest<'a> {
+    pub method: &'a str,
+    /// The path after the vault, such as `note` or `tags/project`.
+    pub route: &'a str,
+    /// The raw query string.
+    pub query: &'a str,
+}
+
+/// Where the app lives, for the links rendered notes carry.
+#[derive(Debug, Clone, Copy)]
+pub struct WebAppAddress<'a> {
+    /// The app's base address, ending in `/` (`/mcp/app/`).
+    pub base: &'a str,
+    /// The vault's id in app routes.
+    pub vault: &'a str,
+}
+
+/// A file the API answers with instead of JSON.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebApiFile {
+    pub media_type: &'static str,
+    pub bytes: Vec<u8>,
+    /// Whether a browser may show it in place: only kinds that cannot run
+    /// script in the app's origin (raster images, audio, video, PDF).
+    pub inline: bool,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WebApiResponse {
+    pub status: u16,
+    pub body: Value,
+    pub file: Option<WebApiFile>,
+}
+
+impl WebApiResponse {
+    fn ok(body: Value) -> Self {
+        Self {
+            status: 200,
+            body,
+            file: None,
+        }
+    }
+
+    #[must_use]
+    pub fn error(status: u16, code: &str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            body: json!({ "error": { "code": code, "message": message.into() } }),
+            file: None,
+        }
+    }
+}
+
+/// Answers `request` for the vault at `paths` under the permission profile
+/// `profile` (the vault's default when `None`). The caller has already
+/// checked that the profile is one this person may use.
+#[must_use]
+pub fn handle_web_api(
+    paths: &VaultPaths,
+    profile: Option<&str>,
+    address: WebAppAddress<'_>,
+    request: &WebApiRequest<'_>,
+) -> WebApiResponse {
+    if request.method != "GET" {
+        return WebApiResponse::error(405, "method_not_allowed", "the wiki API only reads");
+    }
+    let guard = match resolve_permission_profile(paths, profile) {
+        Ok(selection) => ProfilePermissionGuard::new(paths, selection),
+        Err(error) => return WebApiResponse::error(403, "permission_denied", error.to_string()),
+    };
+    let profile = guard.selection().name.clone();
+    let profile = profile.as_str();
+    let query = Query::parse(request.query);
+    let route = request.route.trim_matches('/');
+    let result = match route {
+        "notes" => notes(paths, &guard),
+        "note" => match query.get("path") {
+            Some(path) => note(paths, &guard, profile, address, path),
+            None => return WebApiResponse::error(400, "invalid_argument", "`path` is required"),
+        },
+        "search" => search(paths, &guard, &query),
+        "tags" => vulcan_core::list_tags_with_filter(paths, restricting(&guard).as_ref())
+            .map(|tags| json!({ "tags": tags }))
+            .map_err(|error| McpMethodError::tool(error.to_string())),
+        tag if tag.starts_with("tags/") => vulcan_core::list_tagged_note_identities_with_filter(
+            paths,
+            &tag["tags/".len()..],
+            restricting(&guard).as_ref(),
+        )
+        .map(|notes| json!({ "notes": notes }))
+        .map_err(|error| McpMethodError::tool(error.to_string())),
+        file if file.starts_with("files/") => {
+            return attachment(paths, &guard, &file["files/".len()..]);
+        }
+        _ => {
+            return WebApiResponse::error(404, "not_found", format!("no wiki API `{route}`"));
+        }
+    };
+    match result {
+        Ok(body) => WebApiResponse::ok(body),
+        Err(error) => from_method_error(&error),
+    }
+}
+
+/// Every note the profile may read, for the folder tree and completion.
+fn notes(paths: &VaultPaths, guard: &ProfilePermissionGuard) -> Result<Value, McpMethodError> {
+    vulcan_core::list_note_identities_with_filter(paths, restricting(guard).as_ref())
+        .map(|notes| json!({ "notes": notes }))
+        .map_err(|error| McpMethodError::tool(error.to_string()))
+}
+
+/// A note as the app shows it: rendered HTML with app links, properties,
+/// outline, links, backlinks and file facts.
+fn note(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    profile: &str,
+    address: WebAppAddress<'_>,
+    path: &str,
+) -> Result<Value, McpMethodError> {
+    let source = mcp_read_tools::note_get(
+        paths,
+        guard,
+        &arguments::<McpNoteGetArgs>(json!({ "note": path, "no_frontmatter": true, "raw": true }))?,
+    )?;
+    let filter = restricting(guard);
+    let links = vulcan_core::query_links_with_filter(paths, &source.path, filter.as_ref())
+        .map_err(|error| McpMethodError::tool(error.to_string()))?;
+    let backlinks = vulcan_core::query_backlinks_with_filter(paths, &source.path, filter.as_ref())
+        .map_err(|error| McpMethodError::tool(error.to_string()))?;
+    let outline = mcp_read_tools::note_outline(
+        paths,
+        guard,
+        &McpNoteOutlineArgs {
+            note: source.path.clone(),
+            section_id: None,
+            depth: None,
+        },
+    )?;
+    let info = mcp_read_tools::note_info(
+        paths,
+        guard,
+        &McpNoteInfoArgs {
+            note: source.path.clone(),
+        },
+    )?;
+    let targets = link_targets(paths, guard, address, &links)?;
+    let rendered = VaultHtmlRenderer::load_with_guard(paths, Some(guard)).render(
+        &source.content,
+        &HtmlRenderOptions {
+            source_path: Some(&source.path),
+            guard: Some(guard),
+            permission_profile: Some(profile),
+            full_document: false,
+            link_targets: Some(&targets),
+            dataview_js_policy: vulcan_core::vault_dataview_js_policy(paths, None),
+            ..HtmlRenderOptions::default()
+        },
+    );
+    Ok(json!({
+        "path": source.path,
+        "html": rendered.html,
+        "frontmatter": source.frontmatter,
+        "content_hash": source.content_hash,
+        "diagnostics": rendered.diagnostics,
+        "outline": outline.sections,
+        "links": links.links,
+        "backlinks": backlinks.backlinks,
+        "info": info,
+    }))
+}
+
+/// Links to every readable note and tag, and to the attachments this note
+/// links, as app addresses.
+fn link_targets(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    address: WebAppAddress<'_>,
+    links: &vulcan_core::OutgoingLinksReport,
+) -> Result<HtmlLinkTargets, McpMethodError> {
+    let vault = format!("{}{}", address.base, encode_segment(address.vault));
+    let filter = restricting(guard);
+    let folder_notes = vulcan_core::load_vault_config(paths).config.folder_notes;
+    let mut note_hrefs = HashMap::new();
+    for identity in vulcan_core::list_note_identities_with_filter(paths, filter.as_ref())
+        .map_err(|error| McpMethodError::tool(error.to_string()))?
+    {
+        let href = format!("{vault}/n/{}", encode_path(&identity.path));
+        for alias in crate::site::note_route_aliases(&identity.path, &folder_notes) {
+            note_hrefs.insert(alias, href.clone());
+        }
+    }
+    let tag_hrefs = vulcan_core::list_tags_with_filter(paths, filter.as_ref())
+        .map_err(|error| McpMethodError::tool(error.to_string()))?
+        .into_iter()
+        .map(|tag| {
+            let bare = tag.name.trim_start_matches('#').to_string();
+            let href = format!("{vault}/tags/{}", encode_path(&bare));
+            (tag.name, href)
+        })
+        .collect();
+    let asset_hrefs = links
+        .links
+        .iter()
+        .filter_map(|link| link.resolved_target_path.as_ref())
+        .filter(|target| !note_hrefs.contains_key(*target) && guard.check_read_path(target).is_ok())
+        .map(|target| {
+            (
+                target.clone(),
+                format!(
+                    "{}api/{}/files/{}",
+                    address.base,
+                    encode_segment(address.vault),
+                    encode_path(target)
+                ),
+            )
+        })
+        .collect();
+    Ok(HtmlLinkTargets {
+        note_hrefs,
+        asset_hrefs,
+        tag_hrefs,
+    })
+}
+
+fn search(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    query: &Query,
+) -> Result<Value, McpMethodError> {
+    let Some(text) = query.get("q").filter(|text| !text.trim().is_empty()) else {
+        return Ok(json!({ "hits": [], "page": { "has_more": false } }));
+    };
+    let mut args = json!({ "query": text, "context_size": 1 });
+    for key in ["mode", "tag", "path_prefix", "cursor"] {
+        if let Some(value) = query.get(key) {
+            args[key] = json!(value);
+        }
+    }
+    if let Some(limit) = query.get("limit") {
+        let limit = limit.parse::<usize>().map_err(|_| {
+            McpMethodError::invalid_argument("`limit` is a number", Some("limit".to_string()))
+        })?;
+        args["limit"] = json!(limit);
+    }
+    mcp_read_tools::search(paths, guard, arguments::<McpSearchArgs>(args)?)
+}
+
+/// A vault file the profile may read. Kinds that could run script in the
+/// app's origin (HTML, SVG, anything unknown) are always downloads.
+fn attachment(paths: &VaultPaths, guard: &ProfilePermissionGuard, path: &str) -> WebApiResponse {
+    let Some(path) = decode_path(path) else {
+        return WebApiResponse::error(400, "invalid_argument", "not a vault path");
+    };
+    if guard.check_read_path(&path).is_err() {
+        return WebApiResponse::error(404, "not_found", format!("no file `{path}`"));
+    }
+    let Ok(bytes) = std::fs::read(paths.vault_root().join(&path)) else {
+        return WebApiResponse::error(404, "not_found", format!("no file `{path}`"));
+    };
+    let (media_type, inline) = attachment_type(&path);
+    WebApiResponse {
+        status: 200,
+        body: Value::Null,
+        file: Some(WebApiFile {
+            media_type,
+            bytes,
+            inline,
+            name: path.rsplit('/').next().unwrap_or(&path).to_string(),
+        }),
+    }
+}
+
+/// A vault-relative path with no parent, root or empty segments.
+fn decode_path(encoded: &str) -> Option<String> {
+    let decoded = percent_decode(encoded)?;
+    let valid = !decoded.is_empty()
+        && !decoded.starts_with('/')
+        && !decoded.contains('\\')
+        && !decoded.contains('\0')
+        && decoded
+            .split('/')
+            .all(|segment| !segment.is_empty() && segment != "." && segment != "..");
+    valid.then_some(decoded)
+}
+
+/// Percent-decodes one address component (`+` stays `+`); `None` when it
+/// is malformed or not UTF-8.
+#[must_use]
+pub fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = value.get(index + 1..index + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn attachment_type(path: &str) -> (&'static str, bool) {
+    let extension = path
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase());
+    match extension.as_deref() {
+        Some("png") => ("image/png", true),
+        Some("jpg" | "jpeg") => ("image/jpeg", true),
+        Some("gif") => ("image/gif", true),
+        Some("webp") => ("image/webp", true),
+        Some("avif") => ("image/avif", true),
+        Some("bmp") => ("image/bmp", true),
+        Some("mp3") => ("audio/mpeg", true),
+        Some("ogg") => ("audio/ogg", true),
+        Some("wav") => ("audio/wav", true),
+        Some("m4a") => ("audio/mp4", true),
+        Some("mp4") => ("video/mp4", true),
+        Some("webm") => ("video/webm", true),
+        Some("pdf") => ("application/pdf", true),
+        Some("txt" | "md") => ("text/plain; charset=utf-8", false),
+        _ => ("application/octet-stream", false),
+    }
+}
+
+/// Tool arguments built the way an MCP call's are, so defaults match.
+fn arguments<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, McpMethodError> {
+    serde_json::from_value(value).map_err(|error| McpMethodError::invalid_params(error.to_string()))
+}
+
+/// The read filter a guard imposes, when it restricts anything.
+fn restricting(guard: &ProfilePermissionGuard) -> Option<vulcan_core::PermissionFilter> {
+    let filter = guard.read_filter();
+    (!filter.path_permission().is_unrestricted()).then_some(filter)
+}
+
+fn from_method_error(error: &McpMethodError) -> WebApiResponse {
+    let (message, code) = match error {
+        McpMethodError::JsonRpc { code, message, .. } => (
+            message.as_str(),
+            (*code == -32602).then_some("invalid_argument"),
+        ),
+        McpMethodError::Tool {
+            message,
+            structured,
+        } => (
+            message.as_str(),
+            structured
+                .as_ref()
+                .and_then(|value| value.pointer("/error/code"))
+                .and_then(Value::as_str),
+        ),
+    };
+    let lower = message.to_ascii_lowercase();
+    match code {
+        Some("invalid_argument") => WebApiResponse::error(400, "invalid_argument", message),
+        Some("ambiguous") => WebApiResponse::error(409, "ambiguous", message),
+        Some("index_missing") => WebApiResponse::error(503, "index_missing", message),
+        // Outside the read paths reads as absent, as in search and links.
+        Some("not_found" | "permission_denied") => WebApiResponse::error(404, "not_found", message),
+        Some(other) => WebApiResponse::error(500, other, message),
+        None if lower.contains("permission")
+            || lower.contains("not allowed")
+            || lower.contains("not found")
+            || lower.contains("no note") =>
+        {
+            WebApiResponse::error(404, "not_found", message)
+        }
+        None => WebApiResponse::error(500, "failed", message),
+    }
+}
+
+/// One path segment, percent-encoded for an app address.
+fn encode_segment(segment: &str) -> String {
+    url::form_urlencoded::byte_serialize(segment.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20")
+}
+
+/// A vault path, each segment percent-encoded and `/` kept.
+fn encode_path(path: &str) -> String {
+    path.split('/')
+        .map(encode_segment)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+struct Query(Vec<(String, String)>);
+
+impl Query {
+    fn parse(raw: &str) -> Self {
+        Self(
+            url::form_urlencoded::parse(raw.as_bytes())
+                .into_owned()
+                .collect(),
+        )
+    }
+
+    fn get(&self, key: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests;

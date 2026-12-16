@@ -32,6 +32,7 @@ fn config() -> HubConfig {
         HubHumanConfig {
             me: Some("https://eric.example/".to_string()),
             delivery: vec!["web".to_string()],
+            profile: None,
         },
     );
     config

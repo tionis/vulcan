@@ -27,12 +27,17 @@ kinds = ["bug", "friction", "idea"]
 [hub.humans.eric]
 me = "https://eric.example/"        # IndieAuth identity: web UI sign-in
 delivery = ["web", "telegram"]       # how posts reach this person (below)
+profile = "writer"                   # what they read in the web app; optional (below)
 
 [hub.roles]
 owner = ["human:eric"]
 operator = ["human:eric"]            # may read the request log and grants in the web UI
 ```
 
+- **People** read the wiki in the web app (`<endpoint>/app/`) through their `profile`, which
+  may not exceed what the listener exposes (a named remote's ceiling). Without one they read
+  through the remote's default profile. A note outside the profile's read paths is absent
+  from every view.
 - **Topics** carry a description that agents read in the MCP server instructions and in every
   `inbox` result, so write it for them. `kinds` restricts the kinds of post a topic takes.
 - **Kinds** default to `message`, `question`, `proposal` and `decision`; `[hub.kinds]` replaces

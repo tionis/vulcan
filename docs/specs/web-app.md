@@ -178,16 +178,32 @@ The wiki API returns what the CLI's `--output json` returns for the same request
 returns MCP results; errors are `{"error": {"code", "message"}}` with an HTTP status.
 Milestone 1:
 
-- `GET app/api/me`: person, vaults they may open, operator flag, the app's build version.
-- `GET app/api/<vault>/tree?folder=`: folders and notes, one level.
+- `GET app/api/me`: `{signed_in, subject, vaults: [{id, human, profile, operator}], sign_in,
+  version}`. A vault whose person has a profile beyond the ceiling is listed with an `error`
+  instead. A single-vault listener's vault has the id `default`; a named remote's are its wiki
+  ids.
+- `GET app/api/<vault>/notes`: every readable note's path, filename and aliases; the folder
+  tree and link completion are built from it in the browser.
 - `GET app/api/<vault>/note?path=`: rendered HTML, properties, outline, links, backlinks, the
-  content hash.
+  content hash, file facts. Links in the HTML point at app routes (`/app/<vault>/n/<path>`,
+  `/app/<vault>/tags/<tag>`, attachments at `app/api/<vault>/files/<path>`); links to notes the
+  profile cannot read stay unresolved.
 - `GET app/api/<vault>/preview?path=&heading=`: a short rendered excerpt for hover previews.
 - `GET app/api/<vault>/search?q=&mode=&limit=&cursor=`
 - `GET app/api/<vault>/graph?around=&depth=`: the graph schema of `assets/graph.json`.
-- `GET app/api/<vault>/tags`, `GET app/api/<vault>/properties?key=`
+- `GET app/api/<vault>/tags`, `GET app/api/<vault>/tags/<tag>` (its notes),
+  `GET app/api/<vault>/properties?key=`
 - `GET app/api/<vault>/history?path=`
-- `GET app/api/<vault>/files/<path>`: an attachment, with its media type.
+- `GET app/api/<vault>/files/<path>`: an attachment. Raster images, audio, video and PDF are
+  served inline with their media type; everything else (HTML, SVG, unknown kinds) is a download
+  of `application/octet-stream`, and every file carries `nosniff` and a sandboxing CSP, so no
+  vault file runs script in the app's origin.
+
+A caller is a person signed in with the web session (cookie `vulcan_web_session`, scoped to the
+endpoint and shared with the hub page) or a bearer connection, read through its own profile
+and limited to its own vault. Not signed in is 401; a signed-in identity the vault does not
+declare, or a profile beyond the ceiling, is 403; a note outside the read paths is 404, like a
+missing one. The API only reads: anything but `GET` is 405.
 
 Handlers are thin adapters over `vulcan-app` services, running on the blocking pool like the hub
 API; anything reusable lands in `vulcan-app`, not in `vulcan-daemon`.

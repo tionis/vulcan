@@ -163,6 +163,11 @@ pub struct HubHumanConfig {
     /// Delivery adapter instances (`web`, `telegram:<instance>`, …).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub delivery: Vec<String>,
+    /// The permission profile bounding what this person reads and writes
+    /// through the web app, capped by a named remote's ceiling; unset, the
+    /// remote's default profile (`docs/specs/web-app.md` §4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

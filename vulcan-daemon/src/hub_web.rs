@@ -25,7 +25,7 @@ use crate::mcp_http_codec::{McpHttpRequest, McpHttpResponse};
 use crate::mcp_http_driver::{authenticate_mcp_http_request, create_mcp_http_core, McpHttpDriver};
 
 /// The session cookie's name.
-pub const SESSION_COOKIE: &str = "vulcan_hub_session";
+pub const SESSION_COOKIE: &str = "vulcan_web_session";
 /// How long a web session lasts.
 pub const SESSION_LIFETIME: Duration = Duration::from_hours(12);
 const SIGN_IN_LIFETIME: Duration = Duration::from_secs(600);
@@ -314,7 +314,20 @@ pub fn handle_hub_web<C: McpRequestCore>(
     }
 }
 
+/// The session cookie covers the whole endpoint, so the hub page and the web
+/// app (`<endpoint>/app`) share one sign-in.
 fn cookie_path<C: McpRequestCore>(context: &McpHttpDriver<'_, C>) -> String {
+    let endpoint = context.endpoint.trim_end_matches('/');
+    if endpoint.is_empty() {
+        "/".to_string()
+    } else {
+        endpoint.to_string()
+    }
+}
+
+/// Where a finished sign-in lands: the hub page.
+#[cfg(feature = "oauth")]
+fn signed_in_location<C: McpRequestCore>(context: &McpHttpDriver<'_, C>) -> String {
     format!("{}/hub", context.endpoint.trim_end_matches('/'))
 }
 
@@ -322,7 +335,9 @@ fn secure<C: McpRequestCore>(context: &McpHttpDriver<'_, C>) -> bool {
     public_url(context).is_some_and(|url| url.starts_with("https://"))
 }
 
-fn public_url<'a, C: McpRequestCore>(context: &'a McpHttpDriver<'_, C>) -> Option<&'a str> {
+pub(crate) fn public_url<'a, C: McpRequestCore>(
+    context: &'a McpHttpDriver<'_, C>,
+) -> Option<&'a str> {
     #[cfg(feature = "oauth")]
     {
         context
@@ -337,7 +352,7 @@ fn public_url<'a, C: McpRequestCore>(context: &'a McpHttpDriver<'_, C>) -> Optio
     }
 }
 
-fn sign_in_available<C: McpRequestCore>(context: &McpHttpDriver<'_, C>) -> bool {
+pub(crate) fn sign_in_available<C: McpRequestCore>(context: &McpHttpDriver<'_, C>) -> bool {
     #[cfg(feature = "oauth")]
     {
         context.oauth.is_some() && context.oauth_indieauth.is_some()
@@ -413,10 +428,13 @@ pub fn finish_web_sign_in<C: McpRequestCore>(
         Ok(token) => token,
         Err(error) => return Some(json_error(503, "unavailable", &error.to_string())),
     };
-    let path = cookie_path(context);
     Some(redirect(
-        &path,
-        vec![session_cookie(Some(&token), &path, secure(context))],
+        &signed_in_location(context),
+        vec![session_cookie(
+            Some(&token),
+            &cookie_path(context),
+            secure(context),
+        )],
     ))
 }
 
@@ -460,7 +478,7 @@ fn web_vault<C: McpRequestCore>(
 }
 
 /// The hub person signed in with the request's cookie, in `paths`' hub.
-fn web_human<C: McpRequestCore>(
+pub(crate) fn web_human<C: McpRequestCore>(
     context: &McpHttpDriver<'_, C>,
     request: &McpHttpRequest,
     paths: &VaultPaths,
@@ -826,7 +844,7 @@ mod tests {
 
     #[test]
     fn the_cookie_is_found_among_others_and_set_strictly() {
-        let request = request(&[("cookie", "a=1; vulcan_hub_session=tok; b=2")]);
+        let request = request(&[("cookie", "a=1; vulcan_web_session=tok; b=2")]);
         assert_eq!(session_token(&request), Some("tok"));
         let (_, cookie) = session_cookie(Some("tok"), "/mcp/hub", true);
         assert!(cookie.contains("HttpOnly"));

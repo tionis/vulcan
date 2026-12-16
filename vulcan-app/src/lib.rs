@@ -158,6 +158,7 @@ pub mod vault_enroll;
 pub mod vault_layout;
 #[cfg(feature = "web")]
 pub mod web;
+pub mod web_api;
 pub mod wiki_package;
 pub mod write_attribution;
 

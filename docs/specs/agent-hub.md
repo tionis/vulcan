@@ -807,9 +807,9 @@ in `[hub.humans]`.
   must be one the issuer admits (`subject_allowed`). It is then matched against
   `[hub.humans.<name>] me`, and that person acts in the hub as `human:<name> via web`.
 - **Session:** an in-memory session of 12 hours (a daemon restart signs everyone out), held in
-  the cookie `vulcan_hub_session`:
+  the cookie `vulcan_web_session`, shared with the web app (`docs/specs/web-app.md`):
   - the cookie is `HttpOnly`, `SameSite=Strict`, `Secure` behind HTTPS, and scoped to
-    `<endpoint>/hub`;
+    `<endpoint>`;
   - a change must be a JSON `POST`, whose `Origin`, when sent, is the listener's own;
   - `POST <endpoint>/hub/logout` ends the session.
 - **API:** the JSON surface over the hub core (`vulcan_app::hub::api`), under

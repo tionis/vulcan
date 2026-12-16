@@ -1,0 +1,199 @@
+use std::fs;
+
+use serde_json::Value;
+use vulcan_core::{scan_vault, ScanMode, VaultPaths};
+
+use super::*;
+
+const ADDRESS: WebAppAddress<'static> = WebAppAddress {
+    base: "/mcp/app/",
+    vault: "my notes",
+};
+
+fn vault() -> (tempfile::TempDir, VaultPaths) {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    for (path, content) in [
+        (
+            "Home.md",
+            "---\ntags: [dashboard]\n---\n# Home\n\nSee [[Projects/Alpha]], [[Private/Secret]] and \
+             ![[media/pic.png]]. Tagged #index.\n\n## Later\n\nMore.\n",
+        ),
+        ("Projects/Alpha.md", "# Alpha\n\nBack to [[Home]].\n"),
+        ("Private/Secret.md", "# Secret\n\nAlso [[Home]].\n"),
+        ("media/pic.png", "\u{89}PNG fake"),
+        ("media/page.svg", "<svg onload=\"alert(1)\"/>"),
+    ] {
+        let file = root.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, content).unwrap();
+    }
+    fs::create_dir_all(root.join(".vulcan")).unwrap();
+    fs::write(
+        root.join(".vulcan/config.toml"),
+        "[permissions.profiles.scoped]\n\
+         read = { allow = [\"note:Home.md\", \"folder:Projects/**\", \"folder:media/**\"] }\n",
+    )
+    .unwrap();
+    let paths = VaultPaths::new(root);
+    scan_vault(&paths, ScanMode::Full).unwrap();
+    (temporary, paths)
+}
+
+fn get(paths: &VaultPaths, profile: &str, route: &str, query: &str) -> WebApiResponse {
+    handle_web_api(
+        paths,
+        Some(profile),
+        ADDRESS,
+        &WebApiRequest {
+            method: "GET",
+            route,
+            query,
+        },
+    )
+}
+
+fn note_paths(body: &Value) -> Vec<&str> {
+    body["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|note| note["path"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn a_note_comes_rendered_with_app_links_and_its_neighbourhood() {
+    let (_temporary, paths) = vault();
+    let response = get(&paths, "unrestricted", "note", "path=Home");
+    assert_eq!(response.status, 200, "{}", response.body);
+    let body = &response.body;
+    assert_eq!(body["path"], "Home.md");
+    let html = body["html"].as_str().unwrap();
+    assert!(
+        html.contains(r#"href="/mcp/app/my%20notes/n/Projects/Alpha.md""#),
+        "{html}"
+    );
+    assert!(
+        html.contains("/mcp/app/api/my%20notes/files/media/pic.png"),
+        "{html}"
+    );
+    assert!(html.contains("/mcp/app/my%20notes/tags/index"), "{html}");
+    assert!(
+        !html.contains("tags: [dashboard]"),
+        "frontmatter is not body"
+    );
+    assert_eq!(body["frontmatter"]["tags"][0], "dashboard");
+    assert!(body["content_hash"]
+        .as_str()
+        .is_some_and(|hash| !hash.is_empty()));
+    assert!(body["outline"]
+        .as_array()
+        .is_some_and(|sections| !sections.is_empty()));
+    let backlinks = body["backlinks"].as_array().unwrap();
+    assert_eq!(backlinks.len(), 2);
+    assert!(body["info"]["word_count"].as_u64().is_some());
+}
+
+#[test]
+fn a_profile_hides_what_it_may_not_read_everywhere() {
+    let (_temporary, paths) = vault();
+    let everything = get(&paths, "unrestricted", "notes", "");
+    assert_eq!(
+        note_paths(&everything.body),
+        ["Home.md", "Private/Secret.md", "Projects/Alpha.md"]
+    );
+    let scoped = get(&paths, "scoped", "notes", "");
+    assert_eq!(note_paths(&scoped.body), ["Home.md", "Projects/Alpha.md"]);
+
+    let home = get(&paths, "scoped", "note", "path=Home.md");
+    assert_eq!(home.status, 200, "{}", home.body);
+    let html = home.body["html"].as_str().unwrap();
+    assert!(!html.contains("/n/Private/Secret.md"), "{html}");
+    let sources = home.body["backlinks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|link| link["source_path"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(sources, ["Projects/Alpha.md"]);
+
+    let secret = get(&paths, "scoped", "note", "path=Private/Secret.md");
+    assert_eq!(secret.status, 404, "{}", secret.body);
+    let hits = get(&paths, "scoped", "search", "q=Also");
+    assert_eq!(hits.status, 200, "{}", hits.body);
+    assert!(
+        !hits.body.to_string().contains("Private/Secret"),
+        "{}",
+        hits.body
+    );
+}
+
+#[test]
+fn search_tags_and_their_notes() {
+    let (_temporary, paths) = vault();
+    let hits = get(&paths, "unrestricted", "search", "q=Alpha&limit=5");
+    assert_eq!(hits.status, 200, "{}", hits.body);
+    assert!(hits.body.to_string().contains("Projects/Alpha.md"));
+    assert_eq!(
+        get(&paths, "unrestricted", "search", "q=").body["hits"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        get(&paths, "unrestricted", "search", "q=x&limit=many").status,
+        400
+    );
+    let tags = get(&paths, "unrestricted", "tags", "");
+    assert!(tags.body.to_string().contains("index"), "{}", tags.body);
+    let tagged = get(&paths, "unrestricted", "tags/index", "");
+    assert_eq!(note_paths(&tagged.body), ["Home.md"]);
+}
+
+#[test]
+fn attachments_are_served_only_when_readable_and_never_as_script() {
+    let (_temporary, paths) = vault();
+    let picture = get(&paths, "scoped", "files/media/pic.png", "");
+    let file = picture.file.expect("a file");
+    assert_eq!(file.media_type, "image/png");
+    assert!(file.inline);
+    let svg = get(&paths, "unrestricted", "files/media/page.svg", "")
+        .file
+        .expect("a file");
+    assert!(!svg.inline, "SVG can carry script: always a download");
+    assert_eq!(svg.media_type, "application/octet-stream");
+    assert_eq!(
+        get(&paths, "scoped", "files/Private/Secret.md", "").status,
+        404
+    );
+    for escape in [
+        "files/../outside",
+        "files/%2e%2e/outside",
+        "files//etc",
+        "files/a\\b",
+    ] {
+        assert_eq!(
+            get(&paths, "unrestricted", escape, "").status,
+            400,
+            "{escape}"
+        );
+    }
+}
+
+#[test]
+fn only_reads_and_known_routes_are_answered() {
+    let (_temporary, paths) = vault();
+    let post = handle_web_api(
+        &paths,
+        Some("unrestricted"),
+        ADDRESS,
+        &WebApiRequest {
+            method: "POST",
+            route: "notes",
+            query: "",
+        },
+    );
+    assert_eq!(post.status, 405);
+    assert_eq!(get(&paths, "unrestricted", "nope", "").status, 404);
+    assert_eq!(get(&paths, "unrestricted", "note", "").status, 400);
+    assert_eq!(get(&paths, "no-such-profile", "notes", "").status, 403);
+}
