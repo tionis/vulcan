@@ -97,6 +97,8 @@ pub(crate) struct LiveHost {
 }
 
 impl LiveHost {
+    // Each argument is one plain setting of the host.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         paths: VaultPaths,
         permissions: Option<String>,
