@@ -37,7 +37,16 @@ fn config() -> HubConfig {
     config
         .roles
         .insert("owner".to_string(), vec!["human:eric".to_string()]);
+    config.webhooks.allowed_hosts = vec!["*.sprites.app".to_string()];
     config
+}
+
+fn webhook(url: &str) -> webhooks::WebhookRequest {
+    webhooks::WebhookRequest {
+        url: url.to_string(),
+        secret: "0123456789abcdef0123".to_string(),
+        ttl: None,
+    }
 }
 
 struct Fixture {
@@ -778,6 +787,18 @@ fn records_match_their_published_schemas() {
                 "../../../docs/specs/agent-hub-schemas/hub.grant.named.v1.json"
             )),
         ),
+        (
+            crate::hub::record::TYPE_WEBHOOK_SET,
+            validator(include_str!(
+                "../../../docs/specs/agent-hub-schemas/hub.webhook.set.v1.json"
+            )),
+        ),
+        (
+            crate::hub::record::TYPE_WEBHOOK_REMOVED,
+            validator(include_str!(
+                "../../../docs/specs/agent-hub-schemas/hub.webhook.removed.v1.json"
+            )),
+        ),
     ];
     let _ = validator(include_str!(
         "../../../docs/specs/agent-hub-schemas/hub.grant.revoked.v1.json"
@@ -818,6 +839,10 @@ fn records_match_their_published_schemas() {
         now(),
     )
     .unwrap();
+    let rung = hub
+        .register_webhook(&alice, &webhook("https://hub.sprites.app/wake"), now())
+        .unwrap();
+    hub.remove_webhook(&alice, &rung.id, now()).unwrap();
     let batch = hub.store().read(0, 100).unwrap();
     let mut seen = std::collections::BTreeSet::new();
     for (_, record) in &batch.records {
@@ -833,7 +858,7 @@ fn records_match_their_published_schemas() {
         );
         seen.insert(record.kind.clone());
     }
-    assert_eq!(seen.len(), 6, "{seen:?}");
+    assert_eq!(seen.len(), 8, "{seen:?}");
 
     let logged = crate::request_log::RequestRecord {
         id: "01X".to_string(),
@@ -1217,4 +1242,102 @@ fn the_channel_relays_approval_prompts_through_a_real_hub() {
             "method": "notifications/claude/channel/permission",
             "params": {"request_id": "qrstu", "behavior": "deny"}})
     );
+}
+
+#[test]
+fn agents_register_renew_and_drop_leased_webhooks() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let mut alice = writer("01A", "alice@host");
+    alice.session = Some("dispatcher".to_string());
+    let bob = writer("01B", "bob@host");
+
+    let first = hub
+        .register_webhook(&alice, &webhook("https://hub.sprites.app/wake"), now())
+        .unwrap();
+    assert_eq!(first.owner, "session:dispatcher/01A");
+    assert_eq!(first.expires_at, "2026-12-13T18:00:00.000Z");
+    // Registering the same URL again renews the lease of the same webhook.
+    let mut renewal = webhook("https://hub.sprites.app/wake");
+    renewal.ttl = Some("10d".to_string());
+    let renewed = hub.register_webhook(&alice, &renewal, later(60)).unwrap();
+    assert_eq!(renewed.id, first.id);
+    assert_eq!(renewed.expires_at, "2026-12-16T19:00:00.000Z");
+    assert_eq!(hub.webhooks(&alice, later(60)).unwrap().len(), 1);
+    assert!(hub.webhooks(&bob, later(60)).unwrap().is_empty());
+
+    // Delivery sees it with its secret, read as alice's session.
+    let active = hub.active_webhooks(later(60)).unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].secret, "0123456789abcdef0123");
+    assert_eq!(active[0].caller.session.as_deref(), Some("dispatcher"));
+    // Past the lease it is gone.
+    let after_lease = later(11 * 24 * 60);
+    assert!(hub.active_webhooks(after_lease).unwrap().is_empty());
+    assert!(hub.webhooks(&alice, after_lease).unwrap().is_empty());
+
+    // Others cannot drop it; its owner can, through subscribe too.
+    assert!(hub.remove_webhook(&bob, &first.id, later(61)).is_err());
+    let listed = hub
+        .subscribe(
+            &alice,
+            &subscribe(|r| r.remove_webhook = Some(first.id.clone())),
+            later(61),
+        )
+        .unwrap();
+    assert!(listed.webhooks.is_empty());
+    let listed = hub
+        .subscribe(
+            &alice,
+            &subscribe(|r| r.webhook = Some(webhook("https://other.sprites.app/"))),
+            later(62),
+        )
+        .unwrap();
+    assert_eq!(listed.webhooks.len(), 1, "{listed:?}");
+
+    // Hosts off the allowlist, people, short secrets and long leases are refused.
+    for (caller, request, code) in [
+        (&bob, webhook("https://evil.example/"), "permission_denied"),
+        (
+            &HubCaller::human("eric"),
+            webhook("https://hub.sprites.app/"),
+            "invalid_argument",
+        ),
+        (
+            &bob,
+            webhooks::WebhookRequest {
+                secret: "short".to_string(),
+                ..webhook("https://hub.sprites.app/")
+            },
+            "invalid_argument",
+        ),
+        (
+            &bob,
+            webhooks::WebhookRequest {
+                ttl: Some("60d".to_string()),
+                ..webhook("https://hub.sprites.app/")
+            },
+            "invalid_argument",
+        ),
+    ] {
+        let error = hub.register_webhook(caller, &request, now()).unwrap_err();
+        assert_eq!(error.code(), code, "{error}");
+    }
+    let mut closed = config();
+    closed.webhooks.allowed_hosts.clear();
+    let closed = super::Hub::with_store(
+        closed,
+        hub.store.clone(),
+        HubIndex::at(fixture.directory.join("index.sqlite")),
+    );
+    assert!(closed
+        .register_webhook(&bob, &webhook("https://hub.sprites.app/"), now())
+        .unwrap_err()
+        .to_string()
+        .contains("takes no webhooks"));
+
+    // The index rebuilds the registry from the stream.
+    let lease = hub.active_webhooks(later(63)).unwrap();
+    hub.rebuild(later(63)).unwrap();
+    assert_eq!(hub.active_webhooks(later(63)).unwrap().len(), lease.len());
 }

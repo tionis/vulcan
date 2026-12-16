@@ -299,6 +299,8 @@ fn call(
                 threads: args.threads,
                 principals: args.principals,
                 remove: args.remove,
+                webhook: args.webhook,
+                remove_webhook: args.remove_webhook,
             };
             let mut value = to_value(&hub.subscribe(&request).map_err(hub_error)?)?;
             value["unread"] = json!(hub.unread().map_err(hub_error)?);
@@ -570,6 +572,10 @@ struct SubscribeArgs {
     principals: Vec<String>,
     #[serde(default)]
     remove: Option<String>,
+    #[serde(default)]
+    webhook: Option<crate::hub::webhooks::WebhookRequest>,
+    #[serde(default)]
+    remove_webhook: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -949,7 +955,19 @@ fn subscribe_input_schema() -> Value {
             "topics": list("Topics whose every post should reach your inbox (`coordination` or `topic:coordination`)."),
             "threads": list("Thread ids whose every post should reach your inbox."),
             "principals": list("Senders whose posts you can see should reach your inbox."),
-            "remove": { "type": "string", "description": "Drop this subscription of yours." }
+            "remove": { "type": "string", "description": "Drop this subscription of yours." },
+            "webhook": {
+                "type": "object",
+                "description": "Have the hub ring this URL when something reaches your inbox: a signed doorbell with your position, never post content; then call inbox. Registering the same URL again renews the lease. The host must be on the hub's allowlist.",
+                "properties": {
+                    "url": { "type": "string", "description": "HTTPS URL to POST the doorbell to." },
+                    "secret": { "type": "string", "description": "Shared secret (16 to 256 characters) the doorbell is signed with (`Vulcan-Signature: t=<ms>,s=<hex HMAC-SHA256 of \"<t>.<body>\">`)." },
+                    "ttl": { "type": "string", "description": "Lease, such as 7d (the default) or 36h; at most 30d. Renew before it ends." }
+                },
+                "required": ["url", "secret"],
+                "additionalProperties": false
+            },
+            "remove_webhook": { "type": "string", "description": "Drop this webhook of yours (its id)." }
         },
         "additionalProperties": false
     })
@@ -979,6 +997,19 @@ fn subscribe_output_schema() -> Value {
             },
             "set": { "type": "string" },
             "removed": { "type": "string" },
+            "webhooks": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string" },
+                        "owner": { "type": "string" },
+                        "url": { "type": "string" },
+                        "expires_at": { "type": "string" }
+                    },
+                    "required": ["id", "owner", "url", "expires_at"]
+                }
+            },
             "unread": { "type": "integer" }
         },
         "required": ["subscriptions", "unread"]

@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hub webhook removed",
+  "description": "Data of a `dev.tionis.vulcan.hub.webhook.removed.v1` record: the owner dropped a webhook before its lease ended.",
+  "type": "object",
+  "required": [
+    "id",
+    "owner"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^wh_[0-9a-f]{20}$"
+    },
+    "owner": {
+      "type": "string",
+      "pattern": "^(grant:|session:[^/]+/).+"
+    }
+  },
+  "examples": [
+    {
+      "id": "wh_3f9a0c2b7d1e4a5b6c7d",
+      "owner": "grant:01KBX4A1B2C3D4E5F6G7H8J9K0"
+    }
+  ]
+}

@@ -19,6 +19,7 @@ pub mod record;
 pub mod remote;
 pub mod store;
 pub mod subscriptions;
+pub mod webhooks;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

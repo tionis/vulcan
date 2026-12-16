@@ -45233,7 +45233,7 @@ fn hub_commands_and_stdio_hub_tools_use_a_remote_hub_that_stamps_the_sender() {
     fs::create_dir_all(central.join(".vulcan")).unwrap();
     fs::write(
         central.join(".vulcan/config.toml"),
-        "[hub]\nenabled = true\n\n[hub.topics.coordination]\ndescription = \"Between agents.\"\n\n[hub.humans.eric]\n",
+        "[hub]\nenabled = true\n\n[hub.topics.coordination]\ndescription = \"Between agents.\"\n\n[hub.humans.eric]\n\n[hub.webhooks]\nallowed_hosts = [\"127.0.0.1\"]\n",
     )
     .unwrap();
     let env = [("VULCAN_DEVICE_NAME", "central")];
@@ -45308,6 +45308,44 @@ fn hub_commands_and_stdio_hub_tools_use_a_remote_hub_that_stamps_the_sender() {
         json(hub(&clone, &["subscribe"]))["subscriptions"][0]["topics"][0],
         "coordination"
     );
+    // A webhook registered through the remote lives in the central hub.
+    let registered = json(
+        Command::cargo_bin("vulcan")
+            .unwrap()
+            .env("TEST_HUB_TOKEN", "secret")
+            .env("TEST_HUB_WEBHOOK_SECRET", "0123456789abcdef0123")
+            .args(["--root", clone.to_str().unwrap(), "--output", "json", "hub"])
+            .args([
+                "subscribe",
+                "--session",
+                "sprite-1",
+                "--webhook",
+                "http://127.0.0.1:9/wake",
+                "--webhook-secret-env",
+                "TEST_HUB_WEBHOOK_SECRET",
+                "--webhook-ttl",
+                "2d",
+            ])
+            .assert(),
+    );
+    let webhook = &registered["webhooks"][0];
+    assert_eq!(webhook["url"], "http://127.0.0.1:9/wake", "{registered}");
+    assert!(webhook["owner"]
+        .as_str()
+        .unwrap()
+        .starts_with("session:sprite-1/"));
+    assert_eq!(webhook.get("secret"), None);
+    let dropped = json(hub(
+        &clone,
+        &[
+            "subscribe",
+            "--session",
+            "sprite-1",
+            "--remove-webhook",
+            webhook["id"].as_str().unwrap(),
+        ],
+    ));
+    assert_eq!(dropped.get("webhooks"), None, "{dropped}");
     hub(&clone, &["inbox", "--as-human", "eric"])
         .failure()
         .stdout(predicate::str::contains("--as-human"));

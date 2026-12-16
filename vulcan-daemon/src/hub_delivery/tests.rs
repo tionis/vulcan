@@ -206,3 +206,144 @@ fn ntfy_messages_carry_the_sender_title_and_priority() {
     assert_eq!(body, "Merge?\n\n(asks for a reply)");
     assert_eq!(priority, "urgent");
 }
+
+#[test]
+#[allow(clippy::too_many_lines)] // one registration, ring, and its checks
+fn an_agent_s_webhook_is_rung_with_a_signed_doorbell_and_no_content() {
+    let temporary = tempfile::tempdir().unwrap();
+    let vault = temporary.path().join("vault");
+    std::fs::create_dir_all(vault.join(".vulcan")).unwrap();
+    std::fs::write(
+        vault.join(".vulcan/config.toml"),
+        "[hub]\nenabled = true\n\n[hub.topics.coordination]\ndescription = \"x\"\n\n[hub.humans.eric]\n\n[hub.webhooks]\nallowed_hosts = [\"127.0.0.1\"]\n",
+    )
+    .unwrap();
+    let registry = WikiRegistry::at(temporary.path().join("daemon.toml"));
+    registry
+        .add(
+            &AddWikiRequest {
+                source: None,
+                profile: None,
+                id: WikiId::parse("notes").unwrap(),
+                path: vault.clone(),
+                groups: vec![],
+                git_dir: None,
+                permissions_profile: Some("unrestricted".to_string()),
+                sync_backend: Some("none".to_string()),
+                platform_profile: None,
+            },
+            false,
+        )
+        .unwrap();
+    assert!(hub_delivery_needed(&registry.poll().unwrap()));
+    let paths = VaultPaths::new(&vault);
+    let hub = Hub::open(&paths, &load_vault_config(&paths).config.hub).unwrap();
+    let agent = HubCaller {
+        grant_key: "01AGENT".to_string(),
+        grant_name: "hub-sprite".to_string(),
+        session: Some("dispatcher".to_string()),
+        human: None,
+        access: vulcan_core::HubGrant::from_config(&vulcan_core::HubPermissionConfig::post_all()),
+        read_paths: None,
+    };
+    let now = jiff::Timestamp::now();
+    let started = hub
+        .post(
+            &agent,
+            &vulcan_app::hub::PostRequest {
+                to: Some("topic:coordination".parse().unwrap()),
+                body: "Standing by.".to_string(),
+                ..vulcan_app::hub::PostRequest::default()
+            },
+            now,
+        )
+        .unwrap();
+    let endpoint = Endpoint::default();
+    let webhook = hub
+        .register_webhook(
+            &agent,
+            &vulcan_app::hub::webhooks::WebhookRequest {
+                url: endpoint.serve(),
+                secret: "a-doorbell-secret-0123".to_string(),
+                ttl: None,
+            },
+            now,
+        )
+        .unwrap();
+
+    let state = temporary.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let stop = Arc::new(ShutdownSignal::new(false));
+    let worker = {
+        let stop = Arc::clone(&stop);
+        let state = state.clone();
+        std::thread::spawn(move || run_hub_delivery(&registry, &state, &stop))
+    };
+    let reply = hub
+        .post(
+            &HubCaller::human("eric"),
+            &vulcan_app::hub::PostRequest {
+                thread: Some(started.thread.id.clone()),
+                body: "A secret plan.".to_string(),
+                ..vulcan_app::hub::PostRequest::default()
+            },
+            jiff::Timestamp::now(),
+        )
+        .unwrap();
+
+    // Refused once, then rung once for the reply.
+    endpoint.wait_for(1);
+    std::thread::sleep(Duration::from_millis(600));
+    stop.cancel();
+    worker.join().unwrap().unwrap();
+    let requests = endpoint.0.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    let (headers, body) = &requests[0];
+    assert!(!body.contains("secret plan"), "{body}");
+    let payload: Value = serde_json::from_str(body).unwrap();
+    assert_eq!(payload["type"], HUB_DOORBELL_TYPE);
+    assert_eq!(payload["data"]["recipient"], webhook.owner);
+    assert_eq!(payload["data"]["position"], reply.post.position);
+    assert_eq!(
+        headers["idempotency-key"],
+        format!(
+            "vulcan-hub-doorbell-notes-{}-{}",
+            webhook.id, reply.post.position
+        )
+    );
+    let signature = &headers["vulcan-signature"];
+    let timestamp: u64 = signature
+        .strip_prefix("t=")
+        .and_then(|rest| rest.split(',').next())
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        signature,
+        &crate::rest_integrations::sign_webhook(
+            b"a-doorbell-secret-0123",
+            body.as_bytes(),
+            timestamp
+        )
+    );
+}
+
+#[test]
+fn only_public_addresses_pass_for_wildcard_hosts() {
+    for private in [
+        "127.0.0.1",
+        "10.1.2.3",
+        "192.168.0.1",
+        "169.254.169.254",
+        "100.64.0.1",
+        "::1",
+        "fd00::1",
+        "fe80::1",
+        "::ffff:10.0.0.1",
+    ] {
+        assert!(!is_public(private.parse().unwrap()), "{private}");
+    }
+    for public in ["1.1.1.1", "2606:4700:4700::1111"] {
+        assert!(is_public(public.parse().unwrap()), "{public}");
+    }
+}

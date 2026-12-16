@@ -16,6 +16,8 @@ pub const TYPE_GRANT_REVOKED: &str = "dev.tionis.vulcan.hub.grant.revoked.v1";
 pub const TYPE_SUBSCRIPTION_SET: &str = "dev.tionis.vulcan.hub.subscription.set.v1";
 pub const TYPE_SUBSCRIPTION_REMOVED: &str = "dev.tionis.vulcan.hub.subscription.removed.v1";
 pub const TYPE_WIKI_CHANGED: &str = "dev.tionis.vulcan.hub.wiki.changed.v1";
+pub const TYPE_WEBHOOK_SET: &str = "dev.tionis.vulcan.hub.webhook.set.v1";
+pub const TYPE_WEBHOOK_REMOVED: &str = "dev.tionis.vulcan.hub.webhook.removed.v1";
 
 /// One stored record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -94,6 +96,12 @@ impl HubRecord {
             TYPE_WIKI_CHANGED => HubEvent::WikiChanged(
                 serde_json::from_value(self.data.clone()).map_err(|_| parse("wiki change"))?,
             ),
+            TYPE_WEBHOOK_SET => HubEvent::WebhookSet(
+                serde_json::from_value(self.data.clone()).map_err(|_| parse("webhook"))?,
+            ),
+            TYPE_WEBHOOK_REMOVED => HubEvent::WebhookRemoved(
+                serde_json::from_value(self.data.clone()).map_err(|_| parse("webhook"))?,
+            ),
             _ => return Ok(None),
         }))
     }
@@ -114,6 +122,8 @@ pub enum HubEvent {
     SubscriptionSet(SubscriptionData),
     SubscriptionRemoved(SubscriptionRemovedData),
     WikiChanged(WikiChangedData),
+    WebhookSet(WebhookData),
+    WebhookRemoved(WebhookRemovedData),
 }
 
 /// Who sent a post, stamped by the server.
@@ -291,6 +301,41 @@ pub struct WikiChangedData {
     /// The applied commit, when the change came from Git sync.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+}
+
+/// A webhook an agent registered for its own feed: a doorbell rung when
+/// something reaches its inbox, until `expires_at`. Registering the same
+/// owner and URL again replaces it and renews the lease.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebhookData {
+    pub id: String,
+    /// Whose feed: `grant:<key>` or `session:<label>/<key>`.
+    pub owner: String,
+    /// Who registered it, as the hub saw them then: the feed is read as
+    /// this caller, so the doorbell rings only for what they may read.
+    pub caller: WebhookCaller,
+    pub url: String,
+    /// The shared secret the doorbell is signed with.
+    pub secret: String,
+    /// RFC 3339 UTC.
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebhookCaller {
+    pub grant_key: String,
+    pub grant_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    pub access: vulcan_core::HubGrant,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_paths: Option<vulcan_core::PathPermission>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebhookRemovedData {
+    pub id: String,
+    pub owner: String,
 }
 
 #[cfg(test)]

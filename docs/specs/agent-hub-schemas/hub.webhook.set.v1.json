@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hub webhook set",
+  "description": "Data of a `dev.tionis.vulcan.hub.webhook.set.v1` record: an agent registered a doorbell for its own feed, or renewed its lease. The same owner and URL always have the same id; a later record replaces an earlier one. The record holds the shared secret, so the stream is as sensitive as the secrets.",
+  "type": "object",
+  "required": [
+    "id",
+    "owner",
+    "caller",
+    "url",
+    "secret",
+    "expires_at"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^wh_[0-9a-f]{20}$"
+    },
+    "owner": {
+      "type": "string",
+      "pattern": "^(grant:|session:[^/]+/).+",
+      "description": "Whose feed: `grant:<key>` or `session:<label>/<key>`."
+    },
+    "caller": {
+      "type": "object",
+      "description": "The registering caller as the hub saw them: the feed is read as this caller.",
+      "required": [
+        "grant_key",
+        "grant_name",
+        "access"
+      ],
+      "properties": {
+        "grant_key": {
+          "type": "string"
+        },
+        "grant_name": {
+          "type": "string"
+        },
+        "session": {
+          "type": "string"
+        },
+        "access": {
+          "type": "object"
+        },
+        "read_paths": {
+          "type": "object"
+        }
+      }
+    },
+    "url": {
+      "type": "string",
+      "pattern": "^https?://"
+    },
+    "secret": {
+      "type": "string",
+      "minLength": 16,
+      "maxLength": 256
+    },
+    "expires_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "examples": [
+    {
+      "id": "wh_3f9a0c2b7d1e4a5b6c7d",
+      "owner": "session:dispatcher/01KBX4A1B2C3D4E5F6G7H8J9K0",
+      "caller": {
+        "grant_key": "01KBX4A1B2C3D4E5F6G7H8J9K0",
+        "grant_name": "hub-sprite",
+        "session": "dispatcher",
+        "access": {
+          "access": "post",
+          "topics": {
+            "all": true
+          }
+        }
+      },
+      "url": "https://hub.sprites.app/wake",
+      "secret": "0123456789abcdef0123",
+      "expires_at": "2026-12-23T09:00:00.000Z"
+    }
+  ]
+}

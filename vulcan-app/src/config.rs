@@ -2432,6 +2432,7 @@ fn config_path_description(path: &str) -> String {
         "hub.store.backend" => "Where this device keeps the hub's records: `local` (an append-only log in the vault's device-local state) or `picomq` (a PicoMQ stream, shared by every device that points at it). Device-local only.".to_string(),
         "hub.store.url" => "PicoMQ base URL for `backend = \"picomq\"`.".to_string(),
         "hub.store.stream" => "PicoMQ stream path, such as `/vulcan/<vault>/hub`. Never delete and recreate a hub stream; move to a new name instead.".to_string(),
+        "hub.webhooks.allowed_hosts" => "Hosts agents may register doorbell webhooks on (`host` or `*.<domain>`); empty refuses every registration. A host allowed only through a wildcard must resolve to a public address.".to_string(),
         "hub.remote.url" => "Use the hub on this Vulcan MCP listener (its endpoint URL, HTTPS or HTTP to loopback) for `vulcan hub` and the hub tools of a local stdio `vulcan mcp`, instead of this device's own. The listener stamps the sender from the token. Device-local only.".to_string(),
         "hub.remote.token_env" => "Environment variable holding the bearer token for `hub.remote.url`.".to_string(),
         "hub.remote.vault" => "The vault on a named `hub.remote.url`.".to_string(),

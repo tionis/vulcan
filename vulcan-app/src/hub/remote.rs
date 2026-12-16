@@ -79,7 +79,7 @@ impl RemoteHub {
             .unwrap_or_else(|| "remote".to_string());
         #[cfg(not(feature = "web"))]
         {
-            let _ = (timeout, label, token);
+            drop((timeout, label, token, vault));
             Err(HubError::Config(
                 "this build has no HTTP client (the `web` feature), so it cannot reach a remote hub"
                     .to_string(),
@@ -248,15 +248,6 @@ impl RemoteHub {
         session: Option<&str>,
         request: &SubscribeRequest,
     ) -> Result<SubscriptionList, HubError> {
-        if !request.has_terms() && request.remove.is_none() {
-            return self
-                .get("subscriptions", &[], session)
-                .map(|list: SubscriptionsOnly| SubscriptionList {
-                    subscriptions: list.subscriptions,
-                    set: None,
-                    removed: None,
-                });
-        }
         let body = json!({
             "id": request.id,
             "paths": request.paths,
@@ -264,6 +255,8 @@ impl RemoteHub {
             "threads": request.threads,
             "principals": request.principals,
             "remove": request.remove,
+            "webhook": request.webhook,
+            "remove_webhook": request.remove_webhook,
         });
         self.send("POST", "subscribe", &[], session, Body::Json(body))
     }
@@ -387,11 +380,6 @@ impl RemoteHub {
             "this build cannot reach a remote hub".to_string(),
         ))
     }
-}
-
-#[derive(serde::Deserialize)]
-struct SubscriptionsOnly {
-    subscriptions: Vec<super::SubscriptionView>,
 }
 
 /// The bearer token in `variable`.

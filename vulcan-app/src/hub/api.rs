@@ -367,6 +367,10 @@ struct SubscribeBody {
     principals: Vec<String>,
     #[serde(default)]
     remove: Option<String>,
+    #[serde(default)]
+    webhook: Option<super::webhooks::WebhookRequest>,
+    #[serde(default)]
+    remove_webhook: Option<String>,
 }
 
 impl SubscribeBody {
@@ -378,6 +382,8 @@ impl SubscribeBody {
             threads: self.threads,
             principals: self.principals,
             remove: self.remove,
+            webhook: self.webhook,
+            remove_webhook: self.remove_webhook,
         }
     }
 }

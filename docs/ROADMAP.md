@@ -9186,6 +9186,7 @@ request-log arguments are kept in a local content-addressed store beside the dev
 Grimoire's *Agent Hub* note, sections "Local access" and "Wake triggers" (2026-12-16): agents on sprites and other clones use one central hub through the local CLI and stdio MCP server, and are woken by events instead of polling.
 
 - [x] Remote hub for local clients: `[hub.remote]` (device-local) and `--remote`/`--token-env`/`--remote-vault`/`--local` on `vulcan hub topics|inbox|post|thread|subscribe|channel`; a local stdio `vulcan mcp` forwards its hub tools and unread count (HTTP listeners never forward); the remote stamps the sender, uploads go to its blob store; hub API `GET unread` and `dry_run` on `POST post`
+- [x] Leased agent webhooks: `subscribe` registers, renews and drops doorbells for the caller's feed (`hub.webhook.set.v1`/`removed.v1` records, 7-day default lease, at most 30 days and 4 per owner); `[hub.webhooks] allowed_hosts` (wildcard hosts must resolve to public addresses, pinned); `worker.hub-delivery` rings a signed, content-free `hub.doorbell.v1` with in-order retries and loop protection
 
 ## Capability tracks and connector appendices
 

@@ -16,7 +16,7 @@ use super::record::{
 use super::store::HubStreamStore;
 use super::HubError;
 
-pub(crate) const SCHEMA_VERSION: i64 = 3;
+pub(crate) const SCHEMA_VERSION: i64 = 4;
 const CATCH_UP_BATCH: usize = 500;
 /// A session's read position is forgotten after this long without a move.
 pub const SESSION_POSITION_RETENTION: jiff::SignedDuration =
@@ -114,6 +114,15 @@ CREATE TABLE IF NOT EXISTS event_matches (
     PRIMARY KEY (seq, subscription)
 );
 CREATE INDEX IF NOT EXISTS event_matches_owner ON event_matches (owner, seq);
+CREATE TABLE IF NOT EXISTS webhooks (
+    id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    since INTEGER NOT NULL,
+    data TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS webhooks_owner ON webhooks (owner);
 ";
 
 const TABLES: &[&str] = &[
@@ -128,6 +137,7 @@ const TABLES: &[&str] = &[
     "subscriptions",
     "subscription_terms",
     "events",
+    "webhooks",
     "event_matches",
 ];
 
@@ -399,8 +409,59 @@ fn fold(transaction: &Transaction<'_>, sequence: u64, record: &HubRecord) -> Res
         Some(HubEvent::WikiChanged(changed)) => {
             fold_wiki_changed(transaction, sequence, record, &changed)
         }
+        Some(HubEvent::WebhookSet(webhook)) => {
+            fold_webhook(transaction, sequence, record, &webhook)
+        }
+        Some(HubEvent::WebhookRemoved(removed)) => {
+            transaction
+                .execute(
+                    "DELETE FROM webhooks WHERE id = ?1 AND owner = ?2",
+                    params![removed.id, removed.owner],
+                )
+                .map_err(sql)?;
+            Ok(())
+        }
         None => Ok(()),
     }
+}
+
+fn fold_webhook(
+    transaction: &Transaction<'_>,
+    sequence: u64,
+    record: &HubRecord,
+    webhook: &super::record::WebhookData,
+) -> Result<(), HubError> {
+    // An id is its owner's, as with subscriptions.
+    let existing: Option<String> = transaction
+        .query_row(
+            "SELECT owner FROM webhooks WHERE id = ?1",
+            [&webhook.id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql)?;
+    if existing.is_some_and(|owner| owner != webhook.owner) {
+        return Ok(());
+    }
+    let data =
+        serde_json::to_string(webhook).map_err(|error| HubError::Internal(error.to_string()))?;
+    transaction
+        .execute(
+            "INSERT INTO webhooks (id, owner, since, data, expires_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (id) DO UPDATE SET data = excluded.data,
+                expires_at = excluded.expires_at, updated_at = excluded.updated_at",
+            params![
+                webhook.id,
+                webhook.owner,
+                sequence,
+                data,
+                webhook.expires_at,
+                record.time
+            ],
+        )
+        .map_err(sql)?;
+    Ok(())
 }
 
 fn fold_subscription(

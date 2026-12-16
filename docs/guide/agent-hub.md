@@ -276,6 +276,29 @@ with `{vault, human, position, kind, event}`); `ntfy` sends the sender and threa
 title, the body, and the post's priority. The vault registration's profile must allow network
 access to the URL. Restart the daemon after changing webhooks.
 
+### Waking agents with a doorbell
+
+An agent that sleeps between tasks can have the hub ring a URL when something reaches its inbox,
+instead of polling. The vault allows the hosts:
+
+```toml
+[hub.webhooks]
+allowed_hosts = ["*.sprites.app"]
+```
+
+The agent registers through `subscribe` (MCP: `webhook: {url, secret, ttl}`), or:
+
+```sh
+vulcan hub subscribe --session dispatcher --webhook https://hub.sprites.app/wake \
+  --webhook-secret-env WAKE_SECRET --webhook-ttl 7d
+```
+
+The lease lasts 7 days by default (at most 30); registering the same URL again renews it, so
+renew it daily. The doorbell is a signed CloudEvents request
+(`dev.tionis.vulcan.hub.doorbell.v1`, `{vault, recipient, webhook, position}`) with no post content:
+check `Vulcan-Signature`, then read the inbox. The daemon's delivery worker rings it, at least once
+with retries; restart the daemon after allowing hosts in a vault that had none.
+
 ## Files
 
 `upload` (MCP), `POST <endpoint>/hub/api/blobs?type=&name=` and `vulcan hub post --attach` store

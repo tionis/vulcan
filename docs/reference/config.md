@@ -247,6 +247,9 @@ Top-level vault configuration not covered by a more specific section.
 - `hub.store.backend` — type: `string`; target: `local|device`; default: `local`
   Where this device keeps the hub's records: `local` (an append-only log in the vault's device-local state) or `picomq` (a PicoMQ stream, shared by every device that points at it). Device-local only.
   Example: `vulcan config set hub.store.backend <value>`
+- `hub.webhooks.allowed_hosts` — type: `array`; target: `shared|local|device`; default: `[0 items]`
+  Hosts agents may register doorbell webhooks on (`host` or `*.<domain>`); empty refuses every registration. A host allowed only through a wildcard must resolve to a public address.
+  Example: `vulcan config set hub.webhooks.allowed_hosts <value>`
 - `inbox.format` — type: `string`; target: `shared|local|device`; default: `- {text}`
   Edit `inbox.format` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set inbox.format <value>`

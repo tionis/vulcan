@@ -777,7 +777,7 @@ fn daemon_worker_registrations(
 
     let hub_definition = worker_definition(
         "worker.hub-delivery",
-        crate::hub_delivery::hub_webhooks(&config.notifications.webhooks),
+        crate::hub_delivery::hub_delivery_needed(config),
         false,
         &[],
         optional_worker_restart(),

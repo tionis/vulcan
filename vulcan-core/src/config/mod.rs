@@ -59,7 +59,7 @@ mod hub;
 pub use hub::{
     valid_hub_name, HubAccess, HubConfig, HubHumanConfig, HubLimitsConfig, HubNameScopeConfig,
     HubPermissionConfig, HubPermissionRules, HubRemoteConfig, HubScopeKeyword, HubStoreBackend,
-    HubStoreConfig, HubTopicConfig, DEFAULT_HUB_KINDS, HUB_NAME_MAX,
+    HubStoreConfig, HubTopicConfig, HubWebhooksConfig, DEFAULT_HUB_KINDS, HUB_NAME_MAX,
 };
 mod partial;
 
@@ -4259,6 +4259,9 @@ fn apply_partial_hub_config(hub: &mut HubConfig, overrides: PartialHubConfig) {
     }
     if let Some(remote) = overrides.remote {
         hub.remote = Some(remote);
+    }
+    if let Some(webhooks) = overrides.webhooks {
+        hub.webhooks = webhooks;
     }
 }
 

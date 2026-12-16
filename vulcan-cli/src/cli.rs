@@ -6484,7 +6484,7 @@ pub enum HubCommand {
     Rebuild,
     #[command(
         about = "Choose what else reaches your inbox, or list your subscriptions",
-        long_about = "Without terms, list your subscriptions. With --topic, --thread, --principal or --path, add one (or replace --id). Topic, thread and principal terms bring posts; path globs bring vault changes (`*` stays in one folder, `**` crosses folders). --remove drops one."
+        long_about = "Without terms, list your subscriptions. With --topic, --thread, --principal or --path, add one (or replace --id). Topic, thread and principal terms bring posts; path globs bring vault changes (`*` stays in one folder, `**` crosses folders). --remove drops one. --webhook registers a doorbell for your feed (hosts on [hub.webhooks] allowed_hosts only), --remove-webhook drops one."
     )]
     Subscribe {
         #[command(flatten)]
@@ -6519,6 +6519,29 @@ pub enum HubCommand {
         principals: Vec<String>,
         #[arg(long, value_name = "ID", conflicts_with_all = ["id", "paths", "topics", "threads", "principals"], help = "Drop this subscription")]
         remove: Option<String>,
+        #[arg(
+            long,
+            value_name = "URL",
+            requires = "webhook_secret_env",
+            help = "Have the hub ring this HTTPS URL (a signed doorbell, no content) when something reaches your inbox; again to renew the lease"
+        )]
+        webhook: Option<String>,
+        #[arg(
+            long,
+            value_name = "VAR",
+            requires = "webhook",
+            help = "Environment variable holding the webhook's shared secret (16 to 256 characters)"
+        )]
+        webhook_secret_env: Option<String>,
+        #[arg(
+            long,
+            value_name = "DURATION",
+            requires = "webhook",
+            help = "The webhook's lease, such as 7d (default) or 36h; at most 30d"
+        )]
+        webhook_ttl: Option<String>,
+        #[arg(long, value_name = "ID", help = "Drop this webhook of yours")]
+        remove_webhook: Option<String>,
     },
     #[command(
         about = "Serve the hub to Claude Code as a channel (stdio MCP server)",

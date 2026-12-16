@@ -7,6 +7,14 @@
 //! advances only after the endpoint accepts the event, and a failing sink
 //! retries with backoff without holding back the others. The vault's
 //! registration profile must allow the sink's URL (network permission).
+//!
+//! The same worker rings the doorbells agents register for their own feed
+//! (`subscribe` with `webhook`): one signed request, without post content,
+//! when something new reaches the agent's inbox, coalescing what arrived
+//! since the last ring. A doorbell goes only to a host still on the vault's
+//! `[hub.webhooks] allowed_hosts`; a host allowed through a wildcard must
+//! resolve to public addresses, and the request goes to the address that
+//! was checked.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -34,6 +42,10 @@ const MAX_BACKOFF: Duration = Duration::from_secs(300);
 const STATE_FILE: &str = "hub-delivery.json";
 /// The type of a delivered feed event, in a `CloudEvents` envelope.
 pub const HUB_DELIVERY_TYPE: &str = "dev.tionis.vulcan.hub.delivery.v1";
+/// The type of an agent's doorbell.
+pub const HUB_DOORBELL_TYPE: &str = "dev.tionis.vulcan.hub.doorbell.v1";
+/// Feed pages read for one doorbell before it rings with what it has.
+const DOORBELL_PAGES: usize = 10;
 
 /// Positions per `<sink>/<vault>/<person>`; device state, rebuilt from the
 /// hub's end when lost.
@@ -62,6 +74,17 @@ impl DeliveryState {
 #[must_use]
 pub fn hub_webhooks(sinks: &[DaemonWebhookNotificationConfig]) -> bool {
     sinks.iter().any(is_hub_sink)
+}
+
+/// Whether the delivery worker has work: a webhook that delivers the hub,
+/// or a registered vault whose hub takes agent webhooks.
+#[must_use]
+pub fn hub_delivery_needed(config: &crate::registry::DaemonConfig) -> bool {
+    hub_webhooks(&config.notifications.webhooks)
+        || config.vaults.iter().any(|vault| {
+            let hub = load_vault_config(&VaultPaths::new(&vault.path)).config.hub;
+            hub.enabled && !hub.webhooks.allowed_hosts.is_empty()
+        })
 }
 
 fn is_hub_sink(sink: &DaemonWebhookNotificationConfig) -> bool {
@@ -141,6 +164,9 @@ pub fn run_hub_delivery(
                     }
                 }
             }
+            for vault in &config.vaults {
+                ring_doorbells(vault, &mut state, &mut backoff, &path);
+            }
         }
         if stop.wait_timeout(ROUND_INTERVAL) {
             return Ok(());
@@ -195,6 +221,198 @@ fn deliver_vault(
     // Past what loop protection held back as well.
     state.positions.insert(key.to_string(), page.next);
     Ok(())
+}
+
+/// Rings the doorbell of each live webhook of `vault` that has something
+/// new, each with its own position and backoff.
+fn ring_doorbells(
+    vault: &WikiRegistration,
+    state: &mut DeliveryState,
+    backoff: &mut BTreeMap<String, Backoff>,
+    path: &Path,
+) {
+    let paths = VaultPaths::new(&vault.path);
+    let config = load_vault_config(&paths).config.hub;
+    if !config.enabled || config.webhooks.allowed_hosts.is_empty() {
+        return;
+    }
+    let Ok(hub) = Hub::open(&paths, &config) else {
+        return;
+    };
+    let now = jiff::Timestamp::now();
+    let Ok(webhooks) = hub.active_webhooks(now) else {
+        return;
+    };
+    for webhook in webhooks {
+        let key = format!("doorbell/{}/{}", vault.id, webhook.id);
+        if backoff
+            .get(&key)
+            .is_some_and(|entry| Instant::now() < entry.until)
+        {
+            continue;
+        }
+        let before = state.positions.get(&key).copied();
+        match ring(&hub, &config.webhooks, vault.id.as_str(), &webhook, before) {
+            Ok(position) => {
+                backoff.remove(&key);
+                state.positions.insert(key.clone(), position);
+            }
+            Err(reason) => {
+                let entry = backoff.entry(key.clone()).or_insert(Backoff {
+                    failures: 0,
+                    until: Instant::now(),
+                });
+                entry.failures = entry.failures.saturating_add(1);
+                let delay = BACKOFF_BASE
+                    .saturating_mul(1 << entry.failures.min(6))
+                    .min(MAX_BACKOFF);
+                entry.until = Instant::now() + delay;
+                if entry.failures == 1 || entry.failures.is_multiple_of(10) {
+                    eprintln!(
+                        "level=warning event=hub_doorbell_failed vault={} webhook={} reason={reason} attempts={}",
+                        vault.id, webhook.id, entry.failures
+                    );
+                }
+            }
+        }
+        if state.positions.get(&key).copied() != before {
+            let _ = state.save(path);
+        }
+    }
+}
+
+/// Reads the webhook's feed after its position (its registration when it
+/// has none) and rings once when anything arrived; returns the position to
+/// keep.
+fn ring(
+    hub: &Hub,
+    allowlist: &vulcan_core::HubWebhooksConfig,
+    vault: &str,
+    webhook: &vulcan_app::hub::webhooks::ActiveWebhook,
+    after: Option<u64>,
+) -> Result<u64, &'static str> {
+    let mut position = after.unwrap_or(webhook.since).max(webhook.since);
+    let mut latest = None;
+    for _ in 0..DOORBELL_PAGES {
+        let page = hub
+            .feed(&webhook.caller, position, BATCH, jiff::Timestamp::now())
+            .map_err(|_| "hub_unavailable")?;
+        if let Some(event) = page.events.last() {
+            latest = Some(event.position);
+        }
+        position = page.next.max(position);
+        if !page.has_more {
+            break;
+        }
+    }
+    let Some(latest) = latest else {
+        return Ok(position);
+    };
+    send_doorbell(allowlist, vault, webhook, latest)?;
+    Ok(position)
+}
+
+fn send_doorbell(
+    allowlist: &vulcan_core::HubWebhooksConfig,
+    vault: &str,
+    webhook: &vulcan_app::hub::webhooks::ActiveWebhook,
+    position: u64,
+) -> Result<(), &'static str> {
+    // The allowlist may have changed since the registration.
+    let url = vulcan_app::hub::webhooks::check_webhook_url(allowlist, &webhook.url)
+        .map_err(|_| "host_not_allowed")?;
+    let host = url.host_str().ok_or("host_not_allowed")?.to_string();
+    let bare = host.trim_matches(['[', ']']).to_string();
+    let mut builder = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(TIMEOUT)
+        .timeout(TIMEOUT);
+    if allowlist.allows(&bare) == Some(false) {
+        // Allowed only through a wildcard: whatever the name resolves to
+        // must be public, and the request goes to the checked address.
+        let port = url.port_or_known_default().ok_or("host_not_allowed")?;
+        let address = std::net::ToSocketAddrs::to_socket_addrs(&(bare.as_str(), port))
+            .map_err(|_| "dns_error")?
+            .find(|address| is_public(address.ip()))
+            .ok_or("host_not_public")?;
+        builder = builder.resolve(&bare, address);
+    }
+    let client = builder.build().map_err(|_| "transport_error")?;
+    let body = serde_json::to_vec(&doorbell_payload(vault, webhook, position))
+        .map_err(|_| "serialization_error")?;
+    let now = u64::try_from(jiff::Timestamp::now().as_millisecond()).unwrap_or_default();
+    let response = client
+        .post(url)
+        .header("User-Agent", "vulcan-daemon/1")
+        .header("Content-Type", "application/json")
+        .header(
+            "Idempotency-Key",
+            format!("vulcan-hub-doorbell-{vault}-{}-{position}", webhook.id),
+        )
+        .header(
+            "Vulcan-Signature",
+            crate::rest_integrations::sign_webhook(webhook.secret.as_bytes(), &body, now),
+        )
+        .body(body)
+        .send()
+        .map_err(|_| "transport_error")?;
+    if response.status().is_success() {
+        Ok(())
+    } else {
+        Err("http_status")
+    }
+}
+
+/// Whether an address is on the public internet: not loopback, private,
+/// link-local, shared (CGNAT), unique-local, multicast or unspecified.
+fn is_public(address: std::net::IpAddr) -> bool {
+    match address {
+        std::net::IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            !(v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || (a == 100 && (64..128).contains(&b))
+                || a == 0)
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public(std::net::IpAddr::V4(v4));
+            }
+            let first = v6.segments()[0];
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (first & 0xfe00) == 0xfc00
+                || (first & 0xffc0) == 0xfe80)
+        }
+    }
+}
+
+/// The doorbell: who has mail and up to which position. No post content.
+fn doorbell_payload(
+    vault: &str,
+    webhook: &vulcan_app::hub::webhooks::ActiveWebhook,
+    position: u64,
+) -> Value {
+    json!({
+        "specversion": "1.0",
+        "type": HUB_DOORBELL_TYPE,
+        "source": format!("vulcan:{vault}"),
+        "id": format!("{vault}-{}-{position}", webhook.id),
+        "time": jiff::Timestamp::now().to_string(),
+        "datacontenttype": "application/json",
+        "data": {
+            "vault": vault,
+            "recipient": webhook.owner,
+            "webhook": webhook.id,
+            "position": position,
+        },
+    })
 }
 
 fn send(

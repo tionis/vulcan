@@ -38,6 +38,10 @@ pub struct SubscribeRequest {
     /// `human:<name>`.
     pub principals: Vec<String>,
     pub remove: Option<String>,
+    /// Register a webhook for the caller's feed, or renew its lease.
+    pub webhook: Option<super::webhooks::WebhookRequest>,
+    /// Drop one of the caller's webhooks.
+    pub remove_webhook: Option<String>,
 }
 
 impl SubscribeRequest {
@@ -75,6 +79,9 @@ pub struct SubscriptionList {
     /// The subscription this call removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed: Option<String>,
+    /// The caller's live webhooks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub webhooks: Vec<super::webhooks::WebhookView>,
 }
 
 /// A `wiki.changed` event in an inbox: the changes one subscription matched.
@@ -101,6 +108,12 @@ impl Hub {
         now: jiff::Timestamp,
     ) -> Result<SubscriptionList, HubError> {
         Self::require_read(caller)?;
+        if let Some(webhook) = &request.webhook {
+            self.register_webhook(caller, webhook, now)?;
+        }
+        if let Some(id) = &request.remove_webhook {
+            self.remove_webhook(caller, id, now)?;
+        }
         let owners = caller.owners();
         let connection = self.connection(now)?;
         let mut set = None;
@@ -150,6 +163,7 @@ impl Hub {
             subscriptions: subscriptions_of(&connection, &owners)?,
             set,
             removed,
+            webhooks: self.webhooks(caller, now)?,
         })
     }
 

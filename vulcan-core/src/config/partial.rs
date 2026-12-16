@@ -51,6 +51,7 @@ pub(super) struct PartialHubConfig {
     pub(super) limits: Option<PartialHubLimitsConfig>,
     pub(super) store: Option<PartialHubStoreConfig>,
     pub(super) remote: Option<HubRemoteConfig>,
+    pub(super) webhooks: Option<HubWebhooksConfig>,
 }
 
 #[derive(Debug, Deserialize, Default)]

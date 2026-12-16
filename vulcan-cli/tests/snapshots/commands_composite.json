@@ -16658,6 +16658,50 @@
                 "value_names": [
                   "ID"
                 ]
+              },
+              {
+                "help": "Have the hub ring this HTTPS URL (a signed doorbell, no content) when something reaches your inbox; again to renew the lease",
+                "id": "webhook",
+                "long": "webhook",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "URL"
+                ]
+              },
+              {
+                "help": "Environment variable holding the webhook's shared secret (16 to 256 characters)",
+                "id": "webhook_secret_env",
+                "long": "webhook-secret-env",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "VAR"
+                ]
+              },
+              {
+                "help": "The webhook's lease, such as 7d (default) or 36h; at most 30d",
+                "id": "webhook_ttl",
+                "long": "webhook-ttl",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DURATION"
+                ]
+              },
+              {
+                "help": "Drop this webhook of yours",
+                "id": "remove_webhook",
+                "long": "remove-webhook",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "ID"
+                ]
               }
             ],
             "subcommands": []

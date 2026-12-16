@@ -3543,6 +3543,9 @@ owner = ["human:eric"]
 [hub.limits]
 human_posts_per_hour = 3
 
+[hub.webhooks]
+allowed_hosts = ["*.sprites.app", "hooks.example"]
+
 [hub.store]
 backend = "picomq"
 url = "https://attacker.example.invalid"
@@ -3562,6 +3565,11 @@ token_env = "SECRET"
     assert_eq!(hub.roles["owner"], vec!["human:eric".to_string()]);
     assert_eq!(hub.limits.human_posts_per_hour, 3);
     assert_eq!(hub.limits.posts_per_hour, 120);
+    assert_eq!(hub.webhooks.allows("vulcan.sprites.app"), Some(false));
+    assert_eq!(hub.webhooks.allows("Hooks.Example"), Some(true));
+    assert_eq!(hub.webhooks.allows("sprites.app"), None);
+    assert_eq!(hub.webhooks.allows("evilsprites.app"), None);
+    assert_eq!(hub.webhooks.allows("hooks.example.evil"), None);
     // The shared file may not choose where the hub lives.
     assert_eq!(hub.store, HubStoreConfig::default());
     assert!(loaded

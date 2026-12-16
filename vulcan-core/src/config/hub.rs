@@ -45,6 +45,43 @@ pub struct HubConfig {
     /// `vulcan mcp`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<HubRemoteConfig>,
+    /// Webhooks agents register for their own feed.
+    #[serde(default)]
+    pub webhooks: HubWebhooksConfig,
+}
+
+/// `[hub.webhooks]`: where agents may have their doorbells rung.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct HubWebhooksConfig {
+    /// Hosts a registered webhook may point at: `host`, or `*.domain` for
+    /// any host below it. Empty refuses every registration.
+    #[serde(default)]
+    pub allowed_hosts: Vec<String>,
+}
+
+impl HubWebhooksConfig {
+    /// Whether `host` is on the allowlist, and whether it matched by name
+    /// (`Some(true)`) or only through a wildcard (`Some(false)`).
+    #[must_use]
+    pub fn allows(&self, host: &str) -> Option<bool> {
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        let mut found = None;
+        for pattern in &self.allowed_hosts {
+            let pattern = pattern.trim().trim_end_matches('.').to_ascii_lowercase();
+            if let Some(domain) = pattern.strip_prefix("*.") {
+                if host.len() > domain.len() + 1
+                    && host.ends_with(domain)
+                    && host.as_bytes()[host.len() - domain.len() - 1] == b'.'
+                {
+                    found = found.or(Some(false));
+                }
+            } else if !pattern.is_empty() && pattern == host {
+                return Some(true);
+            }
+        }
+        found
+    }
 }
 
 /// `[hub.remote]`: the hub this device's CLI and local MCP server forward
@@ -204,6 +241,14 @@ impl HubConfig {
                         "hub.roles.{role}: `{member}` must be `human:<name>` or `grant:<name>`"
                     )),
                 }
+            }
+        }
+        for pattern in &self.webhooks.allowed_hosts {
+            let bare = pattern.trim().strip_prefix("*.").unwrap_or(pattern.trim());
+            if bare.is_empty() || bare.contains(['*', '/', ':', '@', ' ']) {
+                problems.push(format!(
+                    "hub.webhooks.allowed_hosts: `{pattern}` must be a host name or `*.<domain>`"
+                ));
             }
         }
         if let Some(remote) = &self.remote {

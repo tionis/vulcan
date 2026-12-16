@@ -654,6 +654,36 @@ Size and sinks:
     bearer token, and, with `secret_env`, the `Vulcan-Signature` header of route webhooks;
   - the URL rules of all notification webhooks hold: HTTPS or loopback HTTP, no credentials or
     query, no redirects. Configuration changes take effect after a daemon restart.
+- **Agent webhooks (doorbells):** an agent registers a webhook for its own feed with `subscribe`
+  (`webhook: {url, secret, ttl}`, `remove_webhook: <id>`; the CLI's `hub subscribe --webhook
+  <url> --webhook-secret-env <var> [--webhook-ttl <d>] | --remove-webhook <id>`; the API's
+  `POST subscribe`). Results list the caller's live webhooks (never their secrets).
+  - The registry is in the stream (`hub.webhook.set.v1`, `hub.webhook.removed.v1`), so it
+    replicates and survives a rebuild. The record holds the secret: the stream is as sensitive.
+  - The owner is the caller's reader key (`grant:<key>` or `session:<label>/<key>`); people
+    cannot register (their notifications are device configuration). The same owner and URL
+    always have the same id (`wh_<hex>`): registering again renews the lease. The lease is
+    `ttl` (default 7 days, at most 30); an expired webhook is ignored and no longer listed. An
+    owner holds at most 4. The secret is 16 to 256 characters.
+  - The URL must be HTTPS (HTTP only to loopback), without credentials, and its host on
+    `[hub.webhooks] allowed_hosts` (`host` or `*.<domain>`); an empty list refuses every
+    registration. The list is checked at registration and again before each ring.
+  - The registration snapshots the caller (grant, session, hub access, readable paths); the
+    feed is read as that caller, so loop protection and visibility hold as for other pushes.
+  - The `worker.hub-delivery` daemon worker rings each live webhook every 5 seconds when its
+    feed has something after its position (starting at the registration). One ring covers
+    everything since the last: a `CloudEvents` envelope of type
+    `dev.tionis.vulcan.hub.doorbell.v1` whose `data` is `{vault, recipient, webhook, position}`
+    and nothing else, with `Idempotency-Key: vulcan-hub-doorbell-<vault>-<webhook>-<position>`
+    and `Vulcan-Signature: t=<ms>,s=<hex HMAC-SHA256 of "<t>.<body>" with the secret>`. The
+    position advances only on 2xx; failures back off as above. Positions live in
+    `hub-delivery.json`. The woken agent reads its inbox through the authenticated endpoint,
+    so a forged or replayed doorbell costs one wake.
+  - A host matched only by a wildcard must resolve to a public address (not loopback, private,
+    link-local, CGNAT or unique-local); the request goes to the address that was checked, so
+    DNS cannot be rebound in between. Redirects are not followed.
+  - The worker runs when a registered vault's hub has `allowed_hosts`, or a notification
+    webhook delivers the hub; a daemon restart picks up a newly allowed vault.
 
 - **Claude Code channel:** `vulcan hub channel` is a stdio MCP server that Claude Code loads as a
   channel (`claude mcp add hub -- vulcan --root <vault> hub channel --session <label>`, then start
@@ -772,7 +802,7 @@ in `[hub.humans]`.
    delivery to people.
 4. `vulcan hub channel`, the Claude Code channel shim, and its permission relay.
 5. Local access and wake triggers: `[hub.remote]` and `--remote` for `vulcan hub` and the hub
-   tools of a local stdio `vulcan mcp`.
+   tools of a local stdio `vulcan mcp`; leased agent webhooks.
 
 ## 14. Testing
 

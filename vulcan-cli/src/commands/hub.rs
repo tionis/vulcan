@@ -182,11 +182,34 @@ fn run_subscribe(
         threads,
         principals,
         remove,
+        webhook,
+        webhook_secret_env,
+        webhook_ttl,
+        remove_webhook,
     } = command
     else {
         unreachable!("run_subscribe serves `hub subscribe`")
     };
     let client = hub_client(cli, paths, config, actor, target)?;
+    let webhook = match webhook {
+        Some(url) => {
+            let variable = webhook_secret_env.as_deref().unwrap_or_default();
+            let secret = std::env::var(variable)
+                .ok()
+                .filter(|secret| !secret.trim().is_empty())
+                .ok_or_else(|| {
+                    CliError::operation(format!(
+                        "--webhook-secret-env names `{variable}`, which is not set"
+                    ))
+                })?;
+            Some(vulcan_app::hub::webhooks::WebhookRequest {
+                url: url.clone(),
+                secret,
+                ttl: webhook_ttl.clone(),
+            })
+        }
+        None => None,
+    };
     let request = vulcan_app::hub::SubscribeRequest {
         id: id.clone(),
         paths: globs.clone(),
@@ -194,6 +217,8 @@ fn run_subscribe(
         threads: threads.clone(),
         principals: principals.clone(),
         remove: remove.clone(),
+        webhook,
+        remove_webhook: remove_webhook.clone(),
     };
     let list = client.subscribe(&request).map_err(hub_error)?;
     if cli.output == OutputFormat::Json {
@@ -227,6 +252,12 @@ fn run_subscribe(
             subscription.id,
             subscription.owner,
             terms.join(", ")
+        );
+    }
+    for webhook in &list.webhooks {
+        println!(
+            "webhook {} -> {} (lease ends {})",
+            webhook.id, webhook.url, webhook.expires_at
         );
     }
     Ok(())
