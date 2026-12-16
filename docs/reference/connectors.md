@@ -51,6 +51,7 @@ Revisions: `server` means a server-issued revision or `ETag` conditions writes o
 | `max_age_seconds` | - | - | - | - | - | yes | yes | yes |
 | `poll_min_seconds` | - | - | - | - | - | yes | yes | yes |
 | `poll_max_seconds` | - | - | - | - | - | yes | yes | yes |
+| `push` | - | - | - | - | - | yes | yes | yes |
 | `max_attachments` | yes | - | - | - | - | - | - | - |
 | `max_attachment_bytes` | yes | - | - | - | - | - | - | - |
 | `max_total_attachment_bytes` | yes | - | - | - | - | - | - | - |

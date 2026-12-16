@@ -16,9 +16,10 @@ use tokio::net::TcpListener;
 use tokio::runtime::Handle;
 
 const SERVICE_STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
-/// The base daemon has eight services (with the schedule worker) plus at most
-/// one host-provided ingress service; the rest is headroom.
-pub(crate) const DAEMON_SERVICE_REGISTRATION_LIMIT: usize = 10;
+/// The base daemon has ten services (with the schedule, source watcher and
+/// JMAP push workers) plus at most one host-provided ingress service. Raising
+/// this needs a longer [`DAEMON_READINESS_TIMEOUT`].
+pub(crate) const DAEMON_SERVICE_REGISTRATION_LIMIT: usize = 11;
 
 /// Outlasts the sequential per-service startup budget for the complete daemon
 /// graph, with an additional ten seconds for process setup and readiness

@@ -72,7 +72,7 @@ pub struct RefreshReport {
 #[cfg_attr(not(feature = "web"), allow(dead_code))]
 /// Credentials resolved from the environment. Never serialized or logged.
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) enum Auth {
+pub enum Auth {
     None,
     Basic { username: String, password: String },
     Bearer(String),
@@ -429,7 +429,7 @@ pub fn resolve_endpoint(
 }
 
 #[cfg_attr(not(feature = "web"), allow(dead_code))]
-pub(crate) fn resolve_auth(
+pub fn resolve_auth(
     profile: &IntegrationProfileConfig,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Auth, AppError> {

@@ -816,6 +816,30 @@ fn daemon_worker_registrations(
         },
     ));
 
+    // JMAP push for CalDAV and CardDAV sources: a wake-up signal for the
+    // source watcher. Idle unless a route sets `push = "auto"` or `"jmap"`.
+    let push_definition = worker_definition(
+        "worker.jmap-push",
+        true,
+        false,
+        &[service_id("worker.source-watcher")?],
+        optional_worker_restart(),
+    )?;
+    let push_registry = context.registry.clone();
+    let push_triggers = Arc::clone(source_triggers);
+    let push_health = watcher_health.clone();
+    let push_runtime = runtime.clone();
+    registrations.push(ServiceRegistration::new(push_definition, move |service| {
+        service.ready()?;
+        crate::jmap_push::run_jmap_push(
+            &push_registry,
+            &push_triggers,
+            &push_health,
+            &push_runtime,
+            service.stop(),
+        )
+    }));
+
     Ok(registrations)
 }
 
@@ -2194,7 +2218,7 @@ mod tests {
         });
 
         let status = wait_until_running(&context, &result_receiver);
-        assert_eq!(status.services.len(), 10);
+        assert_eq!(status.services.len(), 11);
         assert!(status.services.iter().any(|service| {
             service.id.as_str() == "listener.test-ingress"
                 && service.state == crate::host::ServiceLifecycleState::Ready
@@ -2456,7 +2480,7 @@ mod tests {
         let status = wait_until_running(&context, &result_receiver);
         assert_eq!(status.registered_wikis.len(), 1);
         assert_eq!(status.wiki_statuses.len(), 1);
-        assert_eq!(status.services.len(), 9);
+        assert_eq!(status.services.len(), 10);
         assert!(status.services.iter().any(|service| {
             service.id.as_str() == "worker.telegram-bot"
                 && service.state == crate::host::ServiceLifecycleState::Disabled
@@ -2466,10 +2490,12 @@ mod tests {
             .services
             .iter()
             .any(|service| service.id.as_str() == "worker.schedules"));
-        assert!(status.services.iter().any(|service| {
-            service.id.as_str() == "worker.source-watcher"
-                && service.state == crate::host::ServiceLifecycleState::Ready
-        }));
+        for worker in ["worker.source-watcher", "worker.jmap-push"] {
+            assert!(status.services.iter().any(|service| {
+                service.id.as_str() == worker
+                    && service.state == crate::host::ServiceLifecycleState::Ready
+            }));
+        }
         assert!(status.services.iter().any(|service| {
             service.id.as_str() == "listener.companion"
                 && service.state == crate::host::ServiceLifecycleState::Ready

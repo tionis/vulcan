@@ -3204,6 +3204,21 @@ impl IntegrationDependencyPolicyConfig {
     }
 }
 
+/// How a `CalDAV` or `CardDAV` source learns of changes without polling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum IntegrationRoutePushConfig {
+    /// Use JMAP push when the server offers it (found through
+    /// `/.well-known/jmap`), and poll otherwise.
+    Auto,
+    /// Require JMAP push: a server without it is reported as an error.
+    Jmap,
+    /// Poll only. This is the default until the JMAP spike against Stalwart
+    /// is recorded in `docs/specs/calendars-and-contacts.md`.
+    #[default]
+    Off,
+}
+
 /// Durable topology and reconciliation policy for one external content route.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -3248,6 +3263,10 @@ pub struct IntegrationRouteConfig {
     /// source. 900 by default, 3600 for `webcal`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll_max_seconds: Option<u64>,
+    /// `CalDAV` and `CardDAV` sources: wake the daemon's watcher with JMAP push
+    /// when the server offers it. Unset means `off` for now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<IntegrationRoutePushConfig>,
     pub max_attachments: Option<usize>,
     pub max_attachment_bytes: Option<usize>,
     pub max_total_attachment_bytes: Option<usize>,
@@ -3331,6 +3350,7 @@ impl Default for IntegrationRouteConfig {
             max_age_seconds: None,
             poll_min_seconds: None,
             poll_max_seconds: None,
+            push: None,
             max_attachments: None,
             max_attachment_bytes: None,
             max_total_attachment_bytes: None,

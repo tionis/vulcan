@@ -26,6 +26,32 @@ pub mod http;
 pub mod http_policy;
 pub mod hub_delivery;
 pub mod hub_web;
+#[cfg(feature = "web")]
+pub mod jmap_push;
+/// Without the `web` feature there is no HTTP client to hold JMAP
+/// connections with; the service stays registered and idle.
+#[cfg(not(feature = "web"))]
+pub mod jmap_push {
+    use std::sync::Arc;
+
+    use crate::registry::WikiRegistry;
+    use crate::shutdown::ShutdownSignal;
+    use crate::source_watcher::SourceTriggers;
+    use crate::watcher_health::WatcherHealthRegistry;
+
+    /// Waits for `stop`.
+    #[allow(clippy::unnecessary_wraps)]
+    pub fn run_jmap_push(
+        _registry: &WikiRegistry,
+        _triggers: &Arc<SourceTriggers>,
+        _health: &WatcherHealthRegistry,
+        _runtime: &tokio::runtime::Handle,
+        stop: &ShutdownSignal,
+    ) -> Result<(), String> {
+        while !stop.wait_timeout(std::time::Duration::from_millis(50)) {}
+        Ok(())
+    }
+}
 pub mod mcp_credentials;
 pub mod mcp_execution;
 pub mod mcp_grant_expiry;

@@ -864,6 +864,18 @@ fn validate_reference_route(
             );
         }
     }
+    if route.connector == IntegrationConnectorConfig::Webcal
+        && route
+            .push
+            .is_some_and(|push| push != vulcan_core::config::IntegrationRoutePushConfig::Off)
+    {
+        error(
+            diagnostics,
+            name,
+            "push",
+            "`webcal` feeds have no push channel; leave `push` unset or `\"off\"`",
+        );
+    }
     let (poll_min, poll_max) = crate::pim::sources::route_poll_bounds_seconds(route);
     if route.poll_min_seconds.is_some() && route.poll_max_seconds.is_some() && poll_min > poll_max {
         error(
@@ -3040,6 +3052,36 @@ mod tests {
         let report = validate_routes(&config);
         assert!(report.valid, "{:?}", report.diagnostics);
         assert!(report.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn polling_and_push_settings_of_a_source_are_checked() {
+        use vulcan_core::config::IntegrationRoutePushConfig;
+        let mut config = VaultConfig::default();
+        config
+            .integrations
+            .profiles
+            .insert("team".into(), webcal_profile());
+        let mut route = reference_route(IntegrationConnectorConfig::Webcal);
+        route.poll_min_seconds = Some(0);
+        route.poll_max_seconds = Some(0);
+        route.push = Some(IntegrationRoutePushConfig::Auto);
+        config.integrations.routes.insert("team".into(), route);
+        let report = validate_routes(&config);
+        assert!(!report.valid);
+        assert_eq!(
+            all_fields(&report),
+            ["poll_min_seconds", "poll_max_seconds", "push"]
+        );
+
+        let mut route = reference_route(IntegrationConnectorConfig::Webcal);
+        route.poll_min_seconds = Some(600);
+        route.poll_max_seconds = Some(60);
+        route.max_age_seconds = Some(0);
+        route.push = Some(IntegrationRoutePushConfig::Off);
+        config.integrations.routes.insert("team".into(), route);
+        let report = validate_routes(&config);
+        assert_eq!(all_fields(&report), ["poll_min_seconds"]);
     }
 
     #[test]

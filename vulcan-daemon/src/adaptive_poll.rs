@@ -229,7 +229,6 @@ impl SourcePolling {
         }
     }
 
-    #[cfg(test)]
     /// Records whether a push connection currently covers the source. While
     /// it does, the poll interval is the maximum; when it drops, polling
     /// returns to the minimum so nothing missed lingers.

@@ -58,6 +58,8 @@ pub fn source_key(vault_id: &str, source: &str) -> String {
 #[derive(Debug, Default)]
 pub struct SourceTriggers {
     requested: Mutex<BTreeSet<String>>,
+    /// Sources a healthy push connection currently covers.
+    pushed: Mutex<BTreeSet<String>>,
 }
 
 impl SourceTriggers {
@@ -67,6 +69,38 @@ impl SourceTriggers {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(source_key(vault_id, source));
+    }
+
+    /// Records whether a push connection covers `source` of `vault_id`.
+    pub fn set_pushed(&self, vault_id: &str, source: &str, connected: bool) {
+        let mut pushed = self.pushed.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = source_key(vault_id, source);
+        if connected {
+            pushed.insert(key);
+        } else {
+            pushed.remove(&key);
+        }
+    }
+
+    #[cfg(all(test, feature = "web"))]
+    pub(crate) fn pushed_count(&self) -> usize {
+        self.pushed().len()
+    }
+
+    /// The requests so far, without taking them.
+    #[cfg(all(test, feature = "web"))]
+    pub(crate) fn peek(&self) -> BTreeSet<String> {
+        self.requested
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn pushed(&self) -> BTreeSet<String> {
+        self.pushed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     pub(crate) fn drain(&self) -> BTreeSet<String> {
@@ -166,6 +200,14 @@ impl SourceWatcher {
             .collect();
         self.wanted.retain(|key| current.contains(key));
         self.last_start.retain(|key, _| current.contains(key));
+    }
+
+    /// Tells the schedules which sources a push connection covers: those poll
+    /// only as a safety net, the others at their adaptive interval.
+    pub(crate) fn apply_pushed(&mut self, pushed: &BTreeSet<String>, now: Instant) {
+        for key in self.sources.keys() {
+            self.polling.set_pushed(key, pushed.contains(key), now);
+        }
     }
 
     /// Notes that these sources should be refreshed as soon as allowed.
@@ -292,6 +334,7 @@ pub fn run_source_watcher(
             }
             next_reconcile = now + RECONCILE_EVERY;
         }
+        watcher.apply_pushed(&triggers.pushed(), now);
         watcher.trigger(triggers.drain());
         watcher.step(now);
         if stop.wait_timeout(TICK) {
@@ -411,6 +454,25 @@ mod tests {
         settle(&mut watcher, "v/team", start + MIN_GAP);
         assert!(watcher.step(start + MIN_GAP * 2).is_empty());
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_push_connection_slows_polling_to_the_maximum_until_it_drops() {
+        let (mut watcher, _calls, _health) = watcher(|| Ok(report(false)));
+        let start = Instant::now();
+        watcher.reconcile(vec![source("team")], start);
+        let keys = BTreeSet::from(["v/team".to_string()]);
+
+        watcher.apply_pushed(&keys, start);
+        // Covered by push: the next safety-net poll is a full maximum away.
+        assert_eq!(watcher.next_due(), Some(start + Duration::from_secs(120)));
+        assert!(watcher.step(start + Duration::from_secs(60)).is_empty());
+
+        // Push drops: polling returns to the minimum interval at once.
+        let lost = start + Duration::from_secs(60);
+        watcher.apply_pushed(&BTreeSet::new(), lost);
+        assert_eq!(watcher.next_due(), Some(lost + Duration::from_secs(30)));
+        assert_eq!(watcher.step(lost + Duration::from_secs(30)), ["v/team"]);
     }
 
     #[test]

@@ -1492,6 +1492,11 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
             "block",
             &["block", "continue"][..],
         ),
+        (
+            "integrations.routes.<name>.push",
+            "off",
+            &["auto", "jmap", "off"][..],
+        ),
     ] {
         push(
             key,

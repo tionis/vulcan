@@ -493,7 +493,11 @@ sources = { read = "all", write = ["personal", "shopping"], operations = { perso
   proves impractical. One connection per session URL and username, shared by every route on it.
   On a `state` event, refresh the routes of that account whose kind matches a changed type
   (`Calendar`, `CalendarEvent`, `Task*` for CalDAV; `AddressBook`, `ContactCard` for CardDAV),
-  and every route of the account if the types are not recognized. Two missed pings or a closed
+  and every route of the account if a type is not recognized. Mail types (`Email`, `Mailbox`,
+  `Thread` and the like) are recognized as irrelevant so a busy mailbox wakes nothing; this keeps
+  `types=*` usable. Implemented in `vulcan-app/src/pim/jmap.rs` (`concerns`) and
+  `vulcan-daemon/src/jmap_push.rs`. The route field `push` is off when unset until the spike
+  results are recorded here; then `auto` becomes the default. Two missed pings or a closed
   stream count as a disconnect: back off from 1 s to 5 min, and refresh once after every
   reconnect. With `push = "auto"`, a server without a JMAP session (404 or no `eventSourceUrl`)
   is remembered for an hour before trying again.

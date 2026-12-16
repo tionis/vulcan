@@ -11,6 +11,8 @@ mod dav;
 pub mod delta;
 pub mod feed;
 pub mod full_calendar;
+#[cfg(feature = "web")]
+pub mod jmap;
 pub mod meeting;
 pub mod person;
 pub mod query;

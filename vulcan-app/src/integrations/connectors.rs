@@ -116,6 +116,7 @@ pub enum RouteField {
     MaxAgeSeconds,
     PollMinSeconds,
     PollMaxSeconds,
+    Push,
     MaxAttachments,
     MaxAttachmentBytes,
     MaxTotalAttachmentBytes,
@@ -142,6 +143,7 @@ impl RouteField {
         Self::MaxAgeSeconds,
         Self::PollMinSeconds,
         Self::PollMaxSeconds,
+        Self::Push,
         Self::MaxAttachments,
         Self::MaxAttachmentBytes,
         Self::MaxTotalAttachmentBytes,
@@ -169,6 +171,7 @@ impl RouteField {
             Self::MaxAgeSeconds => "max_age_seconds",
             Self::PollMinSeconds => "poll_min_seconds",
             Self::PollMaxSeconds => "poll_max_seconds",
+            Self::Push => "push",
             Self::MaxAttachments => "max_attachments",
             Self::MaxAttachmentBytes => "max_attachment_bytes",
             Self::MaxTotalAttachmentBytes => "max_total_attachment_bytes",
@@ -200,6 +203,7 @@ impl RouteField {
             Self::MaxAgeSeconds => route.max_age_seconds.is_some(),
             Self::PollMinSeconds => route.poll_min_seconds.is_some(),
             Self::PollMaxSeconds => route.poll_max_seconds.is_some(),
+            Self::Push => route.push.is_some(),
             Self::MaxAttachments => route.max_attachments.is_some(),
             Self::MaxAttachmentBytes => route.max_attachment_bytes.is_some(),
             Self::MaxTotalAttachmentBytes => route.max_total_attachment_bytes.is_some(),
@@ -297,6 +301,7 @@ const REFERENCE_FIELDS: &[RouteField] = &[
     RouteField::MaxAgeSeconds,
     RouteField::PollMinSeconds,
     RouteField::PollMaxSeconds,
+    RouteField::Push,
 ];
 
 const FOLDER_MODES: &[RouteMode] = &[
@@ -803,6 +808,7 @@ mod tests {
             max_age_seconds = 1
             poll_min_seconds = 1
             poll_max_seconds = 1
+            push = "auto"
             max_attachments = 1
             max_attachment_bytes = 1
             max_total_attachment_bytes = 1
