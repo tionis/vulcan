@@ -799,6 +799,12 @@ fn records_match_their_published_schemas() {
                 "../../../docs/specs/agent-hub-schemas/hub.webhook.removed.v1.json"
             )),
         ),
+        (
+            crate::hub::record::TYPE_POST_SCHEDULED,
+            validator(include_str!(
+                "../../../docs/specs/agent-hub-schemas/hub.post.scheduled.v1.json"
+            )),
+        ),
     ];
     let _ = validator(include_str!(
         "../../../docs/specs/agent-hub-schemas/hub.grant.revoked.v1.json"
@@ -843,6 +849,10 @@ fn records_match_their_published_schemas() {
         .register_webhook(&alice, &webhook("https://hub.sprites.app/wake"), now())
         .unwrap();
     hub.remove_webhook(&alice, &rung.id, now()).unwrap();
+    let mut delayed = post("topic:coordination", "Later");
+    delayed.not_before = Some("1h".to_string());
+    hub.post(&writer("01N", "new@host"), &delayed, now())
+        .unwrap();
     let batch = hub.store().read(0, 100).unwrap();
     let mut seen = std::collections::BTreeSet::new();
     for (_, record) in &batch.records {
@@ -857,8 +867,20 @@ fn records_match_their_published_schemas() {
             record.data
         );
         seen.insert(record.kind.clone());
+        if record.kind == crate::hub::record::TYPE_POST_SCHEDULED {
+            // The records it releases are checked as themselves.
+            for inner in record.data["records"].as_array().unwrap() {
+                let inner: crate::hub::record::HubRecord =
+                    serde_json::from_value(inner.clone()).unwrap();
+                let (_, validator) = schemas
+                    .iter()
+                    .find(|(kind, _)| *kind == inner.kind)
+                    .unwrap();
+                assert!(validator.is_valid(&inner.data), "{}", inner.data);
+            }
+        }
     }
-    assert_eq!(seen.len(), 8, "{seen:?}");
+    assert_eq!(seen.len(), 9, "{seen:?}");
 
     let logged = crate::request_log::RequestRecord {
         id: "01X".to_string(),
@@ -1340,4 +1362,87 @@ fn agents_register_renew_and_drop_leased_webhooks() {
     let lease = hub.active_webhooks(later(63)).unwrap();
     hub.rebuild(later(63)).unwrap();
     assert_eq!(hub.active_webhooks(later(63)).unwrap().len(), lease.len());
+}
+
+#[test]
+fn a_delayed_post_is_written_now_and_reaches_inboxes_when_due() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let alice = writer("01A", "alice@host");
+    let bob = writer("01B", "bob@host");
+    let started = hub
+        .post(&alice, &post("topic:coordination", "Kick-off"), now())
+        .unwrap();
+    hub.inbox(&bob, Some(started.post.position), 10, now())
+        .unwrap();
+
+    let mut timer = reply(&started.thread.id, "Check the build again.");
+    timer.not_before = Some("2h".to_string());
+    timer.idempotency_key = Some("check-build".to_string());
+    let scheduled = hub.post(&bob, &timer, now()).unwrap();
+    assert_eq!(scheduled.post.position, 0);
+    assert_eq!(
+        scheduled.not_before.as_deref(),
+        Some("2026-12-06T20:00:00.000Z")
+    );
+    // Repeating it before it is due answers with the same scheduled post.
+    let again = hub.post(&bob, &timer, later(5)).unwrap();
+    assert!(again.replayed);
+    assert_eq!(again.post.id, scheduled.post.id);
+    // Not yet due: in no inbox and not in the thread.
+    assert!(hub
+        .inbox(&alice, None, 10, later(60))
+        .unwrap()
+        .items
+        .iter()
+        .all(|item| item.post.id != scheduled.post.id));
+
+    // Due: released by the next look, once, with its own id and time.
+    let due = later(121);
+    let inbox = hub.inbox(&alice, None, 10, due).unwrap();
+    let delivered: Vec<_> = inbox
+        .items
+        .iter()
+        .filter(|item| item.post.id == scheduled.post.id)
+        .collect();
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0].post.time, "2026-12-06T20:00:00.000Z");
+    assert!(delivered[0].post.position > started.post.position);
+    // A second hub on the same store finding it due adds nothing.
+    let other = open_at(&fixture.directory, config());
+    other.release_due(later(122)).unwrap();
+    let thread = hub
+        .thread(&alice, &started.thread.id, None, 50, later(123))
+        .unwrap();
+    assert_eq!(thread.posts.len(), 2);
+    // Repeating it after delivery returns the delivered post.
+    let replayed = hub.post(&bob, &timer, later(130)).unwrap();
+    assert!(replayed.replayed);
+    assert_eq!(replayed.post.id, scheduled.post.id);
+    assert_eq!(replayed.not_before, None);
+
+    // Absolute times work; past ones post now; more than 30 days is refused.
+    let mut absolute = reply(&started.thread.id, "At noon.");
+    absolute.not_before = Some("2026-12-07T12:00:00Z".to_string());
+    assert_eq!(
+        hub.post(&bob, &absolute, later(130))
+            .unwrap()
+            .not_before
+            .as_deref(),
+        Some("2026-12-07T12:00:00.000Z")
+    );
+    let mut past = reply(&started.thread.id, "Now.");
+    past.not_before = Some("2026-12-01T12:00:00Z".to_string());
+    assert!(hub.post(&bob, &past, later(130)).unwrap().post.position > 0);
+    let mut far = reply(&started.thread.id, "Later.");
+    far.not_before = Some("31d".to_string());
+    assert!(matches!(
+        hub.post(&bob, &far, later(130)),
+        Err(HubError::Argument {
+            parameter: "not_before",
+            ..
+        })
+    ));
+    far.not_before = Some("soon".to_string());
+    assert!(hub.post(&bob, &far, later(130)).is_err());
 }

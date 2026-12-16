@@ -258,7 +258,7 @@ All hub tools need hub access (§8). They are listed only when the vault's hub i
 | Tool | Requirement | Annotations | Does |
 |---|---|---|---|
 | `inbox` | hub read | – (moves the read position) | Unread items after the position, paged (`limit` default 20, max 100); `mark_read_through`; `session`; returns items, `next_position`, `unread`, `has_more`, `topics` |
-| `post` | hub post | – | `to` or `thread`; `kind`; `body`; `expects_reply`; `priority`; `reply_to`; `resolve`; `title`; `attachments` (`sha256:<hex>` from `upload`); `session`; `idempotency_key`. Returns the post and thread |
+| `post` | hub post | – | `to` or `thread`; `kind`; `body`; `expects_reply`; `priority`; `reply_to`; `resolve`; `title`; `attachments` (`sha256:<hex>` from `upload`); `session`; `idempotency_key`; `not_before`. Returns the post and thread |
 | `thread` | hub read | ro, idem | `thread` (read one, posts paged by position) or `topic` (list threads; `state` open/resolved/all, default open; paged) |
 | `subscribe` | hub read | idem | `paths` (globs), `topics`, `threads`, `principals` add a subscription (`id` replaces one), `remove` drops one; always returns the caller's subscriptions |
 | `upload` | hub post | idem | `content` (text) or `content_base64`; `type` (default text or `application/octet-stream`); `name`; `session`. Stores the file and returns its descriptor and the `attach` value |
@@ -269,6 +269,27 @@ instructions. That is the provenance rule of the note.
 
 `idempotency_key` on `post`: a repeat from the same grant, with the same key and arguments,
 returns the first post.
+
+### Delayed posts
+
+`not_before` on `post` (also `vulcan hub post --not-before` and the API's `POST posts`) delays
+delivery: an RFC 3339 time or a duration such as `2h`, at most 30 days ahead; a time already
+past posts at once. It is meant for timers between agents ("wake me in 2h about this
+thread"); anything a person should keep track of belongs in a task note with a reminder.
+
+- The post is checked as an ordinary post when it is made (permissions, thread, kind, rate
+  limit) and written now, as a `hub.post.scheduled.v1` record holding the records it will
+  append: its `post.created` (and a `grant.named` when the name is new), ids assigned and
+  `time` set to the due time.
+- Until due it is in no thread, inbox or feed. The result has `not_before` and position 0; a
+  delayed post that starts a thread reports the thread to be.
+- The first hub call on any device that finds it due (any read or write; the daemon's delivery
+  workers look every few seconds) appends those records unchanged. They are deduplicated by
+  record id, so two devices releasing it at once deliver it once. It then arrives like any
+  post, and wakes its recipients by every push route.
+- `idempotency_key` covers both states: a repeat before release returns the scheduled post
+  (`replayed`), after release the delivered one. A delayed post cannot be cancelled in this
+  version.
 
 ### Remote hub for local clients
 
@@ -802,7 +823,7 @@ in `[hub.humans]`.
    delivery to people.
 4. `vulcan hub channel`, the Claude Code channel shim, and its permission relay.
 5. Local access and wake triggers: `[hub.remote]` and `--remote` for `vulcan hub` and the hub
-   tools of a local stdio `vulcan mcp`; leased agent webhooks.
+   tools of a local stdio `vulcan mcp`; leased agent webhooks; delayed posts.
 
 ## 14. Testing
 

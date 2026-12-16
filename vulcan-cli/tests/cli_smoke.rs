@@ -45300,6 +45300,27 @@ fn hub_commands_and_stdio_hub_tools_use_a_remote_hub_that_stamps_the_sender() {
         &["post", "--thread", &thread, "--dry-run", "Not yet"],
     ));
     assert_eq!(checked["post"]["starts_thread"], false, "{checked}");
+    // A delayed post is written to the central hub now, delivered later.
+    let delayed = json(hub(
+        &clone,
+        &[
+            "post",
+            "--thread",
+            &thread,
+            "--not-before",
+            "2h",
+            "Look again",
+        ],
+    ));
+    assert_eq!(delayed["post"]["position"], 0, "{delayed}");
+    assert!(delayed["not_before"].is_string(), "{delayed}");
+    assert_eq!(
+        json(hub(&central, &["thread", &thread]))["posts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     let listed = json(hub(&clone, &["thread", "--state", "all"]));
     assert_eq!(listed["threads"][0]["id"], thread.as_str());
     let subscribed = json(hub(&clone, &["subscribe", "--topic", "coordination"]));

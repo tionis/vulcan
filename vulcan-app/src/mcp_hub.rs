@@ -620,6 +620,8 @@ struct PostArgs {
     _session: Option<String>,
     #[serde(default)]
     idempotency_key: Option<String>,
+    #[serde(default)]
+    not_before: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -694,6 +696,7 @@ impl PostArgs {
             refs: self.refs,
             attachments: self.attachments,
             idempotency_key: self.idempotency_key,
+            not_before: self.not_before,
         })
     }
 }
@@ -764,7 +767,8 @@ fn post_input_schema() -> Value {
             "refs": { "type": "array", "items": { "type": "string" }, "maxItems": 16, "description": "References such as `request:<id>`." },
             "attachments": { "type": "array", "items": { "type": "string" }, "maxItems": crate::hub::blobs::MAX_ATTACHMENTS, "description": "Files from `upload`, by `sha256:<hex>`." },
             "session": session_schema(),
-            "idempotency_key": { "type": "string", "maxLength": 128, "description": "Repeating a post with the same key and arguments returns the first post." }
+            "idempotency_key": { "type": "string", "maxLength": 128, "description": "Repeating a post with the same key and arguments returns the first post." },
+            "not_before": { "type": "string", "description": "Deliver later: an RFC 3339 time or a duration such as `2h` (at most 30 days). The post is written now and reaches inboxes, and wakes their owners, when due: a timer such as \"wake me in 2h about this thread\" (post to yourself, `session:<label>/<grant>`). Anything a person should track belongs in a task note with a reminder." }
         },
         "required": ["body"],
         "additionalProperties": false
@@ -1023,6 +1027,7 @@ fn post_output_schema() -> Value {
             "post": post_schema(),
             "thread": thread_schema(),
             "replayed": { "type": "boolean" },
+            "not_before": { "type": "string", "description": "When a delayed post will be delivered; until then its position is 0." },
             "unread": { "type": "integer" }
         },
         "required": ["post", "thread", "replayed", "unread"]

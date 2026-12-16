@@ -18,6 +18,7 @@ pub const TYPE_SUBSCRIPTION_REMOVED: &str = "dev.tionis.vulcan.hub.subscription.
 pub const TYPE_WIKI_CHANGED: &str = "dev.tionis.vulcan.hub.wiki.changed.v1";
 pub const TYPE_WEBHOOK_SET: &str = "dev.tionis.vulcan.hub.webhook.set.v1";
 pub const TYPE_WEBHOOK_REMOVED: &str = "dev.tionis.vulcan.hub.webhook.removed.v1";
+pub const TYPE_POST_SCHEDULED: &str = "dev.tionis.vulcan.hub.post.scheduled.v1";
 
 /// One stored record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -102,6 +103,9 @@ impl HubRecord {
             TYPE_WEBHOOK_REMOVED => HubEvent::WebhookRemoved(
                 serde_json::from_value(self.data.clone()).map_err(|_| parse("webhook"))?,
             ),
+            TYPE_POST_SCHEDULED => HubEvent::PostScheduled(
+                serde_json::from_value(self.data.clone()).map_err(|_| parse("scheduled post"))?,
+            ),
             _ => return Ok(None),
         }))
     }
@@ -124,6 +128,7 @@ pub enum HubEvent {
     WikiChanged(WikiChangedData),
     WebhookSet(WebhookData),
     WebhookRemoved(WebhookRemovedData),
+    PostScheduled(ScheduledPostData),
 }
 
 /// Who sent a post, stamped by the server.
@@ -336,6 +341,22 @@ pub struct WebhookCaller {
 pub struct WebhookRemovedData {
     pub id: String,
     pub owner: String,
+}
+
+/// A post written now and delivered at `due`: `records` are the records
+/// the post would have appended (its `post.created`, and a `grant.named`
+/// when the name was new), timed at `due`. Whoever finds it due first
+/// appends them unchanged; their ids make a second release a no-op.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScheduledPostData {
+    /// The id of the post it releases.
+    pub post: String,
+    /// RFC 3339 UTC.
+    pub due: String,
+    pub sender_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
+    pub records: Vec<HubRecord>,
 }
 
 #[cfg(test)]

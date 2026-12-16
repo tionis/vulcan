@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hub post scheduled",
+  "description": "Data of a `dev.tionis.vulcan.hub.post.scheduled.v1` record: a post written now to be delivered at `due`. `records` are the complete records the post appends when released (its `post.created`, and a `grant.named` when the sender's name was new), with their ids and `time` set to `due`. Whoever finds it due first appends them unchanged; a second release is ignored by record id. Until then the post is in no thread or inbox.",
+  "type": "object",
+  "required": [
+    "post",
+    "due",
+    "sender_key",
+    "records"
+  ],
+  "properties": {
+    "post": {
+      "type": "string",
+      "description": "The id of the `post.created` record in `records`."
+    },
+    "due": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "sender_key": {
+      "type": "string",
+      "description": "The sending grant's key, for idempotency."
+    },
+    "idempotency_key": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "records": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "type",
+          "time",
+          "data"
+        ],
+        "properties": {
+          "type": {
+            "enum": [
+              "dev.tionis.vulcan.hub.post.created.v1",
+              "dev.tionis.vulcan.hub.grant.named.v1"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "post": "01KCDQ2ZB7T4N8M5W3X9Y6V1R2",
+      "due": "2026-12-16T20:00:00.000Z",
+      "sender_key": "01KBX4A1B2C3D4E5F6G7H8J9K0",
+      "idempotency_key": "check-build",
+      "records": [
+        {
+          "specversion": "1.0",
+          "id": "01KCDQ2ZB7T4N8M5W3X9Y6V1R2",
+          "source": "vulcan-hub",
+          "type": "dev.tionis.vulcan.hub.post.created.v1",
+          "time": "2026-12-16T20:00:00.000Z",
+          "subject": "01KCDPZ4Q8R2S6T0V4W8X2Y6Z0",
+          "datacontenttype": "application/json",
+          "data": {
+            "thread": "01KCDPZ4Q8R2S6T0V4W8X2Y6Z0",
+            "kind": "message",
+            "body": "Check the build again."
+          }
+        }
+      ]
+    }
+  ]
+}

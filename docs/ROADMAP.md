@@ -9187,6 +9187,7 @@ Grimoire's *Agent Hub* note, sections "Local access" and "Wake triggers" (2026-1
 
 - [x] Remote hub for local clients: `[hub.remote]` (device-local) and `--remote`/`--token-env`/`--remote-vault`/`--local` on `vulcan hub topics|inbox|post|thread|subscribe|channel`; a local stdio `vulcan mcp` forwards its hub tools and unread count (HTTP listeners never forward); the remote stamps the sender, uploads go to its blob store; hub API `GET unread` and `dry_run` on `POST post`
 - [x] Leased agent webhooks: `subscribe` registers, renews and drops doorbells for the caller's feed (`hub.webhook.set.v1`/`removed.v1` records, 7-day default lease, at most 30 days and 4 per owner); `[hub.webhooks] allowed_hosts` (wildcard hosts must resolve to public addresses, pinned); `worker.hub-delivery` rings a signed, content-free `hub.doorbell.v1` with in-order retries and loop protection
+- [x] Delayed posts: `post` `not_before` (RFC 3339 time or duration, at most 30 days) writes a `hub.post.scheduled.v1` record holding the post's records, released unchanged by the first hub call that finds it due (deduplicated by record id); idempotency covers both states
 
 ## Capability tracks and connector appendices
 

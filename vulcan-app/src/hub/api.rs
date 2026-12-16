@@ -324,6 +324,8 @@ struct PostBody {
     /// Check the post and answer with what it would do, without posting.
     #[serde(default)]
     dry_run: bool,
+    #[serde(default)]
+    not_before: Option<String>,
 }
 
 impl PostBody {
@@ -348,6 +350,7 @@ impl PostBody {
             refs: self.refs,
             attachments: self.attachments,
             idempotency_key: self.idempotency_key,
+            not_before: self.not_before,
         })
     }
 }

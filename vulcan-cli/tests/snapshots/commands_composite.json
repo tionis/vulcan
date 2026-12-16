@@ -16330,6 +16330,17 @@
                 ]
               },
               {
+                "help": "Deliver later: an RFC 3339 time or a duration such as 2h (at most 30 days)",
+                "id": "not_before",
+                "long": "not-before",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "TIME|DURATION"
+                ]
+              },
+              {
                 "help": "Read the body from this file (`-` for standard input)",
                 "id": "file",
                 "long": "file",

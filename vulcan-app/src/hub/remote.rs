@@ -407,6 +407,7 @@ fn post_body(request: &PostRequest, dry_run: bool) -> Value {
         "refs": request.refs,
         "attachments": request.attachments,
         "idempotency_key": request.idempotency_key,
+        "not_before": request.not_before,
     });
     if dry_run {
         body["dry_run"] = json!(true);

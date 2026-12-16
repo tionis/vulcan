@@ -285,6 +285,7 @@ fn run_post(
         refs,
         attach,
         idempotency_key,
+        not_before,
         file,
         dry_run,
         body,
@@ -332,6 +333,7 @@ fn run_post(
         refs: refs.clone(),
         attachments,
         idempotency_key: idempotency_key.clone(),
+        not_before: not_before.clone(),
     };
     if *dry_run {
         let plan = client.check_post(&request).map_err(hub_error)?;
@@ -358,6 +360,25 @@ fn run_post(
     if cli.output == OutputFormat::Json {
         return print_json(&outcome);
     }
+    print_posted(&outcome);
+    Ok(())
+}
+
+fn print_posted(outcome: &vulcan_app::hub::PostOutcome) {
+    if let Some(due) = &outcome.not_before {
+        println!(
+            "{} {} for thread {} \"{}\", to be delivered at {due}",
+            if outcome.replayed {
+                "Already scheduled"
+            } else {
+                "Scheduled"
+            },
+            outcome.post.id,
+            outcome.thread.id,
+            outcome.thread.title,
+        );
+        return;
+    }
     println!(
         "{} {} in thread {} \"{}\" at position {}",
         if outcome.replayed {
@@ -370,7 +391,6 @@ fn run_post(
         outcome.thread.title,
         outcome.post.position
     );
-    Ok(())
 }
 
 fn read_attachments(paths: &[PathBuf]) -> Result<Vec<(&PathBuf, Vec<u8>)>, CliError> {

@@ -50,8 +50,8 @@ pub use subscriptions::{
 
 use index::{post_from_row, sql, thread_from_row};
 use record::{
-    GrantNamedData, HubRecord, PositionData, PostData, ThreadStart, TYPE_GRANT_NAMED,
-    TYPE_POSITION_SET, TYPE_POST_CREATED,
+    GrantNamedData, HubRecord, PositionData, PostData, ScheduledPostData, ThreadStart,
+    TYPE_GRANT_NAMED, TYPE_POSITION_SET, TYPE_POST_CREATED, TYPE_POST_SCHEDULED,
 };
 
 /// The largest post body, in bytes.
@@ -305,6 +305,9 @@ pub struct PostPlan {
     pub reaches_human: bool,
     /// The idempotency key matches an earlier post, which would be returned.
     pub replay: bool,
+    /// When a delayed post would be delivered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_before: Option<String>,
 }
 
 enum PreparedPost {
@@ -334,6 +337,11 @@ pub struct PostRequest {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
     pub idempotency_key: Option<String>,
+    /// Deliver at this time (RFC 3339) or after this long (`2h`, `30m`)
+    /// instead of now: the post is written now and reaches inboxes when
+    /// due. At most 30 days ahead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_before: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -427,6 +435,10 @@ pub struct PostOutcome {
     pub thread: ThreadView,
     /// Whether an earlier post with the same idempotency key was returned.
     pub replayed: bool,
+    /// When a delayed post will be delivered; until then it has no
+    /// position (0) and is in no inbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_before: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -558,7 +570,132 @@ impl Hub {
         let mut connection = self.index.connect()?;
         self.index
             .catch_up(&mut connection, self.store.as_ref(), now)?;
+        // Delayed posts that came due are released by whoever looks first;
+        // their records keep their ids, so a second release is ignored. A
+        // store this device may not write leaves them to another.
+        let due = index::due_scheduled(&connection, now)?;
+        if !due.is_empty() && self.store.append(&due).is_ok() {
+            self.index
+                .catch_up(&mut connection, self.store.as_ref(), now)?;
+        }
         Ok(connection)
+    }
+
+    /// Releases delayed posts that are due; every hub call does this too.
+    pub fn release_due(&self, now: jiff::Timestamp) -> Result<(), HubError> {
+        self.connection(now).map(drop)
+    }
+
+    /// Writes a post to be delivered at `due`: its records, timed at `due`,
+    /// inside one `post.scheduled` record.
+    fn schedule_post(
+        &self,
+        caller: &HubCaller,
+        request: &PostRequest,
+        due: jiff::Timestamp,
+        now: jiff::Timestamp,
+    ) -> Result<PostOutcome, HubError> {
+        let digest = request_digest(request);
+        if let Some(key) = &request.idempotency_key {
+            let connection = self.connection(now)?;
+            let earlier: Option<(String, Option<String>)> = connection
+                .query_row(
+                    "SELECT records, digest FROM scheduled s
+                     WHERE sender_key = ?1 AND idempotency_key = ?2
+                       AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.id = s.post_id)",
+                    params![caller.grant_key, key],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(sql)?;
+            if let Some((records, stored)) = earlier {
+                if stored.as_deref() != Some(digest.as_str()) {
+                    return Err(HubError::Conflict(format!(
+                        "idempotency_key `{key}` was already used with different arguments"
+                    )));
+                }
+                let records: Vec<HubRecord> = serde_json::from_str(&records)
+                    .map_err(|error| HubError::Index(error.to_string()))?;
+                let mut outcome = Self::scheduled_outcome(&connection, &records)?;
+                outcome.replayed = true;
+                return Ok(outcome);
+            }
+        }
+        let (mut records, post_id) = match self.prepare_post(caller, request, now)? {
+            // Its key names a post already delivered: that post is the answer.
+            PreparedPost::Replay(outcome) => return Ok(*outcome),
+            PreparedPost::New {
+                records, post_id, ..
+            } => (records, post_id),
+        };
+        for record in &mut records {
+            record.time = format_time(due);
+        }
+        let connection = self.connection(now)?;
+        let outcome = Self::scheduled_outcome(&connection, &records)?;
+        drop(connection);
+        let scheduled = HubRecord::new(
+            TYPE_POST_SCHEDULED,
+            None,
+            &ScheduledPostData {
+                post: post_id,
+                due: format_time(due),
+                sender_key: caller.grant_key.clone(),
+                idempotency_key: request.idempotency_key.clone(),
+                records,
+            },
+            now,
+        )?;
+        self.append(&[scheduled], now)?;
+        Ok(outcome)
+    }
+
+    /// What a delayed post will be, from its records.
+    fn scheduled_outcome(
+        connection: &Connection,
+        records: &[HubRecord],
+    ) -> Result<PostOutcome, HubError> {
+        let record = records
+            .iter()
+            .find(|record| record.kind == TYPE_POST_CREATED)
+            .ok_or_else(|| HubError::Index("a scheduled post without its post".to_string()))?;
+        let data: PostData = serde_json::from_value(record.data.clone())
+            .map_err(|error| HubError::Index(error.to_string()))?;
+        let thread = match &data.start {
+            Some(start) => ThreadView {
+                id: data.thread.clone(),
+                topic: start.topic.clone(),
+                title: start.title.clone(),
+                started_for: start.to.to_string(),
+                state: "open".to_string(),
+                posts: 0,
+                participants: data.participants.clone(),
+                created_at: record.time.clone(),
+                updated_at: record.time.clone(),
+                last_position: 0,
+            },
+            None => Self::thread_view(connection, &data.thread)?,
+        };
+        Ok(PostOutcome {
+            post: PostView {
+                id: record.id.clone(),
+                position: 0,
+                thread: data.thread,
+                sender: SenderView::from(&data.sender),
+                kind: data.kind,
+                body: data.body,
+                expects_reply: data.expects_reply,
+                priority: data.priority,
+                reply_to: data.reply_to,
+                resolve: data.resolve,
+                refs: data.refs,
+                attachments: data.attachments,
+                time: record.time.clone(),
+            },
+            thread,
+            replayed: false,
+            not_before: Some(record.time.clone()),
+        })
     }
 
     /// Drops the index and replays the stream.
@@ -611,6 +748,9 @@ impl Hub {
         request: &PostRequest,
         now: jiff::Timestamp,
     ) -> Result<PostOutcome, HubError> {
+        if let Some(due) = not_before(request, now)? {
+            return self.schedule_post(caller, request, due, now);
+        }
         match self.prepare_post(caller, request, now)? {
             PreparedPost::Replay(outcome) => Ok(*outcome),
             PreparedPost::New {
@@ -627,6 +767,7 @@ impl Hub {
                     post: post.into(),
                     thread,
                     replayed: false,
+                    not_before: None,
                 })
             }
         }
@@ -647,6 +788,7 @@ impl Hub {
                 participants: outcome.thread.participants,
                 reaches_human: false,
                 replay: true,
+                not_before: None,
             },
             PreparedPost::New {
                 thread_id, data, ..
@@ -657,6 +799,7 @@ impl Hub {
                 participants: data.participants,
                 reaches_human: data.reaches_human,
                 replay: false,
+                not_before: not_before(request, now)?.map(format_time),
             },
         })
     }
@@ -697,6 +840,7 @@ impl Hub {
                     post: post.into(),
                     thread,
                     replayed: true,
+                    not_before: None,
                 })));
             }
         }
@@ -1665,6 +1809,44 @@ fn validate_post(request: &PostRequest) -> Result<(), HubError> {
         }
     }
     Ok(())
+}
+
+/// The longest a post may be delayed.
+pub const MAX_POST_DELAY_DAYS: i64 = 30;
+
+/// When a delayed post is due: `None` to post now (no `not_before`, or a
+/// time that has passed).
+fn not_before(
+    request: &PostRequest,
+    now: jiff::Timestamp,
+) -> Result<Option<jiff::Timestamp>, HubError> {
+    let Some(text) = request.not_before.as_deref().map(str::trim) else {
+        return Ok(None);
+    };
+    let due = if let Ok(time) = text.parse::<jiff::Timestamp>() {
+        time
+    } else {
+        let millis = vulcan_core::expression::functions::parse_duration_string(text)
+            .filter(|millis| *millis >= 0)
+            .ok_or_else(|| {
+                HubError::argument(
+                    "not_before",
+                    format!("`{text}` is neither an RFC 3339 time nor a duration such as 2h"),
+                )
+            })?;
+        now.saturating_add(jiff::SignedDuration::from_millis(millis))
+            .map_err(|error| HubError::argument("not_before", error.to_string()))?
+    };
+    let latest = now
+        .saturating_add(jiff::SignedDuration::from_hours(MAX_POST_DELAY_DAYS * 24))
+        .map_err(|error| HubError::Internal(error.to_string()))?;
+    if due > latest {
+        return Err(HubError::argument(
+            "not_before",
+            format!("a post may be delayed at most {MAX_POST_DELAY_DAYS} days; use a task note with a reminder"),
+        ));
+    }
+    Ok((due > now).then_some(due))
 }
 
 fn request_digest(request: &PostRequest) -> String {

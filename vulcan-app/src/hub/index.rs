@@ -16,7 +16,7 @@ use super::record::{
 use super::store::HubStreamStore;
 use super::HubError;
 
-pub(crate) const SCHEMA_VERSION: i64 = 4;
+pub(crate) const SCHEMA_VERSION: i64 = 5;
 const CATCH_UP_BATCH: usize = 500;
 /// A session's read position is forgotten after this long without a move.
 pub const SESSION_POSITION_RETENTION: jiff::SignedDuration =
@@ -123,6 +123,15 @@ CREATE TABLE IF NOT EXISTS webhooks (
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS webhooks_owner ON webhooks (owner);
+CREATE TABLE IF NOT EXISTS scheduled (
+    post_id TEXT PRIMARY KEY,
+    due TEXT NOT NULL,
+    sender_key TEXT NOT NULL,
+    idempotency_key TEXT,
+    digest TEXT,
+    records TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS scheduled_due ON scheduled (due);
 ";
 
 const TABLES: &[&str] = &[
@@ -138,6 +147,7 @@ const TABLES: &[&str] = &[
     "subscription_terms",
     "events",
     "webhooks",
+    "scheduled",
     "event_matches",
 ];
 
@@ -287,6 +297,32 @@ impl HubIndex {
     }
 }
 
+/// The records of scheduled posts that are due and not yet released.
+pub(crate) fn due_scheduled(
+    connection: &Connection,
+    now: jiff::Timestamp,
+) -> Result<Vec<HubRecord>, HubError> {
+    let mut statement = connection
+        .prepare(
+            "SELECT s.records FROM scheduled s
+             WHERE s.due <= ?1 AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.id = s.post_id)
+             ORDER BY s.due, s.post_id LIMIT 100",
+        )
+        .map_err(sql)?;
+    let rows = statement
+        .query_map([super::record::format_time(now)], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(sql)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(sql)?;
+    Ok(rows
+        .iter()
+        .filter_map(|records| serde_json::from_str::<Vec<HubRecord>>(records).ok())
+        .flatten()
+        .collect())
+}
+
 /// Empties the index by recreating its tables, so a rebuild also repairs a
 /// table whose shape is out of date.
 fn clear(connection: &Connection) -> Result<(), HubError> {
@@ -412,6 +448,7 @@ fn fold(transaction: &Transaction<'_>, sequence: u64, record: &HubRecord) -> Res
         Some(HubEvent::WebhookSet(webhook)) => {
             fold_webhook(transaction, sequence, record, &webhook)
         }
+        Some(HubEvent::PostScheduled(scheduled)) => fold_scheduled(transaction, &scheduled),
         Some(HubEvent::WebhookRemoved(removed)) => {
             transaction
                 .execute(
@@ -423,6 +460,35 @@ fn fold(transaction: &Transaction<'_>, sequence: u64, record: &HubRecord) -> Res
         }
         None => Ok(()),
     }
+}
+
+fn fold_scheduled(
+    transaction: &Transaction<'_>,
+    scheduled: &super::record::ScheduledPostData,
+) -> Result<(), HubError> {
+    let records = serde_json::to_string(&scheduled.records)
+        .map_err(|error| HubError::Internal(error.to_string()))?;
+    let digest = scheduled
+        .records
+        .iter()
+        .find(|inner| inner.id == scheduled.post)
+        .and_then(|inner| inner.data["request_digest"].as_str().map(str::to_string));
+    transaction
+        .execute(
+            "INSERT OR IGNORE INTO scheduled
+                (post_id, due, sender_key, idempotency_key, digest, records)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                scheduled.post,
+                scheduled.due,
+                scheduled.sender_key,
+                scheduled.idempotency_key,
+                digest,
+                records
+            ],
+        )
+        .map_err(sql)?;
+    Ok(())
 }
 
 fn fold_webhook(

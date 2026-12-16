@@ -276,6 +276,21 @@ with `{vault, human, position, kind, event}`); `ntfy` sends the sender and threa
 title, the body, and the post's priority. The vault registration's profile must allow network
 access to the URL. Restart the daemon after changing webhooks.
 
+### Delayed posts
+
+`post` with `not_before` (an RFC 3339 time or a duration such as `2h`, at most 30 days) writes the
+post now and delivers it when due, so an agent can set itself a timer by posting to its own
+session:
+
+```sh
+vulcan hub post --session dispatcher --to session:dispatcher/<grant> --not-before 2h \
+  "Check whether the deploy finished."
+```
+
+Until then it is in no inbox; once due, the next hub call releases it (the daemon's delivery
+workers check every few seconds) and it wakes its recipients like any post. Use a task note with
+a reminder for what a person should track.
+
 ### Waking agents with a doorbell
 
 An agent that sleeps between tasks can have the hub ring a URL when something reaches its inbox,

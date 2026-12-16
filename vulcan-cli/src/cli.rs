@@ -6434,6 +6434,12 @@ pub enum HubCommand {
         idempotency_key: Option<String>,
         #[arg(
             long,
+            value_name = "TIME|DURATION",
+            help = "Deliver later: an RFC 3339 time or a duration such as 2h (at most 30 days)"
+        )]
+        not_before: Option<String>,
+        #[arg(
+            long,
             conflicts_with = "body",
             help = "Read the body from this file (`-` for standard input)"
         )]
