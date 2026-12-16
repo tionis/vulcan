@@ -416,7 +416,9 @@ Errors use LSP `ResponseError` with `data: { kind, detail }`, reusing the compan
   client as handling `window/showDocument` although it does not advertise it, as Helix does),
   `liveSessions` (start live sessions on bound notes as they open; unset follows the vault's
   `editor.live_sessions`, default on), and `liveEdits: "checked"` (the client promises to answer
-  `applied: false` to an edit for a buffer version it has moved past; see "Live sessions").
+  `applied: false` to an edit for a buffer version it has moved past; see "Live sessions"), and
+  `liveTypingPauseMs` (how long typing must pause before others' edits are merged into a live
+  buffer; default 300).
 - **Command arguments for editors without a plugin layer.** A command's document argument (`path`,
   `from`) may be a file URI, a vault path, or a filesystem path (absolute, `~/`, or relative to the
   vault root), and a position may be given as 1-based `lineNumber` and `columnNumber` (characters)

@@ -40,7 +40,7 @@ const TICK: Duration = Duration::from_millis(100);
 /// into it: an edit and a keystroke crossing costs a refused edit (and an
 /// error message in Helix), or, in a client that applies edits without
 /// checking versions (yegappan/lsp), text in the wrong place.
-const TYPING_PAUSE: Duration = Duration::from_millis(300);
+pub(crate) const TYPING_PAUSE: Duration = Duration::from_millis(300);
 /// How long an unconfirmed edit waits for the buffer to show it.
 const CONFIRM_WAIT: Duration = Duration::from_secs(2);
 /// How long the client may take to answer an edit; an unanswered one
@@ -86,6 +86,7 @@ pub(crate) struct LiveHost {
     client: Arc<ClientChannel>,
     encoding: PositionEncoding,
     trust: EditTrust,
+    typing_pause: Duration,
     /// Whether sessions start when bound notes are opened.
     pub(crate) automatic: bool,
     /// Whether the client can apply versioned edits at all.
@@ -102,6 +103,7 @@ impl LiveHost {
         client: Arc<ClientChannel>,
         encoding: PositionEncoding,
         trust: EditTrust,
+        typing_pause: Duration,
         automatic: bool,
         supported: bool,
     ) -> Self {
@@ -111,6 +113,7 @@ impl LiveHost {
             client,
             encoding,
             trust,
+            typing_pause,
             automatic,
             supported,
             sessions: HashMap::new(),
@@ -163,6 +166,7 @@ impl LiveHost {
             client: Arc::clone(&self.client),
             encoding: self.encoding,
             trust: self.trust,
+            typing_pause: self.typing_pause,
             inbox: receiver,
             stop: stop.clone(),
             version,
@@ -285,6 +289,8 @@ struct Session {
     client: Arc<ClientChannel>,
     encoding: PositionEncoding,
     trust: EditTrust,
+    /// How long typing must pause before others' edits are merged.
+    typing_pause: Duration,
     inbox: Receiver<Inbox>,
     stop: LiveStop,
     /// The buffer as last reported.
@@ -445,7 +451,7 @@ impl Session {
             if let Some(update) = live.sync(&body)? {
                 // Others' edits wait for a pause in typing; the next tick
                 // finds them again (the buffer still differs from them).
-                if update.received && self.typed.elapsed() >= TYPING_PAUSE {
+                if update.received && self.typed.elapsed() >= self.typing_pause {
                     self.apply(&mut live, &head, &update.text, &mut pending, &mut refusals);
                 }
             }

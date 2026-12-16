@@ -518,10 +518,11 @@ fn sessions_can_be_turned_off_and_started_or_stopped_by_command() {
 
 #[test]
 fn remote_edits_wait_for_a_pause_in_typing() {
-    // The keystrokes come 100 ms apart, well inside the server's 300 ms
-    // pause, but a loaded runner can stall the test long enough that a gap
-    // exceeds the pause; the server then rightly applies the edit. Such a
-    // run proves nothing either way, so it is tried again.
+    // The keystrokes come 100 ms apart, well inside the 1.5 s pause the
+    // client asks for (the default 300 ms is too close to how long a loaded
+    // macOS runner takes to get the first keystroke to the HedgeDoc server).
+    // Should a gap still come near the pause, the server would rightly apply
+    // the edit; such a run proves nothing either way, so it is tried again.
     for _ in 0..3 {
         if typing_pause_attempt() {
             return;
@@ -533,12 +534,12 @@ fn remote_edits_wait_for_a_pause_in_typing() {
 /// Runs the typing scenario once. Returns false, without judging the run,
 /// when a gap between keystrokes came close to the server's typing pause.
 fn typing_pause_attempt() -> bool {
-    const MAX_GAP: Duration = Duration::from_millis(250);
+    const MAX_GAP: Duration = Duration::from_millis(1_200);
     let vault = vault("a\n", "a\n");
     let mut client = Client::start(
         &vault.root,
         Edits::Checked,
-        &json!({ "liveEdits": "checked" }),
+        &json!({ "liveEdits": "checked", "liveTypingPauseMs": 1_500 }),
     );
     client.open("Plan.md");
     client.until("the live status", |client| {
@@ -584,6 +585,15 @@ fn typing_pause_attempt() -> bool {
     if stalled {
         client.shutdown();
         return false;
+    }
+    // The pause the client asked for holds, not the default 300 ms.
+    let typing_stopped = last_key.expect("keys were typed");
+    client.pump(Duration::from_millis(600).saturating_sub(typing_stopped.elapsed()));
+    if typing_stopped.elapsed() < MAX_GAP {
+        assert!(
+            !client.text("Plan.md").contains("theirs"),
+            "the edit waited for liveTypingPauseMs, not the default pause"
+        );
     }
     client.until("the edit after the pause", |client| {
         client.text("Plan.md") == format!("{FRONT}{typed}theirs\n")

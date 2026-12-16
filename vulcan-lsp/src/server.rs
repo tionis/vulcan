@@ -124,6 +124,10 @@ struct InitializationOptions {
     /// requests checked against a hash of the buffer (vulcan.vim).
     #[serde(default)]
     live_edits: Option<String>,
+    /// How long typing must pause before others' edits are merged into a
+    /// live buffer, in milliseconds (default 300).
+    #[serde(default)]
+    live_typing_pause_ms: Option<u64>,
 }
 
 /// Serve LSP over stdin and stdout until the client exits.
@@ -189,6 +193,9 @@ pub fn run(connection: &Connection, options: &LspOptions) -> Result<(), LspError
             Some("request") => EditTrust::Request,
             _ => EditTrust::Unchecked,
         },
+        typing_pause: initialization
+            .live_typing_pause_ms
+            .map_or(crate::live::TYPING_PAUSE, Duration::from_millis),
     };
     let mut server = Server::start(connection, session, initialization.watcher, client, live);
     server.dataview_js = initialization.dataview_js;
@@ -461,6 +468,7 @@ struct LiveSettings {
     permissions: Option<String>,
     automatic: bool,
     trust: EditTrust,
+    typing_pause: Duration,
 }
 
 struct Server<'c> {
@@ -582,6 +590,7 @@ impl<'c> Server<'c> {
             Arc::clone(&channel),
             session.encoding(),
             live.trust,
+            live.typing_pause,
             live.automatic,
             client.edits.versioned_edits,
         );
