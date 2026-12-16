@@ -1,0 +1,213 @@
+# Web app
+
+Status: target design, 2026-12-17. Replaces the page at `<endpoint>/hub` (`hub_web.html`, a
+single hand-written page) with one web application that is both the vault's wiki and its agent
+hub, and updates live. It realizes roadmap Phases 13, 14 and 16 in a new order (§9) and settles
+what they left open. Eric's decisions of 2026-12-17 are marked **Decided**; choices this spec
+makes in their light are marked **Vulcan decision** with the reason.
+
+## 1. What it is
+
+A person opens one address and gets their vault as a wiki (rendered notes, search, backlinks,
+graph, tags, properties) and the hub (inbox, threads, questions, scheduled posts, subscriptions,
+and for operators the request log, connections and webhooks), all in one shell. Whatever
+changes, a note edited in Obsidian, a post from an agent, a sync that lands, appears without a
+reload. Later milestones add editing with several people and agents in the same note at once,
+and a public read mode.
+
+**Principles:**
+
+- **The vault stays canonical.** The app reads through the same services as the CLI and the MCP
+  tools and writes through the same workflows; it keeps no data of its own. Live co-editing
+  state (§6) is a transient layer flushed to the `.md` file, never a second store.
+- **One renderer.** Note HTML comes from the shared render pipeline (`vulcan-core::html`,
+  `vulcan-app::site`) used by `note get --mode html` and `vulcan site build`, so a note looks
+  the same in the app, the static site and the CLI.
+- **Same authority as everywhere else.** A signed-in person acts under a permission profile, as
+  an MCP connection does; the app adds no second authorization model.
+- **Works on the existing listener.** The app is served by the named MCP listener that already
+  terminates IndieAuth sign-in behind the HTTPS proxy, next to `/mcp`, `/events` and the hub API.
+
+## 2. Stack
+
+**Decided:** a TypeScript single-page app, compiled into the `vulcan` binary.
+
+**Vulcan decision:**
+
+- **Svelte 5 with Vite.** Small bundles and fine-grained reactivity suit a UI that is mostly
+  live lists and documents; no virtual DOM to reconcile on every event. Solid would do as well;
+  React's runtime and ecosystem weight buy nothing here.
+- **CodeMirror 6** for every editor and source view (the note editor, the hub's compose and
+  reply boxes, raw-source views); the Yjs binding of §6 targets it.
+- **Graph:** a canvas force layout over the graph JSON the static site already emits
+  (`assets/graph.json` shape), so the site and the app read one schema.
+- **Source:** `web/` at the repository root (`package.json`, `src/`, `vite.config.ts`), its own
+  lint, type check (`svelte-check`) and unit tests (Vitest).
+- **Embedding:** `vulcan-daemon` embeds `web/dist/` at compile time. When `web/dist/` is missing,
+  the build embeds a one-page notice saying the app was not built, so `cargo build`,
+  `cargo test` and `cargo clippy` keep working without Node. CI builds `web/` before the Rust
+  jobs that package or test the served app, and every release builds it.
+- **Pinned toolchain:** Node and the package manager are pinned (`web/package.json`
+  `packageManager`, `.node-version`); the lockfile is committed; no network access at runtime.
+
+## 3. Serving and addresses
+
+Under the listener's endpoint (`<endpoint>`, e.g. `https://grimoire.example/mcp`):
+
+| Path | What |
+|---|---|
+| `<endpoint>/app/` and below | The app's static files; any other path below it serves `index.html` (client routing) |
+| `<endpoint>/app/api/…` | The wiki API (§4) |
+| `<endpoint>/hub/api/…` | The hub API, unchanged (programs and service tokens use it) |
+| `<endpoint>/app/live` | The live stream (§5) |
+| `<endpoint>/hub` | Redirects to `<endpoint>/app/hub` |
+| `<endpoint>/hub/login`, `/hub/logout` | Kept; the app's sign-in and sign-out use them |
+
+Client routes carry the vault, so a link names what it shows on a remote serving several:
+`/app/<vault>/` (home note), `/app/<vault>/n/<note path>`, `/app/<vault>/search?q=`,
+`/app/<vault>/graph`, `/app/<vault>/tags/<tag>`, `/app/<vault>/hub/…`.
+
+- **Session:** the hub's web session (IndieAuth sign-in, 12-hour `HttpOnly`, `SameSite=Strict`
+  cookie) is widened in scope from `<endpoint>/hub` to `<endpoint>`, and named
+  `vulcan_web_session`. A change is a JSON `POST` whose `Origin`, when sent, is the listener's.
+- **Content security policy:** `script-src 'self'`, `style-src 'self'`, `connect-src 'self'`,
+  `img-src 'self' data:`, no framing. Assets are hashed by Vite and served immutable; `index.html`
+  is never cached.
+- **Bearer tokens** (OAuth grants, service tokens) are accepted on the APIs and the live stream
+  too, acting as their grant, so programs can use what the app uses.
+
+## 4. People and authority
+
+**Decided:** sign-in stays IndieAuth; Phase 17 is not a prerequisite.
+
+**Vulcan decision:**
+
+- People are the vault's `[hub.humans.<name>]` entries, whose `me` is their IndieAuth identity
+  (unchanged; the table keeps its name so existing configs stay valid).
+- `[hub.humans.<name>] profile = "<permission profile>"` bounds what that person reads and
+  writes through the app. It is capped by the named remote's ceiling profile, like an OAuth
+  grant. Unset, the remote's default profile applies: the same authority that person gets by
+  approving an OAuth grant for themselves, so the app gives nobody more than they could already
+  obtain.
+- Operators (`[hub.roles] operator`) additionally see the admin views (§7).
+- Every read goes through the profile's read paths: a note outside them is absent from the
+  tree, search, backlinks, graph and rendered embeds alike, and transclusions of it render as
+  unavailable, exactly as for an MCP connection.
+
+## 5. Live updates
+
+**Vulcan decision:** one server-sent event stream per open tab carries everything that changes;
+the browser sends changes with ordinary JSON requests. SSE needs nothing the listener lacks (it
+already streams `/events`), survives proxies, and reconnects with `Last-Event-ID`. WebSocket
+arrives with co-editing (§6), whose sync protocol is bidirectional and binary.
+
+`GET <endpoint>/app/live?vault=<id>` (`text/event-stream`), events as JSON:
+
+- `vault.changed`: `{paths: [{path, change, from?}], generation}`, sent after the index has taken
+  the change in (the vault's post-scan observation event), so a refetch sees the new state. Paths
+  outside the caller's read paths are left out.
+- `hub.event`: a hub feed event, as in the push feed (`GET feed`), for the signed-in person.
+- `hub.unread`: `{unread}` when it changes.
+- `sync.status`: the vault's sync state (idle, syncing, error, paused) when it changes.
+- `presence` (§6): who has which note open, once co-editing exists.
+- A comment line every 15 seconds keeps proxies from closing the stream.
+
+The client keeps a cache of what it fetched (notes, lists, threads) and refetches or patches the
+affected entries on each event; nothing on screen polls. On reconnect it resumes from its last
+event id; when the server can no longer resume (the id is older than its buffer, or the daemon
+restarted), it sends `reset`, and the client refetches what is on screen.
+
+## 6. Co-editing (milestone 2)
+
+**Decided:** Yjs, with `yrs` on the server.
+
+**Vulcan decision:**
+
+- One Yjs document per note being edited, held by the daemon while anyone has the note open,
+  seeded from the file's text. Clients join over `WS <endpoint>/app/collab?vault=<id>&path=<note>`
+  speaking the y-websocket sync and awareness protocol; awareness carries cursors, selections and
+  each person's name and colour.
+- **Flush:** the document is written to the `.md` file through the ordinary note-write workflow
+  (permission check, rescan, plugins, optional auto-commit) a short quiet period after the last
+  change, and when the last editor leaves. Auto-commit batching treats it like any write.
+- **Outside changes:** a change to the file from elsewhere (Obsidian, sync, an agent's
+  `note_patch`) while the note is open is applied to the Yjs document as a minimal diff, so open
+  editors see it at once and nobody's edits are lost. The daemon's Yjs document is a
+  `LiveDocument` (`vulcan-app::integrations::live`), the interface HedgeDoc live sessions
+  implement, so `LiveText`'s three-way merge keeps file and document converging; the note is
+  claimed in `integrations::sessions` like a HedgeDoc share, so a note shared to HedgeDoc is
+  read-only in the app while that share lasts, and vice versa.
+- **Agents in the room:** an agent's note write to an open note goes through the same path, so
+  people watching see it arrive as an edit.
+- **Crash recovery:** the Yjs update log of an open document is kept in device-local state, never
+  synced, and discarded after a successful flush.
+- Replaces the Automerge plan of roadmap 14.1 and 16.5. rpg-engine's Automerge documents are a
+  different system and stay so; nothing crosses between them.
+
+## 7. Views
+
+**Milestone 1 (read and hub):**
+
+- **Shell:** vault switcher (on a remote serving several), folder tree, search box with
+  instant results, the hub's unread count, sign-in state, light and dark themes following the
+  system, keyboard navigation (`/` search, `g` then a letter to jump).
+- **Note:** rendered note (callouts, embeds, math, Mermaid, code highlighting, Dataview and
+  Bases results as the renderer produces them), properties panel, outline, backlinks and
+  outgoing links, local graph, hover previews of links, the note's recent history.
+- **Search:** full-text and, where configured, hybrid search, with snippets and filters (path,
+  tag, property).
+- **Graph:** the global graph, filterable, clicking through to notes.
+- **Tags and properties:** browse by tag and by property value.
+- **Hub:** everything today's page does (inbox, open questions, threads with reply and resolve,
+  compose, scheduled posts with send-after and cancel, subscriptions), rebuilt in the shell and
+  fed by the live stream instead of polling; posts link the notes and requests they cite.
+- **Operators:** the request log, connections (rename, revoke), webhooks with delivery state,
+  and the vault's sync and index state.
+
+**Milestone 2 (write):** the note editor with co-editing (§6) and a live preview, wikilink and
+tag completion from `vulcan-app::editor::completion`, a properties form, create, move and delete
+with link-rewrite and broken-link previews, history and diff, inbox capture.
+
+**Milestone 3 (wiki mode and admin):** public read mode with an explicit public profile, theming
+(per-vault tokens, logo, header and footer), server-rendered first paint for links shared outside,
+daemon administration (vaults, tokens, health).
+
+## 8. API
+
+The wiki API returns what the CLI's `--output json` returns for the same request, as the hub API
+returns MCP results; errors are `{"error": {"code", "message"}}` with an HTTP status.
+Milestone 1:
+
+- `GET app/api/me`: person, vaults they may open, operator flag, the app's build version.
+- `GET app/api/<vault>/tree?folder=`: folders and notes, one level.
+- `GET app/api/<vault>/note?path=`: rendered HTML, properties, outline, links, backlinks, the
+  content hash.
+- `GET app/api/<vault>/preview?path=&heading=`: a short rendered excerpt for hover previews.
+- `GET app/api/<vault>/search?q=&mode=&limit=&cursor=`
+- `GET app/api/<vault>/graph?around=&depth=`: the graph schema of `assets/graph.json`.
+- `GET app/api/<vault>/tags`, `GET app/api/<vault>/properties?key=`
+- `GET app/api/<vault>/history?path=`
+- `GET app/api/<vault>/files/<path>`: an attachment, with its media type.
+
+Handlers are thin adapters over `vulcan-app` services, running on the blocking pool like the hub
+API; anything reusable lands in `vulcan-app`, not in `vulcan-daemon`.
+
+## 9. Roadmap mapping and milestones
+
+| Milestone | Delivers | Replaces in the roadmap |
+|---|---|---|
+| 1 | `web/` app, build and embedding, shell, wiki reading views, hub views, live stream, people's profiles | 13.1, 13.3, the hub page of 9.45 |
+| 2 | Co-editing with Yjs, editor, note management, history and diff | 14.1–14.4, 16.5 |
+| 3 | Public read mode, theming, admin | 13.2, 16.1–16.4 |
+
+The current page stays until milestone 1 reaches parity with it, then is removed together with
+`hub_web.html`.
+
+## 10. Testing
+
+- **Rust:** the API and live stream through the HTTP driver with a signed-in person, including
+  read-path filtering of every endpoint and of `vault.changed`; the embedded-assets fallback.
+- **Web:** Vitest for stores and the live-event cache; component tests for the views.
+- **End to end:** Playwright against a daemon over a fixture vault: sign in through a test
+  IndieAuth issuer, open a note, edit the file on disk and see the page change, post from an
+  agent token and see it arrive. Runs in CI; not part of `cargo test`.

@@ -6923,14 +6923,31 @@ Use this subphase only when an entire SilverBullet space should behave as a file
 
 **Goal:** A web interface for managing the daemon, browsing vaults, and monitoring sync. Read-only initially, leveraging the existing JSON API and the shared rendering/site contracts established in Phase 9.20.
 
-**Depends on:** Phase 10 (daemon REST API), Phase 9.20 (shared note renderer, route/search/graph asset contracts), and Phase 17.1–17.3 for auth-respecting browse surfaces.
+**Contract:** `docs/specs/web-app.md`. **Decided 2026-12-17 (Eric):** Phases 13, 14 and 16 are delivered as one web app, the vault's wiki and its agent hub in one shell, updating live, in three milestones (spec §9): (1) reading and the hub, (2) writing with co-editing, (3) public wiki mode, theming and admin. The stack is an embedded TypeScript single-page app (Svelte 5, Vite, CodeMirror 6); sign-in stays IndieAuth with per-person permission profiles, so Phase 17 is no longer a prerequisite; co-editing uses Yjs (`yrs`), not Automerge. This reverses the 2026-11-17 scope critique's advice to defer the wiki front end.
+
+**Depends on:** Phase 10 (daemon REST API), Phase 9.20 (shared note renderer, route/search/graph asset contracts), and the agent hub's web session (9.45).
+
+### 13.0 Web app milestone 1: reading and the hub
+
+- [ ] `web/` app (Svelte 5, Vite, TypeScript, Vitest, `svelte-check`), pinned Node and lockfile; CI builds and tests it
+- [ ] Embedded in `vulcan-daemon` from `web/dist/`, with a not-built notice when absent so Cargo works without Node; served at `<endpoint>/app/` with client routing, hashed immutable assets and a strict CSP
+- [ ] Web session widened to the endpoint (`vulcan_web_session`); `<endpoint>/hub` redirects into the app
+- [ ] `[hub.humans.<name>] profile`, capped by the remote's ceiling and defaulting to its default profile; every app read filtered by the profile's read paths
+- [ ] Wiki API (`app/api/<vault>/tree|note|preview|search|graph|tags|properties|history|files`) as thin adapters over `vulcan-app` services
+- [ ] Live stream `app/live` (SSE): `vault.changed` after the index takes a change in, hub feed events, unread count, sync status; resumable by event id, `reset` otherwise
+- [ ] Shell: vault switcher, folder tree, instant search, themes, keyboard navigation, unread count
+- [ ] Note view: rendered note, properties, outline, backlinks and links, local graph, hover previews, history
+- [ ] Search, global graph, tag and property browsers
+- [ ] Hub views at parity with the old page (inbox, questions, threads, compose and reply with send-after, scheduled posts, subscriptions; operators: requests, connections, webhooks), fed by the live stream
+- [ ] Playwright end-to-end suite in CI (sign-in through a test issuer, live note change, agent post arriving)
+- [ ] Remove `hub_web.html` once the app reaches parity
 
 ### 13.1 Architecture
 
 - [ ] Served by the daemon itself at a configurable path (e.g., `GET /ui/...`)
 - [ ] Static SPA assets embedded in the binary at compile time (e.g., `rust-embed` or `include_dir`)
-- [ ] Alternatively: separate frontend repo that builds to static files, daemon serves them
-- [ ] Framework choice: lightweight (Svelte, Solid, or vanilla + htmx) — TBD at implementation time
+- [-] Alternatively: separate frontend repo that builds to static files, daemon serves them (not chosen: the app lives in `web/` in this repository)
+- [x] Framework choice: Svelte 5 with Vite and TypeScript, embedded in the binary (decided 2026-12-17; `docs/specs/web-app.md` §2)
 - [ ] Auth: multi-user login page (username/password or limited API credential), browser sessions via secure cookie or bearer token. Uses Phase 17 identity and capability resolution. All API calls and rendered views respect the caller's resolved grants and canonical policy ceilings.
 
 ### 13.2 Admin panel
@@ -6961,7 +6978,9 @@ Use this subphase only when an entire SilverBullet space should behave as a file
 
 ### 14.1 Note editor
 
-**Automerge for live editing sessions.** Use `automerge` (Rust-native CRDT library) for real-time collaborative editing and ephemeral editing sessions. Automerge is scoped to the WebUI editing layer — it does **not** replace git as the versioning backend. The on-disk `.md` files remain the vault source of truth.
+> **Decided 2026-12-17:** co-editing uses Yjs (`yrs` on the server, the y-codemirror binding in the browser) instead of Automerge, for its mature CodeMirror binding, awareness (cursors, presence) and undo; the design below otherwise stands with Yjs in place of Automerge (`docs/specs/web-app.md` §6). The daemon's Yjs document is a `LiveDocument`, so outside writes to an open note reach editors through the same three-way merge HedgeDoc live sessions use.
+
+**Automerge for live editing sessions (superseded by Yjs, see above).** Use `automerge` (Rust-native CRDT library) for real-time collaborative editing and ephemeral editing sessions. Automerge is scoped to the WebUI editing layer — it does **not** replace git as the versioning backend. The on-disk `.md` files remain the vault source of truth.
 
 **Architecture:**
 - The editor surface (CodeMirror or ProseMirror) binds to an Automerge text type for the duration of an editing session
@@ -7341,6 +7360,8 @@ Decided 2026-12-08: as close to realtime as possible; the device that runs the b
 **Goal:** A polished, public-facing wiki served from an Obsidian vault. Read-optimized with optional auth for editing. Supports real-time collaborative editing via Automerge CRDTs.
 
 **Depends on:** Phase 13 (WebUI browse), Phase 14 (WebUI write, Automerge editing sessions), and Phase 9.20 (public-rendering, theming, routing, and SEO groundwork).
+
+**Yjs, not Automerge (decided 2026-12-17):** read Automerge below as Yjs; live collaboration is milestone 2 of the web app (`docs/specs/web-app.md` §6, §9), with the sync protocol over `WS <endpoint>/app/collab`. Phase 16's public read mode, theming and access presets are milestone 3.
 
 **Automerge in Phase 16:** Phase 14 introduces Automerge for ephemeral single-user editing sessions. Phase 16 extends this to multi-user real-time collaboration by adding the Automerge sync protocol over WebSockets. The on-disk `.md` files and git remain the canonical store and versioning backend — Automerge is the live collaboration layer, not a replacement for git.
 

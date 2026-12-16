@@ -1820,8 +1820,8 @@ Post-v1 phases are tracked in `docs/ROADMAP.md` and include:
 - **Phase 10:** Multi-vault daemon with REST API — in progress. `vulcan daemon start/install`, the first vault-registry slice, sync supervision, and the companion transport exist; the REST API and full hosting consolidation (10.7) remain
 - **Phase 11:** Git auto-versioning at the daemon level
 - **Phase 12:** Device and file-tree synchronization through pluggable backends — the Git baseline (12.1–12.14) is implemented, with cryptographic identity, key management, synced secrets, deterministic artifact mergers, and selective materialization (12.15–12.20) as follow-ons; optional full-Space SilverBullet protocol support belongs here, while selective wiki exchange does not
-- **Phase 13:** WebUI — admin panel and vault browser
-- **Phase 14:** WebUI — note editor with Automerge CRDT sessions, advanced table editing (Advanced Tables-style)
+- **Phase 13:** WebUI — the web app (`docs/specs/web-app.md`): one embedded single-page app that is the vault's wiki and its agent hub, updating live; milestone 1 covers reading and the hub, later milestones admin
+- **Phase 14:** WebUI — note editor with Yjs co-editing sessions (decided 2026-12-17, replacing Automerge), advanced table editing (Advanced Tables-style)
 - **Phase 15:** External knowledge hub and integrations — portable external-document bindings, deterministic pull/push routes, durable reconciliation state, connector capabilities, scheduling, and the first Outline/HedgeDoc/Git-wiki/SilverBullet connector wave
 - **Phase 16:** Wiki mode with live collaborative editing
 - **Phase 17:** Identity and delegable capability authorization — canonical authorization wiki objects, reserved control-plane mutations, rooted grants, monotonic attenuation, limited agent/automation/service/share credentials, permission-filtered queries, document-level secrets, and optional later OIDC binding
