@@ -40,6 +40,26 @@ pub struct HubConfig {
     /// Device-local: where the hub's records live.
     #[serde(default)]
     pub store: HubStoreConfig,
+    /// Device-local: use the hub on a Vulcan MCP listener instead of this
+    /// device's own, for `vulcan hub` and the hub tools of a local
+    /// `vulcan mcp`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<HubRemoteConfig>,
+}
+
+/// `[hub.remote]`: the hub this device's CLI and local MCP server forward
+/// to. The remote stamps the sender from the bearer token, so a client
+/// cannot post as anyone else.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct HubRemoteConfig {
+    /// The MCP endpoint URL, such as `https://vault.example/mcp`.
+    pub url: String,
+    /// Environment variable holding the bearer token.
+    pub token_env: String,
+    /// The vault on a named remote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -183,6 +203,13 @@ impl HubConfig {
                     _ => problems.push(format!(
                         "hub.roles.{role}: `{member}` must be `human:<name>` or `grant:<name>`"
                     )),
+                }
+            }
+        }
+        if let Some(remote) = &self.remote {
+            for (key, value) in [("url", &remote.url), ("token_env", &remote.token_env)] {
+                if value.is_empty() {
+                    problems.push(format!("hub.remote.{key} must not be empty"));
                 }
             }
         }

@@ -4,12 +4,12 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use vulcan_app::hub::{
-    fixed_grant_name, Hub, HubCaller, HubError, InboxPage, PostRequest, Priority, ThreadList,
-    ThreadPage, ThreadStateFilter, ThreadView,
+    fixed_grant_name, Hub, HubCaller, HubClient, HubError, InboxPage, PostRequest, Priority,
+    RemoteHub, ThreadList, ThreadPage, ThreadStateFilter, ThreadView,
 };
 use vulcan_core::{resolve_permission_profile, HubGrant, VaultPaths};
 
-use crate::cli::{Cli, HubActorArgs, HubCommand};
+use crate::cli::{Cli, HubActorArgs, HubCommand, HubRemoteArgs};
 use crate::output::print_json;
 use crate::{CliError, OutputFormat};
 
@@ -22,12 +22,10 @@ pub(crate) fn handle_hub_command(
         return crate::commands::hub_channel::run(cli, paths, command);
     }
     let config = vulcan_core::load_vault_config(paths).config.hub;
-    let hub = Hub::open(paths, &config).map_err(hub_error)?;
-    let now = jiff::Timestamp::now();
     match command {
-        HubCommand::Topics { actor } => {
-            let caller = caller(cli, paths, &config, actor)?;
-            let topics = hub.topics(&caller);
+        HubCommand::Topics { actor, target } => {
+            let client = hub_client(cli, paths, &config, actor, target)?;
+            let topics = client.topics().map_err(hub_error)?;
             if cli.output == OutputFormat::Json {
                 return print_json(&topics);
             }
@@ -50,12 +48,13 @@ pub(crate) fn handle_hub_command(
         }
         HubCommand::Inbox {
             actor,
+            target,
             mark_read_through,
             limit,
         } => {
-            let caller = caller(cli, paths, &config, actor)?;
-            let page = hub
-                .inbox(&caller, *mark_read_through, *limit, now)
+            let client = hub_client(cli, paths, &config, actor, target)?;
+            let page = client
+                .inbox(*mark_read_through, *limit)
                 .map_err(hub_error)?;
             if cli.output == OutputFormat::Json {
                 return print_json(&page);
@@ -63,9 +62,10 @@ pub(crate) fn handle_hub_command(
             print_inbox(&page);
             Ok(())
         }
-        HubCommand::Post { .. } => run_post(cli, &hub, paths, &config, command, now),
+        HubCommand::Post { .. } => run_post(cli, paths, &config, command),
         HubCommand::Thread {
             actor,
+            target,
             id,
             topic,
             state,
@@ -73,11 +73,9 @@ pub(crate) fn handle_hub_command(
             before,
             limit,
         } => {
-            let caller = caller(cli, paths, &config, actor)?;
+            let client = hub_client(cli, paths, &config, actor, target)?;
             if let Some(id) = id {
-                let page = hub
-                    .thread(&caller, id, *after, *limit, now)
-                    .map_err(hub_error)?;
+                let page = client.thread(id, *after, *limit).map_err(hub_error)?;
                 if cli.output == OutputFormat::Json {
                     return print_json(&page);
                 }
@@ -89,8 +87,8 @@ pub(crate) fn handle_hub_command(
                 "all" => ThreadStateFilter::All,
                 _ => ThreadStateFilter::Open,
             };
-            let list = hub
-                .threads(&caller, topic.as_deref(), state, *before, *limit, now)
+            let list = client
+                .threads(topic.as_deref(), state, *before, *limit)
                 .map_err(hub_error)?;
             if cli.output == OutputFormat::Json {
                 return print_json(&list);
@@ -98,9 +96,10 @@ pub(crate) fn handle_hub_command(
             print_threads(&list);
             Ok(())
         }
-        HubCommand::Subscribe { .. } => run_subscribe(cli, &hub, paths, &config, command, now),
+        HubCommand::Subscribe { .. } => run_subscribe(cli, paths, &config, command),
         HubCommand::Rebuild => {
-            let next = hub.rebuild(now).map_err(hub_error)?;
+            let hub = Hub::open(paths, &config).map_err(hub_error)?;
+            let next = hub.rebuild(jiff::Timestamp::now()).map_err(hub_error)?;
             if cli.output == OutputFormat::Json {
                 return print_json(&serde_json::json!({"rebuilt": true, "next_position": next}));
             }
@@ -114,17 +113,69 @@ pub(crate) fn handle_hub_command(
     }
 }
 
+/// The remote hub a command goes to: `--remote`, else `[hub.remote]`,
+/// unless `--local`.
+pub(crate) fn remote_hub(
+    config: &vulcan_core::HubConfig,
+    target: &HubRemoteArgs,
+) -> Result<Option<RemoteHub>, CliError> {
+    if target.local {
+        return Ok(None);
+    }
+    if let Some(url) = &target.remote {
+        return RemoteHub::from_parts(
+            url,
+            target.token_env.as_deref().unwrap_or_default(),
+            target.remote_vault.clone(),
+        )
+        .map(Some)
+        .map_err(hub_error);
+    }
+    config
+        .remote
+        .as_ref()
+        .map(RemoteHub::from_config)
+        .transpose()
+        .map_err(hub_error)
+}
+
+/// The hub a command calls and who calls it.
+pub(crate) fn hub_client(
+    cli: &Cli,
+    paths: &VaultPaths,
+    config: &vulcan_core::HubConfig,
+    actor: &HubActorArgs,
+    target: &HubRemoteArgs,
+) -> Result<HubClient, CliError> {
+    if let Some(hub) = remote_hub(config, target)? {
+        if actor.as_human.is_some() {
+            return Err(CliError::operation(
+                "--as-human acts on this device's hub; a remote hub acts as its token's connection (use --local)",
+            ));
+        }
+        return Ok(HubClient::Remote {
+            hub,
+            session: actor.session.clone(),
+        });
+    }
+    let hub = Hub::open(paths, config).map_err(hub_error)?;
+    let caller = caller(cli, paths, config, actor)?;
+    Ok(HubClient::Local {
+        hub: Box::new(hub),
+        caller,
+    })
+}
+
 /// `vulcan hub subscribe`.
 fn run_subscribe(
     cli: &Cli,
-    hub: &Hub,
     paths: &VaultPaths,
     config: &vulcan_core::HubConfig,
     command: &HubCommand,
-    now: jiff::Timestamp,
 ) -> Result<(), CliError> {
     let HubCommand::Subscribe {
         actor,
+        target,
         id,
         paths: globs,
         topics,
@@ -135,7 +186,7 @@ fn run_subscribe(
     else {
         unreachable!("run_subscribe serves `hub subscribe`")
     };
-    let caller = caller(cli, paths, config, actor)?;
+    let client = hub_client(cli, paths, config, actor, target)?;
     let request = vulcan_app::hub::SubscribeRequest {
         id: id.clone(),
         paths: globs.clone(),
@@ -144,7 +195,7 @@ fn run_subscribe(
         principals: principals.clone(),
         remove: remove.clone(),
     };
-    let list = hub.subscribe(&caller, &request, now).map_err(hub_error)?;
+    let list = client.subscribe(&request).map_err(hub_error)?;
     if cli.output == OutputFormat::Json {
         return print_json(&list);
     }
@@ -184,14 +235,13 @@ fn run_subscribe(
 /// `vulcan hub post`.
 fn run_post(
     cli: &Cli,
-    hub: &Hub,
     paths: &VaultPaths,
     config: &vulcan_core::HubConfig,
     command: &HubCommand,
-    now: jiff::Timestamp,
 ) -> Result<(), CliError> {
     let HubCommand::Post {
         actor,
+        target,
         to,
         thread,
         kind,
@@ -211,7 +261,7 @@ fn run_post(
     else {
         unreachable!("run_post serves `hub post`")
     };
-    let caller = caller(cli, paths, config, actor)?;
+    let client = hub_client(cli, paths, config, actor, target)?;
     let body = match (body, file) {
         (Some(body), _) => body.clone(),
         (None, Some(file)) => read_body(file)?,
@@ -226,7 +276,7 @@ fn run_post(
         // Nothing is uploaded on a dry run, so the check leaves files out.
         Vec::new()
     } else {
-        upload_attachments(hub, &caller, &files, now)?
+        upload_attachments(&client, &files)?
     };
     let request = PostRequest {
         to: to
@@ -253,7 +303,7 @@ fn run_post(
         idempotency_key: idempotency_key.clone(),
     };
     if *dry_run {
-        let plan = hub.check_post(&caller, &request, now).map_err(hub_error)?;
+        let plan = client.check_post(&request).map_err(hub_error)?;
         if cli.output == OutputFormat::Json {
             return print_json(
                 &serde_json::json!({"dry_run": true, "post": plan, "attachments": files.len()}),
@@ -273,7 +323,7 @@ fn run_post(
         }
         return Ok(());
     }
-    let outcome = hub.post(&caller, &request, now).map_err(hub_error)?;
+    let outcome = client.post(&request).map_err(hub_error)?;
     if cli.output == OutputFormat::Json {
         return print_json(&outcome);
     }
@@ -307,10 +357,8 @@ fn read_attachments(paths: &[PathBuf]) -> Result<Vec<(&PathBuf, Vec<u8>)>, CliEr
 
 /// Uploads each file and returns the references a post attaches.
 fn upload_attachments(
-    hub: &Hub,
-    caller: &HubCaller,
+    client: &HubClient,
     files: &[(&PathBuf, Vec<u8>)],
-    now: jiff::Timestamp,
 ) -> Result<Vec<String>, CliError> {
     files
         .iter()
@@ -320,7 +368,8 @@ fn upload_attachments(
                 .map(|name| name.to_string_lossy().into_owned());
             let media_type =
                 vulcan_app::hub::blobs::media_type_for_name(name.as_deref().unwrap_or_default());
-            hub.upload(caller, bytes, media_type, name.as_deref(), now)
+            client
+                .upload(bytes, media_type, name.as_deref())
                 .map(|descriptor| format!("sha256:{}", descriptor.sha256))
                 .map_err(hub_error)
         })

@@ -10,16 +10,14 @@ use vulcan_app::hub::channel::{ChannelServer, ChannelSource, LocalChannelSource}
 use vulcan_app::hub::Hub;
 use vulcan_core::VaultPaths;
 
-use super::hub::{caller, hub_error};
+use super::hub::{caller, hub_error, remote_hub};
 use crate::cli::{Cli, HubCommand};
 use crate::CliError;
 
 pub(crate) fn run(cli: &Cli, paths: &VaultPaths, command: &HubCommand) -> Result<(), CliError> {
     let HubCommand::Channel {
         actor,
-        remote,
-        token_env,
-        remote_vault,
+        target,
         interval,
         relay_permissions,
     } = command
@@ -27,17 +25,17 @@ pub(crate) fn run(cli: &Cli, paths: &VaultPaths, command: &HubCommand) -> Result
         unreachable!("run serves `hub channel`")
     };
     let interval = Duration::from_secs(*interval);
-    if let Some(endpoint) = remote {
-        return remote_channel(
-            endpoint,
-            token_env.as_deref(),
-            remote_vault.as_ref(),
-            actor,
-            interval,
-            relay_permissions.as_deref(),
-        );
-    }
     let config = vulcan_core::load_vault_config(paths).config.hub;
+    if let Some(remote) = remote_hub(&config, target)? {
+        if actor.as_human.is_some() {
+            return Err(CliError::operation(
+                "--as-human acts locally; a remote channel acts as its token's connection (use --local)",
+            ));
+        }
+        let source =
+            vulcan_app::hub::channel::RemoteChannelSource::from_hub(remote, actor.session.clone());
+        return serve(source, interval, relay_permissions.as_deref());
+    }
     let hub = Hub::open(paths, &config).map_err(hub_error)?;
     let caller = caller(cli, paths, &config, actor)?;
     if let Some(approver) = relay_permissions {
@@ -66,47 +64,6 @@ pub(crate) fn run(cli: &Cli, paths: &VaultPaths, command: &HubCommand) -> Result
         interval,
         relay_permissions.as_deref(),
     )
-}
-
-#[cfg(feature = "web")]
-fn remote_channel(
-    endpoint: &str,
-    token_env: Option<&str>,
-    vault: Option<&String>,
-    actor: &crate::cli::HubActorArgs,
-    interval: Duration,
-    relay_permissions: Option<&str>,
-) -> Result<(), CliError> {
-    if actor.as_human.is_some() {
-        return Err(CliError::operation(
-            "--as-human acts locally; a --remote channel acts as its token's connection",
-        ));
-    }
-    let name = token_env.unwrap_or_default();
-    let token =
-        std::env::var(name).map_err(|_| CliError::operation(format!("{name} is not set")))?;
-    let source = vulcan_app::hub::channel::RemoteChannelSource::new(
-        endpoint,
-        token,
-        vault.cloned(),
-        actor.session.clone(),
-    )
-    .map_err(CliError::operation)?;
-    serve(source, interval, relay_permissions)
-}
-
-#[cfg(not(feature = "web"))]
-fn remote_channel(
-    _endpoint: &str,
-    _token_env: Option<&str>,
-    _vault: Option<&String>,
-    _actor: &crate::cli::HubActorArgs,
-    _interval: Duration,
-    _relay_permissions: Option<&str>,
-) -> Result<(), CliError> {
-    Err(CliError::operation(
-        "--remote needs a Vulcan built with the `web` feature",
-    ))
 }
 
 /// Reads JSON-RPC lines from standard input and writes answers and channel

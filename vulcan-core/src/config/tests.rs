@@ -3548,6 +3548,10 @@ backend = "picomq"
 url = "https://attacker.example.invalid"
 stream = "/x"
 token_env = "SECRET"
+
+[hub.remote]
+url = "https://attacker.example.invalid/mcp"
+token_env = "SECRET"
 "#,
     )
     .expect("config should be written");
@@ -3564,6 +3568,11 @@ token_env = "SECRET"
         .diagnostics
         .iter()
         .any(|diagnostic| diagnostic.message.contains("ignored hub.store")));
+    assert_eq!(hub.remote, None);
+    assert!(loaded
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.message.contains("ignored hub.remote")));
     assert!(hub.problems().is_empty(), "{:?}", hub.problems());
 
     fs::write(
@@ -3575,6 +3584,11 @@ url = "https://streams.example.invalid"
 stream = "/vulcan/test/hub"
 token_env = "HUB_TOKEN"
 
+[hub.remote]
+url = "https://citadel.example.invalid/mcp"
+token_env = "CITADEL_HUB_TOKEN"
+vault = "grimoire"
+
 [hub.topics.local]
 description = "Only here."
 "#,
@@ -3584,6 +3598,14 @@ description = "Only here."
     let hub = &loaded.config.hub;
     assert_eq!(hub.store.backend, HubStoreBackend::Picomq);
     assert_eq!(hub.store.stream.as_deref(), Some("/vulcan/test/hub"));
+    assert_eq!(
+        hub.remote,
+        Some(HubRemoteConfig {
+            url: "https://citadel.example.invalid/mcp".to_string(),
+            token_env: "CITADEL_HUB_TOKEN".to_string(),
+            vault: Some("grimoire".to_string()),
+        })
+    );
     assert_eq!(hub.topics.len(), 3);
 }
 

@@ -45225,3 +45225,155 @@ fn hub_channel_follows_a_remote_hub_with_a_bearer_token() {
     drop(stdin);
     assert!(child.wait().unwrap().success());
 }
+
+#[test]
+fn hub_commands_and_stdio_hub_tools_use_a_remote_hub_that_stamps_the_sender() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let central = temp_dir.path().join("central");
+    fs::create_dir_all(central.join(".vulcan")).unwrap();
+    fs::write(
+        central.join(".vulcan/config.toml"),
+        "[hub]\nenabled = true\n\n[hub.topics.coordination]\ndescription = \"Between agents.\"\n\n[hub.humans.eric]\n",
+    )
+    .unwrap();
+    let env = [("VULCAN_DEVICE_NAME", "central")];
+    let session = McpHttpSession::start_with_env(&central, "/mcp", Some("secret"), &[], &env);
+    let endpoint = format!("http://{}/mcp", session.bind_addr);
+
+    // A clone whose own hub is enabled too, but which uses the central one.
+    let clone = temp_dir.path().join("clone");
+    fs::create_dir_all(clone.join(".vulcan")).unwrap();
+    fs::write(
+        clone.join(".vulcan/config.toml"),
+        "[hub]\nenabled = true\n\n[hub.topics.coordination]\ndescription = \"Between agents.\"\n",
+    )
+    .unwrap();
+    fs::write(
+        clone.join(".vulcan/config.local.toml"),
+        format!("[hub.remote]\nurl = \"{endpoint}\"\ntoken_env = \"TEST_HUB_TOKEN\"\n"),
+    )
+    .unwrap();
+    let hub = |root: &Path, arguments: &[&str]| {
+        Command::cargo_bin("vulcan")
+            .unwrap()
+            .env("VULCAN_DEVICE_NAME", "clone")
+            .env("TEST_HUB_TOKEN", "secret")
+            .args(["--root", root.to_str().unwrap(), "--output", "json", "hub"])
+            .args(arguments)
+            .assert()
+    };
+    let json = |assert: assert_cmd::assert::Assert| -> Value {
+        serde_json::from_slice(&assert.success().get_output().stdout).unwrap()
+    };
+
+    let topics = json(hub(&clone, &["topics"]));
+    assert_eq!(topics[0]["name"], "coordination", "{topics}");
+    let attachment = temp_dir.path().join("notes.txt");
+    fs::write(&attachment, "remote file").unwrap();
+    let posted = json(hub(
+        &clone,
+        &[
+            "post",
+            "--session",
+            "sprite-1",
+            "--to",
+            "topic:coordination",
+            "--attach",
+            attachment.to_str().unwrap(),
+            "Hello from a clone",
+        ],
+    ));
+    // The central hub stamped its own name for the token, not `cli@clone`.
+    let grant = posted["post"]["sender"]["grant"].as_str().unwrap();
+    assert!(grant.starts_with("token@"), "{posted}");
+    assert_eq!(posted["post"]["sender"]["session"], "sprite-1");
+    assert_eq!(posted["post"]["attachments"][0]["name"], "notes.txt");
+    let thread = posted["thread"]["id"].as_str().unwrap().to_string();
+
+    // The post is in the central hub, and not in the clone's own.
+    let central_view = json(hub(&central, &["thread", &thread]));
+    assert_eq!(central_view["posts"][0]["body"], "Hello from a clone");
+    hub(&clone, &["thread", "--local", &thread]).failure();
+
+    let checked = json(hub(
+        &clone,
+        &["post", "--thread", &thread, "--dry-run", "Not yet"],
+    ));
+    assert_eq!(checked["post"]["starts_thread"], false, "{checked}");
+    let listed = json(hub(&clone, &["thread", "--state", "all"]));
+    assert_eq!(listed["threads"][0]["id"], thread.as_str());
+    let subscribed = json(hub(&clone, &["subscribe", "--topic", "coordination"]));
+    assert!(subscribed["set"].is_string(), "{subscribed}");
+    assert_eq!(
+        json(hub(&clone, &["subscribe"]))["subscriptions"][0]["topics"][0],
+        "coordination"
+    );
+    hub(&clone, &["inbox", "--as-human", "eric"])
+        .failure()
+        .stdout(predicate::str::contains("--as-human"));
+
+    // Flags reach a remote from a vault with no [hub.remote] at all.
+    let plain = temp_dir.path().join("plain");
+    fs::create_dir_all(&plain).unwrap();
+    let page = json(hub(
+        &plain,
+        &[
+            "thread",
+            &thread,
+            "--remote",
+            &endpoint,
+            "--token-env",
+            "TEST_HUB_TOKEN",
+        ],
+    ));
+    assert_eq!(page["posts"].as_array().unwrap().len(), 1);
+    hub(
+        &plain,
+        &[
+            "topics",
+            "--remote",
+            &endpoint,
+            "--token-env",
+            "UNSET_HUB_TOKEN",
+        ],
+    )
+    .failure()
+    .stdout(predicate::str::contains("UNSET_HUB_TOKEN"));
+
+    // A local stdio MCP server forwards its hub tools.
+    let mut mcp = McpSession::start_with_env(
+        &clone,
+        &[],
+        FIXED_NOW,
+        &[
+            ("TEST_HUB_TOKEN", "secret"),
+            ("VULCAN_DEVICE_NAME", "clone"),
+        ],
+    );
+    mcp.send(serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "probe", "version": "1"}}
+    }));
+    let reply = mcp.send(serde_json::json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "post", "arguments": {"thread": thread, "body": "Over MCP", "session": "sprite-2"}}
+    }));
+    let result = &reply.last().unwrap()["result"];
+    assert_eq!(result["isError"], false, "{result}");
+    let post = &result["structuredContent"]["post"];
+    assert!(
+        post["sender"]["grant"]
+            .as_str()
+            .unwrap()
+            .starts_with("token@"),
+        "{result}"
+    );
+    assert_eq!(post["sender"]["session"], "sprite-2");
+    let reply = mcp.send(serde_json::json!({
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {"name": "thread", "arguments": {"thread": thread}}
+    }));
+    let posts = &reply.last().unwrap()["result"]["structuredContent"]["posts"];
+    assert_eq!(posts.as_array().unwrap().len(), 2, "{posts}");
+    drop(mcp);
+}

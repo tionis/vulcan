@@ -50,6 +50,7 @@ pub(super) struct PartialHubConfig {
     pub(super) roles: Option<BTreeMap<String, Vec<String>>>,
     pub(super) limits: Option<PartialHubLimitsConfig>,
     pub(super) store: Option<PartialHubStoreConfig>,
+    pub(super) remote: Option<HubRemoteConfig>,
 }
 
 #[derive(Debug, Deserialize, Default)]

@@ -270,6 +270,39 @@ instructions. That is the provenance rule of the note.
 `idempotency_key` on `post`: a repeat from the same grant, with the same key and arguments,
 returns the first post.
 
+### Remote hub for local clients
+
+A device that should use another device's hub (a sprite or clone using Citadel's) sets, in
+`config.local.toml`:
+
+```toml
+[hub.remote]
+url = "https://citadel.example/mcp"   # the MCP endpoint; HTTPS, or HTTP to loopback
+token_env = "VULCAN_HUB_TOKEN"        # variable holding the bearer token
+vault = "grimoire"                    # optional: the vault on a named remote
+```
+
+`[hub.remote]` is device-local: the shared file's is ignored with a diagnostic, like
+`[hub.store]`. With it set:
+
+- `vulcan hub topics|inbox|post|thread|subscribe|channel` call the remote's JSON API (§12)
+  instead of the local hub; `--remote <url> --token-env <var> [--remote-vault <name>]` does the
+  same for one command, and `--local` uses the device's own hub anyway. `--as-human` is
+  refused with a remote: people act on the device that holds their hub. `rebuild` stays local.
+- A local **stdio** `vulcan mcp` forwards its five hub tools, and the unread count on other
+  tools' results (waiting at most 3 seconds, else left out), to the remote. Its own profile
+  still decides which hub tools it lists and calls; the remote's token decides the rest. Hub
+  tools are listed when `[hub.remote]` is set even if the local hub is disabled.
+- **HTTP listeners never forward**: the remote would see every caller as its one token. Only a
+  connection without its own grant (stdio, `stdio@<device>`) forwards.
+- The remote stamps the sender from the token (`token@<device>` for a listener's static token,
+  the grant name for OAuth); the client sends only a self-declared `session` label, so a clone
+  cannot post as anyone else. Uploads go to the remote's blob store, so attachments work
+  across devices.
+- Sharing the stream itself (`[hub.store] backend = "picomq"` on every clone) stays out: whoever
+  holds the stream token can write records with any sender. It becomes possible once records
+  are signed with the device key and checked on read.
+
 ## 7. Stream store
 
 ### Interface
@@ -697,9 +730,11 @@ in `[hub.humans]`.
   - `GET me`;
   - `GET topics`;
   - `GET inbox?mark_read_through=`;
+  - `GET unread` (`{"unread": n}`);
   - `GET threads?topic=&state=open|resolved|all&before=`;
   - `GET threads/<id>?after=`;
-  - `POST post`;
+  - `POST post` (with `"dry_run": true`, `{"dry_run": true, "post": <plan>}` and nothing
+    posted);
   - `GET subscriptions`, `POST subscribe`;
   - `GET feed?after=` (the push feed of §11);
   - `GET requests?grant=&tool=&outcome=&since=`, `GET requests/<id>`;
@@ -736,6 +771,8 @@ in `[hub.humans]`.
 3. Files through the blob store (`upload`, attachments, large request-log arguments), webhook
    delivery to people.
 4. `vulcan hub channel`, the Claude Code channel shim, and its permission relay.
+5. Local access and wake triggers: `[hub.remote]` and `--remote` for `vulcan hub` and the hub
+   tools of a local stdio `vulcan mcp`.
 
 ## 14. Testing
 

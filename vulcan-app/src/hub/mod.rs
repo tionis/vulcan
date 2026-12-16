@@ -10,11 +10,13 @@ pub mod address;
 pub mod api;
 pub mod blobs;
 pub mod channel;
+pub mod client;
 pub mod feed;
 pub mod index;
 #[cfg(feature = "web")]
 pub mod picomq;
 pub mod record;
+pub mod remote;
 pub mod store;
 pub mod subscriptions;
 
@@ -26,7 +28,7 @@ use std::sync::Arc;
 
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use ulid::Ulid;
 use vulcan_core::{HubAccess, HubConfig, HubGrant, HubStoreBackend, SourceScope, VaultPaths};
@@ -34,10 +36,12 @@ use vulcan_core::{HubAccess, HubConfig, HubGrant, HubStoreBackend, SourceScope, 
 pub use address::Address;
 pub use api::{handle_hub_api, is_operator, HubApiRequest, HubApiResponse};
 pub use blobs::{BlobDescriptor, BlobStore, LocalBlobStore};
+pub use client::HubClient;
 pub use feed::{FeedEvent, FeedPage};
 pub use index::{HubIndex, IndexedPost, IndexedThread};
 pub use record::{format_time, Priority, Sender};
 pub use record::{ChangeKind, WikiChange};
+pub use remote::RemoteHub;
 pub use store::{HubStreamStore, LocalLogStore};
 pub use subscriptions::{
     record_vault_changes, InboxEvent, SubscribeRequest, SubscriptionList, SubscriptionView,
@@ -290,7 +294,7 @@ impl HubCaller {
 }
 
 /// What a post would do, from [`Hub::check_post`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostPlan {
     pub thread: String,
     pub starts_thread: bool,
@@ -331,7 +335,7 @@ pub struct PostRequest {
     pub idempotency_key: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostView {
     pub id: String,
     pub position: u64,
@@ -339,32 +343,32 @@ pub struct PostView {
     pub sender: SenderView,
     pub kind: String,
     pub body: String,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub expects_reply: bool,
     pub priority: Priority,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolve: Option<bool>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<BlobDescriptor>,
     pub time: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SenderView {
     /// `gandalf-ec (claude-code@normandy)`.
     pub display: String,
     /// The stamped grant name: trustworthy.
     pub grant: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
     /// Session labels are chosen by the agent itself.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub session_self_declared: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub human: Option<String>,
 }
 
@@ -400,10 +404,10 @@ impl From<IndexedPost> for PostView {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadView {
     pub id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topic: Option<String>,
     pub title: String,
     /// The address the thread was started for.
@@ -416,7 +420,7 @@ pub struct ThreadView {
     pub last_position: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostOutcome {
     pub post: PostView,
     pub thread: ThreadView,
@@ -424,17 +428,17 @@ pub struct PostOutcome {
     pub replayed: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboxItem {
     #[serde(flatten)]
     pub post: PostView,
     pub thread_title: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topic: Option<String>,
     pub thread_state: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboxPage {
     pub items: Vec<InboxItem>,
     /// The position read through before this page.
@@ -446,11 +450,11 @@ pub struct InboxPage {
     pub unread: u64,
     /// `wiki.changed` events the caller's path subscriptions matched,
     /// interleaved with `items` by position.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<InboxEvent>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadPage {
     pub thread: ThreadView,
     pub posts: Vec<PostView>,
@@ -458,7 +462,7 @@ pub struct ThreadPage {
     pub has_more: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadList {
     pub threads: Vec<ThreadView>,
     /// Pass as `before` for the next page.
@@ -466,11 +470,11 @@ pub struct ThreadList {
     pub has_more: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TopicView {
     pub name: String,
     pub description: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<String>,
 }
 

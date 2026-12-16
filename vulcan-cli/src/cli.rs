@@ -6365,11 +6365,15 @@ pub enum HubCommand {
     Topics {
         #[command(flatten)]
         actor: HubActorArgs,
+        #[command(flatten)]
+        target: HubRemoteArgs,
     },
     #[command(about = "Show unread hub messages for you, oldest first")]
     Inbox {
         #[command(flatten)]
         actor: HubActorArgs,
+        #[command(flatten)]
+        target: HubRemoteArgs,
         #[arg(
             long,
             value_name = "POSITION",
@@ -6383,6 +6387,8 @@ pub enum HubCommand {
     Post {
         #[command(flatten)]
         actor: HubActorArgs,
+        #[command(flatten)]
+        target: HubRemoteArgs,
         #[arg(
             long,
             conflicts_with = "thread",
@@ -6444,6 +6450,8 @@ pub enum HubCommand {
     Thread {
         #[command(flatten)]
         actor: HubActorArgs,
+        #[command(flatten)]
+        target: HubRemoteArgs,
         #[arg(help = "Thread id to read; omit to list threads")]
         id: Option<String>,
         #[arg(long, conflicts_with = "id", help = "List threads in this topic")]
@@ -6481,6 +6489,8 @@ pub enum HubCommand {
     Subscribe {
         #[command(flatten)]
         actor: HubActorArgs,
+        #[command(flatten)]
+        target: HubRemoteArgs,
         #[arg(long, help = "Replace this subscription instead of adding one")]
         id: Option<String>,
         #[arg(
@@ -6518,27 +6528,8 @@ pub enum HubCommand {
     Channel {
         #[command(flatten)]
         actor: HubActorArgs,
-        #[arg(
-            long,
-            value_name = "URL",
-            requires = "token_env",
-            help = "Follow a hub on a Vulcan MCP listener: its endpoint URL (HTTPS, or HTTP to loopback)"
-        )]
-        remote: Option<String>,
-        #[arg(
-            long,
-            value_name = "VAR",
-            requires = "remote",
-            help = "Environment variable holding the bearer token for --remote"
-        )]
-        token_env: Option<String>,
-        #[arg(
-            long,
-            value_name = "NAME",
-            requires = "remote",
-            help = "Vault on a named --remote"
-        )]
-        remote_vault: Option<String>,
+        #[command(flatten)]
+        target: HubRemoteArgs,
         #[arg(
             long,
             value_name = "SECONDS",
@@ -6554,6 +6545,36 @@ pub enum HubCommand {
         )]
         relay_permissions: Option<String>,
     },
+}
+
+/// Where a hub command goes: this device's hub, or with `--remote` (or
+/// `[hub.remote]` in `config.local.toml`) a hub on a Vulcan MCP listener.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Args)]
+pub struct HubRemoteArgs {
+    #[arg(
+        long,
+        value_name = "URL",
+        requires = "token_env",
+        conflicts_with = "local",
+        help = "Use the hub on a Vulcan MCP listener: its endpoint URL (HTTPS, or HTTP to loopback). The listener stamps the sender from the token. Default: [hub.remote] in config.local.toml"
+    )]
+    pub remote: Option<String>,
+    #[arg(
+        long,
+        value_name = "VAR",
+        requires = "remote",
+        help = "Environment variable holding the bearer token for --remote"
+    )]
+    pub token_env: Option<String>,
+    #[arg(
+        long,
+        value_name = "NAME",
+        requires = "remote",
+        help = "Vault on a named --remote"
+    )]
+    pub remote_vault: Option<String>,
+    #[arg(long, help = "Use this device's hub even when [hub.remote] is set")]
+    pub local: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Args)]

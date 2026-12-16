@@ -135,13 +135,22 @@ pub fn handle_hub_api(
                 now,
             )
             .map(|page| to_value(&page)),
+        ("GET", "unread") => hub
+            .unread(caller, now)
+            .map(|unread| json!({ "unread": unread })),
         ("POST", "post") => match parse::<PostBody>(request.body) {
-            Ok(body) => match body.into_request() {
-                Ok(post) => hub
-                    .post(caller, &post, now)
-                    .map(|outcome| to_value(&outcome)),
-                Err(response) => return response,
-            },
+            Ok(body) => {
+                let dry_run = body.dry_run;
+                match body.into_request() {
+                    Ok(post) if dry_run => hub
+                        .check_post(caller, &post, now)
+                        .map(|plan| json!({ "dry_run": true, "post": plan })),
+                    Ok(post) => hub
+                        .post(caller, &post, now)
+                        .map(|outcome| to_value(&outcome)),
+                    Err(response) => return response,
+                }
+            }
             Err(response) => return response,
         },
         ("GET", "subscriptions") => hub
@@ -179,8 +188,8 @@ pub fn handle_hub_api(
         }
         (
             _,
-            "me" | "topics" | "inbox" | "threads" | "post" | "subscriptions" | "subscribe" | "feed"
-            | "requests" | "blobs",
+            "me" | "topics" | "inbox" | "unread" | "threads" | "post" | "subscriptions"
+            | "subscribe" | "feed" | "requests" | "blobs",
         ) => {
             return HubApiResponse::error(405, "method_not_allowed", "method not allowed");
         }
@@ -312,6 +321,9 @@ struct PostBody {
     attachments: Vec<String>,
     #[serde(default)]
     idempotency_key: Option<String>,
+    /// Check the post and answer with what it would do, without posting.
+    #[serde(default)]
+    dry_run: bool,
 }
 
 impl PostBody {
@@ -423,6 +435,24 @@ mod tests {
         let thread = posted.body["thread"]["id"].as_str().unwrap();
         let page = call(&paths, "GET", &format!("threads/{thread}"), "", "");
         assert_eq!(page.body["posts"][0]["body"], "Hi");
+        let checked = call(
+            &paths,
+            "POST",
+            "post",
+            "",
+            &format!(r#"{{"thread":"{thread}","body":"Not yet","dry_run":true}}"#),
+        );
+        assert_eq!(checked.status, 200, "{}", checked.body);
+        assert_eq!(checked.body["dry_run"], true);
+        assert_eq!(checked.body["post"]["starts_thread"], false);
+        let page = call(&paths, "GET", &format!("threads/{thread}"), "", "");
+        assert_eq!(
+            page.body["posts"].as_array().unwrap().len(),
+            1,
+            "a dry run posts nothing"
+        );
+        assert_eq!(call(&paths, "GET", "unread", "", "").body["unread"], 0);
+        assert_eq!(call(&paths, "POST", "unread", "", "").status, 405);
         assert_eq!(
             call(&paths, "GET", "threads", "state=bogus", "").status,
             400

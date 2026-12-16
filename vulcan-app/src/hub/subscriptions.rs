@@ -4,7 +4,7 @@
 //! delivery adapters decide what to push.
 
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
 use super::index::{change_matches, path_glob, path_subscriptions, sql};
@@ -41,7 +41,7 @@ pub struct SubscribeRequest {
 }
 
 impl SubscribeRequest {
-    fn has_terms(&self) -> bool {
+    pub(crate) fn has_terms(&self) -> bool {
         !(self.paths.is_empty()
             && self.topics.is_empty()
             && self.threads.is_empty()
@@ -49,36 +49,36 @@ impl SubscribeRequest {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubscriptionView {
     pub id: String,
     pub owner: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub topics: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub threads: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub principals: Vec<String>,
     /// Matches start after this position.
     pub since: u64,
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubscriptionList {
     pub subscriptions: Vec<SubscriptionView>,
     /// The subscription this call added or replaced.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set: Option<String>,
     /// The subscription this call removed.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed: Option<String>,
 }
 
 /// A `wiki.changed` event in an inbox: the changes one subscription matched.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboxEvent {
     pub position: u64,
     pub id: String,
@@ -87,7 +87,7 @@ pub struct InboxEvent {
     pub time: String,
     pub subscription: String,
     pub changes: Vec<WikiChange>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
 }
 

@@ -58,8 +58,8 @@ mod obsidian;
 mod hub;
 pub use hub::{
     valid_hub_name, HubAccess, HubConfig, HubHumanConfig, HubLimitsConfig, HubNameScopeConfig,
-    HubPermissionConfig, HubPermissionRules, HubScopeKeyword, HubStoreBackend, HubStoreConfig,
-    HubTopicConfig, DEFAULT_HUB_KINDS, HUB_NAME_MAX,
+    HubPermissionConfig, HubPermissionRules, HubRemoteConfig, HubScopeKeyword, HubStoreBackend,
+    HubStoreConfig, HubTopicConfig, DEFAULT_HUB_KINDS, HUB_NAME_MAX,
 };
 mod partial;
 
@@ -4202,6 +4202,18 @@ fn remove_shared_hub_store(
             message: "ignored hub.store: where a device keeps its hub is device-local; move it to config.local.toml or the vault's entry in daemon.toml".to_string(),
         });
     }
+    if config
+        .hub
+        .as_mut()
+        .and_then(|hub| hub.remote.take())
+        .is_some()
+    {
+        diagnostics.push(ConfigDiagnostic {
+            kind: ConfigDiagnosticKind::Message,
+            path: path.to_path_buf(),
+            message: "ignored hub.remote: which hub a device uses is device-local; move it to config.local.toml".to_string(),
+        });
+    }
 }
 
 fn apply_partial_hub_config(hub: &mut HubConfig, overrides: PartialHubConfig) {
@@ -4244,6 +4256,9 @@ fn apply_partial_hub_config(hub: &mut HubConfig, overrides: PartialHubConfig) {
         if store.token_env.is_some() {
             hub.store.token_env = store.token_env;
         }
+    }
+    if let Some(remote) = overrides.remote {
+        hub.remote = Some(remote);
     }
 }
 

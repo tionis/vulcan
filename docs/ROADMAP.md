@@ -9181,6 +9181,12 @@ request-log arguments are kept in a local content-addressed store beside the dev
 - [x] `vulcan hub channel`: stdio Claude Code channel over a local hub or a remote listener's JSON API (`--remote`, `--token-env`), with a `reply` tool
 - [x] Permission relay (`--relay-permissions <name>`): Claude Code's tool approval prompts go to one person as hub questions, and their `yes <id>` / `no <id>` through the web UI or Telegram (never CLI posts) is relayed as the verdict
 
+### 9.45.5 Local access and wake triggers (phase 5)
+
+Grimoire's *Agent Hub* note, sections "Local access" and "Wake triggers" (2026-12-16): agents on sprites and other clones use one central hub through the local CLI and stdio MCP server, and are woken by events instead of polling.
+
+- [x] Remote hub for local clients: `[hub.remote]` (device-local) and `--remote`/`--token-env`/`--remote-vault`/`--local` on `vulcan hub topics|inbox|post|thread|subscribe|channel`; a local stdio `vulcan mcp` forwards its hub tools and unread count (HTTP listeners never forward); the remote stamps the sender, uploads go to its blob store; hub API `GET unread` and `dry_run` on `POST post`
+
 ## Capability tracks and connector appendices
 
 The MDB, QRY, OBS, and KNP tracks preserve candidate implementation research and acceptance criteria without extending the Phase 9 completion gate. The SB appendix is a promoted connector-specific plan referenced by Phases 12 and 15. None forms a serial queue: schedule bounded slices through the numbered phase that owns their daemon, sync, UI, or runtime infrastructure.

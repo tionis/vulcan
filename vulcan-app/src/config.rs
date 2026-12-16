@@ -2101,7 +2101,11 @@ fn resolve_config_descriptor(key: &str) -> Result<ConfigDescriptorMatch, AppErro
 }
 
 fn config_target_support_for_key(key: &str) -> ConfigTargetSupport {
-    if key == "hub.store" || key.starts_with("hub.store.") {
+    if key == "hub.store"
+        || key.starts_with("hub.store.")
+        || key == "hub.remote"
+        || key.starts_with("hub.remote.")
+    {
         // Where a device keeps its hub, and which credentials it sends
         // there, is that device's decision; the shared file is synced.
         return ConfigTargetSupport::LocalOnly;
@@ -2428,6 +2432,9 @@ fn config_path_description(path: &str) -> String {
         "hub.store.backend" => "Where this device keeps the hub's records: `local` (an append-only log in the vault's device-local state) or `picomq` (a PicoMQ stream, shared by every device that points at it). Device-local only.".to_string(),
         "hub.store.url" => "PicoMQ base URL for `backend = \"picomq\"`.".to_string(),
         "hub.store.stream" => "PicoMQ stream path, such as `/vulcan/<vault>/hub`. Never delete and recreate a hub stream; move to a new name instead.".to_string(),
+        "hub.remote.url" => "Use the hub on this Vulcan MCP listener (its endpoint URL, HTTPS or HTTP to loopback) for `vulcan hub` and the hub tools of a local stdio `vulcan mcp`, instead of this device's own. The listener stamps the sender from the token. Device-local only.".to_string(),
+        "hub.remote.token_env" => "Environment variable holding the bearer token for `hub.remote.url`.".to_string(),
+        "hub.remote.vault" => "The vault on a named `hub.remote.url`.".to_string(),
         "hub.store.token_env" => "Environment variable holding the PicoMQ bearer token (create, append and read on the stream).".to_string(),
         "mcp.confirm_destructive" => "Ask the person to confirm each destructive MCP tool call (overwrite or delete) through the client's form. Clients that cannot show one (2025 clients, clients without form elicitation) are refused those calls; dry runs are never asked. Off by default, since client approval prompts usually cover them.".to_string(),
         "mcp_remote.public_url" => "Public HTTPS URL of this vault's MCP remote. Devices that opt in serve it; a change applies at their next `vulcan daemon apply`.".to_string(),

@@ -81,17 +81,11 @@ impl ChannelSource for LocalChannelSource {
 
 /// A hub served by a Vulcan MCP listener, through its JSON API
 /// (`<endpoint>/hub/api`) with a bearer token.
-#[cfg(feature = "web")]
 pub struct RemoteChannelSource {
-    client: reqwest::blocking::Client,
-    api: String,
-    token: String,
-    vault_query: Option<String>,
+    hub: super::RemoteHub,
     session: Option<String>,
-    vault: String,
 }
 
-#[cfg(feature = "web")]
 impl RemoteChannelSource {
     /// `endpoint` is the MCP endpoint URL (such as `https://host/mcp`);
     /// `vault` selects a vault on a named remote.
@@ -101,108 +95,38 @@ impl RemoteChannelSource {
         vault: Option<String>,
         session: Option<String>,
     ) -> Result<Self, String> {
-        let url = reqwest::Url::parse(endpoint).map_err(|error| format!("--remote: {error}"))?;
-        let loopback = url.host_str().is_some_and(|host| {
-            host == "localhost"
-                || host
-                    .trim_matches(['[', ']'])
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|address| address.is_loopback())
-        });
-        if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
-            return Err("--remote must use HTTPS (or HTTP to a loopback address)".to_string());
-        }
-        let client = reqwest::blocking::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(std::time::Duration::from_secs(20))
-            .build()
-            .map_err(|error| error.to_string())?;
-        Ok(Self {
-            client,
-            api: format!("{}/hub/api", endpoint.trim_end_matches('/')),
-            token,
-            vault: vault
-                .clone()
-                .or_else(|| url.host_str().map(str::to_string))
-                .unwrap_or_else(|| "remote".to_string()),
-            vault_query: vault,
-            session,
-        })
+        let hub =
+            super::RemoteHub::new(endpoint, token, vault).map_err(|error| error.to_string())?;
+        Ok(Self::from_hub(hub, session))
     }
 
-    fn url(&self, path: &str, query: &[(&str, String)]) -> String {
-        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-        for (key, value) in query {
-            serializer.append_pair(key, value);
-        }
-        if let Some(vault) = &self.vault_query {
-            serializer.append_pair("vault", vault);
-        }
-        if let Some(session) = &self.session {
-            serializer.append_pair("session", session);
-        }
-        format!("{}/{path}?{}", self.api, serializer.finish())
-    }
-
-    fn answer(response: reqwest::blocking::Response) -> Result<Value, String> {
-        let status = response.status();
-        let body: Value = response
-            .json()
-            .map_err(|error| format!("hub API answered {status} without JSON: {error}"))?;
-        if status.is_success() {
-            Ok(body)
-        } else {
-            Err(body["error"]["message"]
-                .as_str()
-                .map_or_else(|| format!("hub API answered {status}"), str::to_string))
-        }
+    /// Follows `hub` as `session`.
+    #[must_use]
+    pub fn from_hub(hub: super::RemoteHub, session: Option<String>) -> Self {
+        Self { hub, session }
     }
 }
 
-#[cfg(feature = "web")]
 impl ChannelSource for RemoteChannelSource {
     fn tail(&self) -> Result<u64, String> {
         Ok(self.feed(u64::MAX - 1, 1)?.tail)
     }
 
     fn feed(&self, after: u64, limit: usize) -> Result<FeedPage, String> {
-        let response = self
-            .client
-            .get(self.url(
-                "feed",
-                &[("after", after.to_string()), ("limit", limit.to_string())],
-            ))
-            .bearer_auth(&self.token)
-            .send()
-            .map_err(|error| format!("hub API: {error}"))?;
-        serde_json::from_value(Self::answer(response)?)
-            .map_err(|error| format!("hub API feed: {error}"))
+        self.hub
+            .feed(self.session.as_deref(), after, limit)
+            .map_err(|error| error.to_string())
     }
 
     fn post(&self, request: &PostRequest) -> Result<Value, String> {
-        let response = self
-            .client
-            .post(self.url("post", &[]))
-            .bearer_auth(&self.token)
-            .json(&json!({
-                "to": request.to.as_ref().map(ToString::to_string),
-                "thread": request.thread,
-                "title": request.title,
-                "body": request.body,
-                "reply_to": request.reply_to,
-                "resolve": request.resolve,
-                "kind": request.kind,
-                "expects_reply": request.expects_reply,
-                "priority": request.priority,
-                "idempotency_key": request.idempotency_key,
-            }))
-            .send()
-            .map_err(|error| format!("hub API: {error}"))?;
-        Self::answer(response)
+        self.hub
+            .post(self.session.as_deref(), request)
+            .map_err(|error| error.to_string())
+            .and_then(|outcome| serde_json::to_value(outcome).map_err(|error| error.to_string()))
     }
 
     fn vault(&self) -> &str {
-        &self.vault
+        self.hub.label()
     }
 }
 

@@ -12,8 +12,8 @@ use serde_json::{json, Map, Value};
 use vulcan_core::{HubAccess, HubGrant, PermissionProfile, VaultPaths};
 
 use crate::hub::{
-    fixed_grant_name, Hub, HubCaller, HubError, PostRequest, Priority, ThreadStateFilter,
-    DEFAULT_PAGE, MAX_PAGE,
+    fixed_grant_name, Hub, HubCaller, HubClient, HubError, PostRequest, Priority, RemoteHub,
+    ThreadStateFilter, DEFAULT_PAGE, MAX_PAGE,
 };
 use crate::mcp_authority::McpClientAttribution;
 use crate::mcp_catalog::McpToolAnnotations;
@@ -23,6 +23,10 @@ pub const HUB_TOOL_NAMES: &[&str] = &["inbox", "post", "thread", "subscribe", "u
 
 /// The `_meta` key carrying the unread count on every tool result.
 pub const HUB_META_KEY: &str = "vulcan/hub";
+
+/// How long the unread count on another tool's result may wait for a
+/// remote hub.
+const REMOTE_UNREAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 struct HubTool {
     name: &'static str,
@@ -118,8 +122,11 @@ fn open_hub(paths: &VaultPaths) -> Result<Option<Hub>, HubError> {
     Hub::open(paths, &config).map(Some)
 }
 
+/// Whether hub tools exist here: the vault's hub is enabled, or this
+/// device uses a remote one.
 fn hub_enabled(paths: &VaultPaths) -> bool {
-    vulcan_core::load_vault_config(paths).config.hub.enabled
+    let hub = vulcan_core::load_vault_config(paths).config.hub;
+    hub.enabled || hub.remote.is_some()
 }
 
 /// The hub tools `profile` may see in this vault, as `tools/list` items.
@@ -226,12 +233,6 @@ fn call(
     arguments: &Map<String, Value>,
 ) -> Result<Value, McpMethodError> {
     let access = HubGrant::from_config(&profile.hub).access;
-    let Some(hub) = open_hub(paths).map_err(hub_error)? else {
-        return Err(McpMethodError::tool(format!(
-            "unknown tool `{}`: this vault has no hub",
-            tool.name
-        )));
-    };
     if access < tool.access {
         return Err(McpMethodError::tool_coded(
             McpToolErrorCode::PermissionDenied,
@@ -243,41 +244,54 @@ fn call(
             None,
         ));
     }
-    let now = jiff::Timestamp::now();
-    // Record the caller's current grant name (a no-op when the hub knows it),
-    // so a connection that only reads can be addressed by name too.
-    let named = hub_caller(profile, client, None);
-    hub.note_grant_name(&named.grant_key, &named.grant_name, now)
-        .map_err(hub_error)?;
+    let session = arguments
+        .get("session")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let hub = if let Some(remote) = remote_for(paths, client) {
+        HubClient::Remote {
+            hub: remote.map_err(hub_error)?,
+            session: session.or_else(|| client.hub_session.clone()),
+        }
+    } else {
+        let Some(hub) = open_hub(paths).map_err(hub_error)? else {
+            return Err(McpMethodError::tool(format!(
+                "unknown tool `{}`: this vault has no hub",
+                tool.name
+            )));
+        };
+        // Record the caller's current grant name (a no-op when the hub
+        // knows it), so a connection that only reads can be addressed by
+        // name too.
+        let named = hub_caller(profile, client, None);
+        hub.note_grant_name(&named.grant_key, &named.grant_name, jiff::Timestamp::now())
+            .map_err(hub_error)?;
+        HubClient::Local {
+            hub: Box::new(hub),
+            caller: hub_caller(profile, client, session),
+        }
+    };
     let value = match tool.name {
         "inbox" => {
             let args: InboxArgs = parse(arguments)?;
-            let caller = hub_caller(profile, client, args.session);
             let page = hub
-                .inbox(
-                    &caller,
-                    args.mark_read_through,
-                    args.limit.unwrap_or(DEFAULT_PAGE),
-                    now,
-                )
+                .inbox(args.mark_read_through, args.limit.unwrap_or(DEFAULT_PAGE))
                 .map_err(hub_error)?;
             let mut value = to_value(&page)?;
-            value["topics"] = to_value(&hub.topics(&caller))?;
+            value["topics"] = to_value(&hub.topics().map_err(hub_error)?)?;
             value
         }
         "post" => {
             let args: PostArgs = parse(arguments)?;
-            let caller = hub_caller(profile, client, args.session.clone());
             let request = args.into_request()?;
-            let outcome = hub.post(&caller, &request, now).map_err(hub_error)?;
+            let outcome = hub.post(&request).map_err(hub_error)?;
             let mut value = to_value(&outcome)?;
-            value["unread"] = json!(hub.unread(&caller, now).map_err(hub_error)?);
+            value["unread"] = json!(hub.unread().map_err(hub_error)?);
             value
         }
-        "thread" => thread_call(&hub, profile, client, arguments, now)?,
+        "thread" => thread_call(&hub, arguments)?,
         "subscribe" => {
             let args: SubscribeArgs = parse(arguments)?;
-            let caller = hub_caller(profile, client, args.session.clone());
             let request = crate::hub::SubscribeRequest {
                 id: args.id,
                 paths: args.paths,
@@ -286,27 +300,20 @@ fn call(
                 principals: args.principals,
                 remove: args.remove,
             };
-            let mut value = to_value(&hub.subscribe(&caller, &request, now).map_err(hub_error)?)?;
-            value["unread"] = json!(hub.unread(&caller, now).map_err(hub_error)?);
+            let mut value = to_value(&hub.subscribe(&request).map_err(hub_error)?)?;
+            value["unread"] = json!(hub.unread().map_err(hub_error)?);
             value
         }
         "upload" => {
             let args: UploadArgs = parse(arguments)?;
-            let caller = hub_caller(profile, client, args.session.clone());
             let bytes = args.bytes()?;
             let descriptor = hub
-                .upload(
-                    &caller,
-                    &bytes,
-                    &args.media_type(),
-                    args.name.as_deref(),
-                    now,
-                )
+                .upload(&bytes, &args.media_type(), args.name.as_deref())
                 .map_err(hub_error)?;
             json!({
                 "file": to_value(&descriptor)?,
                 "attach": format!("sha256:{}", descriptor.sha256),
-                "unread": hub.unread(&caller, now).map_err(hub_error)?,
+                "unread": hub.unread().map_err(hub_error)?,
             })
         }
         _ => unreachable!("hub tools are matched by name"),
@@ -314,16 +321,25 @@ fn call(
     Ok(crate::mcp_protocol::tool_result(value))
 }
 
-/// `thread`: one thread's posts, or a list of threads.
-fn thread_call(
-    hub: &Hub,
-    profile: &PermissionProfile,
+/// The remote hub this connection's hub calls go to: `[hub.remote]`, for
+/// the local stdio server only. A listener serving other clients never
+/// forwards, because the remote would see all of them as its one token.
+fn remote_for(
+    paths: &VaultPaths,
     client: &McpClientAttribution,
-    arguments: &Map<String, Value>,
-    now: jiff::Timestamp,
-) -> Result<Value, McpMethodError> {
+) -> Option<Result<RemoteHub, HubError>> {
+    let remote = vulcan_core::load_vault_config(paths).config.hub.remote?;
+    let stdio = fixed_grant_name("stdio");
+    client
+        .grant_key
+        .as_deref()
+        .is_none_or(|key| key == stdio)
+        .then(|| RemoteHub::from_config(&remote))
+}
+
+/// `thread`: one thread's posts, or a list of threads.
+fn thread_call(hub: &HubClient, arguments: &Map<String, Value>) -> Result<Value, McpMethodError> {
     let args: ThreadArgs = parse(arguments)?;
-    let caller = hub_caller(profile, client, args.session.clone());
     let limit = args.limit.unwrap_or(DEFAULT_PAGE);
     let mut value = match (&args.thread, &args.topic) {
         (Some(_), Some(_)) => return Err(McpMethodError::invalid_argument(
@@ -337,10 +353,7 @@ fn thread_call(
                     Some("before".to_string()),
                 ));
             }
-            to_value(
-                &hub.thread(&caller, thread, args.after, limit, now)
-                    .map_err(hub_error)?,
-            )?
+            to_value(&hub.thread(thread, args.after, limit).map_err(hub_error)?)?
         }
         (None, topic) => {
             if args.after.is_some() {
@@ -361,12 +374,12 @@ fn thread_call(
                 }
             };
             to_value(
-                &hub.threads(&caller, topic.as_deref(), state, args.before, limit, now)
+                &hub.threads(topic.as_deref(), state, args.before, limit)
                     .map_err(hub_error)?,
             )?
         }
     };
-    value["unread"] = json!(hub.unread(&caller, now).map_err(hub_error)?);
+    value["unread"] = json!(hub.unread().map_err(hub_error)?);
     Ok(value)
 }
 
@@ -436,10 +449,20 @@ pub fn annotate_unread(
     if caller.access.access == HubAccess::None {
         return;
     }
-    let Ok(Some(hub)) = open_hub(paths) else {
-        return;
+    let unread = match remote_for(paths, client) {
+        // A short wait: the count rides along on every tool result.
+        Some(Ok(remote)) => remote
+            .timeout(REMOTE_UNREAD_TIMEOUT)
+            .unread(client.hub_session.as_deref()),
+        Some(Err(_)) => return,
+        None => {
+            let Ok(Some(hub)) = open_hub(paths) else {
+                return;
+            };
+            hub.unread(&caller, jiff::Timestamp::now())
+        }
     };
-    let Ok(unread) = hub.unread(&caller, jiff::Timestamp::now()) else {
+    let Ok(unread) = unread else {
         return;
     };
     let meta = result
@@ -532,8 +555,9 @@ fn parse<T: serde::de::DeserializeOwned>(
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SubscribeArgs {
-    #[serde(default)]
-    session: Option<String>,
+    /// Read from the raw arguments before the tool's own.
+    #[serde(default, rename = "session")]
+    _session: Option<String>,
     #[serde(default)]
     id: Option<String>,
     #[serde(default)]
@@ -551,8 +575,9 @@ struct SubscribeArgs {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct InboxArgs {
-    #[serde(default)]
-    session: Option<String>,
+    /// Read from the raw arguments before the tool's own.
+    #[serde(default, rename = "session")]
+    _session: Option<String>,
     #[serde(default)]
     mark_read_through: Option<u64>,
     #[serde(default)]
@@ -584,8 +609,9 @@ struct PostArgs {
     refs: Vec<String>,
     #[serde(default)]
     attachments: Vec<String>,
-    #[serde(default)]
-    session: Option<String>,
+    /// Read from the raw arguments before the tool's own.
+    #[serde(default, rename = "session")]
+    _session: Option<String>,
     #[serde(default)]
     idempotency_key: Option<String>,
 }
@@ -601,8 +627,9 @@ struct UploadArgs {
     media_type: Option<String>,
     #[serde(default)]
     name: Option<String>,
-    #[serde(default)]
-    session: Option<String>,
+    /// Read from the raw arguments before the tool's own.
+    #[serde(default, rename = "session")]
+    _session: Option<String>,
 }
 
 impl UploadArgs {
@@ -680,8 +707,9 @@ struct ThreadArgs {
     before: Option<u64>,
     #[serde(default)]
     limit: Option<usize>,
-    #[serde(default)]
-    session: Option<String>,
+    /// Read from the raw arguments before the tool's own.
+    #[serde(default, rename = "session")]
+    _session: Option<String>,
 }
 
 fn session_schema() -> Value {

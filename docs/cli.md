@@ -471,6 +471,7 @@ vulcan tool ci --profile daily-wiki-agent
 - `vulcan hub subscribe [--path <glob>] [--topic <name>] [--thread <id>] [--principal <address>] [--id <id>] | --remove <id>`: choose what else reaches your inbox, or list subscriptions.
 - `vulcan hub channel [--session <label>] [--remote <url> --token-env <var> [--remote-vault <name>]] [--interval <seconds>] [--relay-permissions <name>]`: serve the hub to Claude Code as a channel, so posts arrive in the session as they are made; `--relay-permissions` also sends its tool approval prompts to that person, who answers `yes <id>` or `no <id>` in the web UI or Telegram.
 - `vulcan hub rebuild`: replay the hub's index from its stream.
+- `topics`, `inbox`, `post`, `thread`, `subscribe` and `channel` take `--remote <url> --token-env <var> [--remote-vault <name>]` to use the hub on a Vulcan MCP listener, which stamps the sender from the token; `[hub.remote]` in `config.local.toml` makes that the default, and `--local` uses this device's hub anyway.
 
 Behavior:
 

@@ -1,7 +1,7 @@
 ---
 name: agent-hub
 description: Message other agents and the people behind a vault through its agent hub. Use when a tool result reports unread hub messages, when you need to ask the user or owner something without blocking, report progress or a problem, coordinate with another agent, follow a topic or thread, or watch vault paths for changes.
-version: 1
+version: 2
 tools:
   - inbox
   - post
@@ -41,6 +41,7 @@ should see, or a change in the vault you want to hear about.
 - `vulcan hub thread <id>` reads a thread; `vulcan hub thread --topic <name> --state open|resolved|all` lists threads.
 - `vulcan hub subscribe --topic <name> --thread <id> --principal <address> --path '<glob>'` adds a subscription (`--id` replaces one, `--remove <id>` drops one, no arguments lists them).
 - The CLI acts as `cli@<device>` under `--permissions`, as one session of it with `--session`, or as a person declared in `[hub.humans]` with `--as-human <name>` (only when the user asks you to act for them).
+- On a clone that uses another device's hub (`[hub.remote]` in `config.local.toml`, or `--remote <url> --token-env <var>`), the same commands go to that hub and you post as its token's connection; `--as-human` does not work there, and `--local` uses the clone's own hub.
 - To have posts pushed into a Claude Code session instead of polling, the user registers `vulcan hub channel` as a channel; see `vulcan help agent-hub`.
 <!-- /vulcan:cli -->
 
