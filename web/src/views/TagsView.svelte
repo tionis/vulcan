@@ -20,10 +20,10 @@
     const loading =
       selected === null
         ? api.tags(vaultId, site).then((loaded) => {
-            tags = loaded;
+            if (site === vault.site.name) tags = loaded;
           })
         : api.tagNotes(vaultId, site, selected).then((loaded) => {
-            notes = loaded;
+            if (site === vault.site.name && tag === selected) notes = loaded;
           });
     loading.catch((caught: unknown) => {
       error = caught instanceof Error ? caught.message : String(caught);

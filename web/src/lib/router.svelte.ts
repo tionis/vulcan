@@ -30,6 +30,23 @@ export function go(route: Route, replace = false, site: string | null = router.s
   update();
 }
 
+/** The vault the address shows, if any. */
+const currentVault = (): string | null =>
+  router.route.view === "missing" ? null : router.route.vault;
+
+/**
+ * Gives the links below `root` (a rendered note) the current site, so a
+ * link opened in a new tab or copied keeps it as a click does.
+ */
+export function keepSite(root: HTMLElement): void {
+  for (const anchor of root.querySelectorAll<HTMLAnchorElement>("a[href]")) {
+    const url = new URL(anchor.href, location.href);
+    if (url.origin !== location.origin || !url.pathname.startsWith(base.pathname)) continue;
+    const kept = withSite(url, base, router.site, currentVault());
+    if (kept !== url) anchor.setAttribute("href", kept.pathname + kept.search + kept.hash);
+  }
+}
+
 /** The address of `route` in `site` (the current one unless given), for links. */
 export function href(route: Route, site: string | null = router.site): string {
   const url = new URL(routePath(route, site), base);
@@ -49,6 +66,6 @@ document.addEventListener("click", (event) => {
   const url = new URL(anchor.href, location.href);
   if (url.origin !== location.origin || !url.pathname.startsWith(base.pathname)) return;
   event.preventDefault();
-  history.pushState(null, "", withSite(url, base, router.site));
+  history.pushState(null, "", withSite(url, base, router.site, currentVault()));
   update();
 });

@@ -19,10 +19,10 @@
     const loading =
       selected === null
         ? api.properties(vaultId, site).then((loaded) => {
-            if (key === null) keys = loaded;
+            if (key === null && site === vault.site.name) keys = loaded;
           })
         : api.propertyValues(vaultId, site, selected).then((loaded) => {
-            if (key === selected) values = loaded;
+            if (key === selected && site === vault.site.name) values = loaded;
           });
     loading.catch((caught: unknown) => {
       error = caught instanceof Error ? caught.message : String(caught);

@@ -9,7 +9,12 @@ export interface VaultChange {
 }
 
 export interface VaultChanged {
+  /** The site's pages (every readable note under `all`) and other files. */
   paths: VaultChange[];
+  /** Readable notes outside the site: a page may embed one, or it is open. */
+  outside?: VaultChange[];
+  /** Notes that joined or left the site's pages. */
+  site?: { joined: string[]; left: string[] };
   generation: number;
 }
 
@@ -48,12 +53,19 @@ export interface ChangeEffect {
   modified: Set<string>;
   /** Notes that are gone. */
   deleted: Set<string>;
+  /** The site's page set changed: the note list must be read again. */
+  membershipChanged: boolean;
 }
 
 const isNote = (path: string): boolean => /\.md$/i.test(path);
 
 export function changeEffect(event: VaultChanged): ChangeEffect {
-  const effect: ChangeEffect = { listChanged: false, modified: new Set(), deleted: new Set() };
+  const effect: ChangeEffect = {
+    listChanged: false,
+    modified: new Set(),
+    deleted: new Set(),
+    membershipChanged: false,
+  };
   for (const { path, change } of event.paths) {
     if (change === "deleted") {
       effect.deleted.add(path);
@@ -62,6 +74,13 @@ export function changeEffect(event: VaultChanged): ChangeEffect {
       effect.modified.add(path);
       if (change === "added" && isNote(path)) effect.listChanged = true;
     }
+  }
+  // Notes outside the site refresh what shows them, never the list.
+  for (const { path, change } of event.outside ?? []) {
+    (change === "deleted" ? effect.deleted : effect.modified).add(path);
+  }
+  if (event.site && (event.site.joined.length > 0 || event.site.left.length > 0)) {
+    effect.membershipChanged = true;
   }
   return effect;
 }

@@ -2,7 +2,7 @@
 // current by its live stream.
 
 import { api, appBase, type Me, type NoteIdentity } from "./api";
-import { ALL_SITE, allSite, type SiteInfo } from "./sites";
+import { allSite, type SiteInfo } from "./sites";
 import {
   changeEffect,
   patchNotes,
@@ -66,8 +66,9 @@ let source: EventSource | null = null;
 /** Opens `id` through `site`: loads the site's notes and follows its live stream. */
 export function openVault(id: string, site: SiteInfo): void {
   if (vault.id === id && vault.site.name === site.name) {
-    // Same scope; keep what `me` says about it.
-    vault.site = { ...site, home: vault.site.home ?? site.home };
+    // Same scope: once the site's notes are loaded, their home (found
+    // among the pages) wins over what `me` says.
+    vault.site = { ...site, home: vault.notes === null ? site.home : vault.site.home };
     return;
   }
   source?.close();
@@ -126,10 +127,8 @@ function connect(id: string, site: string): void {
     if (!current()) return;
     const effect = changeEffect(parse<VaultChanged>(event));
     if (vault.notes && effect.listChanged) vault.notes = patchNotes(vault.notes, effect);
-    // An edited note may have joined or left a site's selection.
-    if (site !== ALL_SITE && [...effect.modified].some((path) => /\.md$/i.test(path))) {
-      void loadNotes(id, site);
-    }
+    // Notes joined or left the site: the list needs their identities.
+    if (effect.membershipChanged) void loadNotes(id, site);
     vault.lastChange = effect;
     vault.changes += 1;
   });

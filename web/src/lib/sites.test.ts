@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { routePath } from "./route";
 import {
+  ALL_SITE,
   allSite,
   crumbs,
   currentSite,
@@ -42,17 +44,26 @@ describe("withSite", () => {
   const at = (path: string) => new URL(path, base);
 
   it("keeps the current site on links that name none", () => {
-    expect(withSite(at("g/n/AGENTS.md"), base, "wiki").href).toBe(
+    expect(withSite(at("g/n/AGENTS.md"), base, "wiki", "g").href).toBe(
       "https://h.example/mcp/app/g/n/AGENTS.md?site=wiki",
     );
-    expect(withSite(at("g/search?q=x"), base, "wiki").search).toBe("?q=x&site=wiki");
+    expect(withSite(at("g/search?q=x"), base, "wiki", "g").search).toBe("?q=x&site=wiki");
   });
 
-  it("leaves links alone that name a site, have none to keep, or are not wiki routes", () => {
-    expect(withSite(at("g/n/a.md?site=all"), base, "wiki").search).toBe("?site=all");
-    expect(withSite(at("g/n/a.md"), base, null).search).toBe("");
-    expect(withSite(at("g/hub/inbox"), base, "wiki").search).toBe("");
-    expect(withSite(at(""), base, "wiki").search).toBe("");
+  it("leaves links alone that name a site, have none to keep, or are not this vault's", () => {
+    expect(withSite(at("g/n/a.md?site=all"), base, "wiki", "g").search).toBe("?site=all");
+    expect(withSite(at("g/n/a.md"), base, null, "g").search).toBe("");
+    expect(withSite(at("g/hub/inbox"), base, "wiki", "g").search).toBe("");
+    expect(withSite(at(""), base, "wiki", "g").search).toBe("");
+    // Another vault has its own sites.
+    expect(withSite(at("other/n/a.md"), base, "wiki", "g").search).toBe("");
+  });
+
+  it("follows the outside banner to All notes, even when `all` is the default", () => {
+    // The banner's link, as NoteView builds it, through the click handler.
+    const banner = at(routePath({ view: "note", vault: "g", path: "AGENTS.md" }, ALL_SITE));
+    expect(banner.search).toBe("?site=all");
+    expect(withSite(banner, base, "wiki", "g").search).toBe("?site=all");
   });
 });
 

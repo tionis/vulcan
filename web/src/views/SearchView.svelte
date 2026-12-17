@@ -12,11 +12,13 @@
   let searching = $state(false);
   let error = $state<string | null>(null);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // What the shown hits answer: a query in a site.
   let asked = "";
 
   async function run(target: string, more: boolean): Promise<void> {
+    const key = `${vault.site.name}\n${target}`;
     if (!more) {
-      asked = target;
+      asked = key;
       cursor = null;
       if (target.trim() === "") {
         hits = [];
@@ -31,14 +33,14 @@
         target,
         more ? (cursor ?? undefined) : undefined,
       );
-      if (target !== asked) return;
+      if (key !== asked) return;
       hits = more ? [...hits, ...page.hits] : page.hits;
       cursor = page.page.has_more ? (page.page.next_cursor ?? null) : null;
       error = null;
     } catch (caught) {
-      if (target === asked) error = caught instanceof Error ? caught.message : String(caught);
+      if (key === asked) error = caught instanceof Error ? caught.message : String(caught);
     } finally {
-      if (target === asked) searching = false;
+      if (key === asked) searching = false;
     }
   }
 

@@ -4,10 +4,10 @@
   import { ago } from "../lib/time";
   import type { GraphData } from "../lib/graph";
   import { touches } from "../lib/live";
-  import { go, href } from "../lib/router.svelte";
-  import { session, vault } from "../lib/store.svelte";
+  import { go, href, keepSite } from "../lib/router.svelte";
+  import { vault } from "../lib/store.svelte";
   import { noteTitle } from "../lib/tree";
-  import { ALL_SITE, crumbs, siteParam, visibleProperties } from "../lib/sites";
+  import { ALL_SITE, crumbs, visibleProperties } from "../lib/sites";
   import LinkPreview from "../components/LinkPreview.svelte";
   import GraphCanvas from "../components/GraphCanvas.svelte";
 
@@ -24,6 +24,8 @@
 
   async function load(target: string, keep: boolean): Promise<void> {
     const site = vault.site.name;
+    // Answers for another note or another site arrive too late to show.
+    const current = () => target === path && site === vault.site.name;
     if (!keep) {
       note = null;
       error = null;
@@ -32,25 +34,25 @@
     }
     api.history(vaultId, target).then(
       (loaded) => {
-        if (target === path) history = loaded;
+        if (current()) history = loaded;
       },
       () => {},
     );
     // The local graph is a side panel: without it the note still shows.
     api.graph(vaultId, site, target, 1).then(
       (loaded) => {
-        if (target === path) local = loaded;
+        if (current()) local = loaded;
       },
       () => {},
     );
     try {
       const loaded = await api.note(vaultId, site, target);
-      if (target !== path) return;
+      if (!current()) return;
       note = loaded;
       error = null;
       gone = false;
     } catch (caught) {
-      if (target !== path) return;
+      if (!current()) return;
       const status = caught instanceof ApiError ? caught.status : 0;
       if (keep && status === 404) gone = true;
       else error = { status, message: caught instanceof Error ? caught.message : String(caught) };
@@ -81,6 +83,13 @@
     });
   });
 
+  // Rendered links keep the site when opened in a new tab or copied.
+  $effect(() => {
+    void note;
+    void vault.site.name;
+    if (article) keepSite(article);
+  });
+
   const properties = $derived(
     note?.frontmatter
       ? visibleProperties(
@@ -89,13 +98,10 @@
         )
       : [],
   );
-  const defaultSite = $derived(
-    session.me?.vaults.find((each) => each.id === vaultId)?.default_site,
-  );
-  // "Open in All notes": the same note under the implicit site `all`.
-  const allNotesHref = $derived(
-    href({ view: "note", vault: vaultId, path }, siteParam(ALL_SITE, defaultSite)),
-  );
+  // "Open in All notes": the same note under the implicit site `all`,
+  // named outright so following the link leaves the current site even
+  // when `all` is the vault's default.
+  const allNotesHref = $derived(href({ view: "note", vault: vaultId, path }, ALL_SITE));
   const backlinks = $derived(
     note ? [...new Map(note.backlinks.map((link) => [link.source_path, link])).values()] : [],
   );

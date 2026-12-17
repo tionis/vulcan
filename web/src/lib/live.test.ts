@@ -56,4 +56,21 @@ describe("sync status", () => {
     });
     expect(syncLabel({ state: "paused", phase: "paused" }).text).toBe("Sync paused");
   });
+
+  it("refreshes what shows a note outside the site, and reloads the list when pages move", () => {
+    const effect = changeEffect({
+      generation: 1,
+      paths: [],
+      outside: [
+        { path: "AGENTS.md", change: "modified" },
+        { path: "old.md", change: "deleted" },
+      ],
+      site: { joined: ["wiki/Deep.md"], left: [] },
+    });
+    expect(effect.listChanged).toBe(false);
+    expect(effect.membershipChanged).toBe(true);
+    expect(touches(effect, "AGENTS.md", [])).toBe(true);
+    expect(effect.deleted.has("old.md")).toBe(true);
+    expect(changeEffect({ generation: 2, paths: [] }).membershipChanged).toBe(false);
+  });
 });

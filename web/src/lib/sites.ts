@@ -50,14 +50,15 @@ export function siteParam(site: string, defaultSite: string | undefined): string
 }
 
 /**
- * `url` keeping the current `site` when it names none: rendered notes link
- * vault paths, and following one stays in the site. The hub and the API
- * have no site.
+ * `url` keeping the current `site` of `vault` when it names none: rendered
+ * notes link vault paths, and following one stays in the site. A link
+ * into another vault, the hub or the API keeps none, and a link that
+ * names a site (such as "open in All notes") keeps its own.
  */
-export function withSite(url: URL, base: URL, site: string | null): URL {
+export function withSite(url: URL, base: URL, site: string | null, vault: string | null): URL {
   if (site === null || url.searchParams.has("site")) return url;
   const route = parseRoute(url.pathname.slice(base.pathname.length), url.search);
-  if (route.view === "hub" || route.view === "missing" || route.vault === null) return url;
+  if (route.view === "hub" || route.view === "missing" || route.vault !== vault) return url;
   const kept = new URL(url);
   kept.searchParams.set("site", site);
   return kept;
