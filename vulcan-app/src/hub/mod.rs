@@ -1514,23 +1514,47 @@ impl Hub {
         // at 0, so a new stream starts with a header the readers skip: else
         // its first post or change would reach nobody. Two writers racing on
         // a new stream may both add one; a second header is skipped as well.
+        //
+        // The first write by this version also records the stream format
+        // (`docs/specs/hub-attention.md` §9.1), so a reader too old for a
+        // later format refuses the stream instead of skipping records.
+        let mut lead = Vec::new();
         if self.store.bounds()?.next == 0 {
-            let header = HubRecord::new(
+            lead.push(HubRecord::new(
                 record::TYPE_STREAM_STARTED,
                 None,
                 &record::StreamStartedData::default(),
                 now,
-            )?;
-            let mut all = Vec::with_capacity(records.len() + 1);
-            all.push(header);
-            all.extend_from_slice(records);
-            self.store.append(&all)?;
+            )?);
+        }
+        if lead.is_empty() {
+            let connection = self.index.connect()?;
+            if index::stream_format(&connection)? < record::HUB_FORMAT {
+                // The index may lag the stream; a second format record from
+                // a race or a stale index is harmless.
+                lead.push(Self::format_record(now)?);
+            }
         } else {
+            lead.push(Self::format_record(now)?);
+        }
+        if lead.is_empty() {
             self.store.append(records)?;
+        } else {
+            lead.extend_from_slice(records);
+            self.store.append(&lead)?;
         }
         let mut connection = self.index.connect()?;
         self.index
             .catch_up(&mut connection, self.store.as_ref(), now)
+    }
+
+    fn format_record(now: jiff::Timestamp) -> Result<HubRecord, HubError> {
+        HubRecord::new(
+            record::TYPE_HUB_FORMAT,
+            None,
+            &record::HubFormatData::current(),
+            now,
+        )
     }
 
     fn require_read(caller: &HubCaller) -> Result<(), HubError> {

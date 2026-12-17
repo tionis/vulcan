@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hub stream format",
+  "description": "Data of a `dev.tionis.vulcan.hub.format.v1` record: the format a writer wrote and the oldest format a reader must understand to serve the stream (docs/specs/hub-attention.md §9.1). Written with the stream header, and by the first write of a version to a stream that has no record of its format yet. A reader whose format is below the highest `min_reader` seen refuses to serve the hub instead of skipping records; later records are not folded.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "min_reader"],
+  "properties": {
+    "format": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The format the writer wrote."
+    },
+    "min_reader": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Readers of an older format must refuse the stream."
+    },
+    "writer": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "The Vulcan version that wrote the record, named in the refusal."
+    }
+  },
+  "examples": [
+    { "format": 1, "min_reader": 1, "writer": "0.5.0" }
+  ]
+}

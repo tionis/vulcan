@@ -238,6 +238,94 @@ fn the_first_post_of_a_new_hub_reaches_its_reader() {
 }
 
 #[test]
+fn the_stream_records_its_format_once_and_newer_formats_are_refused() {
+    use crate::hub::record::{HubFormatData, HubRecord, HUB_FORMAT, TYPE_HUB_FORMAT};
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let alice = writer("01A", "alice@host");
+    hub.post(&alice, &post("topic:coordination", "One"), now())
+        .unwrap();
+    hub.post(&alice, &post("topic:coordination", "Two"), now())
+        .unwrap();
+    let formats = |hub: &Hub| {
+        hub.store()
+            .read(0, 100)
+            .unwrap()
+            .records
+            .into_iter()
+            .filter(|(_, record)| record.kind == TYPE_HUB_FORMAT)
+            .map(|(_, record)| record.data)
+            .collect::<Vec<_>>()
+    };
+    let written = formats(hub);
+    assert_eq!(written.len(), 1, "{written:?}");
+    assert_eq!(written[0]["min_reader"], HUB_FORMAT);
+    assert_eq!(written[0]["writer"], env!("CARGO_PKG_VERSION"));
+
+    // A stream written before the format record gets one on its next write.
+    let legacy = fixture_store_without_format();
+    assert!(formats(&legacy.hub).is_empty());
+    legacy
+        .hub
+        .post(&alice, &post("topic:coordination", "Later"), now())
+        .unwrap();
+    assert_eq!(formats(&legacy.hub).len(), 1);
+
+    // A newer writer raises min_reader: this version refuses to serve the
+    // hub instead of skipping what it cannot read.
+    let newer = HubRecord::new(
+        TYPE_HUB_FORMAT,
+        None,
+        &HubFormatData {
+            format: HUB_FORMAT + 1,
+            min_reader: HUB_FORMAT + 1,
+            writer: "9.9.0".to_string(),
+        },
+        now(),
+    )
+    .unwrap();
+    hub.store().append(&[newer]).unwrap();
+    hub.store()
+        .append(&[HubRecord::new(
+            crate::hub::record::TYPE_POST_CREATED,
+            None,
+            &serde_json::json!({"unknown": "shape"}),
+            now(),
+        )
+        .unwrap()])
+        .unwrap();
+    let error = hub
+        .inbox(&HubCaller::human("eric"), None, 10, now())
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("hub stream needs Vulcan ≥ 9.9.0"),
+        "{error}"
+    );
+    assert!(hub
+        .post(&alice, &post("topic:coordination", "Three"), now())
+        .is_err());
+    // A rebuilt index refuses as well.
+    let reopened = open_at(&fixture.directory, config());
+    assert!(reopened.rebuild(now()).is_err());
+}
+
+/// A hub whose stream was written by a version before the format record.
+fn fixture_store_without_format() -> Fixture {
+    let fixture = fixture(config());
+    let header = crate::hub::record::HubRecord::new(
+        crate::hub::record::TYPE_STREAM_STARTED,
+        None,
+        &crate::hub::record::StreamStartedData::default(),
+        now(),
+    )
+    .unwrap();
+    fixture.hub.store().append(&[header]).unwrap();
+    fixture
+}
+
+#[test]
 fn questions_to_a_role_reach_the_human_and_answers_come_back() {
     let fixture = fixture(config());
     let hub = &fixture.hub;
@@ -859,6 +947,12 @@ fn records_match_their_published_schemas() {
                 "../../../docs/specs/agent-hub-schemas/hub.stream.started.v1.json"
             )),
         ),
+        (
+            crate::hub::record::TYPE_HUB_FORMAT,
+            validator(include_str!(
+                "../../../docs/specs/agent-hub-schemas/hub.format.v1.json"
+            )),
+        ),
     ];
     let _ = validator(include_str!(
         "../../../docs/specs/agent-hub-schemas/hub.grant.revoked.v1.json"
@@ -941,7 +1035,7 @@ fn records_match_their_published_schemas() {
             }
         }
     }
-    assert_eq!(seen.len(), 11, "{seen:?}");
+    assert_eq!(seen.len(), 12, "{seen:?}");
 
     let logged = crate::request_log::RequestRecord {
         id: "01X".to_string(),

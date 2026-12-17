@@ -23,6 +23,13 @@ pub const TYPE_POST_CANCELLED: &str = "dev.tionis.vulcan.hub.post.cancelled.v1";
 /// The first record of every stream, so that position 0, the read position
 /// of a reader that has read nothing, is never a post or a change.
 pub const TYPE_STREAM_STARTED: &str = "dev.tionis.vulcan.hub.stream.started.v1";
+/// The stream's format: the oldest reader that may serve it
+/// (`docs/specs/hub-attention.md` §9.1).
+pub const TYPE_HUB_FORMAT: &str = "dev.tionis.vulcan.hub.format.v1";
+/// The hub stream format this version writes and reads. A stream whose
+/// `hub.format` record names a higher `min_reader` is refused, not served
+/// with records skipped.
+pub const HUB_FORMAT: u32 = 1;
 
 /// One stored record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -113,6 +120,9 @@ impl HubRecord {
             TYPE_POST_CANCELLED => HubEvent::PostCancelled(
                 serde_json::from_value(self.data.clone()).map_err(|_| parse("cancelled post"))?,
             ),
+            TYPE_HUB_FORMAT => HubEvent::Format(
+                serde_json::from_value(self.data.clone()).map_err(|_| parse("format"))?,
+            ),
             _ => return Ok(None),
         }))
     }
@@ -137,6 +147,32 @@ pub enum HubEvent {
     WebhookRemoved(WebhookRemovedData),
     PostScheduled(ScheduledPostData),
     PostCancelled(CancelledPostData),
+    Format(HubFormatData),
+}
+
+/// Data of a [`TYPE_HUB_FORMAT`] record: the stream's format and the
+/// oldest format a reader must understand to serve it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubFormatData {
+    /// The format the writer wrote.
+    pub format: u32,
+    /// Readers of an older format must refuse the stream.
+    pub min_reader: u32,
+    /// The Vulcan version that wrote the record, for the refusal message.
+    #[serde(default)]
+    pub writer: String,
+}
+
+impl HubFormatData {
+    /// The record this version writes.
+    #[must_use]
+    pub fn current() -> Self {
+        Self {
+            format: HUB_FORMAT,
+            min_reader: HUB_FORMAT,
+            writer: env!("CARGO_PKG_VERSION").to_string(),
+        }
+    }
 }
 
 /// Data of a [`TYPE_STREAM_STARTED`] record. Readers skip it.

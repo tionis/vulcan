@@ -424,6 +424,11 @@ Types (all `dev.tionis.vulcan.hub.*.v1`):
 - `stream.started`: the first record of every stream, which readers skip. A reader that has
   read nothing is at position 0 and reads after it, so without the header a new hub's first
   post or change would reach nobody.
+- `hub.format`: the stream format (`format`, `min_reader`, `writer`), written with the header and
+  by the first write of a version to a stream that has none yet
+  ([hub-attention.md](hub-attention.md) §9.1). An index whose format is below the highest
+  `min_reader` refuses to serve the hub ("hub stream needs Vulcan ≥ x") and folds nothing after
+  that record, instead of skipping records it cannot read. Format 1 is the first.
 - `position.set`
 - `grant.named`, `grant.revoked`
 - `subscription.set`, `subscription.removed` (phase 2)

@@ -16,7 +16,7 @@ use super::record::{
 use super::store::HubStreamStore;
 use super::HubError;
 
-pub(crate) const SCHEMA_VERSION: i64 = 7;
+pub(crate) const SCHEMA_VERSION: i64 = 8;
 const CATCH_UP_BATCH: usize = 500;
 /// A session's read position is forgotten after this long without a move.
 pub const SESSION_POSITION_RETENTION: jiff::SignedDuration =
@@ -273,6 +273,7 @@ impl HubIndex {
             if cursor < bounds.start {
                 cursor = bounds.start;
             }
+            refuse_newer_format(&transaction)?;
             let batch = match store.read(cursor, CATCH_UP_BATCH) {
                 Ok(batch) => batch,
                 Err(HubError::Trimmed) => {
@@ -285,12 +286,22 @@ impl HubIndex {
                 }
                 Err(error) => return Err(error),
             };
+            let mut folded = batch.next;
             for (sequence, record) in &batch.records {
                 fold(&transaction, *sequence, record)?;
+                if record.kind == super::record::TYPE_HUB_FORMAT
+                    && refuse_newer_format(&transaction).is_err()
+                {
+                    // Nothing after a format this version cannot read is
+                    // folded: it would be misread or skipped.
+                    folded = sequence + 1;
+                    break;
+                }
             }
-            set_meta(&transaction, "cursor", &batch.next.to_string())?;
+            set_meta(&transaction, "cursor", &folded.to_string())?;
             prune_positions(&transaction, now)?;
             transaction.commit().map_err(sql)?;
+            refuse_newer_format(connection)?;
             if batch.up_to_date || batch.records.is_empty() {
                 return Ok(());
             }
@@ -301,6 +312,35 @@ impl HubIndex {
     pub fn reset(&self, connection: &Connection) -> Result<(), HubError> {
         clear(connection)
     }
+}
+
+/// The newest stream format a `hub.format` record announced, or 0 when the
+/// stream has none yet.
+pub(crate) fn stream_format(connection: &Connection) -> Result<u32, HubError> {
+    Ok(meta(connection, "format")?
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0))
+}
+
+/// Refuses a stream whose `hub.format` names a `min_reader` above the format
+/// this version reads (`docs/specs/hub-attention.md` §9.1).
+fn refuse_newer_format(connection: &Connection) -> Result<(), HubError> {
+    let min_reader: u32 = meta(connection, "min_reader")?
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    if min_reader <= super::record::HUB_FORMAT {
+        return Ok(());
+    }
+    let writer = meta(connection, "min_reader_writer")?.filter(|writer| !writer.is_empty());
+    let needs = writer.map_or_else(
+        || "a newer Vulcan".to_string(),
+        |writer| format!("Vulcan ≥ {writer}"),
+    );
+    Err(HubError::Store(format!(
+        "hub stream needs {needs}: it uses hub format {min_reader}, and Vulcan {} reads format {}; upgrade Vulcan on this device to serve this hub",
+        env!("CARGO_PKG_VERSION"),
+        super::record::HUB_FORMAT
+    )))
 }
 
 /// The records of scheduled posts that are due and not yet released.
@@ -468,6 +508,7 @@ fn fold(transaction: &Transaction<'_>, sequence: u64, record: &HubRecord) -> Res
                 .map_err(sql)?;
             Ok(())
         }
+        Some(HubEvent::Format(format)) => fold_format(transaction, &format),
         Some(HubEvent::WebhookRemoved(removed)) => {
             transaction
                 .execute(
@@ -479,6 +520,26 @@ fn fold(transaction: &Transaction<'_>, sequence: u64, record: &HubRecord) -> Res
         }
         None => Ok(()),
     }
+}
+
+/// Keeps the highest format and `min_reader` any `hub.format` announced.
+fn fold_format(
+    transaction: &Transaction<'_>,
+    format: &super::record::HubFormatData,
+) -> Result<(), HubError> {
+    let number = |key: &str| -> Result<u32, HubError> {
+        Ok(meta(transaction, key)?
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0))
+    };
+    if format.format > number("format")? {
+        set_meta(transaction, "format", &format.format.to_string())?;
+    }
+    if format.min_reader > number("min_reader")? {
+        set_meta(transaction, "min_reader", &format.min_reader.to_string())?;
+        set_meta(transaction, "min_reader_writer", &format.writer)?;
+    }
+    Ok(())
 }
 
 fn fold_scheduled(
