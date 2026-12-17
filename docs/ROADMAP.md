@@ -6942,6 +6942,33 @@ Use this subphase only when an entire SilverBullet space should behave as a file
 - [ ] Playwright end-to-end suite in CI (sign-in through a test issuer, live note change, agent post arriving)
 - [x] Remove `hub_web.html` once the app reaches parity
 
+### 13.0a Wiki shell and hub attention redesign
+
+**Contracts (drafts, reviewed adversarially twice):** `docs/specs/wiki-shell.md` (one rendering
+pipeline and page shell for static sites and the live app, replacing the static site builder;
+sites as navigation scope; search palette) and `docs/specs/hub-attention.md` (asks as records, the
+needs-me queue, task references, attention policy in core, notification-first Telegram cards).
+Evidence: `docs/investigations/hub-use-cases.md`. **Decided 2026-12-17 (Eric):** one shell, two
+modes; the old site builder may be thrown away; needs-me first; work items are vault task notes;
+defaults on asks except permissions; Telegram notification-first; adversarial review at every step.
+
+- [x] GitHub tables and strikethrough enabled in the parser (2026-12-17)
+- [ ] Shell slice 1: renderer fixes (index link resolution, frontmatter corruption, `[[#heading]]` as tag, comment leaks, unguarded site renderer)
+- [ ] Shell slice 2: sites as navigation scope in the live app
+- [ ] Shell slice 3: layout on today's API, Playwright
+- [ ] Shell slice 4: search parser repair and palette
+- [ ] Shell slice 5: document tree and emitter
+- [ ] Shell slice 6: page data contract, audience-keyed cache, deletion-equivalence tests
+- [ ] Shell slice 7: remaining components (previews, backlinks, graph, highlighting, math, Mermaid)
+- [ ] Shell slice 8: static mode; delete the old builder
+- [ ] Shell slice 9: live query islands
+- [ ] Hub S1: post cards, Markdown everywhere, deep links with sign-in return, persisted sessions, stream format record
+- [ ] Hub S2: principals and asks, needs-me queue, ask cards
+- [ ] Hub S3: task references and Work
+- [ ] Hub S4: attention policy in core and ask defaults
+- [ ] Hub S5: push instead of poll
+- [ ] Hub S6: incidents
+
 ### 13.1 Architecture
 
 - [ ] Served by the daemon itself at a configurable path (e.g., `GET /ui/...`)
