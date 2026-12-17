@@ -814,6 +814,8 @@ in `[hub.humans]`.
   - the cookie is `HttpOnly`, `SameSite=Strict`, `Secure` behind HTTPS, and scoped to
     `<endpoint>`;
   - a change must be a JSON `POST`, whose `Origin`, when sent, is the listener's own;
+  - `GET <endpoint>/hub/login?to=app` lands in the web app after signing in, plain `login` on
+    the hub page;
   - `POST <endpoint>/hub/logout` ends the session.
 - **API:** the JSON surface over the hub core (`vulcan_app::hub::api`), under
   `<endpoint>/hub/api/`. It has no shapes of its own: responses are the MCP tools' structured

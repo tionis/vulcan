@@ -42,7 +42,17 @@ struct WebSession {
 
 struct PendingSignIn {
     verifier: String,
+    landing: SignInLanding,
     expires_at: Instant,
+}
+
+/// Where a finished web sign-in lands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignInLanding {
+    /// The hub page, `<endpoint>/hub`.
+    Hub,
+    /// The web app, `<endpoint>/app/`.
+    App,
 }
 
 /// Web sessions and sign-ins in progress, kept in memory: a restart signs
@@ -86,9 +96,9 @@ impl std::fmt::Debug for HubWebSessions {
 }
 
 impl HubWebSessions {
-    /// Start a sign-in: its `state` and the PKCE verifier to send the
-    /// challenge for.
-    pub fn begin_sign_in(&self) -> Result<(String, String), HubWebError> {
+    /// Start a sign-in that lands on `landing`: its `state` and the PKCE
+    /// verifier to send the challenge for.
+    pub fn begin_sign_in(&self, landing: SignInLanding) -> Result<(String, String), HubWebError> {
         let mut pending = self.pending.lock().expect("hub web lock poisoned");
         let now = Instant::now();
         pending.retain(|_, entry| entry.expires_at >= now);
@@ -101,6 +111,7 @@ impl HubWebSessions {
             state.clone(),
             PendingSignIn {
                 verifier: verifier.clone(),
+                landing,
                 expires_at: now + SIGN_IN_LIFETIME,
             },
         );
@@ -118,14 +129,15 @@ impl HubWebSessions {
             .is_some_and(|entry| entry.expires_at >= Instant::now())
     }
 
-    /// The verifier of the sign-in `state`, which can be taken once.
-    pub fn take_sign_in(&self, state: &str) -> Option<String> {
+    /// The verifier of the sign-in `state` and where it lands, which can
+    /// be taken once.
+    pub fn take_sign_in(&self, state: &str) -> Option<(String, SignInLanding)> {
         self.pending
             .lock()
             .expect("hub web lock poisoned")
             .remove(state)
             .filter(|entry| entry.expires_at >= Instant::now())
-            .map(|entry| entry.verifier)
+            .map(|entry| (entry.verifier, entry.landing))
     }
 
     /// A new session for `subject`; returns its token.
@@ -293,7 +305,18 @@ pub fn handle_hub_web<C: McpRequestCore>(
 ) -> McpHttpResponse {
     match rest {
         "" | "/" if request.method == "GET" => page_response(),
-        "/login" if request.method == "GET" => begin_web_sign_in(context),
+        "/login" if request.method == "GET" => {
+            let to_app = url::form_urlencoded::parse(request.query.as_bytes())
+                .any(|(key, value)| key == "to" && value == "app");
+            begin_web_sign_in(
+                context,
+                if to_app {
+                    SignInLanding::App
+                } else {
+                    SignInLanding::Hub
+                },
+            )
+        }
         "/logout" if request.method == "POST" => {
             if let Some(token) = session_token(request) {
                 context.hub_web.end(token);
@@ -325,10 +348,16 @@ fn cookie_path<C: McpRequestCore>(context: &McpHttpDriver<'_, C>) -> String {
     }
 }
 
-/// Where a finished sign-in lands: the hub page.
+/// Where a finished sign-in lands.
 #[cfg(feature = "oauth")]
-fn signed_in_location<C: McpRequestCore>(context: &McpHttpDriver<'_, C>) -> String {
-    format!("{}/hub", context.endpoint.trim_end_matches('/'))
+fn signed_in_location<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    landing: SignInLanding,
+) -> String {
+    match landing {
+        SignInLanding::Hub => format!("{}/hub", context.endpoint.trim_end_matches('/')),
+        SignInLanding::App => crate::web_app::app_base(&context.endpoint),
+    }
 }
 
 fn secure<C: McpRequestCore>(context: &McpHttpDriver<'_, C>) -> bool {
@@ -364,10 +393,13 @@ pub(crate) fn sign_in_available<C: McpRequestCore>(context: &McpHttpDriver<'_, C
     }
 }
 
-fn begin_web_sign_in<C: McpRequestCore>(context: &McpHttpDriver<'_, C>) -> McpHttpResponse {
+fn begin_web_sign_in<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    landing: SignInLanding,
+) -> McpHttpResponse {
     #[cfg(feature = "oauth")]
     if let (Some(_), Some(indieauth)) = (&context.oauth, &context.oauth_indieauth) {
-        return match context.hub_web.begin_sign_in() {
+        return match context.hub_web.begin_sign_in(landing) {
             Ok((state, verifier)) => crate::mcp_oauth_browser::redirect_to_indieauth(
                 indieauth,
                 &state,
@@ -376,7 +408,7 @@ fn begin_web_sign_in<C: McpRequestCore>(context: &McpHttpDriver<'_, C>) -> McpHt
             Err(error) => json_error(503, "unavailable", &error.to_string()),
         };
     }
-    let _ = context;
+    let _ = (context, landing);
     json_error(
         503,
         "unavailable",
@@ -396,7 +428,7 @@ pub fn finish_web_sign_in<C: McpRequestCore>(
     if !context.hub_web.is_sign_in(state) {
         return None;
     }
-    let verifier = context.hub_web.take_sign_in(state)?;
+    let (verifier, landing) = context.hub_web.take_sign_in(state)?;
     let fail = |message: &str| Some(json_error(400, "sign_in_failed", message));
     let (Some(issuer), Some(indieauth)) = (&context.oauth, &context.oauth_indieauth) else {
         return fail("sign-in is not configured for this listener");
@@ -429,7 +461,7 @@ pub fn finish_web_sign_in<C: McpRequestCore>(
         Err(error) => return Some(json_error(503, "unavailable", &error.to_string())),
     };
     Some(redirect(
-        &signed_in_location(context),
+        &signed_in_location(context, landing),
         vec![session_cookie(
             Some(&token),
             &cookie_path(context),
@@ -826,9 +858,12 @@ mod tests {
     #[test]
     fn sign_ins_are_taken_once_and_sessions_resolve_their_subject() {
         let sessions = HubWebSessions::default();
-        let (state, verifier) = sessions.begin_sign_in().unwrap();
+        let (state, verifier) = sessions.begin_sign_in(SignInLanding::App).unwrap();
         assert!(sessions.is_sign_in(&state));
-        assert_eq!(sessions.take_sign_in(&state), Some(verifier));
+        assert_eq!(
+            sessions.take_sign_in(&state),
+            Some((verifier, SignInLanding::App))
+        );
         assert_eq!(sessions.take_sign_in(&state), None);
         assert!(!sessions.is_sign_in(&state));
         let token = sessions

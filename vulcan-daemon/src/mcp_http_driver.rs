@@ -2205,9 +2205,12 @@ data: {"paths":[{"path":"Public/Open.md","change":"modified"}],"generation":1}"#
         assert_eq!(body(&me)["signed_in"], false);
         assert_eq!(body(&me)["sign_in"], true);
 
-        let sign_in = |code: &str| {
-            let login =
-                crate::hub_web::handle_hub_web(&driver, &get("/mcp/hub/login", "", None), "/login");
+        let sign_in_to = |code: &str, query: &str| {
+            let login = crate::hub_web::handle_hub_web(
+                &driver,
+                &get("/mcp/hub/login", query, None),
+                "/login",
+            );
             assert_eq!(login.status, 302);
             let location = url::Url::parse(&header(&login, "Location")).unwrap();
             let state = location
@@ -2225,6 +2228,11 @@ data: {"paths":[{"path":"Public/Open.md","change":"modified"}],"generation":1}"#
                 McpHttpRoute::LocalOAuthIndieAuthCallback,
             )
         };
+        let sign_in = |code: &str| sign_in_to(code, "");
+        // Signing in from the web app lands back in it.
+        let from_app = sign_in_to("ok", "to=app");
+        assert_eq!(header(&from_app, "Location"), "/mcp/app/");
+        assert!(header(&from_app, "Set-Cookie").contains("Path=/mcp;"));
         // Someone the listener does not admit gets no session.
         assert_eq!(sign_in("stranger").status, 403);
         let callback = sign_in("ok");
