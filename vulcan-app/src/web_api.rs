@@ -217,26 +217,31 @@ fn preview(
     path: &str,
     heading: Option<&str>,
 ) -> Result<Value, McpMethodError> {
-    let mut args = json!({ "note": path, "no_frontmatter": true, "raw": true });
+    let source = mcp_read_tools::note_get(
+        paths,
+        guard,
+        &arguments::<McpNoteGetArgs>(json!({ "note": path, "raw": true }))?,
+    )?;
+    // Comments go before the section is chosen and cut: either can separate
+    // a comment from its closing marker. Line breaks stay, so sections do too.
+    let visible = vulcan_core::strip_comments(&source.content);
+    let parsed =
+        vulcan_core::parse_document(&visible, &vulcan_core::load_vault_config(paths).config);
+    let mut scope = vulcan_core::NoteReadOptions {
+        no_frontmatter: true,
+        ..vulcan_core::NoteReadOptions::default()
+    };
     if let Some(wanted) = heading.filter(|heading| !heading.trim().is_empty()) {
-        let outline = mcp_read_tools::note_outline(
-            paths,
-            guard,
-            &McpNoteOutlineArgs {
-                note: path.to_string(),
-                section_id: None,
-                depth: None,
-            },
-        )?;
-        let (key, value) = preview_scope(&outline.sections, &outline.block_refs, wanted);
-        if let Some(key) = key {
-            args[key] = json!(value);
+        let outline = vulcan_core::outline_note(&visible, &parsed);
+        match preview_scope(&outline.sections, &outline.block_refs, wanted) {
+            (Some("section_id"), id) => scope.section_id = Some(id),
+            (Some(_), id) => scope.block_ref = Some(id),
+            (None, _) => {}
         }
     }
-    let source = mcp_read_tools::note_get(paths, guard, &arguments::<McpNoteGetArgs>(args)?)?;
-    // Cutting can separate a comment from its closing marker, so strip first.
-    let visible = vulcan_core::strip_comments(&source.content);
-    let (excerpt, truncated) = leading_blocks(&visible, PREVIEW_BUDGET);
+    let selection = vulcan_core::read_note(&visible, &parsed, &scope)
+        .map_err(|error| McpMethodError::tool(error.to_string()))?;
+    let (excerpt, truncated) = leading_blocks(&selection.content, PREVIEW_BUDGET);
     let links =
         vulcan_core::query_links_with_filter(paths, &source.path, restricting(guard).as_ref())
             .map_err(|error| McpMethodError::tool(error.to_string()))?;

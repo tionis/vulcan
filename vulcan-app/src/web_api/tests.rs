@@ -267,6 +267,25 @@ fn a_preview_never_shows_a_comment_its_cut_would_open() {
     let html = response.body["html"].as_str().unwrap();
     assert!(!html.contains("private line"), "{html}");
     assert!(html.contains("Visible start."), "{html}");
+
+    // A comment spanning headings: the section holds only its closing marker.
+    fs::write(
+        paths.vault_root().join("Spanning.md"),
+        "# First\n\nIntro %%\nsecret one\n\n## Second\n\nsecret two\n%% tail\n\n## Third\n\nShown.\n",
+    )
+    .unwrap();
+    scan_vault(&paths, ScanMode::Incremental).unwrap();
+    for heading in ["Second", "Third", "First"] {
+        let response = get(
+            &paths,
+            "unrestricted",
+            "preview",
+            &format!("path=Spanning.md&heading={heading}"),
+        );
+        assert_eq!(response.status, 200, "{}", response.body);
+        let html = response.body["html"].as_str().unwrap();
+        assert!(!html.contains("secret"), "{heading}: {html}");
+    }
 }
 
 #[test]

@@ -24,8 +24,10 @@ use semantic_pass::process_events;
 
 /// `source` without its Obsidian `%%` comments, which reading view hides.
 /// Markers in code, math, and frontmatter are literal and stay, as does an
-/// unclosed `%%`. For text cut from a note, such as an excerpt, strip before
-/// cutting: a cut can separate a comment from its closing marker.
+/// unclosed `%%`. A removed comment leaves its line breaks, so lines keep
+/// their numbers and section ids still apply. For text cut from a note,
+/// such as an excerpt or a section, strip before cutting: a cut can
+/// separate a comment from its closing marker.
 #[must_use]
 pub fn strip_comments(source: &str) -> std::borrow::Cow<'_, str> {
     let regions = scan_comment_regions(source, parser_options());
@@ -36,6 +38,8 @@ pub fn strip_comments(source: &str) -> std::borrow::Cow<'_, str> {
     let mut start = 0;
     for region in regions {
         stripped.push_str(&source[start..region.start]);
+        let breaks = source[region.clone()].matches('\n').count();
+        stripped.extend(std::iter::repeat_n('\n', breaks));
         start = region.end;
     }
     stripped.push_str(&source[start..]);
@@ -543,6 +547,11 @@ mod tests {
         assert!(!stripped.contains("secret"), "{stripped}");
         assert!(stripped.contains("note: \"%%kept%%\""), "{stripped}");
         assert!(stripped.contains("Intro  text"), "{stripped}");
+        assert_eq!(
+            stripped.lines().count(),
+            source.lines().count(),
+            "{stripped}"
+        );
         assert!(stripped.contains("`%%code%%` after"), "{stripped}");
         assert!(matches!(
             super::strip_comments("no comments"),
