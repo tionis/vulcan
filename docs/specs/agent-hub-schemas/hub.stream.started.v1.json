@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hub stream started",
+  "description": "Data of a `dev.tionis.vulcan.hub.stream.started.v1` record: the first record of a hub stream. A reader that has read nothing is at position 0 and reads after it, so the header keeps the stream's first post or change from reaching nobody. Readers skip it; a second one, written by a writer that raced another on a new stream, is skipped as well.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {},
+  "examples": [
+    {}
+  ]
+}

@@ -1262,7 +1262,24 @@ impl Hub {
     }
 
     fn append(&self, records: &[HubRecord], now: jiff::Timestamp) -> Result<(), HubError> {
-        self.store.append(records)?;
+        // Readers read after a position, and one that has read nothing is
+        // at 0, so a new stream starts with a header the readers skip: else
+        // its first post or change would reach nobody. Two writers racing on
+        // a new stream may both add one; a second header is skipped as well.
+        if self.store.bounds()?.next == 0 {
+            let header = HubRecord::new(
+                record::TYPE_STREAM_STARTED,
+                None,
+                &record::StreamStartedData::default(),
+                now,
+            )?;
+            let mut all = Vec::with_capacity(records.len() + 1);
+            all.push(header);
+            all.extend_from_slice(records);
+            self.store.append(&all)?;
+        } else {
+            self.store.append(records)?;
+        }
         let mut connection = self.index.connect()?;
         self.index
             .catch_up(&mut connection, self.store.as_ref(), now)

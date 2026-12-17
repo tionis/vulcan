@@ -20,6 +20,9 @@ pub const TYPE_WEBHOOK_SET: &str = "dev.tionis.vulcan.hub.webhook.set.v1";
 pub const TYPE_WEBHOOK_REMOVED: &str = "dev.tionis.vulcan.hub.webhook.removed.v1";
 pub const TYPE_POST_SCHEDULED: &str = "dev.tionis.vulcan.hub.post.scheduled.v1";
 pub const TYPE_POST_CANCELLED: &str = "dev.tionis.vulcan.hub.post.cancelled.v1";
+/// The first record of every stream, so that position 0, the read position
+/// of a reader that has read nothing, is never a post or a change.
+pub const TYPE_STREAM_STARTED: &str = "dev.tionis.vulcan.hub.stream.started.v1";
 
 /// One stored record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -135,6 +138,10 @@ pub enum HubEvent {
     PostScheduled(ScheduledPostData),
     PostCancelled(CancelledPostData),
 }
+
+/// Data of a [`TYPE_STREAM_STARTED`] record. Readers skip it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamStartedData {}
 
 /// Who sent a post, stamped by the server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

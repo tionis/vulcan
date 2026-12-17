@@ -199,6 +199,45 @@ fn topic_threads_replies_and_the_inbox() {
 }
 
 #[test]
+fn the_first_post_of_a_new_hub_reaches_its_reader() {
+    let mut config = config();
+    config.humans.insert(
+        "ana".to_string(),
+        HubHumanConfig {
+            me: None,
+            delivery: Vec::new(),
+            profile: None,
+        },
+    );
+    let fixture = fixture(config);
+    let hub = &fixture.hub;
+    let eric = HubCaller::human("eric");
+    // A person's post writes no grant record ahead of it, so it would be
+    // the stream's first record without the header.
+    let first = hub
+        .post(&HubCaller::human("ana"), &post("@owner", "Hello"), now())
+        .unwrap();
+    assert!(first.post.position > 0);
+    let records = hub.store().read(0, 10).unwrap().records;
+    assert_eq!(records[0].1.kind, crate::hub::record::TYPE_STREAM_STARTED);
+    let inbox = hub.inbox(&eric, None, 10, now()).unwrap();
+    assert_eq!(inbox.items.len(), 1);
+    assert_eq!(inbox.items[0].post.body, "Hello");
+    assert_eq!(hub.unread(&eric, now()).unwrap(), 1);
+    let feed = hub.feed(&eric, 0, 10, now()).unwrap();
+    assert_eq!(feed.events.len(), 1);
+    // Only a new stream gets a header.
+    hub.post(&HubCaller::human("ana"), &post("@owner", "Again"), now())
+        .unwrap();
+    let records = hub.store().read(0, 10).unwrap().records;
+    let headers = records
+        .iter()
+        .filter(|(_, record)| record.kind == crate::hub::record::TYPE_STREAM_STARTED)
+        .count();
+    assert_eq!(headers, 1);
+}
+
+#[test]
 fn questions_to_a_role_reach_the_human_and_answers_come_back() {
     let fixture = fixture(config());
     let hub = &fixture.hub;
@@ -812,6 +851,12 @@ fn records_match_their_published_schemas() {
                 "../../../docs/specs/agent-hub-schemas/hub.post.cancelled.v1.json"
             )),
         ),
+        (
+            crate::hub::record::TYPE_STREAM_STARTED,
+            validator(include_str!(
+                "../../../docs/specs/agent-hub-schemas/hub.stream.started.v1.json"
+            )),
+        ),
     ];
     let _ = validator(include_str!(
         "../../../docs/specs/agent-hub-schemas/hub.grant.revoked.v1.json"
@@ -894,7 +939,7 @@ fn records_match_their_published_schemas() {
             }
         }
     }
-    assert_eq!(seen.len(), 10, "{seen:?}");
+    assert_eq!(seen.len(), 11, "{seen:?}");
 
     let logged = crate::request_log::RequestRecord {
         id: "01X".to_string(),

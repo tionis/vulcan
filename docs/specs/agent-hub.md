@@ -385,6 +385,9 @@ Types (all `dev.tionis.vulcan.hub.*.v1`):
   resolved thread reopens it, so thread state needs no records of its own. Each post also
   carries the participant keys it adds, resolved by the writer (grant ids, not names), so a
   rebuild never depends on later renames.
+- `stream.started`: the first record of every stream, which readers skip. A reader that has
+  read nothing is at position 0 and reads after it, so without the header a new hub's first
+  post or change would reach nobody.
 - `position.set`
 - `grant.named`, `grant.revoked`
 - `subscription.set`, `subscription.removed` (phase 2)
