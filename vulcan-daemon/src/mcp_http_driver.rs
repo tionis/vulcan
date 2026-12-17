@@ -2364,6 +2364,14 @@ data: {"paths":[{"path":"Public/Open.md","change":"modified"}],"generation":1}"#
             serde_json::from_slice(&response.body).unwrap()
         };
 
+        // The old hub page now leads into the web app's hub.
+        let page = crate::hub_web::handle_hub_web(&driver, &get("/mcp/hub", "", None), "");
+        assert_eq!(page.status, 302);
+        assert_eq!(header(&page, "Location"), "/mcp/app/");
+        let page =
+            crate::hub_web::handle_hub_web(&driver, &get("/mcp/hub", "vault=my vault", None), "");
+        assert_eq!(header(&page, "Location"), "/mcp/app/my%20vault/hub/inbox");
+
         let me =
             crate::hub_web::handle_hub_web(&driver, &get("/mcp/hub/api/me", "", None), "/api/me");
         assert_eq!(body(&me)["signed_in"], false);

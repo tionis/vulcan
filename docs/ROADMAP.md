@@ -6931,16 +6931,16 @@ Use this subphase only when an entire SilverBullet space should behave as a file
 
 - [x] `web/` app (Svelte 5, Vite, TypeScript, Vitest, `svelte-check`), pinned Node and lockfile; CI builds and tests it
 - [x] Embedded in `vulcan-daemon` from `web/dist/`, with a not-built notice when absent so Cargo works without Node; served at `<endpoint>/app/` with client routing, hashed immutable assets and a strict CSP
-- [ ] Web session widened to the endpoint (`vulcan_web_session`, done); `<endpoint>/hub` redirects into the app
+- [x] Web session widened to the endpoint (`vulcan_web_session`, done); `<endpoint>/hub` redirects into the app
 - [x] `[hub.humans.<name>] profile`, capped by the remote's ceiling and defaulting to its default profile; every app read filtered by the profile's read paths
 - [x] Wiki API as thin adapters over `vulcan-app` services (`vulcan_app::web_api`, `vulcan-daemon/src/web_app_api.rs`): `me`, `notes`, `note`, `preview`, `search`, `graph` (the site's `assets/graph.json` schema, built by the same function), `tags`, `tags/<tag>`, `properties`, `history` and `files`, each filtered by the profile's read paths
 - [x] Live stream `app/live` (SSE): `vault.changed` after the index takes a change in, hub feed events, unread count, sync status (from the process's MCP sync host); resumable by event id, `reset` otherwise (`vulcan_app::web_api::live`, `handle_web_app_live`)
 - [x] Shell: vault switcher, folder tree, instant search, themes, keyboard navigation, unread count (sign-in lands back in the app; the live indicator shows the stream's state)
 - [x] Note view: rendered note, properties, outline, backlinks and links, local graph, hover previews, history; refetched live when it or its neighbours change
 - [x] Search, global graph, tag and property browsers (search with paging, a filterable canvas graph with its own small force layout, tag cloud and tag notes, property keys and values with their notes)
-- [ ] Hub views at parity with the old page (inbox, questions, threads, compose and reply with send-after, scheduled posts, subscriptions; operators: requests, connections, webhooks), fed by the live stream
+- [x] Hub views at parity with the old page (inbox, questions, threads, compose and reply with send-after, scheduled posts, subscriptions; operators: requests, connections, webhooks), fed by the live stream
 - [ ] Playwright end-to-end suite in CI (sign-in through a test issuer, live note change, agent post arriving)
-- [ ] Remove `hub_web.html` once the app reaches parity
+- [x] Remove `hub_web.html` once the app reaches parity
 
 ### 13.1 Architecture
 

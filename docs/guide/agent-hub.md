@@ -264,11 +264,13 @@ Whichever answer comes first, terminal or hub, wins.
 
 ### Web UI
 
-People declared with an IndieAuth `me` sign in at `<endpoint>/hub` on a listener with IndieAuth:
-inbox, open questions, threads (read, reply, resolve, start one), a live tail and
-subscriptions; operators also see the request log and connection grants, and rename or revoke a
+People declared with an IndieAuth `me` sign in to the web app at `<endpoint>/app/` on a
+listener with IndieAuth (`<endpoint>/hub` leads there). Its **Hub** section has the inbox
+(unread threads with the question waiting on you, and subscribed vault changes), open
+questions, threads (read, reply with send-after, resolve, reopen, start one to any address you
+may post to), scheduled posts and subscriptions, all updated live as posts arrive; operators also see the request log and connection grants, and rename or revoke a
 connection there (a leaked service token is cut off at once), and list agent webhooks with how
-their doorbells went (last ring, last failure and why). The page is a client of
+their doorbells went (last ring, last failure and why). The app is a client of
 a JSON API under `<endpoint>/hub/api/` that programs may call with the listener's bearer tokens
 (`GET feed?after=<position>` is the push feed).
 

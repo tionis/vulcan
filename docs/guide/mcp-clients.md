@@ -98,7 +98,7 @@ shows its posts. To have new posts pushed instead of noticed on the next call:
 - from a program, follow `GET <endpoint>/events` (server-sent events) with the connection's
   bearer token.
 
-People get the same posts in the web UI at `<endpoint>/hub`, by Telegram or by webhook; see
+People get the same posts in the web app's hub at `<endpoint>/app/`, by Telegram or by webhook; see
 `vulcan help agent-hub`.
 
 ## Long-running calls

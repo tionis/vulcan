@@ -1,7 +1,7 @@
 # Web app
 
-Status: target design, 2026-12-17. Replaces the page at `<endpoint>/hub` (`hub_web.html`, a
-single hand-written page) with one web application that is both the vault's wiki and its agent
+Status: milestone 1 implemented, 2026-12-17. Replaced the page at `<endpoint>/hub`
+(`hub_web.html`, a single hand-written page, removed; the path now redirects into the app) with one web application that is both the vault's wiki and its agent
 hub, and updates live. It realizes roadmap Phases 13, 14 and 16 in a new order (§9) and settles
 what they left open. Eric's decisions of 2026-12-17 are marked **Decided**; choices this spec
 makes in their light are marked **Vulcan decision** with the reason.
@@ -244,8 +244,9 @@ API; anything reusable lands in `vulcan-app`, not in `vulcan-daemon`.
 | 2 | Co-editing with Yjs, editor, note management, history and diff | 14.1–14.4, 16.5 |
 | 3 | Public read mode, theming, admin | 13.2, 16.1–16.4 |
 
-The current page stays until milestone 1 reaches parity with it, then is removed together with
-`hub_web.html`.
+The old page stayed until milestone 1 reached parity with it and was then removed together with
+`hub_web.html`; `<endpoint>/hub` (with `?vault=<id>`, `<endpoint>/app/<id>/hub/inbox`) redirects
+into the app, and sign-in, sign-out and the JSON API stay under `<endpoint>/hub/`.
 
 ## 10. Testing
 

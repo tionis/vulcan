@@ -11,6 +11,7 @@
 //! send, and its `Origin`, when present, must be the listener's own.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -32,9 +33,6 @@ const SIGN_IN_LIFETIME: Duration = Duration::from_secs(600);
 const MAX_SESSIONS: usize = 256;
 const MAX_PENDING: usize = 256;
 
-/// The page itself. It holds no data: everything comes from the API.
-pub const HUB_WEB_PAGE: &str = include_str!("hub_web.html");
-
 struct WebSession {
     subject: String,
     expires_at: Instant,
@@ -49,7 +47,7 @@ struct PendingSignIn {
 /// Where a finished web sign-in lands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignInLanding {
-    /// The hub page, `<endpoint>/hub`.
+    /// `<endpoint>/hub`, which leads into the web app's hub.
     Hub,
     /// The web app, `<endpoint>/app/`.
     App,
@@ -260,29 +258,6 @@ pub fn json_error(status: u16, code: &str, message: &str) -> McpHttpResponse {
     )
 }
 
-/// The page, with headers that keep it from being framed or loading
-/// anything but itself and its API.
-#[must_use]
-pub fn page_response() -> McpHttpResponse {
-    McpHttpResponse {
-        status: 200,
-        content_type: Some("text/html; charset=utf-8"),
-        body: HUB_WEB_PAGE.as_bytes().to_vec(),
-        extra_headers: vec![
-            (
-                "Content-Security-Policy".to_string(),
-                "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; \
-                 connect-src 'self'; img-src 'self' data:; form-action 'self'; \
-                 frame-ancestors 'none'; base-uri 'none'"
-                    .to_string(),
-            ),
-            ("X-Content-Type-Options".to_string(), "nosniff".to_string()),
-            ("Referrer-Policy".to_string(), "no-referrer".to_string()),
-            ("Cache-Control".to_string(), "no-store".to_string()),
-        ],
-    }
-}
-
 #[must_use]
 pub fn redirect(location: &str, headers: Vec<(String, String)>) -> McpHttpResponse {
     let mut extra_headers = vec![("Location".to_string(), location.to_string())];
@@ -295,8 +270,8 @@ pub fn redirect(location: &str, headers: Vec<(String, String)>) -> McpHttpRespon
     }
 }
 
-/// Serves `<endpoint>/hub<rest>`: the page, sign-in and sign-out, and the
-/// JSON API.
+/// Serves `<endpoint>/hub<rest>`: a redirect into the web app, sign-in and
+/// sign-out, and the JSON API.
 #[must_use]
 pub fn handle_hub_web<C: McpRequestCore>(
     context: &McpHttpDriver<'_, C>,
@@ -304,7 +279,24 @@ pub fn handle_hub_web<C: McpRequestCore>(
     rest: &str,
 ) -> McpHttpResponse {
     match rest {
-        "" | "/" if request.method == "GET" => page_response(),
+        // The hub lives in the web app now; old links and bookmarks land there.
+        "" | "/" if request.method == "GET" => {
+            let vault = url::form_urlencoded::parse(request.query.as_bytes())
+                .find(|(key, _)| key == "vault")
+                .map(|(_, value)| value.into_owned());
+            let mut location = crate::web_app::app_base(&context.endpoint);
+            if let Some(vault) = vault.filter(|vault| !vault.is_empty()) {
+                // A path segment: `+` would not read back as a space.
+                let segment = url::form_urlencoded::byte_serialize(vault.as_bytes())
+                    .collect::<String>()
+                    .replace('+', "%20");
+                let _ = write!(location, "{segment}/hub/inbox");
+            }
+            redirect(
+                &location,
+                vec![("Cache-Control".to_string(), "no-store".to_string())],
+            )
+        }
         "/login" if request.method == "GET" => {
             let to_app = url::form_urlencoded::parse(request.query.as_bytes())
                 .any(|(key, value)| key == "to" && value == "app");

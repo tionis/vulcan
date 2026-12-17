@@ -45053,7 +45053,7 @@ fn mcp_http_hub_events_stream_inbox_items_with_resumable_ids() {
 }
 
 #[test]
-fn mcp_http_hub_api_serves_the_page_and_bearer_callers() {
+fn mcp_http_hub_api_redirects_the_page_and_serves_bearer_callers() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
     let vault_root = temp_dir.path().join("vault");
     fs::create_dir_all(vault_root.join(".vulcan")).unwrap();
@@ -45087,9 +45087,9 @@ fn mcp_http_hub_api_serves_the_page_and_bearer_callers() {
         (status, rest)
     };
 
-    let (status, page) = call("GET", "/mcp/hub", None, None);
-    assert_eq!(status, "HTTP/1.1 200 OK");
-    assert!(page.contains("<title>Vulcan Hub</title>"), "{page}");
+    // The old page leads into the web app's hub.
+    let (status, _) = call("GET", "/mcp/hub", None, None);
+    assert_eq!(status, "HTTP/1.1 302 Found");
 
     // Without a session or token the API only says how to sign in.
     let (status, me) = call("GET", "/mcp/hub/api/me", None, None);

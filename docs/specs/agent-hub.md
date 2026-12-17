@@ -832,8 +832,9 @@ Size and sinks:
 
 ## 12. Web UI (phase 2)
 
-Served by the daemon on the same listener at `<endpoint>/hub`, for the people the vault declares
-in `[hub.humans]`.
+Served by the daemon on the same listener, for the people the vault declares in
+`[hub.humans]`: the web app's hub views at `<endpoint>/app/<vault>/hub/…` (`docs/specs/web-app.md`),
+over the JSON API at `<endpoint>/hub/api/`. `<endpoint>/hub` redirects into the app.
 
 - **Sign-in:** `<endpoint>/hub/login` starts the listener's IndieAuth flow (it needs the
   listener's OAuth with IndieAuth). The callback is the listener's `/oauth/indieauth/callback`,

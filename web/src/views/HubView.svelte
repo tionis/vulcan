@@ -1,58 +1,614 @@
 <script lang="ts">
-  import { appBase } from "../lib/api";
-  import { vault } from "../lib/store.svelte";
+  import PostCard from "../components/PostCard.svelte";
+  import {
+    hub,
+    openQuestions,
+    sendAfter,
+    touches,
+    type Address,
+    type Grant,
+    type InboxEvent,
+    type InboxThreads,
+    type Outcome,
+    type Post,
+    type RequestRecord,
+    type Subscription,
+    type Thread,
+    type Webhook,
+  } from "../lib/hub";
+  import { go, href } from "../lib/router.svelte";
+  import { session, vault } from "../lib/store.svelte";
 
-  const hubPage = new URL("../hub", appBase()).href;
+  let { vaultId, section, id }: { vaultId: string; section: string; id: string | null } = $props();
 
-  interface PostEvent {
-    post?: { body?: string; sender?: { display?: string } };
-    thread_title?: string;
-  }
-  const recent = $derived(
-    vault.hubEvents
-      .filter((event) => event.type === "post.created")
-      .map((event) => ({ position: event.position, data: event.data as PostEvent }))
-      .reverse(),
+  const operator = $derived(
+    session.me?.vaults.find((each) => each.id === vaultId)?.operator === true,
   );
+  const sections = $derived<[string, string][]>([
+    ["inbox", "Inbox"],
+    ["questions", "Questions"],
+    ["threads", "Threads"],
+    ["scheduled", "Scheduled"],
+    ["subscriptions", "Subscriptions"],
+    ...(operator
+      ? ([
+          ["requests", "Requests"],
+          ["connections", "Connections"],
+          ["webhooks", "Webhooks"],
+        ] as [string, string][])
+      : []),
+  ]);
+  const link = (name: string, thread: string | null = null): string =>
+    href({ view: "hub", vault: vaultId, section: name, id: thread });
+  const when = (time: string | number | undefined): string =>
+    time === undefined || time === 0
+      ? "never"
+      : new Date(typeof time === "number" ? time * 1000 : time).toLocaleString();
+  const message = (caught: unknown): string =>
+    caught instanceof Error ? caught.message : String(caught);
+
+  // What the shown section loaded.
+  let error = $state<string | null>(null);
+  let inbox = $state<InboxThreads | null>(null);
+  let events = $state<InboxEvent[]>([]);
+  let questions = $state<{ thread: Thread; post: Post }[] | null>(null);
+  let threadState = $state("open");
+  let threads = $state<Thread[] | null>(null);
+  let shown = $state<{ thread: Thread; posts: Post[] } | null>(null);
+  let scheduled = $state<Outcome[] | null>(null);
+  let subscriptions = $state<Subscription[] | null>(null);
+  let requests = $state<RequestRecord[] | null>(null);
+  let grants = $state<Grant[] | null>(null);
+  let webhooks = $state<Webhook[] | null>(null);
+  let addresses = $state<Address[]>([]);
+
+  async function load(name: string, thread: string | null): Promise<void> {
+    error = null;
+    try {
+      switch (name) {
+        case "inbox":
+          [inbox, events] = await Promise.all([
+            hub.inboxThreads(vaultId),
+            hub.inboxEvents(vaultId),
+          ]);
+          break;
+        case "questions": {
+          const open = await hub.threads(vaultId, "open");
+          const found: { thread: Thread; post: Post }[] = [];
+          for (const each of open.slice(0, 50)) {
+            const page = await hub.thread(vaultId, each.id);
+            for (const post of openQuestions(page.posts)) found.push({ thread: each, post });
+          }
+          questions = found;
+          break;
+        }
+        case "threads":
+          threads = await hub.threads(vaultId, threadState);
+          break;
+        case "thread":
+          if (thread !== null) shown = await hub.thread(vaultId, thread);
+          break;
+        case "new":
+          addresses = await hub.addresses(vaultId);
+          break;
+        case "scheduled":
+          scheduled = await hub.scheduled(vaultId);
+          break;
+        case "subscriptions":
+          subscriptions = await hub.subscriptions(vaultId);
+          break;
+        case "requests":
+          requests = await hub.requests(vaultId);
+          break;
+        case "connections":
+          grants = await hub.grants(vaultId);
+          break;
+        case "webhooks":
+          webhooks = await hub.webhooks(vaultId);
+          break;
+      }
+    } catch (caught) {
+      error = message(caught);
+    }
+  }
+
+  $effect(() => {
+    void load(section, id);
+  });
+
+  // The live stream: a hub event refreshes what it touches.
+  let seen = 0;
+  $effect(() => {
+    const latest = vault.hubEvents.at(-1);
+    if (latest === undefined || latest.position <= seen) return;
+    seen = latest.position;
+    const thread = section === "thread" ? id : null;
+    if (["inbox", "questions", "threads", "thread", "scheduled"].includes(section) && touches(latest, thread)) {
+      void load(section, id);
+    }
+  });
+
+  async function markRead(): Promise<void> {
+    if (!inbox) return;
+    try {
+      await hub.markRead(vaultId, inbox.read_through);
+      await load("inbox", null);
+    } catch (caught) {
+      error = message(caught);
+    }
+  }
+
+  // Reply and compose.
+  let text = $state("");
+  let title = $state("");
+  let to = $state("");
+  let asks = $state(false);
+  let resolve = $state(false);
+  let after = $state("");
+  let sending = $state(false);
+  let sendError = $state<string | null>(null);
+
+  function resetForm(): void {
+    text = "";
+    title = "";
+    asks = false;
+    resolve = false;
+    after = "";
+    sendError = null;
+  }
+
+  async function send(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    if (text.trim() === "") return;
+    sending = true;
+    sendError = null;
+    try {
+      const outcome = await hub.post(
+        vaultId,
+        section === "thread" && id !== null
+          ? {
+              thread: id,
+              body: text,
+              expects_reply: asks,
+              resolve: resolve ? true : null,
+              not_before: sendAfter(after),
+            }
+          : {
+              to,
+              title: title.trim() || undefined,
+              body: text,
+              expects_reply: asks,
+              not_before: sendAfter(after),
+            },
+      );
+      resetForm();
+      if (outcome.not_before) go({ view: "hub", vault: vaultId, section: "scheduled", id: null });
+      else if (section === "thread") await load("thread", id);
+      else go({ view: "hub", vault: vaultId, section: "thread", id: outcome.thread.id });
+    } catch (caught) {
+      sendError = message(caught);
+    } finally {
+      sending = false;
+    }
+  }
+
+  async function reopen(): Promise<void> {
+    if (id === null) return;
+    try {
+      await hub.post(vaultId, { thread: id, body: "Reopened.", resolve: false });
+      await load("thread", id);
+    } catch (caught) {
+      error = message(caught);
+    }
+  }
+
+  async function cancel(outcome: Outcome): Promise<void> {
+    if (!confirm("Call off this post? It will not be delivered.")) return;
+    try {
+      await hub.cancelScheduled(vaultId, outcome.post.id);
+      await load("scheduled", null);
+    } catch (caught) {
+      error = message(caught);
+    }
+  }
+
+  let newTopic = $state("");
+  let newPath = $state("");
+  async function subscribe(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    const body: Record<string, unknown> = {};
+    if (newTopic.trim()) body.topics = [newTopic.trim().replace(/^topic:/, "")];
+    if (newPath.trim()) body.paths = [newPath.trim()];
+    if (Object.keys(body).length === 0) return;
+    try {
+      subscriptions = (await hub.subscribe(vaultId, body)).subscriptions;
+      newTopic = "";
+      newPath = "";
+    } catch (caught) {
+      error = message(caught);
+    }
+  }
+  async function unsubscribe(subscription: Subscription): Promise<void> {
+    try {
+      subscriptions = (await hub.subscribe(vaultId, { remove: subscription.id })).subscriptions;
+    } catch (caught) {
+      error = message(caught);
+    }
+  }
+
+  let names = $state<Record<string, string>>({});
+  async function grantAction(grant: Grant, action: "rename" | "revoke"): Promise<void> {
+    if (action === "revoke" && !confirm(`Revoke ${grant.name ?? grant.id}? Its client loses access at once.`)) return;
+    try {
+      await hub.grantAction(
+        vaultId,
+        grant.id,
+        action,
+        action === "rename" ? { name: (names[grant.id] ?? "").trim() || null } : {},
+      );
+      await load("connections", null);
+    } catch (caught) {
+      error = message(caught);
+    }
+  }
 </script>
 
-<h1>Hub</h1>
-<p>
-  {#if vault.unread !== null}
-    <strong>{vault.unread}</strong> unread.
-  {/if}
-  The hub's views move into the app next; until then, read and answer in
-  <a href={hubPage}>the hub page</a>.
-</p>
-{#if recent.length > 0}
-  <h2>Since you opened the app</h2>
-  <ul class="recent">
-    {#each recent as event (event.position)}
-      <li>
-        <strong>{event.data.thread_title ?? "Message"}</strong>
-        <span class="muted">{event.data.post?.sender?.display ?? ""}</span>
-        <p>{event.data.post?.body ?? ""}</p>
-      </li>
+<nav class="tabs" aria-label="Hub">
+  {#each sections as [name, label] (name)}
+    <a href={link(name)} aria-current={section === name ? "page" : undefined}>{label}</a>
+  {/each}
+  <a href={link("new")} class="new" aria-current={section === "new" ? "page" : undefined}>New thread</a>
+</nav>
+
+{#if error}<p class="error" role="alert">{error}</p>{/if}
+
+{#snippet form(reply: boolean)}
+  <form class="compose" onsubmit={send}>
+    {#if !reply}
+      <label>
+        To
+        <select bind:value={to} required>
+          <option value="" disabled>Choose…</option>
+          {#each addresses as address (address.address)}
+            <option value={address.address}
+              >{address.address}{address.description ? ` — ${address.description}` : ""}</option
+            >
+          {/each}
+        </select>
+      </label>
+      <input placeholder="Title (optional: the first line otherwise)" bind:value={title} />
+    {/if}
+    <textarea rows={reply ? 4 : 6} placeholder={reply ? "Reply…" : "Message"} bind:value={text} required></textarea>
+    <div class="row">
+      <label><input type="checkbox" bind:checked={asks} /> expects a reply</label>
+      {#if reply}<label><input type="checkbox" bind:checked={resolve} /> resolve</label>{/if}
+      <label>send after <input type="datetime-local" bind:value={after} /></label>
+      <button type="submit" disabled={sending}>{reply ? "Send" : "Post"}</button>
+    </div>
+    {#if sendError}<p class="error">{sendError}</p>{/if}
+  </form>
+{/snippet}
+
+{#if section === "inbox"}
+  <h1>Inbox</h1>
+  {#if inbox === null}
+    <p class="muted">Loading…</p>
+  {:else}
+    <p class="muted">
+      {inbox.unread} unread
+      {#if inbox.threads.length > 0}
+        · <button type="button" onclick={markRead}>Mark these read</button>
+      {/if}
+    </p>
+    {#each inbox.threads as entry (entry.thread.id)}
+      <div class="thread-row" class:asks={entry.question}>
+        <a href={link("thread", entry.thread.id)}><strong>{entry.thread.title}</strong></a>
+        <span class="tag">{entry.thread.topic ? `#${entry.thread.topic}` : "direct"}</span>
+        <span class="muted">{entry.unread} unread · last from {entry.last_sender.display}</span>
+        {#if entry.question}<p class="question">❓ {entry.question.body}</p>{/if}
+      </div>
+    {:else}
+      <p class="muted">Nothing new.</p>
     {/each}
-  </ul>
+    {#if inbox.total_threads > inbox.threads.length}
+      <p class="muted">{inbox.total_threads - inbox.threads.length} older threads are not shown.</p>
+    {/if}
+    {#each events as event (event.position)}
+      <div class="thread-row">
+        <strong>Vault changes</strong> <span class="muted">{when(event.time)}</span>
+        <ul>
+          {#each event.changes as change (change.path)}
+            <li>{change.change} {change.path}</li>
+          {/each}
+        </ul>
+      </div>
+    {/each}
+  {/if}
+{:else if section === "questions"}
+  <h1>Open questions</h1>
+  {#if questions === null}
+    <p class="muted">Loading…</p>
+  {:else}
+    {#each questions as entry (entry.post.id)}
+      <p><a href={link("thread", entry.thread.id)}>{entry.thread.title}</a></p>
+      <PostCard post={entry.post} {vaultId} />
+    {:else}
+      <p class="muted">No open questions.</p>
+    {/each}
+  {/if}
+{:else if section === "threads"}
+  <h1>Threads</h1>
+  <p>
+    <select
+      aria-label="Thread state"
+      bind:value={threadState}
+      onchange={() => void load("threads", null)}
+    >
+      <option value="open">open</option>
+      <option value="resolved">resolved</option>
+      <option value="all">all</option>
+    </select>
+  </p>
+  {#if threads === null}
+    <p class="muted">Loading…</p>
+  {:else if threads.length === 0}
+    <p class="muted">No threads.</p>
+  {:else}
+    <table>
+      <thead><tr><th>Thread</th><th>Topic</th><th>State</th><th>Posts</th><th>Updated</th></tr></thead>
+      <tbody>
+        {#each threads as thread (thread.id)}
+          <tr>
+            <td><a href={link("thread", thread.id)}>{thread.title}</a></td>
+            <td>{thread.topic ?? "direct"}</td>
+            <td>{thread.state}</td>
+            <td>{thread.posts}</td>
+            <td>{when(thread.updated_at)}</td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  {/if}
+{:else if section === "thread"}
+  {#if shown === null}
+    <p class="muted">Loading…</p>
+  {:else}
+    <h1>{shown.thread.title}</h1>
+    <p class="muted">
+      {shown.thread.topic ? `#${shown.thread.topic}` : "direct"} · {shown.thread.state} ·
+      {shown.thread.participants.join(", ")}
+      {#if shown.thread.state === "resolved"}
+        · <button type="button" onclick={reopen}>Reopen</button>
+      {/if}
+    </p>
+    {#each shown.posts as post (post.id)}
+      <PostCard {post} {vaultId} />
+    {/each}
+    {@render form(true)}
+  {/if}
+{:else if section === "new"}
+  <h1>New thread</h1>
+  {#if addresses.length === 0}
+    <p class="muted">You may not post in this hub.</p>
+  {:else}
+    {@render form(false)}
+  {/if}
+{:else if section === "scheduled"}
+  <h1>Scheduled posts</h1>
+  {#if scheduled === null}
+    <p class="muted">Loading…</p>
+  {:else}
+    <p class="muted">
+      {operator ? "Delayed posts not yet delivered, everyone's." : "Your delayed posts not yet delivered."}
+    </p>
+    {#each scheduled as outcome (outcome.post.id)}
+      <p>
+        Due {when(outcome.not_before)} ·
+        {#if outcome.thread.posts}
+          <a href={link("thread", outcome.thread.id)}>{outcome.thread.title}</a>
+        {:else}
+          new thread “{outcome.thread.title}”
+        {/if}
+        <button type="button" onclick={() => cancel(outcome)}>Cancel</button>
+      </p>
+      <PostCard post={outcome.post} {vaultId} />
+    {:else}
+      <p class="muted">No delayed posts waiting.</p>
+    {/each}
+  {/if}
+{:else if section === "subscriptions"}
+  <h1>Subscriptions</h1>
+  <form class="row" onsubmit={subscribe}>
+    <input placeholder="Topic" bind:value={newTopic} />
+    <input placeholder="Path glob, e.g. Projects/**/*.md" bind:value={newPath} />
+    <button type="submit">Subscribe</button>
+  </form>
+  {#if subscriptions === null}
+    <p class="muted">Loading…</p>
+  {:else if subscriptions.length === 0}
+    <p class="muted">No subscriptions.</p>
+  {:else}
+    <table>
+      <thead><tr><th>Id</th><th>Paths</th><th>Topics</th><th>Threads</th><th>Principals</th><th></th></tr></thead>
+      <tbody>
+        {#each subscriptions as subscription (subscription.id)}
+          <tr>
+            <td>{subscription.id}</td>
+            <td>{subscription.paths.join(", ")}</td>
+            <td>{subscription.topics.join(", ")}</td>
+            <td>{subscription.threads.join(", ")}</td>
+            <td>{subscription.principals.join(", ")}</td>
+            <td><button type="button" onclick={() => unsubscribe(subscription)}>Remove</button></td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  {/if}
+{:else if section === "requests" && operator}
+  <h1>Requests</h1>
+  {#if requests === null}
+    <p class="muted">Loading…</p>
+  {:else}
+    <table>
+      <thead><tr><th>Time</th><th>Grant</th><th>Tool</th><th>Outcome</th><th>ms</th></tr></thead>
+      <tbody>
+        {#each requests as record, index (index)}
+          <tr>
+            <td>{when(record.time)}</td>
+            <td>{record.grant_name ?? record.grant ?? ""}</td>
+            <td>{record.tool ?? record.method ?? ""}</td>
+            <td>{record.outcome}</td>
+            <td>{record.latency_ms ?? ""}</td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  {/if}
+{:else if section === "connections" && operator}
+  <h1>Connections</h1>
+  <p class="muted">
+    Service tokens are created with <code>vulcan mcp connections create-token</code>; revoking one is
+    immediate and final.
+  </p>
+  {#if grants === null}
+    <p class="muted">Loading…</p>
+  {:else}
+    <table>
+      <thead>
+        <tr><th>Name</th><th>Kind</th><th>Profile</th><th>State</th><th>Expires</th><th>Last used</th><th></th></tr>
+      </thead>
+      <tbody>
+        {#each grants as grant (grant.id)}
+          <tr>
+            <td>
+              {#if grant.state === "active"}
+                <input
+                  aria-label="Name"
+                  placeholder={grant.id}
+                  value={names[grant.id] ?? grant.name ?? ""}
+                  oninput={(event) => (names[grant.id] = event.currentTarget.value)}
+                />
+              {:else}
+                {grant.name ?? grant.id}
+              {/if}
+            </td>
+            <td>{grant.kind === "service_token" ? "service token" : `OAuth ${grant.client_id ?? ""}`}</td>
+            <td>{grant.permission_profile}</td>
+            <td>{grant.state}</td>
+            <td>{when(grant.expires_at)}</td>
+            <td>{when(grant.last_used_at)}</td>
+            <td>
+              {#if grant.state === "active"}
+                <button type="button" onclick={() => grantAction(grant, "rename")}>Rename</button>
+                <button type="button" onclick={() => grantAction(grant, "revoke")}>Revoke</button>
+              {/if}
+            </td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  {/if}
+{:else if section === "webhooks" && operator}
+  <h1>Webhooks</h1>
+  {#if webhooks === null}
+    <p class="muted">Loading…</p>
+  {:else if webhooks.length === 0}
+    <p class="muted">No agent has a live webhook.</p>
+  {:else}
+    <table>
+      <thead>
+        <tr><th>Owner</th><th>Host</th><th>Lease ends</th><th>Last rung</th><th>Last failure</th><th>Failing</th></tr>
+      </thead>
+      <tbody>
+        {#each webhooks as hook, index (index)}
+          <tr>
+            <td>{hook.grant}{hook.session ? ` / ${hook.session}` : ""}</td>
+            <td>{hook.host}</td>
+            <td>{when(hook.expires_at)}</td>
+            <td>{when(hook.delivery?.last_rung_at)}</td>
+            <td>
+              {#if hook.delivery?.last_failed_at}
+                {when(hook.delivery.last_failed_at)} · {hook.delivery.last_error}
+              {/if}
+            </td>
+            <td class:error={hook.delivery?.failures}>
+              {hook.delivery?.failures ? `${hook.delivery.failures} in a row` : "no"}
+            </td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  {/if}
+{:else}
+  <h1>Nothing here</h1>
+  <p><a href={link("inbox")}>Go to the inbox</a></p>
 {/if}
 
 <style>
-  .recent {
-    list-style: none;
-    padding: 0;
-    max-width: 760px;
+  .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 6px;
+    margin-bottom: 12px;
   }
-  .recent li {
+  .tabs a[aria-current="page"] {
+    font-weight: 600;
+    color: var(--accent);
+  }
+  .tabs .new {
+    margin-left: auto;
+  }
+  .thread-row {
     padding: 8px 0;
     border-bottom: 1px solid var(--line);
+    max-width: 820px;
   }
-  .recent p {
+  .thread-row.asks {
+    border-left: 3px solid var(--accent);
+    padding-left: 8px;
+  }
+  .question {
     margin: 4px 0 0;
     white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .tag {
+    font-size: 0.85em;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    padding: 0 4px;
+    margin: 0 6px;
+  }
+  .compose {
+    display: grid;
+    gap: 8px;
+    max-width: 820px;
+    margin-top: 12px;
+  }
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: center;
+  }
+  table {
+    border-collapse: collapse;
+    width: 100%;
+    max-width: 1000px;
+  }
+  th,
+  td {
+    text-align: left;
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
   }
   .muted {
     color: var(--muted);
-    margin-left: 6px;
+  }
+  .error {
+    color: var(--danger);
   }
 </style>

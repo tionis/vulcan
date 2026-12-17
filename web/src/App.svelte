@@ -188,7 +188,7 @@
       {:else if route.view === "tags"}
         <TagsView {vaultId} tag={route.tag} />
       {:else if route.view === "hub"}
-        <HubView />
+        <HubView {vaultId} section={route.section} id={route.id} />
       {:else if route.view === "properties"}
         <PropertiesView {vaultId} key={route.key} />
       {:else if route.view === "graph"}
