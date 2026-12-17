@@ -155,6 +155,9 @@ operator = ["human:eric"]
 holders = ["grant:hub-sprite"]
 description = "Eric's hub dev agent: hand it coding, repository, CI and wiki work."
 
+[hub.role_descriptions]              # the same for list-form roles; versions before the
+ops = "Keeps the servers running."   # table form ignore this table instead of failing
+
 [hub.limits]
 posts_per_hour = 120                 # per grant
 human_posts_per_hour = 12            # per grant, posts reaching a human role or human

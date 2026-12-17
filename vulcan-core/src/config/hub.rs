@@ -36,6 +36,12 @@ pub struct HubConfig {
     /// with `holders` and a `description` agents read.
     #[serde(default)]
     pub roles: BTreeMap<String, HubRoleConfig>,
+    /// `[hub.role_descriptions] <role> = "..."`: descriptions for roles
+    /// written as lists, which Vulcan versions before the table form
+    /// ignore (with a warning) instead of failing to load the config. A
+    /// role table's own `description` wins.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub role_descriptions: BTreeMap<String, String>,
     #[serde(default)]
     pub limits: HubLimitsConfig,
     /// Device-local: where the hub's records live.
@@ -320,6 +326,20 @@ pub struct HubStoreConfig {
 }
 
 impl HubConfig {
+    /// Gives roles without a description of their own the one in
+    /// `role_descriptions`.
+    pub fn apply_role_descriptions(&mut self) {
+        for (name, role) in &mut self.roles {
+            if role.description.is_none() {
+                role.description = self
+                    .role_descriptions
+                    .get(name)
+                    .map(|text| text.trim().to_string())
+                    .filter(|text| !text.is_empty());
+            }
+        }
+    }
+
     /// The declared kinds: the vault's, or the defaults, plus kinds that
     /// only topics name.
     #[must_use]
@@ -364,6 +384,13 @@ impl HubConfig {
         }
         for name in self.roles.keys() {
             check_name("role", name);
+        }
+        for role in self.role_descriptions.keys() {
+            if !self.roles.contains_key(role) {
+                problems.push(format!(
+                    "hub.role_descriptions.{role}: no such role in [hub.roles]"
+                ));
+            }
         }
         for (role, members) in &self.roles {
             for member in &members.holders {
@@ -624,6 +651,24 @@ mod tests {
         let written = toml::to_string(&config).unwrap();
         let again: HubConfig = toml::from_str(&written).unwrap();
         assert_eq!(again.roles, config.roles);
+
+        // The spelling older versions ignore: descriptions beside a list.
+        let mut config: HubConfig = toml::from_str(
+            "[humans.eric]\n\n[roles]\nowner = [\"human:eric\"]\n\
+             dispatcher = [\"grant:hub-sprite\"]\n\n\
+             [role_descriptions]\ndispatcher = \" Hand it coding work. \"\nghost = \"x\"\n",
+        )
+        .unwrap();
+        config.apply_role_descriptions();
+        assert_eq!(
+            config.roles["dispatcher"].description.as_deref(),
+            Some("Hand it coding work.")
+        );
+        assert_eq!(config.roles["owner"].description, None);
+        assert_eq!(
+            config.problems(),
+            ["hub.role_descriptions.ghost: no such role in [hub.roles]"]
+        );
         let error = toml::from_str::<HubConfig>("[roles.x]\nholders = []\nmembers = []\n")
             .unwrap_err()
             .to_string();

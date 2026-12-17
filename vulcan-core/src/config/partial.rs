@@ -48,6 +48,7 @@ pub(super) struct PartialHubConfig {
     pub(super) topics: Option<BTreeMap<String, HubTopicConfig>>,
     pub(super) humans: Option<BTreeMap<String, HubHumanConfig>>,
     pub(super) roles: Option<BTreeMap<String, HubRoleConfig>>,
+    pub(super) role_descriptions: Option<BTreeMap<String, String>>,
     pub(super) limits: Option<PartialHubLimitsConfig>,
     pub(super) store: Option<PartialHubStoreConfig>,
     pub(super) remote: Option<HubRemoteConfig>,

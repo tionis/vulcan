@@ -4239,6 +4239,10 @@ fn apply_partial_hub_config(hub: &mut HubConfig, overrides: PartialHubConfig) {
     if let Some(roles) = overrides.roles {
         hub.roles.extend(roles);
     }
+    if let Some(descriptions) = overrides.role_descriptions {
+        hub.role_descriptions.extend(descriptions);
+    }
+    hub.apply_role_descriptions();
     if let Some(limits) = overrides.limits {
         if let Some(value) = limits.posts_per_hour {
             hub.limits.posts_per_hour = value;

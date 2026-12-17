@@ -4,7 +4,7 @@ Inspect and import effective Vulcan configuration
 
 Notes:
   `config show` merges built-in defaults with `.vulcan/config.toml` and `.vulcan/config.local.toml` when present.
-  A key Vulcan does not know (one a newer Vulcan wrote, or a misspelling) is ignored and reported by `vulcan doctor`; the rest of the file still applies. Permission profiles stay strict: an unknown key there rejects the file.
+  A key Vulcan does not know (one a newer Vulcan wrote, or a misspelling) is ignored and reported by `vulcan doctor`; the rest of the file still applies. Permission profiles stay strict: an unknown key there rejects the file. A known key with a value of another type (a table where an older Vulcan expects a list) is an error that stops the file from loading, so a vault synced to devices on older versions should only use new keys, not new forms of old ones (for example `[hub.role_descriptions]` rather than `[hub.roles.<role>]` tables).
   `config list` is derived from the schema registry used by config mutation commands and the settings TUI.
   `config edit` requires an interactive terminal, is schema-driven, and can edit shared or local overrides before saving.
   Templater creation-rule rows have structured editors; folder fields suggest vault directories and still accept manual paths.

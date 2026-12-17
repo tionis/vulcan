@@ -3516,6 +3516,7 @@ url = "https://me:token@feeds.example.invalid/private.ics"
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one layered config, end to end
 fn hub_config_layers_and_keeps_its_store_device_local() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
     let vault_root = temp_dir.path();
@@ -3539,6 +3540,9 @@ delivery = ["web"]
 
 [hub.roles]
 owner = ["human:eric"]
+
+[hub.role_descriptions]
+owner = "Eric, who decides."
 
 [hub.limits]
 human_posts_per_hour = 3
@@ -3564,6 +3568,10 @@ token_env = "SECRET"
     assert!(hub.enabled);
     assert_eq!(hub.topics.len(), 2);
     assert_eq!(hub.roles["owner"].holders, vec!["human:eric".to_string()]);
+    assert_eq!(
+        hub.roles["owner"].description.as_deref(),
+        Some("Eric, who decides.")
+    );
     assert_eq!(hub.limits.human_posts_per_hour, 3);
     assert_eq!(hub.limits.posts_per_hour, 120);
     assert_eq!(hub.limits.urgent_per_hour, 5);

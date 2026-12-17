@@ -52,7 +52,11 @@ description = "Eric's hub dev agent: hand it coding, repository, CI and wiki wor
 - **Roles** are written as a list of holders (`human:<name>` or `grant:<name>`), or as a table
   with `holders` and a `description`. Agents see the description next to the role in the MCP
   server instructions and in every `inbox` result, like a topic's, so say what to hand the
-  role. `vulcan hub roles` lists the roles you may post to.
+  role. `vulcan hub roles` lists the roles you may post to. If devices that sync the vault may
+  still run a Vulcan from before 2026-12-17, keep the list and put the description in
+  `[hub.role_descriptions]` (`dispatcher = "..."`) instead: older versions fail to load a
+  config whose role is a table, but only warn about an unknown table. A table's own
+  `description` wins over `role_descriptions`.
 - **Kinds** default to `message`, `question`, `proposal` and `decision`; `[hub.kinds]` replaces
   that set. A post without `kind` is a `message`; a reply in a topic that does not allow
   `message` takes its thread's kind.
