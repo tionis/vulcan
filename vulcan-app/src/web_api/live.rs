@@ -64,6 +64,22 @@ impl VaultWatch {
         paths: &VaultPaths,
         guard: Option<&dyn PermissionGuard>,
     ) -> Result<Option<LiveVaultChanges>, rusqlite::Error> {
+        self.poll_site(paths, guard, None)
+    }
+
+    /// [`Self::poll`] for a reader following `site`: a changed note is
+    /// reported only when it was or is one of the site's pages (so notes
+    /// leaving the site are seen to go); other files as for [`Self::poll`].
+    ///
+    /// # Errors
+    ///
+    /// When the index cannot be read.
+    pub fn poll_site(
+        &mut self,
+        paths: &VaultPaths,
+        guard: Option<&dyn PermissionGuard>,
+        site: Option<&mut LiveSitePages>,
+    ) -> Result<Option<LiveVaultChanges>, rusqlite::Error> {
         if !paths.cache_db().exists() {
             return Ok(None);
         }
@@ -97,9 +113,18 @@ impl VaultWatch {
                 changes.push((path, "deleted"));
             }
         }
-        let paths: Vec<LiveVaultChange> = changes
+        let mut changes = changes
             .into_iter()
             .filter(|(path, _)| guard.check_read_path(path).is_ok())
+            .collect::<Vec<_>>();
+        if let Some(site) = site.filter(|_| !changes.is_empty()) {
+            let previous = site.refresh(paths);
+            changes.retain(|(path, _)| {
+                !is_note(path) || previous.contains(*path) || site.pages.contains(*path)
+            });
+        }
+        let paths: Vec<LiveVaultChange> = changes
+            .into_iter()
             .map(|(path, change)| LiveVaultChange {
                 path: path.clone(),
                 change,
@@ -115,6 +140,51 @@ impl VaultWatch {
             paths,
             generation: self.generation,
         }))
+    }
+}
+
+fn is_note(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+}
+
+/// The pages of the site a live stream follows, recomputed when the vault
+/// changes.
+#[derive(Debug)]
+pub struct LiveSitePages {
+    site: vulcan_core::sites::ResolvedSite,
+    guard: vulcan_core::ProfilePermissionGuard,
+    pages: std::collections::BTreeSet<String>,
+}
+
+impl LiveSitePages {
+    /// The pages of `site` for the reader `guard` bounds, as they are now;
+    /// `None` for `all`, whose events need no narrowing.
+    ///
+    /// # Errors
+    ///
+    /// When the site's selection cannot be evaluated.
+    pub fn start(
+        paths: &VaultPaths,
+        site: vulcan_core::sites::ResolvedSite,
+        guard: vulcan_core::ProfilePermissionGuard,
+    ) -> Result<Option<Self>, vulcan_core::SelectionError> {
+        let filter = guard.read_filter();
+        let Some(pages) = vulcan_core::sites::site_pages(paths, &site, Some(&filter))? else {
+            return Ok(None);
+        };
+        Ok(Some(Self { site, guard, pages }))
+    }
+
+    /// Recomputes the pages and returns the previous ones. A selection that
+    /// fails now keeps the previous pages.
+    fn refresh(&mut self, paths: &VaultPaths) -> std::collections::BTreeSet<String> {
+        let filter = self.guard.read_filter();
+        match vulcan_core::sites::site_pages(paths, &self.site, Some(&filter)) {
+            Ok(Some(pages)) => std::mem::replace(&mut self.pages, pages),
+            Ok(None) | Err(_) => self.pages.clone(),
+        }
     }
 }
 
@@ -306,6 +376,67 @@ mod tests {
         fs::write(root.join("Private/S.md"), "# S\n\nAgain.\n").unwrap();
         scan_vault(&paths, ScanMode::Incremental).unwrap();
         assert_eq!(watch.poll(&paths, Some(&guard)).unwrap(), None);
+    }
+
+    #[test]
+    fn a_site_watch_reports_its_pages_including_notes_that_leave_it() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        fs::create_dir_all(root.join(".vulcan")).unwrap();
+        fs::create_dir_all(root.join("wiki")).unwrap();
+        fs::write(root.join("wiki/A.md"), "# A\n").unwrap();
+        fs::write(root.join("wiki/B.md"), "# B\n").unwrap();
+        fs::write(root.join("Other.md"), "# Other\n").unwrap();
+        fs::write(
+            root.join(".vulcan/config.toml"),
+            "[sites.wiki]\nroot = \"wiki\"\n\
+             selection = { exclusions = { query = \"from notes where tags contains draft\" } }\n",
+        )
+        .unwrap();
+        let paths = VaultPaths::new(root);
+        scan_vault(&paths, ScanMode::Full).unwrap();
+        let guard = ProfilePermissionGuard::new(
+            &paths,
+            vulcan_core::resolve_permission_profile(&paths, None).unwrap(),
+        );
+        let sites = vulcan_core::load_vault_config(&paths).config.sites;
+        let wiki = vulcan_core::sites::resolve_site(&sites, Some("wiki")).unwrap();
+        let all = vulcan_core::sites::resolve_site(&sites, None).unwrap();
+        assert!(LiveSitePages::start(&paths, all, guard.clone())
+            .unwrap()
+            .is_none());
+        let mut site = LiveSitePages::start(&paths, wiki, guard.clone())
+            .unwrap()
+            .expect("a named site narrows events");
+        let mut watch = VaultWatch::start(&paths).unwrap();
+
+        fs::write(root.join("wiki/A.md"), "# A\n\nChanged.\n").unwrap();
+        fs::write(root.join("Other.md"), "# Other\n\nChanged.\n").unwrap();
+        // B leaves the site: its change is still reported, so it goes.
+        fs::write(root.join("wiki/B.md"), "---\ntags: [draft]\n---\n# B\n").unwrap();
+        scan_vault(&paths, ScanMode::Incremental).unwrap();
+        let changes = watch
+            .poll_site(&paths, Some(&guard), Some(&mut site))
+            .unwrap()
+            .expect("changes");
+        let reported = changes
+            .paths
+            .iter()
+            .map(|change| change.path.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(reported, ["wiki/A.md", "wiki/B.md"]);
+
+        // A change to the draft now outside the site, or to a note outside
+        // the root, reports nothing.
+        fs::write(root.join("wiki/B.md"), "---\ntags: [draft]\n---\n# B2\n").unwrap();
+        fs::write(root.join("Other.md"), "# Other\n\nAgain.\n").unwrap();
+        scan_vault(&paths, ScanMode::Incremental).unwrap();
+        assert_eq!(
+            watch
+                .poll_site(&paths, Some(&guard), Some(&mut site))
+                .unwrap(),
+            None
+        );
     }
 
     #[test]

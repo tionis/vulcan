@@ -291,6 +291,8 @@ pub struct RetainedRenders {
     session: NoteStoreSession,
     universes: RetainedJsUniverses,
     cache: RenderCache,
+    /// The web app's site pages, per site and profile.
+    site_pages: crate::web_api::sites::SitePagesCache,
 }
 
 impl RetainedRenders {
@@ -301,7 +303,18 @@ impl RetainedRenders {
             session: NoteStoreSession::new(paths.clone()),
             universes: RetainedJsUniverses::default(),
             cache: RenderCache::default(),
+            site_pages: crate::web_api::sites::SitePagesCache::default(),
         }
+    }
+
+    /// The site-pages cache and the session whose clock keys it, for
+    /// `paths`; `None` for any tree but this vault's.
+    #[must_use]
+    pub fn site_pages(
+        &self,
+        paths: &VaultPaths,
+    ) -> Option<(&crate::web_api::sites::SitePagesCache, &NoteStoreSession)> {
+        (paths == &self.paths).then_some((&self.site_pages, &self.session))
     }
 
     /// The rendered-note cache and the session whose clock keys it, for

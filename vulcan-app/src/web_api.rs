@@ -18,6 +18,8 @@ use crate::mcp_protocol::{
     McpMethodError, McpNoteGetArgs, McpNoteInfoArgs, McpNoteOutlineArgs, McpSearchArgs,
 };
 use crate::mcp_read_tools;
+use crate::routed::render::RetainedRenders;
+use sites::SiteScope;
 
 /// One request below `app/api/<vault>/`.
 #[derive(Debug, Clone, Copy)]
@@ -85,6 +87,19 @@ pub fn handle_web_api(
     address: WebAppAddress<'_>,
     request: &WebApiRequest<'_>,
 ) -> WebApiResponse {
+    handle_web_api_retained(paths, profile, address, request, None)
+}
+
+/// [`handle_web_api`] in a long-lived host that keeps `renders` for the
+/// vault, where site pages are cached per (site, profile, store clock).
+#[must_use]
+pub fn handle_web_api_retained(
+    paths: &VaultPaths,
+    profile: Option<&str>,
+    address: WebAppAddress<'_>,
+    request: &WebApiRequest<'_>,
+    renders: Option<&RetainedRenders>,
+) -> WebApiResponse {
     if request.method != "GET" {
         return WebApiResponse::error(405, "method_not_allowed", "the wiki API only reads");
     }
@@ -92,66 +107,119 @@ pub fn handle_web_api(
         Ok(selection) => ProfilePermissionGuard::new(paths, selection),
         Err(error) => return WebApiResponse::error(403, "permission_denied", error.to_string()),
     };
-    let profile = guard.selection().name.clone();
-    let profile = profile.as_str();
     let query = Query::parse(request.query);
     let route = request.route.trim_matches('/');
-    let result = match route {
-        "notes" => notes(paths, &guard),
-        "note" => match query.get("path") {
-            Some(path) => note(paths, &guard, profile, address, path),
-            None => return WebApiResponse::error(400, "invalid_argument", "`path` is required"),
-        },
-        "preview" => match query.get("path") {
-            Some(path) => preview(paths, &guard, profile, address, path, query.get("heading")),
-            None => return WebApiResponse::error(400, "invalid_argument", "`path` is required"),
-        },
-        "search" => search(paths, &guard, &query),
-        "graph" => graph(paths, &guard, address, &query),
-        "properties" => properties(paths, &guard, query.get("key")),
-        "history" => match query.get("path") {
-            Some(path) => history(paths, &guard, path, &query),
-            None => return WebApiResponse::error(400, "invalid_argument", "`path` is required"),
-        },
-        "tags" => vulcan_core::list_tags_with_filter(paths, restricting(&guard).as_ref())
-            .map(|tags| json!({ "tags": tags }))
-            .map_err(|error| McpMethodError::tool(error.to_string())),
-        tag if tag.starts_with("tags/") => vulcan_core::list_tagged_note_identities_with_filter(
-            paths,
-            &tag["tags/".len()..],
-            restricting(&guard).as_ref(),
-        )
-        .map(|notes| json!({ "notes": notes }))
-        .map_err(|error| McpMethodError::tool(error.to_string())),
-        file if file.starts_with("files/") => {
-            return attachment(paths, &guard, &file["files/".len()..]);
-        }
-        _ => {
-            return WebApiResponse::error(404, "not_found", format!("no wiki API `{route}`"));
+    // Files and history are reads of one file under the profile, which a
+    // site does not narrow.
+    if let Some(file) = route.strip_prefix("files/") {
+        return attachment(paths, &guard, file);
+    }
+    let scope = if route == "history" {
+        SiteScope::all()
+    } else {
+        match SiteScope::resolve(paths, &guard, query.get("site"), renders) {
+            Ok(scope) => scope,
+            Err(response) => return response,
         }
     };
-    match result {
+    let reader = Reader {
+        paths,
+        guard: &guard,
+        address,
+        scope: &scope,
+    };
+    match reader.route(route, &query) {
         Ok(body) => WebApiResponse::ok(body),
-        Err(error) => from_method_error(&error),
+        Err(Refusal::Response(response)) => response,
+        Err(Refusal::Method(error)) => from_method_error(&error),
     }
 }
 
-/// Every note the profile may read, for the folder tree and completion.
-fn notes(paths: &VaultPaths, guard: &ProfilePermissionGuard) -> Result<Value, McpMethodError> {
-    vulcan_core::list_note_identities_with_filter(paths, restricting(guard).as_ref())
-        .map(|notes| json!({ "notes": notes }))
-        .map_err(|error| McpMethodError::tool(error.to_string()))
+/// Why a route gave no body.
+enum Refusal {
+    Response(WebApiResponse),
+    Method(McpMethodError),
+}
+
+impl From<McpMethodError> for Refusal {
+    fn from(error: McpMethodError) -> Self {
+        Self::Method(error)
+    }
+}
+
+/// One reader of one vault through one site.
+struct Reader<'a> {
+    paths: &'a VaultPaths,
+    guard: &'a ProfilePermissionGuard,
+    address: WebAppAddress<'a>,
+    scope: &'a SiteScope,
+}
+
+impl Reader<'_> {
+    fn route(&self, route: &str, query: &Query) -> Result<Value, Refusal> {
+        let (paths, guard, scope) = (self.paths, self.guard, self.scope);
+        let required = |key: &str| {
+            query.get(key).ok_or_else(|| {
+                Refusal::Response(WebApiResponse::error(
+                    400,
+                    "invalid_argument",
+                    format!("`{key}` is required"),
+                ))
+            })
+        };
+        let listing = scope.listing_filter(guard);
+        let failed = |error: vulcan_core::GraphQueryError| McpMethodError::tool(error.to_string());
+        Ok(match route {
+            "notes" => notes(paths, guard, scope)?,
+            "note" => note(self, required("path")?)?,
+            "preview" => preview(self, required("path")?, query.get("heading"))?,
+            "search" => search(paths, guard, scope, query)?,
+            "graph" => graph(self, query)?,
+            "properties" => properties(paths, listing.as_ref(), query.get("key"))?,
+            "history" => history(paths, guard, required("path")?, query)?,
+            "tags" => vulcan_core::list_tags_with_filter(paths, listing.as_ref())
+                .map(|tags| json!({ "tags": tags }))
+                .map_err(failed)?,
+            tag if tag.starts_with("tags/") => {
+                vulcan_core::list_tagged_note_identities_with_filter(
+                    paths,
+                    &tag["tags/".len()..],
+                    listing.as_ref(),
+                )
+                .map(|notes| json!({ "notes": notes }))
+                .map_err(failed)?
+            }
+            _ => {
+                return Err(Refusal::Response(WebApiResponse::error(
+                    404,
+                    "not_found",
+                    format!("no wiki API `{route}`"),
+                )));
+            }
+        })
+    }
+}
+
+/// The site's pages the profile may read, for the folder tree and
+/// completion, with the site and its home.
+fn notes(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    scope: &SiteScope,
+) -> Result<Value, McpMethodError> {
+    let mut notes =
+        vulcan_core::list_note_identities_with_filter(paths, restricting(guard).as_ref())
+            .map_err(|error| McpMethodError::tool(error.to_string()))?;
+    notes.retain(|note| scope.contains(&note.path));
+    let site = scope.summary(notes.iter().map(|note| note.path.as_str()));
+    Ok(json!({ "notes": notes, "site": site }))
 }
 
 /// A note as the app shows it: rendered HTML with app links, properties,
 /// outline, links, backlinks and file facts.
-fn note(
-    paths: &VaultPaths,
-    guard: &ProfilePermissionGuard,
-    profile: &str,
-    address: WebAppAddress<'_>,
-    path: &str,
-) -> Result<Value, McpMethodError> {
+fn note(reader: &Reader<'_>, path: &str) -> Result<Value, McpMethodError> {
+    let (paths, guard, address) = (reader.paths, reader.guard, reader.address);
+    let profile = guard.profile_name();
     let source = mcp_read_tools::note_get(
         paths,
         guard,
@@ -193,6 +261,8 @@ fn note(
     );
     Ok(json!({
         "path": source.path,
+        "site": reader.scope.site.name,
+        "outside": !reader.scope.contains(&source.path),
         "html": rendered.html,
         "frontmatter": source.frontmatter,
         "content_hash": source.content_hash,
@@ -210,13 +280,12 @@ const PREVIEW_BUDGET: usize = 600;
 /// The start of a note, or of one heading's section, rendered with app
 /// links for a hover preview: whole blocks up to [`PREVIEW_BUDGET`].
 fn preview(
-    paths: &VaultPaths,
-    guard: &ProfilePermissionGuard,
-    profile: &str,
-    address: WebAppAddress<'_>,
+    reader: &Reader<'_>,
     path: &str,
     heading: Option<&str>,
 ) -> Result<Value, McpMethodError> {
+    let (paths, guard, address) = (reader.paths, reader.guard, reader.address);
+    let profile = guard.profile_name();
     let source = mcp_read_tools::note_get(
         paths,
         guard,
@@ -260,6 +329,7 @@ fn preview(
     );
     Ok(json!({
         "path": source.path,
+        "outside": !reader.scope.contains(&source.path),
         "heading": heading,
         "html": rendered.html,
         "truncated": truncated,
@@ -417,9 +487,12 @@ fn link_targets(
     })
 }
 
+/// Full-text search over the site's pages: the site is a note-set filter
+/// after the query is parsed, never the query's own `path:`.
 fn search(
     paths: &VaultPaths,
     guard: &ProfilePermissionGuard,
+    scope: &SiteScope,
     query: &Query,
 ) -> Result<Value, McpMethodError> {
     let Some(text) = query.get("q").filter(|text| !text.trim().is_empty()) else {
@@ -437,29 +510,33 @@ fn search(
         })?;
         args["limit"] = json!(limit);
     }
-    mcp_read_tools::search(paths, guard, arguments::<McpSearchArgs>(args)?)
+    mcp_read_tools::search_scoped(
+        paths,
+        guard,
+        arguments::<McpSearchArgs>(args)?,
+        scope.pages.as_deref(),
+    )
 }
 
-/// The properties of the notes the profile may read: every key with the
-/// number of notes using it, or, given `key`, that key's values with the
-/// notes holding each.
+/// The properties of the site's pages the profile may read (`filter`):
+/// every key with the number of notes using it, or, given `key`, that
+/// key's values with the notes holding each.
 fn properties(
     paths: &VaultPaths,
-    guard: &ProfilePermissionGuard,
+    filter: Option<&vulcan_core::PermissionFilter>,
     key: Option<&str>,
 ) -> Result<Value, McpMethodError> {
-    let filter = restricting(guard);
     let failed = |error: vulcan_core::PropertyError| McpMethodError::tool(error.to_string());
     match key.filter(|key| !key.is_empty()) {
         None => {
             let mut keys =
-                vulcan_core::list_properties_with_filter(paths, filter.as_ref()).map_err(failed)?;
+                vulcan_core::list_properties_with_filter(paths, filter).map_err(failed)?;
             // Configured types are listed even where no note uses them.
             keys.retain(|entry| entry.count > 0);
             Ok(json!({ "properties": keys }))
         }
         Some(key) => {
-            let values = vulcan_core::list_property_values_with_filter(paths, key, filter.as_ref())
+            let values = vulcan_core::list_property_values_with_filter(paths, key, filter)
                 .map_err(failed)?;
             Ok(json!({ "key": key, "values": values }))
         }
@@ -532,15 +609,11 @@ fn history(
 const GRAPH_DEFAULT_DEPTH: usize = 1;
 const GRAPH_MAX_DEPTH: usize = 3;
 
-/// The link graph of the notes the profile may read, in the schema of a
+/// The link graph of the site's pages the profile may read, in the schema of a
 /// site's `assets/graph.json` with app addresses: all of it, or the notes
 /// within `depth` links (either way) of the note `around`.
-fn graph(
-    paths: &VaultPaths,
-    guard: &ProfilePermissionGuard,
-    address: WebAppAddress<'_>,
-    query: &Query,
-) -> Result<Value, McpMethodError> {
+fn graph(reader: &Reader<'_>, query: &Query) -> Result<Value, McpMethodError> {
+    let (paths, guard, address) = (reader.paths, reader.guard, reader.address);
     let depth = match query.get("depth") {
         Some(depth) => depth
             .parse::<usize>()
@@ -567,8 +640,9 @@ fn graph(
         ),
         None => None,
     };
-    let graph = vulcan_core::export_graph_with_filter(paths, restricting(guard).as_ref())
-        .map_err(|error| McpMethodError::tool(error.to_string()))?;
+    let graph =
+        vulcan_core::export_graph_with_filter(paths, reader.scope.listing_filter(guard).as_ref())
+            .map_err(|error| McpMethodError::tool(error.to_string()))?;
     let reach = center
         .as_deref()
         .map(|center| neighbourhood(&graph.edges, center, depth));
@@ -775,6 +849,9 @@ impl Query {
 }
 
 pub mod live;
+pub mod sites;
 
+#[cfg(test)]
+mod site_tests;
 #[cfg(test)]
 mod tests;

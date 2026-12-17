@@ -2083,6 +2083,109 @@ data: {"paths":[{"path":"Public/Open.md","change":"modified"}],"generation":1}"#
         assert!(refused.to_string().contains("exceeds"), "{refused}");
     }
 
+    /// A site scopes the app's listings and live events to its pages, within
+    /// the person's profile, and `me` lists the vault's sites.
+    #[cfg(feature = "oauth")]
+    #[test]
+    #[allow(clippy::too_many_lines)] // one reader across every scoped surface
+    fn sites_scope_the_wiki_and_its_live_stream() {
+        use crate::web_app_api::{handle_web_app_live, LiveTiming};
+        let temporary = tempfile::tempdir().unwrap();
+        let listener = operator_listener(temporary.path());
+        let vault = temporary.path().join("vault");
+        reader_vault(&vault, "public");
+        std::fs::create_dir_all(vault.join("Public/Inner")).unwrap();
+        std::fs::write(vault.join("Public/Inner/Deep.md"), "# Deep\n").unwrap();
+        let config = vault.join(".vulcan/config.toml");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str(
+            "\n[sites]\ndefault = \"inner\"\n\n[sites.inner]\nroot = \"Public/Inner\"\ntitle = \"Inner\"\n",
+        );
+        std::fs::write(&config, text).unwrap();
+        let paths = VaultPaths::new(&vault);
+        vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Full).unwrap();
+        let driver = McpHttpDriver {
+            inner: &listener,
+            hosted: None,
+            core_factory: factory,
+            indieauth_exchange: web_exchange,
+        };
+        let cookie = web_session(&driver);
+
+        let (status, me) = app_get(&driver, Some(&cookie), "me");
+        assert_eq!(status, 200, "{me}");
+        assert_eq!(me["vaults"][0]["default_site"], "inner", "{me}");
+        assert_eq!(me["vaults"][0]["sites"][0]["name"], "all", "{me}");
+        assert_eq!(me["vaults"][0]["sites"][1]["name"], "inner", "{me}");
+        assert_eq!(me["vaults"][0]["sites"][1]["title"], "Inner", "{me}");
+        assert_eq!(me["vaults"][0]["sites"][1]["root"], "Public/Inner", "{me}");
+
+        let (status, notes) = app_get(&driver, Some(&cookie), "personal/notes");
+        assert_eq!(status, 200, "{notes}");
+        assert_eq!(notes["notes"].as_array().unwrap().len(), 1, "{notes}");
+        assert_eq!(notes["notes"][0]["path"], "Public/Inner/Deep.md");
+        let (_, all) = app_get(&driver, Some(&cookie), "personal/notes?site=all");
+        assert_eq!(all["notes"].as_array().unwrap().len(), 2, "{all}");
+        let (status, open) = app_get(&driver, Some(&cookie), "personal/note?path=Public/Open");
+        assert_eq!(status, 200, "{open}");
+        assert_eq!(open["outside"], true);
+        assert_eq!(
+            app_get(&driver, Some(&cookie), "personal/notes?site=gone").0,
+            404
+        );
+
+        let timing = LiveTiming {
+            poll: Duration::from_millis(1),
+            keepalive: Duration::from_secs(3600),
+        };
+        let live = |query: &str| McpHttpRequest {
+            cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
+            method: "GET".into(),
+            path: "/mcp/app/live".into(),
+            query: query.into(),
+            headers: BTreeMap::from([("cookie".into(), format!("vulcan_web_session={cookie}"))]),
+            body: Vec::new(),
+        };
+        let (mut connection, capture) = McpHttpConnection::for_test();
+        handle_web_app_live(
+            &driver,
+            &live("vault=personal&site=gone"),
+            &mut connection,
+            timing,
+            |_| false,
+        )
+        .unwrap();
+        assert_eq!(capture.response().0, 404);
+
+        let (mut connection, capture) = McpHttpConnection::for_test();
+        handle_web_app_live(
+            &driver,
+            &live("vault=personal"),
+            &mut connection,
+            timing,
+            |tick| {
+                if tick == 0 {
+                    std::fs::write(vault.join("Public/Open.md"), "# Open\n\nEdited.\n").unwrap();
+                    std::fs::write(vault.join("Public/Inner/Deep.md"), "# Deep\n\nEdited.\n")
+                        .unwrap();
+                    vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Incremental).unwrap();
+                }
+                tick < 1
+            },
+        )
+        .unwrap();
+        let (status, _, body) = capture.response();
+        assert_eq!(status, 200, "{body}");
+        assert!(
+            body.contains(
+                r#"event: vault.changed
+data: {"paths":[{"path":"Public/Inner/Deep.md","change":"modified"}],"generation":1}"#
+            ),
+            "{body}"
+        );
+        assert!(!body.contains("Public/Open.md"), "{body}");
+    }
+
     /// Every wiki read beyond the note itself keeps to the person's read
     /// paths: the hidden note neither appears nor shows through its links.
     #[cfg(feature = "oauth")]

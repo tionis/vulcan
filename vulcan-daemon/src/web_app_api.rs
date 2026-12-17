@@ -7,7 +7,7 @@
 //! listener's ceiling. The reads themselves are `vulcan_app::web_api`.
 
 use serde_json::json;
-use vulcan_app::web_api::{handle_web_api, WebApiRequest, WebApiResponse, WebAppAddress};
+use vulcan_app::web_api::{handle_web_api_retained, WebApiRequest, WebApiResponse, WebAppAddress};
 use vulcan_core::{resolve_device_permission_profile, resolve_permission_profile, VaultPaths};
 
 use crate::hub_web::{json_error, json_response, sign_in_available};
@@ -196,7 +196,7 @@ pub fn handle_web_app_api<C: McpRequestCore>(
         Err(response) => return response,
     };
     let base = crate::web_app::app_base(&context.endpoint);
-    let response = handle_web_api(
+    let response = handle_web_api_retained(
         &vault.paths,
         profile.as_deref(),
         WebAppAddress {
@@ -208,6 +208,8 @@ pub fn handle_web_app_api<C: McpRequestCore>(
             route,
             query: &request.query,
         },
+        // The listener keeps renders, and site pages, for its own vault.
+        Some(context.renders.as_ref()),
     );
     web_api_response(response)
 }
@@ -227,16 +229,22 @@ fn me<C: McpRequestCore>(
         match reader(context, request, vault) {
             Ok(Some(Reader::Person { human, profile })) => {
                 let config = vulcan_core::load_vault_config(&vault.paths).config.hub;
-                open.push(json!({
+                let mut entry = json!({
                     "id": vault.id,
                     "human": human,
                     "profile": profile,
                     "operator": vulcan_app::hub::is_operator(&config, &human),
-                }));
+                });
+                add_sites(&mut entry, &vault.paths, profile.as_deref());
+                open.push(entry);
             }
-            Ok(Some(Reader::Connection { profile })) => open.push(json!({
-                "id": vault.id, "human": null, "profile": profile, "operator": false,
-            })),
+            Ok(Some(Reader::Connection { profile })) => {
+                let mut entry = json!({
+                    "id": vault.id, "human": null, "profile": profile, "operator": false,
+                });
+                add_sites(&mut entry, &vault.paths, profile.as_deref());
+                open.push(entry);
+            }
             Ok(Some(Reader::Stranger { subject: who })) => subject = Some(who),
             // A person whose profile cannot be used sees why.
             Err(response) if response.status == 403 => open.push(json!({
@@ -270,6 +278,21 @@ fn me<C: McpRequestCore>(
         response.extra_headers.push(cookie);
     }
     response
+}
+
+/// Adds the vault's sites (`default_site`, `sites`) to a `me` entry, as
+/// the reader reading through `profile` sees them.
+fn add_sites(entry: &mut serde_json::Value, paths: &VaultPaths, profile: Option<&str>) {
+    let Ok(selection) = resolve_permission_profile(paths, profile) else {
+        return;
+    };
+    let guard = vulcan_core::ProfilePermissionGuard::new(paths, selection);
+    if let (Some(entry), serde_json::Value::Object(sites)) = (
+        entry.as_object_mut(),
+        vulcan_app::web_api::sites::web_sites(paths, &guard),
+    ) {
+        entry.extend(sites);
+    }
 }
 
 /// A wiki API answer over HTTP. A file the browser could run script from is
@@ -354,6 +377,30 @@ pub fn handle_web_app_live<C: McpRequestCore>(
 /// host, or a stand-in in tests.
 pub(crate) type SyncSource<'a> = &'a dyn Fn(&std::path::Path) -> Option<vulcan_sync::SyncStatus>;
 
+/// The hub caller a live stream follows for `human`: none for a bearer
+/// connection or a person the hub does not declare.
+fn live_hub_caller(
+    paths: &vulcan_core::VaultPaths,
+    human: Option<&str>,
+    guard: &vulcan_core::ProfilePermissionGuard,
+) -> Result<Option<vulcan_app::hub::HubCaller>, McpHttpResponse> {
+    let Some(human) = human else {
+        return Ok(None);
+    };
+    let config = vulcan_core::load_vault_config(paths).config.hub;
+    match vulcan_app::hub::HubCaller::for_person(
+        &config,
+        human,
+        "web",
+        &[&guard.selection().profile],
+    ) {
+        Ok(caller) => Ok(Some(caller)),
+        // A person the hub does not declare follows the vault only.
+        Err(_) if !config.humans.contains_key(human) => Ok(None),
+        Err(error) => Err(json_error(403, "permission_denied", &error.to_string())),
+    }
+}
+
 /// [`handle_web_app_live`] reading sync state from `sync`.
 pub(crate) fn handle_web_app_live_with<C: McpRequestCore>(
     context: &McpHttpDriver<'_, C>,
@@ -371,10 +418,20 @@ pub(crate) fn handle_web_app_live_with<C: McpRequestCore>(
         first,
         human,
         guard,
+        site,
     } = match live_reader(context, request) {
         Ok(reader) => reader,
         Err(response) => return stream.respond(response),
     };
+    // Vault changes cover the site's pages (`?site=`, the default site
+    // when absent).
+    let mut site_pages =
+        match vulcan_app::web_api::live::LiveSitePages::start(&vault.paths, site, guard.clone()) {
+            Ok(pages) => pages,
+            Err(error) => {
+                return stream.respond(json_error(500, "site_selection_failed", &error.to_string()))
+            }
+        };
     let mut vault_watch = match VaultWatch::start(&vault.paths) {
         Ok(watch) => watch,
         Err(error) => return stream.respond(json_error(500, "failed", &error.to_string())),
@@ -383,24 +440,9 @@ pub(crate) fn handle_web_app_live_with<C: McpRequestCore>(
         .headers
         .get("last-event-id")
         .and_then(|last| last.trim().parse::<u64>().ok());
-    let hub_watch = match human.as_deref() {
-        Some(human) => {
-            let config = vulcan_core::load_vault_config(&vault.paths).config.hub;
-            match vulcan_app::hub::HubCaller::for_person(
-                &config,
-                human,
-                "web",
-                &[&guard.selection().profile],
-            ) {
-                Ok(caller) => Some(caller),
-                // A person the hub does not declare follows the vault only.
-                Err(_) if !config.humans.contains_key(human) => None,
-                Err(error) => {
-                    return stream.respond(json_error(403, "permission_denied", &error.to_string()))
-                }
-            }
-        }
-        None => None,
+    let hub_watch = match live_hub_caller(&vault.paths, human.as_deref(), &guard) {
+        Ok(caller) => caller,
+        Err(response) => return stream.respond(response),
     };
     let mut hub_watch = hub_watch.map(|caller| HubWatch::new(caller, resumed));
     // A bearer connection follows the vault's files only.
@@ -439,7 +481,7 @@ pub(crate) fn handle_web_app_live_with<C: McpRequestCore>(
                 sent = true;
             }
         }
-        match vault_watch.poll(&vault.paths, Some(&guard)) {
+        match vault_watch.poll_site(&vault.paths, Some(&guard), site_pages.as_mut()) {
             Ok(Some(changes)) => {
                 write_live_event(stream, None, "vault.changed", &changes)?;
                 sent = true;
@@ -473,6 +515,8 @@ struct LiveReader {
     first: Reader,
     human: Option<String>,
     guard: vulcan_core::ProfilePermissionGuard,
+    /// The site whose pages its vault changes cover.
+    site: vulcan_core::sites::ResolvedSite,
 }
 
 /// Who opens a live stream on which vault, or the answer refusing them.
@@ -546,11 +590,18 @@ fn live_reader<C: McpRequestCore>(
         Ok(selection) => vulcan_core::ProfilePermissionGuard::new(&vault.paths, selection),
         Err(error) => return Err(json_error(403, "permission_denied", &error.to_string())),
     };
+    let requested_site = url::form_urlencoded::parse(request.query.as_bytes())
+        .find(|(key, _)| key == "site")
+        .map(|(_, value)| value.into_owned());
+    let sites = vulcan_core::load_vault_config(&vault.paths).config.sites;
+    let site = vulcan_core::sites::resolve_site(&sites, requested_site.as_deref())
+        .map_err(|error| json_error(404, "not_found", &error.to_string()))?;
     Ok(LiveReader {
         vault,
         first,
         human,
         guard,
+        site,
     })
 }
 

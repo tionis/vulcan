@@ -7,9 +7,9 @@ use serde_json::{Map, Value};
 use std::fs;
 use vulcan_core::config::TasksDefaultSource;
 use vulcan_core::{
-    execute_query_report_with_filter, query_notes_with_filter, search_vault_with_filter,
-    DataviewJsRenderPolicy, NoteQuery, PermissionGuard, ProfilePermissionGuard, QueryAst,
-    QueryReport, SearchQuery, SearchSort, TasksQueryResult, VaultPaths,
+    execute_query_report_with_filter, query_notes_with_filter, DataviewJsRenderPolicy, NoteQuery,
+    PermissionGuard, ProfilePermissionGuard, QueryAst, QueryReport, SearchQuery, SearchSort,
+    TasksQueryResult, VaultPaths,
 };
 
 use crate::mcp_access;
@@ -458,6 +458,16 @@ pub fn search(
     guard: &ProfilePermissionGuard,
     args: McpSearchArgs,
 ) -> Result<Value, McpMethodError> {
+    search_scoped(paths, guard, args, None)
+}
+
+/// [`search`] over the notes in `scope` only, such as a site's pages.
+pub fn search_scoped(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    args: McpSearchArgs,
+    scope: Option<&std::collections::BTreeSet<String>>,
+) -> Result<Value, McpMethodError> {
     let limit = crate::mcp_paging::check_limit("search", args.limit, MCP_SEARCH_MAX_LIMIT)?;
     let offset = crate::mcp_paging::decode_cursor("search", args.cursor.as_deref())?;
     if offset > MCP_SEARCH_MAX_OFFSET {
@@ -467,7 +477,7 @@ pub fn search(
         ));
     }
     let full = crate::mcp_paging::wants_full_detail("search", args.detail.as_deref())?;
-    let report = search_vault_with_filter(
+    let report = vulcan_core::search_vault_scoped(
         paths,
         &SearchQuery {
             text: args.query,
@@ -487,6 +497,7 @@ pub fn search(
             explain: args.explain,
         },
         Some(&guard.read_filter()),
+        scope,
     )
     .map_err(|error| McpMethodError::tool(error.to_string()))?;
     let mut value = serde_json::to_value(report).map_err(|error| {
