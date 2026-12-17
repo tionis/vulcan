@@ -36,6 +36,10 @@ use vulcan_app::execution::MutationGate;
 use vulcan_app::tasks::ReminderSettings;
 use vulcan_core::{load_vault_config, ProfilePermissionGuard, VaultPaths};
 
+/// The answer to a reply the bot cannot place, such as one to a message
+/// whose reply target expired or was kept on another device.
+const UNPLACED_REPLY: &str = "I no longer know what that message answered, so nothing was saved. Send it again without replying to capture it.";
+
 const PLATFORM: &str = "telegram";
 const STATUS_FILE: &str = "daemon/telegram-bot.json";
 /// Long-poll duration. Short enough that shutdown never waits long.
@@ -529,12 +533,26 @@ impl Bot<'_> {
             return;
         };
         let chat_id = message.chat.id;
-        if let (Some(replied), Some(text)) = (&message.reply_to_message, message.text.as_deref()) {
-            if !text.trim_start().starts_with('/')
-                && self.handle_reply(&user, chat_id, replied.message_id, text)
-            {
+        if let Some(replied) = &message.reply_to_message {
+            if self.route_reply_to_bot(&user, chat_id, message, replied) {
                 return;
             }
+        }
+        if message
+            .caption
+            .as_deref()
+            .is_some_and(|caption| caption.trim_start().starts_with('/'))
+        {
+            // A command in a caption is neither run nor captured with the
+            // file: `/post …` on a photo must not land in the inbox.
+            self.send_reply(
+                chat_id,
+                None,
+                &ChatReply::text(
+                    "Commands are not run from a caption, and nothing was saved. Send the command as text.",
+                ),
+            );
+            return;
         }
         if let Some((file, file_name)) = attachment_of(message) {
             let (reply, vault) = self.save_attachment(&user, chat_id, message, file, file_name);
@@ -763,6 +781,55 @@ impl Bot<'_> {
     /// A text reply to one of the bot's messages: a time for a reminder, a
     /// "Later…" prompt, or a created task. `false` when the replied message
     /// is none of these, so the text is handled as usual.
+    /// A reply to one of the bot's own messages. Text answers it as before;
+    /// a reply the bot can no longer place, or a file sent to a hub thread,
+    /// is refused rather than captured, so an answer meant for an agent
+    /// never ends up in the vault. `false`: not a reply to the bot, or one
+    /// that is captured as usual (a file sent to a task or reminder).
+    fn route_reply_to_bot(
+        &mut self,
+        user: &DaemonBotUser,
+        chat_id: i64,
+        message: &TelegramMessage,
+        replied: &TelegramMessage,
+    ) -> bool {
+        // In a private chat, every message not from the person is the bot's.
+        if replied.from.as_ref().is_some_and(|from| !from.is_bot) {
+            return false;
+        }
+        if let Some(text) = message.text.as_deref() {
+            if text.trim_start().starts_with('/') {
+                return false;
+            }
+            if !self.handle_reply(user, chat_id, replied.message_id, text) {
+                self.send_reply(chat_id, None, &ChatReply::text(UNPLACED_REPLY));
+            }
+            return true;
+        }
+        let now = vulcan_core::current_utc_timestamp_ms();
+        let known_reminder = matches!(
+            self.state
+                .reminder_by_message(PLATFORM, chat_id, replied.message_id),
+            Ok(Some(_))
+        );
+        let refusal = match self
+            .state
+            .reply_target(PLATFORM, chat_id, replied.message_id, now)
+        {
+            Ok(Some((_, ChatReplyTarget::HubPost { .. }))) => Some(
+                "Files cannot be sent to a hub thread yet, and nothing was saved. Reply with text.",
+            ),
+            Ok(Some(_)) => None,
+            _ if known_reminder => None,
+            _ => Some(UNPLACED_REPLY),
+        };
+        let Some(refusal) = refusal else {
+            return false;
+        };
+        self.send_reply(chat_id, None, &ChatReply::text(refusal));
+        true
+    }
+
     fn handle_reply(
         &mut self,
         user: &DaemonBotUser,

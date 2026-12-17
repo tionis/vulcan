@@ -161,6 +161,18 @@ privacy = "title_only"
 | `/undo` | revert the last capture, task, or attachment made from this chat within 7 days, all or nothing, if every file is byte-for-byte as the capture left it (a note an mdbase collection manages is restored or removed through a validated mdbase write, like the capture); each capture reply carries an Undo button that works only while its capture is the chat's latest | bot state + `run_chat_undo` |
 | `/help` | list commands (also registered with `setMyCommands`) | — |
 
+Replies and captions are routed before anything is captured:
+
+- A text reply to one of the bot's messages acts on what that message stands for (a reminder,
+  a created task, a "Later…" prompt, a delivered hub post). When the bot no longer knows (the
+  target expired after 30 days, or the state is on another device), it says so and saves
+  nothing, so an answer meant for an agent or a reminder never lands in the inbox note. A reply
+  starting with `/` is a command; a reply to the person's own message is ordinary input.
+- A photo or file sent as a reply to a hub post, or to a bot message the bot cannot place, is
+  refused, not captured (files cannot be posted to the hub yet). One sent as a reply to a
+  reminder or task is captured as usual.
+- A caption starting with `/` is neither run nor captured; the bot asks for the command as text.
+
 Every write goes through the ordinary write path, so the mutation scheduler, auto-commit, and Git
 sync apply. Replies confirm the target note path. Errors are sanitized: no stack traces, tokens, or
 absolute paths.

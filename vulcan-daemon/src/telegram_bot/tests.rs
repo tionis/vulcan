@@ -58,6 +58,7 @@ impl Fake {
                 "reply_to_message": {
                     "message_id": to,
                     "chat": { "id": from, "type": "private" },
+                    "from": { "id": 4242, "is_bot": true },
                 },
             }
         }));
@@ -1618,4 +1619,90 @@ fn the_bot_acts_for_a_declared_person_within_both_profiles_and_only_on_local_hub
     )
     .unwrap();
     assert!(caller("eric").unwrap_err().contains("another device"));
+}
+
+#[test]
+fn replies_the_bot_cannot_place_and_command_captions_are_refused_not_captured() {
+    let fake = Fake::default();
+    let fixture = fixture(&serve(&fake), None, "unrestricted");
+    ChatStateStore::open(&fixture.state)
+        .unwrap()
+        .set_reply_target(
+            PLATFORM,
+            OWNER,
+            700,
+            "notes",
+            &ChatReplyTarget::HubPost {
+                thread: "01THREAD".to_string(),
+                post: "01POST".to_string(),
+            },
+            vulcan_core::current_utc_timestamp_ms(),
+        )
+        .unwrap();
+    // An answer to a bot message whose target is gone (expired, or kept on
+    // another device).
+    fake.reply(OWNER, 555, "Yes, ship it.");
+    // A file sent to a hub thread.
+    fake.push(json!({
+        "message": {
+            "message_id": 2,
+            "chat": { "id": OWNER, "type": "private" },
+            "from": { "id": OWNER, "is_bot": false },
+            "photo": [{ "file_id": "large", "file_size": 20 }],
+            "reply_to_message": {
+                "message_id": 700,
+                "chat": { "id": OWNER, "type": "private" },
+                "from": { "id": 4242, "is_bot": true },
+            },
+        }
+    }));
+    // A command in a caption.
+    fake.push(json!({
+        "message": {
+            "message_id": 3,
+            "chat": { "id": OWNER, "type": "private" },
+            "from": { "id": OWNER, "is_bot": false },
+            "caption": "/post @dispatcher look at this",
+            "photo": [{ "file_id": "large", "file_size": 20 }],
+        }
+    }));
+    // A reply to the person's own message is a capture as before.
+    fake.push(json!({
+        "message": {
+            "message_id": 4,
+            "chat": { "id": OWNER, "type": "private" },
+            "from": { "id": OWNER, "is_bot": false },
+            "text": "Buy eggs",
+            "reply_to_message": {
+                "message_id": 1,
+                "chat": { "id": OWNER, "type": "private" },
+                "from": { "id": OWNER, "is_bot": false },
+            },
+        }
+    }));
+    let (stop, handle) = start(&fixture);
+    let sent = fake.wait_for("sendMessage", 4);
+    stop.cancel();
+    handle.join().unwrap().unwrap();
+    let texts = texts_to(&sent, OWNER);
+    assert!(
+        texts[0].starts_with("I no longer know what that message answered"),
+        "{texts:?}"
+    );
+    assert!(
+        texts[1].starts_with("Files cannot be sent to a hub thread"),
+        "{texts:?}"
+    );
+    assert!(
+        texts[2].starts_with("Commands are not run from a caption"),
+        "{texts:?}"
+    );
+    assert_eq!(texts[3], "Captured to Inbox.md");
+    let inbox = std::fs::read_to_string(fixture.vault.join("Inbox.md")).unwrap();
+    assert!(inbox.contains("Buy eggs"), "{inbox}");
+    assert!(
+        !inbox.contains("ship it") && !inbox.contains("dispatcher"),
+        "{inbox}"
+    );
+    assert!(fake.calls("getFile").is_empty(), "no file was fetched");
 }

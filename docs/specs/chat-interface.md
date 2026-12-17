@@ -2,8 +2,8 @@
 
 **Status:** Proposal, revised 2026-12-17 after three adversarial reviews (security, Telegram
 platform and phone use, architecture fit). Extends `docs/specs/chat-bot.md` (capture, tasks,
-reminders, hub delivery) and complements `docs/specs/web-app.md`. Role descriptions (§6) are
-implemented; the rest is not built.
+reminders, hub delivery) and complements `docs/specs/web-app.md`. The foundations (§3) and role
+descriptions (§6) are implemented; the rest is not built.
 
 ## 1. Problem
 
@@ -34,7 +34,7 @@ threading model than replies. This document fixes the foundations first.
 
 ## 3. Foundations to fix first (existing defects)
 
-These are in released code and are fixed before any new chat command.
+These were in released code and are fixed (2026-12-17), before any new chat command.
 
 ### 3.1 Permission verdicts from any thread
 
@@ -232,8 +232,8 @@ the public web app.
 ## 11. Slices
 
 0. **Foundations** (§3): relay verdicts bound to the relay thread; `HubCaller::for_person` with
-   intersected authority everywhere; unplaceable replies refused; captions parsed first;
-   `[hub.remote]` refused by the bot. Tests for each.
+   intersected authority everywhere; unplaceable replies refused; command captions refused;
+   `[hub.remote]` refused by the bot. Done.
 1. **Role descriptions** (§6). Done.
 2. **Shared hub views** with API routes and `HubClient`; the CLI uses them.
 3. **Rendering** (§5.1) and title sanitizing in the hub.

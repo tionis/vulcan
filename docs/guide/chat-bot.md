@@ -196,6 +196,12 @@ A time is `in 2h`, `90m`, `15:00`, `3pm` (a time already past today means tomorr
 `tomorrow 9:00`, `friday at 10am`, or `2026-11-20 08:30`. A day without a time means
 `tasks.reminders.default_time`. Anything that is not just a time changes nothing.
 
+A reply to a bot message is never captured by mistake: when the bot no longer knows what the
+message stood for (after 30 days, or when the bot moved to another device), it says so and saves
+nothing; send the text again without replying to capture it. A photo or file sent as a reply to
+an agent's post is refused too, and so is a photo or file whose caption starts with `/`: send
+commands as text.
+
 ## Alerts and the daily digest
 
 Two more things the bot can send unprompted, set per user (repeat every flag you want to keep,
