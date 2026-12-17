@@ -32,9 +32,10 @@ pub struct HubConfig {
     pub topics: BTreeMap<String, HubTopicConfig>,
     #[serde(default)]
     pub humans: BTreeMap<String, HubHumanConfig>,
-    /// Role name to addresses (`human:<name>` or `grant:<name>`).
+    /// Roles: `[hub.roles] <role> = [<addresses>]`, or `[hub.roles.<role>]`
+    /// with `holders` and a `description` agents read.
     #[serde(default)]
-    pub roles: BTreeMap<String, Vec<String>>,
+    pub roles: BTreeMap<String, HubRoleConfig>,
     #[serde(default)]
     pub limits: HubLimitsConfig,
     /// Device-local: where the hub's records live.
@@ -51,6 +52,84 @@ pub struct HubConfig {
     /// Task reminders delivered to agents as hub posts.
     #[serde(default)]
     pub reminders: HubRemindersConfig,
+}
+
+/// A role: who holds it (`human:<name>` or `grant:<name>`) and what it is
+/// for. Written either as the list of holders or as a table with
+/// `holders` and `description`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HubRoleConfig {
+    pub holders: Vec<String>,
+    /// What the role is for, written for agents: shown with the role
+    /// wherever topic descriptions are.
+    pub description: Option<String>,
+}
+
+impl HubRoleConfig {
+    /// Whether `address` (`human:<name>` or `grant:<name>`) holds the role.
+    #[must_use]
+    pub fn holds(&self, address: &str) -> bool {
+        self.holders.iter().any(|holder| holder == address)
+    }
+}
+
+impl From<Vec<String>> for HubRoleConfig {
+    fn from(holders: Vec<String>) -> Self {
+        Self {
+            holders,
+            description: None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum HubRoleForm {
+    Holders(Vec<String>),
+    Table(HubRoleTable),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HubRoleTable {
+    #[serde(default)]
+    holders: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+}
+
+impl Serialize for HubRoleConfig {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match &self.description {
+            None => HubRoleForm::Holders(self.holders.clone()),
+            Some(description) => HubRoleForm::Table(HubRoleTable {
+                holders: self.holders.clone(),
+                description: Some(description.clone()),
+            }),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for HubRoleConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(
+            match HubRoleForm::deserialize(deserializer).map_err(|_| {
+                serde::de::Error::custom(
+                    "a role is a list of holders or a table with `holders` and `description`",
+                )
+            })? {
+                HubRoleForm::Holders(holders) => holders.into(),
+                HubRoleForm::Table(table) => Self {
+                    holders: table.holders,
+                    description: table
+                        .description
+                        .map(|text| text.trim().to_string())
+                        .filter(|text| !text.is_empty()),
+                },
+            },
+        )
+    }
 }
 
 /// `[hub.reminders]`: task reminders that are for agents, posted to the
@@ -279,7 +358,7 @@ impl HubConfig {
             check_name("role", name);
         }
         for (role, members) in &self.roles {
-            for member in members {
+            for member in &members.holders {
                 match member.split_once(':') {
                     Some(("human", name)) if self.humans.contains_key(name) => {}
                     Some(("human", name)) => problems.push(format!(
@@ -496,6 +575,31 @@ mod tests {
     }
 
     #[test]
+    fn roles_are_lists_of_holders_or_tables_with_descriptions() {
+        let config: HubConfig = toml::from_str(
+            "[roles]\nowner = [\"human:eric\"]\n\n\
+             [roles.dispatcher]\nholders = [\"grant:hub-sprite\"]\n\
+             description = \"  Hand it coding work.  \"\n\n\
+             [roles.quiet]\nholders = []\ndescription = \" \"\n",
+        )
+        .unwrap();
+        assert_eq!(config.roles["owner"], vec!["human:eric".to_string()].into());
+        assert_eq!(
+            config.roles["dispatcher"].description.as_deref(),
+            Some("Hand it coding work.")
+        );
+        assert!(config.roles["dispatcher"].holds("grant:hub-sprite"));
+        assert_eq!(config.roles["quiet"].description, None);
+        let written = toml::to_string(&config).unwrap();
+        let again: HubConfig = toml::from_str(&written).unwrap();
+        assert_eq!(again.roles, config.roles);
+        let error = toml::from_str::<HubConfig>("[roles.x]\nholders = []\nmembers = []\n")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("list of holders or a table"), "{error}");
+    }
+
+    #[test]
     fn problems_report_bad_names_roles_and_store() {
         let mut config = HubConfig::default();
         assert!(config.problems().is_empty());
@@ -508,7 +612,8 @@ mod tests {
                 "human:eric".to_string(),
                 "grant:claude.ai".to_string(),
                 "eric".to_string(),
-            ],
+            ]
+            .into(),
         );
         config.store.backend = HubStoreBackend::Picomq;
         let problems = config.problems();

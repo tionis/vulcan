@@ -493,6 +493,14 @@ pub struct TopicView {
     pub kinds: Vec<String>,
 }
 
+/// A role the caller may address, with what it is for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleView {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThreadStateFilter {
     #[default]
@@ -725,6 +733,24 @@ impl Hub {
                 name: name.clone(),
                 description: topic.description.clone(),
                 kinds: topic.kinds.clone(),
+            })
+            .collect()
+    }
+
+    /// The roles `caller` may address, with descriptions. Empty for callers
+    /// that may not post.
+    #[must_use]
+    pub fn roles(&self, caller: &HubCaller) -> Vec<RoleView> {
+        if caller.access.access < HubAccess::Post {
+            return Vec::new();
+        }
+        self.config
+            .roles
+            .iter()
+            .filter(|(name, _)| caller.access.address.allows(name))
+            .map(|(name, role)| RoleView {
+                name: name.clone(),
+                description: role.description.clone(),
             })
             .collect()
     }
@@ -1411,7 +1437,10 @@ impl Hub {
                         "this connection may not address `@{role}` (not in its profile's hub.address)"
                     )));
                 }
-                let reaches_human = members.iter().any(|member| member.starts_with("human:"));
+                let reaches_human = members
+                    .holders
+                    .iter()
+                    .any(|member| member.starts_with("human:"));
                 Ok((vec![format!("role:{role}")], reaches_human, None))
             }
             Address::Human(human) => {
@@ -1530,7 +1559,7 @@ impl Hub {
         self.config
             .roles
             .iter()
-            .filter(|(_, members)| members.contains(&member))
+            .filter(|(_, members)| members.holds(&member))
             .map(|(role, _)| format!("role:{role}"))
             .collect()
     }

@@ -279,6 +279,7 @@ fn call(
                 .map_err(hub_error)?;
             let mut value = to_value(&page)?;
             value["topics"] = to_value(&hub.topics().map_err(hub_error)?)?;
+            value["roles"] = to_value(&hub.roles().map_err(hub_error)?)?;
             value
         }
         "post" => {
@@ -515,9 +516,22 @@ pub fn hub_instructions(paths: &VaultPaths, profile: &PermissionProfile, budget:
             text.push('.');
         }
     }
-    let roles: Vec<String> = config.roles.keys().map(|role| format!("@{role}")).collect();
+    let roles: Vec<String> = config
+        .roles
+        .iter()
+        .filter(|(name, _)| access.address.allows(name))
+        .map(|(name, role)| match &role.description {
+            Some(description) => format!("@{name}: {}", description.trim_end_matches('.')),
+            None => format!("@{name}"),
+        })
+        .collect();
     if access.access == HubAccess::Post && !roles.is_empty() {
-        let _ = write!(text, " Roles: {}.", roles.join(", "));
+        let separator = if config.roles.values().any(|role| role.description.is_some()) {
+            "; "
+        } else {
+            ", "
+        };
+        let _ = write!(text, " Roles: {}.", roles.join(separator));
     }
     if text.chars().count() > budget {
         text = text.chars().take(budget.saturating_sub(1)).collect();
@@ -896,6 +910,18 @@ fn inbox_output_schema() -> Value {
                         "kinds": { "type": "array", "items": { "type": "string" } }
                     },
                     "required": ["name", "description"]
+                }
+            },
+            "roles": {
+                "type": "array",
+                "description": "Roles you may post to (`@<name>`), with what each is for.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string" },
+                        "description": { "type": "string" }
+                    },
+                    "required": ["name"]
                 }
             }
         },

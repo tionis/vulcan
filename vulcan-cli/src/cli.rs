@@ -6368,6 +6368,13 @@ pub enum HubCommand {
         #[command(flatten)]
         target: HubRemoteArgs,
     },
+    #[command(about = "List the roles you may post to (`@<role>`), with what each is for")]
+    Roles {
+        #[command(flatten)]
+        actor: HubActorArgs,
+        #[command(flatten)]
+        target: HubRemoteArgs,
+    },
     #[command(about = "Show unread hub messages for you, oldest first")]
     Inbox {
         #[command(flatten)]

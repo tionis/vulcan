@@ -27,6 +27,10 @@ delivery = ["web"]
 
 [hub.roles]
 owner = ["human:eric"]
+
+[hub.roles.dispatcher]
+holders = ["grant:hub-sprite"]
+description = "Eric's hub dev agent: hand it coding and CI work."
 "#;
 
 fn client(key: &str, name: &str) -> McpClientAttribution {
@@ -266,7 +270,23 @@ fn instructions_list_readable_topics_and_roles_within_budget() {
     let text = hub_instructions(&paths, &PermissionProfile::writer(), 2000);
     assert!(text.contains("topic:coordination: Cross-project coordination between agents."));
     assert!(text.contains("topic:feedback"));
-    assert!(text.contains("Roles: @owner."));
+    assert!(text
+        .contains("Roles: @dispatcher: Eric's hub dev agent: hand it coding and CI work; @owner."));
+    let writer = vulcan_core::PermissionProfile::writer();
+    let inbox = call_ok(
+        &paths,
+        &writer,
+        &client("01ALICE", "alice@host"),
+        "inbox",
+        json!({}),
+    );
+    assert_eq!(
+        inbox["roles"],
+        json!([
+            {"name": "dispatcher", "description": "Eric's hub dev agent: hand it coding and CI work."},
+            {"name": "owner"}
+        ])
+    );
     let reader = hub_instructions(&paths, &PermissionProfile::readonly(), 2000);
     assert!(!reader.contains("Roles:"));
     assert!(hub_instructions(&paths, &PermissionProfile::default(), 2000).is_empty());

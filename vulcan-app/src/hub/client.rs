@@ -4,8 +4,8 @@
 
 use super::{
     BlobDescriptor, Hub, HubCaller, HubError, InboxPage, PostOutcome, PostPlan, PostRequest,
-    RemoteHub, SubscribeRequest, SubscriptionList, ThreadList, ThreadPage, ThreadStateFilter,
-    TopicView,
+    RemoteHub, RoleView, SubscribeRequest, SubscriptionList, ThreadList, ThreadPage,
+    ThreadStateFilter, TopicView,
 };
 
 /// A hub and who calls it.
@@ -31,6 +31,13 @@ impl HubClient {
         match self {
             Self::Local { hub, caller } => Ok(hub.topics(caller)),
             Self::Remote { hub, session } => hub.topics(session.as_deref()),
+        }
+    }
+
+    pub fn roles(&self) -> Result<Vec<RoleView>, HubError> {
+        match self {
+            Self::Local { hub, caller } => Ok(hub.roles(caller)),
+            Self::Remote { hub, session } => hub.roles(session.as_deref()),
         }
     }
 

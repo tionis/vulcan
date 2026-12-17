@@ -73,7 +73,7 @@ pub fn is_operator(config: &vulcan_core::HubConfig, human: &str) -> bool {
     config
         .roles
         .get("operator")
-        .is_some_and(|members| members.contains(&member))
+        .is_some_and(|members| members.holds(&member))
 }
 
 /// Serves one API request for `caller` in the vault at `paths`. The request
@@ -105,6 +105,7 @@ pub fn handle_hub_api(
             "operator": caller.human.as_deref().is_some_and(|human| is_operator(hub.config(), human)),
         })),
         ("GET", "topics") => Ok(json!(hub.topics(caller))),
+        ("GET", "roles") => Ok(json!(hub.roles(caller))),
         ("GET", "inbox") => hub
             .inbox(
                 caller,
@@ -197,7 +198,7 @@ pub fn handle_hub_api(
         }
         (
             _,
-            "me" | "topics" | "inbox" | "unread" | "threads" | "post" | "subscriptions"
+            "me" | "topics" | "roles" | "inbox" | "unread" | "threads" | "post" | "subscriptions"
             | "subscribe" | "feed" | "requests" | "blobs" | "webhooks" | "scheduled",
         ) => {
             return HubApiResponse::error(405, "method_not_allowed", "method not allowed");
@@ -521,8 +522,15 @@ mod tests {
     fn the_api_answers_with_hub_shapes_and_http_statuses() {
         let (_temporary, paths) = vault(
             "[hub]\nenabled = true\n\n[hub.topics.general]\ndescription = \"All.\"\n\n\
-             [hub.humans.eric]\n\n[hub.roles]\noperator = [\"human:eric\"]\n",
+             [hub.humans.eric]\n\n[hub.roles]\noperator = [\"human:eric\"]\n\n\
+             [hub.roles.dispatcher]\nholders = [\"grant:hub-sprite\"]\ndescription = \"Dev work.\"\n",
         );
+        let roles = call(&paths, "GET", "roles", "", "");
+        assert_eq!(
+            roles.body,
+            json!([{"name": "dispatcher", "description": "Dev work."}, {"name": "operator"}])
+        );
+        assert_eq!(call(&paths, "POST", "roles", "", "").status, 405);
         let me = call(&paths, "GET", "me", "", "");
         assert_eq!(me.body["human"], "eric");
         assert_eq!(me.body["operator"], true);

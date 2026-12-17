@@ -44659,7 +44659,7 @@ fn hub_cli_posts_reads_threads_and_acts_as_a_declared_human() {
     fs::create_dir_all(root.join(".vulcan")).unwrap();
     fs::write(
         root.join(".vulcan/config.toml"),
-        "[hub]\nenabled = true\n\n[hub.topics.coordination]\ndescription = \"Between agents.\"\n\n[hub.humans.eric]\ndelivery = [\"web\"]\n\n[hub.roles]\nowner = [\"human:eric\"]\n",
+        "[hub]\nenabled = true\n\n[hub.topics.coordination]\ndescription = \"Between agents.\"\n\n[hub.humans.eric]\ndelivery = [\"web\"]\n\n[hub.roles]\nowner = [\"human:eric\"]\n\n[hub.roles.dispatcher]\nholders = [\"grant:hub-sprite\"]\ndescription = \"Dev work.\"\n",
     )
     .unwrap();
     let vulcan = |arguments: &[&str]| {
@@ -44682,6 +44682,11 @@ fn hub_cli_posts_reads_threads_and_acts_as_a_declared_human() {
 
     let topics = json(&["hub", "topics"]);
     assert_eq!(topics[0]["name"], "coordination");
+    let roles = json(&["hub", "roles"]);
+    assert_eq!(
+        roles,
+        serde_json::json!([{"name": "dispatcher", "description": "Dev work."}, {"name": "owner"}])
+    );
 
     let plan = json(&["hub", "post", "--to", "@owner", "--dry-run", "Ship it?"]);
     assert_eq!(plan["dry_run"], true);

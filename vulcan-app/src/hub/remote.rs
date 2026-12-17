@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
 use super::{
-    BlobDescriptor, FeedPage, HubError, InboxPage, PostOutcome, PostPlan, PostRequest,
+    BlobDescriptor, FeedPage, HubError, InboxPage, PostOutcome, PostPlan, PostRequest, RoleView,
     SubscribeRequest, SubscriptionList, ThreadList, ThreadPage, ThreadStateFilter, TopicView,
 };
 
@@ -142,6 +142,15 @@ impl RemoteHub {
     /// The topics the caller may read.
     pub fn topics(&self, session: Option<&str>) -> Result<Vec<TopicView>, HubError> {
         self.get("topics", &[], session)
+    }
+
+    /// The roles the caller may address. A hub too old to list them has
+    /// none to show.
+    pub fn roles(&self, session: Option<&str>) -> Result<Vec<RoleView>, HubError> {
+        match self.get("roles", &[], session) {
+            Err(HubError::NotFound(_)) => Ok(Vec::new()),
+            other => other,
+        }
     }
 
     /// The caller's unread items, marking those through `mark_read_through`

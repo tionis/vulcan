@@ -3562,7 +3562,7 @@ token_env = "SECRET"
     let hub = &loaded.config.hub;
     assert!(hub.enabled);
     assert_eq!(hub.topics.len(), 2);
-    assert_eq!(hub.roles["owner"], vec!["human:eric".to_string()]);
+    assert_eq!(hub.roles["owner"].holders, vec!["human:eric".to_string()]);
     assert_eq!(hub.limits.human_posts_per_hour, 3);
     assert_eq!(hub.limits.posts_per_hour, 120);
     assert_eq!(hub.webhooks.allows("vulcan.sprites.app"), Some(false));

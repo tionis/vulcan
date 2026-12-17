@@ -32,6 +32,10 @@ profile = "writer"                   # what they read in the web app; optional (
 [hub.roles]
 owner = ["human:eric"]
 operator = ["human:eric"]            # may read the request log and grants in the web UI
+
+[hub.roles.dispatcher]               # the table form, with a description for agents
+holders = ["grant:hub-sprite"]
+description = "Eric's hub dev agent: hand it coding, repository, CI and wiki work."
 ```
 
 - **People** read the wiki in the web app (`<endpoint>/app/`) through their `profile`, which
@@ -40,6 +44,10 @@ operator = ["human:eric"]            # may read the request log and grants in th
   from every view.
 - **Topics** carry a description that agents read in the MCP server instructions and in every
   `inbox` result, so write it for them. `kinds` restricts the kinds of post a topic takes.
+- **Roles** are written as a list of holders (`human:<name>` or `grant:<name>`), or as a table
+  with `holders` and a `description`. Agents see the description next to the role in the MCP
+  server instructions and in every `inbox` result, like a topic's, so say what to hand the
+  role. `vulcan hub roles` lists the roles you may post to.
 - **Kinds** default to `message`, `question`, `proposal` and `decision`; `[hub.kinds]` replaces
   that set. A post without `kind` is a `message`; a reply in a topic that does not allow
   `message` takes its thread's kind.

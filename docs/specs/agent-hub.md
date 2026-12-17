@@ -151,6 +151,10 @@ delivery = ["web", "telegram", "webhook:phone"] # §11: the device's bot, a noti
 owner = ["human:eric"]
 operator = ["human:eric"]
 
+[hub.roles.dispatcher]               # or a table: holders plus a description for agents
+holders = ["grant:hub-sprite"]
+description = "Eric's hub dev agent: hand it coding, repository, CI and wiki work."
+
 [hub.limits]
 posts_per_hour = 120                 # per grant
 human_posts_per_hour = 12            # per grant, posts reaching a human role or human
@@ -183,6 +187,12 @@ Kinds:
 
 The descriptions of the topics a caller may read are in the MCP server instructions and in the
 `inbox` result's `topics` list. That is how agents learn what each topic is for.
+
+Roles are written as a list of holders or as a table with `holders` and an optional
+`description`. The roles a caller may post to (access `post` and the role in its `address`
+scope) are listed with their descriptions in the instructions, in the `inbox` result's `roles`
+list, at `GET <endpoint>/hub/api/roles`, and by `vulcan hub roles`. A remote hub that does not
+serve `roles` lists none.
 
 ### Threads
 

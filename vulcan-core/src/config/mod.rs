@@ -58,9 +58,9 @@ mod obsidian;
 mod hub;
 pub use hub::{
     valid_hub_name, HubAccess, HubConfig, HubHumanConfig, HubLimitsConfig, HubNameScopeConfig,
-    HubPermissionConfig, HubPermissionRules, HubRemindersConfig, HubRemoteConfig, HubScopeKeyword,
-    HubStoreBackend, HubStoreConfig, HubTopicConfig, HubWebhooksConfig, DEFAULT_HUB_KINDS,
-    HUB_NAME_MAX,
+    HubPermissionConfig, HubPermissionRules, HubRemindersConfig, HubRemoteConfig, HubRoleConfig,
+    HubScopeKeyword, HubStoreBackend, HubStoreConfig, HubTopicConfig, HubWebhooksConfig,
+    DEFAULT_HUB_KINDS, HUB_NAME_MAX,
 };
 mod partial;
 

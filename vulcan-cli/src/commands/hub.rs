@@ -13,6 +13,44 @@ use crate::cli::{Cli, HubActorArgs, HubCommand, HubRemoteArgs};
 use crate::output::print_json;
 use crate::{CliError, OutputFormat};
 
+fn print_topics(cli: &Cli, topics: &[vulcan_app::hub::TopicView]) -> Result<(), CliError> {
+    if cli.output == OutputFormat::Json {
+        return print_json(&topics);
+    }
+    if topics.is_empty() {
+        println!("No topics you may read.");
+    }
+    for topic in topics {
+        let kinds = if topic.kinds.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", topic.kinds.join(", "))
+        };
+        println!(
+            "topic:{}{kinds}\n  {}",
+            topic.name,
+            topic.description.trim()
+        );
+    }
+    Ok(())
+}
+
+fn print_roles(cli: &Cli, roles: &[vulcan_app::hub::RoleView]) -> Result<(), CliError> {
+    if cli.output == OutputFormat::Json {
+        return print_json(&roles);
+    }
+    if roles.is_empty() {
+        println!("No roles you may post to.");
+    }
+    for role in roles {
+        match &role.description {
+            Some(description) => println!("@{}\n  {description}", role.name),
+            None => println!("@{}", role.name),
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn handle_hub_command(
     cli: &Cli,
     paths: &VaultPaths,
@@ -25,26 +63,11 @@ pub(crate) fn handle_hub_command(
     match command {
         HubCommand::Topics { actor, target } => {
             let client = hub_client(cli, paths, &config, actor, target)?;
-            let topics = client.topics().map_err(hub_error)?;
-            if cli.output == OutputFormat::Json {
-                return print_json(&topics);
-            }
-            if topics.is_empty() {
-                println!("No topics you may read.");
-            }
-            for topic in topics {
-                let kinds = if topic.kinds.is_empty() {
-                    String::new()
-                } else {
-                    format!(" [{}]", topic.kinds.join(", "))
-                };
-                println!(
-                    "topic:{}{kinds}\n  {}",
-                    topic.name,
-                    topic.description.trim()
-                );
-            }
-            Ok(())
+            print_topics(cli, &client.topics().map_err(hub_error)?)
+        }
+        HubCommand::Roles { actor, target } => {
+            let client = hub_client(cli, paths, &config, actor, target)?;
+            print_roles(cli, &client.roles().map_err(hub_error)?)
         }
         HubCommand::Inbox {
             actor,

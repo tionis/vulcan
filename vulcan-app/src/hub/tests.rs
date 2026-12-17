@@ -37,7 +37,7 @@ fn config() -> HubConfig {
     );
     config
         .roles
-        .insert("owner".to_string(), vec!["human:eric".to_string()]);
+        .insert("owner".to_string(), vec!["human:eric".to_string()].into());
     config.webhooks.allowed_hosts = vec!["*.sprites.app".to_string()];
     config
 }
@@ -1512,9 +1512,10 @@ fn a_delayed_post_is_listed_until_due_and_its_sender_or_an_operator_may_call_it_
     config
         .humans
         .insert("ana".to_string(), HubHumanConfig::default());
-    config
-        .roles
-        .insert("operator".to_string(), vec!["human:eric".to_string()]);
+    config.roles.insert(
+        "operator".to_string(),
+        vec!["human:eric".to_string()].into(),
+    );
     let fixture = fixture(config);
     let hub = &fixture.hub;
     let alice = writer("01A", "alice@host");
@@ -1696,11 +1697,12 @@ fn reminders_of_tasks_for_agents_are_posted_once_while_open() {
     let mut hub_config = config();
     hub_config.roles.insert(
         "dispatcher".to_string(),
-        vec!["grant:hub-sprite".to_string()],
+        vec!["grant:hub-sprite".to_string()].into(),
     );
-    hub_config
-        .roles
-        .insert("ops".to_string(), vec!["grant:hub-sprite".to_string()]);
+    hub_config.roles.insert(
+        "ops".to_string(),
+        vec!["grant:hub-sprite".to_string()].into(),
+    );
     let hub = open_at(&temporary.path().join("hub"), hub_config);
     let reminders = vulcan_core::HubRemindersConfig {
         enabled: true,
