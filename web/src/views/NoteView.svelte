@@ -128,7 +128,7 @@
       {#if properties.length > 0}
         <dl class="properties">
           {#each properties as [key, value] (key)}
-            <dt>{key}</dt>
+            <dt><a href={href({ view: "properties", vault: vaultId, key })}>{key}</a></dt>
             <dd>{show(value)}</dd>
           {/each}
         </dl>
@@ -244,8 +244,9 @@
     background: var(--card);
     font-size: 0.9rem;
   }
-  .properties dt {
+  .properties dt a {
     color: var(--muted);
+    text-decoration: none;
   }
   .properties dd {
     margin: 0;

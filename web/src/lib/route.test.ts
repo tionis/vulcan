@@ -27,6 +27,11 @@ describe("routes", () => {
       section: "threads",
       id: "01ABC",
     });
+    expect(parseRoute("grimoire/properties/due%20date")).toEqual({
+      view: "properties",
+      vault: "grimoire",
+      key: "due date",
+    });
     expect(parseRoute("grimoire/bogus")).toEqual({ view: "missing", path: "grimoire/bogus" });
   });
 
@@ -39,6 +44,8 @@ describe("routes", () => {
       { view: "graph", vault: "v" },
       { view: "tags", vault: "v", tag: "project/vulcan" },
       { view: "tags", vault: "v", tag: null },
+      { view: "properties", vault: "v", key: null },
+      { view: "properties", vault: "v", key: "a/b c" },
       { view: "hub", vault: "v", section: "threads", id: "01X" },
     ];
     for (const route of routes) {

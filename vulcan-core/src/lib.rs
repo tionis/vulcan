@@ -332,11 +332,11 @@ pub use permissions::{
 };
 pub use properties::{
     evaluate_note_inline_expressions, evaluate_note_inline_expressions_with_functions,
-    extract_indexed_properties, list_properties, list_properties_with_filter, list_query_fields,
-    load_note_index_with_filter, query_notes, query_notes_with_filter, EvaluatedInlineExpression,
-    IndexedProperties, IndexedPropertyListItem, IndexedPropertyValue, NotePage, NoteQuery,
-    NoteRecord, NotesReport, PropertyCatalogEntry, PropertyError, PropertyTypeDiagnostic,
-    QueryFieldCatalogEntry,
+    extract_indexed_properties, list_properties, list_properties_with_filter,
+    list_property_values_with_filter, list_query_fields, load_note_index_with_filter, query_notes,
+    query_notes_with_filter, EvaluatedInlineExpression, IndexedProperties, IndexedPropertyListItem,
+    IndexedPropertyValue, NotePage, NoteQuery, NoteRecord, NotesReport, PropertyCatalogEntry,
+    PropertyError, PropertyTypeDiagnostic, PropertyValueEntry, QueryFieldCatalogEntry,
 };
 pub use query::{
     execute_query, execute_query_dsl, execute_query_json, execute_query_report,

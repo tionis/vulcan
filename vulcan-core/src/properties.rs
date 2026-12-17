@@ -16,7 +16,7 @@ use rusqlite::types::Value as SqlValue;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::error::Error;
 use std::fmt::{Display, Formatter, Write as _};
 use std::fs;
@@ -2864,6 +2864,92 @@ pub fn list_properties_with_filter(
         .collect())
 }
 
+/// One value of a property and the notes holding it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PropertyValueEntry {
+    /// The value as text: a list item, a scalar, `true` or `false`.
+    pub value: String,
+    pub count: usize,
+    /// Vault-relative paths, sorted.
+    pub notes: Vec<String>,
+}
+
+/// The values the property `key` takes across the notes `filter` allows,
+/// each with the notes holding it, most common first. Each item of a list
+/// is a value of its own; empty (null) values are left out.
+pub fn list_property_values_with_filter(
+    paths: &VaultPaths,
+    key: &str,
+    filter: Option<&crate::PermissionFilter>,
+) -> Result<Vec<PropertyValueEntry>, PropertyError> {
+    let database = open_existing_cache(paths)?;
+    let connection = database.connection();
+    let allowed = |path: &str| filter.is_none_or(|filter| filter.is_allowed(path));
+    let mut values = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut items = connection.prepare(
+        "
+        SELECT documents.path, property_list_items.value_text
+        FROM property_list_items
+        JOIN documents ON documents.id = property_list_items.document_id
+        WHERE property_list_items.key = ?1
+        ",
+    )?;
+    for row in items.query_map([key], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })? {
+        let (path, value) = row?;
+        if allowed(&path) {
+            values.entry(value).or_default().insert(path);
+        }
+    }
+    let mut scalars = connection.prepare(
+        "
+        SELECT documents.path, property_values.value_text, property_values.value_number,
+               property_values.value_bool, property_values.value_date
+        FROM property_values
+        JOIN documents ON documents.id = property_values.document_id
+        WHERE property_values.key = ?1
+        ",
+    )?;
+    for row in scalars.query_map([key], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, Option<f64>>(2)?,
+            row.get::<_, Option<i64>>(3)?,
+            row.get::<_, Option<String>>(4)?,
+        ))
+    })? {
+        let (path, text, number, boolean, date) = row?;
+        // A list's own row holds no scalar: its items are above.
+        if !allowed(&path) {
+            continue;
+        }
+        let value = text
+            .or(date)
+            .or_else(|| number.map(|number| number.to_string()))
+            .or_else(|| boolean.map(|boolean| (boolean != 0).to_string()));
+        if let Some(value) = value {
+            values.entry(value).or_default().insert(path);
+        }
+    }
+    let mut entries = values
+        .into_iter()
+        .map(|(value, notes)| PropertyValueEntry {
+            value,
+            count: notes.len(),
+            notes: notes.into_iter().collect(),
+        })
+        .collect::<Vec<_>>();
+    entries.sort_by(|left, right| {
+        right
+            .count
+            .cmp(&left.count)
+            .then_with(|| left.value.cmp(&right.value))
+    });
+    Ok(entries)
+}
+
 pub fn list_properties(paths: &VaultPaths) -> Result<Vec<PropertyCatalogEntry>, PropertyError> {
     let database = open_existing_cache(paths)?;
     let connection = database.connection();
@@ -5605,6 +5691,49 @@ completed = ["x", "v"]
             list_properties_with_filter(&paths, Some(&filter("\"none\"")))
                 .expect("listing")
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn property_values_name_their_notes_and_keep_to_readable_ones() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
+        copy_fixture_vault("mixed-properties", &vault_root);
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let values = |key: &str, filter: Option<&crate::PermissionFilter>| {
+            list_property_values_with_filter(&paths, key, filter)
+                .expect("listing")
+                .into_iter()
+                .map(|entry| (entry.value, entry.notes))
+                .collect::<Vec<_>>()
+        };
+        let names = |notes: &[&str]| notes.iter().map(ToString::to_string).collect::<Vec<_>>();
+
+        // A list's items count one by one, beside the same scalar value.
+        assert_eq!(
+            values("status", None),
+            [
+                ("done".to_string(), names(&["Done.md", "Mixed.md"])),
+                ("backlog".to_string(), names(&["Backlog.md"])),
+            ]
+        );
+        let estimate = values("estimate", None);
+        assert!(estimate.contains(&("8".to_string(), names(&["Backlog.md"]))));
+        assert!(estimate.contains(&("high".to_string(), names(&["Mixed.md"]))));
+        assert!(values("reviewed", None).contains(&("true".to_string(), names(&["Done.md"]))));
+        assert!(values("due", None).contains(&("2026-03-01".to_string(), names(&["Done.md"]))));
+        assert!(values("notes", None).is_empty(), "null is no value");
+        assert!(values("nowhere", None).is_empty());
+
+        let done_only = crate::PermissionFilter::new(crate::PathPermission::from_config(
+            &toml::from_str::<crate::config::PathPermissionConfig>("allow = [\"note:Done.md\"]")
+                .expect("permission config should parse"),
+        ));
+        assert_eq!(
+            values("status", Some(&done_only)),
+            [("done".to_string(), names(&["Done.md"]))]
         );
     }
 

@@ -2009,6 +2009,20 @@ data: {"paths":[{"path":"Public/Open.md","change":"modified"}],"generation":1}"#
         assert_eq!(status, 200, "{local}");
         assert!(!local.to_string().contains("Private/"), "{local}");
         assert_eq!(read("personal/graph?around=Private/Secret").0, 404);
+
+        std::fs::write(
+            vault.join("Private/Secret.md"),
+            "---\ncodename: owl\n---\n# Secret\n\nBack to [[Public/Open]].\n",
+        )
+        .unwrap();
+        vulcan_core::scan_vault(&VaultPaths::new(&vault), vulcan_core::ScanMode::Incremental)
+            .unwrap();
+        let (status, keys) = read("personal/properties");
+        assert_eq!(status, 200, "{keys}");
+        assert!(!keys.to_string().contains("codename"), "{keys}");
+        let (status, values) = read("personal/properties?key=codename");
+        assert_eq!(status, 200, "{values}");
+        assert_eq!(values["values"], serde_json::json!([]), "{values}");
     }
 
     #[cfg(feature = "oauth")]

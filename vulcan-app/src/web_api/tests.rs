@@ -371,3 +371,57 @@ fn the_graph_leaves_out_what_the_profile_may_not_read() {
         404
     );
 }
+
+#[test]
+fn properties_list_keys_then_values_with_their_notes() {
+    let (temporary, paths) = vault();
+    fs::write(
+        temporary.path().join("Projects/Alpha.md"),
+        "---\nstatus: active\ntags: [dashboard, work]\n---\n# Alpha\n\nBack to [[Home]].\n",
+    )
+    .unwrap();
+    fs::write(
+        temporary.path().join("Private/Secret.md"),
+        "---\nstatus: hidden\n---\n# Secret\n\nAlso [[Home]].\n",
+    )
+    .unwrap();
+    scan_vault(&paths, ScanMode::Incremental).unwrap();
+
+    let keys = get(&paths, "unrestricted", "properties", "");
+    assert_eq!(keys.status, 200, "{}", keys.body);
+    let status = keys.body["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["key"] == "status")
+        .unwrap();
+    assert_eq!(status["count"], 2);
+    let tags = get(&paths, "unrestricted", "properties", "key=tags");
+    assert_eq!(tags.body["key"], "tags");
+    assert_eq!(tags.body["values"][0]["value"], "dashboard");
+    assert_eq!(tags.body["values"][0]["count"], 2);
+    assert_eq!(
+        tags.body["values"][0]["notes"],
+        serde_json::json!(["Home.md", "Projects/Alpha.md"])
+    );
+}
+
+#[test]
+fn properties_count_and_name_only_readable_notes() {
+    let (temporary, paths) = vault();
+    fs::write(
+        temporary.path().join("Private/Secret.md"),
+        "---\nstatus: hidden\ncodename: owl\n---\n# Secret\n",
+    )
+    .unwrap();
+    scan_vault(&paths, ScanMode::Incremental).unwrap();
+    let keys = get(&paths, "scoped", "properties", "");
+    assert_eq!(keys.status, 200, "{}", keys.body);
+    let listed = keys.body.to_string();
+    assert!(!listed.contains("codename"), "{listed}");
+    assert!(!listed.contains("status"), "{listed}");
+    let status = get(&paths, "scoped", "properties", "key=status");
+    assert_eq!(status.body["values"], serde_json::json!([]));
+    let everyone = get(&paths, "unrestricted", "properties", "key=status");
+    assert!(everyone.body.to_string().contains("Private/Secret.md"));
+}

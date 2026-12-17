@@ -10,6 +10,7 @@
   import SearchView from "./views/SearchView.svelte";
   import TagsView from "./views/TagsView.svelte";
   import GraphView from "./views/GraphView.svelte";
+  import PropertiesView from "./views/PropertiesView.svelte";
   import HubView from "./views/HubView.svelte";
 
   let theme = $state<Theme>(storedTheme());
@@ -143,6 +144,7 @@
       <nav class="links">
         <a href={href({ view: "graph", vault: vaultId })}>Graph</a>
         <a href={href({ view: "tags", vault: vaultId, tag: null })}>Tags</a>
+        <a href={href({ view: "properties", vault: vaultId, key: null })}>Properties</a>
         <a href={href({ view: "hub", vault: vaultId, section: "inbox", id: null })} class="hub">
           Hub{#if vault.unread}<span class="badge" aria-label="{vault.unread} unread">{vault.unread}</span>{/if}
         </a>
@@ -182,6 +184,8 @@
         <TagsView {vaultId} tag={route.tag} />
       {:else if route.view === "hub"}
         <HubView />
+      {:else if route.view === "properties"}
+        <PropertiesView {vaultId} key={route.key} />
       {:else if route.view === "graph"}
         <GraphView {vaultId} />
       {:else if route.view === "home"}

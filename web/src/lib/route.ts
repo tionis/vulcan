@@ -8,6 +8,7 @@ export type Route =
   | { view: "search"; vault: string; query: string }
   | { view: "graph"; vault: string }
   | { view: "tags"; vault: string; tag: string | null }
+  | { view: "properties"; vault: string; key: string | null }
   | { view: "hub"; vault: string; section: string; id: string | null }
   | { view: "missing"; path: string };
 
@@ -34,6 +35,8 @@ export function parseRoute(path: string, search = ""): Route {
       return { view: "graph", vault };
     case "tags":
       return { view: "tags", vault, tag: rest.length > 0 ? decode(rest) : null };
+    case "properties":
+      return { view: "properties", vault, key: rest.length > 0 ? decode(rest) : null };
     case "hub": {
       const [section, ...id] = rest;
       return {
@@ -64,6 +67,10 @@ export function routePath(route: Route): string {
       return `${encodeURIComponent(route.vault)}/graph`;
     case "tags":
       return `${encodeURIComponent(route.vault)}/tags${route.tag === null ? "" : `/${encode(route.tag)}`}`;
+    case "properties":
+      return `${encodeURIComponent(route.vault)}/properties${
+        route.key === null ? "" : `/${encodeURIComponent(route.key)}`
+      }`;
     case "hub":
       return `${encodeURIComponent(route.vault)}/hub/${encodeURIComponent(route.section)}${
         route.id === null ? "" : `/${encode(route.id)}`

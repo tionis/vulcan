@@ -96,6 +96,19 @@ export interface TagCount {
   count: number;
 }
 
+export interface PropertyKey {
+  key: string;
+  /** How many readable notes use it. */
+  count: number;
+  types: string[];
+}
+
+export interface PropertyValue {
+  value: string;
+  count: number;
+  notes: string[];
+}
+
 /** An answer the API refused, with its HTTP status and error code. */
 export class ApiError extends Error {
   constructor(
@@ -159,6 +172,14 @@ export const api = {
     }),
   tags: (vault: string) =>
     get<{ tags: TagCount[] }>(`${segment(vault)}/tags`).then((body) => body.tags),
+  properties: (vault: string) =>
+    get<{ properties: PropertyKey[] }>(`${segment(vault)}/properties`).then(
+      (body) => body.properties,
+    ),
+  propertyValues: (vault: string, key: string) =>
+    get<{ key: string; values: PropertyValue[] }>(`${segment(vault)}/properties`, { key }).then(
+      (body) => body.values,
+    ),
   tagNotes: (vault: string, tag: string) =>
     get<{ notes: NoteIdentity[] }>(
       `${segment(vault)}/tags/${tag.split("/").map(segment).join("/")}`,

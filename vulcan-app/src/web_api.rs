@@ -108,6 +108,7 @@ pub fn handle_web_api(
         },
         "search" => search(paths, &guard, &query),
         "graph" => graph(paths, &guard, address, &query),
+        "properties" => properties(paths, &guard, query.get("key")),
         "tags" => vulcan_core::list_tags_with_filter(paths, restricting(&guard).as_ref())
             .map(|tags| json!({ "tags": tags }))
             .map_err(|error| McpMethodError::tool(error.to_string())),
@@ -426,6 +427,32 @@ fn search(
         args["limit"] = json!(limit);
     }
     mcp_read_tools::search(paths, guard, arguments::<McpSearchArgs>(args)?)
+}
+
+/// The properties of the notes the profile may read: every key with the
+/// number of notes using it, or, given `key`, that key's values with the
+/// notes holding each.
+fn properties(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    key: Option<&str>,
+) -> Result<Value, McpMethodError> {
+    let filter = restricting(guard);
+    let failed = |error: vulcan_core::PropertyError| McpMethodError::tool(error.to_string());
+    match key.filter(|key| !key.is_empty()) {
+        None => {
+            let mut keys =
+                vulcan_core::list_properties_with_filter(paths, filter.as_ref()).map_err(failed)?;
+            // Configured types are listed even where no note uses them.
+            keys.retain(|entry| entry.count > 0);
+            Ok(json!({ "properties": keys }))
+        }
+        Some(key) => {
+            let values = vulcan_core::list_property_values_with_filter(paths, key, filter.as_ref())
+                .map_err(failed)?;
+            Ok(json!({ "key": key, "values": values }))
+        }
+    }
 }
 
 /// How far from `around` a local graph reaches by default, and at most.
