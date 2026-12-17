@@ -873,8 +873,11 @@ over the JSON API at `<endpoint>/hub/api/`. `<endpoint>/hub` redirects into the 
   `vulcan_web_session`, shared with the web app (`docs/specs/web-app.md`). A named remote keeps
   its sessions in the daemon's authorization state (`mcp-authorizations.sqlite`, namespace
   `web-sessions`), only as SHA-256 hashes of their tokens, so a restart signs no one out; a
-  listener without a named remote keeps them in memory. `GET app/api/me` renews the cookie's
-  `Max-Age`. `GET <endpoint>/hub/api/sessions` lists a person's own sessions (an operator's
+  listener without a named remote keeps them in memory. A request is a use (moving the end at
+  most once a minute, which also drops expired sessions); the live stream's own rechecks are
+  not, so an open tab alone does not keep a session alive. A session store that cannot be read
+  answers 503, never "signed out". `GET app/api/me` renews the cookie's `Max-Age`. Signing in
+  again in a browser ends that browser's earlier session. `GET <endpoint>/hub/api/sessions` lists a person's own sessions (an operator's
   lists everyone's, never a token, with the current one marked) and `POST
   sessions/<id>/revoke` ends one; `vulcan mcp connections sessions` and `end-session <id>` do
   the same from the device:
@@ -887,6 +890,10 @@ over the JSON API at `<endpoint>/hub/api/`. `<endpoint>/hub` redirects into the 
     or dot segments, and is at most 2 KiB (else the sign-in lands on the app's start). The path
     is kept with the sign-in's `state` on the listener; the app keeps the fragment in the tab
     and restores it ([hub-attention.md](hub-attention.md) §7.4);
+  - `login` also sets the cookie `vulcan_sign_in` (`HttpOnly`, `SameSite=Lax`, ten minutes,
+    scoped to the `IndieAuth` callback's path) with a random value kept with the `state`; the
+    callback refuses a sign-in whose browser does not send it, so a callback link opened
+    elsewhere signs no one in (login CSRF);
   - `POST <endpoint>/hub/logout` ends the session.
 - **API:** the JSON surface over the hub core (`vulcan_app::hub::api`), under
   `<endpoint>/hub/api/`. It has no shapes of its own: responses are the MCP tools' structured

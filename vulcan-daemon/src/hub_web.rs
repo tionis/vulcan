@@ -49,8 +49,34 @@ struct SessionStore {
 struct PendingSignIn {
     verifier: String,
     landing: SignInLanding,
+    /// The value of the browser's sign-in cookie, which the callback must
+    /// carry: a sign-in finishes only in the browser that started it.
+    binder: String,
+    /// The session the browser had, ended once the new one exists.
+    previous: Option<String>,
     expires_at: Instant,
 }
+
+/// A sign-in started at `/login` and finished at the `IndieAuth` callback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInStart {
+    pub state: String,
+    pub verifier: String,
+    /// The value of the sign-in cookie that binds it to this browser.
+    pub binder: String,
+}
+
+/// A sign-in taken at its callback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInTaken {
+    pub verifier: String,
+    pub landing: SignInLanding,
+    pub binder: String,
+    pub previous: Option<String>,
+}
+
+/// The cookie binding a sign-in to the browser that started it.
+pub const SIGN_IN_COOKIE: &str = "vulcan_sign_in";
 
 /// Where a finished web sign-in lands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,7 +143,7 @@ impl std::fmt::Display for HubWebError {
         formatter.write_str(match self {
             Self::Capacity => "too many web sign-ins in progress; retry later",
             Self::Random => "could not generate a random token",
-            Self::Store => "could not store the web session",
+            Self::Store => "could not read or store the web session; try again",
         })
     }
 }
@@ -166,26 +192,36 @@ impl HubWebSessions {
             .map(|stored| (&stored.store, &stored.remote))
     }
 
-    /// Start a sign-in that lands on `landing`: its `state` and the PKCE
-    /// verifier to send the challenge for.
-    pub fn begin_sign_in(&self, landing: SignInLanding) -> Result<(String, String), HubWebError> {
+    /// Start a sign-in that lands on `landing`, replacing the browser's
+    /// `previous` session once it succeeds: its `state`, the PKCE verifier
+    /// to send the challenge for, and the binder for the sign-in cookie.
+    pub fn begin_sign_in(
+        &self,
+        landing: SignInLanding,
+        previous: Option<String>,
+    ) -> Result<SignInStart, HubWebError> {
         let mut pending = self.pending.lock().expect("hub web lock poisoned");
         let now = Instant::now();
         pending.retain(|_, entry| entry.expires_at >= now);
         if pending.len() >= MAX_PENDING {
             return Err(HubWebError::Capacity);
         }
-        let state = random_token()?;
-        let verifier = random_token()?;
+        let start = SignInStart {
+            state: random_token()?,
+            verifier: random_token()?,
+            binder: random_token()?,
+        };
         pending.insert(
-            state.clone(),
+            start.state.clone(),
             PendingSignIn {
-                verifier: verifier.clone(),
+                verifier: start.verifier.clone(),
                 landing,
+                binder: start.binder.clone(),
+                previous,
                 expires_at: now + SIGN_IN_LIFETIME,
             },
         );
-        Ok((state, verifier))
+        Ok(start)
     }
 
     /// Whether `state` is a web sign-in in progress (rather than an OAuth
@@ -199,15 +235,19 @@ impl HubWebSessions {
             .is_some_and(|entry| entry.expires_at >= Instant::now())
     }
 
-    /// The verifier of the sign-in `state` and where it lands, which can
-    /// be taken once.
-    pub fn take_sign_in(&self, state: &str) -> Option<(String, SignInLanding)> {
+    /// The sign-in `state`, which can be taken once.
+    pub fn take_sign_in(&self, state: &str) -> Option<SignInTaken> {
         self.pending
             .lock()
             .expect("hub web lock poisoned")
             .remove(state)
             .filter(|entry| entry.expires_at >= Instant::now())
-            .map(|entry| (entry.verifier, entry.landing))
+            .map(|entry| SignInTaken {
+                verifier: entry.verifier,
+                landing: entry.landing,
+                binder: entry.binder,
+                previous: entry.previous,
+            })
     }
 
     /// A new session for `subject`; returns its token.
@@ -244,23 +284,40 @@ impl HubWebSessions {
     }
 
     /// The identity signed in with `token`, while its session lasts; a use
-    /// extends it.
-    #[must_use]
-    pub fn subject(&self, token: &str) -> Option<String> {
+    /// extends it. A store that cannot be read is an error, not "signed
+    /// out".
+    pub fn subject(&self, token: &str) -> Result<Option<String>, HubWebError> {
+        self.lookup(token, true)
+    }
+
+    /// As [`Self::subject`], without counting as a use: for checks that
+    /// repeat on their own, such as the live stream's.
+    pub fn peek(&self, token: &str) -> Result<Option<String>, HubWebError> {
+        self.lookup(token, false)
+    }
+
+    fn lookup(&self, token: &str, used: bool) -> Result<Option<String>, HubWebError> {
         if let Some(stored) = &self.stored {
-            return stored
-                .store
-                .web_session_subject(&stored.remote, token, unix_now())
-                .ok()
-                .flatten();
+            let now = unix_now();
+            let found = if used {
+                stored.store.web_session_subject(&stored.remote, token, now)
+            } else {
+                stored.store.web_session_peek(&stored.remote, token, now)
+            };
+            return found.map_err(|_| HubWebError::Store);
         }
         let mut sessions = self.sessions.lock().expect("hub web lock poisoned");
         let now = Instant::now();
-        let session = sessions
+        let Some(session) = sessions
             .get_mut(token)
-            .filter(|session| session.expires_at >= now)?;
-        session.expires_at = now + SESSION_LIFETIME;
-        Some(session.subject.clone())
+            .filter(|session| session.expires_at >= now)
+        else {
+            return Ok(None);
+        };
+        if used {
+            session.expires_at = now + SESSION_LIFETIME;
+        }
+        Ok(Some(session.subject.clone()))
     }
 
     pub fn end(&self, token: &str) {
@@ -290,12 +347,7 @@ fn random_token() -> Result<String, HubWebError> {
 /// The session token the request's cookie carries.
 #[must_use]
 pub fn session_token(request: &McpHttpRequest) -> Option<&str> {
-    request.headers.get("cookie").and_then(|header| {
-        header.split(';').find_map(|pair| {
-            let (name, value) = pair.trim().split_once('=')?;
-            (name == SESSION_COOKIE && !value.is_empty()).then_some(value)
-        })
-    })
+    cookie(request, SESSION_COOKIE)
 }
 
 /// The `Set-Cookie` header for `token` (or one that clears the cookie).
@@ -314,6 +366,51 @@ pub fn session_cookie(token: Option<&str>, path: &str, secure: bool) -> (String,
     ("Set-Cookie".to_string(), value)
 }
 
+/// The `Set-Cookie` header binding a sign-in to this browser (or one that
+/// clears it). It is sent only to the `IndieAuth` callback, and `Lax`
+/// because that callback is a top-level navigation from another site.
+#[cfg(feature = "oauth")]
+fn sign_in_cookie<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    binder: Option<&str>,
+) -> (String, String) {
+    let path = callback_path(context);
+    let secure = if secure(context) { "; Secure" } else { "" };
+    let (value, age) = match binder {
+        Some(binder) => (binder, SIGN_IN_LIFETIME.as_secs()),
+        None => ("", 0),
+    };
+    (
+        "Set-Cookie".to_string(),
+        format!(
+            "{SIGN_IN_COOKIE}={value}; Path={path}; HttpOnly; SameSite=Lax; Max-Age={age}{secure}"
+        ),
+    )
+}
+
+/// The path of the `IndieAuth` callback, where the sign-in cookie goes.
+#[cfg(feature = "oauth")]
+fn callback_path<C: McpRequestCore>(context: &McpHttpDriver<'_, C>) -> String {
+    context
+        .oauth_indieauth
+        .as_ref()
+        .and_then(|indieauth| url::Url::parse(&indieauth.redirect_uri).ok())
+        .map_or_else(
+            || "/oauth/indieauth/callback".to_string(),
+            |url| url.path().to_string(),
+        )
+}
+
+/// The value of cookie `name` in `request`.
+fn cookie<'a>(request: &'a McpHttpRequest, name: &str) -> Option<&'a str> {
+    request.headers.get("cookie").and_then(|header| {
+        header.split(';').find_map(|pair| {
+            let (key, value) = pair.trim().split_once('=')?;
+            (key == name && !value.is_empty()).then_some(value)
+        })
+    })
+}
+
 /// The session cookie again, its 30 days starting now, for a request
 /// whose session is still valid: the browser's copy slides with the
 /// session itself (`GET app/api/me` sends it).
@@ -323,7 +420,7 @@ pub fn refreshed_session_cookie<C: McpRequestCore>(
     request: &McpHttpRequest,
 ) -> Option<(String, String)> {
     let token = session_token(request)?;
-    context.hub_web.subject(token)?;
+    context.hub_web.peek(token).ok()??;
     Some(session_cookie(
         Some(token),
         &cookie_path(context),
@@ -427,7 +524,7 @@ pub fn handle_hub_web<C: McpRequestCore>(
                 None if to_app => SignInLanding::App,
                 None => SignInLanding::Hub,
             };
-            begin_web_sign_in(context, landing)
+            begin_web_sign_in(context, landing, session_token(request))
         }
         "/logout" if request.method == "POST" => {
             if let Some(token) = session_token(request) {
@@ -509,19 +606,29 @@ pub(crate) fn sign_in_available<C: McpRequestCore>(context: &McpHttpDriver<'_, C
 fn begin_web_sign_in<C: McpRequestCore>(
     context: &McpHttpDriver<'_, C>,
     landing: SignInLanding,
+    previous: Option<&str>,
 ) -> McpHttpResponse {
     #[cfg(feature = "oauth")]
     if let (Some(_), Some(indieauth)) = (&context.oauth, &context.oauth_indieauth) {
-        return match context.hub_web.begin_sign_in(landing) {
-            Ok((state, verifier)) => crate::mcp_oauth_browser::redirect_to_indieauth(
-                indieauth,
-                &state,
-                &vulcan_core::pkce_s256_challenge(&verifier),
-            ),
+        return match context
+            .hub_web
+            .begin_sign_in(landing, previous.map(str::to_string))
+        {
+            Ok(start) => {
+                let mut response = crate::mcp_oauth_browser::redirect_to_indieauth(
+                    indieauth,
+                    &start.state,
+                    &vulcan_core::pkce_s256_challenge(&start.verifier),
+                );
+                response
+                    .extra_headers
+                    .push(sign_in_cookie(context, Some(&start.binder)));
+                response
+            }
             Err(error) => json_error(503, "unavailable", &error.to_string()),
         };
     }
-    let _ = (context, landing);
+    let _ = (context, landing, previous);
     json_error(
         503,
         "unavailable",
@@ -535,14 +642,31 @@ fn begin_web_sign_in<C: McpRequestCore>(
 #[must_use]
 pub fn finish_web_sign_in<C: McpRequestCore>(
     context: &McpHttpDriver<'_, C>,
+    request: &McpHttpRequest,
     params: &BTreeMap<String, String>,
 ) -> Option<McpHttpResponse> {
     let state = params.get("state")?;
     if !context.hub_web.is_sign_in(state) {
         return None;
     }
-    let (verifier, landing) = context.hub_web.take_sign_in(state)?;
-    let fail = |message: &str| Some(json_error(400, "sign_in_failed", message));
+    let SignInTaken {
+        verifier,
+        landing,
+        binder,
+        previous,
+    } = context.hub_web.take_sign_in(state)?;
+    let fail = |message: &str| {
+        let mut response = json_error(400, "sign_in_failed", message);
+        response.extra_headers.push(sign_in_cookie(context, None));
+        Some(response)
+    };
+    // A sign-in finishes only in the browser that started it, so no one can
+    // sign a victim in as themselves with a callback link (login CSRF).
+    let bound = cookie(request, SIGN_IN_COOKIE)
+        .is_some_and(|value| crate::mcp_state::hashes_equal(value, &binder));
+    if !bound {
+        return fail("this sign-in was started in another browser or has expired; sign in again");
+    }
     let (Some(issuer), Some(indieauth)) = (&context.oauth, &context.oauth_indieauth) else {
         return fail("sign-in is not configured for this listener");
     };
@@ -573,13 +697,16 @@ pub fn finish_web_sign_in<C: McpRequestCore>(
         Ok(token) => token,
         Err(error) => return Some(json_error(503, "unavailable", &error.to_string())),
     };
+    // The browser's earlier session ends with the new one.
+    if let Some(previous) = previous {
+        context.hub_web.end(&previous);
+    }
     Some(redirect(
         &signed_in_location(context, landing),
-        vec![session_cookie(
-            Some(&token),
-            &cookie_path(context),
-            secure(context),
-        )],
+        vec![
+            session_cookie(Some(&token), &cookie_path(context), secure(context)),
+            sign_in_cookie(context, None),
+        ],
     ))
 }
 
@@ -622,19 +749,43 @@ fn web_vault<C: McpRequestCore>(
     Ok((None, context.paths.clone()))
 }
 
-/// The hub person signed in with the request's cookie, in `paths`' hub.
+/// The hub person signed in with the request's cookie, in `paths`' hub; a
+/// session store that cannot be read is a 503, not "signed out".
 pub(crate) fn web_human<C: McpRequestCore>(
     context: &McpHttpDriver<'_, C>,
     request: &McpHttpRequest,
     paths: &VaultPaths,
-) -> Option<(String, Option<String>)> {
-    let subject = context.hub_web.subject(session_token(request)?)?;
+) -> Result<Option<(String, Option<String>)>, McpHttpResponse> {
+    web_human_with(context, request, paths, true)
+}
+
+/// As [`web_human`]; with `used` false the check does not count as a use
+/// of the session (the live stream's repeated checks).
+pub(crate) fn web_human_with<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    request: &McpHttpRequest,
+    paths: &VaultPaths,
+    used: bool,
+) -> Result<Option<(String, Option<String>)>, McpHttpResponse> {
+    let Some(token) = session_token(request) else {
+        return Ok(None);
+    };
+    let found = if used {
+        context.hub_web.subject(token)
+    } else {
+        context.hub_web.peek(token)
+    };
+    let subject = match found {
+        Ok(Some(subject)) => subject,
+        Ok(None) => return Ok(None),
+        Err(error) => return Err(json_error(503, "unavailable", &error.to_string())),
+    };
     let config = vulcan_core::load_vault_config(paths).config.hub;
     let human = config.humans.iter().find_map(|(name, human)| {
         let me = human.me.as_deref()?;
         identity_matches(me, &subject).then(|| name.clone())
     });
-    Some((subject, human))
+    Ok(Some((subject, human)))
 }
 
 fn identity_matches(configured: &str, subject: &str) -> bool {
@@ -664,7 +815,11 @@ fn hub_web_api<C: McpRequestCore>(
         body: &request.body,
         content_type: request.headers.get("content-type").map(String::as_str),
     };
-    if let Some((subject, human)) = web_human(context, request, &paths) {
+    let signed_in = match web_human(context, request, &paths) {
+        Ok(signed_in) => signed_in,
+        Err(response) => return response,
+    };
+    if let Some((subject, human)) = signed_in {
         let Some(human) = human else {
             return if path == "me" {
                 json_response(
@@ -800,8 +955,12 @@ fn web_sessions<C: McpRequestCore>(
     let Some((store, remote)) = context.hub_web.store() else {
         return json_response(200, &serde_json::json!({ "sessions": [], "stored": false }));
     };
-    let current =
-        session_token(request).and_then(|token| store.web_session_id(token).ok().flatten());
+    let current = session_token(request).and_then(|token| {
+        store
+            .web_session_id(remote, token, unix_now())
+            .ok()
+            .flatten()
+    });
     let visible = |session: &crate::mcp_web_sessions::WebSessionReport| {
         operator || session.subject == subject
     };
@@ -1171,20 +1330,32 @@ mod tests {
     fn sign_ins_are_taken_once_and_sessions_resolve_their_subject() {
         let sessions = HubWebSessions::default();
         let landing = SignInLanding::Return("/mcp/app/v/hub/post/01A".to_string());
-        let (state, verifier) = sessions.begin_sign_in(landing.clone()).unwrap();
+        let start = sessions
+            .begin_sign_in(landing.clone(), Some("old".to_string()))
+            .unwrap();
+        let state = start.state.clone();
         assert!(sessions.is_sign_in(&state));
-        assert_eq!(sessions.take_sign_in(&state), Some((verifier, landing)));
+        assert_eq!(
+            sessions.take_sign_in(&state),
+            Some(SignInTaken {
+                verifier: start.verifier,
+                landing,
+                binder: start.binder,
+                previous: Some("old".to_string()),
+            })
+        );
         assert_eq!(sessions.take_sign_in(&state), None);
         assert!(!sessions.is_sign_in(&state));
         let token = sessions
             .create("https://eric.example/".to_string())
             .unwrap();
         assert_eq!(
-            sessions.subject(&token).as_deref(),
+            sessions.subject(&token).unwrap().as_deref(),
             Some("https://eric.example/")
         );
+        assert!(sessions.peek(&token).unwrap().is_some());
         sessions.end(&token);
-        assert_eq!(sessions.subject(&token), None);
+        assert_eq!(sessions.subject(&token).unwrap(), None);
     }
 
     #[test]

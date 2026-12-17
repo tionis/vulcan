@@ -10,7 +10,7 @@ use serde_json::json;
 use vulcan_app::web_api::{handle_web_api, WebApiRequest, WebApiResponse, WebAppAddress};
 use vulcan_core::{resolve_device_permission_profile, resolve_permission_profile, VaultPaths};
 
-use crate::hub_web::{json_error, json_response, sign_in_available, web_human};
+use crate::hub_web::{json_error, json_response, sign_in_available};
 use crate::mcp_execution::McpRequestCore;
 use crate::mcp_http_codec::{McpHttpRequest, McpHttpResponse};
 use crate::mcp_http_driver::{authenticate_mcp_http_request, McpHttpDriver};
@@ -116,7 +116,20 @@ fn reader<C: McpRequestCore>(
     request: &McpHttpRequest,
     vault: &WebVault,
 ) -> Result<Option<Reader>, McpHttpResponse> {
-    if let Some((subject, human)) = web_human(context, request, &vault.paths) {
+    reader_with(context, request, vault, true)
+}
+
+/// As [`reader`]; with `used` false a web session's check does not count
+/// as a use of it.
+fn reader_with<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    request: &McpHttpRequest,
+    vault: &WebVault,
+    used: bool,
+) -> Result<Option<Reader>, McpHttpResponse> {
+    if let Some((subject, human)) =
+        crate::hub_web::web_human_with(context, request, &vault.paths, used)?
+    {
         return Ok(Some(match human {
             Some(human) => Reader::Person {
                 profile: person_profile(vault, &human)
@@ -236,8 +249,12 @@ fn me<C: McpRequestCore>(
         }
     }
     if subject.is_none() {
-        subject =
-            crate::hub_web::session_token(request).and_then(|token| context.hub_web.subject(token));
+        if let Some(token) = crate::hub_web::session_token(request) {
+            subject = match context.hub_web.subject(token) {
+                Ok(subject) => subject,
+                Err(error) => return json_error(503, "unavailable", &error.to_string()),
+            };
+        }
     }
     let mut response = json_response(
         200,
@@ -440,8 +457,7 @@ pub(crate) fn handle_web_app_live_with<C: McpRequestCore>(
         } else {
             quiet + timing.poll
         };
-        let current = reader(context, request, &vault).ok().flatten();
-        if current.as_ref().and_then(reader_key) != reader_key(&first) {
+        if live_reader_changed(context, request, &vault, &first) {
             return write_live_closed(stream, "the session or its profile changed");
         }
         if quiet >= timing.keepalive {
@@ -460,6 +476,24 @@ struct LiveReader {
 }
 
 /// Who opens a live stream on which vault, or the answer refusing them.
+/// Whether a live stream's reader is no longer `first`. A session store
+/// that cannot be read at the moment changes nothing (the stream goes on
+/// to the next tick), and the recheck is not a use of a web session: an
+/// open tab alone does not keep it alive.
+fn live_reader_changed<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    request: &McpHttpRequest,
+    vault: &WebVault,
+    first: &Reader,
+) -> bool {
+    let current = match reader_with(context, request, vault, false) {
+        Ok(current) => current,
+        Err(response) if response.status == 503 => return false,
+        Err(_) => None,
+    };
+    current.as_ref().and_then(reader_key) != reader_key(first)
+}
+
 fn live_reader<C: McpRequestCore>(
     context: &McpHttpDriver<'_, C>,
     request: &McpHttpRequest,

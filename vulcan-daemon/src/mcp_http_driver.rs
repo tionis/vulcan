@@ -148,7 +148,7 @@ impl<C: McpRequestCore> McpHttpRouteHandler for McpHttpDriver<'_, C> {
         {
             if route == McpHttpRoute::LocalOAuthIndieAuthCallback && request.method == "GET" {
                 let params = crate::mcp_oauth_routes::parse_oauth_params(&request.query);
-                if let Some(response) = crate::hub_web::finish_web_sign_in(self, &params) {
+                if let Some(response) = crate::hub_web::finish_web_sign_in(self, request, &params) {
                     return response;
                 }
             }
@@ -1667,19 +1667,40 @@ mod tests {
             .unwrap()
             .1
             .into_owned();
-        let callback = driver.oauth(
-            &get(
-                "/oauth/indieauth/callback",
-                &format!("state={state}&code=ok"),
-            ),
-            McpHttpRoute::LocalOAuthIndieAuthCallback,
+        let mut callback = get(
+            "/oauth/indieauth/callback",
+            &format!("state={state}&code=ok"),
         );
+        callback
+            .headers
+            .insert("cookie".into(), sign_in_binder(&login));
+        let callback = driver.oauth(&callback, McpHttpRoute::LocalOAuthIndieAuthCallback);
         let cookie = header(&callback, "Set-Cookie")
             .strip_prefix("vulcan_web_session=")
             .and_then(|rest| rest.split(';').next())
             .unwrap()
             .to_string();
         (cookie, header(&callback, "Location"))
+    }
+
+    /// The `Cookie` header a browser sends to the sign-in callback after
+    /// `login` set its sign-in cookie.
+    #[cfg(feature = "oauth")]
+    fn sign_in_binder(login: &McpHttpResponse) -> String {
+        let set = login
+            .extra_headers
+            .iter()
+            .find(|(key, value)| {
+                key.eq_ignore_ascii_case("set-cookie") && value.starts_with("vulcan_sign_in=")
+            })
+            .map(|(_, value)| value.clone())
+            .expect("the sign-in cookie");
+        assert!(set.contains("Path=/oauth/indieauth/callback;"), "{set}");
+        assert!(
+            set.contains("SameSite=Lax") && set.contains("HttpOnly"),
+            "{set}"
+        );
+        set.split(';').next().unwrap().to_string()
     }
 
     /// A JSON request to the hub API with the web session `cookie`.
@@ -2500,15 +2521,44 @@ data: {"paths":[{"path":"Public/Open.md","change":"modified"}],"generation":1}"#
                 .unwrap()
                 .1
                 .into_owned();
-            driver.oauth(
-                &get(
-                    "/oauth/indieauth/callback",
-                    &format!("state={state}&code={code}"),
-                    None,
-                ),
-                McpHttpRoute::LocalOAuthIndieAuthCallback,
-            )
+            let mut callback = get(
+                "/oauth/indieauth/callback",
+                &format!("state={state}&code={code}"),
+                None,
+            );
+            callback
+                .headers
+                .insert("cookie".into(), sign_in_binder(&login));
+            driver.oauth(&callback, McpHttpRoute::LocalOAuthIndieAuthCallback)
         };
+        // A callback link opened in another browser (login CSRF) signs no
+        // one in: it lacks, or has another, sign-in cookie.
+        for binder in [None, Some("vulcan_sign_in=forged")] {
+            let login =
+                crate::hub_web::handle_hub_web(&driver, &get("/mcp/hub/login", "", None), "/login");
+            let location = url::Url::parse(&header(&login, "Location")).unwrap();
+            let state = location
+                .query_pairs()
+                .find(|(key, _)| key == "state")
+                .unwrap()
+                .1
+                .into_owned();
+            let mut callback = get(
+                "/oauth/indieauth/callback",
+                &format!("state={state}&code=ok"),
+                None,
+            );
+            if let Some(binder) = binder {
+                callback.headers.insert("cookie".into(), binder.into());
+            }
+            let refused = driver.oauth(&callback, McpHttpRoute::LocalOAuthIndieAuthCallback);
+            assert_eq!(refused.status, 400, "{binder:?}");
+            assert!(!refused
+                .extra_headers
+                .iter()
+                .any(|(_, value)| value.starts_with("vulcan_web_session=")
+                    && !value.contains("Max-Age=0")));
+        }
         let sign_in = |code: &str| sign_in_to(code, "");
         // Signing in from the web app lands back in it.
         let from_app = sign_in_to("ok", "to=app");

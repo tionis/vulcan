@@ -100,7 +100,8 @@ impl McpAuthorizationStore {
     }
 
     /// The subject signed in with `token` on `remote` while its session
-    /// lasts; a use extends it to 30 days from now.
+    /// lasts; a use extends it to 30 days from now. A write (at most once a
+    /// minute per session) also drops every expired session.
     pub fn web_session_subject(
         &self,
         remote: &McpRemoteId,
@@ -108,18 +109,9 @@ impl McpAuthorizationStore {
         now: u64,
     ) -> Result<Option<String>, McpStateError> {
         let hash = token_hash(token);
-        let Some(store) = self.open_readable()? else {
+        let Some(session) = self.live_web_session(remote, &hash, now)? else {
             return Ok(None);
         };
-        let Some(session) = store.entry::<WebSessionRecord>(WEB_SESSIONS, &hash)? else {
-            return Ok(None);
-        };
-        if !hashes_equal(&session.token_hash, &hash)
-            || &session.remote_id != remote
-            || session.expires_at <= now
-        {
-            return Ok(None);
-        }
         if now.saturating_sub(session.last_used_at) >= WEB_SESSION_TOUCH_SECONDS {
             let _lock = StateLock::acquire(self.path())?;
             let mut store = self.open_writable()?;
@@ -129,9 +121,50 @@ impl McpAuthorizationStore {
             };
             current.last_used_at = now;
             current.expires_at = now + WEB_SESSION_LIFETIME_SECONDS;
-            store.write(|writer| writer.put(WEB_SESSIONS, &hash, &current))?;
+            let sessions = store.load_map::<WebSessionRecord>(WEB_SESSIONS)?;
+            let expired = sessions
+                .iter()
+                .filter(|(_, session)| session.expires_at <= now)
+                .map(|(key, _)| key.clone())
+                .collect::<Vec<_>>();
+            store.write(|writer| {
+                for key in &expired {
+                    writer.delete(WEB_SESSIONS, key)?;
+                }
+                writer.put(WEB_SESSIONS, &hash, &current)
+            })?;
         }
         Ok(Some(session.subject))
+    }
+
+    /// As [`Self::web_session_subject`], without counting as a use.
+    pub fn web_session_peek(
+        &self,
+        remote: &McpRemoteId,
+        token: &str,
+        now: u64,
+    ) -> Result<Option<String>, McpStateError> {
+        Ok(self
+            .live_web_session(remote, &token_hash(token), now)?
+            .map(|session| session.subject))
+    }
+
+    fn live_web_session(
+        &self,
+        remote: &McpRemoteId,
+        hash: &str,
+        now: u64,
+    ) -> Result<Option<WebSessionRecord>, McpStateError> {
+        let Some(store) = self.open_readable()? else {
+            return Ok(None);
+        };
+        Ok(store
+            .entry::<WebSessionRecord>(WEB_SESSIONS, hash)?
+            .filter(|session| {
+                hashes_equal(&session.token_hash, hash)
+                    && &session.remote_id == remote
+                    && session.expires_at > now
+            }))
     }
 
     /// Ends the session of `token`, if any.
@@ -164,13 +197,16 @@ impl McpAuthorizationStore {
         Ok(reports)
     }
 
-    /// The id of the session `token` holds, to mark it in a list.
-    pub fn web_session_id(&self, token: &str) -> Result<Option<Ulid>, McpStateError> {
-        let Some(store) = self.open_readable()? else {
-            return Ok(None);
-        };
-        Ok(store
-            .entry::<WebSessionRecord>(WEB_SESSIONS, &token_hash(token))?
+    /// The id of the live session `token` holds on `remote`, to mark it in
+    /// a list.
+    pub fn web_session_id(
+        &self,
+        remote: &McpRemoteId,
+        token: &str,
+        now: u64,
+    ) -> Result<Option<Ulid>, McpStateError> {
+        Ok(self
+            .live_web_session(remote, &token_hash(token), now)?
             .map(|session| session.id))
     }
 
@@ -205,6 +241,26 @@ impl McpAuthorizationStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_use_drops_expired_sessions() {
+        let temporary = tempfile::tempdir().unwrap();
+        let remote = McpRemoteId::parse("personal").unwrap();
+        let store = McpAuthorizationStore::at(temporary.path());
+        let (_, stale) = store.create_web_session(&remote, "a", 1_000).unwrap();
+        let later = 1_000 + WEB_SESSION_LIFETIME_SECONDS - 100;
+        let (_, live) = store.create_web_session(&remote, "b", later).unwrap();
+        let after = 1_000 + WEB_SESSION_LIFETIME_SECONDS + 100;
+        assert!(store
+            .web_session_subject(&remote, &live, after)
+            .unwrap()
+            .is_some());
+        let raw = store.open_readable().unwrap().unwrap();
+        assert!(raw
+            .entry::<WebSessionRecord>(WEB_SESSIONS, &token_hash(&stale))
+            .unwrap()
+            .is_none());
+    }
 
     #[test]
     fn sessions_survive_a_new_store_slide_and_are_listed_and_revoked() {
@@ -251,7 +307,23 @@ mod tests {
             .list_web_sessions(Some(&other), later)
             .unwrap()
             .is_empty());
-        assert_eq!(reopened.web_session_id(&token).unwrap(), Some(report.id));
+        assert_eq!(
+            reopened.web_session_id(&remote, &token, later).unwrap(),
+            Some(report.id)
+        );
+        assert_eq!(
+            reopened.web_session_id(&other, &token, later).unwrap(),
+            None
+        );
+        // A peek does not slide the session.
+        assert!(reopened
+            .web_session_peek(&remote, &token, later + 3_600)
+            .unwrap()
+            .is_some());
+        assert_eq!(
+            reopened.list_web_sessions(Some(&remote), later).unwrap()[0].last_used_at,
+            later
+        );
 
         // Unused for 30 days, it is over.
         let gone = later + WEB_SESSION_LIFETIME_SECONDS;
