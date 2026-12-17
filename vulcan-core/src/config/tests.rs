@@ -6805,7 +6805,7 @@ root = "private"
             messages(&loaded)
         );
 
-        // An unknown site from the device falls back to `all`.
+        // An unknown site from the device keeps the shared default.
         let device = temp_dir.path().join("config/vulcan/daemon.toml");
         fs::write(
             &device,
@@ -6816,7 +6816,50 @@ root = "private"
         )
         .unwrap();
         let loaded = load_vault_config(&paths);
-        assert_eq!(loaded.config.sites.default_site(), ALL_SITE);
+        assert_eq!(loaded.config.sites.default_site(), "wiki");
+        assert!(
+            messages(&loaded)
+                .iter()
+                .any(|message| message.starts_with("ignored sites.default = \"gone\"")),
+            "{:?}",
+            messages(&loaded)
+        );
+
+        // A site that is not a name is not an override, and breaks nothing.
+        fs::write(
+            &device,
+            format!(
+                "[[vault]]\nid = \"grimoire\"\npath = {:?}\nsite = 3\n\n[vault.config.sites.wiki.publish]\noutput_dir = \"/srv/w\"\n",
+                root.display().to_string()
+            ),
+        )
+        .unwrap();
+        let loaded = load_vault_config(&paths);
+        assert_eq!(loaded.config.sites.default_site(), "wiki");
+        assert_eq!(
+            loaded.config.sites.definitions["wiki"]
+                .publish
+                .output_dir
+                .as_deref(),
+            Some(Path::new("/srv/w"))
+        );
+    }
+
+    #[test]
+    fn site_paths_are_normalised() {
+        let temp_dir = TempDir::new().unwrap();
+        let (_root, paths) = vault(
+            &temp_dir,
+            "[sites.cafe]\nroot = \"./Cafe\u{0301}/\"\nhome = \"./Start\"\n",
+        );
+        let loaded = load_vault_config(&paths);
+        assert!(loaded.diagnostics.is_empty(), "{:?}", messages(&loaded));
+        let cafe = &loaded.config.sites.definitions["cafe"];
+        assert_eq!(cafe.root, "Caf\u{e9}");
+        assert_eq!(cafe.home.as_deref(), Some("Start"));
+        assert!(cafe.contains_path("Caf\u{e9}/Note.md"));
+        assert!(cafe.contains_path("Cafe\u{0301}/Note.md"));
+        assert!(!cafe.contains_path("Cafes/Note.md"));
     }
 
     #[test]

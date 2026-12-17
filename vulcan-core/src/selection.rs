@@ -232,10 +232,14 @@ fn query_path_set(
 ) -> Result<HashSet<String>, SelectionError> {
     let ast = parse_query(query, query_json)?;
     let report = execute_query_report_with_filter(paths, ast, filter).map_err(selection_error)?;
+    // A query runs over the filter's SQL scope, which cannot see a resolved
+    // note set (policy decisions); membership then decides.
+    let pinned = filter.filter(|filter| filter.has_readable_notes());
     Ok(report
         .notes
         .into_iter()
         .map(|note| note.document_path)
+        .filter(|path| pinned.is_none_or(|filter| filter.is_allowed(path)))
         .collect())
 }
 
@@ -367,8 +371,11 @@ impl SelectionAccumulator<'_> {
         let seed =
             match resolve_note_reference_with_filter(self.paths, seed_identifier, self.filter) {
                 Ok(seed) => seed.path,
-                // A seed this reader cannot see selects nothing for them.
-                Err(_) if self.lenient => return Ok(()),
+                // A seed this reader cannot see selects nothing for them;
+                // one that names no single note is an error for everyone.
+                Err(_) if self.lenient && hidden_from_reader(self.paths, seed_identifier) => {
+                    return Ok(());
+                }
                 Err(error) => return Err(selection_error(error)),
             };
         if self.excluded.contains(&seed) {
@@ -475,7 +482,7 @@ fn load_selection_exclusions(
             Ok(resolved) => {
                 excluded.insert(resolved.path);
             }
-            Err(_) if lenient => {}
+            Err(_) if lenient && hidden_from_reader(paths, identifier) => {}
             Err(error) => return Err(selection_error(error)),
         }
     }
@@ -553,9 +560,9 @@ pub fn execute_site_selection(
     validate_site_selection_plan(plan)?;
     let excluded = load_selection_exclusions(paths, &plan.exclusions, filter, true)?;
     if plan.clauses.is_empty() {
-        let mut every = query_path_set(paths, None, None, filter)?;
+        let mut every = readable_note_paths(paths, filter)?;
         every.retain(|path| !excluded.contains(path));
-        return Ok(every.into_iter().collect());
+        return Ok(every);
     }
     let (outgoing, incoming) = load_selection_edges(paths, filter)?;
     let mut accumulator = SelectionAccumulator {
@@ -573,6 +580,31 @@ pub fn execute_site_selection(
         accumulator.add_clause(index, clause)?;
     }
     Ok(accumulator.selected)
+}
+
+/// Every note `filter` admits (`None`: every note), straight from the
+/// index: the cheap start of a selection without clauses.
+fn readable_note_paths(
+    paths: &VaultPaths,
+    filter: Option<&PermissionFilter>,
+) -> Result<BTreeSet<String>, SelectionError> {
+    let everything = PermissionFilter::new(crate::permissions::PathPermission {
+        allow: vec![crate::permissions::ResourceSpecifier::All],
+        deny: Vec::new(),
+    });
+    let mut notes =
+        crate::properties::load_readable_note_paths(paths, filter.unwrap_or(&everything))
+            .map_err(selection_error)?;
+    if let Some(filter) = filter.filter(|filter| filter.has_readable_notes()) {
+        notes.retain(|path| filter.is_allowed(path));
+    }
+    Ok(notes)
+}
+
+/// Whether `identifier` names exactly one note of the whole vault, so a
+/// reader who cannot resolve it is one it is hidden from.
+fn hidden_from_reader(paths: &VaultPaths, identifier: &str) -> bool {
+    resolve_note_reference_with_filter(paths, identifier, None).is_ok()
 }
 
 pub fn selection_report_as_query_report(

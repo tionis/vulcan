@@ -225,7 +225,9 @@ pub(super) fn load_device_layer_from(
 /// as `sites.default`, which it overrides.
 fn vault_entry_config(entry: &toml::map::Map<String, TomlValue>) -> Option<TomlValue> {
     let config = entry.get("config").cloned();
-    let Some(site) = entry.get("site").cloned() else {
+    // Only a site name overrides the default; anything else is a mistake
+    // the daemon's own parse reports, and must not break this layer's.
+    let Some(site) = entry.get("site").filter(|site| site.is_str()).cloned() else {
         return config;
     };
     let mut config = match config {

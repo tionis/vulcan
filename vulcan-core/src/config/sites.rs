@@ -107,12 +107,18 @@ impl SiteDefinition {
     }
 
     /// Whether the vault path `path` lies under the site's root.
+    /// Paths compare in Unicode NFC, so a folder a file system spells
+    /// decomposed still matches the configured root.
     #[must_use]
     pub fn contains_path(&self, path: &str) -> bool {
-        self.root.is_empty()
-            || path
-                .strip_prefix(self.root.as_str())
+        use unicode_normalization::UnicodeNormalization as _;
+        let under = |path: &str| {
+            path.strip_prefix(self.root.as_str())
                 .is_some_and(|rest| rest.starts_with('/'))
+        };
+        self.root.is_empty()
+            || under(path)
+            || (!path.is_ascii() && under(&path.nfc().collect::<String>()))
     }
 }
 
@@ -367,6 +373,19 @@ pub(super) fn restrict_device_sites(
     path: &Path,
     diagnostics: &mut Vec<ConfigDiagnostic>,
 ) {
+    // A device's default must name a shared site: a typo keeps the shared
+    // default instead of opening the whole vault.
+    if let Some(default) = layer
+        .default
+        .take_if(|name| name != ALL_SITE && !known.definitions.contains_key(name.as_str()))
+    {
+        diagnostics.push(ConfigDiagnostic::message(
+            path,
+            format!(
+                "ignored sites.default = \"{default}\": no such site in the shared .vulcan/config.toml; the shared default stays"
+            ),
+        ));
+    }
     layer.definitions.retain(|name, definition| {
         if !known.definitions.contains_key(name) {
             diagnostics.push(ConfigDiagnostic::message(
@@ -458,25 +477,33 @@ fn relative_path_error(value: &str) -> Option<&'static str> {
     }
 }
 
+/// A configured path as the index spells it: trimmed, without a leading
+/// `./` or a trailing `/`, in Unicode NFC (as Vulcan names notes).
+fn site_path(value: &str) -> String {
+    use unicode_normalization::UnicodeNormalization as _;
+    let mut path = value.trim();
+    while let Some(rest) = path.strip_prefix("./") {
+        path = rest.trim_start_matches('/');
+    }
+    path.trim_end_matches('/').nfc().collect()
+}
+
 fn normalize_site_definition(name: &str, site: &mut SiteDefinition) -> Result<(), String> {
     if !valid_site_name(name) {
         return Err(format!(
             "a site name is letters, digits, `-` and `_` (at most {SITE_NAME_MAX}), and not `{ALL_SITE}` or `default`"
         ));
     }
-    let root = site.root.trim().trim_end_matches('/');
-    site.root = if root == "." {
-        String::new()
-    } else {
-        root.to_string()
-    };
+    let root = site_path(&site.root);
+    site.root = if root == "." { String::new() } else { root };
     if !site.root.is_empty() {
         if let Some(problem) = relative_path_error(&site.root) {
             return Err(format!("root `{}` {problem}", site.root));
         }
     }
     if let Some(home) = &site.home {
-        let trimmed = home.trim().trim_end_matches('/');
+        let trimmed = site_path(home);
+        let trimmed = trimmed.as_str();
         if let Some(problem) = (trimmed.is_empty())
             .then_some("is empty")
             .or_else(|| relative_path_error(trimmed))

@@ -247,7 +247,8 @@ pub fn doctor_vault(paths: &VaultPaths) -> Result<DoctorReport, DoctorError> {
     )
     .with_sync_conflict_copies(&on_disk_paths)
     .with_plugin_settings(paths)
-    .with_config_diagnostics(paths);
+    .with_config_diagnostics(paths)
+    .with_site_diagnostics(paths);
     fill_issue_lines(paths, &mut report);
     Ok(report)
 }
@@ -496,6 +497,24 @@ impl DoctorReport {
                 line: None,
             })
             .collect();
+        self.summary.config = self.config.len();
+        self
+    }
+
+    /// Sites whose root, home or selection does not hold up against the
+    /// index, reported with the configuration.
+    fn with_site_diagnostics(mut self, paths: &VaultPaths) -> Self {
+        let sites = crate::config::load_vault_config(paths).config.sites;
+        self.config.extend(
+            crate::sites::site_diagnostics(paths, &sites)
+                .into_iter()
+                .map(|message| DoctorDiagnosticIssue {
+                    document_path: Some(".vulcan/config.toml".to_string()),
+                    message,
+                    byte_range: None,
+                    line: None,
+                }),
+        );
         self.summary.config = self.config.len();
         self
     }

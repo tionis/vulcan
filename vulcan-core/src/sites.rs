@@ -134,8 +134,8 @@ pub fn site_home<'a>(
 ) -> Option<String> {
     let notes = notes.into_iter().collect::<Vec<_>>();
     if let Some(home) = site.definition.configured_home() {
-        if notes.contains(&home.as_str()) {
-            return Some(home);
+        if let Some(found) = notes.iter().find(|note| note.eq_ignore_ascii_case(&home)) {
+            return Some((*found).to_string());
         }
     }
     let root = site.definition.root.as_str();
@@ -148,6 +148,42 @@ pub fn site_home<'a>(
             })
         })
         .map(|path| (*path).to_string())
+}
+
+/// What is wrong with the vault's sites that loading the configuration
+/// cannot see, for `vulcan doctor`: a root with no notes, a configured home
+/// that is no note, and a selection that fails for a reader who sees
+/// everything (a seed or excluded path naming no single note, a query that
+/// does not run, a graph over `max_nodes`). A reader only ever skips seeds
+/// hidden from them, so these fail for every reader.
+#[must_use]
+pub fn site_diagnostics(paths: &VaultPaths, sites: &SitesConfig) -> Vec<String> {
+    let everything = PermissionFilter::new(crate::permissions::PathPermission {
+        allow: vec![crate::permissions::ResourceSpecifier::All],
+        deny: Vec::new(),
+    });
+    let Ok(notes) = crate::properties::load_readable_note_paths(paths, &everything) else {
+        return Vec::new();
+    };
+    let mut problems = Vec::new();
+    for site in list_sites(sites).into_iter().filter(|site| !site.is_all()) {
+        let (name, definition) = (&site.name, &site.definition);
+        if !definition.root.is_empty() && !notes.iter().any(|note| definition.contains_path(note)) {
+            problems.push(format!(
+                "site `{name}`: root `{}` holds no notes; is the folder missing or spelled differently?",
+                definition.root
+            ));
+        }
+        if let Some(home) = definition.configured_home() {
+            if !notes.iter().any(|note| note.eq_ignore_ascii_case(&home)) {
+                problems.push(format!("site `{name}`: home `{home}` is not a note"));
+            }
+        }
+        if let Err(error) = site_pages(paths, &site, None) {
+            problems.push(format!("site `{name}`: its selection fails: {error}"));
+        }
+    }
+    problems
 }
 
 /// `path` with the site's root taken off, for labels; unchanged when it
@@ -225,7 +261,6 @@ mod tests {
         let plan = SelectionPlan {
             exclusions: SelectionExclusions {
                 query: Some("from notes where tags contains draft".to_string()),
-                paths: vec!["Missing note".to_string()],
                 ..SelectionExclusions::default()
             },
             ..SelectionPlan::default()
@@ -244,7 +279,7 @@ mod tests {
         let (_temp, paths) = vault();
         let plan = SelectionPlan {
             clauses: vec![SelectionClause::Graph {
-                seeds: vec!["wiki/Home.md".to_string(), "Hidden seed".to_string()],
+                seeds: vec!["wiki/Home.md".to_string(), "Tool".to_string()],
                 direction: crate::selection::GraphSelectionDirection::Outgoing,
                 depth: None,
                 include_seeds: true,
@@ -255,7 +290,7 @@ mod tests {
             }],
             ..SelectionPlan::default()
         };
-        let pages = site_pages(&paths, &site("wiki", None, Some(plan)), None)
+        let pages = site_pages(&paths, &site("wiki", None, Some(plan.clone())), None)
             .unwrap()
             .unwrap();
         // `scripts/Tool.md` is reached but lies outside the root.
@@ -263,6 +298,62 @@ mod tests {
             pages.into_iter().collect::<Vec<_>>(),
             ["wiki/Guides/Guide.md", "wiki/Home.md"]
         );
+
+        // A seed the reader cannot see selects nothing for them.
+        let no_scripts = PermissionFilter::new(crate::permissions::PathPermission {
+            allow: vec![crate::permissions::ResourceSpecifier::All],
+            deny: vec![crate::permissions::ResourceSpecifier::Folder(
+                "scripts/**".to_string(),
+            )],
+        });
+        let pages = site_pages(
+            &paths,
+            &site("wiki", None, Some(plan.clone())),
+            Some(&no_scripts),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            pages.into_iter().collect::<Vec<_>>(),
+            ["wiki/Guides/Guide.md", "wiki/Home.md"]
+        );
+
+        // One that names no note is an error for everyone.
+        let mut typo = plan;
+        if let SelectionClause::Graph { seeds, .. } = &mut typo.clauses[0] {
+            seeds.push("Hoem".to_string());
+        }
+        for filter in [None, Some(&no_scripts)] {
+            assert!(site_pages(&paths, &site("wiki", None, Some(typo.clone())), filter).is_err());
+        }
+    }
+
+    #[test]
+    fn doctor_finds_missing_roots_homes_and_failing_selections() {
+        let (_temp, paths) = vault();
+        let mut sites = SitesConfig::default();
+        let typo = SelectionPlan {
+            exclusions: SelectionExclusions {
+                paths: vec!["Nowhere".to_string()],
+                ..SelectionExclusions::default()
+            },
+            ..SelectionPlan::default()
+        };
+        for (name, root, home, selection) in [
+            ("good", "wiki", Some("home"), None),
+            ("cased", "Wiki", None, None),
+            ("homeless", "wiki", Some("Start"), None),
+            ("typo", "wiki", None, Some(typo)),
+        ] {
+            sites
+                .definitions
+                .insert(name.to_string(), site(root, home, selection).definition);
+        }
+        let problems = site_diagnostics(&paths, &sites);
+        assert_eq!(problems.len(), 3, "{problems:?}");
+        assert!(problems[0].starts_with("site `cased`: root `Wiki` holds no notes"));
+        assert!(problems[1].starts_with("site `homeless`: home `wiki/Start.md`"));
+        assert!(problems[2].starts_with("site `typo`: its selection fails"));
     }
 
     #[test]
