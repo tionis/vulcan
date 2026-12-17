@@ -1,0 +1,70 @@
+// The live stream's events (`<endpoint>/app/live`, docs/specs/web-app.md §5)
+// and how they change what the app holds.
+
+import type { NoteIdentity } from "./api";
+
+export interface VaultChange {
+  path: string;
+  change: "added" | "modified" | "deleted";
+}
+
+export interface VaultChanged {
+  paths: VaultChange[];
+  generation: number;
+}
+
+export interface HubFeedEvent {
+  position: number;
+  type: string;
+  data: unknown;
+}
+
+/** What a `vault.changed` event means for the app's caches. */
+export interface ChangeEffect {
+  /** The note list gained or lost notes. */
+  listChanged: boolean;
+  /** Notes whose content changed and should be fetched again. */
+  modified: Set<string>;
+  /** Notes that are gone. */
+  deleted: Set<string>;
+}
+
+const isNote = (path: string): boolean => /\.md$/i.test(path);
+
+export function changeEffect(event: VaultChanged): ChangeEffect {
+  const effect: ChangeEffect = { listChanged: false, modified: new Set(), deleted: new Set() };
+  for (const { path, change } of event.paths) {
+    if (change === "deleted") {
+      effect.deleted.add(path);
+      if (isNote(path)) effect.listChanged = true;
+    } else {
+      effect.modified.add(path);
+      if (change === "added" && isNote(path)) effect.listChanged = true;
+    }
+  }
+  return effect;
+}
+
+/**
+ * Whether a change touches a shown note: the note itself, or a note it links
+ * to or that links to it, whose title or existence its page shows. A note
+ * added or removed anywhere may resolve or break one of its links.
+ */
+export function touches(effect: ChangeEffect, shown: string, related: readonly string[]): boolean {
+  return (
+    effect.listChanged ||
+    [shown, ...related].some((path) => effect.modified.has(path) || effect.deleted.has(path))
+  );
+}
+
+/** The note list after `effect`, without fetching it again when it can be patched. */
+export function patchNotes(notes: readonly NoteIdentity[], effect: ChangeEffect): NoteIdentity[] {
+  const kept = notes.filter((note) => !effect.deleted.has(note.path));
+  const known = new Set(kept.map((note) => note.path));
+  for (const path of effect.modified) {
+    if (isNote(path) && !known.has(path)) {
+      kept.push({ path, filename: path.slice(path.lastIndexOf("/") + 1), aliases: [] });
+    }
+  }
+  return kept;
+}

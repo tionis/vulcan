@@ -1,0 +1,150 @@
+// The wiki API (`<endpoint>/app/api/…`, docs/specs/web-app.md §8).
+
+export interface VaultAccess {
+  id: string;
+  human?: string | null;
+  profile?: string | null;
+  operator?: boolean;
+  /** Set when this person's profile cannot be used here. */
+  error?: { code: string; message: string } | null;
+}
+
+export interface Me {
+  signed_in: boolean;
+  subject: string | null;
+  vaults: VaultAccess[];
+  sign_in: boolean;
+  version: string;
+}
+
+export interface NoteIdentity {
+  path: string;
+  filename: string;
+  aliases: string[];
+}
+
+export interface OutlineSection {
+  id: string;
+  heading?: string;
+  heading_path?: string[];
+  level: number;
+  start_line: number;
+  end_line: number;
+}
+
+export interface OutgoingLink {
+  raw_text: string;
+  link_kind: string;
+  display_text: string | null;
+  resolved_target_path: string | null;
+  resolution_status: string;
+}
+
+export interface Backlink {
+  source_path: string;
+  raw_text: string;
+  link_kind: string;
+  display_text: string | null;
+}
+
+export interface NoteInfo {
+  word_count: number;
+  heading_count: number;
+  outgoing_link_count: number;
+  backlink_count: number;
+  tag_count: number;
+  file_size: number;
+  [key: string]: unknown;
+}
+
+export interface NoteView {
+  path: string;
+  html: string;
+  frontmatter: Record<string, unknown> | null;
+  content_hash: string;
+  diagnostics: { kind: string; message: string }[];
+  outline: OutlineSection[];
+  links: OutgoingLink[];
+  backlinks: Backlink[];
+  info: NoteInfo;
+}
+
+export interface SearchHit {
+  document_path: string;
+  section_id?: string;
+  heading_path?: string[];
+  matched_line?: number;
+  snippet?: string;
+}
+
+export interface SearchPage {
+  hits: SearchHit[];
+  page: { has_more: boolean; next_cursor?: string | null };
+}
+
+export interface TagCount {
+  name: string;
+  count: number;
+}
+
+/** An answer the API refused, with its HTTP status and error code. */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/** The app's base address (`<endpoint>/app/`), from the page's `<base>`. */
+export const appBase = (): URL => new URL(document.baseURI);
+
+/** Where to sign in so that the app opens again afterwards. */
+export const signInHref = (): string => new URL("../hub/login?to=app", appBase()).href;
+
+/** The address of an API route below `app/api/`. */
+export function apiUrl(base: URL, route: string, params: Record<string, string> = {}): URL {
+  const url = new URL(`api/${route}`, base);
+  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+  return url;
+}
+
+const segment = (value: string): string => encodeURIComponent(value);
+
+async function get<T>(route: string, params?: Record<string, string>): Promise<T> {
+  const response = await fetch(apiUrl(appBase(), route, params), {
+    credentials: "same-origin",
+    headers: { accept: "application/json" },
+  });
+  const body: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    const error = (body as { error?: { code?: string; message?: string } } | null)?.error;
+    throw new ApiError(
+      response.status,
+      error?.code ?? "failed",
+      error?.message ?? `${response.status} ${response.statusText}`,
+    );
+  }
+  return body as T;
+}
+
+export const api = {
+  me: () => get<Me>("me"),
+  notes: (vault: string) =>
+    get<{ notes: NoteIdentity[] }>(`${segment(vault)}/notes`).then((body) => body.notes),
+  note: (vault: string, path: string) => get<NoteView>(`${segment(vault)}/note`, { path }),
+  search: (vault: string, query: string, cursor?: string) =>
+    get<SearchPage>(`${segment(vault)}/search`, {
+      q: query,
+      limit: "30",
+      ...(cursor ? { cursor } : {}),
+    }),
+  tags: (vault: string) =>
+    get<{ tags: TagCount[] }>(`${segment(vault)}/tags`).then((body) => body.tags),
+  tagNotes: (vault: string, tag: string) =>
+    get<{ notes: NoteIdentity[] }>(
+      `${segment(vault)}/tags/${tag.split("/").map(segment).join("/")}`,
+    ).then((body) => body.notes),
+};

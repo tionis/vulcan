@@ -6935,9 +6935,9 @@ Use this subphase only when an entire SilverBullet space should behave as a file
 - [x] `[hub.humans.<name>] profile`, capped by the remote's ceiling and defaulting to its default profile; every app read filtered by the profile's read paths
 - [ ] Wiki API as thin adapters over `vulcan-app` services (`vulcan_app::web_api`, `vulcan-daemon/src/web_app_api.rs`): `me`, `notes`, `note`, `search`, `tags`, `tags/<tag>` and `files` done; `preview`, `graph`, `properties` and `history` remain
 - [ ] Live stream `app/live` (SSE): `vault.changed` after the index takes a change in, hub feed events, unread count, sync status; resumable by event id, `reset` otherwise. Done except `sync.status` (`vulcan_app::web_api::live`, `handle_web_app_live`)
-- [ ] Shell: vault switcher, folder tree, instant search, themes, keyboard navigation, unread count
-- [ ] Note view: rendered note, properties, outline, backlinks and links, local graph, hover previews, history
-- [ ] Search, global graph, tag and property browsers
+- [x] Shell: vault switcher, folder tree, instant search, themes, keyboard navigation, unread count (sign-in lands back in the app; the live indicator shows the stream's state)
+- [ ] Note view: rendered note, properties, outline, backlinks and links, local graph, hover previews, history. Done: rendered note with app links, properties, outline, backlinks and links, refetched live when it or its neighbours change; remaining: local graph, hover previews, history
+- [ ] Search, global graph, tag and property browsers. Done: search with paging, tag cloud and tag notes; remaining: graph and property browsers
 - [ ] Hub views at parity with the old page (inbox, questions, threads, compose and reply with send-after, scheduled posts, subscriptions; operators: requests, connections, webhooks), fed by the live stream
 - [ ] Playwright end-to-end suite in CI (sign-in through a test issuer, live note change, agent post arriving)
 - [ ] Remove `hub_web.html` once the app reaches parity
