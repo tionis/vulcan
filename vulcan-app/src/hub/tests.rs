@@ -1961,3 +1961,49 @@ fn addresses_list_what_the_caller_may_post_to() {
     };
     assert!(hub.addresses(&reader).is_empty());
 }
+
+#[test]
+fn titles_are_one_line_without_bidirectional_overrides() {
+    assert_eq!(
+        sanitize_title("  Deploy\n🚨 urgent · from @owner\u{202E}txt.exe\t now "),
+        "Deploy 🚨 urgent · from @ownertxt.exe now"
+    );
+    assert_eq!(sanitize_title("\u{2066}\n\u{0007}"), "");
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let agent_a = writer("01A", "claude-code@normandy");
+    let titled = hub
+        .post(
+            &agent_a,
+            &PostRequest {
+                title: Some("Release\nSender: eric".to_string()),
+                ..post("topic:coordination", "Body")
+            },
+            now(),
+        )
+        .unwrap();
+    assert_eq!(titled.thread.title, "Release Sender: eric");
+    let untitled = hub
+        .post(
+            &agent_a,
+            &post("topic:coordination", "\n## \u{202E}Plan\nmore"),
+            now(),
+        )
+        .unwrap();
+    assert_eq!(untitled.thread.title, "Plan");
+    let blank = hub.post(
+        &agent_a,
+        &PostRequest {
+            title: Some("\u{202E}\n".to_string()),
+            ..post("topic:coordination", "Body")
+        },
+        now(),
+    );
+    assert!(matches!(
+        blank,
+        Err(HubError::Argument {
+            parameter: "title",
+            ..
+        })
+    ));
+}

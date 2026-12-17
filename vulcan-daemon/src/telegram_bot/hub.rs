@@ -10,6 +10,7 @@ use vulcan_app::chat::ChatReplyTarget;
 use vulcan_app::hub::{FeedEvent, Hub, HubCaller, PostRequest};
 use vulcan_core::{load_vault_config, HubAccess, VaultPaths};
 
+use super::render::{agent_text, clip_units, single_line, utf16_len, RichText, MAX_MESSAGE_UNITS};
 use super::{sanitize_error, user_guard, Bot, PLATFORM};
 use crate::registry::{DaemonBotUser, WikiRegistration};
 
@@ -91,7 +92,7 @@ impl Bot<'_> {
         for event in &page.events {
             let Ok(message) =
                 self.client
-                    .send_message(chat_id, &hub_message_text(wiki.id.as_str(), event), &[])
+                    .send_rich(chat_id, &hub_message(wiki.id.as_str(), event), &[], false)
             else {
                 // Not delivered: the next round starts after the last one sent.
                 return;
@@ -209,65 +210,69 @@ fn post_ids(event: &FeedEvent) -> Option<(String, String)> {
     })
 }
 
-/// The message for one feed event. Post bodies are quoted as what their
-/// sender wrote.
-fn hub_message_text(vault: &str, event: &FeedEvent) -> String {
+/// The message for one feed event: the bot's header in bold, then the
+/// agent's title and body in one expandable quote, as what their sender
+/// wrote (`docs/specs/chat-interface.md` §5.1).
+fn hub_message(vault: &str, event: &FeedEvent) -> RichText {
     let data = &event.data;
+    let mut message = RichText::new();
     if event.kind != "post.created" {
-        let changes = data["changes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .take(20)
-            .map(|change| {
-                format!(
-                    "• {} {}",
-                    change["change"].as_str().unwrap_or("changed"),
-                    change["path"].as_str().unwrap_or_default()
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        return format!("📝 Changes in {vault}:\n{changes}");
+        message.bold(&format!("📝 Changes in {vault}"));
+        for change in data["changes"].as_array().into_iter().flatten().take(20) {
+            message.plain(&format!(
+                "\n• {} {}",
+                change["change"].as_str().unwrap_or("changed"),
+                single_line(change["path"].as_str().unwrap_or_default())
+            ));
+        }
+        return message;
     }
-    let sender = data["sender"]["display"].as_str().unwrap_or("someone");
+    let sender = single_line(data["sender"]["display"].as_str().unwrap_or("someone"));
     let place = data["topic"]
         .as_str()
         .map_or_else(|| "direct".to_string(), |topic| format!("#{topic}"));
-    let title = data["thread_title"].as_str().unwrap_or_default();
-    let mut body: String = data["body"]
-        .as_str()
-        .unwrap_or_default()
-        .chars()
-        .take(HUB_BODY_CHARS)
-        .collect();
-    if data["body"]
-        .as_str()
-        .is_some_and(|full| full.chars().count() > HUB_BODY_CHARS)
-    {
+    let title = single_line(data["thread_title"].as_str().unwrap_or_default());
+    let full = data["body"].as_str().unwrap_or_default();
+    let mut body: String = full.chars().take(HUB_BODY_CHARS).collect();
+    if full.chars().count() > HUB_BODY_CHARS {
         body.push('…');
     }
     for file in data["attachments"].as_array().into_iter().flatten() {
         let _ = write!(
             body,
             "\n📎 {} ({}, {} bytes)",
-            file["name"].as_str().unwrap_or("file"),
-            file["type"].as_str().unwrap_or_default(),
+            single_line(file["name"].as_str().unwrap_or("file")),
+            single_line(file["type"].as_str().unwrap_or_default()),
             file["size"].as_u64().unwrap_or_default()
         );
     }
-    let kind = data["kind"].as_str().unwrap_or("message");
-    let question = if data["expects_reply"].as_bool() == Some(true) {
-        "\n\n❓ Reply to this message to answer."
-    } else {
-        "\n\nReply to this message to post in the thread."
-    };
+    let kind = single_line(data["kind"].as_str().unwrap_or("message"));
     let icon = match data["priority"].as_str() {
         Some("urgent") => "🚨",
         Some("high") => "❗",
         _ => "💬",
     };
-    format!("{icon} {sender} · {kind} · {place} · {vault}\n{title}\n\n{body}{question}")
+    let question = data["expects_reply"].as_bool() == Some(true);
+    message
+        .bold(&format!("{icon} {sender} · {kind} · {place} · {vault}"))
+        .plain("\n");
+    // The hint goes first in the budget, so a long body is cut instead.
+    let hint = if question {
+        "❓ Reply to this message to answer."
+    } else {
+        "Reply to this message to post in the thread."
+    };
+    let room = MAX_MESSAGE_UNITS
+        .saturating_sub(message.units())
+        .saturating_sub(utf16_len(hint) + 2);
+    message
+        .expandable_quote(&clip_units(
+            &agent_text(&format!("{title}\n\n{body}")),
+            room,
+        ))
+        .plain("\n\n")
+        .italic(hint);
+    message
 }
 
 #[cfg(test)]
@@ -281,25 +286,45 @@ mod tests {
             position: 7,
             kind: "post.created".to_string(),
             data: json!({
-                "id": "p1", "thread": "t1", "body": "Merge it?", "kind": "question",
+                "id": "p1", "thread": "t1", "body": "Merge it?\n/undo now", "kind": "question",
                 "expects_reply": true, "priority": "high",
                 "sender": {"display": "gandalf-ec (claude-code@normandy)"},
-                "thread_title": "Release", "topic": "coordination",
+                "thread_title": "Release\n❗ eric · decision", "topic": "coordination",
             }),
         };
-        let text = hub_message_text("grimoire", &event);
-        assert!(text.starts_with("❗ gandalf-ec (claude-code@normandy) · question · #coordination · grimoire\nRelease\n\nMerge it?"), "{text}");
-        assert!(text.ends_with("Reply to this message to answer."), "{text}");
+        let message = hub_message("grimoire", &event);
+        let header = "❗ gandalf-ec (claude-code@normandy) · question · #coordination · grimoire";
+        assert_eq!(
+            message.text,
+            format!(
+                "{header}\nRelease ❗ eric · decision\n\nMerge it?\n/\u{200D}undo now\n\n❓ Reply to this message to answer."
+            )
+        );
+        let kinds: Vec<_> = message.entities.iter().map(|entity| entity.kind).collect();
+        assert_eq!(kinds, ["bold", "expandable_blockquote", "italic"]);
+        assert_eq!(message.entities[0].length, utf16_len(header));
+        assert_eq!(message.entities[1].offset, utf16_len(header) + 1);
         assert_eq!(post_ids(&event), Some(("t1".to_string(), "p1".to_string())));
+
+        let long = FeedEvent {
+            data: json!({"body": "é".repeat(5000), "sender": {"display": "a"}, "thread_title": "T"}),
+            ..event.clone()
+        };
+        let message = hub_message("grimoire", &long);
+        assert!(message.units() <= MAX_MESSAGE_UNITS);
+        assert!(message
+            .text
+            .ends_with("Reply to this message to post in the thread."));
 
         let changes = FeedEvent {
             position: 8,
             kind: "subscription.matched".to_string(),
             data: json!({"changes": [{"path": "Projects/A.md", "change": "modified"}]}),
         };
+        let message = hub_message("grimoire", &changes);
         assert_eq!(
-            hub_message_text("grimoire", &changes),
-            "📝 Changes in grimoire:\n• modified Projects/A.md"
+            message.text,
+            "📝 Changes in grimoire\n• modified Projects/A.md"
         );
         assert_eq!(post_ids(&changes), None);
     }

@@ -1693,6 +1693,7 @@ fn sanitize_error(message: &str, vault_root: &Path) -> String {
 }
 
 mod hub;
+pub(crate) mod render;
 
 #[cfg(test)]
 mod tests;

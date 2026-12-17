@@ -236,7 +236,7 @@ the public web app.
    `[hub.remote]` refused by the bot. Done.
 1. **Role descriptions** (§6). Done.
 2. **Shared hub views** with API routes and `HubClient`; the CLI uses them. Done.
-3. **Rendering** (§5.1) and title sanitizing in the hub.
+3. **Rendering** (§5.1) and title sanitizing in the hub. Done.
 4. **`/post`, `/inbox`, `/hub`** with ForceReply compose (§4.2–4.4) and reactions (§5.3).
 5. **Topic mode** (§4.1) after checking the Bot API on a test bot.
 6. **Delivery** (§7): buzz/silent default, urgent capability, quiet hours, mute, remind me.

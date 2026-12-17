@@ -173,6 +173,13 @@ Replies and captions are routed before anything is captured:
   reminder or task is captured as usual.
 - A caption starting with `/` is neither run nor captured; the bot asks for the command as text.
 
+Delivered hub posts are sent with explicit `entities`, never a parse mode, so an agent's text
+cannot become markup: the bot's header (priority, sender, kind, topic or direct, vault) is bold,
+and the thread title and body follow in one expandable quote, cut to fit Telegram's 4096 UTF-16
+units with the reply hint kept. Link previews are off. Bidirectional formatting characters are
+removed from agent text, and a `/` that starts a word is followed by a zero-width joiner, so
+tapping `/undo` in a post runs nothing (`docs/specs/chat-interface.md` §5.1).
+
 Every write goes through the ordinary write path, so the mutation scheduler, auto-commit, and Git
 sync apply. Replies confirm the target note path. Errors are sanitized: no stack traces, tokens, or
 absolute paths.

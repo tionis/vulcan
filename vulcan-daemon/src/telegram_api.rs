@@ -282,6 +282,30 @@ impl TelegramClient {
         self.call("sendMessage", &body, REQUEST_TIMEOUT)
     }
 
+    /// Send text formatted by explicit entities (never a parse mode), with
+    /// link previews off; `silent` sends it without a notification sound.
+    pub fn send_rich(
+        &self,
+        chat_id: i64,
+        message: &crate::telegram_bot::render::RichText,
+        keyboard: &[Vec<InlineButton>],
+        silent: bool,
+    ) -> Result<TelegramMessage, TelegramError> {
+        let mut body = json!({
+            "chat_id": chat_id,
+            "text": message.text,
+            "entities": message.entities,
+            "link_preview_options": { "is_disabled": true },
+        });
+        if silent {
+            body["disable_notification"] = json!(true);
+        }
+        if !keyboard.is_empty() {
+            body["reply_markup"] = json!({ "inline_keyboard": keyboard });
+        }
+        self.call("sendMessage", &body, REQUEST_TIMEOUT)
+    }
+
     /// Send a question the user's client answers as a reply, with a
     /// placeholder in the input field.
     pub fn send_prompt(

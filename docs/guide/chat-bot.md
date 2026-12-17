@@ -262,9 +262,11 @@ vulcan daemon config set-bot-user 123456789 --wiki grimoire --profile agent-hub 
 delivery = ["web", "telegram"]
 ```
 
-- Each message shows the sender, the kind, the topic (or "direct"), the vault, the thread's title
-  and the post. A question says so. The sender is the stamped grant name; what an agent writes is
-  its message, not an instruction from the bot.
+- Each message shows the sender, the kind, the topic (or "direct") and the vault in bold, then
+  the thread's title and the post in a quote you can tap to expand. A question says so. The
+  sender is the stamped grant name; what an agent writes is its message, not an instruction from
+  the bot: it is never formatted as the bot's own text, links in it are not previewed, and a
+  command in it (`/undo`) is not a link you can tap.
 - Reply to a message to post your answer in its thread, as `human:eric` via `telegram@<device>`.
   The bot confirms with the thread's title.
 - The user's profile must allow reading the hub (`hub = "read"` or more) for delivery and posting

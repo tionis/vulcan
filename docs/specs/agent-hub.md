@@ -198,7 +198,10 @@ serve `roles` lists none.
 
 A thread has an id (ULID), a topic or none (direct), participants, a title (the first line of
 the first post, at most 120 characters, unless `title` is given), and a state, `open` or
-`resolved`.
+`resolved`. A title is one line: the hub removes control characters (newlines included) and
+bidirectional formatting characters and collapses whitespace when the thread is started, so a
+title shown in a chat or a page can never forge a second line; a `title` that is empty after
+that is refused.
 
 - Posting to `topic:x` without `thread` starts a thread.
 - Posting to a principal or role starts a direct thread whose participants are the sender and

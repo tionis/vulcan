@@ -973,7 +973,9 @@ impl Hub {
                 participants.extend(participant);
                 let title = request
                     .title
-                    .clone()
+                    .as_deref()
+                    .map(sanitize_title)
+                    .filter(|title| !title.is_empty())
                     .unwrap_or_else(|| title_from_body(&request.body));
                 (
                     Ulid::new().to_string(),
@@ -1920,7 +1922,7 @@ fn validate_post(request: &PostRequest) -> Result<(), HubError> {
         }
     }
     if let Some(title) = &request.title {
-        if title.trim().is_empty() {
+        if sanitize_title(title).is_empty() {
             return Err(HubError::argument("title", "a title may not be empty"));
         }
         if request.thread.is_some() {
@@ -1981,12 +1983,41 @@ fn request_digest(request: &PostRequest) -> String {
 }
 
 fn title_from_body(body: &str) -> String {
-    let line = body
-        .lines()
-        .map(|line| line.trim().trim_start_matches('#').trim())
+    body.lines()
+        .map(|line| sanitize_title(line.trim().trim_start_matches('#')))
         .find(|line| !line.is_empty())
-        .unwrap_or("(untitled)");
-    line.to_string()
+        .unwrap_or_else(|| "(untitled)".to_string())
+}
+
+/// A thread title as one display line: control characters (newlines
+/// included) and bidirectional formatting characters removed, whitespace
+/// runs collapsed to one space, so a title can never forge a second line
+/// or reorder the text around it where it is shown.
+#[must_use]
+pub fn sanitize_title(text: &str) -> String {
+    let bidi = |character: char| {
+        matches!(
+            character,
+            '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        )
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut space = false;
+    for character in text.chars() {
+        if bidi(character) {
+            continue;
+        }
+        if character.is_whitespace() || character.is_control() {
+            space = !out.is_empty();
+            continue;
+        }
+        if space {
+            out.push(' ');
+            space = false;
+        }
+        out.push(character);
+    }
+    out
 }
 
 fn truncate_chars(text: &str, max: usize) -> String {
