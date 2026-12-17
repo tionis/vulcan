@@ -1320,6 +1320,35 @@ fn site_build_omits_notes_and_assets_denied_by_the_read_filter() {
 }
 
 #[test]
+fn site_build_keeps_comments_out_of_excerpts_and_search() {
+    let temp_dir = TempDir::new().expect("temp dir should exist");
+    let vault_root = temp_dir.path().join("vault");
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir should exist");
+    fs::write(
+        vault_root.join("Home.md"),
+        "# Home\n\nOpening %%inline confidential%% words.\n\n%%\nblock confidential\n%%\n",
+    )
+    .expect("home note should write");
+    scan_fixture(&vault_root);
+    let paths = VaultPaths::new(&vault_root);
+
+    build_site(
+        &paths,
+        &SiteBuildRequest {
+            profile: None,
+            output_dir: None,
+            clean: true,
+            dry_run: false,
+        },
+    )
+    .expect("site build should succeed");
+
+    let output_root = vault_root.join(".vulcan/site/default");
+    assert!(tree_contains_text(&output_root, "Opening"));
+    assert!(!tree_contains_text(&output_root, "confidential"));
+}
+
+#[test]
 fn site_clean_refuses_an_output_directory_outside_the_vault() {
     let temp_dir = TempDir::new().expect("temp dir should exist");
     let vault_root = temp_dir.path().join("vault");

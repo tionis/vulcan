@@ -21,6 +21,26 @@ use comment_scanner::scan_comment_regions;
 use pulldown_cmark::Parser;
 use semantic_pass::process_events;
 
+/// `source` without its Obsidian `%%` comments, which reading view hides.
+/// Markers in code, math, and frontmatter are literal and stay, as does an
+/// unclosed `%%`. For text cut from a note, such as an excerpt, strip before
+/// cutting: a cut can separate a comment from its closing marker.
+#[must_use]
+pub fn strip_comments(source: &str) -> std::borrow::Cow<'_, str> {
+    let regions = scan_comment_regions(source, parser_options());
+    if regions.is_empty() {
+        return std::borrow::Cow::Borrowed(source);
+    }
+    let mut stripped = String::with_capacity(source.len());
+    let mut start = 0;
+    for region in regions {
+        stripped.push_str(&source[start..region.start]);
+        start = region.end;
+    }
+    stripped.push_str(&source[start..]);
+    std::borrow::Cow::Owned(stripped)
+}
+
 #[must_use]
 pub fn parse_document(source: &str, config: &VaultConfig) -> ParsedDocument {
     parse_document_internal(source, config, true)
@@ -509,6 +529,25 @@ mod tests {
         assert_eq!(parsed.tags[0].tag_text, "tag/subtag/deep");
         assert!(parsed.chunk_texts[0].content.contains("very"));
         assert!(!parsed.chunk_texts[0].content.contains("=="));
+    }
+
+    #[test]
+    fn strip_comments_removes_closed_comments_only() {
+        let source = concat!(
+            "---\nnote: \"%%kept%%\"\n---\n",
+            "Intro %%inline secret%% text\n\n%%\nblock secret\n\nstill secret\n%%\n",
+            "`%%code%%` after\n",
+        );
+        let stripped = super::strip_comments(source);
+        assert!(!stripped.contains("secret"), "{stripped}");
+        assert!(stripped.contains("note: \"%%kept%%\""), "{stripped}");
+        assert!(stripped.contains("Intro  text"), "{stripped}");
+        assert!(stripped.contains("`%%code%%` after"), "{stripped}");
+        assert!(matches!(
+            super::strip_comments("no comments"),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        assert_eq!(super::strip_comments("open %% only"), "open %% only");
     }
 
     #[test]

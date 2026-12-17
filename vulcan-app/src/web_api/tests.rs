@@ -251,6 +251,25 @@ fn a_preview_of_a_note_outside_the_read_paths_is_absent() {
 }
 
 #[test]
+fn a_preview_never_shows_a_comment_its_cut_would_open() {
+    let (_temporary, paths) = vault();
+    // A comment longer than the budget, which a cut would leave unclosed.
+    let comment = "private line\n".repeat(150);
+    fs::write(
+        paths.vault_root().join("Commented.md"),
+        format!("%%\n{comment}%%\nVisible start.\n"),
+    )
+    .unwrap();
+    scan_vault(&paths, ScanMode::Incremental).unwrap();
+
+    let response = get(&paths, "unrestricted", "preview", "path=Commented.md");
+    assert_eq!(response.status, 200, "{}", response.body);
+    let html = response.body["html"].as_str().unwrap();
+    assert!(!html.contains("private line"), "{html}");
+    assert!(html.contains("Visible start."), "{html}");
+}
+
+#[test]
 fn a_preview_keeps_whole_blocks_within_its_budget() {
     let (text, truncated) = leading_blocks("# A\n\nOne.\n\nTwo.\n", 600);
     assert_eq!(text, "# A\n\nOne.\n\nTwo.\n");

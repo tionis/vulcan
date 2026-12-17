@@ -234,7 +234,9 @@ fn preview(
         }
     }
     let source = mcp_read_tools::note_get(paths, guard, &arguments::<McpNoteGetArgs>(args)?)?;
-    let (excerpt, truncated) = leading_blocks(&source.content, PREVIEW_BUDGET);
+    // Cutting can separate a comment from its closing marker, so strip first.
+    let visible = vulcan_core::strip_comments(&source.content);
+    let (excerpt, truncated) = leading_blocks(&visible, PREVIEW_BUDGET);
     let links =
         vulcan_core::query_links_with_filter(paths, &source.path, restricting(guard).as_ref())
             .map_err(|error| McpMethodError::tool(error.to_string()))?;

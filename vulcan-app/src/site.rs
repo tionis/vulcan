@@ -1934,8 +1934,10 @@ fn render_site_plan_note(
     );
     let diagnostics = rendered.diagnostics.clone();
     let title = note_title(&note.note, &plan.profile.name, rendered.title.as_deref());
-    let excerpt = excerpt_from_markdown(adjusted.as_ref());
-    let search_text = search_text_from_markdown(adjusted.as_ref());
+    // Comments are hidden in the page, so they stay out of its metadata.
+    let visible = vulcan_core::strip_comments(adjusted.as_ref());
+    let excerpt = excerpt_from_markdown(&visible);
+    let search_text = search_text_from_markdown(&visible);
     let description = frontmatter_override(&note.note, &plan.profile.name, "description")
         .unwrap_or_else(|| excerpt.clone());
     let canonical_url = frontmatter_override(&note.note, &plan.profile.name, "canonical_url");
