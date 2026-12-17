@@ -29,6 +29,8 @@
   const section = $derived(routeSection === "t" ? "thread" : routeSection);
   /** The post a `post/<id>` address named, shown marked in its thread. */
   let focus = $state<string | null>(null);
+  /** A thread already loaded around a post: its address shows it as is. */
+  let loadedAround: string | null = null;
 
   const operator = $derived(
     session.me?.vaults.find((each) => each.id === vaultId)?.operator === true,
@@ -95,12 +97,19 @@
           threads = await hub.threads(vaultId, threadState);
           break;
         case "thread":
-          if (thread !== null) shown = await hub.thread(vaultId, thread);
+          if (thread !== null && loadedAround === thread) {
+            // The page around the post, which may be past the first page.
+            loadedAround = null;
+          } else if (thread !== null) {
+            shown = await hub.thread(vaultId, thread);
+          }
           break;
         case "post":
           if (thread !== null) {
             const found = await hub.postThread(vaultId, thread);
+            shown = found;
             focus = thread;
+            loadedAround = found.thread.id;
             go({ view: "hub", vault: vaultId, section: "t", id: found.thread.id }, true);
           }
           break;
@@ -133,10 +142,15 @@
   });
 
   // A post's address scrolls to it once its thread is shown.
+  // The mark goes after a few seconds, so it does not stay on the thread.
   $effect(() => {
     if (shown === null || focus === null) return;
     const target = focus;
     queueMicrotask(() => document.getElementById(`post-${target}`)?.scrollIntoView({ block: "center" }));
+    const clear = setTimeout(() => {
+      if (focus === target) focus = null;
+    }, 4000);
+    return () => clearTimeout(clear);
   });
 
   // The live stream: a hub event refreshes what it touches.

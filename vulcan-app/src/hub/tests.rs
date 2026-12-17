@@ -458,6 +458,23 @@ fn a_post_id_finds_its_thread_for_those_who_may_read_it() {
         hub.post_thread(&HubCaller::human("eric"), "01NOPE", now()),
         Err(HubError::NotFound(_))
     ));
+    // A post far down a long thread is still on its page.
+    let mut last = None;
+    for number in 0..150 {
+        let reply = hub
+            .post(
+                &alice,
+                &reply(&started.thread.id, &format!("Reply {number}")),
+                later(number),
+            )
+            .unwrap();
+        last = Some(reply.post.id);
+    }
+    let late = last.unwrap();
+    let page = hub
+        .post_thread(&HubCaller::human("eric"), &late, later(200))
+        .unwrap();
+    assert!(page.posts.iter().any(|each| each.id == late));
     // Read access is the thread's own: none, nothing found.
     let none = agent("01N", "n@host", &HubPermissionConfig::default());
     assert!(hub.post_thread(&none, &started.post.id, now()).is_err());

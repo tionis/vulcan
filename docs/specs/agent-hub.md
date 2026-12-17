@@ -910,7 +910,8 @@ over the JSON API at `<endpoint>/hub/api/`. `<endpoint>/hub` redirects into the 
   - `GET unread` (`{"unread": n}`);
   - `GET threads?topic=&state=open|resolved|all&before=`;
   - `GET threads/<id>?after=`;
-  - `GET posts/<id>`: the thread holding a post, as `threads/<id>` gives it (a post's deep link,
+  - `GET posts/<id>`: the thread holding a post, as `threads/<id>` gives it but with the page
+    starting up to 49 posts before that post, so the post is on it (a post's deep link,
     `<endpoint>/app/<vault>/hub/post/<id>`); not found when the caller may not read it;
   - `POST post` (with `"dry_run": true`, `{"dry_run": true, "post": <plan>}` and nothing
     posted);

@@ -26,6 +26,11 @@
   });
 
   const route = $derived(router.route);
+  // Where sign-in returns: the page shown now, so it follows navigation.
+  const signInTo = $derived.by(() => {
+    void route;
+    return signInHref();
+  });
   const usable = $derived((session.me?.vaults ?? []).filter((each) => !each.error));
   const refused = $derived((session.me?.vaults ?? []).filter((each) => each.error));
   const routeVault = $derived(route.view === "missing" ? null : route.vault);
@@ -112,7 +117,7 @@
       {/each}
     {:else if session.me?.sign_in}
       <p>Sign in to read this wiki and its hub.</p>
-      <a class="button" href={signInHref()} onclick={() => rememberFragment()}>Sign in with IndieAuth</a>
+      <a class="button" href={signInTo} onclick={() => rememberFragment()}>Sign in with IndieAuth</a>
     {:else}
       <p class="muted">
         This listener has no web sign-in: it needs its OAuth with IndieAuth

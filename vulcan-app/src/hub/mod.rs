@@ -1404,16 +1404,30 @@ impl Hub {
     ) -> Result<ThreadPage, HubError> {
         Self::require_read(caller)?;
         let connection = self.connection(now)?;
-        let thread: Option<String> = connection
-            .query_row("SELECT thread FROM posts WHERE id = ?1", [post_id], |row| {
-                row.get(0)
-            })
+        let found: Option<(String, i64)> = connection
+            .query_row(
+                "SELECT thread, seq FROM posts WHERE id = ?1",
+                [post_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
             .optional()
             .map_err(sql)?;
         let missing = || HubError::NotFound(format!("no post `{post_id}`"));
-        let thread = thread.ok_or_else(missing)?;
+        let (thread, seq) = found.ok_or_else(missing)?;
+        // The page starts up to half a page before the post, so the post is
+        // on it however long the thread is.
+        let earlier: Option<i64> = connection
+            .query_row(
+                "SELECT seq FROM posts WHERE thread = ?1 AND seq < ?2
+                 ORDER BY seq DESC LIMIT 1 OFFSET ?3",
+                params![thread, seq, i64::try_from(MAX_PAGE / 2 - 1).unwrap_or(0)],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)?;
+        let after = earlier.and_then(|earlier| u64::try_from(earlier - 1).ok());
         drop(connection);
-        self.thread(caller, &thread, None, MAX_PAGE, now)
+        self.thread(caller, &thread, after, MAX_PAGE, now)
             .map_err(|error| match error {
                 HubError::NotFound(_) | HubError::PermissionDenied(_) => missing(),
                 other => other,
