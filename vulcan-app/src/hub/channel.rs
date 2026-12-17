@@ -362,6 +362,11 @@ impl<S: ChannelSource> ChannelServer<S> {
         if data["sender"]["human"].as_str() != Some(relay.approver.as_str()) {
             return None;
         }
+        // Only an answer in the relay's own thread is a verdict: a "yes" to
+        // some other question must never approve a tool call.
+        if relay.thread.is_none() || data["thread"].as_str() != relay.thread.as_deref() {
+            return None;
+        }
         let via = data["sender"]["grant"]
             .as_str()
             .and_then(|grant| grant.split_once('@'))
@@ -669,6 +674,16 @@ mod tests {
     }
 
     fn post_by(position: u64, human: Option<&str>, grant: &str, body: &str) -> FeedEvent {
+        post_in("t1", position, human, grant, body)
+    }
+
+    fn post_in(
+        thread: &str,
+        position: u64,
+        human: Option<&str>,
+        grant: &str,
+        body: &str,
+    ) -> FeedEvent {
         let mut sender = json!({"display": "someone", "grant": grant});
         if let Some(human) = human {
             sender["human"] = json!(human);
@@ -677,7 +692,7 @@ mod tests {
             position,
             kind: "post.created".to_string(),
             data: json!({
-                "id": format!("p{position}"), "thread": "t1", "body": body,
+                "id": format!("p{position}"), "thread": thread, "body": body,
                 "kind": "message", "priority": "normal", "sender": sender,
             }),
         }
@@ -697,12 +712,14 @@ mod tests {
         let mut server = ChannelServer::with_permission_relay(
             Fake {
                 events: vec![
-                    post_by(2, Some("eric"), "telegram@citadel", "Yes abcde"),
-                    post_by(3, Some("eric"), "cli@normandy", "no fghij"),
-                    post_by(4, Some("mallory"), "web@citadel", "no fghij"),
-                    post_by(5, None, "web@citadel", "no fghij"),
-                    post_by(6, Some("eric"), "web@citadel", "deny"),
-                    post_by(7, Some("eric"), "web@citadel", "yes abcde"),
+                    // A yes in another thread is an ordinary message.
+                    post_in("t2", 2, Some("eric"), "web@citadel", "yes abcde"),
+                    post_by(3, Some("eric"), "telegram@citadel", "Yes abcde"),
+                    post_by(4, Some("eric"), "cli@normandy", "no fghij"),
+                    post_by(5, Some("mallory"), "web@citadel", "no fghij"),
+                    post_by(6, None, "web@citadel", "no fghij"),
+                    post_by(7, Some("eric"), "web@citadel", "deny"),
+                    post_by(8, Some("eric"), "web@citadel", "yes abcde"),
                 ],
                 posted: RefCell::new(Vec::new()),
             },
@@ -750,6 +767,7 @@ mod tests {
         assert_eq!(
             methods,
             [
+                "notifications/claude/channel",
                 "notifications/claude/channel/permission",
                 "notifications/claude/channel",
                 "notifications/claude/channel",
@@ -757,19 +775,20 @@ mod tests {
                 "notifications/claude/channel/permission",
                 "notifications/claude/channel",
             ],
-            "only Eric's posts through Telegram or the web UI are verdicts"
+            "only Eric's posts in the prompts' thread through Telegram or the web UI are verdicts"
         );
+        assert_eq!(pushed[0]["params"]["meta"]["thread"], "t2");
         assert_eq!(
-            pushed[0]["params"],
+            pushed[1]["params"],
             json!({"request_id": "abcde", "behavior": "allow"})
         );
         // The bare `deny` answered the one prompt still open.
         assert_eq!(
-            pushed[4]["params"],
+            pushed[5]["params"],
             json!({"request_id": "fghij", "behavior": "deny"})
         );
         // An answer to a prompt no longer open is an ordinary message.
-        assert_eq!(pushed[5]["params"]["content"], "yes abcde");
+        assert_eq!(pushed[6]["params"]["content"], "yes abcde");
     }
 
     #[test]

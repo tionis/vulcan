@@ -788,9 +788,10 @@ Size and sinks:
       expects a reply: the first starts a direct thread titled "Claude Code permission
       requests", later ones reply in it. The preview is capped at 3,500 characters and fenced;
     - a post that is exactly `yes <id>` or `no <id>` (also `y`, `allow`, `approve`, `n`, `deny`;
-      the word alone answers the only open prompt) is a verdict when its stamped sender is that
-      person **through the web UI or Telegram** (a human sender whose grant is `web@…` or
-      `telegram@…`). The channel sends `notifications/claude/channel/permission` with
+      the word alone answers the only open prompt) is a verdict when it is posted **in the relay's
+      own thread** and its stamped sender is that person **through the web UI or Telegram** (a
+      human sender whose grant is `web@…` or `telegram@…`). The same words in any other thread
+      are an ordinary message, so answering an unrelated question never approves a tool call. The channel sends `notifications/claude/channel/permission` with
       `{request_id, behavior: "allow"|"deny"}` and does not push the post as a message.
       Posts from the CLI (`--as-human`, grant `cli@…`) never count, because any process with a
       shell on a device serving the hub, the asking agent included, can make them;

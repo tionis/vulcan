@@ -232,8 +232,9 @@ claude mcp add hub -- vulcan --root ~/notes hub channel --session gandalf --rela
 
 Each prompt arrives as a high-priority question (tool, description, input preview) in a direct
 thread "Claude Code permission requests". Answer with a post that is just `yes <id>` or `no <id>`
-(a bare `yes` or `no` answers when only one prompt is open), in the web UI or by replying in
-Telegram. Whichever answer comes first, terminal or hub, wins.
+(a bare `yes` or `no` answers when only one prompt is open) in that thread, in the web UI or by
+replying in Telegram. A `yes` in any other thread is an ordinary message and approves nothing.
+Whichever answer comes first, terminal or hub, wins.
 
 - Only that person's answers count, and only through the web UI or Telegram, where the hub knows
   who they are. `vulcan hub post --as-human` does not count: any program with a shell on the
