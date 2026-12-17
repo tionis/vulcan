@@ -135,13 +135,16 @@ fn byte_index(text: &str, units: usize) -> usize {
     text.len()
 }
 
-/// Whether a `/`, `@` or `#` after `previous` starts a word, which Telegram
-/// would make a command, mention or hashtag.
+/// Whether a `/`, `@` or `#` after `previous` may start a word, which
+/// Telegram would make a command, mention or hashtag: after anything but a
+/// letter, digit or `_` (Telegram accepts punctuation such as `(`, `"`,
+/// `-` or `:` before them). Telegram starts no command after `/`, `<` or
+/// `>`, so `</b>` stays as written.
 fn starts_word(previous: Option<char>, character: char) -> bool {
+    let after_word = |previous: char| previous.is_alphanumeric() || previous == '_';
     match character {
-        '/' => previous.is_none_or(char::is_whitespace),
-        '@' | '#' => previous
-            .is_none_or(|previous| previous.is_whitespace() || "([{<\"'«“‘*_~".contains(previous)),
+        '/' => previous.is_none_or(|previous| !after_word(previous) && !"/<>".contains(previous)),
+        '@' | '#' => previous.is_none_or(|previous| !after_word(previous)),
         _ => false,
     }
 }
@@ -151,12 +154,16 @@ fn starts_word(previous: Option<char>, character: char) -> bool {
 /// Telegram links none of them.
 #[must_use]
 pub fn neutralized(text: &str) -> String {
+    inert(text, None)
+}
+
+/// `text` with bidirectional overrides removed and every command, mention
+/// and hashtag broken, code included: a code entity can be dropped (by the
+/// entity cap or a fallback without formatting), and its text must stay
+/// inert then too.
+fn inert(text: &str, mut previous: Option<char>) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut previous = None;
-    for character in text.chars() {
-        if is_bidi(character) {
-            continue;
-        }
+    for character in text.chars().filter(|&character| !is_bidi(character)) {
         out.push(character);
         if starts_word(previous, character) {
             out.push('\u{200D}');
@@ -238,9 +245,9 @@ impl Writer {
     }
 
     /// Text the reader sees as written: newlines continue the current
-    /// quote and list indentation, and with `inert`, commands, mentions and
-    /// hashtags are broken.
-    fn content(&mut self, text: &str, inert: bool) {
+    /// quote and list indentation, and commands, mentions and hashtags are
+    /// broken.
+    fn content(&mut self, text: &str) {
         if text.is_empty() {
             return;
         }
@@ -258,7 +265,7 @@ impl Writer {
                 continue;
             }
             out.push(character);
-            if inert && starts_word(previous, character) {
+            if starts_word(previous, character) {
                 out.push('\u{200D}');
             }
             previous = Some(character);
@@ -320,11 +327,11 @@ impl Writer {
         if self.code_allowed() {
             self.flush();
             let start = self.out.units;
-            let text: String = text.chars().filter(|&c| !is_bidi(c)).collect();
+            let text = inert(text, self.previous);
             self.raw(&text);
             self.entity("code", start, None, None);
         } else {
-            self.content(text, false);
+            self.content(text);
         }
     }
 
@@ -408,7 +415,7 @@ impl Writer {
                         BlockQuoteKind::Caution => "Caution",
                     };
                     self.open("bold", None);
-                    self.content(label, false);
+                    self.content(label);
                     self.close("bold");
                     self.pending = Some(false);
                 }
@@ -480,7 +487,7 @@ impl Writer {
                 let code = code.strip_suffix('\n').unwrap_or(&code).to_string();
                 self.flush();
                 let start = self.out.units;
-                let code: String = code.chars().filter(|&c| !is_bidi(c)).collect();
+                let code = inert(&code, self.previous);
                 self.raw(&code);
                 self.entity("pre", start, None, language);
             }
@@ -504,13 +511,13 @@ impl Writer {
                 if link.entity && self.out.units == link.start {
                     // An empty link text shows its host.
                     let host = link.host.clone();
-                    self.content(&host, false);
+                    self.content(&host);
                 }
                 if link.entity {
                     self.close("text_link");
                 }
                 if let Some(suffix) = link.suffix.filter(|_| link.entity) {
-                    self.content(&suffix, false);
+                    self.content(&suffix);
                     self.out.atomic.push((link.start, self.out.units));
                 }
             }
@@ -529,7 +536,7 @@ impl Writer {
                 Event::End(TagEnd::Image) => {
                     let name = image_name(alt, destination);
                     self.image = None;
-                    self.content(&format!("🖼 {name}"), true);
+                    self.content(&format!("🖼 {name}"));
                 }
                 Event::Text(text) | Event::Code(text) => alt.push_str(&text),
                 _ => {}
@@ -544,7 +551,7 @@ impl Writer {
                     self.table = None;
                     self.open("italic", None);
                     let noun = if rows == 1 { "row" } else { "rows" };
-                    self.content(&format!("table, {rows} {noun}"), false);
+                    self.content(&format!("table, {rows} {noun}"));
                     self.close("italic");
                 }
                 _ => {}
@@ -563,16 +570,16 @@ impl Writer {
             Event::Start(tag) => self.start(tag, policy, wikilink),
             Event::End(tag) => self.end(tag),
             Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
-                self.content(&text, true);
+                self.content(&text);
             }
             Event::Code(text) | Event::InlineMath(text) | Event::DisplayMath(text) => {
                 self.inline_code(&text);
             }
-            Event::FootnoteReference(label) => self.content(&format!("[{label}]"), true),
-            Event::SoftBreak | Event::HardBreak => self.content("\n", false),
+            Event::FootnoteReference(label) => self.content(&format!("[{label}]")),
+            Event::SoftBreak | Event::HardBreak => self.content("\n"),
             Event::Rule => {
                 self.block();
-                self.content("———", false);
+                self.content("———");
             }
             Event::TaskListMarker(checked) => {
                 let indent = "  ".repeat(self.lists.len().saturating_sub(1));
@@ -596,12 +603,18 @@ pub fn markdown_entities(
         writer.event(event, policy, wikilink);
     }
     let mut out = writer.out;
+    if out.entities.len() > MAX_BODY_ENTITIES {
+        // Code and pre are kept in preference to the rest: their text is
+        // inert either way, but they show what is meant literally.
+        out.entities
+            .sort_by_key(|entity| !matches!(entity.kind, "code" | "pre"));
+        out.entities.truncate(MAX_BODY_ENTITIES);
+    }
     out.entities.sort_by(|left, right| {
         left.offset
             .cmp(&right.offset)
             .then(right.length.cmp(&left.length))
     });
-    out.entities.truncate(MAX_BODY_ENTITIES);
     out
 }
 
@@ -672,9 +685,9 @@ mod tests {
         );
         let pre = &formatted.entities[1];
         assert_eq!(pre.language.as_deref(), Some("rust"));
-        // Code is never made inert: it is shown exactly.
+        // Code is made inert too: its entity may be dropped.
         let code = convert("`/undo @all #x`");
-        assert_eq!(code.text, "/undo @all #x");
+        assert_eq!(code.text, "/\u{200D}undo @\u{200D}all #\u{200D}x");
     }
 
     #[test]
@@ -771,5 +784,68 @@ mod tests {
     fn entities_are_capped() {
         let formatted = convert(&"**b** ".repeat(200));
         assert_eq!(formatted.entities.len(), MAX_BODY_ENTITIES);
+    }
+
+    /// Text and code that would make a tappable command once formatting is
+    /// gone: never written live.
+    fn live_command(text: &str) -> bool {
+        text.contains("/undo") || text.contains("@name") || text.contains("#tag")
+    }
+
+    #[test]
+    fn code_inside_formatting_stays_inert() {
+        for source in [
+            "**`/undo`**",
+            "_`/undo`_",
+            "# `/undo`",
+            "[`/undo`](https://github.com/a)",
+            "`/undo`",
+            "```\n/undo\n@name #tag\n```",
+        ] {
+            let formatted = convert(source);
+            assert!(
+                !live_command(&formatted.text),
+                "{source:?}: {:?}",
+                formatted.text
+            );
+        }
+    }
+
+    #[test]
+    fn code_past_the_entity_cap_stays_inert_and_code_is_kept_first() {
+        let source = format!("{}`/undo`", "**b** ".repeat(MAX_BODY_ENTITIES));
+        let formatted = convert(&source);
+        assert!(!live_command(&formatted.text), "{:?}", formatted.text);
+        assert_eq!(formatted.entities.len(), MAX_BODY_ENTITIES);
+        assert!(formatted
+            .entities
+            .iter()
+            .any(|entity| entity.kind == "code"));
+        assert!(formatted
+            .entities
+            .windows(2)
+            .all(|pair| pair[0].offset <= pair[1].offset));
+    }
+
+    #[test]
+    fn commands_after_punctuation_are_broken() {
+        for source in [
+            "(/undo)",
+            "\"/undo\"",
+            "-/undo",
+            ":@name",
+            ".#tag",
+            "x(@name)",
+        ] {
+            let formatted = convert(source);
+            assert!(
+                !live_command(&formatted.text),
+                "{source:?}: {:?}",
+                formatted.text
+            );
+            assert!(!live_command(&neutralized(source)), "{source:?}");
+        }
+        // Inside words they stay as written.
+        assert_eq!(convert("a@b.c x/y snake_#1").text, "a@b.c x/y snake_#1");
     }
 }
