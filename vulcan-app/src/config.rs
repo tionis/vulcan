@@ -3076,14 +3076,79 @@ fn render_config_preserving_format(
     let TomlValue::Table(old) = old else {
         return toml::to_string_pretty(value).map_err(AppError::operation);
     };
-    sync_toml_table(document.as_table_mut(), &old, new)?;
-    Ok(document.to_string())
+    // Comments after the last key (a tool's `# END` marker, say) close the
+    // file as it was: content only appended goes after them, not above.
+    let trailing = document.trailing().as_str().unwrap_or_default().to_string();
+    document.set_trailing("");
+    let before = document.to_string();
+    let mut next_position = max_table_position(document.as_table()) + 1;
+    sync_toml_table(document.as_table_mut(), &old, new, None, &mut next_position)?;
+    let after = document.to_string();
+    if !trailing.trim().is_empty() {
+        if let Some(appended) = after.strip_prefix(&before).filter(|text| !text.is_empty()) {
+            let mut text = before;
+            text.push_str(&trailing);
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(appended);
+            return Ok(text);
+        }
+    }
+    Ok(after + &trailing)
+}
+
+/// The highest position of a table in `table`, so tables an edit adds can
+/// follow every existing one.
+fn max_table_position(table: &toml_edit::Table) -> usize {
+    table
+        .iter()
+        .map(|(_, item)| match item {
+            toml_edit::Item::Table(child) => {
+                child.position().unwrap_or(0).max(max_table_position(child))
+            }
+            toml_edit::Item::ArrayOfTables(tables) => tables
+                .iter()
+                .map(|child| child.position().unwrap_or(0).max(max_table_position(child)))
+                .max()
+                .unwrap_or(0),
+            _ => 0,
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// Positions the tables of a new item. Under an existing section
+/// (`anchor`) they all take its position: rendering is a stable sort by
+/// position over a depth-first walk, so they follow that section's tables.
+/// At the top they are numbered from `next`, after every existing table.
+fn place_new_tables(item: &mut toml_edit::Item, anchor: Option<usize>, next: &mut usize) {
+    let place = |table: &mut toml_edit::Table, next: &mut usize| {
+        table.set_position(anchor.unwrap_or(*next));
+        if anchor.is_none() {
+            *next += 1;
+        }
+        for (_, child) in table.iter_mut() {
+            place_new_tables(child, anchor, next);
+        }
+    };
+    match item {
+        toml_edit::Item::Table(table) => place(table, next),
+        toml_edit::Item::ArrayOfTables(tables) => {
+            for table in tables.iter_mut() {
+                place(table, next);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn sync_toml_table(
     target: &mut dyn toml_edit::TableLike,
     old: &toml::map::Map<String, TomlValue>,
     new: &toml::map::Map<String, TomlValue>,
+    anchor: Option<usize>,
+    next_position: &mut usize,
 ) -> Result<(), AppError> {
     for key in old.keys().filter(|key| !new.contains_key(*key)) {
         target.remove(key);
@@ -3096,11 +3161,16 @@ fn sync_toml_table(
         if let (Some(TomlValue::Table(old_table)), TomlValue::Table(new_table)) =
             (old_value, new_value)
         {
+            let child_anchor = target
+                .get(key)
+                .and_then(toml_edit::Item::as_table)
+                .and_then(toml_edit::Table::position)
+                .or(anchor);
             if let Some(child) = target
                 .get_mut(key)
                 .and_then(toml_edit::Item::as_table_like_mut)
             {
-                sync_toml_table(child, old_table, new_table)?;
+                sync_toml_table(child, old_table, new_table, child_anchor, next_position)?;
                 continue;
             }
         }
@@ -3110,6 +3180,8 @@ fn sync_toml_table(
             if let Ok(value) = item.clone().into_value() {
                 item = toml_edit::Item::Value(value);
             }
+        } else {
+            place_new_tables(&mut item, anchor, next_position);
         }
         target.insert(key, item);
     }
@@ -3615,6 +3687,42 @@ mod tests {
         assert!(rendered.contains("\n\n[bot]\n"), "{rendered}");
         assert!(
             rendered.find("[mcp_remote]") < rendered.find("[bot]"),
+            "{rendered}"
+        );
+
+        // A closing comment stays above appended sections, and below changed
+        // ones.
+        let existing = "[web]\nmode = \"a\"\n# BEGIN managed\n[mcp]\nx = 1\n# END managed\n";
+        let mut value = existing.parse::<super::TomlValue>().unwrap();
+        super::set_config_toml_value(
+            &mut value,
+            &["permissions", "profiles", "pinned", "read"],
+            super::TomlValue::from("all"),
+        )
+        .unwrap();
+        let rendered = super::render_config_preserving_format(Some(existing), &value).unwrap();
+        assert!(
+            rendered.starts_with(existing),
+            "the managed block is kept as it was:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("[permissions.profiles.pinned]"),
+            "{rendered}"
+        );
+        super::set_config_toml_value(&mut value, &["mcp", "x"], super::TomlValue::from(2)).unwrap();
+        let rendered = super::render_config_preserving_format(Some(existing), &value).unwrap();
+        assert!(rendered.ends_with("# END managed\n"), "{rendered}");
+        // A new section under an existing one stays with it.
+        let mut value = existing.parse::<super::TomlValue>().unwrap();
+        super::set_config_toml_value(
+            &mut value,
+            &["web", "search", "backend"],
+            super::TomlValue::from("kagi"),
+        )
+        .unwrap();
+        let rendered = super::render_config_preserving_format(Some(existing), &value).unwrap();
+        assert!(
+            rendered.find("[web.search]") < rendered.find("# BEGIN managed"),
             "{rendered}"
         );
 
