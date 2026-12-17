@@ -406,6 +406,15 @@ fn render_markdown_with_replacements(
     }
 
     for tag in &parsed.tags {
+        // Frontmatter tags carry no position in the body (offset 0), so only
+        // splice tags whose source text is the inline `#tag` itself.
+        let inline = source
+            .get(tag.byte_offset..)
+            .and_then(|rest| rest.strip_prefix('#'))
+            .is_some_and(|rest| rest.starts_with(tag.tag_text.as_str()));
+        if !inline {
+            continue;
+        }
         let Some(href) = env.link_targets.tag_hrefs.get(&tag.tag_text) else {
             continue;
         };
@@ -2300,6 +2309,40 @@ mod tests {
         );
         assert!(!html.contains("onclick"), "{html}");
         assert!(!html.contains('\u{E000}'), "{html}");
+    }
+
+    #[test]
+    fn frontmatter_tags_do_not_splice_links_into_the_metadata_fence() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should exist");
+        let paths = VaultPaths::new(&vault_root);
+        let mut targets = super::HtmlLinkTargets::default();
+        for tag in ["home", "inline"] {
+            targets
+                .tag_hrefs
+                .insert(tag.to_string(), format!("/tags/{tag}/"));
+        }
+
+        let rendered = render_vault_html(
+            &paths,
+            "---\ntags: [home]\naliases: [Start]\n---\n\n# Home\n\nBody #inline\n",
+            &HtmlRenderOptions {
+                source_path: Some("Home.md"),
+                link_targets: Some(&targets),
+                ..HtmlRenderOptions::default()
+            },
+        );
+
+        let html = rendered.html;
+        assert!(!html.contains("ags: [home]"), "{html}");
+        assert!(!html.contains("aliases"), "{html}");
+        assert!(!html.contains("/tags/home/"), "{html}");
+        assert!(html.contains("<h1 id=\"home\">Home</h1>"), "{html}");
+        assert!(
+            html.contains("<a class=\"tag-link\" href=\"/tags/inline/\">#inline</a>"),
+            "{html}"
+        );
     }
 
     #[test]
