@@ -20,7 +20,7 @@ use crate::properties::{
     evaluate_note_inline_expressions_with_functions, load_note_index, load_note_index_with_guard,
     NoteRecord,
 };
-use crate::resolver::{resolve_link, ResolverDocument, ResolverLink};
+use crate::resolver::{resolve_link, ResolverDocument, ResolverIndex, ResolverLink};
 use crate::tasks::{evaluate_tasks_query_with_note_index, TasksQueryResult};
 use crate::{
     evaluate_base_file, evaluate_base_file_with_guard, evaluate_dql_with_filter,
@@ -28,7 +28,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -565,47 +565,118 @@ pub(crate) fn build_resolver_documents(
     documents
 }
 
-pub(crate) fn note_by_path<'a>(
-    note_index: &'a HashMap<String, NoteRecord>,
-    path: &str,
-) -> Option<&'a NoteRecord> {
-    note_index.values().find(|note| note.document_path == path)
+/// Resolves links over every indexed document, as the index does, and shows
+/// only targets the render's note universe holds: a target the reader may
+/// not see resolves like a missing one, so links never retarget to another
+/// note of the same name and output never reveals that a hidden note exists.
+pub(crate) struct LinkUniverse {
+    index: ResolverIndex,
+    paths_by_id: HashMap<String, String>,
+    /// The paths the render may show; `None` when it shows every note.
+    visible: Option<HashSet<String>>,
 }
 
-/// Resolve a note embed in `source_path` to the embedded note's path.
-fn resolve_note_embed(
-    config: &VaultConfig,
-    note_index: &HashMap<String, NoteRecord>,
-    documents: &[ResolverDocument],
-    source_path: &str,
-    link: &crate::RawLink,
-) -> Option<String> {
-    let source_note = note_by_path(note_index, source_path)?;
-    let resolution = resolve_link(
-        documents,
-        &ResolverLink {
-            source_document_id: source_note.document_id.clone(),
-            source_path: source_path.to_string(),
-            target_path_candidate: link.target_path_candidate.clone(),
-            link_kind: LinkKind::Embed,
-        },
-        config.link_resolution,
-    );
-    let target_id = resolution.resolved_target_id?;
-    documents
-        .iter()
-        .find(|document| document.id == target_id)
-        .map(|document| document.path.clone())
+impl std::fmt::Debug for LinkUniverse {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LinkUniverse")
+            .field("documents", &self.paths_by_id.len())
+            .field("visible", &self.visible.as_ref().map(HashSet::len))
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where a link leads, as far as the render may tell.
+pub(crate) enum LinkDestination {
+    /// A document the render may show.
+    Resolved(String),
+    /// Missing, ambiguous, or hidden from the reader: indistinguishable.
+    NotFound,
+    /// A relative target above the vault root.
+    OutsideVault,
+}
+
+impl LinkUniverse {
+    /// The universe for a render over `note_index`, which a guard narrowed
+    /// when `guarded`; `None` without a cache.
+    pub(crate) fn load(
+        paths: &VaultPaths,
+        note_index: &HashMap<String, NoteRecord>,
+        guarded: bool,
+    ) -> Option<Self> {
+        let documents = if guarded {
+            crate::scan::load_indexed_resolver_documents(paths)?
+        } else {
+            build_resolver_documents(note_index)
+        };
+        Some(Self {
+            index: ResolverIndex::build(&documents),
+            paths_by_id: documents
+                .iter()
+                .map(|document| (document.id.clone(), document.path.clone()))
+                .collect(),
+            visible: guarded.then(|| {
+                note_index
+                    .values()
+                    .map(|note| note.document_path.clone())
+                    .collect()
+            }),
+        })
+    }
+
+    /// Resolve `target` (or the source note itself, for `None`) written in
+    /// `source_path`.
+    pub(crate) fn resolve(
+        &self,
+        source_path: &str,
+        target: Option<&str>,
+        link_kind: LinkKind,
+        mode: crate::config::LinkResolutionMode,
+    ) -> LinkDestination {
+        let path = match target {
+            None => Some(source_path.to_string()),
+            Some(target) => {
+                let result = self.index.resolve(
+                    &ResolverLink {
+                        source_document_id: String::new(),
+                        source_path: source_path.to_string(),
+                        target_path_candidate: Some(target.to_string()),
+                        link_kind,
+                    },
+                    mode,
+                );
+                if matches!(
+                    result.problem,
+                    Some(crate::resolver::LinkResolutionProblem::OutsideVault)
+                ) {
+                    return LinkDestination::OutsideVault;
+                }
+                result
+                    .resolved_target_id
+                    .and_then(|id| self.paths_by_id.get(&id).cloned())
+            }
+        };
+        match path {
+            Some(path)
+                if self
+                    .visible
+                    .as_ref()
+                    .is_none_or(|visible| visible.contains(&path)) =>
+            {
+                LinkDestination::Resolved(path)
+            }
+            _ => LinkDestination::NotFound,
+        }
+    }
 }
 
 /// What resolving a note embed reads.
 pub(crate) struct NoteEmbedContext<'a> {
     pub paths: &'a VaultPaths,
     pub config: &'a VaultConfig,
-    /// The note universe visible to the render; embeds of notes outside it
-    /// do not resolve.
-    pub note_index: Option<&'a HashMap<String, NoteRecord>>,
-    pub documents: Option<&'a [ResolverDocument]>,
+    /// Resolves embeds over the vault and admits only the notes visible to
+    /// the render; embeds of other notes do not resolve.
+    pub links: Option<&'a LinkUniverse>,
     /// How deep embeds may nest before transclusion stops.
     pub max_depth: usize,
 }
@@ -652,13 +723,15 @@ pub(crate) fn resolve_note_embed_content(
             "note embeds require a source note path".to_string(),
         );
     };
-    let Some(target_path) =
-        ctx.note_index
-            .zip(ctx.documents)
-            .and_then(|(note_index, documents)| {
-                resolve_note_embed(ctx.config, note_index, documents, source_path, link)
-            })
-    else {
+    let resolved = ctx.links.map(|links| {
+        links.resolve(
+            source_path,
+            link.target_path_candidate.as_deref(),
+            LinkKind::Embed,
+            ctx.config.link_resolution,
+        )
+    });
+    let Some(LinkDestination::Resolved(target_path)) = resolved else {
         return fail(
             "unresolved_embed",
             format!("could not resolve embedded note `{}`", link.raw_text),
@@ -1077,7 +1150,7 @@ pub struct EvaluatedMarkdownRenderer {
     paths: VaultPaths,
     config: VaultConfig,
     note_index: std::cell::OnceCell<Option<HashMap<String, NoteRecord>>>,
-    resolver_documents: std::cell::OnceCell<Vec<ResolverDocument>>,
+    links: std::cell::OnceCell<Option<std::sync::Arc<LinkUniverse>>>,
     guarded: bool,
     js_universe: crate::DataviewJsUniverse,
 }
@@ -1095,7 +1168,7 @@ impl EvaluatedMarkdownRenderer {
             paths: paths.clone(),
             config: load_vault_config(paths).config,
             note_index: std::cell::OnceCell::new(),
-            resolver_documents: std::cell::OnceCell::new(),
+            links: std::cell::OnceCell::new(),
             guarded: guard.is_some(),
             js_universe: crate::DataviewJsUniverse::new(),
         }
@@ -1404,15 +1477,14 @@ impl EvaluatedMarkdownRenderer {
         embed_stack: &mut Vec<String>,
         diagnostics: &mut Vec<RenderDiagnostic>,
     ) -> String {
-        let documents = self
-            .resolver_documents
-            .get_or_init(|| build_resolver_documents(note_index));
+        let links = self.links.get_or_init(|| {
+            LinkUniverse::load(&self.paths, note_index, self.guarded).map(std::sync::Arc::new)
+        });
         let embed = match resolve_note_embed_content(
             &NoteEmbedContext {
                 paths: &self.paths,
                 config: &self.config,
-                note_index: Some(note_index),
-                documents: Some(documents),
+                links: links.as_deref(),
                 max_depth: MAX_EMBED_DEPTH,
             },
             Some(source_path),

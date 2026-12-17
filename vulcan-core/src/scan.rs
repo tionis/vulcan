@@ -3700,13 +3700,22 @@ fn resolve_changed_links(
     Ok(())
 }
 
-fn load_resolver_documents(
-    transaction: &Transaction<'_>,
-) -> Result<Vec<ResolverDocument>, ScanError> {
+/// Every indexed document as the link resolver sees it, whatever a reader
+/// may read; `None` without a cache. Renderers resolve links over this
+/// universe, as the index does, and then decide whether to show the target.
+pub(crate) fn load_indexed_resolver_documents(paths: &VaultPaths) -> Option<Vec<ResolverDocument>> {
+    if !paths.cache_db().exists() {
+        return None;
+    }
+    let database = CacheDatabase::open(paths).ok()?;
+    load_resolver_documents(database.connection()).ok()
+}
+
+fn load_resolver_documents(connection: &Connection) -> Result<Vec<ResolverDocument>, ScanError> {
     // The narrow table mirrors every document's path, file name, and
     // aliases in this transaction (triggers), and its covering identity
     // index serves them without reading wide `documents` rows.
-    let mut statement = transaction.prepare_cached(
+    let mut statement = connection.prepare_cached(
         "SELECT document_id, path, filename, aliases FROM note_query ORDER BY path",
     )?;
     let rows = statement.query_map([], |row| {

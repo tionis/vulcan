@@ -6,6 +6,13 @@ const ATTACHMENT_EXTENSIONS: &[&str] = &[
     "mp4", "mov", "webm", "avi",
 ];
 
+/// Whether `extension` names an attachment Obsidian embeds as media.
+pub(crate) fn is_attachment_extension(extension: &str) -> bool {
+    ATTACHMENT_EXTENSIONS
+        .iter()
+        .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+}
+
 #[must_use]
 pub fn classify_link(
     link_type: LinkType,
