@@ -85,7 +85,8 @@ Client routes carry the vault, so a link names what it shows on a remote serving
 - People are the vault's `[hub.humans.<name>]` entries, whose `me` is their IndieAuth identity
   (unchanged; the table keeps its name so existing configs stay valid).
 - `[hub.humans.<name>] profile = "<permission profile>"` bounds what that person reads and
-  writes through the app. It is capped by the named remote's ceiling profile, like an OAuth
+  writes through the app, and what they do in the hub through any transport (agent-hub spec,
+  "A person's authority"). It is capped by the named remote's ceiling profile, like an OAuth
   grant. Unset, the remote's default profile applies: the same authority that person gets by
   approving an OAuth grant for themselves, so the app gives nobody more than they could already
   obtain.

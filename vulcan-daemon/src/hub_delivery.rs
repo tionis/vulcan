@@ -223,7 +223,9 @@ fn deliver_vault(
     let paths = VaultPaths::new(&vault.path);
     let config = load_vault_config(&paths).config.hub;
     let entry = format!("webhook:{}", sink.name);
+    // A hub on another device is delivered by that device.
     let opted_in = config.enabled
+        && config.remote.is_none()
         && config
             .humans
             .get(human)
@@ -245,7 +247,10 @@ fn deliver_vault(
             .insert(key.to_string(), bounds.next.saturating_sub(1));
         return Ok(());
     };
-    let caller = HubCaller::human_via(human, "webhook");
+    let own = vulcan_app::hub::person_profile(&paths, &config, human)
+        .map_err(|_| "permission_profile_invalid")?;
+    let caller = HubCaller::for_person(&config, human, "webhook", &own.iter().collect::<Vec<_>>())
+        .map_err(|_| "permission_profile_invalid")?;
     let page = hub
         .feed(&caller, after, BATCH, jiff::Timestamp::now())
         .map_err(|_| "hub_unavailable")?;

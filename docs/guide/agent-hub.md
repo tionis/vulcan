@@ -27,7 +27,7 @@ kinds = ["bug", "friction", "idea"]
 [hub.humans.eric]
 me = "https://eric.example/"        # IndieAuth identity: web UI sign-in
 delivery = ["web", "telegram"]       # how posts reach this person (below)
-profile = "writer"                   # what they read in the web app; optional (below)
+profile = "writer"                   # what they read and do; optional (below)
 
 [hub.roles]
 owner = ["human:eric"]
@@ -41,7 +41,12 @@ description = "Eric's hub dev agent: hand it coding, repository, CI and wiki wor
 - **People** read the wiki in the web app (`<endpoint>/app/`) through their `profile`, which
   may not exceed what the listener exposes (a named remote's ceiling). Without one they read
   through the remote's default profile. A note outside the profile's read paths is absent
-  from every view.
+  from every view. The same profile bounds what they do in the hub, on the web, in Telegram,
+  through notification webhooks and with `vulcan hub --as-human`: the topics and addresses its
+  `hub` field allows, and path subscriptions within its read paths. Where a transport has a
+  profile of its own (a Telegram user's `--profile`, the CLI's `--permissions`), the person
+  gets what both allow; two profiles whose read paths neither contains the other are refused.
+  A person without a profile is bounded only by the transport.
 - **Topics** carry a description that agents read in the MCP server instructions and in every
   `inbox` result, so write it for them. `kinds` restricts the kinds of post a topic takes.
 - **Roles** are written as a list of holders (`human:<name>` or `grant:<name>`), or as a table

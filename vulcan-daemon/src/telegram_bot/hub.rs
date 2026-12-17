@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 
 use vulcan_app::chat::ChatReplyTarget;
 use vulcan_app::hub::{FeedEvent, Hub, HubCaller, PostRequest};
-use vulcan_core::{load_vault_config, HubAccess, HubGrant, VaultPaths};
+use vulcan_core::{load_vault_config, HubAccess, VaultPaths};
 
 use super::{sanitize_error, user_guard, Bot, PLATFORM};
 use crate::registry::{DaemonBotUser, WikiRegistration};
@@ -61,9 +61,12 @@ impl Bot<'_> {
                     .iter()
                     .any(|adapter| adapter == "telegram" || adapter.starts_with("telegram:"))
             });
-        if !delivers || hub_access(&paths, wiki, user).is_err() {
+        if !delivers {
             return;
         }
+        let Ok(caller) = hub_caller(&paths, &config, wiki, user, human) else {
+            return;
+        };
         let Ok(hub) = Hub::open(&paths, &config) else {
             return;
         };
@@ -81,7 +84,6 @@ impl Bot<'_> {
             }
             return;
         };
-        let caller = HubCaller::human_via(human, "telegram");
         let Ok(page) = hub.feed(&caller, after, HUB_BATCH, jiff::Timestamp::now()) else {
             return;
         };
@@ -132,20 +134,21 @@ impl Bot<'_> {
                 .ok_or_else(|| "You are not a person in this hub.".to_string())?;
             let wiki = self.user_vault(user, vault)?;
             let paths = VaultPaths::new(&wiki.path);
-            if hub_access(&paths, &wiki, user)? < HubAccess::Post {
+            let config = load_vault_config(&paths).config.hub;
+            if !config.enabled {
+                return Err(format!("Vault {vault} has no hub."));
+            }
+            let caller = hub_caller(&paths, &config, &wiki, user, human)?;
+            if caller.access.access < HubAccess::Post {
                 return Err(format!(
                     "Your profile `{}` may not post in the hub of {vault}.",
                     user.profile
                 ));
             }
-            let config = load_vault_config(&paths).config.hub;
-            if !config.enabled {
-                return Err(format!("Vault {vault} has no hub."));
-            }
             let hub = Hub::open(&paths, &config).map_err(|error| error.to_string())?;
             let outcome = hub
                 .post(
-                    &HubCaller::human_via(human, "telegram"),
+                    &caller,
                     &PostRequest {
                         thread: Some(thread.to_string()),
                         reply_to: Some(post.to_string()),
@@ -162,21 +165,36 @@ impl Bot<'_> {
     }
 }
 
-/// What the user's profile may do in the hub, within the device's limit
-/// for the vault.
-fn hub_access(
+/// The user's hub person in `wiki`, bounded by the user's profile (within
+/// the device's limit for the vault) and the person's own profile.
+/// Refused for a vault whose hub is on another device: the bot reads and
+/// posts only hubs stored here.
+pub(super) fn hub_caller(
     paths: &VaultPaths,
+    config: &vulcan_core::HubConfig,
     wiki: &WikiRegistration,
     user: &DaemonBotUser,
-) -> Result<HubAccess, String> {
+    human: &str,
+) -> Result<HubCaller, String> {
+    if config.remote.is_some() {
+        return Err(format!(
+            "Vault {} uses a hub on another device ([hub.remote]); the bot serves only hubs stored on this device.",
+            wiki.id.as_str()
+        ));
+    }
     user_guard(paths, wiki, user)?;
     let profile = vulcan_core::resolve_device_permission_profile(paths, Some(&user.profile))
         .map_err(|error| error.to_string())?;
-    let access = HubGrant::from_config(&profile.profile.hub).access;
-    if access < HubAccess::Read {
+    let own =
+        vulcan_app::hub::person_profile(paths, config, human).map_err(|error| error.to_string())?;
+    let mut limits = vec![&profile.profile];
+    limits.extend(own.as_ref());
+    let caller = HubCaller::for_person(config, human, "telegram", &limits)
+        .map_err(|error| error.to_string())?;
+    if caller.access.access < HubAccess::Read {
         return Err(format!("profile `{}` may not read the hub", user.profile));
     }
-    Ok(access)
+    Ok(caller)
 }
 
 fn post_ids(event: &FeedEvent) -> Option<(String, String)> {

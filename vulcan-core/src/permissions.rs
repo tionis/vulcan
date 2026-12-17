@@ -94,6 +94,16 @@ impl HubGrant {
         }
     }
 
+    /// What both grants allow.
+    #[must_use]
+    pub fn intersect(&self, other: &Self) -> Self {
+        Self {
+            access: self.access.min(other.access),
+            topics: self.topics.intersect(&other.topics),
+            address: self.address.intersect(&other.address),
+        }
+    }
+
     #[must_use]
     pub fn is_subset_of(&self, active: &Self) -> bool {
         self.access <= active.access
@@ -166,6 +176,19 @@ impl SourceScope {
     #[must_use]
     pub fn is_subset_of(&self, active: &Self) -> bool {
         active.all || (!self.all && self.names.is_subset(&active.names))
+    }
+
+    /// The sources both scopes allow.
+    #[must_use]
+    pub fn intersect(&self, other: &Self) -> Self {
+        match (self.all, other.all) {
+            (true, _) => other.clone(),
+            (_, true) => self.clone(),
+            _ => Self {
+                all: false,
+                names: self.names.intersection(&other.names).cloned().collect(),
+            },
+        }
     }
 }
 
@@ -2575,5 +2598,33 @@ mod tests {
                 }));
             prop_assert!(!denied_scope.is_subset_of(&permission));
         }
+    }
+
+    #[test]
+    fn hub_grants_intersect_to_what_both_allow() {
+        let scope = |names: &[&str]| super::SourceScope {
+            all: false,
+            names: names.iter().map(ToString::to_string).collect(),
+        };
+        let all = super::SourceScope {
+            all: true,
+            names: std::collections::BTreeSet::new(),
+        };
+        let wide = super::HubGrant {
+            access: crate::config::HubAccess::Post,
+            topics: all.clone(),
+            address: scope(&["owner", "dispatcher"]),
+        };
+        let narrow = super::HubGrant {
+            access: crate::config::HubAccess::Read,
+            topics: scope(&["coordination"]),
+            address: scope(&["owner", "eric"]),
+        };
+        let both = wide.intersect(&narrow);
+        assert_eq!(both.access, crate::config::HubAccess::Read);
+        assert_eq!(both.topics, scope(&["coordination"]));
+        assert_eq!(both.address, scope(&["owner"]));
+        assert_eq!(narrow.intersect(&wide), both);
+        assert_eq!(all.intersect(&all), all);
     }
 }

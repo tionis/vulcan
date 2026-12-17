@@ -134,12 +134,13 @@ pub struct HubWatch {
 }
 
 impl HubWatch {
-    /// Follows `human`'s feed, after the stream position `after`, or from
-    /// the current end when `None`.
+    /// Follows the feed of `caller` (a person, from
+    /// [`HubCaller::for_person`]), after the stream position `after`, or
+    /// from the current end when `None`.
     #[must_use]
-    pub fn new(human: &str, after: Option<u64>) -> Self {
+    pub fn new(caller: HubCaller, after: Option<u64>) -> Self {
         Self {
-            caller: HubCaller::human_via(human, "web"),
+            caller,
             after,
             unread: None,
         }
@@ -273,7 +274,7 @@ mod tests {
             .unwrap();
         };
         post("before");
-        let mut watch = HubWatch::new("eric", None);
+        let mut watch = HubWatch::new(HubCaller::human_via("eric", "web"), None);
         let first = watch.poll(&paths).unwrap();
         assert!(first.events.is_empty(), "{first:?}");
         let unread = first.unread.expect("the first poll reports the count");

@@ -1711,6 +1711,7 @@ mod tests {
                  profile = \"{profile}\"\n\n[hub.humans.ana]\n\n\
                  [hub.roles]\nowner = [\"human:eric\"]\noperator = [\"human:eric\"]\n\n\
                  [permissions.profiles.public]\nread = {{ allow = [\"folder:Public/**\"] }}\n\
+                 hub = {{ access = \"post\", topics = \"all\", address = [\"owner\"] }}\n\
                  cpu_limit_ms = 5000\nmemory_limit_mb = 64\nstack_limit_kb = 256\n"
             ),
         )
@@ -1942,6 +1943,28 @@ data: {"paths":[{"path":"Public/Open.md","change":"modified"}],"generation":1}"#
         assert_eq!(status, 404);
         assert_eq!(app_get(&driver, Some(&cookie), "elsewhere/notes").0, 404);
 
+        // In the hub, the person's profile bounds what they may follow and
+        // address, as it bounds what they read.
+        let (status, refused) =
+            web_call(&driver, &cookie, "POST", "subscribe", r#"{"paths":["**"]}"#);
+        assert_eq!(status, 403, "{refused}");
+        let (status, followed) = web_call(
+            &driver,
+            &cookie,
+            "POST",
+            "subscribe",
+            r#"{"paths":["Public/**"]}"#,
+        );
+        assert_eq!(status, 200, "{followed}");
+        let (status, refused) = web_call(
+            &driver,
+            &cookie,
+            "POST",
+            "post",
+            r#"{"to":"human:ana","body":"Hi"}"#,
+        );
+        assert_eq!(status, 403, "{refused}");
+
         // A profile beyond the remote's ceiling (`writer`) is refused, not
         // silently narrowed.
         write_reader_config(&vault, "unrestricted");
@@ -2155,6 +2178,8 @@ data: {"paths":[{"path":"Public/Open.md","change":"modified"}],"generation":1}"#
         )
         .unwrap();
         let mut listener = host::<McpProtocolCore>(&paths);
+        // A person acts within what the listener exposes: here, posting.
+        listener.requested_profile = Some("writer".into());
         listener.oauth = Some(Arc::new(
             vulcan_core::LocalOAuthIssuer::from_config(vulcan_core::LocalOAuthIssuerConfig {
                 public_url: "https://mcp.example.test/mcp".into(),

@@ -548,7 +548,10 @@ pub(crate) fn caller(
                 selection.name
             )));
         }
-        return Ok(HubCaller::human(human));
+        let own = vulcan_app::hub::person_profile(paths, config, human).map_err(hub_error)?;
+        let mut limits = vec![&selection.profile];
+        limits.extend(own.as_ref());
+        return HubCaller::for_person(config, human, "cli", &limits).map_err(hub_error);
     }
     let grant = fixed_grant_name("cli");
     Ok(HubCaller {

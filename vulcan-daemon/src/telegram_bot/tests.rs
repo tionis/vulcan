@@ -1570,3 +1570,52 @@ fn hub_posts_reach_the_mapped_person_and_replies_become_posts() {
     // The person's own reply is not delivered back to them.
     assert_eq!(fake.calls("sendMessage").len(), 2);
 }
+
+#[test]
+fn the_bot_acts_for_a_declared_person_within_both_profiles_and_only_on_local_hubs() {
+    let fake = Fake::default();
+    let fixture = fixture(&serve(&fake), None, "capture");
+    let write = |extra: &str| {
+        std::fs::write(
+            fixture.vault.join(".vulcan/config.toml"),
+            format!(
+                "[permissions.profiles.capture]\nread = {{ allow = [\"folder:Inbox/**\"] }}\n\
+                 hub = {{ access = \"post\", topics = [\"general\"], address = [\"owner\"] }}\n\n\
+                 [hub]\nenabled = true\n\n[hub.topics.general]\ndescription = \"All.\"\n\n\
+                 [hub.topics.ops]\ndescription = \"Ops.\"\n\n[hub.humans.eric]\n{extra}"
+            ),
+        )
+        .unwrap();
+    };
+    write("");
+    std::fs::write(
+        fixture.vault.join(".vulcan/config.local.toml"),
+        "[permissions.profiles.capture]\nread = { allow = [\"folder:Inbox/**\"] }\n\
+         hub = { access = \"post\", topics = [\"general\"], address = [\"owner\"] }\n",
+    )
+    .unwrap();
+    let paths = VaultPaths::new(&fixture.vault);
+    let wiki = fixture.registry.load().unwrap().vaults.remove(0);
+    let user = fixture.config.users[0].clone();
+    let caller = |human: &str| {
+        let config = load_vault_config(&paths).config.hub;
+        super::hub::hub_caller(&paths, &config, &wiki, &user, human)
+    };
+
+    let eric = caller("eric").unwrap();
+    assert!(eric.access.topics.allows("general") && !eric.access.topics.allows("ops"));
+    assert!(eric
+        .read_paths
+        .as_ref()
+        .is_some_and(|paths| !paths.is_allowed("Garden.md")));
+    assert!(caller("mallory").unwrap_err().contains("not a person"));
+
+    std::fs::write(
+        fixture.vault.join(".vulcan/config.local.toml"),
+        "[permissions.profiles.capture]\nread = { allow = [\"folder:Inbox/**\"] }\n\
+         hub = { access = \"post\", topics = [\"general\"], address = [\"owner\"] }\n\n\
+         [hub.remote]\nurl = \"https://hub.example/mcp\"\ntoken_env = \"HUB_TOKEN\"\n",
+    )
+    .unwrap();
+    assert!(caller("eric").unwrap_err().contains("another device"));
+}

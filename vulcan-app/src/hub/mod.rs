@@ -218,8 +218,55 @@ impl HubCaller {
         Self::human_via(name, "cli")
     }
 
-    /// A person acting through `via` (`cli`, `web`, `telegram`): every
-    /// topic and address, no rate limit.
+    /// A declared person acting through `via` (`cli`, `web`, `telegram`,
+    /// `webhook`), bounded by every profile in `limits`: the transport's
+    /// (a bot user's profile, what a web listener exposes) and the person's
+    /// own ([`person_profile`]). Hub access, topics and addresses are what
+    /// all of them allow; the read paths, which bound path subscriptions,
+    /// are the narrowest, and profiles of which neither reads within the
+    /// other are refused rather than guessed at. No limits: every topic and
+    /// address, as for the device's owner.
+    ///
+    /// # Errors
+    ///
+    /// When the hub does not declare `human`, or the read paths of the
+    /// limits cannot be ordered.
+    pub fn for_person(
+        config: &HubConfig,
+        human: &str,
+        via: &str,
+        limits: &[&vulcan_core::PermissionProfile],
+    ) -> Result<Self, HubError> {
+        if !config.humans.contains_key(human) {
+            return Err(HubError::PermissionDenied(format!(
+                "`{human}` is not a person this hub declares in [hub.humans]"
+            )));
+        }
+        let mut caller = Self::human_via(human, via);
+        let mut read: Option<vulcan_core::PathPermission> = None;
+        for profile in limits {
+            caller.access = caller
+                .access
+                .intersect(&HubGrant::from_config(&profile.hub));
+            let paths = vulcan_core::PathPermission::from_config(&profile.read);
+            read = Some(match read {
+                None => paths,
+                Some(current) if current.is_subset_of(&paths) => current,
+                Some(current) if paths.is_subset_of(&current) => paths,
+                Some(_) => {
+                    return Err(HubError::PermissionDenied(format!(
+                        "the profiles bounding `{human}` read different parts of the vault; \
+                         give `{human}` a profile whose read paths lie within the other's"
+                    )))
+                }
+            });
+        }
+        caller.read_paths = read;
+        Ok(caller)
+    }
+
+    /// A person acting through `via` with every topic and address and no
+    /// rate limit. Transports acting for a person use [`Self::for_person`].
     #[must_use]
     pub fn human_via(name: &str, via: &str) -> Self {
         let grant_name = fixed_grant_name(via);
@@ -294,6 +341,31 @@ impl HubCaller {
     fn can_read(&self) -> bool {
         self.access.access >= HubAccess::Read
     }
+}
+
+/// `human`'s own profile, `[hub.humans.<name>] profile`, resolved in the
+/// vault; `None` when the person names none.
+///
+/// # Errors
+///
+/// When the named profile does not resolve: a person's hub use fails closed.
+pub fn person_profile(
+    paths: &VaultPaths,
+    config: &HubConfig,
+    human: &str,
+) -> Result<Option<vulcan_core::PermissionProfile>, HubError> {
+    let Some(name) = config
+        .humans
+        .get(human)
+        .and_then(|person| person.profile.as_deref())
+    else {
+        return Ok(None);
+    };
+    vulcan_core::resolve_permission_profile(paths, Some(name))
+        .map(|resolved| Some(resolved.profile))
+        .map_err(|error| {
+            HubError::PermissionDenied(format!("the profile of `{human}` is unusable: {error}"))
+        })
 }
 
 /// What a post would do, from [`Hub::check_post`].

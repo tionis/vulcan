@@ -262,7 +262,12 @@ delivery = ["web", "telegram"]
 - Reply to a message to post your answer in its thread, as `human:eric` via `telegram@<device>`.
   The bot confirms with the thread's title.
 - The user's profile must allow reading the hub (`hub = "read"` or more) for delivery and posting
-  (`hub = "post"`) for replies, within the vault registration's limit.
+  (`hub = "post"`) for replies, within the vault registration's limit. The person's own
+  `[hub.humans.<name>] profile`, when set, bounds them as well: they get the topics, addresses
+  and read paths both profiles allow, and the bot refuses two profiles whose read paths neither
+  contains the other. The person must be declared in that vault's `[hub.humans]`.
+- The bot serves only hubs stored on its device. A vault whose hub is on another device
+  (`[hub.remote]`) gets no hub delivery or replies from this bot.
 - Delivery starts at the hub's end when the bot first sees the person, so old posts are not
   replayed. Loop protection holds back posts after a long run of agent-only posts; the web UI and
   `vulcan hub inbox` still show them.

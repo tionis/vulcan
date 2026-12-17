@@ -1745,3 +1745,84 @@ fn reminders_of_tasks_for_agents_are_posted_once_while_open() {
         reminders::HubReminderReport::default()
     );
 }
+
+#[test]
+fn a_person_acts_within_every_profile_that_bounds_them() {
+    let temporary = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(temporary.path().join(".vulcan")).unwrap();
+    std::fs::write(
+        temporary.path().join(".vulcan/config.toml"),
+        "[permissions.profiles.capture]\nread = { allow = [\"folder:Inbox/**\"] }\n\
+         hub = { access = \"post\", topics = [\"coordination\"], address = [\"owner\"] }\n\n\
+         [permissions.profiles.journal]\nread = { allow = [\"folder:Journal/**\"] }\n\
+         hub = { access = \"read\", topics = \"all\" }\n",
+    )
+    .unwrap();
+    let paths = VaultPaths::new(temporary.path());
+    let profile = |name: &str| {
+        vulcan_core::resolve_permission_profile(&paths, Some(name))
+            .unwrap()
+            .profile
+    };
+    let (writer, capture, journal) = (profile("writer"), profile("capture"), profile("journal"));
+    let mut config = config();
+
+    let undeclared = HubCaller::for_person(&config, "mallory", "telegram", &[]).unwrap_err();
+    assert!(matches!(undeclared, HubError::PermissionDenied(_)));
+    let owner = HubCaller::for_person(&config, "eric", "cli", &[]).unwrap();
+    assert_eq!(owner, HubCaller::human("eric"));
+
+    let caller = HubCaller::for_person(&config, "eric", "telegram", &[&writer, &capture]).unwrap();
+    assert_eq!(
+        caller.grant_name,
+        HubCaller::human_via("eric", "telegram").grant_name
+    );
+    assert_eq!(caller.access.access, HubAccess::Post);
+    assert!(
+        caller.access.topics.allows("coordination") && !caller.access.topics.allows("feedback")
+    );
+    assert!(caller.access.address.allows("owner") && !caller.access.address.allows("eric"));
+    assert_eq!(
+        caller.read_paths,
+        Some(vulcan_core::PathPermission::from_config(&capture.read))
+    );
+
+    let fixture = fixture(config.clone());
+    let now = jiff::Timestamp::now();
+    let everything = SubscribeRequest {
+        paths: vec!["**".to_string()],
+        ..SubscribeRequest::default()
+    };
+    assert!(matches!(
+        fixture.hub.subscribe(&caller, &everything, now),
+        Err(HubError::PermissionDenied(_))
+    ));
+    let inbox = SubscribeRequest {
+        paths: vec!["Inbox/**".to_string()],
+        ..SubscribeRequest::default()
+    };
+    fixture.hub.subscribe(&caller, &inbox, now).unwrap();
+    let feedback = PostRequest {
+        to: Some("topic:feedback".parse().unwrap()),
+        body: "Hi".to_string(),
+        ..PostRequest::default()
+    };
+    assert!(matches!(
+        fixture.hub.post(&caller, &feedback, now),
+        Err(HubError::PermissionDenied(_))
+    ));
+
+    // Read paths that neither contains are refused, not guessed at.
+    assert!(HubCaller::for_person(&config, "eric", "telegram", &[&capture, &journal]).is_err());
+    let reader = HubCaller::for_person(&config, "eric", "web", &[&journal]).unwrap();
+    assert_eq!(reader.access.access, HubAccess::Read);
+
+    assert_eq!(person_profile(&paths, &config, "eric").unwrap(), None);
+    config.humans.get_mut("eric").unwrap().profile = Some("capture".to_string());
+    assert_eq!(
+        person_profile(&paths, &config, "eric").unwrap(),
+        Some(capture)
+    );
+    config.humans.get_mut("eric").unwrap().profile = Some("missing".to_string());
+    assert!(person_profile(&paths, &config, "eric").is_err());
+}

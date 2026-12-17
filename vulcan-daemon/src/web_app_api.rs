@@ -51,6 +51,26 @@ fn web_vaults<C: McpRequestCore>(context: &McpHttpDriver<'_, C>) -> Vec<WebVault
     }]
 }
 
+/// The hub caller for `human`, signed in on the web, in the vault at `paths`:
+/// bounded by the profile the person reads that vault through (their own,
+/// else the listener's default, within its ceiling).
+pub(crate) fn person_hub_caller<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    paths: &VaultPaths,
+    human: &str,
+) -> Result<vulcan_app::hub::HubCaller, String> {
+    let vault = web_vaults(context)
+        .into_iter()
+        .find(|vault| vault.paths.vault_root() == paths.vault_root())
+        .ok_or_else(|| "this listener does not serve that vault".to_string())?;
+    let profile = person_profile(&vault, human)?;
+    let selection =
+        resolve_permission_profile(paths, profile.as_deref()).map_err(|e| e.to_string())?;
+    let config = vulcan_core::load_vault_config(paths).config.hub;
+    vulcan_app::hub::HubCaller::for_person(&config, human, "web", &[&selection.profile])
+        .map_err(|error| error.to_string())
+}
+
 /// Who is reading `vault`, and through which profile.
 enum Reader {
     /// A declared person, through `profile` (`None`: the vault's default).
@@ -318,7 +338,26 @@ pub fn handle_web_app_live<C: McpRequestCore>(
         .headers
         .get("last-event-id")
         .and_then(|last| last.trim().parse::<u64>().ok());
-    let mut hub_watch = human.as_deref().map(|human| HubWatch::new(human, resumed));
+    let hub_watch = match human.as_deref() {
+        Some(human) => {
+            let config = vulcan_core::load_vault_config(&vault.paths).config.hub;
+            match vulcan_app::hub::HubCaller::for_person(
+                &config,
+                human,
+                "web",
+                &[&guard.selection().profile],
+            ) {
+                Ok(caller) => Some(caller),
+                // A person the hub does not declare follows the vault only.
+                Err(_) if !config.humans.contains_key(human) => None,
+                Err(error) => {
+                    return stream.respond(json_error(403, "permission_denied", &error.to_string()))
+                }
+            }
+        }
+        None => None,
+    };
+    let mut hub_watch = hub_watch.map(|caller| HubWatch::new(caller, resumed));
     stream.start_event_stream()?;
     if resumed.is_some() {
         // Vault changes are not kept between connections: whatever the

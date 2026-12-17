@@ -820,6 +820,14 @@ in `[hub.humans]`.
   which tells a web sign-in from an OAuth authorization by its `state`. The signed-in identity
   must be one the issuer admits (`subject_allowed`). It is then matched against
   `[hub.humans.<name>] me`, and that person acts in the hub as `human:<name> via web`.
+- **A person's authority:** every transport acting for a person (web, Telegram, notification
+  webhooks, `vulcan hub --as-human`) builds the caller with `HubCaller::for_person`. It
+  requires the person to be declared and intersects the transport's profile (on the web, the
+  profile the person reads through, within the listener's ceiling; in Telegram, the bot user's
+  profile within the registration) with the person's own `[hub.humans.<name>] profile`: hub
+  access, topics and addresses are what both allow, and the read paths that bound path
+  subscriptions are the narrower ones. Profiles whose read paths neither contains the other
+  are refused. A person's own profile that does not resolve fails closed.
 - **Session:** an in-memory session of 12 hours (a daemon restart signs everyone out), held in
   the cookie `vulcan_web_session`, shared with the web app (`docs/specs/web-app.md`):
   - the cookie is `HttpOnly`, `SameSite=Strict`, `Secure` behind HTTPS, and scoped to

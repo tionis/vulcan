@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use base64::prelude::{Engine as _, BASE64_URL_SAFE_NO_PAD};
 
-use vulcan_app::hub::{handle_hub_api, HubApiRequest, HubApiResponse, HubCaller};
+use vulcan_app::hub::{handle_hub_api, HubApiRequest, HubApiResponse};
 use vulcan_app::request_log::LocalRequestLog;
 use vulcan_core::VaultPaths;
 
@@ -592,7 +592,10 @@ fn hub_web_api<C: McpRequestCore>(
             };
         }
         let log = operator.then(LocalRequestLog::for_device).flatten();
-        let caller = HubCaller::human_via(&human, "web");
+        let caller = match crate::web_app_api::person_hub_caller(context, &paths, &human) {
+            Ok(caller) => caller,
+            Err(message) => return json_error(403, "permission_denied", &message),
+        };
         let response = handle_hub_api(&paths, &caller, log.as_ref(), &api_request);
         let mut body = response.body;
         if path == "webhooks" {
