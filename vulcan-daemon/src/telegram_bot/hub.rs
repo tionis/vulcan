@@ -14,7 +14,9 @@ use vulcan_core::{load_vault_config, HubAccess, VaultPaths};
 use super::render::{agent_text, clip_units, single_line, utf16_len, RichText, MAX_MESSAGE_UNITS};
 use super::{sanitize_error, user_guard, Bot, CALLBACK_PREFIX, PLATFORM};
 use crate::registry::{DaemonBotUser, WikiRegistration};
-use crate::telegram_api::InlineButton;
+use crate::telegram_api::{InlineButton, TelegramFileRef, TelegramMessage};
+use vulcan_app::chat::{ChatButton, ChatReply};
+use vulcan_app::hub::blobs;
 
 /// How often the bot reads the feeds.
 const HUB_INTERVAL_MS: i64 = if cfg!(test) { 200 } else { 5_000 };
@@ -294,6 +296,30 @@ impl Bot<'_> {
         post: &str,
         text: &str,
     ) {
+        self.post_reply_to_hub(
+            user,
+            chat_id,
+            message_id,
+            vault,
+            (thread, post),
+            text,
+            Vec::new(),
+        );
+    }
+
+    /// Posts `body` with `attachments` (`sha256:<hex>`) in reply to `post`
+    /// as the user's person, and acknowledges the person's message.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn post_reply_to_hub(
+        &mut self,
+        user: &DaemonBotUser,
+        chat_id: i64,
+        message_id: i64,
+        vault: &str,
+        (thread, post): (&str, &str),
+        text: &str,
+        attachments: Vec<String>,
+    ) {
         let outcome = (|| {
             let human = user
                 .hub_human
@@ -320,6 +346,7 @@ impl Bot<'_> {
                         thread: Some(thread.to_string()),
                         reply_to: Some(post.to_string()),
                         body: text.to_string(),
+                        attachments,
                         ..PostRequest::default()
                     },
                     jiff::Timestamp::now(),
@@ -343,6 +370,152 @@ impl Bot<'_> {
             Err(error) => error,
         };
         let _ = self.client.send_message(chat_id, &text, &[]);
+    }
+}
+
+impl Bot<'_> {
+    /// A photo, file or voice message sent in reply to a delivered post:
+    /// stored in the hub's blob store (at most 4 MB) and posted in the
+    /// thread with the file attached (`docs/specs/chat-interface.md` §8). A
+    /// voice message is transcribed first, and shown back with Post and
+    /// Discard, only when the vault allows it (`[bot] hub_transcription`).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn reply_file_to_hub_post(
+        &mut self,
+        user: &DaemonBotUser,
+        chat_id: i64,
+        message: &TelegramMessage,
+        vault: &str,
+        (thread, post): (&str, &str),
+        file: &TelegramFileRef,
+        name: &str,
+    ) {
+        let limit = blobs::MAX_BLOB_BYTES as u64;
+        let refuse = |bot: &mut Self, text: String| {
+            let _ = bot.client.send_message(chat_id, &text, &[]);
+        };
+        if file.file_size.is_some_and(|size| size > limit) {
+            return refuse(
+                self,
+                format!(
+                    "Files in the hub are at most {} MB; nothing was saved.",
+                    limit / (1024 * 1024)
+                ),
+            );
+        }
+        let context = match self.hub_context(user, vault) {
+            Ok(context) => context,
+            Err(error) => return refuse(self, error),
+        };
+        if context.caller.access.access < HubAccess::Post {
+            return refuse(
+                self,
+                format!(
+                    "Your profile `{}` may not post in the hub of {vault}.",
+                    user.profile
+                ),
+            );
+        }
+        let bytes = match self.client.download_file(&file.file_id, limit) {
+            Ok(bytes) => bytes,
+            Err(error) => return refuse(self, format!("Not posted: {error}")),
+        };
+        let voice = message.voice.is_some() || message.audio.is_some();
+        let media_type = if message.photo.is_some() {
+            "image/jpeg".to_string()
+        } else if message.voice.is_some() {
+            "audio/ogg".to_string()
+        } else {
+            file.mime_type
+                .clone()
+                .filter(|media_type| media_type.contains('/'))
+                .unwrap_or_else(|| blobs::media_type_for_name(name).to_string())
+        };
+        let stored = match context.hub.upload(
+            &context.caller,
+            &bytes,
+            &media_type,
+            Some(name),
+            jiff::Timestamp::now(),
+        ) {
+            Ok(stored) => stored,
+            Err(error) => return refuse(self, format!("Not posted: {error}")),
+        };
+        let recording = format!("sha256:{}", stored.sha256);
+        let caption = message
+            .caption
+            .as_deref()
+            .map(str::trim)
+            .filter(|caption| !caption.is_empty());
+        let transcribe = voice
+            && load_vault_config(&VaultPaths::new(context.wiki_path()))
+                .config
+                .bot
+                .hub_transcription;
+        if transcribe
+            && self.offer_transcript(chat_id, vault, (thread, post), name, &bytes, &recording)
+        {
+            return;
+        }
+        let body = caption.map_or_else(
+            || {
+                if voice {
+                    "🎙 Voice message".to_string()
+                } else {
+                    format!("📎 {}", single_line(name))
+                }
+            },
+            str::to_string,
+        );
+        self.post_reply_to_hub(
+            user,
+            chat_id,
+            message.message_id,
+            vault,
+            (thread, post),
+            &body,
+            vec![recording],
+        );
+    }
+}
+
+impl Bot<'_> {
+    /// Transcribes a voice message for a hub thread and shows the
+    /// transcript with Post and Discard; false when there is none.
+    fn offer_transcript(
+        &mut self,
+        chat_id: i64,
+        vault: &str,
+        (thread, post): (&str, &str),
+        name: &str,
+        bytes: &[u8],
+        recording: &str,
+    ) -> bool {
+        let (transcript, note) = self.transcribe(name, bytes);
+        let Some(transcript) = transcript else {
+            if let Some(note) = note {
+                let _ = self.client.send_message(chat_id, &note, &[]);
+            }
+            return false;
+        };
+        let mut reply = ChatReply::text(format!("🎙 Transcript, not posted yet:\n\n{transcript}"));
+        reply.buttons = vec![
+            ChatButton {
+                label: "Post".to_string(),
+                action: ChatAction::HubVoicePost {
+                    thread: thread.to_string(),
+                    post: post.to_string(),
+                    transcript,
+                    recording: recording.to_string(),
+                },
+            },
+            ChatButton {
+                label: "Discard".to_string(),
+                action: ChatAction::HubVoiceDiscard,
+            },
+        ];
+        self.send_reply(chat_id, Some(vault), &reply);
+        true
     }
 }
 

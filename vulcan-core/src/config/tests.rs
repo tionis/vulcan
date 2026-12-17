@@ -5605,6 +5605,7 @@ fn bot_config_defaults_and_overrides() {
     assert_eq!(defaults.daily_heading, None);
     assert_eq!(defaults.daily_format, "{text}");
     assert_eq!(defaults.reminders.snooze_options, ["1h", "tomorrow"]);
+    assert!(!defaults.hub_transcription);
 
     fs::write(
         vault_root.join(".vulcan/config.toml"),
@@ -5613,13 +5614,14 @@ fn bot_config_defaults_and_overrides() {
     .expect("shared config should be written");
     fs::write(
         vault_root.join(".vulcan/config.local.toml"),
-        "[bot]\nattachment_folder = \"Inbox/Files\"\n",
+        "[bot]\nattachment_folder = \"Inbox/Files\"\nhub_transcription = true\n",
     )
     .expect("local config should be written");
     let bot = load_vault_config(&VaultPaths::new(vault_root)).config.bot;
     assert_eq!(bot.default_capture, BotCaptureTarget::Daily);
     assert!(!bot.link_titles);
     assert_eq!(bot.attachment_folder, "Inbox/Files");
+    assert!(bot.hub_transcription);
     assert_eq!(bot.daily_heading.as_deref(), Some("## Notes"));
     assert_eq!(bot.daily_format, "- {time} {text}");
 }

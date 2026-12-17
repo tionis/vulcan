@@ -3751,6 +3751,11 @@ pub struct BotConfig {
     /// How reminders from this vault are delivered.
     #[serde(default)]
     pub reminders: BotRemindersConfig,
+    /// Transcribe voice messages sent into this vault's hub threads with the
+    /// device's transcription service. Off by default: hub posts are not
+    /// private captures, and the recording leaves the device.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hub_transcription: bool,
 }
 
 /// Reminder delivery from this vault (`[bot.reminders]`).
@@ -3794,6 +3799,7 @@ impl Default for BotConfig {
             daily_heading: None,
             daily_format: default_bot_daily_format(),
             reminders: BotRemindersConfig::default(),
+            hub_transcription: false,
         }
     }
 }
@@ -7003,6 +7009,9 @@ fn apply_vulcan_overrides(config: &mut VaultConfig, overrides: PartialVulcanConf
         }
         if let Some(link_titles) = bot.link_titles {
             config.bot.link_titles = link_titles;
+        }
+        if let Some(hub_transcription) = bot.hub_transcription {
+            config.bot.hub_transcription = hub_transcription;
         }
         if let Some(daily_heading) = bot.daily_heading {
             config.bot.daily_heading = Some(daily_heading).filter(|heading| !heading.is_empty());

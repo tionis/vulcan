@@ -674,6 +674,8 @@ impl Bot<'_> {
                 | vulcan_app::chat::ChatAction::HubUnmute { .. }
                 | vulcan_app::chat::ChatAction::HubRemindMenu { .. }
                 | vulcan_app::chat::ChatAction::HubRemind { .. }
+                | vulcan_app::chat::ChatAction::HubVoicePost { .. }
+                | vulcan_app::chat::ChatAction::HubVoiceDiscard
         ) {
             self.press_hub(&user, callback, chat_id, &stored.vault, &stored.action);
             return;
@@ -853,8 +855,26 @@ impl Bot<'_> {
             .state
             .reply_target(PLATFORM, chat_id, replied.message_id, now)
         {
-            Ok(Some((_, ChatReplyTarget::HubPost { .. } | ChatReplyTarget::HubCompose { .. }))) => Some(
-                "Files cannot be sent to a hub thread yet, and nothing was saved. Reply with text.",
+            Ok(Some((vault, ChatReplyTarget::HubPost { thread, post }))) => {
+                match attachment_of(message) {
+                    Some((file, name)) => {
+                        let file = file.clone();
+                        self.reply_file_to_hub_post(
+                            user,
+                            chat_id,
+                            message,
+                            &vault,
+                            (&thread, &post),
+                            &file,
+                            &name,
+                        );
+                        Some("")
+                    }
+                    None => Some("Only text, photos, files and voice messages can be posted to the hub."),
+                }
+            }
+            Ok(Some((_, ChatReplyTarget::HubCompose { .. }))) => Some(
+                "Start the thread with text first, then reply to it with the file. Nothing was saved.",
             ),
             Ok(Some(_)) => None,
             _ if known_reminder => None,
@@ -863,7 +883,9 @@ impl Bot<'_> {
         let Some(refusal) = refusal else {
             return false;
         };
-        self.send_reply(chat_id, None, &ChatReply::text(refusal));
+        if !refusal.is_empty() {
+            self.send_reply(chat_id, None, &ChatReply::text(refusal));
+        }
         true
     }
 

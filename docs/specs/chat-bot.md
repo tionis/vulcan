@@ -175,9 +175,14 @@ Replies and captions are routed before anything is captured:
 - A text reply to a hub post or to a compose prompt is posted, and acknowledged with a 👍
   reaction on the person's message (`setMessageReaction`; a text confirmation only when the
   reaction fails).
-- A photo or file sent as a reply to a hub post or a compose prompt, or to a bot message the bot cannot place, is
-  refused, not captured (files cannot be posted to the hub yet). One sent as a reply to a
-  reminder or task is captured as usual.
+- A photo, file, audio or voice message sent as a reply to a hub post is uploaded to the hub's
+  blob store as the person (at most 4 MB, refused before downloading when larger) and posted in
+  the thread with it attached; the caption is the body, or "📎 <name>" / "🎙 Voice message". A
+  voice message in a vault with `[bot] hub_transcription = true` is transcribed with the device's
+  transcription service first and shown back with **Post** (posts "🎙 (transcribed) <text>"
+  with the recording) and **Discard**. One sent as a reply to a compose prompt, or to a bot
+  message the bot cannot place, is refused, not captured; one sent as a reply to a reminder or
+  task is captured as usual.
 - A caption starting with `/` is neither run nor captured; the bot asks for the command as text.
 
 Delivered hub posts are sent with explicit `entities`, never a parse mode, so an agent's text

@@ -315,6 +315,16 @@ pub enum ChatAction {
         message_id: i64,
         delay: String,
     },
+    /// Post a voice message's transcript, with the stored recording
+    /// (`sha256:<hex>`) attached, in reply to `post`.
+    HubVoicePost {
+        thread: String,
+        post: String,
+        transcript: String,
+        recording: String,
+    },
+    /// Drop a transcribed voice message without posting it.
+    HubVoiceDiscard,
 }
 
 const VALIDATION_PREFIX: &str = "mdbase validation rejected the managed note write: ";
@@ -825,7 +835,9 @@ pub fn run_chat_action(vault: &ChatVault<'_>, action: &ChatAction) -> Result<Cha
         | ChatAction::HubMute { .. }
         | ChatAction::HubUnmute { .. }
         | ChatAction::HubRemindMenu { .. }
-        | ChatAction::HubRemind { .. } => Err(AppError::operation(
+        | ChatAction::HubRemind { .. }
+        | ChatAction::HubVoicePost { .. }
+        | ChatAction::HubVoiceDiscard => Err(AppError::operation(
             "hub buttons are handled by the chat adapter",
         )),
     }

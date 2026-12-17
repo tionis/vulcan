@@ -42,6 +42,13 @@ impl HubContext {
     }
 }
 
+impl HubContext {
+    /// The vault's directory.
+    pub(super) fn wiki_path(&self) -> std::path::PathBuf {
+        self.wiki.path.clone()
+    }
+}
+
 impl Bot<'_> {
     pub(super) fn hub_context(
         &self,
@@ -328,6 +335,9 @@ impl Bot<'_> {
             | ChatAction::HubRemind { .. } => {
                 toast = self.press_hub_delivery(callback, chat_id, vault, action);
             }
+            ChatAction::HubVoicePost { .. } | ChatAction::HubVoiceDiscard => {
+                self.press_hub_voice(user, callback, chat_id, vault, action);
+            }
             _ => {}
         }
         let _ = self
@@ -471,6 +481,52 @@ impl Bot<'_> {
         match due {
             Ok(due) => format!("I'll send it again at {}.", due.strftime("%a %H:%M")),
             Err(error) => error,
+        }
+    }
+
+    /// Post or Discard under a voice message's transcript.
+    fn press_hub_voice(
+        &mut self,
+        user: &DaemonBotUser,
+        callback: &TelegramCallbackQuery,
+        chat_id: i64,
+        vault: &str,
+        action: &ChatAction,
+    ) {
+        match action {
+            ChatAction::HubVoicePost {
+                thread,
+                post,
+                transcript,
+                recording,
+            } => {
+                if let Some(message) = &callback.message {
+                    self.post_reply_to_hub(
+                        user,
+                        chat_id,
+                        message.message_id,
+                        vault,
+                        (thread, post),
+                        &format!("🎙 (transcribed) {transcript}"),
+                        vec![recording.clone()],
+                    );
+                    let _ = self.client.edit_message_text(
+                        chat_id,
+                        message.message_id,
+                        &format!("🎙 Posted: {transcript}"),
+                    );
+                }
+            }
+            ChatAction::HubVoiceDiscard => {
+                if let Some(message) = &callback.message {
+                    let _ = self.client.edit_message_text(
+                        chat_id,
+                        message.message_id,
+                        "🎙 Discarded; nothing was posted.",
+                    );
+                }
+            }
+            _ => {}
         }
     }
 

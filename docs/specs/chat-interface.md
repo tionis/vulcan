@@ -248,7 +248,11 @@ the public web app.
    `[hub.limits] urgent_per_hour` (2); quiet hours are `set-bot-user --quiet-hours`, in device
    time; Mute and Remind me are buttons under each post and `/unmute` lifts mutes; the device-move
    notice is sent on a person's first round.
-7. **Voice and files in threads** (§8).
+7. **Voice and files in threads** (§8). Done for files, photos and voice sent as replies to a
+   delivered post, with `[bot] hub_transcription` (not `bot.hub_transcription` in daemon config)
+   gating transcription per vault. Not built: the **Retract** button (a reaction cannot carry
+   one; edits are already ignored, since `edited_message` is not requested) and files sent to a
+   compose prompt, which is refused with a hint to start the thread with text.
 8. **Choices** end to end (§5.4): record, index, MCP, CLI, web, bot, skill.
 9. **Mini App** (§9), its own spec.
 

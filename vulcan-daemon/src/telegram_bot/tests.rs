@@ -1817,7 +1817,7 @@ fn replies_the_bot_cannot_place_and_command_captions_are_refused_not_captured() 
     // An answer to a bot message whose target is gone (expired, or kept on
     // another device).
     fake.reply(OWNER, 555, "Yes, ship it.");
-    // A file sent to a hub thread.
+    // A file sent to a hub thread by someone who is no hub person.
     fake.push(json!({
         "message": {
             "message_id": 2,
@@ -1864,8 +1864,10 @@ fn replies_the_bot_cannot_place_and_command_captions_are_refused_not_captured() 
         texts[0].starts_with("I no longer know what that message answered"),
         "{texts:?}"
     );
+    // Files go to the thread now; this user is no hub person, so it is
+    // refused, and still not captured.
     assert!(
-        texts[1].starts_with("Files cannot be sent to a hub thread"),
+        texts[1].starts_with("You are not a hub person"),
         "{texts:?}"
     );
     assert!(
@@ -2017,4 +2019,128 @@ fn people_post_read_and_answer_the_hub_with_commands_buttons_and_prompts() {
     assert_eq!(answer.body, "Yes, merge.");
     assert_eq!(answer.reply_to.as_deref(), Some(asked.post.id.as_str()));
     assert_eq!(answer.sender.human.as_deref(), Some("eric"));
+}
+
+/// A message carrying `file` (`photo`, `voice` or `document` JSON) sent as
+/// a reply to the bot's message `to`.
+fn file_reply(fake: &Fake, id: i64, to: i64, file: &Value) {
+    let mut message = json!({
+        "message_id": id,
+        "chat": { "id": OWNER, "type": "private" },
+        "from": { "id": OWNER, "is_bot": false },
+        "reply_to_message": {
+            "message_id": to,
+            "chat": { "id": OWNER, "type": "private" },
+            "from": { "id": 4242, "is_bot": true },
+        },
+    });
+    for (key, value) in file.as_object().unwrap() {
+        message[key] = value.clone();
+    }
+    fake.push(json!({ "message": message }));
+}
+
+#[test]
+fn photos_files_and_voice_messages_reach_hub_threads() {
+    let fake = Fake::default();
+    let base = serve(&fake);
+    let fixture = fixture(&base, None, "unrestricted");
+    std::fs::write(
+        fixture.vault.join(".vulcan/config.toml"),
+        "[bot]\nhub_transcription = true\n\n[hub]\nenabled = true\n\n\
+         [hub.humans.eric]\ndelivery = [\"telegram\"]\n\n[hub.humans.bob]\n",
+    )
+    .unwrap();
+    std::env::set_var("TEST_HUB_TRANSCRIPTION_KEY", "transcription-key");
+    fixture
+        .registry
+        .set_transcription(
+            crate::registry::DaemonTranscriptionConfig {
+                base_url: format!("{base}/v1"),
+                model: "whisper-1".to_string(),
+                api_key_env: Some("TEST_HUB_TRANSCRIPTION_KEY".to_string()),
+                language: None,
+            },
+            false,
+        )
+        .unwrap();
+    let mut user = fixture.config.users[0].clone();
+    user.hub_human = Some("eric".to_string());
+    fixture.registry.set_bot_user(user, false).unwrap();
+    let paths = VaultPaths::new(&fixture.vault);
+    let hub = || vulcan_app::hub::Hub::open(&paths, &load_vault_config(&paths).config.hub).unwrap();
+    let bob = vulcan_app::hub::HubCaller::human("bob");
+
+    let (stop, handle) = start(&fixture);
+    fake.wait_for("getUpdates", 2);
+    std::thread::sleep(Duration::from_millis(500));
+    let asked = hub()
+        .post(
+            &bob,
+            &vulcan_app::hub::PostRequest {
+                to: Some("human:eric".parse().unwrap()),
+                body: "Show me the error.".to_string(),
+                expects_reply: true,
+                ..vulcan_app::hub::PostRequest::default()
+            },
+            jiff::Timestamp::now(),
+        )
+        .unwrap();
+    fake.wait_for("sendMessage", 1);
+    let posts = || {
+        hub()
+            .thread(&bob, &asked.thread.id, None, 10, jiff::Timestamp::now())
+            .unwrap()
+            .posts
+    };
+
+    // A photo goes to the blob store and into the thread, with a reaction.
+    file_reply(
+        &fake,
+        10,
+        sent_id(0),
+        &json!({ "photo": [{ "file_id": "shot", "file_size": 12 }], "caption": "This one." }),
+    );
+    let reactions = fake.wait_for("setMessageReaction", 1);
+    assert_eq!(reactions[0]["message_id"], 10);
+    let photo = posts().last().unwrap().clone();
+    assert_eq!(photo.body, "This one.");
+    assert_eq!(photo.reply_to.as_deref(), Some(asked.post.id.as_str()));
+    assert_eq!(photo.attachments[0].media_type, "image/jpeg");
+    assert_eq!(photo.sender.human.as_deref(), Some("eric"));
+
+    // A file over the hub's limit is refused before it is downloaded.
+    file_reply(
+        &fake,
+        11,
+        sent_id(0),
+        &json!({ "document": { "file_id": "big", "file_name": "dump.bin", "file_size": 5_000_000 } }),
+    );
+    let sent = fake.wait_for("sendMessage", 2);
+    assert!(
+        sent[1]["text"].as_str().unwrap().contains("at most 4 MB"),
+        "{}",
+        sent[1]
+    );
+
+    // A voice message is transcribed and waits for Post.
+    file_reply(
+        &fake,
+        12,
+        sent_id(0),
+        &json!({ "voice": { "file_id": "memo", "file_size": 10 } }),
+    );
+    let sent = fake.wait_for("sendMessage", 3);
+    let shown = sent[2]["text"].as_str().unwrap();
+    assert!(shown.contains("Buy milk"), "{shown}");
+    assert_eq!(posts().len(), 2, "nothing is posted before Post");
+    fake.press(OWNER, &button(&sent[2], "Post"));
+    fake.wait_for("setMessageReaction", 2);
+    let voice = posts().last().unwrap().clone();
+    assert_eq!(voice.body, "🎙 (transcribed) Buy milk and eggs.");
+    // The recording is attached (the fake serves the photo's bytes, so the
+    // content-addressed store hands back the same blob).
+    assert_eq!(voice.attachments.len(), 1);
+    stop.cancel();
+    handle.join().unwrap().unwrap();
 }

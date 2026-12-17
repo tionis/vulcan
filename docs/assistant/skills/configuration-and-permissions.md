@@ -1,7 +1,7 @@
 ---
 name: configuration-and-permissions
 description: Configure Vulcan safely, manage device-local wiki registrations and groups, inspect settings, manage permission profiles, schedule vault jobs, and understand trust boundaries. Use when the user asks about registered vaults, daemon.toml, setting up a device (`daemon plan`/`apply`), config, permissions, profiles, access control, sandboxing, trust, scheduled or recurring jobs, the Telegram chat bot, setup, or why a command/tool is denied.
-version: 54
+version: 55
 tools:
   - config_get
   - config_get
@@ -103,7 +103,8 @@ permission profiles, or diagnoses permission and trust failures.
     Remove access with `remove-bot-user <id>` or `clear-telegram-bot`. Per-vault capture targets
     live in shared `[bot]` config (`default_capture = "inbox" | "daily"`,
     `task_target = "tasknotes" | "inline"`, `attachment_folder` for photos and files sent to the
-    bot). `docs/guide/chat-bot.md` is the user-facing setup guide, including a narrow
+    bot, `hub_transcription = true` to transcribe voice messages people send into hub threads,
+    which sends them to the device's transcription service, so confirm with the user). `docs/guide/chat-bot.md` is the user-facing setup guide, including a narrow
     `bot-capture` profile example.
 
 ## Guardrails

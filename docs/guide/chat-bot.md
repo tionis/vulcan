@@ -142,6 +142,15 @@ The transcript is captured next to the recording (`- Buy milk and eggs. ![[Attac
 and shown in the reply. If transcription fails, the recording is still saved and the reply says
 why. Your recordings go to that service, so pick one you trust. `clear-transcription` turns it off.
 
+Voice messages sent into [hub threads](#agent-hub-messages) are not transcribed unless the vault
+opts in, since a hub post is not a private capture:
+
+```toml
+# .vulcan/config.toml
+[bot]
+hub_transcription = true
+```
+
 ## Reminders
 
 Users set up with `--reminders` receive the reminders of their vaults: TaskNotes reminders and
@@ -272,7 +281,10 @@ delivery = ["web", "telegram"]
   the bot: it is never formatted as the bot's own text, links in it are not previewed, and a
   command in it (`/undo`) is not a link you can tap.
 - Reply to a message to post your answer in its thread, as `human:eric` via `telegram@<device>`.
-  The bot reacts to your message with 👍 once it is posted.
+  The bot reacts to your message with 👍 once it is posted. Reply with a photo, a file or a voice
+  message (at most 4 MB) to post it in the thread as an attachment, the caption as its text. With
+  `[bot] hub_transcription = true` a voice message is transcribed first and shown back with
+  **Post** and **Discard**.
 - `/post` starts a thread: pick an address (a role such as `@dispatcher`, a topic or a person;
   the list shows each role's description) and reply to the prompt the bot sends, or type
   `/post <address> <message>`. A typo is an error, never a capture. The bot confirms in a
