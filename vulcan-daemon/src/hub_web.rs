@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use base64::prelude::{Engine as _, BASE64_URL_SAFE_NO_PAD};
 
+use vulcan_app::hub::markdown::{body_html, encode_path, LinkPolicy};
 use vulcan_app::hub::{handle_hub_api, HubApiRequest, HubApiResponse};
 use vulcan_app::request_log::LocalRequestLog;
 use vulcan_core::VaultPaths;
@@ -590,6 +591,8 @@ fn hub_web_api<C: McpRequestCore>(
         };
         let response = handle_hub_api(&paths, &caller, log.as_ref(), &api_request);
         let mut body = response.body;
+        // The web app shows post bodies as sanitized Markdown.
+        with_body_html(context, request, vault.as_deref(), &mut body);
         if path == "webhooks" {
             if let Some(state) = vulcan_core::vulcan_user_state_dir() {
                 with_doorbell_statuses(&mut body, &crate::hub_delivery::doorbell_statuses(&state));
@@ -628,6 +631,69 @@ fn hub_web_api<C: McpRequestCore>(
     match core.hub_api(session.as_deref(), &api_request) {
         Some(response) => api_response(response),
         None => json_error(404, "not_found", "this connection has no hub API"),
+    }
+}
+
+/// The listener's own origin: its public URL's, else the request's host
+/// on loopback.
+fn own_origin<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    request: &McpHttpRequest,
+) -> Option<String> {
+    public_url(context).and_then(origin_of).or_else(|| {
+        request
+            .headers
+            .get("host")
+            .map(|host| format!("http://{}", host.to_ascii_lowercase()))
+    })
+}
+
+/// [`add_body_html`] for the web app of `vault` on this listener.
+fn with_body_html<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    request: &McpHttpRequest,
+    vault: Option<&str>,
+    body: &mut serde_json::Value,
+) {
+    let vault = vault.unwrap_or(crate::web_app_api::SINGLE_VAULT_ID);
+    let own_origin = own_origin(context, request);
+    let app_path = crate::web_app::app_base(&context.endpoint);
+    let policy = LinkPolicy {
+        own_origin: own_origin.as_deref(),
+        app_path: Some(&app_path),
+    };
+    add_body_html(body, &policy, vault);
+}
+
+/// Adds `body_html`, the body as sanitized HTML, to every post in a hub
+/// API result (`docs/specs/hub-attention.md` §7.3). Wikilinks become app
+/// links relative to the app's base (`<vault>/n/<note>`); nothing an agent
+/// writes becomes markup that acts.
+fn add_body_html(value: &mut serde_json::Value, policy: &LinkPolicy<'_>, vault: &str) {
+    match value {
+        serde_json::Value::Object(object) => {
+            let is_post = object.get("id").is_some_and(serde_json::Value::is_string)
+                && object
+                    .get("sender")
+                    .is_some_and(serde_json::Value::is_object);
+            if is_post {
+                if let Some(body) = object.get("body").and_then(serde_json::Value::as_str) {
+                    let html = body_html(body, policy, &|note| {
+                        Some(format!("{}/n/{}", encode_path(vault), encode_path(note)))
+                    });
+                    object.insert("body_html".into(), html.into());
+                }
+            }
+            for child in object.values_mut() {
+                add_body_html(child, policy, vault);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                add_body_html(item, policy, vault);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -808,6 +874,34 @@ fn web_grant_action<C: McpRequestCore>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_posts_carry_sanitized_html_bodies() {
+        let mut body = serde_json::json!({
+            "thread": {"id": "t1", "title": "T"},
+            "posts": [{
+                "id": "p1", "sender": {"grant": "a"},
+                "body": "**Hi** <img src=x onerror=alert(1)> [[Plan]] [x](https://hub.example/mcp/oauth/authorize)"
+            }],
+            "question": {"id": "p2", "sender": {"grant": "a"}, "body": "[app](https://hub.example/mcp/app/v/n/A)"},
+        });
+        let policy = LinkPolicy {
+            own_origin: Some("https://hub.example"),
+            app_path: Some("/mcp/app/"),
+        };
+        add_body_html(&mut body, &policy, "my vault");
+        let html = body["posts"][0]["body_html"].as_str().unwrap();
+        assert!(html.contains("<strong>Hi</strong>"), "{html}");
+        assert!(html.contains("&lt;img"), "{html}");
+        assert!(!html.contains("<img"), "{html}");
+        assert!(html.contains(r#"href="my%20vault/n/Plan""#), "{html}");
+        assert!(!html.contains("oauth"), "{html}");
+        assert!(body["question"]["body_html"]
+            .as_str()
+            .unwrap()
+            .contains(r#"href="https://hub.example/mcp/app/v/n/A""#));
+        assert!(body["thread"].get("body_html").is_none());
+    }
 
     #[test]
     fn webhooks_carry_their_doorbell_status() {

@@ -281,7 +281,9 @@ People declared with an IndieAuth `me` sign in to the web app at `<endpoint>/app
 listener with IndieAuth (`<endpoint>/hub` leads there). Its **Hub** section has the inbox
 (unread threads with the question waiting on you, and subscribed vault changes), open
 questions, threads (read, reply with send-after, resolve, reopen, start one to any address you
-may post to), scheduled posts and subscriptions, all updated live as posts arrive; operators also see the request log and connection grants, and rename or revoke a
+may post to), scheduled posts and subscriptions, all updated live as posts arrive. Post bodies
+show as formatted Markdown: links show their host and open in a new tab, `[[wikilinks]]` open the
+note in the app, and raw HTML and images in a post are shown as text, never loaded or run; operators also see the request log and connection grants, and rename or revoke a
 connection there (a leaked service token is cut off at once), and list agent webhooks with how
 their doorbells went (last ring, last failure and why). The app is a client of
 a JSON API under `<endpoint>/hub/api/` that programs may call with the listener's bearer tokens

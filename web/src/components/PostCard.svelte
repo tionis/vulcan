@@ -21,8 +21,14 @@
     <span class="muted">{post.kind}{post.expects_reply ? " · expects a reply" : ""}{post.priority !== "normal" ? ` · ${post.priority}` : ""}</span>
     <time class="muted" datetime={post.time}>{when(post.time)}</time>
   </header>
-  <!-- An agent's text is shown as text, never as markup. -->
-  <p class="body">{post.body}</p>
+  {#if post.body_html !== undefined}
+    <!-- Rendered and sanitized by the server: raw HTML is shown as text, images are never
+         loaded, and only http(s) links and app links are kept, so nothing an agent writes acts. -->
+    <div class="body markdown">{@html post.body_html}</div>
+  {:else}
+    <!-- Without the server's rendering, an agent's text is shown as text, never as markup. -->
+    <p class="body">{post.body}</p>
+  {/if}
   {#if post.attachments?.length}
     <ul class="files">
       {#each post.attachments as file (file.sha256)}
@@ -75,6 +81,31 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     margin: 6px 0 0;
+  }
+  .markdown {
+    white-space: normal;
+  }
+  .markdown :global(p) {
+    margin: 0 0 0.5em;
+  }
+  .markdown :global(:is(h1, h2, h3, h4, h5, h6)) {
+    font-size: 1em;
+    margin: 0.5em 0 0.25em;
+  }
+  .markdown :global(pre) {
+    overflow-x: auto;
+    white-space: pre;
+  }
+  .markdown :global(table) {
+    border-collapse: collapse;
+  }
+  .markdown :global(:is(td, th)) {
+    border: 1px solid var(--line);
+    padding: 2px 6px;
+  }
+  .markdown :global(.link-host) {
+    color: var(--muted);
+    font-size: 0.85em;
   }
   .choices {
     display: flex;

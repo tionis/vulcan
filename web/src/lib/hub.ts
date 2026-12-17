@@ -24,6 +24,8 @@ export interface Post {
   sender: Sender;
   kind: string;
   body: string;
+  /** The body as sanitized HTML, rendered by the server for the web app. */
+  body_html?: string;
   expects_reply?: boolean;
   priority: string;
   reply_to?: string;
