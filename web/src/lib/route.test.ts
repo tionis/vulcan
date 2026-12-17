@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseRoute, routePath, type Route } from "./route";
+import { parseRoute, parseSite, routePath, type Route } from "./route";
 
 describe("routes", () => {
   it("parses every view", () => {
@@ -52,5 +52,26 @@ describe("routes", () => {
       const [path, search] = routePath(route).split("?");
       expect(parseRoute(path ?? "", search ? `?${search}` : "")).toEqual(route);
     }
+  });
+
+  it("keeps the site in the query, out of the vault path", () => {
+    expect(parseSite("")).toBeNull();
+    expect(parseSite("?site=")).toBeNull();
+    expect(parseSite("?q=x&site=wiki")).toBe("wiki");
+    expect(routePath({ view: "note", vault: "v", path: "wiki/A b.md" }, "wiki")).toBe(
+      "v/n/wiki/A%20b.md?site=wiki",
+    );
+    expect(routePath({ view: "search", vault: "v", query: "x" }, "my site")).toBe(
+      "v/search?q=x&site=my+site",
+    );
+    expect(routePath({ view: "note", vault: "v", path: "a.md" }, null)).toBe("v/n/a.md");
+    // The hub and the vault list have no site.
+    expect(routePath({ view: "hub", vault: "v", section: "inbox", id: null }, "wiki")).toBe(
+      "v/hub/inbox",
+    );
+    expect(routePath({ view: "home", vault: null }, "wiki")).toBe("");
+    const [path, search] = routePath({ view: "search", vault: "v", query: "a&b" }, "wiki").split("?");
+    expect(parseRoute(path ?? "", `?${search}`)).toEqual({ view: "search", vault: "v", query: "a&b" });
+    expect(parseSite(`?${search}`)).toBe("wiki");
   });
 });

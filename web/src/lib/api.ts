@@ -1,6 +1,7 @@
 // The wiki API (`<endpoint>/app/api/…`, docs/specs/web-app.md §8).
 
 import type { GraphData } from "./graph";
+import type { SiteInfo } from "./sites";
 
 export interface VaultAccess {
   id: string;
@@ -9,6 +10,10 @@ export interface VaultAccess {
   operator?: boolean;
   /** Set when this person's profile cannot be used here. */
   error?: { code: string; message: string } | null;
+  /** The vault's sites, `all` first. */
+  sites?: SiteInfo[];
+  /** The site the app opens. */
+  default_site?: string;
 }
 
 export interface Me {
@@ -61,6 +66,10 @@ export interface NoteInfo {
 
 export interface NoteView {
   path: string;
+  /** The site it was read through. */
+  site?: string;
+  /** Readable, but not one of the site's pages. */
+  outside?: boolean;
   html: string;
   frontmatter: Record<string, unknown> | null;
   content_hash: string;
@@ -73,6 +82,7 @@ export interface NoteView {
 
 export interface NotePreview {
   path: string;
+  outside?: boolean;
   heading: string | null;
   html: string;
   truncated: boolean;
@@ -203,38 +213,52 @@ async function get<T>(route: string, params?: Record<string, string>): Promise<T
   return body as T;
 }
 
+/** The `site` parameter: every wiki read takes the site it is scoped to. */
+const scoped = (site: string, params: Record<string, string> = {}): Record<string, string> => ({
+  ...params,
+  site,
+});
+
 export const api = {
   me: () => get<Me>("me"),
-  notes: (vault: string) =>
-    get<{ notes: NoteIdentity[] }>(`${segment(vault)}/notes`).then((body) => body.notes),
-  note: (vault: string, path: string) => get<NoteView>(`${segment(vault)}/note`, { path }),
-  preview: (vault: string, path: string, heading: string | null) =>
-    get<NotePreview>(`${segment(vault)}/preview`, { path, ...(heading ? { heading } : {}) }),
+  notes: (vault: string, site: string) =>
+    get<{ notes: NoteIdentity[]; site: SiteInfo }>(`${segment(vault)}/notes`, scoped(site)),
+  note: (vault: string, site: string, path: string) =>
+    get<NoteView>(`${segment(vault)}/note`, scoped(site, { path })),
+  preview: (vault: string, site: string, path: string, heading: string | null) =>
+    get<NotePreview>(
+      `${segment(vault)}/preview`,
+      scoped(site, { path, ...(heading ? { heading } : {}) }),
+    ),
   history: (vault: string, path: string) =>
     get<NoteHistory>(`${segment(vault)}/history`, { path }),
-  graph: (vault: string, around?: string, depth?: number) =>
-    get<GraphData>(`${segment(vault)}/graph`, {
-      ...(around ? { around } : {}),
-      ...(depth ? { depth: String(depth) } : {}),
-    }),
-  search: (vault: string, query: string, cursor?: string) =>
-    get<SearchPage>(`${segment(vault)}/search`, {
-      q: query,
-      limit: "30",
-      ...(cursor ? { cursor } : {}),
-    }),
-  tags: (vault: string) =>
-    get<{ tags: TagCount[] }>(`${segment(vault)}/tags`).then((body) => body.tags),
-  properties: (vault: string) =>
-    get<{ properties: PropertyKey[] }>(`${segment(vault)}/properties`).then(
+  graph: (vault: string, site: string, around?: string, depth?: number) =>
+    get<GraphData>(
+      `${segment(vault)}/graph`,
+      scoped(site, {
+        ...(around ? { around } : {}),
+        ...(depth ? { depth: String(depth) } : {}),
+      }),
+    ),
+  search: (vault: string, site: string, query: string, cursor?: string) =>
+    get<SearchPage>(
+      `${segment(vault)}/search`,
+      scoped(site, { q: query, limit: "30", ...(cursor ? { cursor } : {}) }),
+    ),
+  tags: (vault: string, site: string) =>
+    get<{ tags: TagCount[] }>(`${segment(vault)}/tags`, scoped(site)).then((body) => body.tags),
+  properties: (vault: string, site: string) =>
+    get<{ properties: PropertyKey[] }>(`${segment(vault)}/properties`, scoped(site)).then(
       (body) => body.properties,
     ),
-  propertyValues: (vault: string, key: string) =>
-    get<{ key: string; values: PropertyValue[] }>(`${segment(vault)}/properties`, { key }).then(
-      (body) => body.values,
-    ),
-  tagNotes: (vault: string, tag: string) =>
+  propertyValues: (vault: string, site: string, key: string) =>
+    get<{ key: string; values: PropertyValue[] }>(
+      `${segment(vault)}/properties`,
+      scoped(site, { key }),
+    ).then((body) => body.values),
+  tagNotes: (vault: string, site: string, tag: string) =>
     get<{ notes: NoteIdentity[] }>(
       `${segment(vault)}/tags/${tag.split("/").map(segment).join("/")}`,
+      scoped(site),
     ).then((body) => body.notes),
 };

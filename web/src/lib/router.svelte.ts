@@ -1,5 +1,6 @@
-// The current route, kept in step with the address bar.
-import { parseRoute, routePath, type Route } from "./route";
+// The current route and site, kept in step with the address bar.
+import { parseRoute, parseSite, routePath, type Route } from "./route";
+import { withSite } from "./sites";
 
 const base = new URL(document.baseURI);
 
@@ -10,27 +11,36 @@ function current(): Route {
   return parseRoute(below, location.search);
 }
 
-export const router = $state({ route: current() });
+/** `route`, and the site the address names (`null`: the vault's default). */
+export const router = $state({ route: current(), site: parseSite(location.search) });
 
-/** Shows `route`, adding a history entry unless `replace`. */
-export function go(route: Route, replace = false): void {
-  const target = new URL(routePath(route), base);
-  if (replace) history.replaceState(null, "", target);
-  else history.pushState(null, "", target);
+function update(): void {
   router.route = current();
+  router.site = parseSite(location.search);
 }
 
-/** The address of `route`, for links. */
-export function href(route: Route): string {
-  const url = new URL(routePath(route), base);
+/**
+ * Shows `route` in `site` (the current one unless given), adding a history
+ * entry unless `replace`.
+ */
+export function go(route: Route, replace = false, site: string | null = router.site): void {
+  const target = new URL(routePath(route, site), base);
+  if (replace) history.replaceState(null, "", target);
+  else history.pushState(null, "", target);
+  update();
+}
+
+/** The address of `route` in `site` (the current one unless given), for links. */
+export function href(route: Route, site: string | null = router.site): string {
+  const url = new URL(routePath(route, site), base);
   return url.pathname + url.search;
 }
 
-window.addEventListener("popstate", () => {
-  router.route = current();
-});
+window.addEventListener("popstate", update);
 
 // Same-origin links below the base are handled here instead of reloading.
+// Links in rendered notes are vault paths without a site: they keep the
+// current one.
 document.addEventListener("click", (event) => {
   if (event.defaultPrevented || event.button !== 0) return;
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -39,6 +49,6 @@ document.addEventListener("click", (event) => {
   const url = new URL(anchor.href, location.href);
   if (url.origin !== location.origin || !url.pathname.startsWith(base.pathname)) return;
   event.preventDefault();
-  history.pushState(null, "", url);
-  router.route = current();
+  history.pushState(null, "", withSite(url, base, router.site));
+  update();
 });

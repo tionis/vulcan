@@ -14,13 +14,14 @@
   $effect(() => {
     void vault.changes; // properties follow edits
     const selected = key;
+    const site = vault.site.name;
     error = null;
     const loading =
       selected === null
-        ? api.properties(vaultId).then((loaded) => {
+        ? api.properties(vaultId, site).then((loaded) => {
             if (key === null) keys = loaded;
           })
-        : api.propertyValues(vaultId, selected).then((loaded) => {
+        : api.propertyValues(vaultId, site, selected).then((loaded) => {
             if (key === selected) values = loaded;
           });
     loading.catch((caught: unknown) => {

@@ -15,13 +15,14 @@
   $effect(() => {
     void vault.changes; // tags follow edits
     const selected = tag;
+    const site = vault.site.name;
     error = null;
     const loading =
       selected === null
-        ? api.tags(vaultId).then((loaded) => {
+        ? api.tags(vaultId, site).then((loaded) => {
             tags = loaded;
           })
-        : api.tagNotes(vaultId, selected).then((loaded) => {
+        : api.tagNotes(vaultId, site, selected).then((loaded) => {
             notes = loaded;
           });
     loading.catch((caught: unknown) => {

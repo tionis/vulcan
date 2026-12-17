@@ -5,8 +5,9 @@
   import type { GraphData } from "../lib/graph";
   import { touches } from "../lib/live";
   import { go, href } from "../lib/router.svelte";
-  import { vault } from "../lib/store.svelte";
-  import { ancestors, noteTitle } from "../lib/tree";
+  import { session, vault } from "../lib/store.svelte";
+  import { noteTitle } from "../lib/tree";
+  import { ALL_SITE, crumbs, siteParam, visibleProperties } from "../lib/sites";
   import LinkPreview from "../components/LinkPreview.svelte";
   import GraphCanvas from "../components/GraphCanvas.svelte";
 
@@ -22,6 +23,7 @@
   let seen = 0;
 
   async function load(target: string, keep: boolean): Promise<void> {
+    const site = vault.site.name;
     if (!keep) {
       note = null;
       error = null;
@@ -35,14 +37,14 @@
       () => {},
     );
     // The local graph is a side panel: without it the note still shows.
-    api.graph(vaultId, target, 1).then(
+    api.graph(vaultId, site, target, 1).then(
       (loaded) => {
         if (target === path) local = loaded;
       },
       () => {},
     );
     try {
-      const loaded = await api.note(vaultId, target);
+      const loaded = await api.note(vaultId, site, target);
       if (target !== path) return;
       note = loaded;
       error = null;
@@ -56,6 +58,7 @@
   }
 
   $effect(() => {
+    void vault.site.name; // a new site reads the note again
     void load(path, false);
     gone = false;
     seen = untrack(() => vault.changes);
@@ -79,7 +82,19 @@
   });
 
   const properties = $derived(
-    note?.frontmatter ? Object.entries(note.frontmatter).filter(([key]) => key !== "position") : [],
+    note?.frontmatter
+      ? visibleProperties(
+          Object.entries(note.frontmatter).filter(([key]) => key !== "position"),
+          vault.site.properties,
+        )
+      : [],
+  );
+  const defaultSite = $derived(
+    session.me?.vaults.find((each) => each.id === vaultId)?.default_site,
+  );
+  // "Open in All notes": the same note under the implicit site `all`.
+  const allNotesHref = $derived(
+    href({ view: "note", vault: vaultId, path }, siteParam(ALL_SITE, defaultSite)),
   );
   const backlinks = $derived(
     note ? [...new Map(note.backlinks.map((link) => [link.source_path, link])).values()] : [],
@@ -127,10 +142,15 @@
   <div class="page" bind:this={page}>
     <div class="main">
       <nav class="crumbs" aria-label="Folders">
-        {#each ancestors(note.path) as folder (folder)}
-          <span>{folder.slice(folder.lastIndexOf("/") + 1)}</span><span class="sep">/</span>
+        {#each crumbs(note.path, note.outside ? "" : vault.site.root) as folder (folder.path)}
+          <span title={folder.path}>{folder.label}</span><span class="sep">/</span>
         {/each}
       </nav>
+      {#if note.outside}
+        <p class="banner outside">
+          Outside <em>{vault.site.title}</em>: <a href={allNotesHref}>open in All notes</a>
+        </p>
+      {/if}
       {#if gone}
         <p class="banner">This note was deleted or moved. What you see is its last version.</p>
       {/if}

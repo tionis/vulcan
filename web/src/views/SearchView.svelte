@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api, type SearchHit } from "../lib/api";
   import { go, href } from "../lib/router.svelte";
+  import { vault } from "../lib/store.svelte";
   import { noteTitle } from "../lib/tree";
 
   let { vaultId, query }: { vaultId: string; query: string } = $props();
@@ -24,7 +25,12 @@
     }
     searching = true;
     try {
-      const page = await api.search(vaultId, target, more ? (cursor ?? undefined) : undefined);
+      const page = await api.search(
+        vaultId,
+        vault.site.name,
+        target,
+        more ? (cursor ?? undefined) : undefined,
+      );
       if (target !== asked) return;
       hits = more ? [...hits, ...page.hits] : page.hits;
       cursor = page.page.has_more ? (page.page.next_cursor ?? null) : null;
@@ -37,6 +43,7 @@
   }
 
   $effect(() => {
+    void vault.site.name; // a new site searches again
     text = query;
     void run(query, false);
   });

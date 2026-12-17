@@ -15,7 +15,7 @@
   $effect(() => {
     void vault.changes; // the graph follows edits
     const id = vaultId;
-    api.graph(id).then(
+    api.graph(id, vault.site.name).then(
       (loaded) => {
         if (id !== vaultId) return;
         graph = loaded;

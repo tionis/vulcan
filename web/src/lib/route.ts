@@ -51,11 +51,33 @@ export function parseRoute(path: string, search = ""): Route {
   }
 }
 
+/**
+ * The site a route shows (`?site=`), or `null` for the vault's default site
+ * (docs/specs/wiki-shell.md §2.4). A site scopes navigation only: note
+ * routes keep vault paths whatever the site.
+ */
+export function parseSite(search = ""): string | null {
+  const site = new URLSearchParams(search).get("site");
+  return site === null || site === "" ? null : site;
+}
+
 const encode = (path: string): string =>
   path.split("/").map((segment) => encodeURIComponent(segment)).join("/");
 
-/** The path below the base that shows `route`. */
-export function routePath(route: Route): string {
+/**
+ * The path below the base that shows `route` in `site` (`null`: the
+ * vault's default, left out of the address). The hub and the vault list
+ * have no site.
+ */
+export function routePath(route: Route, site: string | null = null): string {
+  const path = basePath(route);
+  if (site === null || route.view === "hub" || route.view === "missing" || route.vault === null) {
+    return path;
+  }
+  return `${path}${path.includes("?") ? "&" : "?"}${new URLSearchParams({ site })}`;
+}
+
+function basePath(route: Route): string {
   switch (route.view) {
     case "home":
       return route.vault === null ? "" : `${encodeURIComponent(route.vault)}/`;

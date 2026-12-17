@@ -19,15 +19,21 @@ export interface TreeNote {
 const byName = <T extends { name: string }>(left: T, right: T): number =>
   left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: "base" });
 
-/** Folders and notes, each level sorted by name, folders first. */
-export function buildTree(notes: readonly NoteIdentity[]): TreeFolder {
-  const root: TreeFolder = { name: "", path: "", folders: [], notes: [] };
-  const folders = new Map<string, TreeFolder>([["", root]]);
+/**
+ * Folders and notes, each level sorted by name, folders first. With a site
+ * `root`, the tree starts there: notes under it are shown without it (paths
+ * stay vault paths), anything else from the vault's top.
+ */
+export function buildTree(notes: readonly NoteIdentity[], siteRoot = ""): TreeFolder {
+  const root: TreeFolder = { name: "", path: siteRoot, folders: [], notes: [] };
+  const folders = new Map<string, TreeFolder>([[siteRoot, root]]);
   const folder = (path: string): TreeFolder => {
     const known = folders.get(path);
     if (known) return known;
     const cut = path.lastIndexOf("/");
-    const parent = folder(cut < 0 ? "" : path.slice(0, cut));
+    const parentPath = cut < 0 ? "" : path.slice(0, cut);
+    // A folder above the root (a note outside it) hangs off the top.
+    const parent = folder(parentPath === "" && siteRoot !== "" ? siteRoot : parentPath);
     const created: TreeFolder = {
       name: cut < 0 ? path : path.slice(cut + 1),
       path,
@@ -40,7 +46,8 @@ export function buildTree(notes: readonly NoteIdentity[]): TreeFolder {
   };
   for (const note of notes) {
     const cut = note.path.lastIndexOf("/");
-    folder(cut < 0 ? "" : note.path.slice(0, cut)).notes.push({
+    const parent = cut < 0 ? "" : note.path.slice(0, cut);
+    folder(parent === "" && siteRoot !== "" ? siteRoot : parent).notes.push({
       name: noteTitle(note.path),
       path: note.path,
     });
@@ -62,13 +69,4 @@ export function noteTitle(path: string): string {
 export function ancestors(path: string): string[] {
   const parts = path.split("/").slice(0, -1);
   return parts.map((_, index) => parts.slice(0, index + 1).join("/"));
-}
-
-/** The note a vault opens on: a root `Home`, `index` or `README`, if any. */
-export function homeNote(notes: readonly NoteIdentity[]): string | null {
-  for (const name of ["home.md", "index.md", "readme.md"]) {
-    const found = notes.find((note) => note.path.toLowerCase() === name);
-    if (found) return found.path;
-  }
-  return null;
 }

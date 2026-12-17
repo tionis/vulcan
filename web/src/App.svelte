@@ -4,7 +4,8 @@
   import { go, href, router } from "./lib/router.svelte";
   import { loadSession, openVault, session, vault } from "./lib/store.svelte";
   import { applyTheme, nextTheme, storedTheme, type Theme } from "./lib/theme";
-  import { ancestors, buildTree, homeNote } from "./lib/tree";
+  import { ancestors, buildTree } from "./lib/tree";
+  import { currentSite, siteParam } from "./lib/sites";
   import { syncLabel } from "./lib/live";
   import Tree from "./components/Tree.svelte";
   import NoteView from "./views/NoteView.svelte";
@@ -40,13 +41,17 @@
       : (usable[0]?.id ?? null),
   );
   const access = $derived(usable.find((each) => each.id === vaultId) ?? null);
-  const tree = $derived(vault.notes ? buildTree(vault.notes) : null);
+  const sites = $derived(access?.sites ?? []);
+  const site = $derived(currentSite(sites, access?.default_site, router.site));
+  const tree = $derived(vault.notes ? buildTree(vault.notes, vault.site.root) : null);
+  // The note the site opens on, as the server found it among its pages.
+  const homePath = $derived(vault.site.home);
   const shownNote = $derived(route.view === "note" ? route.path : null);
 
-  // Follow the vault the address names, and name one when it names none.
+  // Follow the vault and site the address names, and name a vault when it names none.
   $effect(() => {
     if (vaultId === null) return;
-    openVault(vaultId);
+    openVault(vaultId, site);
     if (routeVault === null && route.view === "home") go({ view: "home", vault: vaultId }, true);
   });
 
@@ -85,7 +90,13 @@
   }
 
   function switchVault(event: Event): void {
-    go({ view: "home", vault: (event.currentTarget as HTMLSelectElement).value });
+    go({ view: "home", vault: (event.currentTarget as HTMLSelectElement).value }, false, null);
+  }
+
+  function switchSite(event: Event): void {
+    if (vaultId === null) return;
+    const name = (event.currentTarget as HTMLSelectElement).value;
+    go({ view: "home", vault: vaultId }, false, siteParam(name, access?.default_site));
   }
 
   const themeLabel = $derived(theme === "system" ? "Auto" : theme === "light" ? "Light" : "Dark");
@@ -138,6 +149,13 @@
         </select>
       {:else}
         <span class="vault">{vaultId}</span>
+      {/if}
+      {#if sites.length > 1}
+        <select aria-label="Site" value={site.name} onchange={switchSite}>
+          {#each sites as each (each.name)}
+            <option value={each.name}>{each.title}</option>
+          {/each}
+        </select>
       {/if}
       <form class="search" role="search" onsubmit={search}>
         <input
@@ -199,13 +217,12 @@
       {:else if route.view === "graph"}
         <GraphView {vaultId} />
       {:else if route.view === "home"}
-        {@const home = vault.notes ? homeNote(vault.notes) : null}
-        {#if home}
-          {#key `${vaultId}/${home}`}
-            <NoteView {vaultId} path={home} />
+        {#if homePath}
+          {#key `${vaultId}/${homePath}`}
+            <NoteView {vaultId} path={homePath} />
           {/key}
         {:else}
-          <h1>{vaultId}</h1>
+          <h1>{vault.site.name === "all" ? vaultId : vault.site.title}</h1>
           <p class="muted">
             {vault.notes?.length ?? 0} notes. Pick one on the left, search with <kbd>/</kbd>, or
             browse the <a href={href({ view: "tags", vault: vaultId, tag: null })}>tags</a>.

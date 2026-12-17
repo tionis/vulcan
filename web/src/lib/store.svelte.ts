@@ -2,6 +2,7 @@
 // current by its live stream.
 
 import { api, appBase, type Me, type NoteIdentity } from "./api";
+import { ALL_SITE, allSite, type SiteInfo } from "./sites";
 import {
   changeEffect,
   patchNotes,
@@ -32,6 +33,9 @@ export type LiveState = "connecting" | "open" | "closed";
 
 export const vault = $state<{
   id: string | null;
+  /** The site shown: every listing and the live stream are scoped to it. */
+  site: SiteInfo;
+  /** The site's pages the reader may read. */
   notes: NoteIdentity[] | null;
   error: string | null;
   unread: number | null;
@@ -46,6 +50,7 @@ export const vault = $state<{
   lastChange: ChangeEffect | null;
 }>({
   id: null,
+  site: allSite,
   notes: null,
   error: null,
   unread: null,
@@ -58,13 +63,18 @@ export const vault = $state<{
 
 let source: EventSource | null = null;
 
-/** Opens `id`: loads its notes and follows its live stream. */
-export function openVault(id: string): void {
-  if (vault.id === id) return;
+/** Opens `id` through `site`: loads the site's notes and follows its live stream. */
+export function openVault(id: string, site: SiteInfo): void {
+  if (vault.id === id && vault.site.name === site.name) {
+    // Same scope; keep what `me` says about it.
+    vault.site = { ...site, home: vault.site.home ?? site.home };
+    return;
+  }
   source?.close();
   source = null;
   Object.assign(vault, {
     id,
+    site,
     notes: null,
     error: null,
     unread: null,
@@ -74,30 +84,38 @@ export function openVault(id: string): void {
     changes: 0,
     lastChange: null,
   });
-  void loadNotes(id);
-  connect(id);
+  void loadNotes(id, site.name);
+  connect(id, site.name);
 }
 
-async function loadNotes(id: string): Promise<void> {
+/** Whether `id` through `site` is still what the app shows. */
+const showing = (id: string, site: string): boolean => vault.id === id && vault.site.name === site;
+
+async function loadNotes(id: string, site: string): Promise<void> {
   try {
-    const notes = await api.notes(id);
-    if (vault.id === id) {
-      vault.notes = notes;
+    const loaded = await api.notes(id, site);
+    if (showing(id, site)) {
+      vault.notes = loaded.notes;
+      // The server's home is computed over the pages themselves.
+      vault.site = { ...vault.site, ...loaded.site };
       vault.error = null;
     }
   } catch (error) {
-    if (vault.id === id) vault.error = error instanceof Error ? error.message : String(error);
+    if (showing(id, site)) vault.error = error instanceof Error ? error.message : String(error);
   }
 }
 
 const parse = <T>(event: Event): T => JSON.parse((event as MessageEvent<string>).data) as T;
 
-function connect(id: string): void {
-  const url = new URL(`live?vault=${encodeURIComponent(id)}`, appBase());
+function connect(id: string, site: string): void {
+  const url = new URL(
+    `live?${new URLSearchParams({ vault: id, site })}`,
+    appBase(),
+  );
   const events = new EventSource(url, { withCredentials: true });
   source = events;
   vault.live = "connecting";
-  const current = () => source === events && vault.id === id;
+  const current = () => source === events && showing(id, site);
   events.onopen = () => {
     if (current()) vault.live = "open";
   };
@@ -108,6 +126,10 @@ function connect(id: string): void {
     if (!current()) return;
     const effect = changeEffect(parse<VaultChanged>(event));
     if (vault.notes && effect.listChanged) vault.notes = patchNotes(vault.notes, effect);
+    // An edited note may have joined or left a site's selection.
+    if (site !== ALL_SITE && [...effect.modified].some((path) => /\.md$/i.test(path))) {
+      void loadNotes(id, site);
+    }
     vault.lastChange = effect;
     vault.changes += 1;
   });
@@ -124,7 +146,7 @@ function connect(id: string): void {
     if (!current()) return;
     vault.lastChange = null;
     vault.changes += 1;
-    void loadNotes(id);
+    void loadNotes(id, site);
   });
   // The session ended or its profile changed: read again as whoever we are now.
   events.addEventListener("closed", () => {
@@ -134,8 +156,8 @@ function connect(id: string): void {
     setTimeout(() => {
       if (!current()) return;
       void loadSession();
-      void loadNotes(id);
-      connect(id);
+      void loadNotes(id, site);
+      connect(id, site);
     }, 2000);
   });
 }

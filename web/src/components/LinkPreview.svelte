@@ -13,7 +13,7 @@
   const CLOSE_DELAY = 200;
 
   const cache = $derived(
-    new PreviewCache((target) => api.preview(vaultId, target.path, target.heading)),
+    new PreviewCache((target) => api.preview(vaultId, vault.site.name, target.path, target.heading)),
   );
   let shown = $state<{ preview: NotePreview; top: number; left: number; above: boolean } | null>(
     null,
