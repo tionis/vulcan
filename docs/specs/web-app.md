@@ -112,8 +112,12 @@ arrives with co-editing (§6), whose sync protocol is bidirectional and binary.
 - `hub.event`: a hub feed event, as in the push feed (`GET feed`), for the signed-in person;
   its event id is the hub position.
 - `hub.unread`: `{unread}`, first when the stream opens and then when it changes.
-- `sync.status`: the vault's sync state (idle, syncing, error, paused) when it changes (not yet
-  sent).
+- `sync.status`: `{state, phase, detail?}`, the vault's sync state when it changes, first as
+  soon as it is known: `state` is `idle`, `syncing`, `error` or `paused`, `phase` the sync
+  engine's own state (`fetching`, `conflicted`, …), and `detail` what the engine says about it,
+  only for a profile with Git access. It comes from the process's sync host (the daemon's
+  supervisor, or the running daemon or its job ledger for a separate `vulcan mcp`), so a vault
+  Vulcan does not synchronize sends none.
 - `presence` (§6): who has which note open, once co-editing exists.
 - `closed`: `{reason}`, when the session ends or the person's profile changes; the client
   reconnects and so re-reads under the new authority.
@@ -199,12 +203,25 @@ Milestone 1:
   content hash, file facts. Links in the HTML point at app routes (`/app/<vault>/n/<path>`,
   `/app/<vault>/tags/<tag>`, attachments at `app/api/<vault>/files/<path>`); links to notes the
   profile cannot read stay unresolved.
-- `GET app/api/<vault>/preview?path=&heading=`: a short rendered excerpt for hover previews.
+- `GET app/api/<vault>/preview?path=&heading=`: a short rendered excerpt for hover previews:
+  `{path, heading, html, truncated}`, whole blocks of the note (or of the section a heading's
+  text or a link fragment such as `later-on` or `^block` names) up to about 600 characters,
+  rendered with app links like the note.
 - `GET app/api/<vault>/search?q=&mode=&limit=&cursor=`
-- `GET app/api/<vault>/graph?around=&depth=`: the graph schema of `assets/graph.json`.
+- `GET app/api/<vault>/graph?around=&depth=`: the graph schema of `assets/graph.json`
+  (`{nodes: [{id, path, title, url}], edges: [{source, target}]}`, built by the function the site
+  uses, with app URLs) over the readable notes: a note outside the read paths is neither a node
+  nor the end of an edge. With `around`, the notes within `depth` links of it either way (1 by
+  default, at most 3); `around` names the note it resolved to.
 - `GET app/api/<vault>/tags`, `GET app/api/<vault>/tags/<tag>` (its notes),
-  `GET app/api/<vault>/properties?key=`
-- `GET app/api/<vault>/history?path=`
+  `GET app/api/<vault>/properties` (every key with its note count and observed types) and
+  `GET app/api/<vault>/properties?key=` (that key's values, most common first, each with its
+  notes; every list item counts as a value), all counted over the readable notes only.
+- `GET app/api/<vault>/history?path=&limit=`: the commits that changed the note, newest first
+  (`{commit, short, author, committed_at, summary}`, 20 by default and at most 100, without
+  addresses). Empty, with `unavailable` saying why (`not_a_repository`, `git_not_permitted`),
+  when the vault is not in a Git repository or the profile has no Git access, which the MCP
+  `git_log` tool also requires.
 - `GET app/api/<vault>/files/<path>`: an attachment. Raster images, audio, video and PDF are
   served inline with their media type; everything else (HTML, SVG, unknown kinds) is a download
   of `application/octet-stream`, and every file carries `nosniff` and a sandboxing CSP, so no
