@@ -17,7 +17,8 @@ fn vault() -> (tempfile::TempDir, VaultPaths) {
         (
             "Home.md",
             "---\ntags: [dashboard]\n---\n# Home\n\nSee [[Projects/Alpha]], [[Private/Secret]] and \
-             ![[media/pic.png]]. Tagged #index.\n\n## Later\n\nMore.\n",
+             ![[media/pic.png]]. Tagged #index. By name: [[alpha|Alpha by name]].\n\n\
+             ## Later\n\nMore.\n",
         ),
         ("Projects/Alpha.md", "# Alpha\n\nBack to [[Home]].\n"),
         ("Private/Secret.md", "# Secret\n\nAlso [[Home]].\n"),
@@ -75,6 +76,10 @@ fn a_note_comes_rendered_with_app_links_and_its_neighbourhood() {
         "{html}"
     );
     assert!(
+        html.contains(r#"href="/mcp/app/my%20notes/n/Projects/Alpha.md">Alpha by name</a>"#),
+        "a link by name reaches the nested note it resolves to: {html}"
+    );
+    assert!(
         html.contains("/mcp/app/api/my%20notes/files/media/pic.png"),
         "{html}"
     );
@@ -110,6 +115,10 @@ fn a_profile_hides_what_it_may_not_read_everywhere() {
     assert_eq!(home.status, 200, "{}", home.body);
     let html = home.body["html"].as_str().unwrap();
     assert!(!html.contains("/n/Private/Secret.md"), "{html}");
+    assert!(
+        html.contains(r#"<a class="is-unresolved">Private/Secret</a>"#),
+        "an unreadable note is not linked: {html}"
+    );
     let sources = home.body["backlinks"]
         .as_array()
         .unwrap()

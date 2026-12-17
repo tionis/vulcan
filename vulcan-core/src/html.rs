@@ -1,4 +1,5 @@
 use crate::bases::{BasesEvalReport, BasesEvaluatedView, BasesRow};
+use crate::config::LinkResolutionMode;
 use crate::config::{load_vault_config, VaultConfig};
 use crate::dataview_js::{DataviewJsOutput, DataviewJsResult};
 use crate::dql::{DqlDiagnostic, DqlQueryResult, DqlQueryType};
@@ -13,17 +14,19 @@ use crate::parser::{
 use crate::paths::VaultPaths;
 use crate::permissions::PermissionGuard;
 use crate::properties::{load_note_index, load_note_index_with_guard, NoteRecord};
-use crate::resolver::ResolverDocument;
+use crate::resolver::{LinkResolutionProblem, ResolverDocument, ResolverIndex, ResolverLink};
 use crate::tasks::TasksQueryResult;
 use ammonia::Builder as HtmlSanitizer;
 use pulldown_cmark::{
-    html, CowStr, Event as MarkdownEvent, Parser as MarkdownParser, Tag as MarkdownTag,
+    html, CowStr, Event as MarkdownEvent, LinkType, Parser as MarkdownParser, Tag as MarkdownTag,
+    TagEnd as MarkdownTagEnd,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 pub use crate::dynamic_content::{
     DataviewJsRenderPolicy as HtmlDataviewJsPolicy, RenderDiagnostic as HtmlRenderDiagnostic,
@@ -109,6 +112,8 @@ pub struct VaultHtmlRenderer {
     config: VaultConfig,
     note_index: Option<HashMap<String, NoteRecord>>,
     resolver_documents: Option<Vec<ResolverDocument>>,
+    /// Resolves rendered links over the same note universe.
+    note_links: Option<Arc<NoteLinkIndex>>,
     guarded: bool,
     /// Shared by the `DataviewJS` sessions of every note this renders.
     js_universe: crate::DataviewJsUniverse,
@@ -123,6 +128,7 @@ struct HtmlRenderEnvironment<'a> {
     config: &'a VaultConfig,
     note_index: Option<&'a HashMap<String, NoteRecord>>,
     resolver_documents: Option<&'a [ResolverDocument]>,
+    note_links: Option<&'a NoteLinkIndex>,
     link_targets: &'a HtmlLinkTargets,
     dataview_js_policy: HtmlDataviewJsPolicy,
     deterministic: bool,
@@ -149,6 +155,87 @@ struct RenderedMarkdownHtml {
     stripped_raw_html_events: usize,
 }
 
+/// Resolves note links the way the indexer does, so rendered hrefs agree with
+/// the links `vulcan links` reports.
+struct NoteLinkIndex {
+    index: ResolverIndex,
+    paths_by_id: HashMap<String, String>,
+}
+
+impl std::fmt::Debug for NoteLinkIndex {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("NoteLinkIndex")
+            .field("documents", &self.paths_by_id.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// What the vault's resolver makes of a link target.
+enum NoteLinkResolution {
+    Resolved(String),
+    Unresolved,
+    /// Ambiguous, outside the vault, or nothing to resolve against.
+    Unknown,
+}
+
+impl NoteLinkIndex {
+    fn build(documents: &[ResolverDocument]) -> Self {
+        Self {
+            index: ResolverIndex::build(documents),
+            paths_by_id: documents
+                .iter()
+                .map(|document| (document.id.clone(), document.path.clone()))
+                .collect(),
+        }
+    }
+
+    fn resolve(
+        &self,
+        source_path: &str,
+        target: &str,
+        kind: LinkKind,
+        mode: LinkResolutionMode,
+    ) -> NoteLinkResolution {
+        let result = self.index.resolve(
+            &ResolverLink {
+                source_document_id: String::new(),
+                source_path: source_path.to_string(),
+                target_path_candidate: Some(target.to_string()),
+                link_kind: kind,
+            },
+            mode,
+        );
+        match (result.resolved_target_id, result.problem) {
+            (Some(id), _) => self
+                .paths_by_id
+                .get(&id)
+                .cloned()
+                .map_or(NoteLinkResolution::Unknown, NoteLinkResolution::Resolved),
+            (None, Some(LinkResolutionProblem::Unresolved)) => NoteLinkResolution::Unresolved,
+            (None, _) => NoteLinkResolution::Unknown,
+        }
+    }
+}
+
+/// How the renderer resolves links to notes.
+#[derive(Clone, Copy)]
+struct NoteLinkContext<'a> {
+    targets: &'a HtmlLinkTargets,
+    folder_notes: &'a crate::folder_notes::FolderNotesConfig,
+    note_links: Option<&'a NoteLinkIndex>,
+    mode: LinkResolutionMode,
+}
+
+/// What a rendered link's destination becomes.
+enum LinkRewrite {
+    Href(String),
+    /// Leave the destination as written.
+    Keep,
+    /// A wikilink to a note the vault does not have: rendered without href.
+    Unresolved,
+}
+
 impl VaultHtmlRenderer {
     #[must_use]
     pub fn load(paths: &VaultPaths) -> Self {
@@ -166,11 +253,15 @@ impl VaultHtmlRenderer {
         let resolver_documents = note_index
             .as_ref()
             .map(crate::dynamic_content::build_resolver_documents);
+        let note_links = resolver_documents
+            .as_deref()
+            .map(|documents| Arc::new(NoteLinkIndex::build(documents)));
         Self {
             paths: paths.clone(),
             config,
             note_index,
             resolver_documents,
+            note_links,
             guarded: guard.is_some(),
             js_universe: crate::DataviewJsUniverse::new(),
         }
@@ -199,6 +290,7 @@ impl VaultHtmlRenderer {
             config: &self.config,
             note_index: self.note_index.as_ref(),
             resolver_documents: self.resolver_documents.as_deref(),
+            note_links: self.note_links.as_deref(),
             link_targets: options.link_targets.unwrap_or(&empty_targets),
             dataview_js_policy: options.dataview_js_policy,
             deterministic: options.deterministic,
@@ -291,8 +383,12 @@ fn render_html_internal(
         &rendered_markdown,
         source_path,
         full_document,
-        env.link_targets,
-        &env.config.folder_notes,
+        NoteLinkContext {
+            targets: env.link_targets,
+            folder_notes: &env.config.folder_notes,
+            note_links: env.note_links,
+            mode: env.config.link_resolution,
+        },
         env.raw_html_policy,
         env.config.strict_line_breaks,
     );
@@ -1435,8 +1531,7 @@ fn render_markdown_html_with_targets(
     source: &str,
     source_path: Option<&str>,
     full_document: bool,
-    link_targets: &HtmlLinkTargets,
-    folder_notes: &crate::folder_notes::FolderNotesConfig,
+    links: NoteLinkContext<'_>,
     raw_html_policy: HtmlRawHtmlPolicy,
     strict_line_breaks: bool,
 ) -> RenderedMarkdownHtml {
@@ -1448,26 +1543,34 @@ fn render_markdown_html_with_targets(
         fragment_parser_options()
     };
     let mut rendered_html = RenderedMarkdownHtml::default();
+    let link_targets = links.targets;
+    // Links do not nest, so one flag pairs an unresolved link with its end.
+    let mut in_unresolved_link = false;
     let parser = MarkdownParser::new_ext(source, options).map(|event| match event {
         MarkdownEvent::Start(MarkdownTag::Link {
             link_type,
             dest_url,
             title,
             id,
-        }) => MarkdownEvent::Start(MarkdownTag::Link {
-            link_type,
-            dest_url: rewrite_link_destination(
-                source_path,
-                &dest_url,
-                &link_targets.note_hrefs,
-                &link_targets.asset_hrefs,
-                folder_notes,
-            )
-            .map(CowStr::from)
-            .unwrap_or(dest_url),
-            title,
-            id,
-        }),
+        }) => match rewrite_link_destination(source_path, link_type, &dest_url, links) {
+            LinkRewrite::Unresolved => {
+                in_unresolved_link = true;
+                MarkdownEvent::InlineHtml(CowStr::from("<a class=\"is-unresolved\">"))
+            }
+            rewrite => MarkdownEvent::Start(MarkdownTag::Link {
+                link_type,
+                dest_url: match rewrite {
+                    LinkRewrite::Href(href) => CowStr::from(href),
+                    _ => dest_url,
+                },
+                title,
+                id,
+            }),
+        },
+        MarkdownEvent::End(MarkdownTagEnd::Link) if in_unresolved_link => {
+            in_unresolved_link = false;
+            MarkdownEvent::InlineHtml(CowStr::from("</a>"))
+        }
         MarkdownEvent::Start(MarkdownTag::Image {
             link_type,
             dest_url,
@@ -1575,30 +1678,86 @@ fn sanitize_html_fragment(raw: &str) -> String {
 
 fn rewrite_link_destination(
     source_document_path: &str,
+    link_type: LinkType,
     destination: &str,
-    note_targets: &HashMap<String, String>,
-    asset_targets: &HashMap<String, String>,
-    folder_notes: &crate::folder_notes::FolderNotesConfig,
-) -> Option<String> {
+    links: NoteLinkContext<'_>,
+) -> LinkRewrite {
     if !is_safe_render_url(destination) {
-        return Some(String::new());
+        return LinkRewrite::Href(String::new());
     }
     if destination.is_empty() || is_external_href(destination) {
-        return None;
+        return LinkRewrite::Keep;
     }
     let (path_part, fragment) = destination
         .split_once('#')
         .map_or((destination, None), |(path, fragment)| {
             (path, Some(fragment))
         });
-    resolve_note_href(
+    let is_wikilink = matches!(link_type, LinkType::WikiLink { .. });
+    let kind = if is_wikilink {
+        LinkKind::Wikilink
+    } else {
+        LinkKind::Markdown
+    };
+    // The vault's resolver decides first, as it does for the index, so
+    // links by name, alias, or case variant reach their note.
+    let resolution = match links.note_links {
+        Some(note_links) if !path_part.is_empty() => {
+            note_links.resolve(source_document_path, path_part, kind, links.mode)
+        }
+        _ => NoteLinkResolution::Unknown,
+    };
+    if let NoteLinkResolution::Resolved(path) = &resolution {
+        if let Some(href) = resolve_note_href(
+            "",
+            path,
+            fragment,
+            &links.targets.note_hrefs,
+            links.folder_notes,
+        ) {
+            return LinkRewrite::Href(href);
+        }
+    }
+    let href = resolve_note_href(
         source_document_path,
         path_part,
         fragment,
-        note_targets,
-        folder_notes,
+        &links.targets.note_hrefs,
+        links.folder_notes,
     )
-    .or_else(|| resolve_asset_href(source_document_path, path_part, fragment, asset_targets))
+    .or_else(|| {
+        resolve_asset_href(
+            source_document_path,
+            path_part,
+            fragment,
+            &links.targets.asset_hrefs,
+        )
+    });
+    match href {
+        Some(href) => LinkRewrite::Href(href),
+        None if is_wikilink
+            && matches!(resolution, NoteLinkResolution::Unresolved)
+            && looks_like_note_target(path_part) =>
+        {
+            LinkRewrite::Unresolved
+        }
+        None => LinkRewrite::Keep,
+    }
+}
+
+/// Whether a link target names a note rather than an attachment, which the
+/// note resolver does not know.
+fn looks_like_note_target(target: &str) -> bool {
+    Path::new(target)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_none_or(|extension| {
+            extension.eq_ignore_ascii_case("md")
+                || extension.len() > 5
+                || !extension
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric())
+        })
 }
 
 fn rewrite_image_destination(
@@ -2309,6 +2468,84 @@ mod tests {
         );
         assert!(!html.contains("onclick"), "{html}");
         assert!(!html.contains('\u{E000}'), "{html}");
+    }
+
+    /// Wikilinks reach the note the index resolves them to, whatever name
+    /// they use, and links to missing notes render without an href.
+    #[test]
+    fn wikilinks_render_to_the_notes_the_index_resolves() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should exist");
+        fs::create_dir_all(vault_root.join("Sub Folder")).expect("sub folder");
+        fs::create_dir_all(vault_root.join("Journal")).expect("journal folder");
+        fs::write(
+            vault_root.join("Home.md"),
+            "---\naliases: [Start]\n---\n# Home\n",
+        )
+        .expect("home should write");
+        fs::write(vault_root.join("Sub Folder/Deep Note.md"), "# Deep\n").expect("deep note");
+        fs::write(vault_root.join("Café.md"), "# Café\n").expect("cafe note");
+        let source = concat!(
+            "[[Deep Note]] [[deep note|Lower]] [[Start|alias]] [[Café]] ",
+            "[[Deep Note#Deep|Heading]] [[Missing Note]] [[missing.pdf]]\n",
+        );
+        fs::write(vault_root.join("Journal/Links.md"), source).expect("links note");
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        let link_targets = super::HtmlLinkTargets {
+            note_hrefs: [
+                "Home.md",
+                "Sub Folder/Deep Note.md",
+                "Café.md",
+                "Journal/Links.md",
+            ]
+            .into_iter()
+            .map(|path| (path.to_string(), format!("/n/{path}")))
+            .collect(),
+            ..super::HtmlLinkTargets::default()
+        };
+
+        let html = render_vault_html(
+            &paths,
+            source,
+            &HtmlRenderOptions {
+                source_path: Some("Journal/Links.md"),
+                full_document: false,
+                link_targets: Some(&link_targets),
+                ..HtmlRenderOptions::default()
+            },
+        )
+        .html;
+
+        for expected in [
+            r#"<a href="/n/Sub%20Folder/Deep%20Note.md">Deep Note</a>"#,
+            r#"<a href="/n/Sub%20Folder/Deep%20Note.md">Lower</a>"#,
+            r#"<a href="/n/Home.md">alias</a>"#,
+            r#"<a href="/n/Caf%C3%A9.md">Café</a>"#,
+            r#"<a href="/n/Sub%20Folder/Deep%20Note.md#deep">Heading</a>"#,
+            r#"<a class="is-unresolved">Missing Note</a>"#,
+            r#"<a href="missing.pdf">missing.pdf</a>"#,
+        ] {
+            assert!(html.contains(expected), "missing {expected} in {html}");
+        }
+        // The hrefs agree with the index's resolution.
+        let report = crate::query_links(&paths, "Journal/Links.md").expect("links should query");
+        let resolved = report
+            .links
+            .iter()
+            .filter_map(|link| link.resolved_target_path.as_deref())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            resolved,
+            [
+                "Sub Folder/Deep Note.md",
+                "Sub Folder/Deep Note.md",
+                "Home.md",
+                "Café.md",
+                "Sub Folder/Deep Note.md",
+            ]
+        );
     }
 
     #[test]
