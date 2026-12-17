@@ -7,6 +7,7 @@ use vulcan_core::{
 };
 
 use super::*;
+use crate::hub::store::{AppendAck, ReadBatch, StreamBounds};
 
 fn config() -> HubConfig {
     let mut config = HubConfig {
@@ -238,7 +239,7 @@ fn the_first_post_of_a_new_hub_reaches_its_reader() {
 }
 
 #[test]
-fn the_stream_records_its_format_once_and_newer_formats_are_refused() {
+fn the_stream_records_its_format_and_newer_formats_are_refused() {
     use crate::hub::record::{HubFormatData, HubRecord, HUB_FORMAT, TYPE_HUB_FORMAT};
     let fixture = fixture(config());
     let hub = &fixture.hub;
@@ -309,6 +310,123 @@ fn the_stream_records_its_format_once_and_newer_formats_are_refused() {
     // A rebuilt index refuses as well.
     let reopened = open_at(&fixture.directory, config());
     assert!(reopened.rebuild(now()).is_err());
+}
+
+/// A local log whose first retained sequence can be raised, as a trimming
+/// store (`PicoMQ`) would.
+struct TrimmingStore {
+    inner: LocalLogStore,
+    start: std::sync::atomic::AtomicU64,
+}
+
+impl TrimmingStore {
+    fn trim_to(&self, start: u64) {
+        self.start.store(start, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl HubStreamStore for TrimmingStore {
+    fn append(&self, records: &[HubRecord]) -> Result<AppendAck, HubError> {
+        self.inner.append(records)
+    }
+    fn read(&self, from: u64, limit: usize) -> Result<ReadBatch, HubError> {
+        if from < self.start.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(HubError::Trimmed);
+        }
+        self.inner.read(from, limit)
+    }
+    fn bounds(&self) -> Result<StreamBounds, HubError> {
+        let mut bounds = self.inner.bounds()?;
+        bounds.start = bounds
+            .start
+            .max(self.start.load(std::sync::atomic::Ordering::SeqCst));
+        Ok(bounds)
+    }
+    fn identity(&self) -> String {
+        self.inner.identity()
+    }
+}
+
+#[test]
+fn the_format_is_announced_again_once_trimming_passes_it() {
+    use crate::hub::record::TYPE_HUB_FORMAT;
+    let temporary = tempfile::tempdir().unwrap();
+    let directory = temporary.path().join("hub");
+    let store = Arc::new(TrimmingStore {
+        inner: LocalLogStore::open(directory.join("local")).unwrap(),
+        start: std::sync::atomic::AtomicU64::new(0),
+    });
+    let hub = Hub::with_store(
+        config(),
+        store.clone(),
+        HubIndex::at(directory.join("index.sqlite")),
+    );
+    let formats = || {
+        store
+            .inner
+            .read(0, 1000)
+            .unwrap()
+            .records
+            .into_iter()
+            .filter(|(_, record)| record.kind == TYPE_HUB_FORMAT)
+            .map(|(sequence, _)| sequence)
+            .collect::<Vec<_>>()
+    };
+    let alice = writer("01A", "alice@host");
+    hub.post(&alice, &post("topic:coordination", "One"), now())
+        .unwrap();
+    hub.post(&alice, &post("topic:coordination", "Two"), now())
+        .unwrap();
+    assert_eq!(formats().len(), 1);
+
+    // Trimming passes the format record: the next write announces it again.
+    store.trim_to(store.bounds().unwrap().next);
+    hub.post(&alice, &post("topic:coordination", "Three"), now())
+        .unwrap();
+    let announced = formats();
+    assert_eq!(announced.len(), 2, "{announced:?}");
+    hub.post(&alice, &post("topic:coordination", "Four"), now())
+        .unwrap();
+    assert_eq!(formats().len(), 2);
+
+    // An index built from what is left still knows the format.
+    let fresh = Hub::with_store(
+        config(),
+        store.clone(),
+        HubIndex::at(directory.join("fresh.sqlite")),
+    );
+    fresh.rebuild(now()).unwrap();
+    let connection = HubIndex::at(directory.join("fresh.sqlite"))
+        .connect()
+        .unwrap();
+    assert_eq!(
+        crate::hub::index::stream_format(&connection).unwrap(),
+        crate::hub::record::HUB_FORMAT
+    );
+}
+
+#[test]
+fn an_unreadable_format_record_refuses_the_hub_instead_of_stopping_it() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let alice = writer("01A", "alice@host");
+    hub.post(&alice, &post("topic:coordination", "One"), now())
+        .unwrap();
+    hub.store()
+        .append(&[HubRecord::new(
+            crate::hub::record::TYPE_HUB_FORMAT,
+            None,
+            &serde_json::json!({"format": "two", "min_reader": 99_999_999_999_u64}),
+            now(),
+        )
+        .unwrap()])
+        .unwrap();
+    for _ in 0..2 {
+        let error = hub
+            .inbox(&HubCaller::human("eric"), None, 10, now())
+            .unwrap_err();
+        assert!(error.to_string().contains("cannot read"), "{error}");
+    }
 }
 
 /// A hub whose stream was written by a version before the format record.

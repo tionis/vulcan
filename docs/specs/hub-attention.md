@@ -398,7 +398,10 @@ honour `retry_after`.
 
 S1 adds a `hub.format` record with `min_reader`. An index that reads a `hub.format` whose
 `min_reader` exceeds its own version refuses to serve the hub ("hub stream needs Vulcan ≥ x")
-instead of skipping records. Versions before S1 cannot honour it and show asks as plain posts;
+instead of skipping records. A record that does not parse refuses the hub the same way. A writer
+announces its format with its first write to a stream, and again whenever the store has trimmed
+past the last `hub.format` record (its first retained sequence is beyond it), so an index rebuilt
+from what a trimming store still holds learns the format too. Versions before S1 cannot honour it and show asks as plain posts;
 the first ask is written only by hubs whose stream already carries the record, one release after
 S1.
 

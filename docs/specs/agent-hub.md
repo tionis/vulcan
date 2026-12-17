@@ -425,8 +425,9 @@ Types (all `dev.tionis.vulcan.hub.*.v1`):
   read nothing is at position 0 and reads after it, so without the header a new hub's first
   post or change would reach nobody.
 - `hub.format`: the stream format (`format`, `min_reader`, `writer`), written with the header and
-  by the first write of a version to a stream that has none yet
-  ([hub-attention.md](hub-attention.md) §9.1). An index whose format is below the highest
+  by the first write of a version to a stream that has none yet, or whose last one a trimming
+  store no longer holds ([hub-attention.md](hub-attention.md) §9.1). A `hub.format` that does
+  not parse refuses the hub as well. An index whose format is below the highest
   `min_reader` refuses to serve the hub ("hub stream needs Vulcan ≥ x") and folds nothing after
   that record, instead of skipping records it cannot read. Format 1 is the first.
 - `position.set`

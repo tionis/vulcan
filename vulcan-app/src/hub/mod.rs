@@ -1546,8 +1546,13 @@ impl Hub {
         // The first write by this version also records the stream format
         // (`docs/specs/hub-attention.md` §9.1), so a reader too old for a
         // later format refuses the stream instead of skipping records.
+        //
+        // When trimming passes the last format record, the next write
+        // announces it again: an index rebuilt from what the store still
+        // holds must learn the format too.
         let mut lead = Vec::new();
-        if self.store.bounds()?.next == 0 {
+        let bounds = self.store.bounds()?;
+        if bounds.next == 0 {
             lead.push(HubRecord::new(
                 record::TYPE_STREAM_STARTED,
                 None,
@@ -1557,7 +1562,7 @@ impl Hub {
         }
         if lead.is_empty() {
             let connection = self.index.connect()?;
-            if index::stream_format(&connection)? < record::HUB_FORMAT {
+            if !index::format_announced(&connection, bounds.start)? {
                 // The index may lag the stream; a second format record from
                 // a race or a stale index is harmless.
                 lead.push(Self::format_record(now)?);

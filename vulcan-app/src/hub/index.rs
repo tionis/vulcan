@@ -322,9 +322,28 @@ pub(crate) fn stream_format(connection: &Connection) -> Result<u32, HubError> {
         .unwrap_or(0))
 }
 
+/// Whether this version's format is announced by a record the store still
+/// holds: none was folded yet, or trimming passed the last one
+/// (`first_retained` is the store's first sequence). A writer re-announces
+/// then, so an index rebuilt from what is left still learns the format.
+pub(crate) fn format_announced(
+    connection: &Connection,
+    first_retained: u64,
+) -> Result<bool, HubError> {
+    let last: Option<u64> = meta(connection, "format_seq")?.and_then(|value| value.parse().ok());
+    Ok(stream_format(connection)? >= super::record::HUB_FORMAT
+        && last.is_some_and(|last| last >= first_retained))
+}
+
 /// Refuses a stream whose `hub.format` names a `min_reader` above the format
 /// this version reads (`docs/specs/hub-attention.md` §9.1).
 fn refuse_newer_format(connection: &Connection) -> Result<(), HubError> {
+    if let Some(id) = meta(connection, "format_unreadable")? {
+        return Err(HubError::Store(format!(
+            "hub stream has a hub.format record ({id}) that Vulcan {} cannot read, so a newer Vulcan wrote it; upgrade Vulcan on this device to serve this hub",
+            env!("CARGO_PKG_VERSION")
+        )));
+    }
     let min_reader: u32 = meta(connection, "min_reader")?
         .and_then(|value| value.parse().ok())
         .unwrap_or(0);
@@ -427,6 +446,9 @@ fn fold(transaction: &Transaction<'_>, sequence: u64, record: &HubRecord) -> Res
     if fresh == 0 {
         return Ok(());
     }
+    if record.kind == super::record::TYPE_HUB_FORMAT {
+        return note_format(transaction, sequence, record);
+    }
     match record.event()? {
         Some(HubEvent::PostCreated(post)) => fold_post(transaction, sequence, record, &post),
         Some(HubEvent::PositionSet(position)) => {
@@ -508,7 +530,6 @@ fn fold(transaction: &Transaction<'_>, sequence: u64, record: &HubRecord) -> Res
                 .map_err(sql)?;
             Ok(())
         }
-        Some(HubEvent::Format(format)) => fold_format(transaction, &format),
         Some(HubEvent::WebhookRemoved(removed)) => {
             transaction
                 .execute(
@@ -518,11 +539,27 @@ fn fold(transaction: &Transaction<'_>, sequence: u64, record: &HubRecord) -> Res
                 .map_err(sql)?;
             Ok(())
         }
-        None => Ok(()),
+        // Folded by `note_format` before this match.
+        Some(HubEvent::Format(_)) | None => Ok(()),
     }
 }
 
 /// Keeps the highest format and `min_reader` any `hub.format` announced.
+/// Folds a `hub.format` record at `sequence`, remembering where the last
+/// one is. One this version cannot parse comes from a newer writer: the
+/// stream is refused rather than catch-up stopping on it for good.
+fn note_format(
+    transaction: &Transaction<'_>,
+    sequence: u64,
+    record: &HubRecord,
+) -> Result<(), HubError> {
+    set_meta(transaction, "format_seq", &sequence.to_string())?;
+    match record.event() {
+        Ok(Some(HubEvent::Format(format))) => fold_format(transaction, &format),
+        _ => set_meta(transaction, "format_unreadable", &record.id),
+    }
+}
+
 fn fold_format(
     transaction: &Transaction<'_>,
     format: &super::record::HubFormatData,
