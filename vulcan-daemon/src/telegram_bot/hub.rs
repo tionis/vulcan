@@ -6,13 +6,15 @@
 
 use std::fmt::Write as _;
 
-use vulcan_app::chat::ChatReplyTarget;
+use vulcan_app::chat::state::HubMute;
+use vulcan_app::chat::{ChatAction, ChatReplyTarget};
 use vulcan_app::hub::{FeedEvent, Hub, HubCaller, PostRequest};
 use vulcan_core::{load_vault_config, HubAccess, VaultPaths};
 
 use super::render::{agent_text, clip_units, single_line, utf16_len, RichText, MAX_MESSAGE_UNITS};
-use super::{sanitize_error, user_guard, Bot, PLATFORM};
+use super::{sanitize_error, user_guard, Bot, CALLBACK_PREFIX, PLATFORM};
 use crate::registry::{DaemonBotUser, WikiRegistration};
+use crate::telegram_api::InlineButton;
 
 /// How often the bot reads the feeds.
 const HUB_INTERVAL_MS: i64 = if cfg!(test) { 200 } else { 5_000 };
@@ -50,6 +52,137 @@ impl Bot<'_> {
                 self.deliver_hub_vault(user, human, &wiki);
             }
         }
+        self.send_due_hub_reminders(&users);
+    }
+
+    /// Sends the posts people asked to be reminded of again, and shortens
+    /// the messages they first came in to a stub.
+    fn send_due_hub_reminders(&mut self, users: &[DaemonBotUser]) {
+        let now_ms = vulcan_core::current_utc_timestamp_ms();
+        let Ok(due) = self.state.due_hub_reminders(PLATFORM, now_ms) else {
+            return;
+        };
+        for reminder in due {
+            let _ = self
+                .state
+                .remove_hub_reminder(PLATFORM, reminder.chat_id, reminder.message_id);
+            let Some(user) = users
+                .iter()
+                .find(|user| user.telegram_id == reminder.chat_id)
+            else {
+                continue;
+            };
+            let Ok(context) = self.hub_context(user, &reminder.vault) else {
+                continue;
+            };
+            let Ok(page) = context.hub.thread(
+                &context.caller,
+                &reminder.thread,
+                Some(reminder.position.saturating_sub(1)),
+                1,
+                jiff::Timestamp::now(),
+            ) else {
+                continue;
+            };
+            let Some(post) = page
+                .posts
+                .into_iter()
+                .find(|post| post.position == reminder.position)
+            else {
+                continue;
+            };
+            let mut data = serde_json::to_value(vulcan_app::hub::InboxItem {
+                post,
+                thread_title: page.thread.title.clone(),
+                topic: page.thread.topic.clone(),
+                thread_state: page.thread.state.clone(),
+            })
+            .unwrap_or_default();
+            data["for_you"] = serde_json::Value::Bool(true);
+            let event = FeedEvent {
+                position: reminder.position,
+                kind: "post.created".to_string(),
+                data,
+            };
+            let message = hub_message_as(&reminder.vault, &event, "⏰ Reminder · ");
+            let keyboard = self.delivery_buttons(reminder.chat_id, &reminder.vault, &event);
+            let quiet = user.in_quiet_hours(jiff::Zoned::now().time());
+            let Ok(sent) = self
+                .client
+                .send_rich(reminder.chat_id, &message, &keyboard, quiet)
+            else {
+                continue;
+            };
+            let _ = self.state.set_reply_target(
+                PLATFORM,
+                reminder.chat_id,
+                sent.message_id,
+                &reminder.vault,
+                &ChatReplyTarget::HubPost {
+                    thread: reminder.thread.clone(),
+                    post: event.data["id"].as_str().unwrap_or_default().to_string(),
+                },
+                vulcan_core::current_utc_timestamp_ms(),
+            );
+            let _ = self.client.edit_message_text(
+                reminder.chat_id,
+                reminder.message_id,
+                &format!("⏰ {} (sent again below)", single_line(&page.thread.title)),
+            );
+        }
+    }
+
+    /// Mute and Remind me under a delivered post.
+    pub(super) fn delivery_buttons(
+        &mut self,
+        chat_id: i64,
+        vault: &str,
+        event: &FeedEvent,
+    ) -> Vec<Vec<InlineButton>> {
+        if event.kind != "post.created" {
+            return Vec::new();
+        }
+        let data = &event.data;
+        let thread = data["thread"].as_str().unwrap_or_default().to_string();
+        let now = vulcan_core::current_utc_timestamp_ms();
+        let actions = [
+            (
+                "🔕 Mute",
+                ChatAction::HubMuteMenu {
+                    thread: thread.clone(),
+                    title: single_line(data["thread_title"].as_str().unwrap_or_default()),
+                    sender: mute_sender(data),
+                    sender_display: single_line(
+                        data["sender"]["display"].as_str().unwrap_or("someone"),
+                    ),
+                },
+            ),
+            (
+                "⏰ Remind me",
+                ChatAction::HubRemindMenu {
+                    thread,
+                    position: event.position,
+                },
+            ),
+        ];
+        let row = actions
+            .into_iter()
+            .filter_map(|(label, action)| {
+                let token = self
+                    .state
+                    .store_action(PLATFORM, chat_id, vault, &action, now)
+                    .ok()?;
+                Some(InlineButton {
+                    text: label.to_string(),
+                    callback_data: format!("{CALLBACK_PREFIX}{token}"),
+                })
+            })
+            .collect::<Vec<_>>();
+        if row.is_empty() {
+            Vec::new()
+        } else {
+            vec![row]
+        }
     }
 
     fn deliver_hub_vault(&mut self, user: &DaemonBotUser, human: &str, wiki: &WikiRegistration) {
@@ -75,25 +208,56 @@ impl Bot<'_> {
         let Ok(offset) = self.state.offset(&key) else {
             return;
         };
+        let chat_id = user.telegram_id;
         let Some(after) = offset.and_then(|offset| u64::try_from(offset).ok()) else {
-            // The first round starts at the hub's end, not its history.
+            // The first round starts at the hub's end, not its history, and
+            // says what is waiting instead of dropping it silently.
             if let Ok(bounds) = hub.store().bounds() {
                 let tail = bounds.next.saturating_sub(1);
-                let _ = self
+                if self
                     .state
-                    .set_offset(&key, i64::try_from(tail).unwrap_or(i64::MAX));
+                    .set_offset(&key, i64::try_from(tail).unwrap_or(i64::MAX))
+                    .is_ok()
+                {
+                    let unread = hub.unread(&caller, jiff::Timestamp::now()).unwrap_or(0);
+                    if unread > 0 {
+                        let _ = self.client.send_message(
+                            chat_id,
+                            &format!(
+                                "📬 Hub messages from {} come here from now on; {unread} unread: /inbox",
+                                wiki.id
+                            ),
+                            &[],
+                        );
+                    }
+                }
             }
             return;
         };
         let Ok(page) = hub.feed(&caller, after, HUB_BATCH, jiff::Timestamp::now()) else {
             return;
         };
-        let chat_id = user.telegram_id;
+        let now_ms = vulcan_core::current_utc_timestamp_ms();
+        let mutes = self
+            .state
+            .hub_mutes(PLATFORM, chat_id, now_ms)
+            .unwrap_or_default();
+        let quiet = user.in_quiet_hours(jiff::Zoned::now().time());
         for event in &page.events {
-            let Ok(message) =
-                self.client
-                    .send_rich(chat_id, &hub_message(wiki.id.as_str(), event), &[], false)
-            else {
+            let Some(silent) = delivery(event, wiki.id.as_str(), &mutes, quiet) else {
+                // Muted: still in the inbox and the web app.
+                let _ = self
+                    .state
+                    .set_offset(&key, i64::try_from(event.position).unwrap_or(i64::MAX));
+                continue;
+            };
+            let keyboard = self.delivery_buttons(chat_id, wiki.id.as_str(), event);
+            let Ok(message) = self.client.send_rich(
+                chat_id,
+                &hub_message(wiki.id.as_str(), event),
+                &keyboard,
+                silent,
+            ) else {
                 // Not delivered: the next round starts after the last one sent.
                 return;
             };
@@ -214,6 +378,47 @@ pub(super) fn hub_caller(
     Ok(caller)
 }
 
+/// Who a Mute of this post's sender mutes: the person, or the agent's grant.
+fn mute_sender(data: &serde_json::Value) -> String {
+    data["sender"]["human"].as_str().map_or_else(
+        || {
+            data["sender"]["grant"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        },
+        |human| format!("human:{human}"),
+    )
+}
+
+/// Whether and how a feed event is delivered (`docs/specs/chat-interface.md`
+/// §7): `None` when muted, otherwise whether it goes without a notification.
+/// Only posts for the person (in a direct thread or one they posted in) and
+/// high or urgent posts notify; in quiet hours only urgent ones do. A mute
+/// never holds back an urgent post or a question asked of the person
+/// directly.
+fn delivery(event: &FeedEvent, vault: &str, mutes: &[HubMute], quiet: bool) -> Option<bool> {
+    if event.kind != "post.created" {
+        return Some(true);
+    }
+    let data = &event.data;
+    let priority = data["priority"].as_str().unwrap_or("normal");
+    let urgent = priority == "urgent";
+    let direct_question = data["expects_reply"].as_bool() == Some(true) && data["topic"].is_null();
+    let thread = data["thread"].as_str().unwrap_or_default();
+    let sender = mute_sender(data);
+    let held = mutes.iter().any(|mute| {
+        mute.vault == vault
+            && ((mute.kind == "thread" && mute.value == thread)
+                || (mute.kind == "sender" && mute.value == sender))
+    });
+    if held && !urgent && !direct_question {
+        return None;
+    }
+    let notify = data["for_you"].as_bool() == Some(true) || matches!(priority, "high" | "urgent");
+    Some(!notify || (quiet && !urgent))
+}
+
 fn post_ids(event: &FeedEvent) -> Option<(String, String)> {
     (event.kind == "post.created").then(|| {
         (
@@ -230,6 +435,11 @@ fn post_ids(event: &FeedEvent) -> Option<(String, String)> {
 /// agent's title and body in one expandable quote, as what their sender
 /// wrote (`docs/specs/chat-interface.md` §5.1).
 fn hub_message(vault: &str, event: &FeedEvent) -> RichText {
+    hub_message_as(vault, event, "")
+}
+
+/// [`hub_message`] with `lead` before the header.
+fn hub_message_as(vault: &str, event: &FeedEvent, lead: &str) -> RichText {
     let data = &event.data;
     let mut message = RichText::new();
     if event.kind != "post.created" {
@@ -270,7 +480,9 @@ fn hub_message(vault: &str, event: &FeedEvent) -> RichText {
     };
     let question = data["expects_reply"].as_bool() == Some(true);
     message
-        .bold(&format!("{icon} {sender} · {kind} · {place} · {vault}"))
+        .bold(&format!(
+            "{lead}{icon} {sender} · {kind} · {place} · {vault}"
+        ))
         .plain("\n");
     // The hint goes first in the budget, so a long body is cut instead.
     let hint = if question {

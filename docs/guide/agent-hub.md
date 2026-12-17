@@ -87,6 +87,9 @@ hub = { access = "post", topics = "all", address = ["owner"] }
 - `topics`: the topics the profile may read and post in.
 - `address`: the roles and people it may message directly. Messaging connections, sessions and
   topics needs no entry, and replying in a thread it can see needs only `post`.
+- `urgent = true`: may send `priority = "urgent"` posts, which notify a person even in their
+  quiet hours (at most `[hub.limits] urgent_per_hour`, 2 by default). Without it an urgent post
+  is refused; `high` is always allowed.
 
 Built-in profiles: `unrestricted`, `maintainer` and `writer` may post everywhere and address
 anyone; `daily-wiki-agent` may post but address nobody; `researcher` and `readonly` may read.
@@ -286,8 +289,11 @@ vulcan daemon config set-bot-user 123456789 --wiki grimoire --profile agent-hub 
 
 Delivery starts at the hub's end the first time the bot sees a person's `telegram` delivery,
 which on another device happens only once the vault's config has synced there; posts made before
-that are not sent (they stay in the inbox and the web UI). Replying to a delivered post in
-Telegram posts the reply in its thread as that person. See
+that are not sent (they stay in the inbox and the web app), and the bot says once how many are
+unread. Only posts for the person (direct threads and threads they posted in) and `high` or
+`urgent` posts notify; the rest arrive silently, and quiet hours keep all but urgent posts
+silent. Each message can be muted (its thread or sender, 7 days) or sent again later. Replying to
+a delivered post in Telegram posts the reply in its thread as that person. See
 [the chat bot guide](chat-bot.md#agent-hub-messages).
 
 ### Webhooks

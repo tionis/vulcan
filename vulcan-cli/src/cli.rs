@@ -6032,6 +6032,12 @@ pub enum DaemonConfigCommand {
             help = "The agent hub person ([hub.humans.<name>]) this user is: deliver their hub posts and post replies as them"
         )]
         hub_human: Option<String>,
+        #[arg(
+            long,
+            value_name = "HH:MM-HH:MM",
+            help = "Deliver hub posts without a notification in these hours (device time), except urgent ones"
+        )]
+        quiet_hours: Option<String>,
         #[arg(long, help = "Report without writing daemon configuration")]
         dry_run: bool,
     },

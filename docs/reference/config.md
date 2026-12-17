@@ -244,6 +244,9 @@ Top-level vault configuration not covered by a more specific section.
 - `hub.limits.posts_per_hour` — type: `integer`; target: `shared|local|device`; default: `120`
   Posts each grant may make per hour.
   Example: `vulcan config set hub.limits.posts_per_hour <value>`
+- `hub.limits.urgent_per_hour` — type: `integer`; target: `shared|local|device`; default: `2`
+  Edit `hub.limits.urgent_per_hour` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
+  Example: `vulcan config set hub.limits.urgent_per_hour <value>`
 - `hub.reminders.catch_up_window` — type: `string`; target: `shared|local|device`; default: `24h`
   Missed reminders for agents older than this are not posted.
   Example: `vulcan config set hub.reminders.catch_up_window <value>`

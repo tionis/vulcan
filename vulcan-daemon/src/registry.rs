@@ -348,6 +348,10 @@ pub struct DaemonBotUser {
     /// its deliveries, and replies post as them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hub_human: Option<String>,
+    /// `HH:MM-HH:MM` in the device's time zone: hub posts arrive without a
+    /// notification then, except urgent ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_hours: Option<String>,
 }
 
 fn default_bot_user_profile() -> String {
@@ -360,6 +364,31 @@ impl DaemonBotUser {
     pub fn initial_vault(&self) -> Option<&WikiId> {
         self.default_vault.as_ref().or_else(|| self.vaults.first())
     }
+
+    /// Whether `time` falls in the user's quiet hours. A span that ends
+    /// before it starts runs over midnight.
+    #[must_use]
+    pub fn in_quiet_hours(&self, time: jiff::civil::Time) -> bool {
+        self.quiet_hours
+            .as_deref()
+            .and_then(parse_quiet_hours)
+            .is_some_and(|(start, end)| {
+                if start <= end {
+                    start <= time && time < end
+                } else {
+                    time >= start || time < end
+                }
+            })
+    }
+}
+
+/// `HH:MM-HH:MM` as its two ends.
+#[must_use]
+pub fn parse_quiet_hours(span: &str) -> Option<(jiff::civil::Time, jiff::civil::Time)> {
+    let (start, end) = span.split_once('-')?;
+    let start = jiff::civil::Time::strptime("%H:%M", start.trim()).ok()?;
+    let end = jiff::civil::Time::strptime("%H:%M", end.trim()).ok()?;
+    (start != end).then_some((start, end))
 }
 
 fn default_bind() -> String {
@@ -2044,6 +2073,14 @@ fn validate_telegram_bot_config(bot: &DaemonTelegramBotConfig) -> Result<(), Reg
             if jiff::civil::Time::strptime("%H:%M", digest).is_err() {
                 return Err(RegistryError::InvalidDaemonSetting(format!(
                     "bot user {}'s digest time `{digest}` must be HH:MM",
+                    user.telegram_id
+                )));
+            }
+        }
+        if let Some(span) = &user.quiet_hours {
+            if parse_quiet_hours(span).is_none() {
+                return Err(RegistryError::InvalidDaemonSetting(format!(
+                    "bot user {}'s quiet hours `{span}` must be HH:MM-HH:MM with different ends",
                     user.telegram_id
                 )));
             }
@@ -4119,6 +4156,31 @@ profile = "files_only"
     }
 
     #[test]
+    fn quiet_hours_are_two_different_times_and_may_run_over_midnight() {
+        for span in ["22-07", "22:00", "07:00-07:00", "25:00-07:00"] {
+            assert!(parse_quiet_hours(span).is_none(), "{span}");
+        }
+        let mut quiet = DaemonBotUser {
+            telegram_id: 1,
+            vaults: Vec::new(),
+            default_vault: None,
+            profile: "readonly".to_string(),
+            reminders: false,
+            alerts: false,
+            digest: None,
+            hub_human: None,
+            quiet_hours: Some("22:00-07:00".to_string()),
+        };
+        let at = |time: &str| jiff::civil::Time::strptime("%H:%M", time).unwrap();
+        assert!(quiet.in_quiet_hours(at("23:30")) && quiet.in_quiet_hours(at("06:59")));
+        assert!(!quiet.in_quiet_hours(at("07:00")) && !quiet.in_quiet_hours(at("12:00")));
+        quiet.quiet_hours = Some("13:00-14:00".to_string());
+        assert!(quiet.in_quiet_hours(at("13:15")) && !quiet.in_quiet_hours(at("14:00")));
+        quiet.quiet_hours = None;
+        assert!(!quiet.in_quiet_hours(at("13:15")));
+    }
+
+    #[test]
     fn telegram_bot_users_are_validated_and_survive_reconfiguration() {
         let temporary = tempdir().unwrap();
         let registry = WikiRegistry::at(temporary.path().join("daemon.toml"));
@@ -4149,6 +4211,7 @@ profile = "files_only"
             alerts: false,
             digest: None,
             hub_human: None,
+            quiet_hours: None,
         };
         let invalid = |result: Result<DaemonConfig, RegistryError>| {
             matches!(result, Err(RegistryError::InvalidDaemonSetting(_)))

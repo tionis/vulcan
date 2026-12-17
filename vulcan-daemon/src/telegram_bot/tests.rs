@@ -276,6 +276,7 @@ fn fixture(base: &str, ceiling: Option<&str>, profile: &str) -> Fixture {
                 alerts: false,
                 digest: None,
                 hub_human: None,
+                quiet_hours: None,
             },
             false,
         )
@@ -1541,15 +1542,20 @@ fn hub_posts_reach_the_mapped_person_and_replies_become_posts() {
             jiff::Timestamp::now(),
         )
         .unwrap();
-    let sent = fake.wait_for("sendMessage", 1);
-    let text = sent[0]["text"].as_str().unwrap();
+    let sent = fake.wait_for("sendMessage", 2);
+    // The first round says what was waiting instead of replaying it.
+    let notice = sent[0]["text"].as_str().unwrap();
+    assert!(notice.contains("1 unread: /inbox"), "{notice}");
+    let text = sent[1]["text"].as_str().unwrap();
     assert!(text.contains("Merge it?"), "{text}");
     assert!(text.contains("Release"), "{text}");
+    // A question to the person notifies.
+    assert!(sent[1].get("disable_notification").is_none(), "{}", sent[1]);
     assert!(!texts_to(&sent, OWNER)
         .iter()
         .any(|text| text.contains("Yesterday")));
 
-    fake.reply(OWNER, sent_id(0), "Yes, go ahead.");
+    fake.reply(OWNER, sent_id(1), "Yes, go ahead.");
     // Posted: acknowledged with a reaction on the person's message.
     let reaction = fake.wait_for("setMessageReaction", 1);
     assert_eq!(reaction[0]["message_id"], 1);
@@ -1571,7 +1577,174 @@ fn hub_posts_reach_the_mapped_person_and_replies_become_posts() {
     assert_eq!(reply.reply_to.as_deref(), Some(asked.post.id.as_str()));
     assert_eq!(reply.sender.human.as_deref(), Some("eric"));
     // The person's own reply is not delivered back to them.
-    assert_eq!(fake.calls("sendMessage").len(), 1);
+    assert_eq!(fake.calls("sendMessage").len(), 2);
+}
+
+/// The callback data of a sent message's button whose label starts with
+/// `label`.
+fn button(message: &Value, label: &str) -> String {
+    message["reply_markup"]["inline_keyboard"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|row| row.as_array().cloned().unwrap_or_default())
+        .find(|button| {
+            button["text"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with(label)
+        })
+        .unwrap_or_else(|| panic!("no button `{label}` in {message}"))["callback_data"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one delivery story, end to end
+fn hub_delivery_buzzes_for_the_person_and_mutes_reminds_and_keeps_quiet() {
+    let fake = Fake::default();
+    let fixture = fixture(&serve(&fake), None, "unrestricted");
+    std::fs::write(
+        fixture.vault.join(".vulcan/config.toml"),
+        "[hub]\nenabled = true\n\n[hub.topics.general]\ndescription = \"All.\"\n\n\
+         [hub.humans.eric]\ndelivery = [\"telegram\"]\n\n[hub.humans.bob]\n",
+    )
+    .unwrap();
+    let mut user = fixture.config.users[0].clone();
+    user.hub_human = Some("eric".to_string());
+    fixture.registry.set_bot_user(user.clone(), false).unwrap();
+    let paths = VaultPaths::new(&fixture.vault);
+    let hub = || vulcan_app::hub::Hub::open(&paths, &load_vault_config(&paths).config.hub).unwrap();
+    let bob = vulcan_app::hub::HubCaller::human("bob");
+    let eric = vulcan_app::hub::HubCaller::human("eric");
+    let now = jiff::Timestamp::now;
+    hub()
+        .subscribe(
+            &eric,
+            &vulcan_app::hub::SubscribeRequest {
+                topics: vec!["general".to_string()],
+                ..vulcan_app::hub::SubscribeRequest::default()
+            },
+            now(),
+        )
+        .unwrap();
+    let post = |request: vulcan_app::hub::PostRequest| hub().post(&bob, &request, now()).unwrap();
+    let to = |address: &str, body: &str| vulcan_app::hub::PostRequest {
+        to: Some(address.parse().unwrap()),
+        body: body.to_string(),
+        ..vulcan_app::hub::PostRequest::default()
+    };
+
+    let (stop, handle) = start(&fixture);
+    fake.wait_for("getUpdates", 2);
+    std::thread::sleep(Duration::from_millis(500));
+    // Nothing was waiting, so there is no notice.
+    assert!(fake.calls("sendMessage").is_empty());
+
+    // A topic post Eric is not part of arrives without a notification,
+    // with Mute and Remind me.
+    let fyi = post(to("topic:general", "FYI: the build is slow."));
+    let sent = fake.wait_for("sendMessage", 1);
+    assert_eq!(sent[0]["disable_notification"], true, "{}", sent[0]);
+    fake.press(OWNER, &button(&sent[0], "🔕 Mute"));
+    let sent = fake.wait_for("sendMessage", 2);
+    assert!(sent[1]["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("Mute for 7 days?"));
+    fake.press(OWNER, &button(&sent[1], "This thread"));
+    let toasts = fake.wait_for("answerCallbackQuery", 2);
+    assert!(
+        toasts[1]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Muted for 7 days"),
+        "{}",
+        toasts[1]
+    );
+    // The muted thread's next post is not delivered; a direct question is,
+    // and it notifies.
+    post(vulcan_app::hub::PostRequest {
+        thread: Some(fyi.thread.id.clone()),
+        body: "Still slow.".to_string(),
+        ..vulcan_app::hub::PostRequest::default()
+    });
+    let asked = post(vulcan_app::hub::PostRequest {
+        expects_reply: true,
+        ..to("human:eric", "Can you look at it?")
+    });
+    let sent = fake.wait_for("sendMessage", 3);
+    assert!(sent[2]["text"].as_str().unwrap().contains("Can you look"));
+    assert!(sent[2].get("disable_notification").is_none());
+    assert!(!texts_to(&sent, OWNER)
+        .iter()
+        .any(|text| text.contains("Still slow")));
+
+    // /unmute lists the mute; its button lifts it.
+    fake.message(OWNER, "private", "/unmute");
+    let sent = fake.wait_for("sendMessage", 4);
+    fake.press(OWNER, &button(&sent[3], "🔔 thread"));
+    let toasts = fake.wait_for("answerCallbackQuery", 3);
+    assert_eq!(toasts[2]["text"], "Unmuted.");
+
+    // Remind me: the menu offers times; the choice is confirmed.
+    fake.press(OWNER, &button(&sent[2], "⏰ Remind me"));
+    let sent = fake.wait_for("sendMessage", 5);
+    fake.press(OWNER, &button(&sent[4], "In 1 hour"));
+    let toasts = fake.wait_for("answerCallbackQuery", 5);
+    assert!(
+        toasts[4]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("I'll send it again at"),
+        "{}",
+        toasts[4]
+    );
+    // Once due (moved forward here), the post comes again and the first
+    // message (the one the button sat on) becomes a stub.
+    vulcan_app::chat::state::ChatStateStore::open(&fixture.state)
+        .unwrap()
+        .put_hub_reminder(
+            "telegram",
+            OWNER,
+            2,
+            "notes",
+            &asked.thread.id,
+            asked.post.position,
+            0,
+        )
+        .unwrap();
+    let sent = fake.wait_for("sendMessage", 6);
+    let again = sent[5]["text"].as_str().unwrap();
+    assert!(again.starts_with("⏰ Reminder · "), "{again}");
+    assert!(again.contains("Can you look"), "{again}");
+    let edits = fake.wait_for("editMessageText", 2);
+    assert!(edits.iter().any(
+        |edit| edit["message_id"] == 2 && edit["text"].as_str().unwrap().contains("sent again")
+    ));
+
+    // Quiet hours: a direct post arrives silently, an urgent one buzzes.
+    let mut quiet = user;
+    quiet.quiet_hours = Some("00:00-23:59".to_string());
+    fixture.registry.set_bot_user(quiet, false).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    post(to("human:eric", "Lunch?"));
+    let sent = fake.wait_for("sendMessage", 7);
+    assert!(sent[6]["text"].as_str().unwrap().contains("Lunch?"));
+    let midnight = jiff::Zoned::now().time() >= jiff::civil::time(23, 59, 0, 0);
+    if !midnight {
+        assert_eq!(sent[6]["disable_notification"], true, "{}", sent[6]);
+    }
+    post(vulcan_app::hub::PostRequest {
+        priority: vulcan_app::hub::Priority::Urgent,
+        ..to("human:eric", "The server is down.")
+    });
+    let sent = fake.wait_for("sendMessage", 8);
+    assert!(sent[7]["text"].as_str().unwrap().contains("server is down"));
+    assert!(sent[7].get("disable_notification").is_none(), "{}", sent[7]);
+    stop.cancel();
+    handle.join().unwrap().unwrap();
 }
 
 #[test]

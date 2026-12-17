@@ -3099,6 +3099,8 @@ fn parses_daemon_telegram_bot_configuration() {
         "07:30",
         "--hub-human",
         "eric",
+        "--quiet-hours",
+        "22:00-07:00",
     ])
     .expect("bot user parses");
     let Command::Daemon {
@@ -3114,6 +3116,7 @@ fn parses_daemon_telegram_bot_configuration() {
                         alerts,
                         digest,
                         hub_human,
+                        quiet_hours,
                         dry_run,
                     },
             },
@@ -3123,6 +3126,7 @@ fn parses_daemon_telegram_bot_configuration() {
     };
     assert_eq!(telegram_id, 12345);
     assert_eq!(hub_human.as_deref(), Some("eric"));
+    assert_eq!(quiet_hours.as_deref(), Some("22:00-07:00"));
     assert_eq!(wiki, vec!["notes".to_string(), "rpg".to_string()]);
     assert_eq!(default_wiki.as_deref(), Some("rpg"));
     assert_eq!(profile, "agent");

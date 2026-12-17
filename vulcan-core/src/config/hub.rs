@@ -261,6 +261,13 @@ pub struct HubLimitsConfig {
     /// Consecutive agent posts after which a thread stops triggering pushes.
     #[serde(default = "default_agent_only_streak")]
     pub agent_only_streak: u32,
+    /// `urgent` posts per grant and hour, for grants allowed to send them.
+    #[serde(default = "default_urgent_per_hour")]
+    pub urgent_per_hour: u32,
+}
+
+const fn default_urgent_per_hour() -> u32 {
+    2
 }
 
 const fn default_posts_per_hour() -> u32 {
@@ -281,6 +288,7 @@ impl Default for HubLimitsConfig {
             posts_per_hour: default_posts_per_hour(),
             human_posts_per_hour: default_human_posts_per_hour(),
             agent_only_streak: default_agent_only_streak(),
+            urgent_per_hour: default_urgent_per_hour(),
         }
     }
 }
@@ -462,6 +470,9 @@ pub struct HubPermissionRules {
     pub topics: HubNameScopeConfig,
     #[serde(default = "no_names")]
     pub address: HubNameScopeConfig,
+    /// May send `urgent` posts, which buzz a person even in quiet hours.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub urgent: bool,
 }
 
 fn all_names() -> HubNameScopeConfig {
@@ -494,6 +505,7 @@ impl HubPermissionConfig {
             access: HubAccess::Post,
             topics: all_names(),
             address: all_names(),
+            urgent: false,
         })
     }
 
@@ -504,6 +516,7 @@ impl HubPermissionConfig {
                 access: *access,
                 topics: all_names(),
                 address: no_names(),
+                urgent: false,
             },
             Self::Rules(rules) => rules.clone(),
         }

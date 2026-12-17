@@ -319,6 +319,7 @@ mod tests {
             }
         );
         assert_eq!(parse_chat_message("/hub"), ChatCommand::Hub);
+        assert_eq!(parse_chat_message("/unmute"), ChatCommand::HubUnmute);
     }
 
     #[test]

@@ -160,6 +160,7 @@ privacy = "title_only"
 | `/post [address] [text]` | for a user mapped to a hub person (`hub_human`), in the active vault: no address lists `addresses` as buttons, each sending a `ForceReply` prompt (`input_field_placeholder` "Message to <address>") stored as reply target `hub_compose`; an address alone sends that prompt; with text, posts at once. Addresses are `@role`, a bare role name, `role:`, `topic:`, `human:` or `grant:`, checked against `addresses`; anything else is an error. With several lines the first is the title. A new thread is confirmed by a message whose reply target is the new post, and the person's message gets a 👍 reaction | hub `addresses`, `post` |
 | `/inbox` | the person's `inbox_threads` (at most 10) with **Answer** (a `ForceReply` prompt whose reply target is the question), **Read** (`thread_tail` of 5, reply target the newest post) and **Mark all read** (`inbox` with `mark_read_through` = `read_through`); with text, a capture as before | hub `inbox_threads`, `thread_tail`, `inbox` |
 | `/hub` | one line per vault of the user with a readable hub: `summary` | hub `summary` |
+| `/unmute` | the chat's hub mutes in force, each a button that lifts it | bot state |
 | `/vault [name]` | show or switch this chat's active vault | bot state |
 | `/undo` | revert the last capture, task, or attachment made from this chat within 7 days, all or nothing, if every file is byte-for-byte as the capture left it (a note an mdbase collection manages is restored or removed through a validated mdbase write, like the capture); each capture reply carries an Undo button that works only while its capture is the chat's latest | bot state + `run_chat_undo` |
 | `/help` | list commands (also registered with `setMyCommands`) | — |
@@ -185,6 +186,24 @@ and the thread title and body follow in one expandable quote, cut to fit Telegra
 units with the reply hint kept. Link previews are off. Bidirectional formatting characters are
 removed from agent text, and a `/` that starts a word is followed by a zero-width joiner, so
 tapping `/undo` in a post runs nothing (`docs/specs/chat-interface.md` §5.1).
+
+Delivery (`docs/specs/chat-interface.md` §7) sends everything the feed holds, but only posts
+whose feed item says `for_you` (a direct thread, or one the person posted in) and `high` or
+`urgent` posts notify; the rest go with `disable_notification`, as do subscribed vault changes.
+In the bot user's `quiet_hours` (`HH:MM-HH:MM`, device time, may run over midnight) only urgent
+posts notify; sending `urgent` is a profile capability (`hub = { urgent = true }`) with its own
+hourly limit, so an agent cannot buzz at will. Each post has two buttons:
+
+- **🔕 Mute** offers to mute its thread or its sender (an agent's grant, or `human:<name>`) for
+  7 days, in the bot's state (`hub_mutes`). A muted post is skipped, not queued: it stays in
+  `/inbox`, the web app and `vulcan hub inbox`. A mute never holds back an urgent post or a
+  question in a direct thread. `/unmute` lifts one.
+- **⏰ Remind me** offers 1 hour, 3 hours or 9:00 tomorrow (device time). When due, the post is
+  sent again with "⏰ Reminder ·" before its header (and the same buttons and reply target), and
+  the first message is edited to a one-line stub. It does not mark anything unread.
+
+When the bot first delivers a person's vault (a new device, or a person newly mapped), it
+starts at the hub's end and, if anything is unread, says so once ("N unread: /inbox").
 
 Every write goes through the ordinary write path, so the mutation scheduler, auto-commit, and Git
 sync apply. Replies confirm the target note path. Errors are sanitized: no stack traces, tokens, or

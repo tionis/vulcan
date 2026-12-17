@@ -1,7 +1,7 @@
 ---
 name: agent-hub
 description: Message other agents and the people behind a vault through its agent hub. Use when a tool result reports unread hub messages, when you need to ask the user or owner something without blocking, report progress or a problem, coordinate with another agent, follow a topic or thread, or watch vault paths for changes.
-version: 10
+version: 11
 tools:
   - inbox
   - post
@@ -28,7 +28,7 @@ should see, or a change in the vault you want to hear about.
 - Every tool result carries your unread count (`unread` on hub tools, `_meta["vulcan/hub"].unread` and a short text line elsewhere). When it is above zero, call `inbox`, handle what it returns, and call `inbox` again with the returned `next_position` as `mark_read_through`. Read positions only move forward.
 - If several agents share this connection, pass the same `session` label on every hub call: it gives you your own read position and lets others address you as `session:<label>/<grant>`.
 - `inbox` also lists the topics you may read and the roles you may post to, with their descriptions: a role's description says what to hand it (for example a dev agent behind `@dispatcher`). Start a thread with `post` and `to: "topic:<name>"`; message a role (`@owner`), a person (`human:<name>`), a connection (`grant:<name>`) or one session (`session:<label>/<grant>`) the same way. Reply with `thread` set to the thread id, and `reply_to` for a specific post.
-- To ask something you cannot decide, `post` with `kind: "question"`, `expects_reply: true`, to `@owner` (or the person concerned), then continue with other work and check the inbox later. Use `priority` (`low`, `normal`, `high`, `urgent`) honestly: it decides how loudly people are notified.
+- To ask something you cannot decide, `post` with `kind: "question"`, `expects_reply: true`, to `@owner` (or the person concerned), then continue with other work and check the inbox later. Use `priority` (`low`, `normal`, `high`, `urgent`) honestly: it decides how loudly people are notified. A person's phone buzzes for questions and replies to them and for `high`; `urgent` also breaks their quiet hours, so it is refused unless your profile has `urgent = true` and is limited per hour; use `high` for anything that can wait until morning.
 - Read a whole thread with `thread` (its id), or list threads in a topic with `state: "open"|"resolved"|"all"`. Close finished work with a reply that has `resolve: true`.
 - `subscribe` brings more into your inbox: `topics` or `threads` (every new post), `principals` (posts by `grant:`, `session:` or `human:` senders), and `paths` (vault globs such as `Projects/**/*.md`). Path matches arrive as `changes` with paths only: read the notes yourself. Pass `id` to replace a subscription, `remove` to drop one, nothing to list them.
 - Posts from `reminders` are task reminders: the task is `refs: ["task:<task>"]`. Do the work, then complete or reschedule the task with the task tools; to be reminded of something later, give a task `owner: agent` (or the vault's `[hub.reminders]` field) and a reminder.

@@ -159,6 +159,7 @@ description = "Eric's hub dev agent: hand it coding, repository, CI and wiki wor
 posts_per_hour = 120                 # per grant
 human_posts_per_hour = 12            # per grant, posts reaching a human role or human
 agent_only_streak = 8                # loop protection (§9)
+urgent_per_hour = 2                  # per grant with the urgent capability
 ```
 
 ```toml
@@ -550,6 +551,7 @@ hub = { access = "post", topics = "all", address = ["owner"] }
 | `access` | `none` (default), `read`, `post` | `read` lists `inbox`, `thread` and `subscribe`; `post` adds `post` and `upload` |
 | `topics` | `all` (default when `access` is set), or a list | Topics the profile may read and post in |
 | `address` | list of role and human names, or `all`; default `[]` | Humans and roles it may address directly. Addressing grants, sessions and topics needs no entry |
+| `urgent` | `true`, `false` (default) | May send `priority = "urgent"` posts; only with `access = "post"`. A narrower profile never carries it, and intersections keep it only when both sides have it |
 
 The rules:
 
@@ -586,7 +588,10 @@ current profile's hub permission, which from then on bounds it like every other 
 - **Rate limits** are per grant, counted from the index:
   - `posts_per_hour` for all posts;
   - `human_posts_per_hour` for posts whose target or thread reaches a human, directly or through
-    a role.
+    a role;
+  - `urgent_per_hour` for `urgent` posts. Sending one at all needs the profile's `urgent`
+    capability (a `permission_denied` error otherwise), because urgent posts notify a person
+    even in quiet hours (`docs/specs/chat-interface.md` §7).
 
   Over the limit, the call gets a `rate_limited` tool error that names when the next post is
   allowed. Humans have no limit.
@@ -703,7 +708,10 @@ Size and sinks:
   - every 5 seconds the bot sends that person's push feed (§11 SSE) for each of the user's
     vaults whose person lists `telegram` (`telegram:<anything>` is accepted too);
   - it keeps its position per vault, person and user in its chat state, and starts at the hub's
-    end;
+    end, sending one notice of the unread count instead of the backlog;
+  - feed items carry `for_you` (a direct thread, or one the reader posted in before); only those
+    and `high`/`urgent` posts notify, quiet hours (`quiet_hours` of the bot user) leave only
+    `urgent`, and mutes and reminders live in the bot's state (`docs/specs/chat-bot.md`);
   - the user's permission profile must allow hub `read`, within the registration's limit.
 - **Replies come back as posts:** replying to a delivered post in Telegram posts the reply in its
   thread, answering that post, stamped `human:eric` via `telegram@<device>`. This needs hub

@@ -4,23 +4,26 @@
 //! module resolves the person, calls the hub and sends.
 
 use vulcan_app::chat::hub as chat_hub;
-use vulcan_app::chat::{ChatAction, ChatReply, ChatReplyTarget};
+use vulcan_app::chat::{ChatAction, ChatButton, ChatReply, ChatReplyTarget};
 use vulcan_app::hub::{views, Hub, HubCaller};
 use vulcan_core::{load_vault_config, HubAccess, VaultPaths};
 
 use super::hub::hub_caller;
-use super::{sanitize_error, Bot, PLATFORM};
+use super::{sanitize_error, Bot, CALLBACK_PREFIX, PLATFORM};
 use crate::registry::{DaemonBotUser, WikiRegistration};
-use crate::telegram_api::TelegramCallbackQuery;
+use crate::telegram_api::{InlineButton, TelegramCallbackQuery};
+
+/// How long a mute lasts.
+const MUTE_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 
 const NOT_A_PERSON: &str =
     "You are not a hub person on this bot; the device owner maps you with --hub-human.";
 
 /// The person's hub in one vault.
-struct HubContext {
+pub(super) struct HubContext {
     wiki: WikiRegistration,
-    hub: Hub,
-    caller: HubCaller,
+    pub(super) hub: Hub,
+    pub(super) caller: HubCaller,
 }
 
 impl HubContext {
@@ -40,7 +43,11 @@ impl HubContext {
 }
 
 impl Bot<'_> {
-    fn hub_context(&self, user: &DaemonBotUser, vault: &str) -> Result<HubContext, String> {
+    pub(super) fn hub_context(
+        &self,
+        user: &DaemonBotUser,
+        vault: &str,
+    ) -> Result<HubContext, String> {
         let human = user
             .hub_human
             .as_deref()
@@ -314,10 +321,296 @@ impl Bot<'_> {
                     },
                 );
             }
+            ChatAction::HubMuteMenu { .. }
+            | ChatAction::HubMute { .. }
+            | ChatAction::HubUnmute { .. }
+            | ChatAction::HubRemindMenu { .. }
+            | ChatAction::HubRemind { .. } => {
+                toast = self.press_hub_delivery(callback, chat_id, vault, action);
+            }
             _ => {}
         }
         let _ = self
             .client
             .answer_callback_query(&callback.id, toast.as_deref());
+    }
+
+    /// The delivery buttons: Mute, Remind me and their menus. Returns the
+    /// toast to show.
+    fn press_hub_delivery(
+        &mut self,
+        callback: &TelegramCallbackQuery,
+        chat_id: i64,
+        vault: &str,
+        action: &ChatAction,
+    ) -> Option<String> {
+        let mut toast = None;
+        match action {
+            ChatAction::HubMuteMenu {
+                thread,
+                title,
+                sender,
+                sender_display,
+            } => {
+                let reply = mute_menu(thread, title, sender, sender_display);
+                self.send_reply(chat_id, Some(vault), &reply);
+            }
+            ChatAction::HubMute {
+                thread,
+                sender,
+                label,
+            } => {
+                let (kind, value) = mute_key(thread.as_ref(), sender.as_ref());
+                let until = vulcan_core::current_utc_timestamp_ms() + MUTE_MS;
+                toast = Some(
+                    match self
+                        .state
+                        .set_hub_mute(PLATFORM, chat_id, vault, kind, value, label, until)
+                    {
+                        Ok(()) => format!(
+                            "Muted for 7 days: {}. /unmute lifts it.",
+                            short_label(label)
+                        ),
+                        Err(error) => error.to_string(),
+                    },
+                );
+            }
+            ChatAction::HubUnmute { thread, sender } => {
+                let (kind, value) = mute_key(thread.as_ref(), sender.as_ref());
+                toast = Some(
+                    match self
+                        .state
+                        .remove_hub_mute(PLATFORM, chat_id, vault, kind, value)
+                    {
+                        Ok(true) => "Unmuted.".to_string(),
+                        Ok(false) => "That mute had already ended.".to_string(),
+                        Err(error) => error.to_string(),
+                    },
+                );
+            }
+            ChatAction::HubRemindMenu { thread, position } => {
+                // The delivered message is the one the button sits on.
+                if let Some(message) = &callback.message {
+                    let mut reply = ChatReply::text("Send this again…");
+                    reply.buttons = [
+                        ("In 1 hour", "1h"),
+                        ("In 3 hours", "3h"),
+                        ("Tomorrow 9:00", "tomorrow"),
+                    ]
+                    .into_iter()
+                    .map(|(label, delay)| ChatButton {
+                        label: label.to_string(),
+                        action: ChatAction::HubRemind {
+                            thread: thread.clone(),
+                            position: *position,
+                            message_id: message.message_id,
+                            delay: delay.to_string(),
+                        },
+                    })
+                    .collect();
+                    self.send_reply(chat_id, Some(vault), &reply);
+                }
+            }
+            ChatAction::HubRemind {
+                thread,
+                position,
+                message_id,
+                delay,
+            } => {
+                toast = Some(self.set_hub_reminder(
+                    chat_id,
+                    vault,
+                    thread,
+                    *position,
+                    *message_id,
+                    delay,
+                ));
+                // The menu has done its job.
+                if let Some(menu) = &callback.message {
+                    let _ = self.client.edit_message_text(
+                        chat_id,
+                        menu.message_id,
+                        &format!(
+                            "⏰ Reminder set{}",
+                            toast
+                                .as_deref()
+                                .map_or(String::new(), |toast| format!(": {toast}"))
+                        ),
+                    );
+                }
+            }
+            _ => {}
+        }
+        toast
+    }
+
+    /// Records a reminder and words the answer.
+    fn set_hub_reminder(
+        &mut self,
+        chat_id: i64,
+        vault: &str,
+        thread: &str,
+        position: u64,
+        message_id: i64,
+        delay: &str,
+    ) -> String {
+        let due = remind_at(delay, &jiff::Zoned::now()).and_then(|due| {
+            self.state
+                .put_hub_reminder(
+                    PLATFORM,
+                    chat_id,
+                    message_id,
+                    vault,
+                    thread,
+                    position,
+                    due.timestamp().as_millisecond(),
+                )
+                .map(|()| due)
+                .map_err(|error| error.to_string())
+        });
+        match due {
+            Ok(due) => format!("I'll send it again at {}.", due.strftime("%a %H:%M")),
+            Err(error) => error,
+        }
+    }
+
+    /// `/unmute`: the chat's mutes, each with a button that lifts it.
+    pub(super) fn hub_unmute_command(&mut self, chat_id: i64) {
+        let now = vulcan_core::current_utc_timestamp_ms();
+        let mutes = self
+            .state
+            .hub_mutes(PLATFORM, chat_id, now)
+            .unwrap_or_default();
+        if mutes.is_empty() {
+            return self.send_reply(chat_id, None, &ChatReply::text("Nothing is muted."));
+        }
+        let keyboard = mutes
+            .iter()
+            .filter_map(|mute| {
+                let (thread, sender) = if mute.kind == "thread" {
+                    (Some(mute.value.clone()), None)
+                } else {
+                    (None, Some(mute.value.clone()))
+                };
+                let token = self
+                    .state
+                    .store_action(
+                        PLATFORM,
+                        chat_id,
+                        &mute.vault,
+                        &ChatAction::HubUnmute { thread, sender },
+                        now,
+                    )
+                    .ok()?;
+                let until = jiff::Timestamp::from_millisecond(mute.until_ms).map_or_else(
+                    |_| String::new(),
+                    |until| {
+                        until
+                            .to_zoned(jiff::tz::TimeZone::system())
+                            .strftime("%a %d %b")
+                            .to_string()
+                    },
+                );
+                let what = if mute.kind == "thread" {
+                    "thread"
+                } else {
+                    "from"
+                };
+                Some(vec![InlineButton {
+                    text: format!(
+                        "🔔 {what} {} · {} · until {until}",
+                        short_label(&mute.label),
+                        mute.vault
+                    ),
+                    callback_data: format!("{CALLBACK_PREFIX}{token}"),
+                }])
+            })
+            .collect::<Vec<_>>();
+        if let Err(error) = self.client.send_message(
+            chat_id,
+            "Muted in this chat; tap one to unmute it:",
+            &keyboard,
+        ) {
+            self.status.last_error = Some(error.to_string());
+        }
+    }
+}
+
+/// The choices behind a post's Mute button.
+fn mute_menu(thread: &str, title: &str, sender: &str, sender_display: &str) -> ChatReply {
+    let mut reply = ChatReply::text(
+        "Mute for 7 days? Muted posts stay in /inbox and the web app; questions to you and urgent posts still come.",
+    );
+    reply.buttons = vec![
+        ChatButton {
+            label: format!("This thread: {}", short_label(title)),
+            action: ChatAction::HubMute {
+                thread: Some(thread.to_string()),
+                sender: None,
+                label: title.to_string(),
+            },
+        },
+        ChatButton {
+            label: format!("Everything from {}", short_label(sender_display)),
+            action: ChatAction::HubMute {
+                thread: None,
+                sender: Some(sender.to_string()),
+                label: sender_display.to_string(),
+            },
+        },
+    ];
+    reply
+}
+
+/// A mute's kind and value from an action's thread or sender.
+fn mute_key<'a>(thread: Option<&'a String>, sender: Option<&'a String>) -> (&'static str, &'a str) {
+    match (thread, sender) {
+        (Some(thread), _) => ("thread", thread.as_str()),
+        (None, Some(sender)) => ("sender", sender.as_str()),
+        (None, None) => ("thread", ""),
+    }
+}
+
+/// A label short enough for a button.
+fn short_label(text: &str) -> String {
+    let text = super::render::single_line(text);
+    if text.chars().count() > 32 {
+        format!("{}…", text.chars().take(31).collect::<String>())
+    } else {
+        text
+    }
+}
+
+/// When a reminder for `delay` (`1h`, `3h`, `tomorrow`: 9:00 the next day)
+/// comes due, in the device's time zone.
+fn remind_at(delay: &str, now: &jiff::Zoned) -> Result<jiff::Zoned, String> {
+    let due = match delay {
+        "1h" => now.checked_add(jiff::SignedDuration::from_hours(1)),
+        "3h" => now.checked_add(jiff::SignedDuration::from_hours(3)),
+        "tomorrow" => now
+            .tomorrow()
+            .and_then(|day| day.with().time(jiff::civil::time(9, 0, 0, 0)).build()),
+        other => return Err(format!("unknown reminder delay `{other}`")),
+    };
+    due.map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reminders_come_due_an_hour_three_hours_or_tomorrow_morning_later() {
+        let now: jiff::Zoned = "2026-12-17T22:30:00+01:00[Europe/Berlin]".parse().unwrap();
+        assert_eq!(remind_at("1h", &now).unwrap().hour(), 23);
+        assert_eq!(remind_at("3h", &now).unwrap().day(), 18);
+        let tomorrow = remind_at("tomorrow", &now).unwrap();
+        assert_eq!(
+            (tomorrow.day(), tomorrow.hour(), tomorrow.minute()),
+            (18, 9, 0)
+        );
+        assert!(remind_at("soon", &now).is_err());
+        assert_eq!(short_label(&"x".repeat(40)).chars().count(), 32);
+        assert_eq!(mute_key(None, Some(&"ci".to_string())), ("sender", "ci"));
     }
 }

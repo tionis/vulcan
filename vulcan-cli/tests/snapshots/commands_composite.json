@@ -14940,6 +14940,17 @@
                     ]
                   },
                   {
+                    "help": "Deliver hub posts without a notification in these hours (device time), except urgent ones",
+                    "id": "quiet_hours",
+                    "long": "quiet-hours",
+                    "possible_values": [],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "HH:MM-HH:MM"
+                    ]
+                  },
+                  {
                     "help": "Report without writing daemon configuration",
                     "id": "dry_run",
                     "long": "dry-run",

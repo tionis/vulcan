@@ -243,7 +243,11 @@ the public web app.
    and a new thread still gets a confirmation message, because replying to it is how the
    conversation continues without topics. Reactions *from* the person (§5.3) are not read yet.
 5. **Topic mode** (§4.1) after checking the Bot API on a test bot.
-6. **Delivery** (§7): buzz/silent default, urgent capability, quiet hours, mute, remind me.
+6. **Delivery** (§7): buzz/silent default, urgent capability, quiet hours, mute, remind me. Done:
+   the feed marks items `for_you`; `urgent` needs `hub = { urgent = true }` and
+   `[hub.limits] urgent_per_hour` (2); quiet hours are `set-bot-user --quiet-hours`, in device
+   time; Mute and Remind me are buttons under each post and `/unmute` lifts mutes; the device-move
+   notice is sent on a person's first round.
 7. **Voice and files in threads** (§8).
 8. **Choices** end to end (§5.4): record, index, MCP, CLI, web, bot, skill.
 9. **Mini App** (§9), its own spec.

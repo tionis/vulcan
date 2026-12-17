@@ -601,6 +601,10 @@ impl Bot<'_> {
                 self.hub_summary_command(&user, chat_id);
                 return;
             }
+            ChatCommand::HubUnmute => {
+                self.hub_unmute_command(chat_id);
+                return;
+            }
             ChatCommand::Agenda { day } => {
                 self.send_agenda(&user, chat_id, &day);
                 return;
@@ -665,6 +669,11 @@ impl Bot<'_> {
                 | vulcan_app::chat::ChatAction::HubAnswer { .. }
                 | vulcan_app::chat::ChatAction::HubRead { .. }
                 | vulcan_app::chat::ChatAction::HubMarkRead { .. }
+                | vulcan_app::chat::ChatAction::HubMuteMenu { .. }
+                | vulcan_app::chat::ChatAction::HubMute { .. }
+                | vulcan_app::chat::ChatAction::HubUnmute { .. }
+                | vulcan_app::chat::ChatAction::HubRemindMenu { .. }
+                | vulcan_app::chat::ChatAction::HubRemind { .. }
         ) {
             self.press_hub(&user, callback, chat_id, &stored.vault, &stored.action);
             return;

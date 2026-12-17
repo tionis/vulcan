@@ -287,6 +287,7 @@ impl HubCaller {
                     all: true,
                     names: BTreeSet::new(),
                 },
+                urgent: true,
             },
             read_paths: None,
         }
@@ -1023,7 +1024,16 @@ impl Hub {
             ));
         }
         if caller.human.is_none() {
+            if request.priority == Priority::Urgent && !caller.access.urgent {
+                return Err(HubError::PermissionDenied(format!(
+                    "grant `{}` may not send urgent posts: its profile needs `hub = {{ urgent = true, ... }}`; use `high` instead",
+                    caller.grant_name
+                )));
+            }
             self.check_rate(&connection, caller, reaches_human, now)?;
+            if request.priority == Priority::Urgent {
+                self.check_urgent_rate(&connection, caller, now)?;
+            }
         }
 
         let mut records = Vec::new();
@@ -1587,6 +1597,40 @@ impl Hub {
             )?;
         }
         Ok(())
+    }
+
+    fn check_urgent_rate(
+        &self,
+        connection: &Connection,
+        caller: &HubCaller,
+        now: jiff::Timestamp,
+    ) -> Result<(), HubError> {
+        let hour_ago = now
+            .checked_sub(jiff::SignedDuration::from_hours(1))
+            .unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+        let (count, oldest): (u64, Option<String>) = connection
+            .query_row(
+                "SELECT COUNT(*), MIN(time) FROM posts
+                 WHERE sender_key = ?1 AND time >= ?2 AND priority = 'urgent'",
+                params![caller.grant_key, record::format_time(hour_ago)],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(sql)?;
+        let limit = self.config.limits.urgent_per_hour;
+        if count < u64::from(limit) {
+            return Ok(());
+        }
+        let retry_after = oldest
+            .and_then(|time| time.parse::<jiff::Timestamp>().ok())
+            .and_then(|time| time.checked_add(jiff::SignedDuration::from_hours(1)).ok())
+            .map_or_else(|| record::format_time(now), record::format_time);
+        Err(HubError::RateLimited {
+            message: format!(
+                "grant `{}` reached its limit of {limit} urgent posts per hour; send `high` or wait until {retry_after}",
+                caller.grant_name
+            ),
+            retry_after,
+        })
     }
 
     fn position(connection: &Connection, caller: &HubCaller) -> Result<u64, HubError> {

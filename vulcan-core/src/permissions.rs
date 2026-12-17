@@ -81,6 +81,9 @@ pub struct HubGrant {
     /// Humans and roles that may be addressed directly.
     #[serde(default, skip_serializing_if = "SourceScope::is_none")]
     pub address: SourceScope,
+    /// May send `urgent` posts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub urgent: bool,
 }
 
 impl HubGrant {
@@ -91,6 +94,7 @@ impl HubGrant {
             access: rules.access,
             topics: hub_scope(&rules.topics),
             address: hub_scope(&rules.address),
+            urgent: rules.urgent && rules.access == crate::config::HubAccess::Post,
         }
     }
 
@@ -101,6 +105,7 @@ impl HubGrant {
             access: self.access.min(other.access),
             topics: self.topics.intersect(&other.topics),
             address: self.address.intersect(&other.address),
+            urgent: self.urgent && other.urgent,
         }
     }
 
@@ -109,7 +114,8 @@ impl HubGrant {
         self.access <= active.access
             && (self.access == crate::config::HubAccess::None
                 || (self.topics.is_subset_of(&active.topics)
-                    && self.address.is_subset_of(&active.address)))
+                    && self.address.is_subset_of(&active.address)
+                    && (!self.urgent || active.urgent)))
     }
 }
 
@@ -2472,6 +2478,7 @@ mod tests {
             access: HubAccess::Post,
             topics: HubNameScopeConfig::Names(vec!["coordination".to_string()]),
             address: HubNameScopeConfig::Names(vec!["owner".to_string()]),
+            urgent: false,
         }));
         assert!(narrow.is_subset_of(writer.hub.as_ref().unwrap()));
         assert!(narrow.topics.allows("coordination"));
@@ -2484,6 +2491,12 @@ mod tests {
             ..narrow.clone()
         };
         assert!(!wider.is_subset_of(&narrow));
+        // Sending urgent posts is a capability of its own.
+        let urgent = HubGrant {
+            urgent: true,
+            ..narrow.clone()
+        };
+        assert!(!urgent.is_subset_of(&narrow) && narrow.is_subset_of(&urgent));
         // No access at all fits under anything, whatever its scopes say.
         let none = HubGrant::from_config(&HubPermissionConfig::default());
         assert!(none.is_subset_of(&narrow));
@@ -2614,13 +2627,16 @@ mod tests {
             access: crate::config::HubAccess::Post,
             topics: all.clone(),
             address: scope(&["owner", "dispatcher"]),
+            urgent: true,
         };
         let narrow = super::HubGrant {
             access: crate::config::HubAccess::Read,
             topics: scope(&["coordination"]),
             address: scope(&["owner", "eric"]),
+            urgent: false,
         };
         let both = wide.intersect(&narrow);
+        assert!(!both.urgent && wide.intersect(&wide).urgent);
         assert_eq!(both.access, crate::config::HubAccess::Read);
         assert_eq!(both.topics, scope(&["coordination"]));
         assert_eq!(both.address, scope(&["owner"]));

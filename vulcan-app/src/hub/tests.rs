@@ -367,6 +367,7 @@ fn permissions_bound_reading_posting_topics_and_addresses() {
             access: HubAccess::Post,
             topics: HubNameScopeConfig::Names(vec!["coordination".to_string()]),
             address: HubNameScopeConfig::Names(Vec::new()),
+            urgent: false,
         }),
     );
     assert_eq!(
@@ -1255,6 +1256,8 @@ fn the_feed_carries_inbox_items_and_holds_back_agent_loops() {
     };
     assert_eq!(bodies(&page), ["One"]);
     assert_eq!(page.events[0].kind, "post.created");
+    // Bob had not posted in the topic thread yet: nothing is for him.
+    assert_eq!(page.events[0].data["for_you"], false);
     assert_eq!(page.next, page.tail);
     assert_eq!(hub.unread(&bob, now()).unwrap(), 3);
 
@@ -1264,8 +1267,68 @@ fn the_feed_carries_inbox_items_and_holds_back_agent_loops() {
     hub.post(&alice, &reply(&thread, "Six"), now()).unwrap();
     let page = hub.feed(&bob, page.next, 20, now()).unwrap();
     assert_eq!(bodies(&page), ["Stop", "Six"]);
+    // Bob has posted in it since, so its posts are for him now.
+    assert!(page
+        .events
+        .iter()
+        .all(|event| event.data["for_you"] == true));
     // The feed never moves the read position.
     assert_eq!(hub.unread(&bob, now()).unwrap(), 5);
+    // A direct thread always is.
+    hub.post(&alice, &post("grant:bob", "Direct"), now())
+        .unwrap();
+    let direct = hub.feed(&bob, page.next, 20, now()).unwrap();
+    assert_eq!(bodies(&direct), ["Direct"]);
+    assert_eq!(direct.events[0].data["for_you"], true);
+}
+
+#[test]
+fn urgent_posts_need_the_capability_and_have_their_own_limit() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let urgent = |to: &str| PostRequest {
+        priority: Priority::Urgent,
+        ..post(to, "Disk full")
+    };
+    let plain = writer("01PLAIN", "plain");
+    let refused = hub.post(&plain, &urgent("@owner"), now()).unwrap_err();
+    assert_eq!(refused.code(), "permission_denied");
+    assert!(refused.to_string().contains("urgent = true"), "{refused}");
+
+    let capable = agent(
+        "01PAGER",
+        "pager",
+        &HubPermissionConfig::Rules(HubPermissionRules {
+            urgent: true,
+            ..HubPermissionConfig::post_all().rules()
+        }),
+    );
+    assert!(capable.access.urgent);
+    hub.post(&capable, &urgent("@owner"), now()).unwrap();
+    hub.post(&capable, &urgent("@owner"), later(1)).unwrap();
+    let limited = hub.post(&capable, &urgent("@owner"), later(2)).unwrap_err();
+    assert_eq!(limited.code(), "rate_limited");
+    // High still goes through, and the limit is per hour.
+    hub.post(
+        &capable,
+        &PostRequest {
+            priority: Priority::High,
+            ..post("@owner", "Disk nearly full")
+        },
+        later(2),
+    )
+    .unwrap();
+    hub.post(&capable, &urgent("@owner"), later(61)).unwrap();
+    // Read access cannot carry the capability.
+    let reader = HubGrant::from_config(&HubPermissionConfig::Rules(HubPermissionRules {
+        access: HubAccess::Read,
+        urgent: true,
+        ..HubPermissionConfig::post_all().rules()
+    }));
+    assert!(!reader.urgent);
+    // People are not limited by it.
+    hub.post(&HubCaller::human("eric"), &urgent("grant:pager"), now())
+        .unwrap();
 }
 
 #[test]
@@ -1946,6 +2009,7 @@ fn addresses_list_what_the_caller_may_post_to() {
             access: HubAccess::Post,
             topics: HubNameScopeConfig::Names(vec!["feedback".to_string()]),
             address: HubNameScopeConfig::Names(vec!["ana".to_string()]),
+            urgent: false,
         })),
         ..HubCaller::human("eric")
     };

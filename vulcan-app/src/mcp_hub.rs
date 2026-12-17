@@ -775,7 +775,7 @@ fn post_input_schema() -> Value {
             "body": { "type": "string", "maxLength": crate::hub::MAX_BODY_BYTES, "description": "Markdown, at most 64 KiB." },
             "title": { "type": "string", "description": "Thread title when starting one (default: the body's first line)." },
             "expects_reply": { "type": "boolean", "description": "Ask for an answer." },
-            "priority": { "type": "string", "enum": ["low", "normal", "high", "urgent"] },
+            "priority": { "type": "string", "enum": ["low", "normal", "high", "urgent"], "description": "How loudly people are notified. `urgent` wakes them in quiet hours and needs the profile's `urgent` capability; use `high` otherwise." },
             "reply_to": { "type": "string", "description": "A post id in the same thread." },
             "resolve": { "type": "boolean", "description": "true resolves the thread, false reopens it." },
             "refs": { "type": "array", "items": { "type": "string" }, "maxItems": 16, "description": "References such as `request:<id>`." },

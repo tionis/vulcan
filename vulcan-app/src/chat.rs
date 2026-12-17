@@ -60,6 +60,7 @@ pub const CHAT_COMMANDS: &[(&str, &str)] = &[
     ),
     ("inbox", "Unread hub threads (with text: capture it)"),
     ("hub", "Unread hub messages and questions in each vault"),
+    ("unmute", "Lift hub mutes"),
     ("vault", "Show or switch the active vault"),
     ("undo", "Revert the last capture from this chat"),
     ("help", "List commands"),
@@ -114,6 +115,9 @@ pub enum ChatCommand {
     HubInbox,
     /// One line per vault about the hub; handled by the adapter.
     Hub,
+    /// The chat's hub mutes, each with a button that lifts it; handled by
+    /// the adapter, which keeps them.
+    HubUnmute,
     /// Handled by the adapter, which owns the chat's active vault.
     Vault {
         name: Option<String>,
@@ -184,6 +188,7 @@ pub fn parse_chat_message(text: &str) -> ChatCommand {
             text: args.to_string(),
         },
         "hub" => ChatCommand::Hub,
+        "unmute" => ChatCommand::HubUnmute,
         "post" | "p" => {
             let (address, text) = args
                 .split_once(char::is_whitespace)
@@ -277,6 +282,39 @@ pub enum ChatAction {
     HubRead { thread: String },
     /// Move the person's hub read position to this position.
     HubMarkRead { through: u64 },
+    /// Offer to mute a delivered post's thread or sender.
+    HubMuteMenu {
+        thread: String,
+        title: String,
+        sender: String,
+        sender_display: String,
+    },
+    /// Stop delivering a thread's posts (`thread`) or a sender's (`sender`,
+    /// a grant name) to this chat for a while.
+    HubMute {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sender: Option<String>,
+        label: String,
+    },
+    /// Lift a mute.
+    HubUnmute {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sender: Option<String>,
+    },
+    /// Offer times to send a delivered post again.
+    HubRemindMenu { thread: String, position: u64 },
+    /// Send the post at `position` again after `delay` (`1h`, `3h` or
+    /// `tomorrow`), and shorten the message `message_id` to a stub.
+    HubRemind {
+        thread: String,
+        position: u64,
+        message_id: i64,
+        delay: String,
+    },
 }
 
 const VALIDATION_PREFIX: &str = "mdbase validation rejected the managed note write: ";
@@ -457,6 +495,7 @@ pub fn run_chat_command(
         | ChatCommand::Post { .. }
         | ChatCommand::HubInbox
         | ChatCommand::Hub
+        | ChatCommand::HubUnmute
         | ChatCommand::Agenda { .. }
         | ChatCommand::Undo
         | ChatCommand::Unknown { .. }
@@ -781,7 +820,12 @@ pub fn run_chat_action(vault: &ChatVault<'_>, action: &ChatAction) -> Result<Cha
         ChatAction::HubCompose { .. }
         | ChatAction::HubAnswer { .. }
         | ChatAction::HubRead { .. }
-        | ChatAction::HubMarkRead { .. } => Err(AppError::operation(
+        | ChatAction::HubMarkRead { .. }
+        | ChatAction::HubMuteMenu { .. }
+        | ChatAction::HubMute { .. }
+        | ChatAction::HubUnmute { .. }
+        | ChatAction::HubRemindMenu { .. }
+        | ChatAction::HubRemind { .. } => Err(AppError::operation(
             "hub buttons are handled by the chat adapter",
         )),
     }
