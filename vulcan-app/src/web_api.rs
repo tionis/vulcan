@@ -109,6 +109,10 @@ pub fn handle_web_api(
         "search" => search(paths, &guard, &query),
         "graph" => graph(paths, &guard, address, &query),
         "properties" => properties(paths, &guard, query.get("key")),
+        "history" => match query.get("path") {
+            Some(path) => history(paths, &guard, path, &query),
+            None => return WebApiResponse::error(400, "invalid_argument", "`path` is required"),
+        },
         "tags" => vulcan_core::list_tags_with_filter(paths, restricting(&guard).as_ref())
             .map(|tags| json!({ "tags": tags }))
             .map_err(|error| McpMethodError::tool(error.to_string())),
@@ -453,6 +457,68 @@ fn properties(
             Ok(json!({ "key": key, "values": values }))
         }
     }
+}
+
+/// How many commits a note's history lists by default, and at most.
+const HISTORY_DEFAULT_LIMIT: usize = 20;
+const HISTORY_MAX_LIMIT: usize = 100;
+
+/// The recent commits that changed a readable note, newest first. Empty,
+/// with the reason in `unavailable`, when the vault is not in a Git
+/// repository or the profile has no Git access (as the MCP `git_log`
+/// requires).
+fn history(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    path: &str,
+    query: &Query,
+) -> Result<Value, McpMethodError> {
+    let limit = match query.get("limit") {
+        Some(limit) => limit
+            .parse::<usize>()
+            .ok()
+            .filter(|limit| (1..=HISTORY_MAX_LIMIT).contains(limit))
+            .ok_or_else(|| {
+                McpMethodError::invalid_argument(
+                    format!("`limit` is a number from 1 to {HISTORY_MAX_LIMIT}"),
+                    Some("limit".to_string()),
+                )
+            })?,
+        None => HISTORY_DEFAULT_LIMIT,
+    };
+    let path = mcp_read_tools::note_info(
+        paths,
+        guard,
+        &McpNoteInfoArgs {
+            note: path.to_string(),
+        },
+    )?
+    .path;
+    let unavailable = if guard.check_git().is_err() {
+        Some("git_not_permitted")
+    } else if !vulcan_core::is_git_repo(paths.vault_root()) {
+        Some("not_a_repository")
+    } else {
+        None
+    };
+    let entries = match unavailable {
+        Some(_) => Vec::new(),
+        None => vulcan_core::git_log(paths.vault_root(), &path, limit)
+            .map_err(|error| McpMethodError::tool(error.to_string()))?,
+    };
+    let entries = entries
+        .into_iter()
+        .map(|entry| {
+            json!({
+                "commit": entry.commit,
+                "short": entry.commit.chars().take(12).collect::<String>(),
+                "author": entry.author_name,
+                "committed_at": entry.committed_at,
+                "summary": entry.summary,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({ "path": path, "entries": entries, "unavailable": unavailable }))
 }
 
 /// How far from `around` a local graph reaches by default, and at most.

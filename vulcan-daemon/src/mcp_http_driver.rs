@@ -2023,6 +2023,13 @@ data: {"paths":[{"path":"Public/Open.md","change":"modified"}],"generation":1}"#
         let (status, values) = read("personal/properties?key=codename");
         assert_eq!(status, 200, "{values}");
         assert_eq!(values["values"], serde_json::json!([]), "{values}");
+
+        // Not a Git repository: no history, and why.
+        let (status, history) = read("personal/history?path=Public/Open");
+        assert_eq!(status, 200, "{history}");
+        assert_eq!(history["entries"], serde_json::json!([]), "{history}");
+        assert!(history["unavailable"].is_string(), "{history}");
+        assert_eq!(read("personal/history?path=Private/Secret").0, 404);
     }
 
     #[cfg(feature = "oauth")]

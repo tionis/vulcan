@@ -109,6 +109,22 @@ export interface PropertyValue {
   notes: string[];
 }
 
+export interface HistoryEntry {
+  commit: string;
+  short: string;
+  author: string;
+  /** ISO 8601. */
+  committed_at: string;
+  summary: string;
+}
+
+export interface NoteHistory {
+  path: string;
+  entries: HistoryEntry[];
+  /** Why there is no history: `not_a_repository` or `git_not_permitted`. */
+  unavailable: string | null;
+}
+
 /** An answer the API refused, with its HTTP status and error code. */
 export class ApiError extends Error {
   constructor(
@@ -159,6 +175,8 @@ export const api = {
   note: (vault: string, path: string) => get<NoteView>(`${segment(vault)}/note`, { path }),
   preview: (vault: string, path: string, heading: string | null) =>
     get<NotePreview>(`${segment(vault)}/preview`, { path, ...(heading ? { heading } : {}) }),
+  history: (vault: string, path: string) =>
+    get<NoteHistory>(`${segment(vault)}/history`, { path }),
   graph: (vault: string, around?: string, depth?: number) =>
     get<GraphData>(`${segment(vault)}/graph`, {
       ...(around ? { around } : {}),

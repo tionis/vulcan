@@ -425,3 +425,80 @@ fn properties_count_and_name_only_readable_notes() {
     let everyone = get(&paths, "unrestricted", "properties", "key=status");
     assert!(everyone.body.to_string().contains("Private/Secret.md"));
 }
+
+fn git(root: &std::path::Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .expect("git should launch");
+    assert!(output.status.success(), "git {args:?} failed");
+}
+
+/// The test vault as a Git repository where Home.md changed twice.
+fn repository() -> (tempfile::TempDir, VaultPaths) {
+    let (temporary, paths) = vault();
+    let root = temporary.path();
+    git(root, &["-c", "init.defaultBranch=main", "init", "-q"]);
+    git(root, &["config", "user.name", "Vulcan Test"]);
+    git(root, &["config", "user.email", "vulcan@example.com"]);
+    fs::write(root.join(".gitignore"), ".vulcan/\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-q", "-m", "Start the vault"]);
+    fs::write(root.join("Home.md"), "# Home\n\nRewritten.\n").unwrap();
+    git(root, &["commit", "-q", "-am", "Rewrite the home page"]);
+    scan_vault(&paths, ScanMode::Incremental).unwrap();
+    (temporary, paths)
+}
+
+#[test]
+fn a_notes_history_lists_its_commits_newest_first() {
+    let (_temporary, paths) = repository();
+    let response = get(&paths, "unrestricted", "history", "path=Home");
+    assert_eq!(response.status, 200, "{}", response.body);
+    let body = &response.body;
+    assert_eq!(body["path"], "Home.md");
+    assert_eq!(body["unavailable"], Value::Null);
+    let summaries = body["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["summary"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(summaries, ["Rewrite the home page", "Start the vault"]);
+    let newest = &body["entries"][0];
+    assert_eq!(newest["author"], "Vulcan Test");
+    assert_eq!(newest["short"].as_str().unwrap().len(), 12);
+    assert!(newest["committed_at"].as_str().is_some());
+    assert!(
+        !body.to_string().contains("vulcan@example.com"),
+        "no addresses"
+    );
+    let one = get(&paths, "unrestricted", "history", "path=Home&limit=1");
+    assert_eq!(one.body["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        get(&paths, "unrestricted", "history", "path=Home&limit=0").status,
+        400
+    );
+    assert_eq!(get(&paths, "unrestricted", "history", "").status, 400);
+}
+
+#[test]
+fn a_history_is_empty_outside_git_and_absent_outside_the_read_paths() {
+    let (_temporary, plain) = vault();
+    let response = get(&plain, "unrestricted", "history", "path=Home");
+    assert_eq!(response.status, 200, "{}", response.body);
+    assert_eq!(response.body["entries"], serde_json::json!([]));
+    assert_eq!(response.body["unavailable"], "not_a_repository");
+
+    let (_temporary, paths) = repository();
+    assert_eq!(
+        get(&paths, "scoped", "history", "path=Private/Secret.md").status,
+        404
+    );
+    let scoped = get(&paths, "scoped", "history", "path=Home.md");
+    assert_eq!(scoped.status, 200, "{}", scoped.body);
+    assert_eq!(scoped.body["entries"], serde_json::json!([]));
+    assert_eq!(scoped.body["unavailable"], "git_not_permitted");
+}

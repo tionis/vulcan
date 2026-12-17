@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { api, ApiError, type NoteView } from "../lib/api";
+  import { api, ApiError, type NoteHistory, type NoteView } from "../lib/api";
+  import { ago } from "../lib/time";
   import type { GraphData } from "../lib/graph";
   import { touches } from "../lib/live";
   import { go, href } from "../lib/router.svelte";
@@ -17,6 +18,7 @@
   let article = $state<HTMLElement | null>(null);
   let page = $state<HTMLElement | null>(null);
   let local = $state<GraphData | null>(null);
+  let history = $state<NoteHistory | null>(null);
   let seen = 0;
 
   async function load(target: string, keep: boolean): Promise<void> {
@@ -24,7 +26,14 @@
       note = null;
       error = null;
       local = null;
+      history = null;
     }
+    api.history(vaultId, target).then(
+      (loaded) => {
+        if (target === path) history = loaded;
+      },
+      () => {},
+    );
     // The local graph is a side panel: without it the note still shows.
     api.graph(vaultId, target, 1).then(
       (loaded) => {
@@ -202,6 +211,19 @@
           </ul>
         </section>
       {/if}
+      {#if history && history.entries.length > 0}
+        <section>
+          <h2>History</h2>
+          <ul class="history">
+            {#each history.entries as entry (entry.commit)}
+              <li title={`${entry.commit}\n${entry.committed_at}`}>
+                <span class="summary">{entry.summary}</span>
+                <span class="muted">{entry.author} · {ago(entry.committed_at)} · <code>{entry.short.slice(0, 7)}</code></span>
+              </li>
+            {/each}
+          </ul>
+        </section>
+      {/if}
     </aside>
   </div>
   <LinkPreview root={page} {vaultId} />
@@ -295,6 +317,14 @@
     text-transform: none;
     letter-spacing: 0;
     font-weight: normal;
+  }
+  .history li {
+    display: flex;
+    flex-direction: column;
+    padding: 4px 0;
+  }
+  .history .muted {
+    font-size: 0.8rem;
   }
   .facts {
     font-size: 0.8rem;
