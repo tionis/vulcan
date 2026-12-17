@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { signInHref } from "./lib/api";
+  import { rememberFragment, signInHref } from "./lib/api";
   import { go, href, router } from "./lib/router.svelte";
   import { loadSession, openVault, session, vault } from "./lib/store.svelte";
   import { applyTheme, nextTheme, storedTheme, type Theme } from "./lib/theme";
@@ -112,7 +112,7 @@
       {/each}
     {:else if session.me?.sign_in}
       <p>Sign in to read this wiki and its hub.</p>
-      <a class="button" href={signInHref()}>Sign in with IndieAuth</a>
+      <a class="button" href={signInHref()} onclick={() => rememberFragment()}>Sign in with IndieAuth</a>
     {:else}
       <p class="muted">
         This listener has no web sign-in: it needs its OAuth with IndieAuth

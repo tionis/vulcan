@@ -5,9 +5,12 @@
     post,
     vaultId,
     choose = null,
+    focused = false,
   }: {
     post: Post;
     vaultId: string;
+    /** Marks the post a `post/<id>` address named. */
+    focused?: boolean;
     /** Set when this post's choices can be tapped; answers with the chosen label. */
     choose?: ((choice: string) => void) | null;
   } = $props();
@@ -15,7 +18,7 @@
   const when = (time: string): string => new Date(time).toLocaleString();
 </script>
 
-<article class="post" class:question={post.expects_reply} class:urgent={post.priority === "urgent" || post.priority === "high"}>
+<article id="post-{post.id}" class="post" class:focused class:question={post.expects_reply} class:urgent={post.priority === "urgent" || post.priority === "high"}>
   <header>
     <strong>{post.sender.display}</strong>
     <span class="muted">{post.kind}{post.expects_reply ? " · expects a reply" : ""}{post.priority !== "normal" ? ` · ${post.priority}` : ""}</span>
@@ -60,6 +63,9 @@
     border-radius: 6px;
     padding: 10px 12px;
     margin: 8px 0;
+  }
+  .post.focused {
+    outline: 2px solid var(--accent);
   }
   .post.question {
     border-left: 3px solid var(--accent);

@@ -46,12 +46,45 @@ struct PendingSignIn {
 }
 
 /// Where a finished web sign-in lands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignInLanding {
     /// `<endpoint>/hub`, which leads into the web app's hub.
     Hub,
     /// The web app, `<endpoint>/app/`.
     App,
+    /// A page of the web app: a path [`return_path`] accepted, such as a
+    /// post's deep link.
+    Return(String),
+}
+
+/// The longest return path a sign-in carries.
+pub const MAX_RETURN_PATH: usize = 2048;
+
+/// `path` as a place a sign-in may return to, or `None`: a same-origin
+/// path starting with `<endpoint>/app/`, at most 2 KiB, without `//`,
+/// `\`, control characters, a fragment or dot segments
+/// (`docs/specs/hub-attention.md` §7.4). The fragment is restored by the
+/// app itself, which never sends it.
+#[must_use]
+pub fn return_path(path: &str, endpoint: &str) -> Option<String> {
+    let app = crate::web_app::app_base(endpoint);
+    let refused = path.len() > MAX_RETURN_PATH
+        || !path.starts_with(&app)
+        || path.contains("//")
+        || path.contains('\\')
+        || path.contains('#')
+        || path.chars().any(char::is_control);
+    if refused {
+        return None;
+    }
+    let route = path.split('?').next().unwrap_or_default();
+    let dot_segment = route.split('/').any(|segment| {
+        let decoded = segment.to_ascii_lowercase().replace("%2e", ".");
+        decoded == "." || decoded == ".."
+    });
+    let encoded_separator =
+        route.to_ascii_lowercase().contains("%2f%2f") || route.to_ascii_lowercase().contains("%5c");
+    (!dot_segment && !encoded_separator).then(|| path.to_string())
 }
 
 /// Web sessions and sign-ins in progress, kept in memory: a restart signs
@@ -299,16 +332,21 @@ pub fn handle_hub_web<C: McpRequestCore>(
             )
         }
         "/login" if request.method == "GET" => {
-            let to_app = url::form_urlencoded::parse(request.query.as_bytes())
+            let query = url::form_urlencoded::parse(request.query.as_bytes()).collect::<Vec<_>>();
+            let to_app = query
+                .iter()
                 .any(|(key, value)| key == "to" && value == "app");
-            begin_web_sign_in(
-                context,
-                if to_app {
-                    SignInLanding::App
-                } else {
-                    SignInLanding::Hub
-                },
-            )
+            // A return path that fails the rules lands on the app's start.
+            let back = query
+                .iter()
+                .find(|(key, _)| key == "return")
+                .and_then(|(_, path)| return_path(path, &context.endpoint));
+            let landing = match back {
+                Some(path) => SignInLanding::Return(path),
+                None if to_app => SignInLanding::App,
+                None => SignInLanding::Hub,
+            };
+            begin_web_sign_in(context, landing)
         }
         "/logout" if request.method == "POST" => {
             if let Some(token) = session_token(request) {
@@ -350,6 +388,7 @@ fn signed_in_location<C: McpRequestCore>(
     match landing {
         SignInLanding::Hub => format!("{}/hub", context.endpoint.trim_end_matches('/')),
         SignInLanding::App => crate::web_app::app_base(&context.endpoint),
+        SignInLanding::Return(path) => path,
     }
 }
 
@@ -876,6 +915,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn return_paths_stay_in_the_app() {
+        let ok = "/mcp/app/grimoire/hub/post/01ABC?x=1";
+        assert_eq!(return_path(ok, "/mcp").as_deref(), Some(ok));
+        assert_eq!(
+            return_path("/app/grimoire/hub/t/01A", "/").as_deref(),
+            Some("/app/grimoire/hub/t/01A")
+        );
+        for refused in [
+            "https://evil.example/mcp/app/",
+            "//evil.example/mcp/app/",
+            "/mcp/app//evil.example",
+            "/mcp/app/\\evil.example",
+            "/mcp/hub/logout",
+            "/mcp/oauth/authorize?x",
+            "/mcp/app/../oauth/authorize",
+            "/mcp/app/%2e%2E/oauth",
+            "/mcp/app/%2F%2Fevil",
+            "/mcp/app/a\nb",
+            "/mcp/app/a#frag",
+            "/mcp/appx/",
+            "",
+        ] {
+            assert_eq!(return_path(refused, "/mcp"), None, "{refused:?}");
+        }
+        let long = format!("/mcp/app/{}", "a".repeat(MAX_RETURN_PATH));
+        assert_eq!(return_path(&long, "/mcp"), None);
+    }
+
+    #[test]
     fn web_posts_carry_sanitized_html_bodies() {
         let mut body = serde_json::json!({
             "thread": {"id": "t1", "title": "T"},
@@ -947,12 +1015,10 @@ mod tests {
     #[test]
     fn sign_ins_are_taken_once_and_sessions_resolve_their_subject() {
         let sessions = HubWebSessions::default();
-        let (state, verifier) = sessions.begin_sign_in(SignInLanding::App).unwrap();
+        let landing = SignInLanding::Return("/mcp/app/v/hub/post/01A".to_string());
+        let (state, verifier) = sessions.begin_sign_in(landing.clone()).unwrap();
         assert!(sessions.is_sign_in(&state));
-        assert_eq!(
-            sessions.take_sign_in(&state),
-            Some((verifier, SignInLanding::App))
-        );
+        assert_eq!(sessions.take_sign_in(&state), Some((verifier, landing)));
         assert_eq!(sessions.take_sign_in(&state), None);
         assert!(!sessions.is_sign_in(&state));
         let token = sessions

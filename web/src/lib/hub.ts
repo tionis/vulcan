@@ -200,6 +200,9 @@ export const hub = {
     call<{ threads: Thread[] }>(vault, "threads", { state, limit: "100" }).then(
       (list) => list.threads,
     ),
+  /** The thread that holds post `post`, with that post. */
+  postThread: (vault: string, post: string) =>
+    call<{ thread: Thread; posts: Post[] }>(vault, `posts/${id(post)}`),
   thread: (vault: string, thread: string) =>
     call<{ thread: Thread; posts: Post[] }>(vault, `threads/${id(thread)}`, { limit: "100" }),
   post: (vault: string, body: PostBody) => call<Outcome>(vault, "post", {}, body),

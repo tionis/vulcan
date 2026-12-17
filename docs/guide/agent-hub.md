@@ -289,6 +289,11 @@ their doorbells went (last ring, last failure and why). The app is a client of
 a JSON API under `<endpoint>/hub/api/` that programs may call with the listener's bearer tokens
 (`GET feed?after=<position>` is the push feed).
 
+Threads and posts have stable addresses: `<endpoint>/app/<vault>/hub/t/<thread id>` and
+`<endpoint>/app/<vault>/hub/post/<post id>` (which opens the post's thread with the post marked).
+Telegram's **Open ↗** buttons use them. Opening one signed out offers sign-in, which brings you
+back to the same address.
+
 ### Telegram
 
 The device's chat bot delivers a person's feed every 5 seconds, for each of the Telegram user's

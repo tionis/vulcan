@@ -1393,6 +1393,33 @@ impl Hub {
         Ok(posts + events)
     }
 
+    /// The thread holding post `post_id`, read as by [`Self::thread`]:
+    /// what a post's deep link opens (`docs/specs/hub-attention.md` §7.4).
+    /// A post in a thread the caller may not read is not found.
+    pub fn post_thread(
+        &self,
+        caller: &HubCaller,
+        post_id: &str,
+        now: jiff::Timestamp,
+    ) -> Result<ThreadPage, HubError> {
+        Self::require_read(caller)?;
+        let connection = self.connection(now)?;
+        let thread: Option<String> = connection
+            .query_row("SELECT thread FROM posts WHERE id = ?1", [post_id], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(sql)?;
+        let missing = || HubError::NotFound(format!("no post `{post_id}`"));
+        let thread = thread.ok_or_else(missing)?;
+        drop(connection);
+        self.thread(caller, &thread, None, MAX_PAGE, now)
+            .map_err(|error| match error {
+                HubError::NotFound(_) | HubError::PermissionDenied(_) => missing(),
+                other => other,
+            })
+    }
+
     pub fn thread(
         &self,
         caller: &HubCaller,

@@ -20,7 +20,15 @@
   import { go, href } from "../lib/router.svelte";
   import { session, vault } from "../lib/store.svelte";
 
-  let { vaultId, section, id }: { vaultId: string; section: string; id: string | null } = $props();
+  let {
+    vaultId,
+    section: routeSection,
+    id,
+  }: { vaultId: string; section: string; id: string | null } = $props();
+  // `t/<id>` is a thread's address; `thread/<id>` still works.
+  const section = $derived(routeSection === "t" ? "thread" : routeSection);
+  /** The post a `post/<id>` address named, shown marked in its thread. */
+  let focus = $state<string | null>(null);
 
   const operator = $derived(
     session.me?.vaults.find((each) => each.id === vaultId)?.operator === true,
@@ -89,6 +97,13 @@
         case "thread":
           if (thread !== null) shown = await hub.thread(vaultId, thread);
           break;
+        case "post":
+          if (thread !== null) {
+            const found = await hub.postThread(vaultId, thread);
+            focus = thread;
+            go({ view: "hub", vault: vaultId, section: "t", id: found.thread.id }, true);
+          }
+          break;
         case "new":
           addresses = await hub.addresses(vaultId);
           break;
@@ -115,6 +130,13 @@
 
   $effect(() => {
     void load(section, id);
+  });
+
+  // A post's address scrolls to it once its thread is shown.
+  $effect(() => {
+    if (shown === null || focus === null) return;
+    const target = focus;
+    queueMicrotask(() => document.getElementById(`post-${target}`)?.scrollIntoView({ block: "center" }));
   });
 
   // The live stream: a hub event refreshes what it touches.
@@ -185,7 +207,7 @@
       resetForm();
       if (outcome.not_before) go({ view: "hub", vault: vaultId, section: "scheduled", id: null });
       else if (section === "thread") await load("thread", id);
-      else go({ view: "hub", vault: vaultId, section: "thread", id: outcome.thread.id });
+      else go({ view: "hub", vault: vaultId, section: "t", id: outcome.thread.id });
     } catch (caught) {
       sendError = message(caught);
     } finally {
@@ -313,7 +335,7 @@
     </p>
     {#each inbox.threads as entry (entry.thread.id)}
       <div class="thread-row" class:asks={entry.question}>
-        <a href={link("thread", entry.thread.id)}><strong>{entry.thread.title}</strong></a>
+        <a href={link("t", entry.thread.id)}><strong>{entry.thread.title}</strong></a>
         <span class="tag">{entry.thread.topic ? `#${entry.thread.topic}` : "direct"}</span>
         <span class="muted">{entry.unread} unread · last from {entry.last_sender.display}</span>
         {#if entry.question}<p class="question">❓ {entry.question.body}</p>{/if}
@@ -341,7 +363,7 @@
     <p class="muted">Loading…</p>
   {:else}
     {#each questions as entry (entry.post.id)}
-      <p><a href={link("thread", entry.thread.id)}>{entry.thread.title}</a></p>
+      <p><a href={link("t", entry.thread.id)}>{entry.thread.title}</a></p>
       <PostCard post={entry.post} {vaultId} />
     {:else}
       <p class="muted">No open questions.</p>
@@ -370,7 +392,7 @@
       <tbody>
         {#each threads as thread (thread.id)}
           <tr>
-            <td><a href={link("thread", thread.id)}>{thread.title}</a></td>
+            <td><a href={link("t", thread.id)}>{thread.title}</a></td>
             <td>{thread.topic ?? "direct"}</td>
             <td>{thread.state}</td>
             <td>{thread.posts}</td>
@@ -394,7 +416,12 @@
     </p>
     {@const open = choosable(shown.posts, shown.thread.state)}
     {#each shown.posts as post (post.id)}
-      <PostCard {post} {vaultId} choose={open?.id === post.id ? (choice) => answer(post, choice) : null} />
+      <PostCard
+        {post}
+        {vaultId}
+        focused={focus === post.id}
+        choose={open?.id === post.id ? (choice) => answer(post, choice) : null}
+      />
     {/each}
     {@render form(true)}
   {/if}
@@ -417,7 +444,7 @@
       <p>
         Due {when(outcome.not_before)} ·
         {#if outcome.thread.posts}
-          <a href={link("thread", outcome.thread.id)}>{outcome.thread.title}</a>
+          <a href={link("t", outcome.thread.id)}>{outcome.thread.title}</a>
         {:else}
           new thread “{outcome.thread.title}”
         {/if}

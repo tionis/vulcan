@@ -144,6 +144,9 @@ pub fn handle_hub_api(
                 now,
             )
             .map(|tail| to_value(&tail)),
+        ("GET", post) if post.starts_with("posts/") => hub
+            .post_thread(caller, &post["posts/".len()..], now)
+            .map(|page| to_value(&page)),
         ("GET", thread) if thread.starts_with("threads/") => hub
             .thread(
                 caller,

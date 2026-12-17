@@ -1634,6 +1634,13 @@ mod tests {
     /// Signs in through the web UI and returns the session cookie's value.
     #[cfg(feature = "oauth")]
     fn web_session(driver: &McpHttpDriver<'_, McpProtocolCore>) -> String {
+        sign_in(driver, "").0
+    }
+
+    /// Signs in with `login_query`; the session cookie's value and where the
+    /// sign-in landed.
+    #[cfg(feature = "oauth")]
+    fn sign_in(driver: &McpHttpDriver<'_, McpProtocolCore>, login_query: &str) -> (String, String) {
         use crate::mcp_http_routes::{McpHttpRoute, McpHttpRouteHandler};
         let get = |path: &str, query: &str| McpHttpRequest {
             cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
@@ -1651,7 +1658,8 @@ mod tests {
                 .map(|(_, value)| value.clone())
                 .unwrap()
         };
-        let login = crate::hub_web::handle_hub_web(driver, &get("/mcp/hub/login", ""), "/login");
+        let login =
+            crate::hub_web::handle_hub_web(driver, &get("/mcp/hub/login", login_query), "/login");
         let location = url::Url::parse(&header(&login, "Location")).unwrap();
         let state = location
             .query_pairs()
@@ -1666,11 +1674,12 @@ mod tests {
             ),
             McpHttpRoute::LocalOAuthIndieAuthCallback,
         );
-        header(&callback, "Set-Cookie")
+        let cookie = header(&callback, "Set-Cookie")
             .strip_prefix("vulcan_web_session=")
             .and_then(|rest| rest.split(';').next())
             .unwrap()
-            .to_string()
+            .to_string();
+        (cookie, header(&callback, "Location"))
     }
 
     /// A JSON request to the hub API with the web session `cookie`.
@@ -2299,6 +2308,30 @@ data: {"paths":[{"path":"Public/Open.md","change":"modified"}],"generation":1}"#
         let sender = &body(&posted)["post"]["sender"];
         assert_eq!(sender["grant"], "sprites", "{sender}");
         assert_eq!(sender["session"], "worker-1", "{sender}");
+    }
+
+    #[cfg(feature = "oauth")]
+    #[test]
+    fn web_sign_in_returns_to_a_checked_app_path() {
+        let temporary = tempfile::tempdir().unwrap();
+        let listener = operator_listener(temporary.path());
+        reader_vault(&temporary.path().join("vault"), "public");
+        let driver = McpHttpDriver {
+            inner: &listener,
+            hosted: None,
+            core_factory: factory,
+            indieauth_exchange: web_exchange,
+        };
+        let (_, landed) = sign_in(
+            &driver,
+            "to=app&return=%2Fmcp%2Fapp%2Fpersonal%2Fhub%2Fpost%2F01ABC",
+        );
+        assert_eq!(landed, "/mcp/app/personal/hub/post/01ABC");
+        // A path outside the app lands on the app's start instead.
+        let (_, landed) = sign_in(&driver, "to=app&return=%2F%2Fevil.example%2F");
+        assert_eq!(landed, "/mcp/app/");
+        let (_, landed) = sign_in(&driver, "to=app&return=%2Fmcp%2Foauth%2Fauthorize");
+        assert_eq!(landed, "/mcp/app/");
     }
 
     #[cfg(feature = "oauth")]

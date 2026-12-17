@@ -326,6 +326,26 @@ fn fixture_store_without_format() -> Fixture {
 }
 
 #[test]
+fn a_post_id_finds_its_thread_for_those_who_may_read_it() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let alice = writer("01A", "alice@host");
+    let started = hub.post(&alice, &post("@owner", "Direct"), now()).unwrap();
+    let page = hub
+        .post_thread(&HubCaller::human("eric"), &started.post.id, now())
+        .unwrap();
+    assert_eq!(page.thread.id, started.thread.id);
+    assert!(page.posts.iter().any(|each| each.id == started.post.id));
+    assert!(matches!(
+        hub.post_thread(&HubCaller::human("eric"), "01NOPE", now()),
+        Err(HubError::NotFound(_))
+    ));
+    // Read access is the thread's own: none, nothing found.
+    let none = agent("01N", "n@host", &HubPermissionConfig::default());
+    assert!(hub.post_thread(&none, &started.post.id, now()).is_err());
+}
+
+#[test]
 fn questions_to_a_role_reach_the_human_and_answers_come_back() {
     let fixture = fixture(config());
     let hub = &fixture.hub;

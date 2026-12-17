@@ -139,8 +139,43 @@ export class ApiError extends Error {
 /** The app's base address (`<endpoint>/app/`), from the page's `<base>`. */
 export const appBase = (): URL => new URL(document.baseURI);
 
-/** Where to sign in so that the app opens again afterwards. */
-export const signInHref = (): string => new URL("../hub/login?to=app", appBase()).href;
+/**
+ * Where to sign in so that the app opens again afterwards, at `path` (the
+ * address shown now). The server keeps the path with the sign-in; the
+ * fragment never reaches it, so {@link rememberFragment} keeps it here.
+ */
+export function signInHref(
+  path: string = location.pathname + location.search,
+  base: URL = appBase(),
+): string {
+  const url = new URL("../hub/login", base);
+  url.searchParams.set("to", "app");
+  url.searchParams.set("return", path);
+  return url.href;
+}
+
+const FRAGMENT_KEY = "vulcan.sign-in-fragment";
+
+/** Keeps the address's fragment for {@link restoreFragment} after sign-in. */
+export function rememberFragment(storage: Storage = sessionStorage): void {
+  if (location.hash === "") storage.removeItem(FRAGMENT_KEY);
+  else storage.setItem(FRAGMENT_KEY, JSON.stringify({ path: location.pathname, hash: location.hash }));
+}
+
+/** Puts back the fragment kept before sign-in, once, on the same page. */
+export function restoreFragment(storage: Storage = sessionStorage): void {
+  const kept = storage.getItem(FRAGMENT_KEY);
+  if (kept === null) return;
+  storage.removeItem(FRAGMENT_KEY);
+  try {
+    const { path, hash } = JSON.parse(kept) as { path?: unknown; hash?: unknown };
+    if (path === location.pathname && typeof hash === "string" && hash.startsWith("#") && location.hash === "") {
+      history.replaceState(history.state, "", location.pathname + location.search + hash);
+    }
+  } catch {
+    // A damaged entry is dropped.
+  }
+}
 
 /** The address of an API route below `app/api/`. */
 export function apiUrl(base: URL, route: string, params: Record<string, string> = {}): URL {

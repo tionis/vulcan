@@ -874,7 +874,11 @@ over the JSON API at `<endpoint>/hub/api/`. `<endpoint>/hub` redirects into the 
     `<endpoint>`;
   - a change must be a JSON `POST`, whose `Origin`, when sent, is the listener's own;
   - `GET <endpoint>/hub/login?to=app` lands in the web app after signing in, plain `login` on
-    the hub page;
+    the hub page; `&return=<path>` lands on that page of the app instead, when the path is
+    same-origin, starts with `<endpoint>/app/`, has no `//`, `\`, control characters, fragment
+    or dot segments, and is at most 2 KiB (else the sign-in lands on the app's start). The path
+    is kept with the sign-in's `state` on the listener; the app keeps the fragment in the tab
+    and restores it ([hub-attention.md](hub-attention.md) §7.4);
   - `POST <endpoint>/hub/logout` ends the session.
 - **API:** the JSON surface over the hub core (`vulcan_app::hub::api`), under
   `<endpoint>/hub/api/`. It has no shapes of its own: responses are the MCP tools' structured
@@ -891,6 +895,8 @@ over the JSON API at `<endpoint>/hub/api/`. `<endpoint>/hub` redirects into the 
   - `GET unread` (`{"unread": n}`);
   - `GET threads?topic=&state=open|resolved|all&before=`;
   - `GET threads/<id>?after=`;
+  - `GET posts/<id>`: the thread holding a post, as `threads/<id>` gives it (a post's deep link,
+    `<endpoint>/app/<vault>/hub/post/<id>`); not found when the caller may not read it;
   - `POST post` (with `"dry_run": true`, `{"dry_run": true, "post": <plan>}` and nothing
     posted);
   - `GET subscriptions`, `POST subscribe`;
