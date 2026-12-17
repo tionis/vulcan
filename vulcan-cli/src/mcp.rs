@@ -863,6 +863,19 @@ fn run_mcp_http_server_inner(
             }
         }
     }
+    // A named remote keeps its web sessions in the daemon's state, so a
+    // restart signs no one out.
+    #[cfg(feature = "oauth")]
+    let hub_web = named_runtime
+        .as_ref()
+        .map_or_else(Default::default, |named| {
+            vulcan_daemon::hub_web::HubWebSessions::persistent(
+                named.authorization_store.clone(),
+                named.remote_id.clone(),
+            )
+        });
+    #[cfg(not(feature = "oauth"))]
+    let hub_web = vulcan_daemon::hub_web::HubWebSessions::default();
     let context = McpHttpServerContext {
         #[cfg(feature = "oauth")]
         hosted: lifecycle.hosted,
@@ -871,7 +884,7 @@ fn run_mcp_http_server_inner(
         inner: McpHttpHost {
             paths: paths.clone(),
             renders: std::sync::Arc::new(vulcan_app::routed::render::RetainedRenders::new(paths)),
-            hub_web: std::sync::Arc::default(),
+            hub_web: std::sync::Arc::new(hub_web),
             requested_profile: requested_profile.map(ToOwned::to_owned),
             endpoint,
             auth_token: options.auth_token.clone(),

@@ -7201,6 +7201,21 @@ pub enum McpConnectionsCommand {
         dry_run: bool,
     },
     #[command(
+        about = "List signed-in web app sessions of named remotes",
+        long_about = "List the browser sessions signed in to a named remote's web app. Sessions are kept hashed in the daemon's state, survive restarts, and end 30 days after their last use. The list never shows a session's token."
+    )]
+    Sessions {
+        #[arg(long, help = "Limit results to one named remote")]
+        remote: Option<String>,
+    },
+    #[command(about = "Sign one web app session out")]
+    EndSession {
+        #[arg(help = "Web session ID from `connections sessions`")]
+        id: String,
+        #[arg(long, help = "Validate and report without ending the session")]
+        dry_run: bool,
+    },
+    #[command(
         about = "Name an approved MCP connection for the agent hub",
         long_about = "Set the name the vault's agent hub shows for this connection and addresses it by (`grant:<name>`). Names are unique among a vault's active connections. Without a name, the connection is shown as `grant-<id prefix>`."
     )]

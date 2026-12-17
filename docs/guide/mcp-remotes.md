@@ -123,7 +123,12 @@ vulcan mcp connections show <grant-id>
 vulcan mcp connections revoke <grant-id> --dry-run
 vulcan mcp connections revoke <grant-id>
 vulcan mcp connections rename <grant-id> claude.ai
+vulcan mcp connections sessions --remote personal-agent
+vulcan mcp connections end-session <session-id>
 ```
+
+`sessions` lists the browsers signed in to the remote's web app; a session ends 30 days after
+its last use or when `end-session` signs it out.
 
 Each connection has a name for the vault's [agent hub](agent-hub.md): consent
 offers one (from the client's own name, which you can change before approving), and

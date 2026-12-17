@@ -9419,6 +9419,44 @@ fn service_tokens_are_created_once_and_managed_as_connections() {
     .status
     .success());
 
+    // Web app sessions are listed without their tokens and can be ended.
+    let store = vulcan_daemon::mcp_state::McpAuthorizationStore::at(state_home.join("vulcan"));
+    let remote = vulcan_daemon::mcp_remote::McpRemoteId::parse("personal").unwrap();
+    let now = jiff::Timestamp::now().as_second().unsigned_abs();
+    let (session, token) = store
+        .create_web_session(&remote, "https://identity.example.test/alice", now)
+        .unwrap();
+    let sessions = successful_process_json(&run(&[
+        "--output",
+        "json",
+        "mcp",
+        "connections",
+        "sessions",
+    ]));
+    assert_eq!(sessions.as_array().unwrap().len(), 1, "{sessions}");
+    assert_eq!(sessions[0]["id"], session.id.to_string());
+    assert!(!sessions.to_string().contains(&token));
+    let id = session.id.to_string();
+    assert!(
+        run(&["mcp", "connections", "end-session", &id, "--dry-run"])
+            .status
+            .success()
+    );
+    assert!(store
+        .web_session_subject(&remote, &token, now)
+        .unwrap()
+        .is_some());
+    assert!(run(&["mcp", "connections", "end-session", &id])
+        .status
+        .success());
+    assert!(store
+        .web_session_subject(&remote, &token, now)
+        .unwrap()
+        .is_none());
+    assert!(!run(&["mcp", "connections", "end-session", &id])
+        .status
+        .success());
+
     // A dry run shows the connection without a token or a grant.
     let preview = successful_process_json(&run(&[
         "--output",

@@ -25254,6 +25254,56 @@
                 "subcommands": []
               },
               {
+                "about": "List signed-in web app sessions of named remotes",
+                "name": "sessions",
+                "options": [
+                  {
+                    "help": "Limit results to one named remote",
+                    "id": "remote",
+                    "long": "remote",
+                    "possible_values": [],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "REMOTE"
+                    ]
+                  }
+                ],
+                "subcommands": []
+              },
+              {
+                "about": "Sign one web app session out",
+                "name": "end-session",
+                "options": [
+                  {
+                    "help": "Web session ID from `connections sessions`",
+                    "id": "id",
+                    "long": null,
+                    "possible_values": [],
+                    "required": true,
+                    "short": null,
+                    "value_names": [
+                      "ID"
+                    ]
+                  },
+                  {
+                    "help": "Validate and report without ending the session",
+                    "id": "dry_run",
+                    "long": "dry-run",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "DRY_RUN"
+                    ]
+                  }
+                ],
+                "subcommands": []
+              },
+              {
                 "about": "Name an approved MCP connection for the agent hub",
                 "name": "rename",
                 "options": [

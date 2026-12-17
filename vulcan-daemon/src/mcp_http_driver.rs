@@ -2312,6 +2312,82 @@ data: {"paths":[{"path":"Public/Open.md","change":"modified"}],"generation":1}"#
 
     #[cfg(feature = "oauth")]
     #[test]
+    fn web_sessions_survive_a_restart_and_can_be_listed_and_revoked() {
+        fn driver(listener: &McpHttpHost<McpProtocolCore>) -> McpHttpDriver<'_, McpProtocolCore> {
+            McpHttpDriver {
+                inner: listener,
+                hosted: None,
+                core_factory: factory,
+                indieauth_exchange: web_exchange,
+            }
+        }
+        let temporary = tempfile::tempdir().unwrap();
+        let persistent = |listener: &mut McpHttpHost<McpProtocolCore>| {
+            let named = listener.named_runtime.as_ref().unwrap();
+            listener.hub_web = Arc::new(crate::hub_web::HubWebSessions::persistent(
+                named.authorization_store.clone(),
+                named.remote_id.clone(),
+            ));
+        };
+        let mut listener = operator_listener(temporary.path());
+        persistent(&mut listener);
+        reader_vault(&temporary.path().join("vault"), "public");
+        let cookie = web_session(&driver(&listener));
+        let (status, listed) = web_call(&driver(&listener), &cookie, "GET", "sessions", "");
+        assert_eq!(status, 200, "{listed}");
+        assert_eq!(listed["stored"], true);
+        let sessions = listed["sessions"].as_array().unwrap();
+        assert_eq!(sessions.len(), 1, "{listed}");
+        assert_eq!(sessions[0]["current"], true);
+        assert_eq!(sessions[0]["subject"], "https://identity.example.test/me");
+        assert!(
+            !listed.to_string().contains(&cookie),
+            "tokens are never listed"
+        );
+        let id = sessions[0]["id"].as_str().unwrap().to_string();
+
+        // A restart: a new listener over the same state still knows it.
+        drop(listener);
+        let mut restarted = operator_listener(temporary.path());
+        persistent(&mut restarted);
+        let (status, me) = web_call(&driver(&restarted), &cookie, "GET", "me", "");
+        assert_eq!(status, 200, "{me}");
+        assert_eq!(me["signed_in"], true, "{me}");
+        // The app's `me` renews the browser's cookie for another 30 days.
+        let request = McpHttpRequest {
+            cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
+            method: "GET".into(),
+            path: "/mcp/app/api/me".into(),
+            query: String::new(),
+            headers: BTreeMap::from([("cookie".into(), format!("vulcan_web_session={cookie}"))]),
+            body: Vec::new(),
+        };
+        let renewed = crate::web_app_api::handle_web_app_api(&driver(&restarted), &request, "me");
+        assert!(
+            renewed
+                .extra_headers
+                .iter()
+                .any(|(name, value)| name == "Set-Cookie"
+                    && value.contains(&cookie)
+                    && value.contains("Max-Age=2592000")),
+            "{:?}",
+            renewed.extra_headers
+        );
+
+        let (status, revoked) = web_call(
+            &driver(&restarted),
+            &cookie,
+            "POST",
+            &format!("sessions/{id}/revoke"),
+            "{}",
+        );
+        assert_eq!(status, 200, "{revoked}");
+        let (_, me) = web_call(&driver(&restarted), &cookie, "GET", "me", "");
+        assert_ne!(me["signed_in"], true, "{me}");
+    }
+
+    #[cfg(feature = "oauth")]
+    #[test]
     fn web_sign_in_returns_to_a_checked_app_path() {
         let temporary = tempfile::tempdir().unwrap();
         let listener = operator_listener(temporary.path());

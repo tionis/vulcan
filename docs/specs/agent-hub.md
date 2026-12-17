@@ -868,8 +868,15 @@ over the JSON API at `<endpoint>/hub/api/`. `<endpoint>/hub` redirects into the 
   access, topics and addresses are what both allow, and the read paths that bound path
   subscriptions are the narrower ones. Profiles whose read paths neither contains the other
   are refused. A person's own profile that does not resolve fails closed.
-- **Session:** an in-memory session of 12 hours (a daemon restart signs everyone out), held in
-  the cookie `vulcan_web_session`, shared with the web app (`docs/specs/web-app.md`):
+- **Session:** a session that ends 30 days after its last use, held in the cookie
+  `vulcan_web_session`, shared with the web app (`docs/specs/web-app.md`). A named remote keeps
+  its sessions in the daemon's authorization state (`mcp-authorizations.sqlite`, namespace
+  `web-sessions`), only as SHA-256 hashes of their tokens, so a restart signs no one out; a
+  listener without a named remote keeps them in memory. `GET app/api/me` renews the cookie's
+  `Max-Age`. `GET <endpoint>/hub/api/sessions` lists a person's own sessions (an operator's
+  lists everyone's, never a token, with the current one marked) and `POST
+  sessions/<id>/revoke` ends one; `vulcan mcp connections sessions` and `end-session <id>` do
+  the same from the device:
   - the cookie is `HttpOnly`, `SameSite=Strict`, `Secure` behind HTTPS, and scoped to
     `<endpoint>`;
   - a change must be a JSON `POST`, whose `Origin`, when sent, is the listener's own;

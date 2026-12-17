@@ -476,6 +476,27 @@ fn handle_connections(
                 Ok(())
             }
         }
+        McpConnectionsCommand::Sessions { remote } => {
+            list_web_sessions(cli, &store, remote.as_ref())
+        }
+        McpConnectionsCommand::EndSession { id, dry_run } => {
+            let id = parse_ulid(id, "web session")?;
+            let report = store
+                .revoke_web_session(id, *dry_run, |_| true)
+                .map_err(CliError::operation)?
+                .ok_or_else(|| CliError::operation(format!("no web session `{id}`")))?;
+            if cli.output == OutputFormat::Json {
+                print_json(&serde_json::json!({"dry_run": dry_run, "session": report}))
+            } else {
+                println!(
+                    "{} web session {} of {}",
+                    if *dry_run { "Would end" } else { "Ended" },
+                    report.id,
+                    report.subject
+                );
+                Ok(())
+            }
+        }
         McpConnectionsCommand::Rename {
             id,
             name,
@@ -502,6 +523,38 @@ fn handle_connections(
             },
         ),
     }
+}
+
+/// Print the live web sessions, most recently used first.
+fn list_web_sessions(
+    cli: &Cli,
+    store: &McpAuthorizationStore,
+    remote: Option<&String>,
+) -> Result<(), CliError> {
+    let remote = remote
+        .map(McpRemoteId::parse)
+        .transpose()
+        .map_err(CliError::operation)?;
+    let sessions = store
+        .list_web_sessions(remote.as_ref(), unix_timestamp()?)
+        .map_err(CliError::operation)?;
+    if cli.output == OutputFormat::Json {
+        return print_json(&sessions);
+    }
+    if sessions.is_empty() {
+        println!("No web sessions.");
+    }
+    for session in sessions {
+        println!(
+            "{}\t{}\t{}\tlast used {}\tends {}",
+            session.id,
+            session.remote_id,
+            session.subject,
+            unix_time(session.last_used_at),
+            unix_time(session.expires_at)
+        );
+    }
+    Ok(())
 }
 
 struct ServiceTokenArgs<'a> {

@@ -239,7 +239,7 @@ fn me<C: McpRequestCore>(
         subject =
             crate::hub_web::session_token(request).and_then(|token| context.hub_web.subject(token));
     }
-    json_response(
+    let mut response = json_response(
         200,
         &json!({
             "signed_in": subject.is_some() || !open.is_empty(),
@@ -248,7 +248,11 @@ fn me<C: McpRequestCore>(
             "sign_in": sign_in_available(context),
             "version": env!("CARGO_PKG_VERSION"),
         }),
-    )
+    );
+    if let Some(cookie) = crate::hub_web::refreshed_session_cookie(context, request) {
+        response.extra_headers.push(cookie);
+    }
+    response
 }
 
 /// A wiki API answer over HTTP. A file the browser could run script from is

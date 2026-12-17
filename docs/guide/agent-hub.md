@@ -283,9 +283,16 @@ listener with IndieAuth (`<endpoint>/hub` leads there). Its **Hub** section has 
 questions, threads (read, reply with send-after, resolve, reopen, start one to any address you
 may post to), scheduled posts and subscriptions, all updated live as posts arrive. Post bodies
 show as formatted Markdown: links show their host and open in a new tab, `[[wikilinks]]` open the
-note in the app, and raw HTML and images in a post are shown as text, never loaded or run; operators also see the request log and connection grants, and rename or revoke a
-connection there (a leaked service token is cut off at once), and list agent webhooks with how
-their doorbells went (last ring, last failure and why). The app is a client of
+note in the app, and raw HTML and images in a post are shown as text, never loaded or run.
+Operators also see the request log and connection grants, and rename or revoke a connection
+there (a leaked service token is cut off at once), and list agent webhooks with how their
+doorbells went (last ring, last failure and why).
+
+A sign-in lasts 30 days from when you last used it and survives daemon restarts on a named
+remote. `vulcan mcp connections sessions` lists the signed-in browsers (never their tokens) and
+`vulcan mcp connections end-session <id>` signs one out; the hub API offers the same as
+`GET sessions` and `POST sessions/<id>/revoke`. A page in the app to manage them is still to
+come. The app is a client of
 a JSON API under `<endpoint>/hub/api/` that programs may call with the listener's bearer tokens
 (`GET feed?after=<position>` is the push feed).
 

@@ -863,7 +863,7 @@ impl McpAuthorizationStore {
 
     /// The initialized store, or `None` before the first write. Never creates
     /// or migrates anything, so reads and dry runs leave no files behind.
-    fn open_readable(&self) -> Result<Option<KeyedStateStore>, McpStateError> {
+    pub(crate) fn open_readable(&self) -> Result<Option<KeyedStateStore>, McpStateError> {
         if !check_private_file(&self.path)? {
             return Ok(None);
         }
@@ -1324,17 +1324,17 @@ pub(crate) fn referenced_client_ids(
         .collect())
 }
 
-fn generate_secret() -> Result<RefreshTokenSecret, McpStateError> {
+pub(crate) fn generate_secret() -> Result<RefreshTokenSecret, McpStateError> {
     let mut bytes = [0_u8; TOKEN_BYTES];
     getrandom::fill(&mut bytes).map_err(|error| McpStateError::Random(error.to_string()))?;
     Ok(RefreshTokenSecret(URL_SAFE_NO_PAD.encode(bytes)))
 }
 
-fn token_hash(token: &str) -> String {
+pub(crate) fn token_hash(token: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(token.as_bytes()))
 }
 
-fn hashes_equal(left: &str, right: &str) -> bool {
+pub(crate) fn hashes_equal(left: &str, right: &str) -> bool {
     left.as_bytes().ct_eq(right.as_bytes()).into()
 }
 

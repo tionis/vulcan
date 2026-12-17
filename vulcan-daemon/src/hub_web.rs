@@ -28,8 +28,9 @@ use crate::mcp_http_driver::{authenticate_mcp_http_request, create_mcp_http_core
 
 /// The session cookie's name.
 pub const SESSION_COOKIE: &str = "vulcan_web_session";
-/// How long a web session lasts.
-pub const SESSION_LIFETIME: Duration = Duration::from_hours(12);
+/// How long a web session lasts after its last use.
+pub const SESSION_LIFETIME: Duration =
+    Duration::from_secs(crate::mcp_web_sessions::WEB_SESSION_LIFETIME_SECONDS);
 const SIGN_IN_LIFETIME: Duration = Duration::from_secs(600);
 const MAX_SESSIONS: usize = 256;
 const MAX_PENDING: usize = 256;
@@ -37,6 +38,12 @@ const MAX_PENDING: usize = 256;
 struct WebSession {
     subject: String,
     expires_at: Instant,
+}
+
+/// Where a named remote keeps its sessions.
+struct SessionStore {
+    store: crate::mcp_state::McpAuthorizationStore,
+    remote: crate::mcp_remote::McpRemoteId,
 }
 
 struct PendingSignIn {
@@ -87,18 +94,22 @@ pub fn return_path(path: &str, endpoint: &str) -> Option<String> {
     (!dot_segment && !encoded_separator).then(|| path.to_string())
 }
 
-/// Web sessions and sign-ins in progress, kept in memory: a restart signs
-/// everyone out.
+/// Web sessions and sign-ins in progress. A named remote's sessions are
+/// stored hashed in the daemon's authorization state and survive restarts;
+/// a listener without one keeps them in memory. Sessions last 30 days from
+/// their last use. Sign-ins in progress are always in memory.
 #[derive(Default)]
 pub struct HubWebSessions {
     sessions: Mutex<BTreeMap<String, WebSession>>,
     pending: Mutex<BTreeMap<String, PendingSignIn>>,
+    stored: Option<SessionStore>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HubWebError {
     Capacity,
     Random,
+    Store,
 }
 
 impl std::fmt::Display for HubWebError {
@@ -106,6 +117,7 @@ impl std::fmt::Display for HubWebError {
         formatter.write_str(match self {
             Self::Capacity => "too many web sign-ins in progress; retry later",
             Self::Random => "could not generate a random token",
+            Self::Store => "could not store the web session",
         })
     }
 }
@@ -123,11 +135,37 @@ impl std::fmt::Debug for HubWebSessions {
                 "pending",
                 &self.pending.lock().map_or(0, |pending| pending.len()),
             )
+            .field("stored", &self.stored.is_some())
             .finish()
     }
 }
 
 impl HubWebSessions {
+    /// Sessions of named remote `remote`, stored in `store`.
+    #[must_use]
+    pub fn persistent(
+        store: crate::mcp_state::McpAuthorizationStore,
+        remote: crate::mcp_remote::McpRemoteId,
+    ) -> Self {
+        Self {
+            stored: Some(SessionStore { store, remote }),
+            ..Self::default()
+        }
+    }
+
+    /// Where the sessions are stored, when they are.
+    #[must_use]
+    pub fn store(
+        &self,
+    ) -> Option<(
+        &crate::mcp_state::McpAuthorizationStore,
+        &crate::mcp_remote::McpRemoteId,
+    )> {
+        self.stored
+            .as_ref()
+            .map(|stored| (&stored.store, &stored.remote))
+    }
+
     /// Start a sign-in that lands on `landing`: its `state` and the PKCE
     /// verifier to send the challenge for.
     pub fn begin_sign_in(&self, landing: SignInLanding) -> Result<(String, String), HubWebError> {
@@ -174,6 +212,13 @@ impl HubWebSessions {
 
     /// A new session for `subject`; returns its token.
     pub fn create(&self, subject: String) -> Result<String, HubWebError> {
+        if let Some(stored) = &self.stored {
+            return stored
+                .store
+                .create_web_session(&stored.remote, &subject, unix_now())
+                .map(|(_, token)| token)
+                .map_err(|_| HubWebError::Store);
+        }
         let mut sessions = self.sessions.lock().expect("hub web lock poisoned");
         let now = Instant::now();
         sessions.retain(|_, session| session.expires_at >= now);
@@ -198,23 +243,42 @@ impl HubWebSessions {
         Ok(token)
     }
 
-    /// The identity signed in with `token`, while its session lasts.
+    /// The identity signed in with `token`, while its session lasts; a use
+    /// extends it.
     #[must_use]
     pub fn subject(&self, token: &str) -> Option<String> {
-        self.sessions
-            .lock()
-            .expect("hub web lock poisoned")
-            .get(token)
-            .filter(|session| session.expires_at >= Instant::now())
-            .map(|session| session.subject.clone())
+        if let Some(stored) = &self.stored {
+            return stored
+                .store
+                .web_session_subject(&stored.remote, token, unix_now())
+                .ok()
+                .flatten();
+        }
+        let mut sessions = self.sessions.lock().expect("hub web lock poisoned");
+        let now = Instant::now();
+        let session = sessions
+            .get_mut(token)
+            .filter(|session| session.expires_at >= now)?;
+        session.expires_at = now + SESSION_LIFETIME;
+        Some(session.subject.clone())
     }
 
     pub fn end(&self, token: &str) {
+        if let Some(stored) = &self.stored {
+            let _ = stored.store.end_web_session(token);
+            return;
+        }
         self.sessions
             .lock()
             .expect("hub web lock poisoned")
             .remove(token);
     }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 fn random_token() -> Result<String, HubWebError> {
@@ -248,6 +312,23 @@ pub fn session_cookie(token: Option<&str>, path: &str, secure: bool) -> (String,
         }
     };
     ("Set-Cookie".to_string(), value)
+}
+
+/// The session cookie again, its 30 days starting now, for a request
+/// whose session is still valid: the browser's copy slides with the
+/// session itself (`GET app/api/me` sends it).
+#[must_use]
+pub fn refreshed_session_cookie<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    request: &McpHttpRequest,
+) -> Option<(String, String)> {
+    let token = session_token(request)?;
+    context.hub_web.subject(token)?;
+    Some(session_cookie(
+        Some(token),
+        &cookie_path(context),
+        secure(context),
+    ))
 }
 
 /// Whether a cookie-authenticated request may change something: a JSON
@@ -614,14 +695,10 @@ fn hub_web_api<C: McpRequestCore>(
         }
         let config = vulcan_core::load_vault_config(&paths).config.hub;
         let operator = vulcan_app::hub::is_operator(&config, &human);
-        if path == "grants" || path.starts_with("grants/") {
-            return if !operator {
-                json_error(403, "permission_denied", "the grant list is for operators")
-            } else if path == "grants" && request.method == "GET" {
-                web_grants(context, vault.as_deref())
-            } else {
-                web_grant_action(context, vault.as_deref(), request, path)
-            };
+        if let Some(response) =
+            web_device_routes(context, request, path, vault.as_deref(), &subject, operator)
+        {
+            return response;
         }
         let log = operator.then(LocalRequestLog::for_device).flatten();
         let caller = match crate::web_app_api::person_hub_caller(context, &paths, &human) {
@@ -685,6 +762,84 @@ fn own_origin<C: McpRequestCore>(
             .get("host")
             .map(|host| format!("http://{}", host.to_ascii_lowercase()))
     })
+}
+
+/// The routes about the listener rather than the hub: connection grants
+/// (operators only) and web sessions.
+fn web_device_routes<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    request: &McpHttpRequest,
+    path: &str,
+    vault: Option<&str>,
+    subject: &str,
+    operator: bool,
+) -> Option<McpHttpResponse> {
+    if path == "grants" || path.starts_with("grants/") {
+        return Some(if !operator {
+            json_error(403, "permission_denied", "the grant list is for operators")
+        } else if path == "grants" && request.method == "GET" {
+            web_grants(context, vault)
+        } else {
+            web_grant_action(context, vault, request, path)
+        });
+    }
+    (path == "sessions" || path.starts_with("sessions/"))
+        .then(|| web_sessions(context, request, path, subject, operator))
+}
+
+/// `GET sessions` lists the remote's web sessions, `POST
+/// sessions/<id>/revoke` ends one: a person's own, or for an operator
+/// anyone's. Sessions kept in memory (no named remote) are not listed.
+fn web_sessions<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    request: &McpHttpRequest,
+    path: &str,
+    subject: &str,
+    operator: bool,
+) -> McpHttpResponse {
+    let Some((store, remote)) = context.hub_web.store() else {
+        return json_response(200, &serde_json::json!({ "sessions": [], "stored": false }));
+    };
+    let current =
+        session_token(request).and_then(|token| store.web_session_id(token).ok().flatten());
+    let visible = |session: &crate::mcp_web_sessions::WebSessionReport| {
+        operator || session.subject == subject
+    };
+    if path == "sessions" && request.method == "GET" {
+        return match store.list_web_sessions(Some(remote), unix_now()) {
+            Ok(sessions) => {
+                let sessions = sessions
+                    .into_iter()
+                    .filter(|session| visible(session))
+                    .map(|session| {
+                        let mut value = serde_json::to_value(&session).unwrap_or_default();
+                        value["current"] = (Some(session.id) == current).into();
+                        value
+                    })
+                    .collect::<Vec<_>>();
+                json_response(
+                    200,
+                    &serde_json::json!({ "sessions": sessions, "stored": true }),
+                )
+            }
+            Err(error) => json_error(500, "internal_error", &error.to_string()),
+        };
+    }
+    let id = path
+        .strip_prefix("sessions/")
+        .and_then(|rest| rest.strip_suffix("/revoke"))
+        .filter(|_| request.method == "POST")
+        .and_then(|id| id.parse::<ulid::Ulid>().ok());
+    let Some(id) = id else {
+        return json_error(404, "not_found", "not found");
+    };
+    match store.revoke_web_session(id, false, |session| {
+        &session.remote_id == remote && visible(session)
+    }) {
+        Ok(Some(session)) => json_response(200, &serde_json::json!({ "revoked": session })),
+        Ok(None) => json_error(404, "not_found", &format!("no web session `{id}`")),
+        Err(error) => json_error(500, "internal_error", &error.to_string()),
+    }
 }
 
 /// [`add_body_html`] for the web app of `vault` on this listener.
