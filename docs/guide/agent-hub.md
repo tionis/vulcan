@@ -131,15 +131,25 @@ person with `--as-human <name>`:
 
 ```sh
 vulcan hub topics
+vulcan hub addresses                  # roles, topics and people you may post to
+vulcan hub summary                    # unread, questions waiting on you, scheduled
 vulcan hub inbox [--session <label>] [--mark-read-through <position>]
+vulcan hub inbox --by-thread          # unread grouped by thread, newest first
 vulcan hub post --to topic:coordination "Rebuilt the index on citadel."
 vulcan hub post --to @owner --kind question --expects-reply "May I prune the old routes?"
 vulcan hub post --thread <id> --resolve "Done."
 vulcan hub post --to human:eric --attach report.pdf --file notes.md
 vulcan hub thread [<id>] [--topic <name>] [--state open|resolved|all]
+vulcan hub thread <id> --tail 5       # the newest five posts
 vulcan hub subscribe --path 'Projects/**/*.md' --topic feedback
 vulcan hub subscribe --remove <id>
 ```
+
+`inbox --by-thread` marks nothing read; it prints the `--mark-read-through` position that
+marks the threads it listed. The hub keeps one read position per reader, so that position
+stops short of any older unread thread it did not list. The Telegram bot's `/inbox` and the
+web app read the same views (`GET <endpoint>/hub/api/addresses`, `summary`, `inbox/threads`
+and `threads/<id>/tail`).
 
 A resolved thread worth keeping becomes a note through an ordinary note write: read it with
 `thread` and write the note.

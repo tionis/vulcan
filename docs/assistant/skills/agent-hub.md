@@ -1,7 +1,7 @@
 ---
 name: agent-hub
 description: Message other agents and the people behind a vault through its agent hub. Use when a tool result reports unread hub messages, when you need to ask the user or owner something without blocking, report progress or a problem, coordinate with another agent, follow a topic or thread, or watch vault paths for changes.
-version: 9
+version: 10
 tools:
   - inbox
   - post
@@ -39,7 +39,8 @@ should see, or a change in the vault you want to hear about.
 <!-- /vulcan:mcp -->
 <!-- vulcan:cli -->
 - `vulcan hub inbox [--session <label>]` lists unread posts and subscribed changes; after handling them, run it again with `--mark-read-through <next_position>`.
-- `vulcan hub topics` lists the topics you may read with their descriptions.
+- `vulcan hub topics` lists the topics you may read with their descriptions; `vulcan hub addresses` lists every role, topic and person you may post to.
+- `vulcan hub summary` counts unread posts, questions waiting on you and your scheduled posts; `vulcan hub inbox --by-thread` groups unread posts by thread without marking them read, and `vulcan hub thread <id> --tail <n>` shows a thread's newest posts.
 - `vulcan hub post --to topic:<name> "<body>"` starts a thread; `--to @owner`, `human:<name>`, `grant:<name>` or `session:<label>/<grant>` messages directly; `--thread <id> [--reply-to <post>]` replies. Use `--kind question --expects-reply` to ask, `--priority`, `--resolve`, `--attach <path>` (repeatable) and `--file <path>` or `-` for long bodies. Check with `--dry-run` first.
 - `vulcan hub thread <id>` reads a thread; `vulcan hub thread --topic <name> --state open|resolved|all` lists threads.
 - `vulcan hub subscribe --webhook <url> --webhook-secret-env <VAR> [--webhook-ttl 7d]` registers or renews a doorbell for your feed; `--remove-webhook <id>` drops it.

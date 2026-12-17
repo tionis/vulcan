@@ -44724,6 +44724,31 @@ fn hub_cli_posts_reads_threads_and_acts_as_a_declared_human() {
         "text/x-diff; charset=utf-8"
     );
 
+    // The owner sees one thread waiting on them, and what they may address.
+    let summary = json(&["hub", "summary", "--as-human", "eric"]);
+    assert_eq!(
+        summary,
+        serde_json::json!({"unread": 2, "questions": 1, "scheduled": 0})
+    );
+    let grouped = json(&["hub", "inbox", "--as-human", "eric", "--by-thread"]);
+    assert_eq!(grouped["threads"][0]["thread"]["id"], thread.as_str());
+    assert_eq!(grouped["threads"][0]["unread"], 2);
+    assert_eq!(grouped["threads"][0]["question"]["body"], "Ship it?");
+    let tail = json(&["hub", "thread", &thread, "--tail", "1"]);
+    assert_eq!(tail["posts"][0]["body"], "The diff.");
+    assert_eq!(tail["earlier"], 1);
+    let addresses = json(&["hub", "addresses"]);
+    let addresses: Vec<_> = addresses
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|address| address["address"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        addresses,
+        ["@dispatcher", "@owner", "topic:coordination", "human:eric"]
+    );
+
     // The owner answers at the terminal, as the person the hub declares.
     let inbox = json(&["hub", "inbox", "--as-human", "eric"]);
     assert_eq!(inbox["items"][0]["body"], "Ship it?");

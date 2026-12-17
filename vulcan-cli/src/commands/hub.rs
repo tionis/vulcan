@@ -51,6 +51,122 @@ fn print_roles(cli: &Cli, roles: &[vulcan_app::hub::RoleView]) -> Result<(), Cli
     Ok(())
 }
 
+/// The shared hub views (`vulcan_app::hub::views`).
+fn run_view(
+    cli: &Cli,
+    paths: &VaultPaths,
+    config: &vulcan_core::HubConfig,
+    command: &HubCommand,
+) -> Result<(), CliError> {
+    match command {
+        HubCommand::Addresses { actor, target } => {
+            let client = hub_client(cli, paths, config, actor, target)?;
+            let addresses = client.addresses().map_err(hub_error)?;
+            if cli.output == OutputFormat::Json {
+                return print_json(&addresses);
+            }
+            if addresses.is_empty() {
+                println!("Nothing you may post to.");
+            }
+            for address in &addresses {
+                match &address.description {
+                    Some(description) => println!("{}\n  {description}", address.address),
+                    None => println!("{}", address.address),
+                }
+            }
+            Ok(())
+        }
+        HubCommand::Summary { actor, target } => {
+            let client = hub_client(cli, paths, config, actor, target)?;
+            let summary = client.summary().map_err(hub_error)?;
+            if cli.output == OutputFormat::Json {
+                return print_json(&summary);
+            }
+            println!(
+                "{} unread, {} waiting on you, {} scheduled",
+                summary.unread, summary.questions, summary.scheduled
+            );
+            Ok(())
+        }
+        HubCommand::Inbox {
+            actor,
+            target,
+            limit,
+            ..
+        } => {
+            let client = hub_client(cli, paths, config, actor, target)?;
+            let threads = client.inbox_threads(*limit).map_err(hub_error)?;
+            if cli.output == OutputFormat::Json {
+                return print_json(&threads);
+            }
+            print_inbox_threads(&threads);
+            Ok(())
+        }
+        HubCommand::Thread {
+            actor,
+            target,
+            id: Some(id),
+            tail: Some(tail),
+            ..
+        } => {
+            let client = hub_client(cli, paths, config, actor, target)?;
+            let tail = client.thread_tail(id, *tail).map_err(hub_error)?;
+            if cli.output == OutputFormat::Json {
+                return print_json(&tail);
+            }
+            print_thread_line(&tail.thread);
+            if tail.earlier > 0 {
+                println!("({} earlier posts)", tail.earlier);
+            }
+            for post in &tail.posts {
+                println!(
+                    "#{} {} [{}] {}",
+                    post.position, post.sender.display, post.kind, post.time
+                );
+                print_body(&post.body);
+            }
+            Ok(())
+        }
+        _ => unreachable!("run_view handles the shared views only"),
+    }
+}
+
+fn print_inbox_threads(threads: &vulcan_app::hub::InboxThreads) {
+    if threads.threads.is_empty() {
+        println!("Nothing unread.");
+        return;
+    }
+    for entry in &threads.threads {
+        let place = entry.thread.topic.as_deref().map_or_else(
+            || entry.thread.started_for.clone(),
+            |topic| format!("topic:{topic}"),
+        );
+        println!(
+            "{} {} ({place}): {} unread, last from {}",
+            entry.thread.id, entry.thread.title, entry.unread, entry.last_sender.display
+        );
+        if let Some(question) = &entry.question {
+            println!("  waiting on you: {}", first_line(&question.body));
+        }
+    }
+    let unlisted = threads
+        .total_threads
+        .saturating_sub(threads.threads.len() as u64);
+    if unlisted > 0 {
+        println!("{unlisted} more threads with unread messages.");
+    }
+    println!(
+        "Mark these read: vulcan hub inbox --mark-read-through {}",
+        threads.read_through
+    );
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("")
+}
+
 pub(crate) fn handle_hub_command(
     cli: &Cli,
     paths: &VaultPaths,
@@ -69,11 +185,18 @@ pub(crate) fn handle_hub_command(
             let client = hub_client(cli, paths, &config, actor, target)?;
             print_roles(cli, &client.roles().map_err(hub_error)?)
         }
+        HubCommand::Addresses { .. }
+        | HubCommand::Summary { .. }
+        | HubCommand::Inbox {
+            by_thread: true, ..
+        }
+        | HubCommand::Thread { tail: Some(_), .. } => run_view(cli, paths, &config, command),
         HubCommand::Inbox {
             actor,
             target,
             mark_read_through,
             limit,
+            by_thread: false,
         } => {
             let client = hub_client(cli, paths, &config, actor, target)?;
             let page = client
@@ -91,6 +214,7 @@ pub(crate) fn handle_hub_command(
             actor,
             target,
             id,
+            tail: None,
             topic,
             state,
             after,

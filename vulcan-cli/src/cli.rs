@@ -6375,12 +6375,32 @@ pub enum HubCommand {
         #[command(flatten)]
         target: HubRemoteArgs,
     },
+    #[command(about = "List what you may post to: roles, topics and people")]
+    Addresses {
+        #[command(flatten)]
+        actor: HubActorArgs,
+        #[command(flatten)]
+        target: HubRemoteArgs,
+    },
+    #[command(about = "Count unread messages, questions waiting on you and your scheduled posts")]
+    Summary {
+        #[command(flatten)]
+        actor: HubActorArgs,
+        #[command(flatten)]
+        target: HubRemoteArgs,
+    },
     #[command(about = "Show unread hub messages for you, oldest first")]
     Inbox {
         #[command(flatten)]
         actor: HubActorArgs,
         #[command(flatten)]
         target: HubRemoteArgs,
+        #[arg(
+            long,
+            conflicts_with = "mark_read_through",
+            help = "Group unread messages by thread, newest first, marking nothing read; --limit counts threads"
+        )]
+        by_thread: bool,
         #[arg(
             long,
             value_name = "POSITION",
@@ -6467,6 +6487,14 @@ pub enum HubCommand {
         target: HubRemoteArgs,
         #[arg(help = "Thread id to read; omit to list threads")]
         id: Option<String>,
+        #[arg(
+            long,
+            requires = "id",
+            conflicts_with = "after",
+            value_name = "N",
+            help = "Show only the thread's newest N posts"
+        )]
+        tail: Option<usize>,
         #[arg(long, conflicts_with = "id", help = "List threads in this topic")]
         topic: Option<String>,
         #[arg(long, conflicts_with = "id", value_parser = ["open", "resolved", "all"], default_value = "open", help = "Which threads to list")]

@@ -255,6 +255,23 @@ The read position is a stream sequence:
   session's position is dropped after 90 days without a move, enforced when the index folds the
   stream.
 
+**Shared views.** One set of read-only views serves the CLI, the web app and the chat bot, so
+they agree about what is waiting (`vulcan-app/src/hub/views.rs`; `docs/specs/chat-interface.md`
+§10). None of them moves a read position.
+
+- `addresses`: the roles, topics and people the caller may post to, each with its description;
+  empty without `post` access. `GET hub/api/addresses`; a remote hub without the route gives
+  its roles and topics.
+- `inbox_threads`: the unread inbox grouped by thread, newest activity first (default 10):
+  the thread, its unread count, the newest unread post's sender and position, and the newest
+  unread question the caller has not posted after. `read_through` marks every listed post
+  read but never passes an unread post of an unlisted thread, since there is one position per
+  reader. `GET hub/api/inbox/threads?limit=`.
+- `thread_tail`: a thread's newest posts (default 5), oldest first, with the count before
+  them. `GET hub/api/threads/<id>/tail?limit=`.
+- `summary`: unread count, threads ending in a question waiting on the caller, and the
+  caller's scheduled posts. `GET hub/api/summary`.
+
 **Unread count:** every tool result, hub or not, carries the caller's unread count. This covers
 grant-level visibility, and also the session's when the call names one.
 

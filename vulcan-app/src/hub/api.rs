@@ -127,6 +127,23 @@ pub fn handle_hub_api(
                 .map(|list| to_value(&list)),
             Err(response) => return response,
         },
+        ("GET", "addresses") => Ok(json!(hub.addresses(caller))),
+        ("GET", "inbox/threads") => hub
+            .inbox_threads(
+                caller,
+                query.limit_or(super::views::DEFAULT_INBOX_THREADS),
+                now,
+            )
+            .map(|threads| to_value(&threads)),
+        ("GET", "summary") => hub.summary(caller, now).map(|summary| to_value(&summary)),
+        ("GET", tail) if tail.starts_with("threads/") && tail.ends_with("/tail") => hub
+            .thread_tail(
+                caller,
+                &tail["threads/".len()..tail.len() - "/tail".len()],
+                query.limit_or(super::views::DEFAULT_TAIL),
+                now,
+            )
+            .map(|tail| to_value(&tail)),
         ("GET", thread) if thread.starts_with("threads/") => hub
             .thread(
                 caller,
@@ -198,8 +215,9 @@ pub fn handle_hub_api(
         }
         (
             _,
-            "me" | "topics" | "roles" | "inbox" | "unread" | "threads" | "post" | "subscriptions"
-            | "subscribe" | "feed" | "requests" | "blobs" | "webhooks" | "scheduled",
+            "me" | "topics" | "roles" | "addresses" | "summary" | "inbox" | "inbox/threads"
+            | "unread" | "threads" | "post" | "subscriptions" | "subscribe" | "feed" | "requests"
+            | "blobs" | "webhooks" | "scheduled",
         ) => {
             return HubApiResponse::error(405, "method_not_allowed", "method not allowed");
         }
@@ -286,9 +304,13 @@ impl Query {
     }
 
     fn limit(&self) -> usize {
+        self.limit_or(DEFAULT_PAGE)
+    }
+
+    fn limit_or(&self, default: usize) -> usize {
         self.number("limit")
             .and_then(|limit| usize::try_from(limit).ok())
-            .unwrap_or(DEFAULT_PAGE)
+            .unwrap_or(default)
     }
 
     fn state(&self) -> Result<ThreadStateFilter, HubApiResponse> {
@@ -612,6 +634,46 @@ mod tests {
             ),
         );
         assert_eq!(missing.status, 400);
+    }
+
+    #[test]
+    fn the_shared_views_are_served_read_only() {
+        let (_temporary, paths) = vault(
+            "[hub]\nenabled = true\n\n[hub.topics.general]\ndescription = \"All.\"\n\n\
+             [hub.humans.eric]\n\n[hub.roles]\noperator = [\"human:eric\"]\n\n\
+             [hub.roles.dispatcher]\nholders = [\"grant:hub-sprite\"]\ndescription = \"Dev work.\"\n",
+        );
+        let posted = call(
+            &paths,
+            "POST",
+            "post",
+            "",
+            r#"{"to":"topic:general","title":"T","body":"Hi"}"#,
+        );
+        assert_eq!(posted.status, 200, "{}", posted.body);
+        let thread = posted.body["thread"]["id"].as_str().unwrap();
+        let addresses = call(&paths, "GET", "addresses", "", "").body;
+        assert_eq!(addresses[0]["address"], "@dispatcher");
+        assert_eq!(addresses[0]["description"], "Dev work.");
+        assert_eq!(addresses[2]["address"], "topic:general");
+        assert_eq!(
+            call(&paths, "GET", "summary", "", "").body,
+            json!({"unread": 0, "questions": 0, "scheduled": 0})
+        );
+        let threads = call(&paths, "GET", "inbox/threads", "", "");
+        assert_eq!(threads.status, 200, "{}", threads.body);
+        assert_eq!(threads.body["threads"], json!([]));
+        assert_eq!(call(&paths, "POST", "inbox/threads", "", "").status, 405);
+        let tail = call(
+            &paths,
+            "GET",
+            &format!("threads/{thread}/tail"),
+            "limit=1",
+            "",
+        );
+        assert_eq!(tail.status, 200, "{}", tail.body);
+        assert_eq!(tail.body["posts"][0]["body"], "Hi");
+        assert_eq!(tail.body["earlier"], 0);
     }
 
     #[test]

@@ -21,6 +21,7 @@ pub mod remote;
 pub mod scheduled;
 pub mod store;
 pub mod subscriptions;
+pub mod views;
 pub mod webhooks;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,6 +50,7 @@ pub use store::{HubStreamStore, LocalLogStore};
 pub use subscriptions::{
     record_vault_changes, InboxEvent, SubscribeRequest, SubscriptionList, SubscriptionView,
 };
+pub use views::{AddressView, HubSummary, InboxThread, InboxThreads, ThreadTail};
 
 use index::{post_from_row, sql, thread_from_row};
 use record::{

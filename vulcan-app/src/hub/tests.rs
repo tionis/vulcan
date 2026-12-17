@@ -1826,3 +1826,138 @@ fn a_person_acts_within_every_profile_that_bounds_them() {
     config.humans.get_mut("eric").unwrap().profile = Some("missing".to_string());
     assert!(person_profile(&paths, &config, "eric").is_err());
 }
+
+#[test]
+fn shared_views_group_unread_threads_and_never_mark_past_what_they_list() {
+    let mut config = config();
+    config
+        .humans
+        .insert("ana".to_string(), HubHumanConfig::default());
+    config.roles.get_mut("owner").unwrap().description = Some("Eric, who decides".to_string());
+    let fixture = fixture(config);
+    let hub = &fixture.hub;
+    let agent_a = writer("01A", "claude-code@normandy");
+    let eric = HubCaller::human("eric");
+
+    let question = |body: &str| PostRequest {
+        kind: Some("question".to_string()),
+        expects_reply: true,
+        ..post("@owner", body)
+    };
+    let first = hub.post(&agent_a, &question("Deploy now?"), now()).unwrap();
+    let second = hub
+        .post(&agent_a, &post("@owner", "FYI: built"), now())
+        .unwrap();
+    hub.post(&agent_a, &reply(&second.thread.id, "and tested"), now())
+        .unwrap();
+    let third = hub.post(&agent_a, &question("Rename?"), now()).unwrap();
+
+    let summary = hub.summary(&eric, now()).unwrap();
+    assert_eq!(
+        summary,
+        HubSummary {
+            unread: 4,
+            questions: 2,
+            scheduled: 0
+        }
+    );
+
+    let listed = hub.inbox_threads(&eric, 10, now()).unwrap();
+    assert_eq!((listed.unread, listed.total_threads), (4, 3));
+    let ids: Vec<_> = listed
+        .threads
+        .iter()
+        .map(|t| t.thread.id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            third.thread.id.as_str(),
+            second.thread.id.as_str(),
+            first.thread.id.as_str()
+        ]
+    );
+    assert_eq!(listed.threads[1].unread, 2);
+    assert!(listed.threads[1].question.is_none());
+    assert_eq!(
+        listed.threads[2].question.as_ref().map(|q| q.body.as_str()),
+        Some("Deploy now?")
+    );
+    assert_eq!(listed.read_through, third.post.position);
+
+    // Two threads listed: the hub keeps one read position, so marking read
+    // stops short of the unlisted first thread, older than all listed.
+    let partial = hub.inbox_threads(&eric, 2, now()).unwrap();
+    assert_eq!(partial.threads.len(), 2);
+    assert_eq!(partial.read_through, first.post.position - 1);
+    let page = hub
+        .inbox(&eric, Some(partial.read_through), 10, now())
+        .unwrap();
+    assert_eq!(page.unread, 4);
+
+    // Answering clears the question; the summary follows.
+    hub.post(&eric, &reply(&third.thread.id, "Yes"), now())
+        .unwrap();
+    let after = hub.inbox_threads(&eric, 10, now()).unwrap();
+    let open: Vec<_> = after
+        .threads
+        .iter()
+        .filter_map(|thread| thread.question.as_ref())
+        .map(|question| question.body.as_str())
+        .collect();
+    assert_eq!(open, ["Deploy now?"]);
+    assert_eq!(hub.summary(&eric, now()).unwrap().questions, 1);
+
+    let tail = hub.thread_tail(&eric, &second.thread.id, 1, now()).unwrap();
+    assert_eq!(tail.earlier, 1);
+    assert_eq!(tail.posts.len(), 1);
+    assert_eq!(tail.posts[0].body, "and tested");
+    let hidden = hub.thread_tail(&writer("01B", "other"), &first.thread.id, 5, now());
+    assert!(matches!(hidden, Err(HubError::Argument { .. })));
+}
+
+#[test]
+fn addresses_list_what_the_caller_may_post_to() {
+    let mut config = config();
+    config
+        .humans
+        .insert("ana".to_string(), HubHumanConfig::default());
+    config.roles.get_mut("owner").unwrap().description = Some("Eric, who decides".to_string());
+    let fixture = fixture(config);
+    let hub = &fixture.hub;
+    let eric = HubCaller::human("eric");
+    let addresses = hub.addresses(&eric);
+    let names: Vec<_> = addresses.iter().map(|a| a.address.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "@owner",
+            "topic:coordination",
+            "topic:feedback",
+            "human:ana"
+        ]
+    );
+    assert_eq!(
+        addresses[0].description.as_deref(),
+        Some("Eric, who decides")
+    );
+    let bounded = HubCaller {
+        access: HubGrant::from_config(&HubPermissionConfig::Rules(HubPermissionRules {
+            access: HubAccess::Post,
+            topics: HubNameScopeConfig::Names(vec!["feedback".to_string()]),
+            address: HubNameScopeConfig::Names(vec!["ana".to_string()]),
+        })),
+        ..HubCaller::human("eric")
+    };
+    let names: Vec<_> = hub
+        .addresses(&bounded)
+        .into_iter()
+        .map(|a| a.address)
+        .collect();
+    assert_eq!(names, ["topic:feedback", "human:ana"]);
+    let reader = HubCaller {
+        access: HubGrant::from_config(&HubPermissionConfig::Access(HubAccess::Read)),
+        ..HubCaller::human("eric")
+    };
+    assert!(hub.addresses(&reader).is_empty());
+}

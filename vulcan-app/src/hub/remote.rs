@@ -13,8 +13,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
 use super::{
-    BlobDescriptor, FeedPage, HubError, InboxPage, PostOutcome, PostPlan, PostRequest, RoleView,
-    SubscribeRequest, SubscriptionList, ThreadList, ThreadPage, ThreadStateFilter, TopicView,
+    AddressView, BlobDescriptor, FeedPage, HubError, HubSummary, InboxPage, InboxThreads,
+    PostOutcome, PostPlan, PostRequest, RoleView, SubscribeRequest, SubscriptionList, ThreadList,
+    ThreadPage, ThreadStateFilter, ThreadTail, TopicView,
 };
 
 /// How long one request may take by default.
@@ -151,6 +152,43 @@ impl RemoteHub {
             Err(HubError::NotFound(_)) => Ok(Vec::new()),
             other => other,
         }
+    }
+
+    /// What the caller may post to. A hub too old to list addresses gives
+    /// its roles and topics.
+    pub fn addresses(&self, session: Option<&str>) -> Result<Vec<AddressView>, HubError> {
+        match self.get("addresses", &[], session) {
+            Err(HubError::NotFound(_)) => Ok(super::views::addresses_from(
+                self.roles(session)?,
+                self.topics(session)?,
+            )),
+            other => other,
+        }
+    }
+
+    /// The caller's unread posts grouped by thread.
+    pub fn inbox_threads(
+        &self,
+        session: Option<&str>,
+        limit: usize,
+    ) -> Result<InboxThreads, HubError> {
+        self.get("inbox/threads", &[("limit", limit.to_string())], session)
+    }
+
+    /// The newest posts of one thread.
+    pub fn thread_tail(
+        &self,
+        session: Option<&str>,
+        thread: &str,
+        limit: usize,
+    ) -> Result<ThreadTail, HubError> {
+        let path = format!("threads/{thread}/tail");
+        self.get(&path, &[("limit", limit.to_string())], session)
+    }
+
+    /// Unread posts, open questions and scheduled posts.
+    pub fn summary(&self, session: Option<&str>) -> Result<HubSummary, HubError> {
+        self.get("summary", &[], session)
     }
 
     /// The caller's unread items, marking those through `mark_read_through`

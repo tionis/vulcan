@@ -3,9 +3,9 @@
 //! `--remote`) changes where a call goes and nothing else.
 
 use super::{
-    BlobDescriptor, Hub, HubCaller, HubError, InboxPage, PostOutcome, PostPlan, PostRequest,
-    RemoteHub, RoleView, SubscribeRequest, SubscriptionList, ThreadList, ThreadPage,
-    ThreadStateFilter, TopicView,
+    AddressView, BlobDescriptor, Hub, HubCaller, HubError, HubSummary, InboxPage, InboxThreads,
+    PostOutcome, PostPlan, PostRequest, RemoteHub, RoleView, SubscribeRequest, SubscriptionList,
+    ThreadList, ThreadPage, ThreadStateFilter, ThreadTail, TopicView,
 };
 
 /// A hub and who calls it.
@@ -38,6 +38,40 @@ impl HubClient {
         match self {
             Self::Local { hub, caller } => Ok(hub.roles(caller)),
             Self::Remote { hub, session } => hub.roles(session.as_deref()),
+        }
+    }
+
+    /// Roles, topics and people the caller may post to.
+    pub fn addresses(&self) -> Result<Vec<AddressView>, HubError> {
+        match self {
+            Self::Local { hub, caller } => Ok(hub.addresses(caller)),
+            Self::Remote { hub, session } => hub.addresses(session.as_deref()),
+        }
+    }
+
+    /// The caller's unread posts grouped by thread; marks nothing read.
+    pub fn inbox_threads(&self, limit: usize) -> Result<InboxThreads, HubError> {
+        match self {
+            Self::Local { hub, caller } => hub.inbox_threads(caller, limit, jiff::Timestamp::now()),
+            Self::Remote { hub, session } => hub.inbox_threads(session.as_deref(), limit),
+        }
+    }
+
+    /// The newest `limit` posts of a thread.
+    pub fn thread_tail(&self, thread: &str, limit: usize) -> Result<ThreadTail, HubError> {
+        match self {
+            Self::Local { hub, caller } => {
+                hub.thread_tail(caller, thread, limit, jiff::Timestamp::now())
+            }
+            Self::Remote { hub, session } => hub.thread_tail(session.as_deref(), thread, limit),
+        }
+    }
+
+    /// Unread posts, open questions and scheduled posts.
+    pub fn summary(&self) -> Result<HubSummary, HubError> {
+        match self {
+            Self::Local { hub, caller } => hub.summary(caller, jiff::Timestamp::now()),
+            Self::Remote { hub, session } => hub.summary(session.as_deref()),
         }
     }
 
