@@ -63,6 +63,11 @@ pub use hub::{
     DEFAULT_HUB_KINDS, HUB_NAME_MAX,
 };
 mod partial;
+mod sites;
+pub use sites::{
+    valid_site_name, SiteDataviewJsMode, SiteDefinition, SiteOutsideLinks, SitePropertiesConfig,
+    SitePublishConfig, SitesConfig, ALL_SITE, SITE_NAME_MAX,
+};
 
 mod device;
 mod memo;
@@ -3664,6 +3669,9 @@ pub struct VaultConfig {
     pub integrations: IntegrationsConfig,
     #[serde(default)]
     pub site: SiteConfig,
+    /// `[sites.*]`: reader-facing sites (`docs/specs/wiki-shell.md` §2.1).
+    #[serde(default, skip_serializing_if = "SitesConfig::is_empty")]
+    pub sites: SitesConfig,
     #[serde(default)]
     pub plugins: BTreeMap<String, PluginRegistration>,
     #[serde(default)]
@@ -3894,6 +3902,7 @@ impl Default for VaultConfig {
             publish: PublishConfig::default(),
             integrations: IntegrationsConfig::default(),
             site: SiteConfig::default(),
+            sites: SitesConfig::default(),
             plugins: BTreeMap::new(),
             aliases: builtin_command_aliases(),
             bot: BotConfig::default(),
@@ -4088,6 +4097,12 @@ fn load_vault_config_uncached(paths: &VaultPaths) -> ConfigLoadResult {
             paths.local_config_file(),
             &mut loaded.diagnostics,
         );
+        restrict_device_sites(
+            &mut local_config,
+            &loaded.config.sites,
+            paths.local_config_file(),
+            &mut loaded.diagnostics,
+        );
         local_sets_embedding = local_config.embedding.is_some();
         apply_vulcan_overrides(&mut loaded.config, local_config);
     }
@@ -4095,8 +4110,26 @@ fn load_vault_config_uncached(paths: &VaultPaths) -> ConfigLoadResult {
     if embedding_awaits_endpoint && !device_sets_embedding && !local_sets_embedding {
         loaded.config.embedding = None;
     }
+    sites::validate_sites(
+        &mut loaded.config.sites,
+        paths.config_file(),
+        &mut loaded.diagnostics,
+    );
 
     loaded
+}
+
+/// Keeps only the `[sites]` keys a device layer may set; see
+/// [`sites::restrict_device_sites`].
+fn restrict_device_sites(
+    layer: &mut PartialVulcanConfig,
+    known: &SitesConfig,
+    path: &Path,
+    diagnostics: &mut Vec<ConfigDiagnostic>,
+) {
+    if let Some(sites) = layer.sites.as_mut() {
+        sites::restrict_device_sites(sites, known, path, diagnostics);
+    }
 }
 
 /// `[mcp_remote] tool_packs` named the tool packs a remote offered. Tool packs
@@ -4386,13 +4419,21 @@ pub fn load_vault_config_with_overrides(
         "Vulcan config",
         paths.config_file(),
         &mut loaded.diagnostics,
+        None,
     );
     apply_device_layers(&mut loaded.config, paths, &mut loaded.diagnostics);
+    let known_sites = loaded.config.sites.clone();
     apply_vulcan_override_value(
         &mut loaded.config,
         local_override,
         "local Vulcan config",
         paths.local_config_file(),
+        &mut loaded.diagnostics,
+        Some(&known_sites),
+    );
+    sites::validate_sites(
+        &mut loaded.config.sites,
+        paths.config_file(),
         &mut loaded.diagnostics,
     );
     loaded
@@ -4581,6 +4622,7 @@ fn apply_device_layers(
             ));
         }
         remove_retired_sync_keys(&mut vault_config, &device.path, diagnostics);
+        restrict_device_sites(&mut vault_config, &config.sites, &device.path, diagnostics);
         sets_embedding |= vault_config.embedding.is_some();
         apply_vulcan_overrides(config, vault_config);
     }
@@ -4625,6 +4667,7 @@ fn apply_vulcan_override_value(
     description: &str,
     path: &Path,
     diagnostics: &mut Vec<ConfigDiagnostic>,
+    device_layer_sites: Option<&SitesConfig>,
 ) {
     let Some(mut parsed) =
         parse_in_memory_vulcan_override(override_value, description, path, diagnostics)
@@ -4632,6 +4675,9 @@ fn apply_vulcan_override_value(
         return;
     };
     remove_retired_sync_keys(&mut parsed, path, diagnostics);
+    if let Some(known) = device_layer_sites {
+        restrict_device_sites(&mut parsed, known, path, diagnostics);
+    }
     apply_vulcan_overrides(config, parsed);
 }
 
@@ -6982,6 +7028,10 @@ fn apply_vulcan_overrides(config: &mut VaultConfig, overrides: PartialVulcanConf
                 merge_site_profile_config(target, profile);
             }
         }
+    }
+
+    if let Some(sites) = overrides.sites {
+        sites::apply_partial_sites_config(&mut config.sites, sites);
     }
 
     if let Some(plugins) = overrides.plugins {

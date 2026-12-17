@@ -367,6 +367,19 @@ pub fn search_vault_with_filter(
     query: &SearchQuery,
     filter: Option<&PermissionFilter>,
 ) -> Result<SearchReport, SearchError> {
+    search_vault_scoped(paths, query, filter, None)
+}
+
+/// [`search_vault_with_filter`] over the notes in `scope` only (a site's
+/// pages): a note-set filter applied after the query is parsed, before
+/// ranking and limits, never through the query's own `path:` operators.
+/// `scope` should lie within what `filter` admits.
+pub fn search_vault_scoped(
+    paths: &VaultPaths,
+    query: &SearchQuery,
+    filter: Option<&PermissionFilter>,
+    scope: Option<&std::collections::BTreeSet<String>>,
+) -> Result<SearchReport, SearchError> {
     let database = open_existing_cache(paths)?;
     let connection = database.connection();
     let mut prepared = prepare_search_query(query)?;
@@ -376,6 +389,15 @@ pub fn search_vault_with_filter(
             &prepared.note_filters,
             filter,
         )?);
+    }
+    if let Some(scope) = scope {
+        prepared.filter_paths = Some(match prepared.filter_paths.take() {
+            Some(matching) => matching
+                .into_iter()
+                .filter(|path| scope.contains(path))
+                .collect(),
+            None => scope.iter().cloned().collect(),
+        });
     }
     let mut hits = execute_search(paths, connection, query, &prepared, filter)?;
 

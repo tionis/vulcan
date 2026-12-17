@@ -122,6 +122,7 @@ pub mod scan_journal;
 pub mod schedules;
 pub mod search;
 pub mod selection;
+pub mod sites;
 pub(crate) mod source;
 pub mod suggestions;
 pub mod tasknotes;
@@ -371,14 +372,15 @@ pub use scan::{
 };
 pub use search::{
     export_static_search_index, export_static_search_index_with_filter, search_vault,
-    search_vault_with_filter, SearchError, SearchFuzzyExpansion, SearchHit, SearchHitExplain,
-    SearchPlan, SearchQuery, SearchReport, SearchSort, StaticSearchIndexEntry,
+    search_vault_scoped, search_vault_with_filter, SearchError, SearchFuzzyExpansion, SearchHit,
+    SearchHitExplain, SearchPlan, SearchQuery, SearchReport, SearchSort, StaticSearchIndexEntry,
     StaticSearchIndexReport,
 };
 pub use selection::{
-    execute_selection_plan, selection_report_as_query_report, validate_selection_plan,
-    GraphSelectionDirection, SelectionClause, SelectionError, SelectionExclusions, SelectionPlan,
-    SelectionProvenance, SelectionReport, DEFAULT_SELECTION_MAX_NODES,
+    execute_selection_plan, execute_site_selection, selection_report_as_query_report,
+    validate_selection_plan, validate_site_selection_plan, GraphSelectionDirection,
+    SelectionClause, SelectionError, SelectionExclusions, SelectionPlan, SelectionProvenance,
+    SelectionReport, DEFAULT_SELECTION_MAX_NODES,
 };
 pub use suggestions::{
     accept_link_suggestion, accept_link_suggestion_with_guard, bulk_replace, bulk_replace_on_paths,

@@ -2047,6 +2047,7 @@ mod tests {
                 sync_paused: false,
                 execution_trust: None,
                 mcp_remote: None,
+                site: None,
             }],
             ..DaemonConfig::default()
         }

@@ -961,7 +961,10 @@ pub fn config_descriptor_catalog() -> Vec<ConfigDescriptor> {
         });
     }
 
-    for descriptor in dynamic_config_descriptors() {
+    for descriptor in dynamic_config_descriptors()
+        .into_iter()
+        .chain(sites_config_descriptors())
+    {
         descriptors.insert(descriptor.key.clone(), descriptor);
     }
 
@@ -1852,6 +1855,92 @@ fn dynamic_config_descriptors() -> Vec<ConfigDescriptor> {
     descriptors
 }
 
+/// `[sites]` and `[sites.<name>]` (`docs/specs/wiki-shell.md` §2.1).
+fn sites_config_descriptors() -> Vec<ConfigDescriptor> {
+    let shared = ConfigTargetSupport::SharedOnly;
+    let either = ConfigTargetSupport::SharedAndLocal;
+    let string = |key: &str, target| {
+        (
+            key.to_string(),
+            ConfigValueKind::String,
+            target,
+            None,
+            vec![],
+        )
+    };
+    let mut entries = vec![
+        string("sites.default", either),
+        (
+            "sites.<name>".to_string(),
+            ConfigValueKind::Object,
+            shared,
+            None,
+            vec![],
+        ),
+        string("sites.<name>.root", shared),
+        string("sites.<name>.home", shared),
+        string("sites.<name>.title", shared),
+        string("sites.<name>.lang", shared),
+        string("sites.<name>.permissions", shared),
+        (
+            "sites.<name>.selection".to_string(),
+            ConfigValueKind::Object,
+            shared,
+            None,
+            vec![],
+        ),
+        (
+            "sites.<name>.dataview_js".to_string(),
+            ConfigValueKind::Enum,
+            shared,
+            None,
+            vec!["off", "static", "on"],
+        ),
+        (
+            "sites.<name>.outside_links".to_string(),
+            ConfigValueKind::Enum,
+            shared,
+            Some(TomlValue::String("redact".to_string())),
+            vec!["redact", "text"],
+        ),
+        string("sites.<name>.publish.deploy_path", either),
+        string("sites.<name>.publish.base_url", either),
+        string("sites.<name>.publish.output_dir", either),
+    ];
+    for key in ["remote_images", "active_attachments"] {
+        entries.push((
+            format!("sites.<name>.{key}"),
+            ConfigValueKind::Boolean,
+            shared,
+            Some(TomlValue::Boolean(false)),
+            vec![],
+        ));
+    }
+    for key in ["css", "properties.show", "properties.hide"] {
+        entries.push((
+            format!("sites.<name>.{key}"),
+            ConfigValueKind::Array,
+            shared,
+            Some(TomlValue::Array(Vec::new())),
+            vec![],
+        ));
+    }
+    entries
+        .into_iter()
+        .map(|(key, kind, target, default_value, enum_values)| {
+            build_descriptor(
+                &key,
+                &key,
+                kind,
+                enum_values.into_iter().map(ToOwned::to_owned).collect(),
+                target,
+                true,
+                default_value,
+            )
+        })
+        .collect()
+}
+
 fn parse_default_config_template_seeds() -> Vec<TemplateDescriptorSeed> {
     let mut entries = Vec::new();
     let mut seen = BTreeSet::<Vec<String>>::new();
@@ -2110,6 +2199,11 @@ fn config_target_support_for_key(key: &str) -> ConfigTargetSupport {
         // there, is that device's decision; the shared file is synced.
         return ConfigTargetSupport::LocalOnly;
     }
+    if key.starts_with("sites.") && key != "sites.default" && !key.contains(".publish") {
+        // A site's definition binds what readers see; a device may set only
+        // the default site and the static targets.
+        return ConfigTargetSupport::SharedOnly;
+    }
     if key == "export"
         || key.starts_with("export.")
         || key == "folder_notes"
@@ -2322,6 +2416,11 @@ fn category_descriptor(display_segments: &[String]) -> CategoryDescriptor {
             title: "MCP",
             description: "How Vulcan's MCP server treats this vault's connections.",
         },
+        Some("sites") => CategoryDescriptor {
+            key: "sites",
+            title: "Sites",
+            description: "Named reader-facing sites of the vault: the folder and notes each shows, its home and title. The live web app scopes its explorer, search, graph, tags and properties to the current site.",
+        },
         Some("site") => CategoryDescriptor {
             key: "site",
             title: "Static Site",
@@ -2364,9 +2463,34 @@ fn sync_path_description(path: &str) -> Option<&'static str> {
     })
 }
 
+fn sites_path_description(path: &str) -> Option<&'static str> {
+    Some(match path {
+        "sites.default" => "The site the live web app opens (`all`, the whole vault, when unset). A device may override it with `site = \"…\"` on the vault's `[[vault]]` entry in `daemon.toml` or in `config.local.toml`.",
+        "sites.<name>" => "A named reader-facing site of the vault. Defined in the shared config only; every vault also has the implicit site `all`. Coexists with the static builder's `[site.profiles]` for now.",
+        "sites.<name>.root" => "The folder the site shows (vault-relative; empty for the whole vault). The live app's explorer, search, graph, tags and properties list only notes under it.",
+        "sites.<name>.home" => "The note the site opens on, relative to the root (`.md` may be left out). Unset or unreadable: `index.md`, `README.md` or `Home.md` in the root, else the root's folder page.",
+        "sites.<name>.title" => "The site's title, shown in the site switcher and in outside-the-site banners.",
+        "sites.<name>.lang" => "The site's language tag, such as `en`.",
+        "sites.<name>.selection" => "Which notes under the root are the site's pages, as a selection plan (`clauses`, `exclusions`, `max_nodes`); unset means all of them. Without `clauses` it starts from every note and removes the exclusions, e.g. `{ exclusions = { query = \"from notes where tags contains draft\" } }`. Evaluated per reader, under their own permission profile.",
+        "sites.<name>.permissions" => "The permission profile that caps static builds and anonymous readers of the site. Parsed and checked, but not used by the live app yet: signed-in readers read through their own profile.",
+        "sites.<name>.dataview_js" => "DataviewJS in the site's pages: `off`, `static`, or `on`. Parsed and checked, not used yet (static mode).",
+        "sites.<name>.properties.show" => "Properties a note's page shows, in this order; empty shows all but `hide`.",
+        "sites.<name>.properties.hide" => "Properties a note's page never shows.",
+        "sites.<name>.css" => "Extra stylesheets for the site, vault-relative. Parsed and checked, not used yet (static mode).",
+        "sites.<name>.outside_links" => "How static output shows links to notes that are not pages: `redact` (drop the title too) or `text`. The live app opens them under `all` instead. Not used yet.",
+        "sites.<name>.remote_images" => "Load `http(s)` images in the site's notes. Parsed, not used yet.",
+        "sites.<name>.active_attachments" => "Publish SVG and HTML attachments for direct opening instead of only as images. Parsed, not used yet.",
+        "sites.<name>.publish.deploy_path" => "Static target: the path the site is deployed under, starting with `/`. A device may override it. Not used yet.",
+        "sites.<name>.publish.base_url" => "Static target: the site's public http(s) URL. A device may override it. Not used yet.",
+        "sites.<name>.publish.output_dir" => "Static target: where a build writes the site. A device may override it. Not used yet.",
+        _ => return None,
+    })
+}
+
 #[allow(clippy::too_many_lines)] // one description per key
 fn config_path_description(path: &str) -> String {
-    if let Some(description) = sync_path_description(path) {
+    if let Some(description) = sync_path_description(path).or_else(|| sites_path_description(path))
+    {
         return description.to_string();
     }
     match path {
@@ -2531,7 +2655,9 @@ fn preferred_command_for_key(path: &str) -> Option<String> {
         {
             Some("vulcan config set".to_string())
         }
-        _ if path.starts_with("site.profiles.") => Some("vulcan config set".to_string()),
+        _ if path.starts_with("site.profiles.") || path.starts_with("sites.") => {
+            Some("vulcan config set".to_string())
+        }
         _ if path.starts_with("folder_notes.") => Some("vulcan refactor folder-notes".to_string()),
         _ => None,
     }
@@ -2567,6 +2693,11 @@ fn config_path_examples(path: &str) -> Vec<String> {
             || path == "integrations.routes.<name>" => vec![
             r#"vulcan config set integrations.routes.players '{ profile = "wiki", direction = "mirror", authority = "review", local_root = "Players/Wiki" }'"#.to_string(),
             "vulcan integration validate players".to_string(),
+        ],
+        "sites.default" => vec![r#"vulcan config set sites.default '"wiki"'"#.to_string()],
+        _ if path == "sites.<name>" || path.starts_with("sites.<name>.") => vec![
+            r#"vulcan config set sites.wiki '{ root = "wiki", home = "Home", title = "Grimoire" }'"#.to_string(),
+            r#"vulcan config set sites.wiki.selection '{ exclusions = { query = "from notes where tags contains draft" } }'"#.to_string(),
         ],
         _ if path == "site.profiles.<name>" => vec![
             "vulcan config set site.profiles.public '{}'".to_string(),
@@ -2631,6 +2762,11 @@ pub fn build_config_list_report(
     let known_paths =
         collect_known_display_paths(&display.toml, &shared_toml, &local_toml, &device_toml);
     for path in &known_paths {
+        // A fixed key (`sites.default`) is not an instance of a family
+        // (`sites.<name>`) whose placeholder it happens to fit.
+        if catalog.iter().any(|descriptor| &descriptor.key == path) {
+            continue;
+        }
         for descriptor in catalog
             .iter()
             .filter(|descriptor| descriptor.key.contains('<'))
@@ -2684,6 +2820,11 @@ pub fn build_config_list_report_from_overrides(
     let known_paths =
         collect_known_display_paths(&display.toml, shared_toml, local_toml, &device_toml);
     for path in &known_paths {
+        // A fixed key (`sites.default`) is not an instance of a family
+        // (`sites.<name>`) whose placeholder it happens to fit.
+        if catalog.iter().any(|descriptor| &descriptor.key == path) {
+            continue;
+        }
         for descriptor in catalog
             .iter()
             .filter(|descriptor| descriptor.key.contains('<'))

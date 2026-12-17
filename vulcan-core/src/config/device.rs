@@ -194,7 +194,7 @@ pub(super) fn load_device_layer_from(
     let permissions_raw = document.get("permissions").cloned();
     let embedding_raw = document.get("embedding").cloned();
     let canonical_root = fs::canonicalize(vault_root).ok();
-    let vault_raw = canonical_root.and_then(|root| {
+    let entry = canonical_root.and_then(|root| {
         document
             .get("vault")
             .and_then(TomlValue::as_array)?
@@ -207,8 +207,8 @@ pub(super) fn load_device_layer_from(
                     .and_then(|declared| fs::canonicalize(expand_home(declared)).ok())
                     .is_some_and(|declared| declared == root)
             })
-            .and_then(|entry| entry.get("config").cloned())
     });
+    let vault_raw = entry.and_then(vault_entry_config);
     if permissions_raw.is_none() && vault_raw.is_none() && embedding_raw.is_none() {
         return None;
     }
@@ -218,6 +218,29 @@ pub(super) fn load_device_layer_from(
         vault_raw,
         embedding_raw,
     })
+}
+
+/// A `[[vault]]` entry's settings for the vault: its `config` table, with
+/// the entry's `site = "…"` (the site the live app opens on this device)
+/// as `sites.default`, which it overrides.
+fn vault_entry_config(entry: &toml::map::Map<String, TomlValue>) -> Option<TomlValue> {
+    let config = entry.get("config").cloned();
+    let Some(site) = entry.get("site").cloned() else {
+        return config;
+    };
+    let mut config = match config {
+        Some(TomlValue::Table(table)) => table,
+        // A malformed `config` is reported by the loader; keep it as it is.
+        Some(other) => return Some(other),
+        None => toml::map::Map::new(),
+    };
+    let sites = config
+        .entry("sites")
+        .or_insert_with(|| TomlValue::Table(toml::map::Map::new()));
+    if let TomlValue::Table(sites) = sites {
+        sites.insert("default".to_string(), site);
+    }
+    Some(TomlValue::Table(config))
 }
 
 /// Reports keys that both the device layers and the vault's

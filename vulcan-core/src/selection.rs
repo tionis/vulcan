@@ -150,6 +150,16 @@ pub fn validate_selection_plan(plan: &SelectionPlan) -> Result<(), SelectionErro
             "selection plan must contain at least one additive clause",
         ));
     }
+    validate_selection_plan_parts(plan)
+}
+
+/// [`validate_selection_plan`] for a site's selection, which may leave out
+/// the clauses: it then starts from every note and applies the exclusions.
+pub fn validate_site_selection_plan(plan: &SelectionPlan) -> Result<(), SelectionError> {
+    validate_selection_plan_parts(plan)
+}
+
+fn validate_selection_plan_parts(plan: &SelectionPlan) -> Result<(), SelectionError> {
     if plan.max_nodes == Some(0) {
         return Err(selection_error(
             "selection max_nodes must be greater than zero",
@@ -232,6 +242,9 @@ fn query_path_set(
 struct SelectionAccumulator<'a> {
     paths: &'a VaultPaths,
     filter: Option<&'a PermissionFilter>,
+    /// Skip seeds the filter hides instead of failing (site selections,
+    /// evaluated per reader).
+    lenient: bool,
     excluded: HashSet<String>,
     outgoing: HashMap<String, Vec<String>>,
     incoming: HashMap<String, Vec<String>>,
@@ -351,9 +364,13 @@ impl SelectionAccumulator<'_> {
         result_paths: Option<&HashSet<String>>,
         traverse_paths: Option<&HashSet<String>>,
     ) -> Result<(), SelectionError> {
-        let seed = resolve_note_reference_with_filter(self.paths, seed_identifier, self.filter)
-            .map_err(selection_error)?
-            .path;
+        let seed =
+            match resolve_note_reference_with_filter(self.paths, seed_identifier, self.filter) {
+                Ok(seed) => seed.path,
+                // A seed this reader cannot see selects nothing for them.
+                Err(_) if self.lenient => return Ok(()),
+                Err(error) => return Err(selection_error(error)),
+            };
         if self.excluded.contains(&seed) {
             return Ok(());
         }
@@ -441,6 +458,7 @@ fn load_selection_exclusions(
     paths: &VaultPaths,
     exclusions: &SelectionExclusions,
     filter: Option<&PermissionFilter>,
+    lenient: bool,
 ) -> Result<HashSet<String>, SelectionError> {
     let mut excluded = if exclusions.query.is_some() || exclusions.query_json.is_some() {
         query_path_set(
@@ -453,9 +471,13 @@ fn load_selection_exclusions(
         HashSet::new()
     };
     for identifier in &exclusions.paths {
-        let resolved = resolve_note_reference_with_filter(paths, identifier, filter)
-            .map_err(selection_error)?;
-        excluded.insert(resolved.path);
+        match resolve_note_reference_with_filter(paths, identifier, filter) {
+            Ok(resolved) => {
+                excluded.insert(resolved.path);
+            }
+            Err(_) if lenient => {}
+            Err(error) => return Err(selection_error(error)),
+        }
     }
     Ok(excluded)
 }
@@ -477,11 +499,12 @@ pub fn execute_selection_plan(
         .into_iter()
         .map(|note| (note.document_path.clone(), note))
         .collect::<BTreeMap<_, _>>();
-    let excluded = load_selection_exclusions(paths, &plan.exclusions, filter)?;
+    let excluded = load_selection_exclusions(paths, &plan.exclusions, filter, false)?;
     let (outgoing, incoming) = load_selection_edges(paths, filter)?;
     let mut accumulator = SelectionAccumulator {
         paths,
         filter,
+        lenient: false,
         excluded,
         outgoing,
         incoming,
@@ -510,6 +533,46 @@ pub fn execute_selection_plan(
         notes,
         provenance: accumulator.provenance,
     })
+}
+
+/// The notes a site's `selection` picks under `filter`, as vault paths
+/// (`docs/specs/wiki-shell.md` §2.2). Without clauses it starts from every
+/// note the filter admits; either way the exclusions are removed. It is
+/// evaluated per reader, so a seed or an excluded note the reader cannot
+/// see is skipped rather than refused.
+///
+/// # Errors
+///
+/// When the plan is invalid, a query fails, or a graph clause exceeds
+/// `max_nodes`.
+pub fn execute_site_selection(
+    paths: &VaultPaths,
+    plan: &SelectionPlan,
+    filter: Option<&PermissionFilter>,
+) -> Result<BTreeSet<String>, SelectionError> {
+    validate_site_selection_plan(plan)?;
+    let excluded = load_selection_exclusions(paths, &plan.exclusions, filter, true)?;
+    if plan.clauses.is_empty() {
+        let mut every = query_path_set(paths, None, None, filter)?;
+        every.retain(|path| !excluded.contains(path));
+        return Ok(every.into_iter().collect());
+    }
+    let (outgoing, incoming) = load_selection_edges(paths, filter)?;
+    let mut accumulator = SelectionAccumulator {
+        paths,
+        filter,
+        lenient: true,
+        excluded,
+        outgoing,
+        incoming,
+        max_nodes: plan.max_nodes.unwrap_or(DEFAULT_SELECTION_MAX_NODES),
+        selected: BTreeSet::new(),
+        provenance: Vec::new(),
+    };
+    for (index, clause) in plan.clauses.iter().enumerate() {
+        accumulator.add_clause(index, clause)?;
+    }
+    Ok(accumulator.selected)
 }
 
 pub fn selection_report_as_query_report(

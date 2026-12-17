@@ -31,6 +31,7 @@ pub(super) struct PartialVulcanConfig {
     pub(super) publish: Option<PartialPublishConfig>,
     pub(super) integrations: Option<PartialIntegrationsConfig>,
     pub(super) site: Option<PartialSiteConfig>,
+    pub(super) sites: Option<super::sites::PartialSitesConfig>,
     pub(super) permissions: Option<PartialPermissionsConfig>,
     pub(super) plugins: Option<BTreeMap<String, PartialPluginRegistration>>,
     pub(super) aliases: Option<BTreeMap<String, String>>,

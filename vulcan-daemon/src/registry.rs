@@ -114,6 +114,11 @@ pub struct WikiRegistration {
     /// `[mcp_remote]`, listening on this address (`crate::vault_remotes`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_remote: Option<crate::vault_remotes::VaultRemoteOptIn>,
+    /// The site the web app opens on this device (`[sites.<name>]` in the
+    /// vault's shared config, or `all`), overriding its `[sites] default`.
+    /// `vulcan-core` reads it as `sites.default` of this entry's settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
 }
 
 /// Versioned local capability preset for a managed directory.
@@ -1259,6 +1264,7 @@ impl WikiRegistry {
                 sync_paused: false,
                 execution_trust: None,
                 mcp_remote: None,
+                site: None,
             };
             config.vaults.push(registration.clone());
             config.vaults.sort_by(|left, right| left.id.cmp(&right.id));

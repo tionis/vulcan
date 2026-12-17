@@ -1055,6 +1055,7 @@ mod tests {
             sync_paused: paused,
             execution_trust: None,
             mcp_remote: None,
+            site: None,
         }
     }
 

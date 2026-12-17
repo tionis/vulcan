@@ -6547,3 +6547,287 @@ fn loads_are_reused_while_every_consulted_file_is_unchanged() {
         assert_eq!(load_vault_config(&paths).config.inbox.path, "D.md");
     });
 }
+
+mod sites_config {
+    use super::*;
+
+    const SHARED: &str = r#"
+[sites]
+default = "wiki"
+
+[sites.wiki]
+root = "wiki/"
+home = "Home"
+title = "Grimoire"
+lang = "en"
+selection = { exclusions = { query = "from notes where tags contains draft" } }
+permissions = "public-reader"
+dataview_js = "static"
+properties = { show = ["status", "owner"], hide = ["review"] }
+css = ["wiki/.theme/site.css"]
+outside_links = "text"
+remote_images = true
+
+[sites.wiki.publish]
+deploy_path = "/grimoire/"
+base_url = "https://example.org/grimoire/"
+output_dir = "public"
+
+[sites.handbook]
+root = "handbook"
+"#;
+
+    fn vault(temp_dir: &TempDir, shared: &str) -> (PathBuf, VaultPaths) {
+        let root = temp_dir.path().join("vault");
+        fs::create_dir_all(root.join(".vulcan")).unwrap();
+        fs::write(root.join(".vulcan/config.toml"), shared).unwrap();
+        let paths = VaultPaths::new(&root);
+        (root, paths)
+    }
+
+    fn messages(loaded: &ConfigLoadResult) -> Vec<String> {
+        loaded
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.clone())
+            .collect()
+    }
+
+    #[test]
+    fn sites_default_to_the_implicit_all() {
+        let config = VaultConfig::default();
+        assert!(config.sites.is_empty());
+        assert_eq!(config.sites.default_site(), ALL_SITE);
+        let rendered = toml::to_string(&config).unwrap();
+        assert!(!rendered.contains("[sites"), "{rendered}");
+    }
+
+    #[test]
+    fn shared_config_defines_sites() {
+        let temp_dir = TempDir::new().unwrap();
+        let (_root, paths) = vault(&temp_dir, SHARED);
+        let loaded = load_vault_config(&paths);
+        assert!(loaded.diagnostics.is_empty(), "{:?}", messages(&loaded));
+        let sites = &loaded.config.sites;
+        assert_eq!(sites.default_site(), "wiki");
+        let wiki = &sites.definitions["wiki"];
+        assert_eq!(wiki.root, "wiki", "trailing slash dropped");
+        assert_eq!(wiki.configured_home().as_deref(), Some("wiki/Home.md"));
+        assert_eq!(wiki.title.as_deref(), Some("Grimoire"));
+        assert_eq!(wiki.lang.as_deref(), Some("en"));
+        assert_eq!(wiki.permissions.as_deref(), Some("public-reader"));
+        assert_eq!(wiki.dataview_js, Some(SiteDataviewJsMode::Static));
+        assert_eq!(wiki.properties.show, ["status", "owner"]);
+        assert_eq!(wiki.properties.hide, ["review"]);
+        assert_eq!(wiki.css, ["wiki/.theme/site.css"]);
+        assert_eq!(wiki.outside_links, SiteOutsideLinks::Text);
+        assert!(wiki.remote_images);
+        assert!(!wiki.active_attachments);
+        assert_eq!(wiki.publish.deploy_path.as_deref(), Some("/grimoire/"));
+        assert_eq!(
+            wiki.publish.output_dir.as_deref(),
+            Some(Path::new("public"))
+        );
+        let selection = wiki.selection.as_ref().unwrap();
+        assert!(selection.clauses.is_empty());
+
+        let handbook = &sites.definitions["handbook"];
+        assert_eq!(handbook.outside_links, SiteOutsideLinks::Redact);
+        assert!(!handbook.remote_images);
+        assert!(handbook.selection.is_none());
+        assert!(wiki.contains_path("wiki/a.md"));
+        assert!(!wiki.contains_path("wiki-other/a.md"));
+
+        // `config show` round-trips.
+        let rendered = toml::to_string(&loaded.config).unwrap();
+        let reparsed: VaultConfig = toml::from_str(&rendered).unwrap();
+        assert_eq!(reparsed.sites, loaded.config.sites);
+    }
+
+    #[test]
+    fn unknown_site_keys_are_reported_and_ignored() {
+        let temp_dir = TempDir::new().unwrap();
+        let (_root, paths) = vault(
+            &temp_dir,
+            "[sites.wiki]\nroot = \"wiki\"\ncolour = \"red\"\n",
+        );
+        let loaded = load_vault_config(&paths);
+        assert_eq!(loaded.config.sites.definitions["wiki"].root, "wiki");
+        assert!(
+            messages(&loaded)
+                .iter()
+                .any(|message| message.contains("sites.wiki.colour")),
+            "{:?}",
+            messages(&loaded)
+        );
+    }
+
+    #[test]
+    fn invalid_sites_and_an_unknown_default_are_dropped_with_diagnostics() {
+        let temp_dir = TempDir::new().unwrap();
+        let (_root, paths) = vault(
+            &temp_dir,
+            r##"
+[sites]
+default = "nowhere"
+
+[sites.escapes]
+root = "wiki"
+home = "../AGENTS"
+
+[sites.absolute]
+root = "/etc"
+
+[sites.badquery]
+selection = { exclusions = { query = "#draft" } }
+
+[sites.all]
+root = "x"
+
+[sites."bad name"]
+root = "x"
+
+[sites.fine]
+root = "."
+"##,
+        );
+        let loaded = load_vault_config(&paths);
+        let sites = &loaded.config.sites;
+        assert_eq!(
+            sites.definitions.keys().collect::<Vec<_>>(),
+            ["fine"],
+            "{:?}",
+            messages(&loaded)
+        );
+        assert_eq!(sites.definitions["fine"].root, "");
+        assert_eq!(sites.default, None);
+        assert_eq!(sites.default_site(), ALL_SITE);
+        let messages = messages(&loaded);
+        for expected in [
+            "ignored [sites.escapes]: home `../AGENTS`",
+            "ignored [sites.absolute]: root `/etc` is absolute",
+            "ignored [sites.badquery]: selection exclusions is invalid",
+            "ignored [sites.all]",
+            "ignored [sites.bad name]",
+            "ignored sites.default = \"nowhere\": no such site",
+        ] {
+            assert!(
+                messages.iter().any(|message| message.starts_with(expected)),
+                "{expected} in {messages:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_default_of_all_is_accepted() {
+        let temp_dir = TempDir::new().unwrap();
+        let (_root, paths) = vault(&temp_dir, "[sites]\ndefault = \"all\"\n");
+        let loaded = load_vault_config(&paths);
+        assert!(loaded.diagnostics.is_empty(), "{:?}", messages(&loaded));
+        assert_eq!(loaded.config.sites.default_site(), ALL_SITE);
+    }
+
+    #[test]
+    fn local_config_sets_only_the_default_and_publish_targets() {
+        let temp_dir = TempDir::new().unwrap();
+        let (root, paths) = vault(&temp_dir, SHARED);
+        fs::write(
+            root.join(".vulcan/config.local.toml"),
+            r#"
+[sites]
+default = "handbook"
+
+[sites.wiki]
+root = ""
+selection = { clauses = [{ type = "query", query = "from notes" }] }
+
+[sites.wiki.publish]
+output_dir = "/srv/www/grimoire"
+
+[sites.mine]
+root = "private"
+"#,
+        )
+        .unwrap();
+        let loaded = load_vault_config(&paths);
+        let sites = &loaded.config.sites;
+        assert_eq!(sites.default_site(), "handbook");
+        let wiki = &sites.definitions["wiki"];
+        assert_eq!(wiki.root, "wiki", "a device cannot widen a site");
+        assert!(wiki.selection.as_ref().unwrap().clauses.is_empty());
+        assert_eq!(
+            wiki.publish.output_dir.as_deref(),
+            Some(Path::new("/srv/www/grimoire"))
+        );
+        assert_eq!(wiki.publish.deploy_path.as_deref(), Some("/grimoire/"));
+        assert!(!sites.definitions.contains_key("mine"));
+        let messages = messages(&loaded);
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.starts_with("ignored sites.wiki.{root, selection}")),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.starts_with("ignored [sites.mine]")),
+            "{messages:?}"
+        );
+    }
+
+    #[test]
+    fn the_vault_registration_sets_the_default_site() {
+        let temp_dir = TempDir::new().unwrap();
+        let (root, paths) = vault(&temp_dir, SHARED);
+        let device = temp_dir.path().join("config/vulcan/daemon.toml");
+        fs::create_dir_all(device.parent().unwrap()).unwrap();
+        fs::write(
+            &device,
+            format!(
+                "[[vault]]\nid = \"grimoire\"\npath = {:?}\nsite = \"handbook\"\n\n[vault.config.sites.wiki]\ntitle = \"Mine\"\n",
+                root.display().to_string()
+            ),
+        )
+        .unwrap();
+        let _guard = device::test_override::set(device);
+        let loaded = load_vault_config(&paths);
+        assert_eq!(loaded.config.sites.default_site(), "handbook");
+        assert_eq!(
+            loaded.config.sites.definitions["wiki"].title.as_deref(),
+            Some("Grimoire")
+        );
+        assert!(
+            messages(&loaded)
+                .iter()
+                .any(|message| message.starts_with("ignored sites.wiki.{title}")),
+            "{:?}",
+            messages(&loaded)
+        );
+
+        // An unknown site from the device falls back to `all`.
+        let device = temp_dir.path().join("config/vulcan/daemon.toml");
+        fs::write(
+            &device,
+            format!(
+                "[[vault]]\nid = \"grimoire\"\npath = {:?}\nsite = \"gone\"\n",
+                root.display().to_string()
+            ),
+        )
+        .unwrap();
+        let loaded = load_vault_config(&paths);
+        assert_eq!(loaded.config.sites.default_site(), ALL_SITE);
+    }
+
+    #[test]
+    fn in_memory_overrides_keep_the_layer_rules() {
+        let temp_dir = TempDir::new().unwrap();
+        let (_root, paths) = vault(&temp_dir, "");
+        let shared: TomlValue = toml::from_str(SHARED).unwrap();
+        let local: TomlValue =
+            toml::from_str("[sites.wiki]\nroot = \"\"\n[sites]\ndefault = \"handbook\"\n").unwrap();
+        let loaded = load_vault_config_with_overrides(&paths, Some(&shared), Some(&local));
+        assert_eq!(loaded.config.sites.definitions["wiki"].root, "wiki");
+        assert_eq!(loaded.config.sites.default_site(), "handbook");
+    }
+}

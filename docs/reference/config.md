@@ -1878,6 +1878,83 @@ Static-site publication profiles, filters, route policies, and theme assets.
   Preferred command: `vulcan config set`
   Example: `vulcan config set site.profiles.public.title '"Public Notes"'`
 
+### Sites
+
+Named reader-facing sites of the vault: the folder and notes each shows, its home and title. The live web app scopes its explorer, search, graph, tags and properties to the current site.
+
+- `sites.<name>` — type: `object`; target: `shared`
+  A named reader-facing site of the vault. Defined in the shared config only; every vault also has the implicit site `all`. Coexists with the static builder's `[site.profiles]` for now.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set sites.wiki '{ root = "wiki", home = "Home", title = "Grimoire" }'`
+- `sites.<name>.active_attachments` — type: `boolean`; target: `shared`; default: `false`
+  Publish SVG and HTML attachments for direct opening instead of only as images. Parsed, not used yet.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set sites.wiki '{ root = "wiki", home = "Home", title = "Grimoire" }'`
+- `sites.<name>.css` — type: `array`; target: `shared`; default: `[0 items]`
+  Extra stylesheets for the site, vault-relative. Parsed and checked, not used yet (static mode).
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set sites.wiki '{ root = "wiki", home = "Home", title = "Grimoire" }'`
+- `sites.<name>.dataview_js` — type: `enum`; target: `shared`; values: `off`, `static`, `on`
+  DataviewJS in the site's pages: `off`, `static`, or `on`. Parsed and checked, not used yet (static mode).
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set sites.wiki '{ root = "wiki", home = "Home", title = "Grimoire" }'`
+- `sites.<name>.home` — type: `string`; target: `shared`
+  The note the site opens on, relative to the root (`.md` may be left out). Unset or unreadable: `index.md`, `README.md` or `Home.md` in the root, else the root's folder page.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set sites.wiki '{ root = "wiki", home = "Home", title = "Grimoire" }'`
+- `sites.<name>.lang` — type: `string`; target: `shared`
+  The site's language tag, such as `en`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set sites.wiki '{ root = "wiki", home = "Home", title = "Grimoire" }'`
+- `sites.<name>.outside_links` — type: `enum`; target: `shared`; default: `redact`; values: `redact`, `text`
+  How static output shows links to notes that are not pages: `redact` (drop the title too) or `text`. The live app opens them under `all` instead. Not used yet.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set sites.wiki '{ root = "wiki", home = "Home", title = "Grimoire" }'`
+- `sites.<name>.permissions` — type: `string`; target: `shared`
+  The permission profile that caps static builds and anonymous readers of the site. Parsed and checked, but not used by the live app yet: signed-in readers read through their own profile.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set sites.wiki '{ root = "wiki", home = "Home", title = "Grimoire" }'`
+- `sites.<name>.properties.hide` — type: `array`; target: `shared`; default: `[0 items]`
+  Properties a note's page never shows.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set sites.wiki '{ root = "wiki", home = "Home", title = "Grimoire" }'`
+- `sites.<name>.properties.show` — type: `array`; target: `shared`; default: `[0 items]`
+  Properties a note's page shows, in this order; empty shows all but `hide`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set sites.wiki '{ root = "wiki", home = "Home", title = "Grimoire" }'`
+- `sites.<name>.publish.base_url` — type: `string`; target: `shared|local|device`
+  Static target: the site's public http(s) URL. A device may override it. Not used yet.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set sites.wiki '{ root = "wiki", home = "Home", title = "Grimoire" }'`
+- `sites.<name>.publish.deploy_path` — type: `string`; target: `shared|local|device`
+  Static target: the path the site is deployed under, starting with `/`. A device may override it. Not used yet.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set sites.wiki '{ root = "wiki", home = "Home", title = "Grimoire" }'`
+- `sites.<name>.publish.output_dir` — type: `string`; target: `shared|local|device`
+  Static target: where a build writes the site. A device may override it. Not used yet.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set sites.wiki '{ root = "wiki", home = "Home", title = "Grimoire" }'`
+- `sites.<name>.remote_images` — type: `boolean`; target: `shared`; default: `false`
+  Load `http(s)` images in the site's notes. Parsed, not used yet.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set sites.wiki '{ root = "wiki", home = "Home", title = "Grimoire" }'`
+- `sites.<name>.root` — type: `string`; target: `shared`
+  The folder the site shows (vault-relative; empty for the whole vault). The live app's explorer, search, graph, tags and properties list only notes under it.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set sites.wiki '{ root = "wiki", home = "Home", title = "Grimoire" }'`
+- `sites.<name>.selection` — type: `object`; target: `shared`
+  Which notes under the root are the site's pages, as a selection plan (`clauses`, `exclusions`, `max_nodes`); unset means all of them. Without `clauses` it starts from every note and removes the exclusions, e.g. `{ exclusions = { query = "from notes where tags contains draft" } }`. Evaluated per reader, under their own permission profile.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set sites.wiki '{ root = "wiki", home = "Home", title = "Grimoire" }'`
+- `sites.<name>.title` — type: `string`; target: `shared`
+  The site's title, shown in the site switcher and in outside-the-site banners.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set sites.wiki '{ root = "wiki", home = "Home", title = "Grimoire" }'`
+- `sites.default` — type: `string`; target: `shared|local|device`
+  The site the live web app opens (`all`, the whole vault, when unset). A device may override it with `site = "…"` on the vault's `[[vault]]` entry in `daemon.toml` or in `config.local.toml`.
+  Preferred command: `vulcan config set`
+  Example: `vulcan config set sites.default '"wiki"'`
+
 ### Synchronization
 
 How Git sync integrates and publishes the checked-out branch, the device backup, and daemon polling.

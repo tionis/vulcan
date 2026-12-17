@@ -1176,6 +1176,7 @@ mod tests {
             sync_paused: false,
             execution_trust: None,
             mcp_remote: None,
+            site: None,
         };
         let supervisor = std::sync::Arc::new(
             SyncSupervisor::at(temporary.path().join("jobs.json")).expect("supervisor"),
@@ -1321,6 +1322,7 @@ mod tests {
             sync_paused: false,
             execution_trust: None,
             mcp_remote: None,
+            site: None,
         };
         (vault, registration)
     }
@@ -1457,6 +1459,7 @@ mod tests {
             sync_paused: false,
             execution_trust: None,
             mcp_remote: None,
+            site: None,
         };
         let supervisor =
             SyncSupervisor::at(temporary.path().join("jobs.json")).expect("supervisor");

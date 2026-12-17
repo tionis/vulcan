@@ -2824,7 +2824,9 @@ pub fn list_properties_with_filter(
     paths: &VaultPaths,
     filter: Option<&crate::PermissionFilter>,
 ) -> Result<Vec<PropertyCatalogEntry>, PropertyError> {
-    let Some(filter) = filter.filter(|filter| !filter.path_permission().is_unrestricted()) else {
+    let Some(filter) = filter.filter(|filter| {
+        !filter.path_permission().is_unrestricted() || filter.has_readable_notes()
+    }) else {
         return list_properties(paths);
     };
     let database = open_existing_cache(paths)?;
