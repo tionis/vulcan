@@ -2179,11 +2179,10 @@ data: {"paths":[{"path":"Public/Open.md","change":"modified"}],"generation":1}"#
         assert!(
             body.contains(
                 r#"event: vault.changed
-data: {"paths":[{"path":"Public/Inner/Deep.md","change":"modified"}],"generation":1}"#
+data: {"paths":[{"path":"Public/Inner/Deep.md","change":"modified"}],"outside":[{"path":"Public/Open.md","change":"modified"}],"generation":1}"#
             ),
             "{body}"
         );
-        assert!(!body.contains("Public/Open.md"), "{body}");
     }
 
     /// Every wiki read beyond the note itself keeps to the person's read

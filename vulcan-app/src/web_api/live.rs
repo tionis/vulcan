@@ -11,7 +11,10 @@
 use std::collections::BTreeMap;
 
 use serde::Serialize;
-use vulcan_core::{PermissionGuard, VaultPaths};
+use vulcan_core::sites::ResolvedSite;
+use vulcan_core::{PermissionGuard, ProfilePermissionGuard, VaultPaths};
+
+use super::sites::{NoteSet, SiteCache, SiteFailure, SiteReader};
 
 use crate::hub::{FeedEvent, Hub, HubCaller, HubError};
 
@@ -23,12 +26,61 @@ pub struct LiveVaultChange {
     pub change: &'static str,
 }
 
+/// Notes that joined or left a site's pages without leaving the vault: an
+/// edit elsewhere, a changed selection or a changed profile moved them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct LiveSiteMembership {
+    pub joined: Vec<String>,
+    pub left: Vec<String>,
+}
+
 /// A `vault.changed` event's data.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LiveVaultChanges {
+    /// Changes to the site's pages (or, for `all`, every readable note)
+    /// and to readable files that are not notes.
     pub paths: Vec<LiveVaultChange>,
+    /// Changes to readable notes outside the site, which a page may show
+    /// (an embed) or the app may have open; they are not pages.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub outside: Vec<LiveVaultChange>,
+    /// Set when the site's page set changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site: Option<LiveSiteMembership>,
     /// Counts the changes this watch reported.
     pub generation: u64,
+}
+
+/// Why a watch stopped.
+#[derive(Debug)]
+pub enum LiveWatchError {
+    Index(rusqlite::Error),
+    /// The site is gone, or its pages could not be worked out.
+    Site(SiteFailure),
+}
+
+impl std::fmt::Display for LiveWatchError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Index(error) => write!(formatter, "{error}"),
+            // The detail can name notes the reader cannot read.
+            Self::Site(_) => write!(formatter, "site_changed"),
+        }
+    }
+}
+
+impl std::error::Error for LiveWatchError {}
+
+impl From<SiteFailure> for LiveWatchError {
+    fn from(failure: SiteFailure) -> Self {
+        Self::Site(failure)
+    }
+}
+
+impl From<rusqlite::Error> for LiveWatchError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Index(error)
+    }
 }
 
 /// Watches one vault's index for changed documents.
@@ -48,7 +100,7 @@ impl VaultWatch {
     /// When the index cannot be read.
     pub fn start(paths: &VaultPaths) -> Result<Self, rusqlite::Error> {
         let mut watch = Self::default();
-        watch.poll(paths, None)?;
+        watch.changed_documents(paths)?;
         Ok(watch)
     }
 
@@ -64,22 +116,96 @@ impl VaultWatch {
         paths: &VaultPaths,
         guard: Option<&dyn PermissionGuard>,
     ) -> Result<Option<LiveVaultChanges>, rusqlite::Error> {
-        self.poll_site(paths, guard, None)
+        let Some(changes) = self.changed_documents(paths)? else {
+            return Ok(None);
+        };
+        let Some(guard) = guard else {
+            return Ok(None);
+        };
+        let paths = changes
+            .into_iter()
+            .filter(|change| guard.check_read_path(&change.path).is_ok())
+            .collect();
+        Ok(self.event(paths, Vec::new(), None))
     }
 
-    /// [`Self::poll`] for a reader following `site`: a changed note is
-    /// reported only when it was or is one of the site's pages (so notes
-    /// leaving the site are seen to go); other files as for [`Self::poll`].
+    /// [`Self::poll`] for a reader following `site`: changed pages (and
+    /// notes that stopped being pages) in `paths`, other readable notes in
+    /// `outside`, and the notes that joined or left the pages, whatever
+    /// moved them, in `site`. The site's definition is read again each
+    /// time, so a changed configuration shows at once.
     ///
     /// # Errors
     ///
-    /// When the index cannot be read.
+    /// When the index cannot be read, the site is gone or its pages cannot
+    /// be worked out; the stream then closes and the app reads again.
     pub fn poll_site(
         &mut self,
         paths: &VaultPaths,
-        guard: Option<&dyn PermissionGuard>,
-        site: Option<&mut LiveSitePages>,
-    ) -> Result<Option<LiveVaultChanges>, rusqlite::Error> {
+        site: &mut LiveSitePages,
+        cache: Option<&SiteCache>,
+    ) -> Result<Option<LiveVaultChanges>, LiveWatchError> {
+        let changes = self.changed_documents(paths)?.unwrap_or_default();
+        let redefined = site.redefined(paths)?;
+        if changes.is_empty() && !redefined {
+            return Ok(None);
+        }
+        let before = site.pages.clone();
+        site.refresh(paths, cache)?;
+        let guard = &site.guard;
+        let mut listed = Vec::new();
+        let mut outside = Vec::new();
+        for change in changes {
+            if guard.check_read_path(&change.path).is_err() {
+                continue;
+            }
+            let page = |pages: &Option<NoteSet>| {
+                pages
+                    .as_ref()
+                    .is_none_or(|pages| pages.contains(&change.path))
+            };
+            if !is_note(&change.path) || page(&before) || page(&site.pages) {
+                listed.push(change);
+            } else {
+                outside.push(change);
+            }
+        }
+        let membership = match (&before, &site.pages) {
+            (Some(before), Some(after)) if before != after => Some(LiveSiteMembership {
+                joined: after.difference(before).cloned().collect(),
+                left: before.difference(after).cloned().collect(),
+            }),
+            _ => None,
+        };
+        Ok(self.event(listed, outside, membership))
+    }
+
+    fn event(
+        &mut self,
+        mut paths: Vec<LiveVaultChange>,
+        mut outside: Vec<LiveVaultChange>,
+        site: Option<LiveSiteMembership>,
+    ) -> Option<LiveVaultChanges> {
+        if paths.is_empty() && outside.is_empty() && site.is_none() {
+            return None;
+        }
+        self.generation += 1;
+        paths.sort_by(|left, right| left.path.cmp(&right.path));
+        outside.sort_by(|left, right| left.path.cmp(&right.path));
+        Some(LiveVaultChanges {
+            paths,
+            outside,
+            site,
+            generation: self.generation,
+        })
+    }
+
+    /// Every document that changed since the last call; `None` on the
+    /// first, which only takes the snapshot.
+    fn changed_documents(
+        &mut self,
+        paths: &VaultPaths,
+    ) -> Result<Option<Vec<LiveVaultChange>>, rusqlite::Error> {
         if !paths.cache_db().exists() {
             return Ok(None);
         }
@@ -96,50 +222,27 @@ impl VaultWatch {
         let Some(previous) = self.documents.replace(documents) else {
             return Ok(None);
         };
-        let Some(guard) = guard else {
-            return Ok(None);
-        };
         let current = self.documents.as_ref().expect("just stored");
         let mut changes = Vec::new();
+        let mut push = |path: &String, change| {
+            changes.push(LiveVaultChange {
+                path: path.clone(),
+                change,
+            });
+        };
         for (path, hash) in current {
             match previous.get(path) {
-                None => changes.push((path, "added")),
-                Some(before) if before != hash => changes.push((path, "modified")),
+                None => push(path, "added"),
+                Some(before) if before != hash => push(path, "modified"),
                 Some(_) => {}
             }
         }
         for path in previous.keys() {
             if !current.contains_key(path) {
-                changes.push((path, "deleted"));
+                push(path, "deleted");
             }
         }
-        let mut changes = changes
-            .into_iter()
-            .filter(|(path, _)| guard.check_read_path(path).is_ok())
-            .collect::<Vec<_>>();
-        if let Some(site) = site.filter(|_| !changes.is_empty()) {
-            let previous = site.refresh(paths);
-            changes.retain(|(path, _)| {
-                !is_note(path) || previous.contains(*path) || site.pages.contains(*path)
-            });
-        }
-        let paths: Vec<LiveVaultChange> = changes
-            .into_iter()
-            .map(|(path, change)| LiveVaultChange {
-                path: path.clone(),
-                change,
-            })
-            .collect();
-        if paths.is_empty() {
-            return Ok(None);
-        }
-        self.generation += 1;
-        let mut paths = paths;
-        paths.sort_by(|left, right| left.path.cmp(&right.path));
-        Ok(Some(LiveVaultChanges {
-            paths,
-            generation: self.generation,
-        }))
+        Ok(Some(changes))
     }
 }
 
@@ -149,42 +252,58 @@ fn is_note(path: &str) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
 }
 
-/// The pages of the site a live stream follows, recomputed when the vault
-/// changes.
+/// The site a live stream follows and its pages for the stream's reader,
+/// worked out again when the vault, the reader's universe or the site's
+/// definition changes.
 #[derive(Debug)]
 pub struct LiveSitePages {
-    site: vulcan_core::sites::ResolvedSite,
-    guard: vulcan_core::ProfilePermissionGuard,
-    pages: std::collections::BTreeSet<String>,
+    site: ResolvedSite,
+    guard: ProfilePermissionGuard,
+    /// `None` for `all`: every readable note.
+    pages: Option<NoteSet>,
 }
 
 impl LiveSitePages {
-    /// The pages of `site` for the reader `guard` bounds, as they are now;
-    /// `None` for `all`, whose events need no narrowing.
+    /// The pages of `site` for the reader `guard` bounds, as they are now.
     ///
     /// # Errors
     ///
-    /// When the site's selection cannot be evaluated.
+    /// When the site's pages cannot be worked out.
     pub fn start(
         paths: &VaultPaths,
-        site: vulcan_core::sites::ResolvedSite,
-        guard: vulcan_core::ProfilePermissionGuard,
-    ) -> Result<Option<Self>, vulcan_core::SelectionError> {
-        let filter = guard.read_filter();
-        let Some(pages) = vulcan_core::sites::site_pages(paths, &site, Some(&filter))? else {
-            return Ok(None);
+        site: ResolvedSite,
+        guard: ProfilePermissionGuard,
+        cache: Option<&SiteCache>,
+    ) -> Result<Self, SiteFailure> {
+        let mut live = Self {
+            site,
+            guard,
+            pages: None,
         };
-        Ok(Some(Self { site, guard, pages }))
+        live.refresh(paths, cache)?;
+        Ok(live)
     }
 
-    /// Recomputes the pages and returns the previous ones. A selection that
-    /// fails now keeps the previous pages.
-    fn refresh(&mut self, paths: &VaultPaths) -> std::collections::BTreeSet<String> {
-        let filter = self.guard.read_filter();
-        match vulcan_core::sites::site_pages(paths, &self.site, Some(&filter)) {
-            Ok(Some(pages)) => std::mem::replace(&mut self.pages, pages),
-            Ok(None) | Err(_) => self.pages.clone(),
+    /// Whether the site's definition changed since it was last read;
+    /// takes the new one.
+    fn redefined(&mut self, paths: &VaultPaths) -> Result<bool, SiteFailure> {
+        let sites = vulcan_core::load_vault_config(paths).config.sites;
+        let current = vulcan_core::sites::resolve_site(&sites, Some(&self.site.name))
+            .map_err(|error| SiteFailure(error.to_string()))?;
+        if current == self.site {
+            return Ok(false);
         }
+        self.site = current;
+        Ok(true)
+    }
+
+    fn refresh(
+        &mut self,
+        paths: &VaultPaths,
+        cache: Option<&SiteCache>,
+    ) -> Result<(), SiteFailure> {
+        self.pages = SiteReader::for_site(paths, &self.guard, self.site.clone(), cache).pages()?;
+        Ok(())
     }
 }
 
@@ -401,14 +520,15 @@ mod tests {
         );
         let sites = vulcan_core::load_vault_config(&paths).config.sites;
         let wiki = vulcan_core::sites::resolve_site(&sites, Some("wiki")).unwrap();
-        let all = vulcan_core::sites::resolve_site(&sites, None).unwrap();
-        assert!(LiveSitePages::start(&paths, all, guard.clone())
-            .unwrap()
-            .is_none());
-        let mut site = LiveSitePages::start(&paths, wiki, guard.clone())
-            .unwrap()
-            .expect("a named site narrows events");
+        let cache = SiteCache::default();
+        let mut site = LiveSitePages::start(&paths, wiki, guard.clone(), Some(&cache)).unwrap();
         let mut watch = VaultWatch::start(&paths).unwrap();
+        let listed = |changes: &[LiveVaultChange]| {
+            changes
+                .iter()
+                .map(|change| change.path.clone())
+                .collect::<Vec<_>>()
+        };
 
         fs::write(root.join("wiki/A.md"), "# A\n\nChanged.\n").unwrap();
         fs::write(root.join("Other.md"), "# Other\n\nChanged.\n").unwrap();
@@ -416,26 +536,93 @@ mod tests {
         fs::write(root.join("wiki/B.md"), "---\ntags: [draft]\n---\n# B\n").unwrap();
         scan_vault(&paths, ScanMode::Incremental).unwrap();
         let changes = watch
-            .poll_site(&paths, Some(&guard), Some(&mut site))
+            .poll_site(&paths, &mut site, Some(&cache))
             .unwrap()
             .expect("changes");
-        let reported = changes
-            .paths
-            .iter()
-            .map(|change| change.path.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(reported, ["wiki/A.md", "wiki/B.md"]);
-
-        // A change to the draft now outside the site, or to a note outside
-        // the root, reports nothing.
-        fs::write(root.join("wiki/B.md"), "---\ntags: [draft]\n---\n# B2\n").unwrap();
-        fs::write(root.join("Other.md"), "# Other\n\nAgain.\n").unwrap();
-        scan_vault(&paths, ScanMode::Incremental).unwrap();
+        assert_eq!(listed(&changes.paths), ["wiki/A.md", "wiki/B.md"]);
+        // A readable note outside the site comes apart, for a page that
+        // shows it or an open note.
+        assert_eq!(listed(&changes.outside), ["Other.md"]);
         assert_eq!(
-            watch
-                .poll_site(&paths, Some(&guard), Some(&mut site))
-                .unwrap(),
+            changes.site,
+            Some(LiveSiteMembership {
+                joined: Vec::new(),
+                left: vec!["wiki/B.md".to_string()],
+            })
+        );
+
+        // The site's definition is read again: a wider selection brings B
+        // back without B changing.
+        fs::write(
+            root.join(".vulcan/config.toml"),
+            "[sites.wiki]\nroot = \"wiki\"\n",
+        )
+        .unwrap();
+        let changes = watch
+            .poll_site(&paths, &mut site, Some(&cache))
+            .unwrap()
+            .expect("the page set changed");
+        assert!(changes.paths.is_empty() && changes.outside.is_empty());
+        assert_eq!(
+            changes.site,
+            Some(LiveSiteMembership {
+                joined: vec!["wiki/B.md".to_string()],
+                left: Vec::new(),
+            })
+        );
+        assert_eq!(
+            watch.poll_site(&paths, &mut site, Some(&cache)).unwrap(),
             None
+        );
+
+        // A removed site closes the stream.
+        fs::write(root.join(".vulcan/config.toml"), "").unwrap();
+        assert!(matches!(
+            watch.poll_site(&paths, &mut site, Some(&cache)),
+            Err(LiveWatchError::Site(_))
+        ));
+    }
+
+    #[test]
+    fn a_site_watch_sees_pages_another_note_brings_in() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        fs::create_dir_all(root.join(".vulcan")).unwrap();
+        fs::create_dir_all(root.join("wiki")).unwrap();
+        fs::create_dir_all(root.join("scripts")).unwrap();
+        fs::write(root.join("wiki/Home.md"), "# Home\n[[Tool]]\n").unwrap();
+        fs::write(root.join("scripts/Tool.md"), "# Tool\n").unwrap();
+        fs::write(root.join("wiki/Deep.md"), "# Deep\n").unwrap();
+        fs::write(
+            root.join(".vulcan/config.toml"),
+            "[sites.g]\nroot = \"wiki\"\n\
+             selection = { clauses = [{ type = \"graph\", seeds = [\"wiki/Home.md\"] }] }\n",
+        )
+        .unwrap();
+        let paths = VaultPaths::new(root);
+        scan_vault(&paths, ScanMode::Full).unwrap();
+        let guard = ProfilePermissionGuard::new(
+            &paths,
+            vulcan_core::resolve_permission_profile(&paths, None).unwrap(),
+        );
+        let sites = vulcan_core::load_vault_config(&paths).config.sites;
+        let g = vulcan_core::sites::resolve_site(&sites, Some("g")).unwrap();
+        let mut site = LiveSitePages::start(&paths, g, guard, None).unwrap();
+        let mut watch = VaultWatch::start(&paths).unwrap();
+
+        // Tool is no page (outside the root), but linking it to Deep makes
+        // Deep one.
+        fs::write(root.join("scripts/Tool.md"), "# Tool\n[[Deep]]\n").unwrap();
+        scan_vault(&paths, ScanMode::Incremental).unwrap();
+        let changes = watch
+            .poll_site(&paths, &mut site, None)
+            .unwrap()
+            .expect("Deep joined");
+        assert!(changes.paths.is_empty());
+        assert_eq!(changes.outside[0].path, "scripts/Tool.md");
+        assert_eq!(
+            changes.site.unwrap().joined,
+            vec!["wiki/Deep.md".to_string()]
         );
     }
 

@@ -4,103 +4,177 @@
 //! A request names a site with `?site=` (the vault's default site when
 //! absent). Listings (notes, search, graph, tags, properties) and live
 //! events cover the site's pages only, enforced here; single-note reads
-//! (note, preview, history, files) stay bounded by the reader's profile
+//! (note, preview, history, files) stay bounded by the reader's universe
 //! and say whether the note lies outside the site. A site is navigation
-//! scope, never authority: its pages are always within what the profile
-//! may read.
+//! scope, never authority: its pages are always within the universe.
+//!
+//! Everything is computed lazily and kept in a [`SiteCache`] where the
+//! host has one, per vault, profile and store clock.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{json, Value};
+use vulcan_core::config::SiteDefinition;
 use vulcan_core::note_session::NoteStoreSession;
-use vulcan_core::sites::{list_sites, resolve_site, site_home, site_pages, ResolvedSite};
+use vulcan_core::sites::{
+    list_sites, resolve_site, site_home, site_pages, ResolvedSite, UnknownSite,
+};
 use vulcan_core::{
     load_vault_config, PermissionFilter, PermissionGuard as _, ProfilePermissionGuard,
-    ResolvedPermissionProfile, SelectionError, VaultConfig, VaultPaths,
+    ResolvedPermissionProfile, VaultPaths,
 };
 
+use super::universe::{readable_notes, universe_filter};
 use super::WebApiResponse;
-use crate::routed::render::RetainedRenders;
 
-/// The site a request reads and, unless it is `all`, its pages.
-#[derive(Debug, Clone)]
-pub struct SiteScope {
-    pub site: ResolvedSite,
-    /// `None` for `all`: every note the reader may read.
-    pub pages: Option<Arc<BTreeSet<String>>>,
+/// A set of note paths shared between requests.
+pub type NoteSet = Arc<BTreeSet<String>>;
+
+/// Why a site's pages are unknown, kept for the log: readers get a
+/// generic answer, since the detail can name notes they cannot read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SiteFailure(pub String);
+
+impl SiteFailure {
+    /// The answer a listing gives instead, with the detail for the log.
+    #[must_use]
+    pub fn response(&self, site: &str) -> WebApiResponse {
+        let mut response = WebApiResponse::error(
+            500,
+            "site_selection_failed",
+            format!(
+                "the pages of site `{site}` could not be worked out; `vulcan doctor` on the vault says why"
+            ),
+        );
+        response.log = Some(format!("site `{site}`: {}", self.0));
+        response
+    }
 }
 
-impl SiteScope {
-    /// The site `requested` names (the vault's default when `None`) with
-    /// its pages for the reader `guard` bounds, kept in `renders` when the
-    /// host has one for this vault.
+/// One reader of one vault through one site, computing what it needs on
+/// first use.
+pub struct SiteReader<'a> {
+    paths: &'a VaultPaths,
+    guard: &'a ProfilePermissionGuard,
+    pub site: ResolvedSite,
+    cache: Option<&'a SiteCache>,
+    universe: OnceCell<Result<Option<NoteSet>, SiteFailure>>,
+    pages: OnceCell<Result<Option<NoteSet>, SiteFailure>>,
+}
+
+impl<'a> SiteReader<'a> {
+    /// The reader of the site `requested` names (the vault's default when
+    /// `None`), keeping what it computes in `cache` when there is one.
     ///
     /// # Errors
     ///
-    /// The answer to send instead: an unknown site, or a selection that
-    /// cannot be evaluated.
-    pub fn resolve(
-        paths: &VaultPaths,
-        guard: &ProfilePermissionGuard,
+    /// When `requested` names no site.
+    pub fn new(
+        paths: &'a VaultPaths,
+        guard: &'a ProfilePermissionGuard,
         requested: Option<&str>,
-        renders: Option<&RetainedRenders>,
-    ) -> Result<Self, WebApiResponse> {
+        cache: Option<&'a SiteCache>,
+    ) -> Result<Self, UnknownSite> {
         let config = load_vault_config(paths).config;
-        let site = resolve_site(&config.sites, requested)
-            .map_err(|error| WebApiResponse::error(404, "not_found", error.to_string()))?;
-        if site.is_all() {
-            return Ok(Self { site, pages: None });
-        }
-        let cached = renders.and_then(|renders| renders.site_pages(paths));
-        let pages = match cached {
-            Some((cache, session)) => cache.pages(session, paths, &site, guard, config),
-            None => compute_pages(paths, &site, guard),
-        }
-        .map_err(|error| {
-            WebApiResponse::error(
-                500,
-                "site_selection_failed",
-                format!("the selection of site `{}` failed: {error}", site.name),
-            )
-        })?;
-        Ok(Self {
-            site,
-            pages: Some(pages),
-        })
+        let site = resolve_site(&config.sites, requested)?;
+        Ok(Self::for_site(paths, guard, site, cache))
     }
 
-    /// The implicit site of the whole vault.
+    /// The reader of `site`.
     #[must_use]
-    pub fn all() -> Self {
+    pub fn for_site(
+        paths: &'a VaultPaths,
+        guard: &'a ProfilePermissionGuard,
+        site: ResolvedSite,
+        cache: Option<&'a SiteCache>,
+    ) -> Self {
         Self {
-            site: ResolvedSite::all(),
-            pages: None,
+            paths,
+            guard,
+            site,
+            cache,
+            universe: OnceCell::new(),
+            pages: OnceCell::new(),
         }
     }
 
-    /// Whether `path` is one of the site's pages.
-    #[must_use]
-    pub fn contains(&self, path: &str) -> bool {
-        self.pages.as_ref().is_none_or(|pages| pages.contains(path))
+    /// The notes the reader may read; `None` when it reads every note.
+    ///
+    /// # Errors
+    ///
+    /// When the index cannot be read.
+    pub fn universe(&self) -> Result<Option<NoteSet>, SiteFailure> {
+        self.universe
+            .get_or_init(|| match self.cache {
+                Some(cache) => cache.universe(self.paths, self.guard),
+                None => compute_universe(self.paths, self.guard),
+            })
+            .clone()
     }
 
-    /// The filter listings use: the reader's read filter, narrowed to the
-    /// site's pages; `None` when it restricts nothing.
-    /// `None` for `all`, whose listings the reader's universe bounds.
+    /// The filter every read of this reader goes through: its universe;
+    /// `None` when it restricts nothing.
+    ///
+    /// # Errors
+    ///
+    /// When the index cannot be read.
+    pub fn filter(&self) -> Result<Option<PermissionFilter>, SiteFailure> {
+        Ok(universe_filter(self.guard, self.universe()?.as_ref()))
+    }
+
+    /// The site's pages; `None` for `all`, whose pages are the universe.
+    ///
+    /// # Errors
+    ///
+    /// When the site's selection cannot be evaluated.
+    pub fn pages(&self) -> Result<Option<NoteSet>, SiteFailure> {
+        self.pages
+            .get_or_init(|| {
+                if self.site.is_all() {
+                    return Ok(None);
+                }
+                let universe = self.universe()?;
+                match self.cache {
+                    Some(cache) => {
+                        cache.pages(self.paths, &self.site, self.guard, universe.as_ref())
+                    }
+                    None => compute_pages(self.paths, &self.site, self.guard, universe.as_ref()),
+                }
+                .map(Some)
+            })
+            .clone()
+    }
+
+    /// The filter listings use: the site's pages, else the universe.
+    ///
+    /// # Errors
+    ///
+    /// When either cannot be worked out.
+    pub fn listing(&self) -> Result<Option<PermissionFilter>, SiteFailure> {
+        match self.pages()? {
+            Some(pages) => Ok(Some(self.guard.read_filter().with_readable_note_set(pages))),
+            None => self.filter(),
+        }
+    }
+
+    /// Whether `path` lies outside the site: `None` when its pages cannot
+    /// be worked out, which a single-note read survives.
     #[must_use]
-    pub fn listing_filter(&self, guard: &ProfilePermissionGuard) -> Option<PermissionFilter> {
-        self.pages.as_ref().map(|pages| {
-            guard
-                .read_filter()
-                .with_readable_note_set(Arc::clone(pages))
-        })
+    pub fn outside(&self, path: &str) -> Option<bool> {
+        match self.pages() {
+            Ok(None) => Some(false),
+            Ok(Some(pages)) => Some(!pages.contains(path)),
+            Err(_) => None,
+        }
     }
 
     /// The site as the app shows it, with its home among `notes` (the
     /// notes it may open on).
     #[must_use]
-    pub fn summary<'a>(&self, notes: impl IntoIterator<Item = &'a str>) -> Value {
+    pub fn summary<'n>(&self, notes: impl IntoIterator<Item = &'n str>) -> Value {
         site_summary(&self.site, notes)
     }
 }
@@ -119,108 +193,165 @@ fn site_summary<'a>(site: &ResolvedSite, notes: impl IntoIterator<Item = &'a str
     })
 }
 
-/// The vault's sites for `me`: each with its title, root, home (among the
-/// notes the reader may read) and property display, `all` first, and the
-/// site the app opens.
+/// The vault's sites for `me`, as the reader `guard` bounds sees them:
+/// `all` first, then each site that has a page this reader may read, with
+/// its home among those pages, and the site the app opens. A site whose
+/// pages cannot be worked out is listed without a home, so opening it
+/// shows why.
 #[must_use]
-pub fn web_sites(paths: &VaultPaths, guard: &ProfilePermissionGuard) -> Value {
+pub fn web_sites(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    cache: Option<&SiteCache>,
+) -> Value {
     let config = load_vault_config(paths).config;
-    let universe = super::universe::readable_notes(paths, guard).ok().flatten();
-    let filter = super::universe::universe_filter(guard, universe.as_ref());
-    let readable = vulcan_core::list_note_identities_with_filter(paths, filter.as_ref())
-        .map_or_else(
-            |_| Vec::new(),
-            |notes| notes.into_iter().map(|note| note.path).collect::<Vec<_>>(),
-        );
-    let sites = list_sites(&config.sites)
-        .iter()
-        .map(|site| site_summary(site, readable.iter().map(String::as_str)))
-        .collect::<Vec<_>>();
+    let mut sites = Vec::new();
+    for site in list_sites(&config.sites) {
+        let reader = SiteReader::for_site(paths, guard, site, cache);
+        let listed = match reader.pages() {
+            // `all`: the home among every readable note.
+            Ok(None) => {
+                let notes = reader.filter().ok().and_then(|filter| {
+                    vulcan_core::list_note_identities_with_filter(paths, filter.as_ref()).ok()
+                });
+                let notes = notes.unwrap_or_default();
+                Some(reader.summary(notes.iter().map(|note| note.path.as_str())))
+            }
+            Ok(Some(pages)) if pages.is_empty() => None,
+            Ok(Some(pages)) => Some(reader.summary(pages.iter().map(String::as_str))),
+            Err(_) => Some(reader.summary(std::iter::empty())),
+        };
+        sites.extend(listed);
+    }
     json!({ "default_site": config.sites.default_site(), "sites": sites })
 }
 
-fn compute_pages(
+fn compute_universe(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+) -> Result<Option<NoteSet>, SiteFailure> {
+    readable_notes(paths, guard).map_err(|error| SiteFailure(error.to_string()))
+}
+
+/// `site`'s pages within `universe` (`None`: every note).
+pub(super) fn compute_pages(
     paths: &VaultPaths,
     site: &ResolvedSite,
     guard: &ProfilePermissionGuard,
-) -> Result<Arc<BTreeSet<String>>, SelectionError> {
-    let filter = guard.read_filter();
-    site_pages(paths, site, Some(&filter)).map(|pages| Arc::new(pages.unwrap_or_default()))
+    universe: Option<&NoteSet>,
+) -> Result<NoteSet, SiteFailure> {
+    let filter = universe_filter(guard, universe);
+    site_pages(paths, site, filter.as_ref())
+        .map(|pages| Arc::new(pages.unwrap_or_default()))
+        .map_err(|error| SiteFailure(error.to_string()))
 }
 
-/// How many (site, profile) page sets a host keeps.
-const SITE_PAGES_CAPACITY: usize = 32;
+/// How many universes and page sets a host keeps.
+const SITE_CACHE_CAPACITY: usize = 64;
 
-/// One site's pages for one profile and what they were computed under.
-struct RetainedPages {
+/// A value computed at one store clock for one profile (and site).
+struct Retained {
     /// The cache state (`NoteStoreSnapshot::state_key`) read before the
-    /// pages were computed, so a racing write only causes a recompute.
+    /// value was computed, so a racing write only causes a recompute.
     state: (String, i64),
-    /// The effective configuration: site definitions and profiles.
-    config: VaultConfig,
     profile: ResolvedPermissionProfile,
-    pages: Arc<BTreeSet<String>>,
+    /// The site's definition, for page sets.
+    site: Option<SiteDefinition>,
+    value: Option<NoteSet>,
 }
 
-/// Site pages a long-lived host reuses per (site, audience, store clock):
-/// any cache write advances the clock, so the next request recomputes.
+type UniverseKey = (PathBuf, String);
+type PagesKey = (PathBuf, String, String);
+
+/// Universes and site pages a long-lived host reuses, per vault, profile
+/// (and site) and store clock: any cache write advances the clock, so the
+/// next request recomputes. Profiles with a policy hook are never kept:
+/// their decisions can change without the cache changing.
 #[derive(Default)]
-pub struct SitePagesCache {
-    slots: Mutex<HashMap<(String, String), RetainedPages>>,
+pub struct SiteCache {
+    sessions: Mutex<HashMap<PathBuf, Arc<NoteStoreSession>>>,
+    universes: Mutex<HashMap<UniverseKey, Retained>>,
+    pages: Mutex<HashMap<PagesKey, Retained>>,
 }
 
-impl SitePagesCache {
-    /// `site`'s pages for the reader `guard` bounds, from the cache while
-    /// the store clock, configuration and profile are unchanged. A profile
-    /// with a policy hook is never cached: its decisions can change without
-    /// the cache changing.
+impl SiteCache {
+    /// The vault's store clock now; `None` without an index.
+    fn state(&self, paths: &VaultPaths) -> Option<(String, i64)> {
+        let session = {
+            let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+            if sessions.len() >= SITE_CACHE_CAPACITY && !sessions.contains_key(paths.vault_root()) {
+                sessions.clear();
+            }
+            Arc::clone(
+                sessions
+                    .entry(paths.vault_root().to_path_buf())
+                    .or_insert_with(|| Arc::new(NoteStoreSession::new(paths.clone()))),
+            )
+        };
+        let state = session.snapshot().map(|snapshot| snapshot.state_key());
+        state
+    }
+
+    /// The reader's universe, from the cache while it holds.
+    ///
+    /// # Errors
+    ///
+    /// When the index cannot be read.
+    pub fn universe(
+        &self,
+        paths: &VaultPaths,
+        guard: &ProfilePermissionGuard,
+    ) -> Result<Option<NoteSet>, SiteFailure> {
+        let state = match self.state(paths) {
+            Some(state) if !guard.has_policy_hook() => state,
+            _ => return compute_universe(paths, guard),
+        };
+        let key = (
+            paths.vault_root().to_path_buf(),
+            guard.selection().name.clone(),
+        );
+        if let Some(Hit(value)) = lookup(&self.universes, &key, &state, guard, None) {
+            return Ok(value);
+        }
+        let value = compute_universe(paths, guard)?;
+        store(&self.universes, key, state, guard, None, value.clone());
+        Ok(value)
+    }
+
+    /// `site`'s pages for the reader whose universe is `universe`, from the
+    /// cache while it holds.
     ///
     /// # Errors
     ///
     /// When the selection cannot be evaluated.
     pub fn pages(
         &self,
-        session: &NoteStoreSession,
         paths: &VaultPaths,
         site: &ResolvedSite,
         guard: &ProfilePermissionGuard,
-        config: VaultConfig,
-    ) -> Result<Arc<BTreeSet<String>>, SelectionError> {
-        if guard.has_policy_hook() {
-            return compute_pages(paths, site, guard);
-        }
-        let Some(state) = session.snapshot().map(|snapshot| snapshot.state_key()) else {
-            return compute_pages(paths, site, guard);
+        universe: Option<&NoteSet>,
+    ) -> Result<NoteSet, SiteFailure> {
+        let state = match self.state(paths) {
+            Some(state) if !guard.has_policy_hook() => state,
+            _ => return compute_pages(paths, site, guard, universe),
         };
-        let key = (site.name.clone(), guard.selection().name.clone());
-        let profile = guard.selection().clone();
-        {
-            let slots = self
-                .slots
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(retained) = slots.get(&key).filter(|retained| {
-                retained.state == state && retained.config == config && retained.profile == profile
-            }) {
-                return Ok(Arc::clone(&retained.pages));
-            }
+        let key = (
+            paths.vault_root().to_path_buf(),
+            site.name.clone(),
+            guard.selection().name.clone(),
+        );
+        let definition = Some(&site.definition);
+        if let Some(Hit(Some(pages))) = lookup(&self.pages, &key, &state, guard, definition) {
+            return Ok(pages);
         }
-        let pages = compute_pages(paths, site, guard)?;
-        let mut slots = self
-            .slots
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if slots.len() >= SITE_PAGES_CAPACITY && !slots.contains_key(&key) {
-            slots.clear();
-        }
-        slots.insert(
+        let pages = compute_pages(paths, site, guard, universe)?;
+        store(
+            &self.pages,
             key,
-            RetainedPages {
-                state,
-                config,
-                profile,
-                pages: Arc::clone(&pages),
-            },
+            state,
+            guard,
+            definition,
+            Some(Arc::clone(&pages)),
         );
         Ok(pages)
     }
@@ -228,9 +359,9 @@ impl SitePagesCache {
     /// How many page sets are kept (tests).
     #[must_use]
     pub fn len(&self) -> usize {
-        self.slots
+        self.pages
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .len()
     }
 
@@ -240,11 +371,55 @@ impl SitePagesCache {
     }
 }
 
-impl std::fmt::Debug for SitePagesCache {
+/// A value found in the cache (which may be "every note").
+struct Hit(Option<NoteSet>);
+
+fn lookup<K: std::hash::Hash + Eq>(
+    slots: &Mutex<HashMap<K, Retained>>,
+    key: &K,
+    state: &(String, i64),
+    guard: &ProfilePermissionGuard,
+    site: Option<&SiteDefinition>,
+) -> Option<Hit> {
+    let slots = slots.lock().unwrap_or_else(PoisonError::into_inner);
+    slots
+        .get(key)
+        .filter(|retained| {
+            &retained.state == state
+                && &retained.profile == guard.selection()
+                && retained.site.as_ref() == site
+        })
+        .map(|retained| Hit(retained.value.clone()))
+}
+
+fn store<K: std::hash::Hash + Eq>(
+    slots: &Mutex<HashMap<K, Retained>>,
+    key: K,
+    state: (String, i64),
+    guard: &ProfilePermissionGuard,
+    site: Option<&SiteDefinition>,
+    value: Option<NoteSet>,
+) {
+    let mut slots = slots.lock().unwrap_or_else(PoisonError::into_inner);
+    if slots.len() >= SITE_CACHE_CAPACITY && !slots.contains_key(&key) {
+        slots.clear();
+    }
+    slots.insert(
+        key,
+        Retained {
+            state,
+            profile: guard.selection().clone(),
+            site: site.cloned(),
+            value,
+        },
+    );
+}
+
+impl std::fmt::Debug for SiteCache {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("SitePagesCache")
-            .field("len", &self.len())
-            .finish()
+            .debug_struct("SiteCache")
+            .field("pages", &self.len())
+            .finish_non_exhaustive()
     }
 }

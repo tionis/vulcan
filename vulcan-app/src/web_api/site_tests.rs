@@ -59,8 +59,14 @@ properties = { show = ["status"], hide = ["review"] }
 root = "wiki"
 selection = { clauses = [{ type = "graph", seeds = ["wiki/Home.md"] }], max_nodes = 1 }
 
+[sites.tools]
+root = "scripts"
+
 [permissions.profiles.nowiki]
 read = { allow = ["folder:scripts/**", "note:AGENTS.md", "note:wiki/Home.md"] }
+
+[permissions.profiles.wikionly]
+read = { allow = ["folder:wiki/**"] }
 "#,
     )
     .unwrap();
@@ -256,46 +262,119 @@ fn a_failing_selection_is_reported() {
     );
     assert_eq!(response.status, 500, "{}", response.body);
     assert_eq!(response.body["error"]["code"], "site_selection_failed");
+    // The reader gets no detail (it can name notes); the host logs it.
+    let message = response.body["error"]["message"].as_str().unwrap();
+    assert!(!message.contains("Home"), "{message}");
+    assert!(response.log.unwrap().contains("max_nodes"));
+    // Reads of one note do not depend on the site's pages.
+    for route in ["note", "preview"] {
+        let read = get(&paths, route, "path=wiki/Home.md&site=broken");
+        assert_eq!(read.status, 200, "{}", read.body);
+        assert_eq!(read.body["outside"], Value::Null);
+    }
 }
 
 #[test]
-fn me_lists_the_sites_and_retained_renders_cache_their_pages() {
+fn me_lists_the_sites_a_reader_has_pages_in() {
     let (_temporary, paths) = vault();
-    let guard = ProfilePermissionGuard::new(
-        &paths,
-        resolve_permission_profile(&paths, Some("unrestricted")).unwrap(),
-    );
-    let sites = sites::web_sites(&paths, &guard);
+    let guard = |profile: &str| {
+        ProfilePermissionGuard::new(
+            &paths,
+            resolve_permission_profile(&paths, Some(profile)).unwrap(),
+        )
+    };
+    let sites = sites::web_sites(&paths, &guard("unrestricted"), None);
     assert_eq!(sites["default_site"], "wiki");
     let names = paths_in(&sites["sites"], "name");
-    assert_eq!(names, ["all", "broken", "wiki"]);
-    let wiki = sites["sites"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|site| site["name"] == "wiki")
-        .unwrap();
+    assert_eq!(names, ["all", "broken", "tools", "wiki"]);
+    let site = |sites: &Value, name: &str| {
+        sites["sites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|site| site["name"] == name)
+            .cloned()
+            .unwrap()
+    };
+    let wiki = site(&sites, "wiki");
     assert_eq!(wiki["home"], "wiki/Home.md");
     assert_eq!(wiki["properties"]["show"], serde_json::json!(["status"]));
     assert_eq!(wiki["properties"]["hide"], serde_json::json!(["review"]));
     assert_eq!(sites["sites"][0]["title"], "All notes");
+    // A site whose pages fail stays listed, without a home, so opening it
+    // says why.
+    assert_eq!(site(&sites, "broken")["home"], Value::Null);
 
+    // A reader with no page in a site does not learn it exists.
+    let wiki_only = sites::web_sites(&paths, &guard("wikionly"), None);
+    assert_eq!(
+        paths_in(&wiki_only["sites"], "name"),
+        ["all", "broken", "wiki"]
+    );
+    // Homes are among the reader's pages.
+    let nowiki = sites::web_sites(&paths, &guard("nowiki"), None);
+    assert_eq!(site(&nowiki, "wiki")["home"], "wiki/Home.md");
+    assert_eq!(site(&nowiki, "all")["home"], Value::Null);
+}
+
+#[test]
+fn retained_renders_cache_pages_per_vault_profile_and_clock() {
+    let (_temporary, paths) = vault();
+    let (_other_temporary, other) = vault();
     let renders = RetainedRenders::new(&paths);
-    let request = WebApiRequest {
+    let cache = renders.site_cache();
+    let request = |query: &'static str| WebApiRequest {
         method: "GET",
         route: "notes",
-        query: "",
+        query,
     };
-    let first = handle_web_api_retained(&paths, None, ADDRESS, &request, Some(&renders));
-    let (cache, _) = renders.site_pages(&paths).unwrap();
+    let notes = |paths: &VaultPaths, profile: Option<&str>| {
+        handle_web_api_retained(paths, profile, ADDRESS, &request(""), Some(&renders))
+    };
+    let first = notes(&paths, None);
     assert_eq!(cache.len(), 1);
-    let second = handle_web_api_retained(&paths, None, ADDRESS, &request, Some(&renders));
-    assert_eq!(first, second);
+    assert_eq!(notes(&paths, None), first);
+    assert_eq!(cache.len(), 1);
+    // Another profile, and another vault of the same host, get their own.
+    let nowiki = notes(&paths, Some("nowiki"));
+    assert_eq!(paths_in(&nowiki.body["notes"], "path"), ["wiki/Home.md"]);
+    assert_eq!(cache.len(), 2);
+    assert_eq!(notes(&other, None).body["notes"], first.body["notes"]);
+    assert_eq!(cache.len(), 3);
+    assert_eq!(
+        paths_in(&notes(&paths, None).body["notes"], "path"),
+        ["wiki/Guides/Guide.md", "wiki/Home.md"]
+    );
+
     // A change to the vault advances the store clock: the pages follow.
     fs::write(paths.vault_root().join("wiki/New.md"), "# New\n").unwrap();
     scan_vault(&paths, ScanMode::Incremental).unwrap();
-    let third = handle_web_api_retained(&paths, None, ADDRESS, &request, Some(&renders));
-    assert!(paths_in(&third.body["notes"], "path").contains(&"wiki/New.md".to_string()));
+    assert!(
+        paths_in(&notes(&paths, None).body["notes"], "path").contains(&"wiki/New.md".to_string())
+    );
+
+    // So does a changed site definition, or a changed profile.
+    let config = paths.vault_root().join(".vulcan/config.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        text.replace(
+            "selection = { exclusions = { query = \"from notes where tags contains draft\" } }",
+            "",
+        )
+        .replace(
+            "\"note:wiki/Home.md\"",
+            "\"note:wiki/Home.md\", \"note:wiki/Draft.md\"",
+        ),
+    )
+    .unwrap();
+    assert!(
+        paths_in(&notes(&paths, None).body["notes"], "path").contains(&"wiki/Draft.md".to_string())
+    );
+    assert_eq!(
+        paths_in(&notes(&paths, Some("nowiki")).body["notes"], "path"),
+        ["wiki/Draft.md", "wiki/Home.md"]
+    );
 }
 
 /// A vault where a tag decides what some profiles read.
@@ -456,6 +535,42 @@ fn tag_rules_hold_for_every_listing_of_the_whole_vault() {
 }
 
 #[test]
+fn a_site_never_reaches_a_page_through_a_note_the_reader_cannot_read() {
+    let (_temporary, paths) = tag_vault();
+    // `g` follows links from Home: Secret (tag-hidden) leads to Deep.
+    let unrestricted = listed(&paths, "unrestricted", "g");
+    assert_eq!(
+        unrestricted[0].1,
+        [
+            "wiki/Deep.md",
+            "wiki/Guide.md",
+            "wiki/Home.md",
+            "wiki/Secret.md"
+        ]
+    );
+    for (route, listed) in listed(&paths, "tagdeny", "g") {
+        assert!(
+            !listed.iter().any(|path| path == "wiki/Secret.md"
+                || path == "wiki/Deep.md"
+                || path == "hush"
+                || path == "classified"),
+            "{route}: {listed:?}"
+        );
+    }
+    assert_eq!(
+        get_as(&paths, "tagdeny", "note", "path=wiki/Deep.md&site=g").body["outside"],
+        true
+    );
+    // A seed the reader cannot read selects nothing for them.
+    for (route, listed) in listed(&paths, "tagallow", "g") {
+        assert!(
+            listed.is_empty() || route == "properties",
+            "{route}: {listed:?}"
+        );
+    }
+}
+
+#[test]
 fn a_policy_hook_decides_listings_too() {
     const CHILD: &str = "VULCAN_SITE_HOOK_TEST_ROOT";
     let Some(home) = std::env::var_os(CHILD) else {
@@ -490,7 +605,7 @@ fn a_policy_hook_decides_listings_too() {
         json!({ "vaults": [paths.vault_root().canonicalize().unwrap()] }).to_string(),
     )
     .unwrap();
-    for site in ["all"] {
+    for site in ["all", "g"] {
         for (route, listed) in listed(&paths, "hooked", site) {
             assert!(
                 !listed.iter().any(|path| path == "wiki/Guide.md"),

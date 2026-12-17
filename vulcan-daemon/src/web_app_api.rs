@@ -208,7 +208,8 @@ pub fn handle_web_app_api<C: McpRequestCore>(
             route,
             query: &request.query,
         },
-        // The listener keeps renders, and site pages, for its own vault.
+        // The listener keeps renders, and universes and site pages for
+        // every vault it serves.
         Some(context.renders.as_ref()),
     );
     web_api_response(response)
@@ -235,14 +236,14 @@ fn me<C: McpRequestCore>(
                     "profile": profile,
                     "operator": vulcan_app::hub::is_operator(&config, &human),
                 });
-                add_sites(&mut entry, &vault.paths, profile.as_deref());
+                add_sites(context, &mut entry, &vault.paths, profile.as_deref());
                 open.push(entry);
             }
             Ok(Some(Reader::Connection { profile })) => {
                 let mut entry = json!({
                     "id": vault.id, "human": null, "profile": profile, "operator": false,
                 });
-                add_sites(&mut entry, &vault.paths, profile.as_deref());
+                add_sites(context, &mut entry, &vault.paths, profile.as_deref());
                 open.push(entry);
             }
             Ok(Some(Reader::Stranger { subject: who })) => subject = Some(who),
@@ -282,14 +283,19 @@ fn me<C: McpRequestCore>(
 
 /// Adds the vault's sites (`default_site`, `sites`) to a `me` entry, as
 /// the reader reading through `profile` sees them.
-fn add_sites(entry: &mut serde_json::Value, paths: &VaultPaths, profile: Option<&str>) {
+fn add_sites<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    entry: &mut serde_json::Value,
+    paths: &VaultPaths,
+    profile: Option<&str>,
+) {
     let Ok(selection) = resolve_permission_profile(paths, profile) else {
         return;
     };
     let guard = vulcan_core::ProfilePermissionGuard::new(paths, selection);
     if let (Some(entry), serde_json::Value::Object(sites)) = (
         entry.as_object_mut(),
-        vulcan_app::web_api::sites::web_sites(paths, &guard),
+        vulcan_app::web_api::sites::web_sites(paths, &guard, Some(context.renders.site_cache())),
     ) {
         entry.extend(sites);
     }
@@ -298,6 +304,9 @@ fn add_sites(entry: &mut serde_json::Value, paths: &VaultPaths, profile: Option<
 /// A wiki API answer over HTTP. A file the browser could run script from is
 /// always a download with an opaque type.
 fn web_api_response(response: WebApiResponse) -> McpHttpResponse {
+    if let Some(log) = &response.log {
+        eprintln!("web app API: {log}");
+    }
     let Some(file) = response.file else {
         let mut http = json_response(response.status, &response.body);
         http.extra_headers
@@ -425,13 +434,16 @@ pub(crate) fn handle_web_app_live_with<C: McpRequestCore>(
     };
     // Vault changes cover the site's pages (`?site=`, the default site
     // when absent).
-    let mut site_pages =
-        match vulcan_app::web_api::live::LiveSitePages::start(&vault.paths, site, guard.clone()) {
-            Ok(pages) => pages,
-            Err(error) => {
-                return stream.respond(json_error(500, "site_selection_failed", &error.to_string()))
-            }
-        };
+    let cache = context.renders.site_cache();
+    let mut site_pages = match vulcan_app::web_api::live::LiveSitePages::start(
+        &vault.paths,
+        site.clone(),
+        guard.clone(),
+        Some(cache),
+    ) {
+        Ok(pages) => pages,
+        Err(failure) => return stream.respond(web_api_response(failure.response(&site.name))),
+    };
     let mut vault_watch = match VaultWatch::start(&vault.paths) {
         Ok(watch) => watch,
         Err(error) => return stream.respond(json_error(500, "failed", &error.to_string())),
@@ -481,13 +493,18 @@ pub(crate) fn handle_web_app_live_with<C: McpRequestCore>(
                 sent = true;
             }
         }
-        match vault_watch.poll_site(&vault.paths, Some(&guard), site_pages.as_mut()) {
+        match vault_watch.poll_site(&vault.paths, &mut site_pages, Some(cache)) {
             Ok(Some(changes)) => {
                 write_live_event(stream, None, "vault.changed", &changes)?;
                 sent = true;
             }
             Ok(None) => {}
-            Err(error) => return write_live_closed(stream, &error.to_string()),
+            Err(error) => {
+                if let vulcan_app::web_api::live::LiveWatchError::Site(failure) = &error {
+                    eprintln!("web app live stream, site `{}`: {}", site.name, failure.0);
+                }
+                return write_live_closed(stream, &error.to_string());
+            }
         }
         if !keep_going(tick) {
             return Ok(());
