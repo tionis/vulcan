@@ -6934,7 +6934,7 @@ Use this subphase only when an entire SilverBullet space should behave as a file
 - [ ] Web session widened to the endpoint (`vulcan_web_session`, done); `<endpoint>/hub` redirects into the app
 - [x] `[hub.humans.<name>] profile`, capped by the remote's ceiling and defaulting to its default profile; every app read filtered by the profile's read paths
 - [ ] Wiki API as thin adapters over `vulcan-app` services (`vulcan_app::web_api`, `vulcan-daemon/src/web_app_api.rs`): `me`, `notes`, `note`, `search`, `tags`, `tags/<tag>` and `files` done; `preview`, `graph`, `properties` and `history` remain
-- [ ] Live stream `app/live` (SSE): `vault.changed` after the index takes a change in, hub feed events, unread count, sync status; resumable by event id, `reset` otherwise
+- [ ] Live stream `app/live` (SSE): `vault.changed` after the index takes a change in, hub feed events, unread count, sync status; resumable by event id, `reset` otherwise. Done except `sync.status` (`vulcan_app::web_api::live`, `handle_web_app_live`)
 - [ ] Shell: vault switcher, folder tree, instant search, themes, keyboard navigation, unread count
 - [ ] Note view: rendered note, properties, outline, backlinks and links, local graph, hover previews, history
 - [ ] Search, global graph, tag and property browsers

@@ -14,6 +14,7 @@ use crate::hub_web::{json_error, json_response, sign_in_available, web_human};
 use crate::mcp_execution::McpRequestCore;
 use crate::mcp_http_codec::{McpHttpRequest, McpHttpResponse};
 use crate::mcp_http_driver::{authenticate_mcp_http_request, McpHttpDriver};
+use crate::mcp_transport::McpHttpConnection;
 
 /// The id of the vault a single-vault listener serves, in app addresses.
 pub const SINGLE_VAULT_ID: &str = "default";
@@ -261,4 +262,199 @@ fn web_api_response(response: WebApiResponse) -> McpHttpResponse {
             ("Cache-Control".to_string(), "private, no-cache".to_string()),
         ],
     }
+}
+
+/// How the live stream paces itself.
+#[derive(Debug, Clone, Copy)]
+pub struct LiveTiming {
+    /// How often it looks for changes.
+    pub poll: std::time::Duration,
+    /// A comment line at least this often keeps proxies from closing it.
+    pub keepalive: std::time::Duration,
+}
+
+pub const LIVE_TIMING: LiveTiming = LiveTiming {
+    poll: std::time::Duration::from_secs(1),
+    keepalive: std::time::Duration::from_secs(15),
+};
+
+/// Who reads, as far as the stream must notice a change: the person (if
+/// any) and the profile.
+fn reader_key(reader: &Reader) -> Option<(Option<&str>, Option<&str>)> {
+    match reader {
+        Reader::Person { human, profile } => Some((Some(human), profile.as_deref())),
+        Reader::Connection { profile } => Some((None, profile.as_deref())),
+        Reader::Stranger { .. } => None,
+    }
+}
+
+/// `GET <endpoint>/app/live?vault=<id>`: the live stream of `vault.changed`,
+/// `hub.event` and `hub.unread` events (`docs/specs/web-app.md` §5). It
+/// ends when the reader's session or profile changes, or when
+/// `keep_going(tick)` says so (tests).
+pub fn handle_web_app_live<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    request: &McpHttpRequest,
+    stream: &mut McpHttpConnection,
+    timing: LiveTiming,
+    mut keep_going: impl FnMut(u32) -> bool,
+) -> std::io::Result<()> {
+    use vulcan_app::web_api::live::{HubWatch, VaultWatch};
+
+    let LiveReader {
+        vault,
+        first,
+        human,
+        guard,
+    } = match live_reader(context, request) {
+        Ok(reader) => reader,
+        Err(response) => return stream.respond(response),
+    };
+    let mut vault_watch = match VaultWatch::start(&vault.paths) {
+        Ok(watch) => watch,
+        Err(error) => return stream.respond(json_error(500, "failed", &error.to_string())),
+    };
+    let resumed = request
+        .headers
+        .get("last-event-id")
+        .and_then(|last| last.trim().parse::<u64>().ok());
+    let mut hub_watch = human.as_deref().map(|human| HubWatch::new(human, resumed));
+    stream.start_event_stream()?;
+    if resumed.is_some() {
+        // Vault changes are not kept between connections: whatever the
+        // client shows may be stale.
+        write_live_event(stream, None, "reset", &json!({}))?;
+    }
+    let mut quiet = std::time::Duration::ZERO;
+    let mut tick = 0;
+    loop {
+        let mut sent = false;
+        if let Some(watch) = hub_watch.as_mut() {
+            match watch.poll(&vault.paths) {
+                Ok(update) => {
+                    for event in &update.events {
+                        write_live_event(stream, Some(event.position), "hub.event", event)?;
+                        sent = true;
+                    }
+                    if let Some(unread) = update.unread {
+                        write_live_event(stream, None, "hub.unread", &json!({ "unread": unread }))?;
+                        sent = true;
+                    }
+                }
+                Err(error) => return write_live_closed(stream, &error.to_string()),
+            }
+        }
+        match vault_watch.poll(&vault.paths, Some(&guard)) {
+            Ok(Some(changes)) => {
+                write_live_event(stream, None, "vault.changed", &changes)?;
+                sent = true;
+            }
+            Ok(None) => {}
+            Err(error) => return write_live_closed(stream, &error.to_string()),
+        }
+        if !keep_going(tick) {
+            return Ok(());
+        }
+        tick += 1;
+        std::thread::sleep(timing.poll);
+        quiet = if sent {
+            std::time::Duration::ZERO
+        } else {
+            quiet + timing.poll
+        };
+        let current = reader(context, request, &vault).ok().flatten();
+        if current.as_ref().and_then(reader_key) != reader_key(&first) {
+            return write_live_closed(stream, "the session or its profile changed");
+        }
+        if quiet >= timing.keepalive {
+            crate::mcp_http_codec::write_mcp_http_sse_keepalive(stream)?;
+            quiet = std::time::Duration::ZERO;
+        }
+    }
+}
+
+/// The vault a live stream follows and who follows it.
+struct LiveReader {
+    vault: WebVault,
+    first: Reader,
+    human: Option<String>,
+    guard: vulcan_core::ProfilePermissionGuard,
+}
+
+/// Who opens a live stream on which vault, or the answer refusing them.
+fn live_reader<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    request: &McpHttpRequest,
+) -> Result<LiveReader, McpHttpResponse> {
+    if request.method != "GET" {
+        return Err(json_error(405, "method_not_allowed", "method not allowed"));
+    }
+    let vaults = web_vaults(context);
+    let requested = url::form_urlencoded::parse(request.query.as_bytes())
+        .find(|(key, _)| key == "vault")
+        .map(|(_, value)| value.into_owned());
+    let vault = match requested {
+        Some(id) => vaults.into_iter().find(|vault| vault.id == id),
+        None if vaults.len() == 1 => vaults.into_iter().next(),
+        None => {
+            return Err(json_error(
+                400,
+                "invalid_argument",
+                "this listener serves several vaults; pass ?vault=<id>",
+            ))
+        }
+    };
+    let Some(vault) = vault else {
+        return Err(json_error(404, "not_found", "no such vault here"));
+    };
+    let first = match reader(context, request, &vault) {
+        Ok(Some(Reader::Stranger { subject })) => {
+            return Err(json_error(
+                403,
+                "permission_denied",
+                &format!("`{subject}` is not a person this vault declares"),
+            ))
+        }
+        Ok(Some(reader)) => reader,
+        Ok(None) => {
+            return Err(json_error(
+                401,
+                "unauthorized",
+                "sign in to follow this vault",
+            ))
+        }
+        Err(response) => return Err(response),
+    };
+    let (human, profile) = match &first {
+        Reader::Person { human, profile } => (Some(human.clone()), profile.clone()),
+        Reader::Connection { profile } => (None, profile.clone()),
+        Reader::Stranger { .. } => unreachable!("refused above"),
+    };
+    let guard = match resolve_permission_profile(&vault.paths, profile.as_deref()) {
+        Ok(selection) => vulcan_core::ProfilePermissionGuard::new(&vault.paths, selection),
+        Err(error) => return Err(json_error(403, "permission_denied", &error.to_string())),
+    };
+    Ok(LiveReader {
+        vault,
+        first,
+        human,
+        guard,
+    })
+}
+
+fn write_live_event(
+    stream: &mut impl std::io::Write,
+    id: Option<u64>,
+    event: &str,
+    data: &impl serde::Serialize,
+) -> std::io::Result<()> {
+    let data = serde_json::to_string(data).map_err(std::io::Error::other)?;
+    let id = id.map_or_else(String::new, |id| format!("id: {id}\n"));
+    // One frame, one write: each write is a chunk of its own.
+    stream.write_all(format!("{id}event: {event}\ndata: {data}\n\n").as_bytes())?;
+    stream.flush()
+}
+
+fn write_live_closed(stream: &mut impl std::io::Write, reason: &str) -> std::io::Result<()> {
+    write_live_event(stream, None, "closed", &json!({ "reason": reason }))
 }

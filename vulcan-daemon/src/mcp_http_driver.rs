@@ -231,6 +231,15 @@ impl<C: McpRequestCore> McpHttpRouteHandler for McpHttpDriver<'_, C> {
         rest: &str,
         stream: &mut McpHttpConnection,
     ) -> io::Result<()> {
+        if rest == "/live" {
+            return crate::web_app_api::handle_web_app_live(
+                self,
+                request,
+                stream,
+                crate::web_app_api::LIVE_TIMING,
+                |_| true,
+            );
+        }
         let response = match rest.strip_prefix("/api/") {
             Some(path) => crate::web_app_api::handle_web_app_api(self, request, path),
             None => crate::hub_web::json_error(404, "not_found", "not found"),
@@ -1690,6 +1699,177 @@ mod tests {
         (response.status, value)
     }
 
+    /// Writes the config of a vault where `eric` (an operator) reads through
+    /// `profile`, and `ana` is another person; `public` reads `Public/` only.
+    #[cfg(feature = "oauth")]
+    fn write_reader_config(vault: &std::path::Path, profile: &str) {
+        std::fs::write(
+            vault.join(".vulcan/config.toml"),
+            format!(
+                "[hub]\nenabled = true\n\n[hub.topics.general]\ndescription = \"All.\"\n\n\
+                 [hub.humans.eric]\nme = \"https://identity.example.test/me\"\n\
+                 profile = \"{profile}\"\n\n[hub.humans.ana]\n\n\
+                 [hub.roles]\nowner = [\"human:eric\"]\noperator = [\"human:eric\"]\n\n\
+                 [permissions.profiles.public]\nread = {{ allow = [\"folder:Public/**\"] }}\n\
+                 cpu_limit_ms = 5000\nmemory_limit_mb = 64\nstack_limit_kb = 256\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    /// The vault of [`write_reader_config`] with a public and a private
+    /// note linking each other, scanned.
+    #[cfg(feature = "oauth")]
+    fn reader_vault(vault: &std::path::Path, profile: &str) {
+        for (path, content) in [
+            ("Public/Open.md", "# Open\n\nSee [[Private/Secret]].\n"),
+            (
+                "Private/Secret.md",
+                "# Secret\n\nBack to [[Public/Open]].\n",
+            ),
+        ] {
+            let file = vault.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, content).unwrap();
+        }
+        write_reader_config(vault, profile);
+        vulcan_core::scan_vault(&VaultPaths::new(vault), vulcan_core::ScanMode::Full).unwrap();
+    }
+
+    #[cfg(feature = "oauth")]
+    #[test]
+    #[allow(clippy::too_many_lines)] // one stream's whole life
+    fn the_live_stream_carries_what_a_person_may_see_as_it_happens() {
+        use crate::web_app_api::{handle_web_app_live, LiveTiming};
+        let temporary = tempfile::tempdir().unwrap();
+        let listener = operator_listener(temporary.path());
+        let vault = temporary.path().join("vault");
+        reader_vault(&vault, "public");
+        let driver = McpHttpDriver {
+            inner: &listener,
+            hosted: None,
+            core_factory: factory,
+            indieauth_exchange: web_exchange,
+        };
+        let timing = LiveTiming {
+            poll: Duration::from_millis(1),
+            keepalive: Duration::from_secs(3600),
+        };
+        let live = |cookie: Option<&str>, last: Option<&str>| {
+            let mut headers = BTreeMap::new();
+            if let Some(cookie) = cookie {
+                headers.insert("cookie".into(), format!("vulcan_web_session={cookie}"));
+            }
+            if let Some(last) = last {
+                headers.insert("last-event-id".into(), last.to_string());
+            }
+            McpHttpRequest {
+                cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
+                method: "GET".into(),
+                path: "/mcp/app/live".into(),
+                query: "vault=personal".into(),
+                headers,
+                body: Vec::new(),
+            }
+        };
+        let (mut connection, capture) = McpHttpConnection::for_test();
+        handle_web_app_live(&driver, &live(None, None), &mut connection, timing, |_| {
+            false
+        })
+        .unwrap();
+        assert_eq!(capture.response().0, 401);
+
+        let cookie = web_session(&driver);
+        let paths = VaultPaths::new(&vault);
+        let (mut connection, capture) = McpHttpConnection::for_test();
+        handle_web_app_live(
+            &driver,
+            &live(Some(&cookie), None),
+            &mut connection,
+            timing,
+            |tick| {
+                if tick == 0 {
+                    std::fs::write(vault.join("Public/Open.md"), "# Open\n\nEdited.\n").unwrap();
+                    std::fs::write(vault.join("Private/Secret.md"), "# Secret\n\nHidden.\n")
+                        .unwrap();
+                    vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Incremental).unwrap();
+                    let config = vulcan_core::load_vault_config(&paths).config.hub;
+                    vulcan_app::hub::Hub::open(&paths, &config)
+                        .unwrap()
+                        .post(
+                            &vulcan_app::hub::HubCaller::human("ana"),
+                            &vulcan_app::hub::PostRequest {
+                                to: Some("@owner".parse().unwrap()),
+                                body: "Look at Open".into(),
+                                ..vulcan_app::hub::PostRequest::default()
+                            },
+                            jiff::Timestamp::now(),
+                        )
+                        .unwrap();
+                }
+                tick < 1
+            },
+        )
+        .unwrap();
+        let (status, content_type, body) = capture.response();
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(content_type, Some("text/event-stream"));
+        assert!(
+            body.contains("event: hub.unread\ndata: {\"unread\":0}"),
+            "{body}"
+        );
+        assert!(
+            body.contains("event: hub.unread\ndata: {\"unread\":1}"),
+            "{body}"
+        );
+        assert!(body.contains("event: hub.event\ndata: "), "{body}");
+        assert!(body.contains("Look at Open"), "{body}");
+        assert!(
+            body.contains(
+                r#"event: vault.changed
+data: {"paths":[{"path":"Public/Open.md","change":"modified"}],"generation":1}"#
+            ),
+            "{body}"
+        );
+        assert!(!body.contains("Private/Secret"), "{body}");
+        assert!(!body.contains("event: reset"), "{body}");
+
+        // Resuming replays nothing it cannot and says so.
+        let (mut connection, capture) = McpHttpConnection::for_test();
+        handle_web_app_live(
+            &driver,
+            &live(Some(&cookie), Some("0")),
+            &mut connection,
+            timing,
+            |_| false,
+        )
+        .unwrap();
+        let (_, _, body) = capture.response();
+        assert!(body.starts_with("event: reset"), "{body}");
+        assert!(
+            body.contains("Look at Open"),
+            "the hub resumes after the event id: {body}"
+        );
+
+        // A profile that stops being usable ends the stream.
+        let (mut connection, capture) = McpHttpConnection::for_test();
+        handle_web_app_live(
+            &driver,
+            &live(Some(&cookie), None),
+            &mut connection,
+            timing,
+            |tick| {
+                if tick == 0 {
+                    write_reader_config(&vault, "unrestricted");
+                }
+                tick < 5
+            },
+        )
+        .unwrap();
+        let (_, _, body) = capture.response();
+        assert!(body.contains("event: closed"), "{body}");
+    }
+
     /// A GET of the web app's API, `<endpoint>/app/api/<path>`, with the
     /// web session `cookie` when one is given.
     #[cfg(feature = "oauth")]
@@ -1721,32 +1901,7 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let listener = operator_listener(temporary.path());
         let vault = temporary.path().join("vault");
-        for (path, content) in [
-            ("Public/Open.md", "# Open\n\nSee [[Private/Secret]].\n"),
-            (
-                "Private/Secret.md",
-                "# Secret\n\nBack to [[Public/Open]].\n",
-            ),
-        ] {
-            let file = vault.join(path);
-            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            std::fs::write(file, content).unwrap();
-        }
-        let config = |profile: &str| {
-            std::fs::write(
-                vault.join(".vulcan/config.toml"),
-                format!(
-                    "[hub]\nenabled = true\n\n\
-                     [hub.humans.eric]\nme = \"https://identity.example.test/me\"\n\
-                     profile = \"{profile}\"\n\n[hub.roles]\noperator = [\"human:eric\"]\n\n\
-                     [permissions.profiles.public]\nread = {{ allow = [\"folder:Public/**\"] }}\n\
-                     cpu_limit_ms = 5000\nmemory_limit_mb = 64\nstack_limit_kb = 256\n"
-                ),
-            )
-            .unwrap();
-        };
-        config("public");
-        vulcan_core::scan_vault(&VaultPaths::new(&vault), vulcan_core::ScanMode::Full).unwrap();
+        reader_vault(&vault, "public");
         let driver = McpHttpDriver {
             inner: &listener,
             hosted: None,
@@ -1789,7 +1944,7 @@ mod tests {
 
         // A profile beyond the remote's ceiling (`writer`) is refused, not
         // silently narrowed.
-        config("unrestricted");
+        write_reader_config(&vault, "unrestricted");
         let (status, refused) = app_get(&driver, Some(&cookie), "personal/notes");
         assert_eq!(status, 403, "{refused}");
         assert!(refused.to_string().contains("exceeds"), "{refused}");

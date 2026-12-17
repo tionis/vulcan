@@ -103,19 +103,29 @@ arrives with co-editing (§6), whose sync protocol is bidirectional and binary.
 
 `GET <endpoint>/app/live?vault=<id>` (`text/event-stream`), events as JSON:
 
-- `vault.changed`: `{paths: [{path, change, from?}], generation}`, sent after the index has taken
-  the change in (the vault's post-scan observation event), so a refetch sees the new state. Paths
-  outside the caller's read paths are left out.
-- `hub.event`: a hub feed event, as in the push feed (`GET feed`), for the signed-in person.
-- `hub.unread`: `{unread}` when it changes.
-- `sync.status`: the vault's sync state (idle, syncing, error, paused) when it changes.
+- `vault.changed`: `{paths: [{path, change}], generation}` (`change` is `added`, `modified` or
+  `deleted`), sent once the index has taken the change in, so a refetch sees the new state. The
+  stream compares the index's documents and hashes each second, so it works on a standalone
+  listener as on the daemon, whoever changed the file. Paths outside the caller's read paths
+  are left out, and a change only to those sends nothing.
+- `hub.event`: a hub feed event, as in the push feed (`GET feed`), for the signed-in person;
+  its event id is the hub position.
+- `hub.unread`: `{unread}`, first when the stream opens and then when it changes.
+- `sync.status`: the vault's sync state (idle, syncing, error, paused) when it changes (not yet
+  sent).
 - `presence` (§6): who has which note open, once co-editing exists.
+- `closed`: `{reason}`, when the session ends or the person's profile changes; the client
+  reconnects and so re-reads under the new authority.
 - A comment line every 15 seconds keeps proxies from closing the stream.
+
+The caller is authenticated like the API (§8): a signed-in person, or a bearer connection,
+which gets `vault.changed` only.
 
 The client keeps a cache of what it fetched (notes, lists, threads) and refetches or patches the
 affected entries on each event; nothing on screen polls. On reconnect it resumes from its last
-event id; when the server can no longer resume (the id is older than its buffer, or the daemon
-restarted), it sends `reset`, and the client refetches what is on screen.
+event id. The hub resumes after that position; vault changes are not kept between
+connections, so a resumed stream opens with `reset`, and the client refetches what is on
+screen.
 
 ## 6. Co-editing (milestone 2)
 
