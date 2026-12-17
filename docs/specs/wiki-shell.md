@@ -43,7 +43,7 @@ root = "wiki"                      # navigation scope; must contain home
 home = "Home"                      # relative to root; required if root has no index.md/README.md
 title = "Grimoire"
 lang = "en"
-selection = { exclusions = { query = "#draft" } }   # a SelectionPlan; omitted = everything
+selection = { exclusions = { query = "from notes where tags contains draft" } }   # a SelectionPlan; omitted = everything
 permissions = "public-reader"      # audience ceiling for static builds and anonymous readers
 dataview_js = "static"             # off | static | on (on: trusted vault, declared readers only)
 properties = { show = ["status", "owner"], hide = ["review"] }
@@ -370,8 +370,16 @@ skill and the static-sites guide are rewritten with the slice that changes the C
 
 1. **Fixes readers hit now** (in progress): index link resolution in the renderer, frontmatter
    corruption, `[[#heading]]` indexed as a tag, comment leaks, the unguarded site renderer.
-2. **Sites as navigation scope in the live app:** config, root, home, explorer and search scoped,
-   implicit `all`, vault-path URLs. Grimoire's app shows `wiki/`.
+2. **Sites as navigation scope in the live app** (implemented 2026-12-17): config, root, home,
+   explorer and search scoped, implicit `all`, vault-path URLs. Grimoire's app shows `wiki/`.
+   `[sites.*]` coexists with `[site.profiles.*]` until slice 8. As built: `config.local.toml`
+   counts as device configuration (it may set only `[sites] default` and a defined site's
+   `publish`); an invalid site definition (home or root escaping, a bad selection, a reserved
+   name such as `all` or `default`) is dropped with a diagnostic, and a `default` naming no site
+   falls back to `all`; a site's `selection` may have exclusions without clauses (it then starts
+   from every note), and seeds or excluded notes the reader cannot see are skipped; a configured
+   `home` the reader cannot open falls through to the lookup; live events report a changed note
+   that was or is a page; `active_attachments` (§2.5) is parsed with the other unused keys.
 3. **Layout on today's API:** grid, explorer, outline from existing headings, title rule, table
    boxes, article header contract, frames, phone switch. Playwright from here on (screenshots at
    390/900/1400 px, light and dark, axe).

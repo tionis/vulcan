@@ -22,6 +22,25 @@ and a local preview server.
 
 Site profiles live under `[site.profiles.<name>]` in `.vulcan/config.toml`.
 
+They are not the same as `[sites.<name>]`, which names a part of the vault the live web app shows
+(a folder `root`, its `home` note, an optional `selection`, which properties a page shows) and puts
+it in the app's addresses as `?site=<name>`. The two coexist for now: `vulcan site build` reads only
+`[site.profiles.*]`, and the `[sites.*]` keys meant for static builds (`permissions`, `css`,
+`dataview_js`, `outside_links`, `remote_images`, `publish`) are checked but not used yet
+(`docs/specs/wiki-shell.md`). A site scopes navigation only; the reader's permission profile still
+bounds every read:
+
+```toml
+[sites]
+default = "wiki"            # what the app opens; a device may override it
+
+[sites.wiki]
+root = "wiki"
+title = "Grimoire"
+selection = { exclusions = { query = "from notes where tags contains draft" } }
+properties = { hide = ["review"] }
+```
+
 Example:
 
 ```toml

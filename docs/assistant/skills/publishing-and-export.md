@@ -1,7 +1,7 @@
 ---
 name: publishing-and-export
 description: Build static sites, export or package vault content, and operate Outline collection setup, publication, pull, exact document bindings, or named subtree routes, SilverBullet or Git-backed wiki pull, push, or mirror routes, HedgeDoc note routes (HedgeSync `hedgedoc` bindings), and rpg-engine wiki pull and push routes (adopting and detaching pages). Use when the user asks about site builds, export profiles, EPUB/ZIP/SQLite/JSON/CSV output, Outline ZIP, collection or wiki discovery/creation, API publishing or pull, wiki synchronization, local/remote document identity, graph-based publication scope, publishing a subset of a mixed-audience vault (players vs GM, explicit content), publication gates and redacted links, reconciliation conflicts, render diagnostics, publish filters, content transforms, or route/link policy.
-version: 9
+version: 10
 tools:
   - site
   - export
@@ -33,6 +33,7 @@ static output target or a configured Outline publication, import, or named route
 - Use `vulcan export ...` for one-off artifacts such as Markdown, JSON, CSV, graph, EPUB, ZIP, SQLite, search index, or frontend bundle outputs.
 - Use export profiles for repeatable export settings.
 - Use `vulcan site build --profile <name>` for static sites and `vulcan site doctor` for publish diagnostics.
+- `vulcan site build` still reads `[site.profiles.<name>]`. The newer `[sites.<name>]` tables only scope the live web app's navigation (`?site=` in its addresses) for now; their `permissions`, `css`, `dataview_js`, `outside_links`, `remote_images` and `publish` keys are validated but not used by any build yet, so do not move a static profile there.
 - Site pages render over the profile's published notes only: embeds of excluded notes render nothing, wikilinks to them render as unresolved links, and Dataview, Tasks, and Bases results leave them out. DataviewJS is not scoped yet, so for a profile that excludes private notes keep `dataview_js = "off"` (`site doctor` reports `dataview_js_unscoped`).
 - Omitting a query exports the full vault. Use a query for one selection rule or `--selection-json` for an additive plan that unions query clauses and bounded or recursive graph traversals. Review global exclusions and permission boundaries because they also stop graph traversal.
 - EPUB exports render Dataview blocks, DataviewJS blocks, and embedded `.base` views with the selected `--permissions` profile. A view from an unreadable `.base` file renders as a `Bases error:` panel, and lists cover only readable notes. Do not rerun with a broader profile just to fill those panels.

@@ -67,6 +67,11 @@ Client routes carry the vault, so a link names what it shows on a remote serving
 `/app/<vault>/` (home note), `/app/<vault>/n/<note path>`, `/app/<vault>/search?q=`,
 `/app/<vault>/graph`, `/app/<vault>/tags/<tag>`, `/app/<vault>/hub/…`.
 
+Wiki routes also carry the site they show (`?site=<name>`, left out for the vault's default
+site; [wiki-shell.md](wiki-shell.md) §2.4). A site only scopes navigation: note routes keep vault
+paths, links in rendered notes are vault paths without the site, and the client keeps the current
+site while following them. Hub routes have no site.
+
 - **Session:** the hub's web session (IndieAuth sign-in, 12-hour `HttpOnly`, `SameSite=Strict`
   cookie) is widened in scope from `<endpoint>/hub` to `<endpoint>`, and named
   `vulcan_web_session`. A change is a JSON `POST` whose `Origin`, when sent, is the listener's.
@@ -108,7 +113,10 @@ arrives with co-editing (§6), whose sync protocol is bidirectional and binary.
   `deleted`), sent once the index has taken the change in, so a refetch sees the new state. The
   stream compares the index's documents and hashes each second, so it works on a standalone
   listener as on the daemon, whoever changed the file. Paths outside the caller's read paths
-  are left out, and a change only to those sends nothing.
+  are left out, and a change only to those sends nothing. With `&site=<name>` (the vault's
+  default site when absent; an unknown site is 404) a changed note is reported only when it was
+  or is one of the site's pages, so a note leaving the site is seen to go; attachments are
+  reported as before.
 - `hub.event`: a hub feed event, as in the push feed (`GET feed`), for the signed-in person;
   its event id is the hub position.
 - `hub.unread`: `{unread}`, first when the stream opens and then when it changes.
@@ -163,7 +171,8 @@ screen.
 
 **Milestone 1 (read and hub):**
 
-- **Shell:** vault switcher (on a remote serving several), folder tree, search box with
+- **Shell:** vault switcher (on a remote serving several), site switcher next to it (when the
+  vault defines a site besides `all`), folder tree, search box with
   instant results, the hub's unread count, sign-in state, light and dark themes following the
   system, keyboard navigation (`/` search, `g` then a letter to jump).
 - **Note:** rendered note (callouts, embeds, math, Mermaid, code highlighting, Dataview and
@@ -193,12 +202,29 @@ The wiki API returns what the CLI's `--output json` returns for the same request
 returns MCP results; errors are `{"error": {"code", "message"}}` with an HTTP status.
 Milestone 1:
 
-- `GET app/api/me`: `{signed_in, subject, vaults: [{id, human, profile, operator}], sign_in,
-  version}`. A vault whose person has a profile beyond the ceiling is listed with an `error`
-  instead. A single-vault listener's vault has the id `default`; a named remote's are its wiki
-  ids.
-- `GET app/api/<vault>/notes`: every readable note's path, filename and aliases; the folder
-  tree and link completion are built from it in the browser.
+- `GET app/api/me`: `{signed_in, subject, vaults: [{id, human, profile, operator,
+  default_site, sites}], sign_in, version}`. A vault whose person has a profile beyond the
+  ceiling is listed with an `error` instead. A single-vault listener's vault has the id
+  `default`; a named remote's are its wiki ids. `sites` lists the vault's sites, `all` first,
+  each `{name, title, root, home, properties: {show, hide}}` (`home` among the notes the reader
+  may read, `null` when the root has none); `default_site` is the one the app opens
+  (`[sites] default`, a device's `site = "…"`, else `all`).
+
+Every wiki read below takes `site=<name>` (the vault's default site when absent; an unknown site
+is 404, a selection that fails 500 `site_selection_failed`) and the server enforces it
+([wiki-shell.md](wiki-shell.md) §2.2, §10): listings (`notes`, `search`, `graph`, `tags`,
+`properties`) cover the site's **pages**, the notes the reader may read under the site's root
+that its `selection` picks, and their counts are over the pages. Single-note reads (`note`,
+`preview`, `history`, `files`) stay bounded by the profile alone, so a page's links, embeds,
+backlinks and queries reach everything the reader may read; `note` and `preview` say
+`outside: true` for a readable note that is not a page, and the app shows it with a banner
+("Outside *Grimoire*: open in All notes") while the explorer stays on the site. Pages are cached
+per site, profile and store clock where the listener keeps a session for the vault, else
+computed per request.
+
+- `GET app/api/<vault>/notes`: the site's readable pages' paths, filenames and aliases, with
+  `site: {name, title, root, home, properties}`; the folder tree (starting at the site's root,
+  labels without it) and link completion are built from it in the browser.
 - `GET app/api/<vault>/note?path=`: rendered HTML, properties, outline, links, backlinks, the
   content hash, file facts. Links in the HTML point at app routes (`/app/<vault>/n/<path>`,
   `/app/<vault>/tags/<tag>`, attachments at `app/api/<vault>/files/<path>`); links to notes the
@@ -207,7 +233,8 @@ Milestone 1:
   `{path, heading, html, truncated}`, whole blocks of the note (or of the section a heading's
   text or a link fragment such as `later-on` or `^block` names) up to about 600 characters,
   rendered with app links like the note.
-- `GET app/api/<vault>/search?q=&mode=&limit=&cursor=`
+- `GET app/api/<vault>/search?q=&mode=&limit=&cursor=`: over the site's pages, a note-set
+  filter applied after the query is parsed, never through the query's own `path:`.
 - `GET app/api/<vault>/graph?around=&depth=`: the graph schema of `assets/graph.json`
   (`{nodes: [{id, path, title, url}], edges: [{source, target}]}`, built by the function the site
   uses, with app URLs) over the readable notes: a note outside the read paths is neither a node
