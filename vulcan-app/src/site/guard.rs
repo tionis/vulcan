@@ -1,9 +1,11 @@
 //! The read authority a site build renders with.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use vulcan_core::permissions::PermissionGrant;
-use vulcan_core::{PermissionError, PermissionGuard, PermissionProfile, VaultHtmlRenderer};
+use vulcan_core::{
+    PermissionError, PermissionFilter, PermissionGuard, PermissionProfile, VaultHtmlRenderer,
+};
 
 /// The renderer of a site build's pages and the guard it was loaded with.
 pub(super) struct SiteNoteRenderer<'a> {
@@ -11,20 +13,30 @@ pub(super) struct SiteNoteRenderer<'a> {
     pub(super) guard: &'a SitePublishedGuard<'a>,
 }
 
-/// Admits only the notes a site profile publishes, so a page's embeds,
-/// links, and Dataview, Tasks, and Bases results cannot show the notes the
-/// profile leaves out. Attachments and other files are left to the site's
-/// asset rules.
+/// Admits only what a site publishes: its notes and the assets its notes
+/// link, within the build's read filter. A page's embeds, links, and
+/// Dataview, Tasks, and Bases results therefore cannot show a note the
+/// profile leaves out or a file the reader may not read.
 pub(super) struct SitePublishedGuard<'a> {
     grant: PermissionGrant,
     published: &'a HashSet<String>,
+    assets: &'a HashMap<String, String>,
 }
 
 impl<'a> SitePublishedGuard<'a> {
-    pub(super) fn new(published: &'a HashSet<String>) -> Self {
+    pub(super) fn new(
+        published: &'a HashSet<String>,
+        assets: &'a HashMap<String, String>,
+        read_filter: Option<&PermissionFilter>,
+    ) -> Self {
+        let mut grant = PermissionGrant::from_profile(&PermissionProfile::unrestricted());
+        if let Some(filter) = read_filter {
+            grant.read = filter.path_permission().clone();
+        }
         Self {
-            grant: PermissionGrant::from_profile(&PermissionProfile::unrestricted()),
+            grant,
             published,
+            assets,
         }
     }
 }
@@ -48,7 +60,11 @@ impl PermissionGuard for SitePublishedGuard<'_> {
         resource: Option<&str>,
     ) -> Result<(), PermissionError> {
         match resource {
-            Some(path) if action == "read" && is_note(path) && !self.published.contains(path) => {
+            Some(path)
+                if action == "read"
+                    && !self.published.contains(path)
+                    && !self.assets.contains_key(path) =>
+            {
                 Err(PermissionError::PathDenied {
                     profile: "site".to_string(),
                     action,
@@ -58,10 +74,4 @@ impl PermissionGuard for SitePublishedGuard<'_> {
             _ => Ok(()),
         }
     }
-}
-
-fn is_note(path: &str) -> bool {
-    std::path::Path::new(path)
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
 }

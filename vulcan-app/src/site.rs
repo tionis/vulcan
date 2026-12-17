@@ -397,7 +397,13 @@ where
         search_text_by_path,
         mut next_state,
         rendered_count,
-    } = render_site_notes(paths, &plan, cached_state.as_ref(), &mut progress)?;
+    } = render_site_notes(
+        paths,
+        &plan,
+        read_filter,
+        cached_state.as_ref(),
+        &mut progress,
+    )?;
     rendered_notes.sort_by(|left, right| left.route.url_path.cmp(&right.route.url_path));
 
     let route_urls = rendered_notes
@@ -822,7 +828,7 @@ pub fn build_frontend_bundle(
         search_text_by_path,
         next_state: _,
         rendered_count: _,
-    } = render_site_notes(paths, &plan, None, &mut |_| {})?;
+    } = render_site_notes(paths, &plan, None, None, &mut |_| {})?;
     rendered_notes.sort_by(|left, right| left.route.url_path.cmp(&right.route.url_path));
     let cached_asset_state = load_site_asset_copy_state(paths, &plan.profile)?;
     let cached_assets_by_source = cached_asset_state
@@ -1620,6 +1626,17 @@ fn collect_site_diagnostics(
         }
     }
 
+    if profile.dataview_js == SiteDataviewJsPolicyConfig::Static && selects_subset(profile) {
+        diagnostics.push(SiteDiagnostic {
+            level: "warn".to_string(),
+            kind: "dataview_js_unscoped".to_string(),
+            source_path: None,
+            message: "DataviewJS blocks can read notes this profile leaves out; set \
+                      `dataview_js = \"off\"` unless every note may be published"
+                .to_string(),
+        });
+    }
+
     if let Some(home) = profile.home.as_deref() {
         match resolve_note_reference(paths, home) {
             Ok(reference) if !published.contains(reference.path.as_str()) => {
@@ -1682,9 +1699,22 @@ fn collect_site_diagnostics(
     diagnostics
 }
 
+/// Whether `profile` publishes only part of the vault.
+fn selects_subset(profile: &ResolvedSiteProfile) -> bool {
+    profile.include_query.is_some()
+        || profile.include_query_json.is_some()
+        || profile.selection.is_some()
+        || !profile.include_paths.is_empty()
+        || !profile.include_folders.is_empty()
+        || !profile.exclude_paths.is_empty()
+        || !profile.exclude_folders.is_empty()
+        || !profile.exclude_tags.is_empty()
+}
+
 fn render_site_notes<F>(
     paths: &VaultPaths,
     plan: &SitePlan,
+    read_filter: Option<&PermissionFilter>,
     cached_state: Option<&SiteBuildState>,
     progress: &mut F,
 ) -> Result<SiteRenderOutcome, AppError>
@@ -1771,9 +1801,10 @@ where
 
     let total = notes_to_render.len();
     report_site_build_progress(progress, SiteBuildPhase::RenderingNotes, 0, total, None);
-    // Pages render over the published notes only, so embeds, links, and
-    // queries cannot reach the notes the profile leaves out.
-    let site_guard = guard::SitePublishedGuard::new(&shared.published_paths);
+    // Pages render over what the site publishes only, so embeds, links,
+    // and queries cannot reach the notes the profile leaves out.
+    let site_guard =
+        guard::SitePublishedGuard::new(&shared.published_paths, &shared.asset_hrefs, read_filter);
     let html_renderer = (!notes_to_render.is_empty()).then(|| guard::SiteNoteRenderer {
         html: VaultHtmlRenderer::load_with_guard(paths, Some(&site_guard)),
         guard: &site_guard,
@@ -1937,6 +1968,7 @@ fn render_site_plan_note(
                 SiteRawHtmlPolicyConfig::Strip => HtmlRawHtmlPolicy::Strip,
             },
             max_embed_depth: 4,
+            quiet_embed_failures: true,
         },
     );
     let diagnostics = rendered.diagnostics.clone();
@@ -3868,11 +3900,17 @@ fn render_note_tags(deploy_path: &str, tags: &[String]) -> String {
 }
 
 fn render_note_diagnostics(diagnostics: &[HtmlRenderDiagnostic]) -> String {
-    if diagnostics.is_empty() {
+    // An embed the page cannot show renders as nothing; naming it here
+    // would tell readers about a note the site leaves out.
+    let shown = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.kind != "unresolved_embed")
+        .collect::<Vec<_>>();
+    if shown.is_empty() {
         return String::new();
     }
-    let items = diagnostics
-        .iter()
+    let items = shown
+        .into_iter()
         .map(|diagnostic| {
             format!(
                 "<li>{}: {}</li>",

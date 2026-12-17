@@ -64,6 +64,10 @@ pub struct HtmlRenderOptions<'a> {
     pub deterministic: bool,
     pub raw_html_policy: HtmlRawHtmlPolicy,
     pub max_embed_depth: usize,
+    /// Render a note embed that cannot be shown (missing, hidden, cyclic)
+    /// as nothing instead of an error notice, for pages readers see; the
+    /// failure is still reported in the diagnostics.
+    pub quiet_embed_failures: bool,
     /// The host's note store, such as a long-lived session's snapshot,
     /// which DQL and Tasks blocks read through instead of loading from the
     /// cache themselves; every block of a render then sees one cache state
@@ -83,6 +87,7 @@ impl Default for HtmlRenderOptions<'_> {
             deterministic: false,
             raw_html_policy: HtmlRawHtmlPolicy::Sanitize,
             max_embed_depth: 4,
+            quiet_embed_failures: false,
             note_store: None,
         }
     }
@@ -135,6 +140,7 @@ struct HtmlRenderEnvironment<'a> {
     permission_profile: Option<&'a str>,
     raw_html_policy: HtmlRawHtmlPolicy,
     max_embed_depth: usize,
+    quiet_embed_failures: bool,
     js_universe: &'a crate::DataviewJsUniverse,
     note_store: Option<&'a dyn crate::note_store::NoteStore>,
 }
@@ -235,6 +241,7 @@ impl VaultHtmlRenderer {
             permission_profile: options.permission_profile,
             raw_html_policy: options.raw_html_policy,
             max_embed_depth: options.max_embed_depth.max(1),
+            quiet_embed_failures: options.quiet_embed_failures,
             js_universe: &self.js_universe,
             note_store: options.note_store,
         };
@@ -545,7 +552,11 @@ fn render_note_embed_html(
     ) {
         Ok(embed) => embed,
         Err(failure) => {
-            let rendered = render_message_html("Embed error:", &failure.message);
+            let rendered = if env.quiet_embed_failures {
+                String::new()
+            } else {
+                render_message_html("Embed error:", &failure.message)
+            };
             diagnostics.push(failure.into_diagnostic());
             return rendered;
         }

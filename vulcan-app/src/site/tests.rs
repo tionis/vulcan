@@ -1122,6 +1122,36 @@ link_policy = "error"
         .diagnostics
         .iter()
         .any(|diagnostic| diagnostic.kind == "unpublished_link_target"));
+    assert!(!report
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.kind == "dataview_js_unscoped"));
+}
+
+#[test]
+fn site_doctor_warns_about_dataview_js_on_a_partial_profile() {
+    let temp_dir = TempDir::new().expect("temp dir should exist");
+    let vault_root = temp_dir.path().join("vault");
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir should exist");
+    fs::write(vault_root.join("Home.md"), "# Home\n").expect("home note should write");
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        "[site.profiles.public]\nexclude_folders = [\"Private/**\"]\ndataview_js = \"static\"\n\
+         [site.profiles.everything]\ndataview_js = \"static\"\n",
+    )
+    .expect("config should write");
+    scan_fixture(&vault_root);
+    let paths = VaultPaths::new(&vault_root);
+    let warns = |profile: &str| {
+        build_site_doctor_report(&paths, Some(profile))
+            .expect("doctor should succeed")
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.kind == "dataview_js_unscoped")
+    };
+
+    assert!(warns("public"));
+    assert!(!warns("everything"));
 }
 
 #[test]
@@ -1282,9 +1312,14 @@ fn site_build_omits_notes_and_assets_denied_by_the_read_filter() {
     fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir should exist");
     fs::write(
         vault_root.join("Home.md"),
-        "# Home\n\n![[Private/secret.txt]]\n",
+        "# Home\n\n![[Private/secret.txt]]\n\n![[Private/Hidden]]\n\n![[Private/Notes.base]]\n",
     )
     .expect("home note should write");
+    fs::write(
+        vault_root.join("Private/Notes.base"),
+        "views:\n  - type: table\n    name: Private view\n",
+    )
+    .expect("private base should write");
     fs::write(
         vault_root.join("Private/Hidden.md"),
         "# Hidden\n\nSecret launch checklist.\n",
@@ -1317,6 +1352,14 @@ fn site_build_omits_notes_and_assets_denied_by_the_read_filter() {
     assert!(!output_root.join("notes/private/hidden/index.html").exists());
     assert!(!output_root.join("assets/Private/secret.txt").exists());
     assert!(!tree_contains_text(&output_root, "Secret launch checklist"));
+    let page = read_site_text(&output_root, "notes/home/index.html");
+    for denied in [
+        "private attachment",
+        "Secret launch checklist",
+        "Private view",
+    ] {
+        assert!(!page.contains(denied), "`{denied}` in {page}");
+    }
 }
 
 #[test]
@@ -1353,8 +1396,9 @@ fn site_build_keeps_excluded_notes_out_of_embeds_links_and_queries() {
     for link_policy in ["warn", "drop_link"] {
         let temp_dir = TempDir::new().expect("temp dir should exist");
         let vault_root = temp_dir.path().join("vault");
-        fs::create_dir_all(vault_root.join("Private")).expect("private dir should exist");
-        fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir should exist");
+        for folder in ["Private", "Archive", ".vulcan"] {
+            fs::create_dir_all(vault_root.join(folder)).expect("folder should exist");
+        }
         fs::write(
             vault_root.join(".vulcan/config.toml"),
             format!(
@@ -1363,19 +1407,36 @@ fn site_build_keeps_excluded_notes_out_of_embeds_links_and_queries() {
             ),
         )
         .expect("config should write");
+        // A published namesake that links must not be retargeted to.
+        fs::write(
+            vault_root.join("Archive/Secret.md"),
+            "---\ncode: public-code\n---\n# Archived namesake\n\nSee [[Private/Secret]].\n\n\
+             - [ ] Public task about [[Private/Secret]]\n",
+        )
+        .expect("archive note should write");
+        fs::write(
+            vault_root.join("Views.base"),
+            "views:\n  - type: table\n    name: All\n    order:\n      - file.name\n      - code\n",
+        )
+        .expect("base should write");
         fs::write(
             vault_root.join("Leak.md"),
             concat!(
                 "# Leak\n\nLink: [[Private/Secret]] and [[Hidden Name]]\n\n",
                 "![[Private/Secret]]\n\n",
                 "```dataview\nLIST FROM \"Private\"\n```\n\n",
-                "```dataview\nTABLE file.name FROM \"\"\n```\n",
+                "```dataview\nTABLE file.name FROM \"\"\n```\n\n",
+                "```dataview\nTABLE file.outlinks FROM \"Archive\"\n```\n\n",
+                "Inline `= [[Private/Secret]]` and `= [[Private/Secret]].code`.\n\n",
+                "```tasks\nnot done\n```\n\n",
+                "![[Views.base]]\n",
             ),
         )
         .expect("leak note should write");
         fs::write(
             vault_root.join("Private/Secret.md"),
-            "---\naliases: [Hidden Name]\n---\n# Top Secret Plans\n\nThe password is hunter2.\n",
+            "---\naliases: [Hidden Name]\ncode: hunter2\n---\n# Top Secret Plans\n\n\
+             The password is hunter2.\n\n- [ ] Rotate hunter2\n",
         )
         .expect("secret note should write");
         scan_fixture(&vault_root);
@@ -1395,12 +1456,27 @@ fn site_build_keeps_excluded_notes_out_of_embeds_links_and_queries() {
         let output_root = vault_root.join(".vulcan/site/public");
         let page = read_site_text(&output_root, &note_output_path(&report, "Leak.md"));
         assert!(page.contains("Leak"), "{link_policy}: {page}");
+        assert!(page.contains("public-code"), "the base renders: {page}");
+        assert!(
+            page.contains("Public task"),
+            "the tasks block renders: {page}"
+        );
+        // Links to the excluded note never retarget to its namesake.
+        assert!(
+            !page.contains("/notes/archive/secret/\">Private/Secret")
+                && !page.contains("data-note-path=\"Archive/Secret.md\""),
+            "{link_policy}: {page}"
+        );
+        // An embed the page cannot show renders as nothing, unexplained.
+        for notice in ["Embed error", "could not resolve", "Render diagnostics"] {
+            assert!(!page.contains(notice), "{link_policy}: {notice} in {page}");
+        }
         // The author's own link text may stay; the note's content, address,
         // and path may not.
         for leaked in [
             "hunter2",
             "Top Secret Plans",
-            "Secret.md",
+            "Private/Secret.md",
             "href=\"Private",
             "/private/secret",
         ] {
