@@ -877,7 +877,7 @@ over the JSON API at `<endpoint>/hub/api/`. `<endpoint>/hub` redirects into the 
   most once a minute, which also drops expired sessions); the live stream's own rechecks are
   not, so an open tab alone does not keep a session alive. A session store that cannot be read
   answers 503, never "signed out". `GET app/api/me` renews the cookie's `Max-Age`. Signing in
-  again in a browser ends that browser's earlier session. `GET <endpoint>/hub/api/sessions` lists a person's own sessions (an operator's
+  again in a browser ends that browser's earlier session. `GET <endpoint>/hub/api/sessions` lists the signed-in identity's own sessions (also for one the hub does not declare as a person) (an operator's
   lists everyone's, never a token, with the current one marked) and `POST
   sessions/<id>/revoke` ends one; `vulcan mcp connections sessions` and `end-session <id>` do
   the same from the device:

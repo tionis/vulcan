@@ -821,23 +821,7 @@ fn hub_web_api<C: McpRequestCore>(
     };
     if let Some((subject, human)) = signed_in {
         let Some(human) = human else {
-            return if path == "me" {
-                json_response(
-                    200,
-                    &serde_json::json!({
-                        "signed_in": true, "subject": subject, "human": null,
-                        "vault": vault, "sign_in": sign_in_available(context),
-                    }),
-                )
-            } else {
-                json_error(
-                    403,
-                    "permission_denied",
-                    &format!(
-                        "`{subject}` is not a person this hub declares ([hub.humans.<name>] me)"
-                    ),
-                )
-            };
+            return stranger_api(context, request, path, &subject, vault.as_deref());
         };
         if request.method != "GET"
             && !mutation_allowed(request, public_url(context).and_then(origin_of).as_deref())
@@ -917,6 +901,43 @@ fn own_origin<C: McpRequestCore>(
             .get("host")
             .map(|host| format!("http://{}", host.to_ascii_lowercase()))
     })
+}
+
+/// The hub API for someone signed in who is not a person of this hub:
+/// who they are, and their own web sessions.
+fn stranger_api<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    request: &McpHttpRequest,
+    path: &str,
+    subject: &str,
+    vault: Option<&str>,
+) -> McpHttpResponse {
+    if path == "me" {
+        return json_response(
+            200,
+            &serde_json::json!({
+                "signed_in": true, "subject": subject, "human": null,
+                "vault": vault, "sign_in": sign_in_available(context),
+            }),
+        );
+    }
+    if path == "sessions" || path.starts_with("sessions/") {
+        if request.method != "GET"
+            && !mutation_allowed(request, public_url(context).and_then(origin_of).as_deref())
+        {
+            return json_error(
+                403,
+                "permission_denied",
+                "a change must be a same-origin JSON POST",
+            );
+        }
+        return web_sessions(context, request, path, subject, false);
+    }
+    json_error(
+        403,
+        "permission_denied",
+        &format!("`{subject}` is not a person this hub declares ([hub.humans.<name>] me)"),
+    )
 }
 
 /// The routes about the listener rather than the hub: connection grants

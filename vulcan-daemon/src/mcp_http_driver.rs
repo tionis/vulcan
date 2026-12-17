@@ -2409,6 +2409,36 @@ data: {"paths":[{"path":"Public/Open.md","change":"modified"}],"generation":1}"#
 
     #[cfg(feature = "oauth")]
     #[test]
+    fn someone_not_a_hub_person_still_sees_their_own_sessions() {
+        let temporary = tempfile::tempdir().unwrap();
+        let mut listener = operator_listener(temporary.path());
+        let named = listener.named_runtime.as_ref().unwrap();
+        listener.hub_web = Arc::new(crate::hub_web::HubWebSessions::persistent(
+            named.authorization_store.clone(),
+            named.remote_id.clone(),
+        ));
+        // The hub declares no one with this identity.
+        std::fs::write(
+            temporary.path().join("vault/.vulcan/config.toml"),
+            "[hub]\nenabled = true\n\n[hub.humans.ana]\n",
+        )
+        .unwrap();
+        let driver = McpHttpDriver {
+            inner: &listener,
+            hosted: None,
+            core_factory: factory,
+            indieauth_exchange: web_exchange,
+        };
+        let cookie = web_session(&driver);
+        let (status, _) = web_call(&driver, &cookie, "GET", "threads", "");
+        assert_eq!(status, 403);
+        let (status, listed) = web_call(&driver, &cookie, "GET", "sessions", "");
+        assert_eq!(status, 200, "{listed}");
+        assert_eq!(listed["sessions"].as_array().unwrap().len(), 1, "{listed}");
+    }
+
+    #[cfg(feature = "oauth")]
+    #[test]
     fn web_sign_in_returns_to_a_checked_app_path() {
         let temporary = tempfile::tempdir().unwrap();
         let listener = operator_listener(temporary.path());
