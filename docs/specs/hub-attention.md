@@ -421,8 +421,9 @@ S1.
 - The `agent-hub` skill is rewritten with S2; Grimoire's dispatcher conventions are updated on
   the Grimoire side.
 
-## 10. Open questions
+## 10. Settled questions
 
-1. One hub per vault, or a device-wide Needs me across vaults (a read-only union in the daemon)?
-   This revision assumes per vault plus a union page.
-2. Should the dispatcher still post a daily standup once Needs me and Activity exist?
+1. **Scope (Eric, 2026-12-17):** one hub per vault; the daemon adds a read-only "Needs me (all
+   vaults)" page, and the Telegram pinned message counts across the vaults the bot serves.
+2. **Standup (Eric, 2026-12-17):** the dispatcher keeps a shorter daily summary post at `feed`
+   level and forwards asks as real asks (`ask_forward`) instead of retelling them.

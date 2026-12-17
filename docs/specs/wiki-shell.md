@@ -433,9 +433,8 @@ adversarially before commit.
    control socket (`vulcan daemon web-session mint`, never over HTTP); screenshots at 390/900/1400 px in light and dark, axe checks, a CI job; the
    string table starts with the first component.
 
-## 11. Open questions
+## 11. Settled questions
 
-1. Static universe = pages: should a site be able to opt into embedding readable notes outside
-   the root (rendered, but not linked)?
-2. Should a static build publish the `outside` kind's title by default (`outside_links =
-   "text"`) for private sites where the ceiling is the owner?
+1. **Static embeds (Eric, 2026-12-17):** static output contains only the site's pages; links to
+   anything else follow `outside_links` (default `redact`), and embeds of non-pages render as
+   unavailable. `outside_links = "text"` lets private sites show titles.
