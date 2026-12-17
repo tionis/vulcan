@@ -2086,6 +2086,31 @@ mod tests {
     }
 
     #[test]
+    fn note_html_renders_github_tables_and_strikethrough() {
+        let (_temp_dir, paths) = build_render_vault();
+        let source = concat!(
+            "| Who | Note |\n",
+            "|-----|------|\n",
+            "| [[People/Alice\\|Alice]] | ~~old~~ new |\n",
+        );
+
+        let rendered = render_note_html(&paths, "Table.md", source);
+
+        assert!(rendered.html.contains("<table>"), "{}", rendered.html);
+        assert!(rendered.html.contains("<th>Who</th>"), "{}", rendered.html);
+        assert!(
+            rendered.html.contains("<del>old</del>"),
+            "{}",
+            rendered.html
+        );
+        assert!(
+            rendered.html.contains(">Alice</a>") && !rendered.html.contains("| Who |"),
+            "an escaped alias pipe stays inside its cell: {}",
+            rendered.html
+        );
+    }
+
+    #[test]
     fn note_html_renders_headings_assets_and_dynamic_blocks() {
         let (_temp_dir, paths) = build_render_vault();
         let source = fs::read_to_string(paths.vault_root().join("Dashboard.md"))
