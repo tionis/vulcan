@@ -582,6 +582,7 @@ impl Bot<'_> {
                         mute.vault
                     ),
                     callback_data: format!("{CALLBACK_PREFIX}{token}"),
+                    url: None,
                 }])
             })
             .collect::<Vec<_>>();

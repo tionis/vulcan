@@ -133,6 +133,9 @@ text, which would need hidden routing; inline mode posts into other chats.
 
 ## 5. Rendering and buttons
 
+§5.1 and §5.2 are replaced by [hub-attention.md](hub-attention.md) §7.2 (post cards, Markdown
+as entities, links) and §7.4 (Open buttons); Resolve and Reopen live in the web app.
+
 ### 5.1 Messages
 
 - Sent with explicit `entities`, never a parse mode: nothing needs escaping and no agent text

@@ -1513,6 +1513,7 @@ impl Bot<'_> {
                         .map(|(index, action)| InlineButton {
                             text: reminder_action_label(action),
                             callback_data: format!("{REMINDER_PREFIX}{row}:{index}"),
+                            url: None,
                         })
                         .collect::<Vec<_>>()];
                     let keyboard = if sent.actions.is_empty() {
@@ -1626,6 +1627,7 @@ impl Bot<'_> {
                 Some(vec![InlineButton {
                     text: button.label.clone(),
                     callback_data: format!("{CALLBACK_PREFIX}{token}"),
+                    url: None,
                 }])
             })
             .collect::<Vec<_>>();
@@ -1655,6 +1657,7 @@ impl Bot<'_> {
                     Some(vec![InlineButton {
                         text: button.label.clone(),
                         callback_data: format!("{CALLBACK_PREFIX}{token}"),
+                        url: None,
                     }])
                 })
                 .collect::<Vec<_>>()
@@ -1760,6 +1763,7 @@ fn sanitize_error(message: &str, vault_root: &Path) -> String {
 
 mod hub;
 mod hub_commands;
+pub(crate) mod markdown;
 pub(crate) mod render;
 
 #[cfg(test)]

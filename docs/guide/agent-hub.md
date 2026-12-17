@@ -302,7 +302,8 @@ which on another device happens only once the vault's config has synced there; p
 that are not sent (they stay in the inbox and the web app), and the bot says once how many are
 unread. Only posts for the person (direct threads and threads they posted in) and `high` or
 `urgent` posts notify; the rest arrive silently, and quiet hours keep all but urgent posts
-silent. Each message can be muted (its thread or sender, 7 days) or sent again later. Replying to
+silent. Messages are cards with the sender, the thread and the post's Markdown formatted, and an
+**Open ↗** button into the web app when the vault's named remote has an `https` public URL. Each message can be muted (its thread or sender, 7 days) or sent again later. Replying to
 a delivered post in Telegram posts the reply in its thread as that person; a photo, file or voice
 message sent as the reply is attached to it (at most 4 MB). See
 [the chat bot guide](chat-bot.md#agent-hub-messages).

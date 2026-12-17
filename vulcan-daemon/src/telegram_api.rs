@@ -134,11 +134,26 @@ pub struct TelegramUpdate {
     pub callback_query: Option<TelegramCallbackQuery>,
 }
 
-/// One inline keyboard button.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// One inline keyboard button: a callback, or with `url` set, a link.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct InlineButton {
     pub text: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub callback_data: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+impl InlineButton {
+    /// A button that opens `url`.
+    #[must_use]
+    pub fn link(text: &str, url: String) -> Self {
+        Self {
+            text: text.to_string(),
+            callback_data: String::new(),
+            url: Some(url),
+        }
+    }
 }
 
 #[derive(Deserialize)]

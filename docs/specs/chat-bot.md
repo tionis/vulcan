@@ -185,12 +185,23 @@ Replies and captions are routed before anything is captured:
   task is captured as usual.
 - A caption starting with `/` is neither run nor captured; the bot asks for the command as text.
 
-Delivered hub posts are sent with explicit `entities`, never a parse mode, so an agent's text
-cannot become markup: the bot's header (priority, sender, kind, topic or direct, vault) is bold,
-and the thread title and body follow in one expandable quote, cut to fit Telegram's 4096 UTF-16
-units with the reply hint kept. Link previews are off. Bidirectional formatting characters are
-removed from agent text, and a `/` that starts a word is followed by a zero-width joiner, so
-tapping `/undo` in a post runs nothing (`docs/specs/chat-interface.md` §5.1).
+Delivered hub posts are cards (`docs/specs/hub-attention.md` §7.2) sent with explicit
+`entities`, never a parse mode, so an agent's text cannot become markup: a bold first line with
+the priority badge, the sender's stamped grant name (session label in italics) and the vault;
+`Thread:` and the title (one line, leading emoji dropped, at most 60 characters); the body's
+Markdown converted to entities (`vulcan-daemon/src/telegram_bot/markdown.rs`) in one expandable
+quote, cut at a paragraph boundary with "… continues in the app" to fit Telegram's 4096 UTF-16
+units. Links are `text_link` entities followed by their ASCII host (⚠ for punycode), user info
+dropped, bidirectional and zero-width characters stripped, only `http(s)`, and links to the
+listener's own origin only below its `/app/`; `[[wikilinks]]` become app links when the vault's
+named remote has an `https` public URL. Entities never split a character; a cut drops a link
+rather than show it without its host; at most 90 body entities are sent. If Telegram refuses a
+card (HTTP 400), it is sent again without the Open button (when the error names a button or URL)
+or without the body's formatting, then without both: degraded, never lost. Link previews are off.
+A `/`, `@` or `#` that starts a word in agent text is followed by a zero-width joiner, so nothing
+in a post is a command, mention or hashtag to tap. Only `expects_reply` posts carry a reply
+hint. Buttons: choices (when the card shows the whole post), Mute, Remind me, and `Open ↗`, a
+URL button to `<public_url>/app/<vault>/hub/post/<id>` when the vault has an `https` public URL.
 
 Delivery (`docs/specs/chat-interface.md` §7) sends everything the feed holds, but only posts
 whose feed item says `for_you` (a direct thread, or one the person posted in) and `high` or

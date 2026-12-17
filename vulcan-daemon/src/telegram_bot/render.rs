@@ -15,6 +15,31 @@ pub struct Entity {
     pub kind: &'static str,
     pub offset: usize,
     pub length: usize,
+    /// A `text_link`'s address.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// A `pre` block's language.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// Formatting of agent text, dropped when Telegram refuses it, as
+    /// opposed to the bot's own chrome.
+    #[serde(skip)]
+    pub formatting: bool,
+}
+
+impl Entity {
+    /// A chrome span of `kind`.
+    #[must_use]
+    pub fn new(kind: &'static str, offset: usize, length: usize) -> Self {
+        Self {
+            kind,
+            offset,
+            length,
+            url: None,
+            language: None,
+            formatting: false,
+        }
+    }
 }
 
 /// Message text with its entities.
@@ -62,15 +87,73 @@ impl RichText {
         let text = clip_units(text, room);
         let length = utf16_len(&text);
         if let Some(kind) = kind.filter(|_| length > 0) {
+            self.entities.push(Entity::new(kind, self.units, length));
+        }
+        self.units += length;
+        self.text.push_str(&text);
+        self
+    }
+
+    /// Marks everything appended since `from` (a [`Self::units`] value)
+    /// as `kind`, around spans already inside it.
+    pub fn mark(&mut self, kind: &'static str, from: usize) -> &mut Self {
+        if self.units > from {
+            let entity = Entity::new(kind, from, self.units - from);
+            let at = self
+                .entities
+                .iter()
+                .position(|existing| existing.offset >= from)
+                .unwrap_or(self.entities.len());
+            self.entities.insert(at, entity);
+        }
+        self
+    }
+
+    /// Appends formatted agent text in one expandable quote. The caller
+    /// fits it first ([`super::markdown::Formatted::clipped`]); what does
+    /// not fit is cut.
+    pub fn quote_formatted(&mut self, body: &super::markdown::Formatted) -> &mut Self {
+        if self.full {
+            return self;
+        }
+        let start = self.units;
+        let room = MAX_MESSAGE_UNITS.saturating_sub(start);
+        let text = clip_units(&body.text, room);
+        let length = utf16_len(&text);
+        self.full = length < body.units();
+        if length == 0 {
+            return self;
+        }
+        self.entities
+            .push(Entity::new("expandable_blockquote", start, length));
+        for entity in &body.entities {
+            if entity.offset >= length {
+                continue;
+            }
             self.entities.push(Entity {
-                kind,
-                offset: self.units,
-                length,
+                offset: start + entity.offset,
+                length: entity.length.min(length - entity.offset),
+                ..entity.clone()
             });
         }
         self.units += length;
         self.text.push_str(&text);
         self
+    }
+
+    /// The same message without the formatting of agent text: what is
+    /// sent when Telegram refuses an entity's nesting or count.
+    #[must_use]
+    pub fn without_formatting(&self) -> Self {
+        Self {
+            entities: self
+                .entities
+                .iter()
+                .filter(|entity| !entity.formatting)
+                .cloned()
+                .collect(),
+            ..self.clone()
+        }
     }
 
     /// The text's length in UTF-16 code units.
@@ -116,14 +199,6 @@ pub fn single_line(text: &str) -> String {
     vulcan_app::hub::sanitize_title(text)
 }
 
-/// Agent body text for a quote: bidirectional overrides removed (they
-/// could reorder the bot's own lines around the quote) and commands made
-/// inert. Newlines stay.
-#[must_use]
-pub fn agent_text(text: &str) -> String {
-    vulcan_app::chat::hub::inert_text(text)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,16 +214,8 @@ mod tests {
         assert_eq!(
             message.entities,
             [
-                Entity {
-                    kind: "bold",
-                    offset: 0,
-                    length: 6
-                },
-                Entity {
-                    kind: "expandable_blockquote",
-                    offset: 7,
-                    length: 11
-                },
+                Entity::new("bold", 0, 6),
+                Entity::new("expandable_blockquote", 7, 11),
             ]
         );
 
@@ -163,12 +230,41 @@ mod tests {
     }
 
     #[test]
-    fn commands_in_agent_text_are_inert() {
-        assert_eq!(
-            agent_text("/undo or a/b, then \u{202E}/done"),
-            "/\u{200D}undo or a/b, then /\u{200D}done"
-        );
+    fn clipping_never_splits_a_character() {
         assert_eq!(clip_units("héllo", 3), "hé…");
         assert_eq!(clip_units("🙂🙂", 3), "🙂…");
+    }
+
+    #[test]
+    fn marks_wrap_spans_and_formatted_quotes_shift_their_entities() {
+        let mut message = RichText::new();
+        let start = message.units();
+        message
+            .plain("a ")
+            .italic("b")
+            .mark("bold", start)
+            .plain("\n");
+        let body = super::super::markdown::markdown_entities(
+            "**x** y",
+            &vulcan_app::hub::markdown::LinkPolicy::default(),
+            &|_| None,
+        );
+        message.quote_formatted(&body);
+        assert_eq!(message.text, "a b\nx y");
+        let spans: Vec<_> = message
+            .entities
+            .iter()
+            .map(|entity| (entity.kind, entity.offset, entity.length, entity.formatting))
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                ("bold", 0, 3, false),
+                ("italic", 2, 1, false),
+                ("expandable_blockquote", 4, 3, false),
+                ("bold", 4, 1, true),
+            ]
+        );
+        assert_eq!(message.without_formatting().entities.len(), 3);
     }
 }

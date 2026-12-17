@@ -4,19 +4,21 @@
 //! lists `telegram`; replying to a delivered post posts the reply in its
 //! thread as `human:<name>` via `telegram@<device>`.
 
-use std::fmt::Write as _;
-
 use vulcan_app::chat::state::{HubChoice, HubMute};
 use vulcan_app::chat::{ChatAction, ChatReplyTarget};
 use vulcan_app::hub::{FeedEvent, Hub, HubCaller, PostRequest};
 use vulcan_core::{load_vault_config, HubAccess, VaultPaths};
 
-use super::render::{agent_text, clip_units, single_line, utf16_len, RichText, MAX_MESSAGE_UNITS};
+use super::markdown::{markdown_entities, neutralized};
+use super::render::{single_line, utf16_len, RichText, MAX_MESSAGE_UNITS};
 use super::{sanitize_error, user_guard, Bot, CALLBACK_PREFIX, PLATFORM};
 use crate::registry::{DaemonBotUser, WikiRegistration};
-use crate::telegram_api::{InlineButton, TelegramCallbackQuery, TelegramFileRef, TelegramMessage};
+use crate::telegram_api::{
+    InlineButton, TelegramCallbackQuery, TelegramError, TelegramFileRef, TelegramMessage,
+};
 use vulcan_app::chat::{ChatButton, ChatReply};
 use vulcan_app::hub::blobs;
+use vulcan_app::hub::markdown::{encode_path, LinkPolicy};
 
 /// How long a tapped choice can be undone before it is posted.
 const CHOICE_UNDO_MS: i64 = if cfg!(test) { 300 } else { 5_000 };
@@ -24,8 +26,8 @@ const CHOICE_UNDO_MS: i64 = if cfg!(test) { 300 } else { 5_000 };
 const HUB_INTERVAL_MS: i64 = if cfg!(test) { 200 } else { 5_000 };
 /// Posts sent per person and vault per round.
 const HUB_BATCH: usize = 20;
-/// The longest post body a message quotes.
-const HUB_BODY_CHARS: usize = 3_000;
+/// The longest thread title a card shows.
+const CARD_TITLE_CHARS: usize = 60;
 
 impl Bot<'_> {
     /// Sends each mapped user the hub posts and vault changes that reached
@@ -82,13 +84,12 @@ impl Bot<'_> {
             else {
                 continue;
             };
-            let message = hub_message_as(&reminder.vault, &event, "⏰ Reminder · ");
-            let keyboard = self.delivery_buttons(reminder.chat_id, &reminder.vault, &event);
+            let links = self.app_links(&reminder.vault);
+            let card = hub_card(&reminder.vault, &event, "⏰ Reminder · ", &links);
+            let keyboard =
+                self.delivery_buttons(reminder.chat_id, &reminder.vault, &event, &card, &links);
             let quiet = user.in_quiet_hours(jiff::Zoned::now().time());
-            let Ok(sent) = self
-                .client
-                .send_rich(reminder.chat_id, &message, &keyboard, quiet)
-            else {
+            let Ok(sent) = self.send_card(reminder.chat_id, &card.message, &keyboard, quiet) else {
                 continue;
             };
             let _ = self.state.set_reply_target(
@@ -238,6 +239,7 @@ impl Bot<'_> {
                         vec![vec![InlineButton {
                             text: "Undo".to_string(),
                             callback_data: format!("{CALLBACK_PREFIX}{token}"),
+                            url: None,
                         }]]
                     });
                 let mut text = RichText::new();
@@ -258,13 +260,11 @@ impl Bot<'_> {
                 if let Some((event, _)) =
                     self.post_event(user, &choice.vault, &choice.thread, choice.position)
                 {
-                    let keyboard = self.delivery_buttons(chat_id, &choice.vault, &event);
-                    let _ = self.client.edit_message_rich(
-                        chat_id,
-                        message_id,
-                        &hub_message(&choice.vault, &event),
-                        &keyboard,
-                    );
+                    let links = self.app_links(&choice.vault);
+                    let card = hub_card(&choice.vault, &event, "", &links);
+                    let keyboard =
+                        self.delivery_buttons(chat_id, &choice.vault, &event, &card, &links);
+                    self.edit_card(chat_id, message_id, &card.message, &keyboard);
                 }
                 Some("Not answered.".to_string())
             }
@@ -272,12 +272,16 @@ impl Bot<'_> {
         }
     }
 
-    /// Mute and Remind me under a delivered post.
+    /// The buttons under a delivered post: its choices when the card shows
+    /// it whole, Mute and Remind me, and `Open ↗` into the web app when the
+    /// vault has one.
     pub(super) fn delivery_buttons(
         &mut self,
         chat_id: i64,
         vault: &str,
         event: &FeedEvent,
+        card: &Card,
+        links: &AppLinks,
     ) -> Vec<Vec<InlineButton>> {
         if event.kind != "post.created" {
             return Vec::new();
@@ -308,7 +312,7 @@ impl Bot<'_> {
         let mut rows = Vec::new();
         // Choices only under a post shown whole, so nobody picks an answer
         // to a question they could not read to the end.
-        if shows_whole_post(data) {
+        if card.whole {
             for choice in data["choices"].as_array().into_iter().flatten() {
                 let Some(choice) = choice.as_str() else {
                     continue;
@@ -326,6 +330,7 @@ impl Bot<'_> {
                     rows.push(vec![InlineButton {
                         text: format!("→ {}", single_line(choice)),
                         callback_data: format!("{CALLBACK_PREFIX}{token}"),
+                        url: None,
                     }]);
                 }
             }
@@ -340,11 +345,15 @@ impl Bot<'_> {
                 Some(InlineButton {
                     text: label.to_string(),
                     callback_data: format!("{CALLBACK_PREFIX}{token}"),
+                    url: None,
                 })
             })
             .collect::<Vec<_>>();
         if !row.is_empty() {
             rows.push(row);
+        }
+        if let Some(url) = links.post(vault, data["id"].as_str().unwrap_or_default()) {
+            rows.push(vec![InlineButton::link("Open ↗", url)]);
         }
         rows
     }
@@ -407,6 +416,7 @@ impl Bot<'_> {
             .hub_mutes(PLATFORM, chat_id, now_ms)
             .unwrap_or_default();
         let quiet = user.in_quiet_hours(jiff::Zoned::now().time());
+        let links = self.app_links(wiki.id.as_str());
         for event in &page.events {
             let Some(silent) = delivery(event, wiki.id.as_str(), &mutes, quiet) else {
                 // Muted: still in the inbox and the web app.
@@ -415,13 +425,9 @@ impl Bot<'_> {
                     .set_offset(&key, i64::try_from(event.position).unwrap_or(i64::MAX));
                 continue;
             };
-            let keyboard = self.delivery_buttons(chat_id, wiki.id.as_str(), event);
-            let Ok(message) = self.client.send_rich(
-                chat_id,
-                &hub_message(wiki.id.as_str(), event),
-                &keyboard,
-                silent,
-            ) else {
+            let card = hub_card(wiki.id.as_str(), event, "", &links);
+            let keyboard = self.delivery_buttons(chat_id, wiki.id.as_str(), event, &card, &links);
+            let Ok(message) = self.send_card(chat_id, &card.message, &keyboard, silent) else {
                 // Not delivered: the next round starts after the last one sent.
                 return;
             };
@@ -713,14 +719,6 @@ pub(super) fn hub_caller(
     Ok(caller)
 }
 
-/// Whether a post's message shows its whole title and body (nothing cut).
-fn shows_whole_post(data: &serde_json::Value) -> bool {
-    let body = data["body"].as_str().unwrap_or_default();
-    let title = data["thread_title"].as_str().unwrap_or_default();
-    body.chars().count() <= HUB_BODY_CHARS
-        && utf16_len(title) + utf16_len(body) + 400 < MAX_MESSAGE_UNITS
-}
-
 /// Who a Mute of this post's sender mutes: the person, or the agent's grant.
 fn mute_sender(data: &serde_json::Value) -> String {
     data["sender"]["human"].as_str().map_or_else(
@@ -774,15 +772,109 @@ fn post_ids(event: &FeedEvent) -> Option<(String, String)> {
     })
 }
 
-/// The message for one feed event: the bot's header in bold, then the
-/// agent's title and body in one expandable quote, as what their sender
-/// wrote (`docs/specs/chat-interface.md` §5.1).
-fn hub_message(vault: &str, event: &FeedEvent) -> RichText {
-    hub_message_as(vault, event, "")
+/// Where a vault's web app is, for `Open ↗` buttons and app links: only a
+/// vault served by a named remote with an `https` public URL has one
+/// (`docs/specs/hub-attention.md` §7.4).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct AppLinks {
+    /// `https://host/endpoint/app/`.
+    base: Option<String>,
+    origin: Option<String>,
+    app_path: Option<String>,
 }
 
-/// [`hub_message`] with `lead` before the header.
-fn hub_message_as(vault: &str, event: &FeedEvent, lead: &str) -> RichText {
+impl AppLinks {
+    /// The app of the listener at `public_url`, if it is `https`.
+    pub(super) fn at(public_url: &str) -> Self {
+        let Ok(url) = url::Url::parse(public_url) else {
+            return Self::default();
+        };
+        if url.scheme() != "https" || url.host_str().is_none() {
+            return Self::default();
+        }
+        let app_path = format!("{}/app/", url.path().trim_end_matches('/'));
+        let origin = url.origin().ascii_serialization();
+        Self {
+            base: Some(format!("{origin}{app_path}")),
+            origin: Some(origin),
+            app_path: Some(app_path),
+        }
+    }
+
+    /// The app of the named remote serving `vault`, if any.
+    pub(super) fn for_vault(config: &crate::registry::DaemonConfig, vault: &str) -> Self {
+        config
+            .mcp_remotes
+            .iter()
+            .find(|remote| {
+                remote
+                    .vaults
+                    .iter()
+                    .any(|served| served.wiki_id.as_str() == vault)
+            })
+            .map_or_else(Self::default, |remote| Self::at(&remote.public_url))
+    }
+
+    fn policy(&self) -> LinkPolicy<'_> {
+        LinkPolicy {
+            own_origin: self.origin.as_deref(),
+            app_path: self.app_path.as_deref(),
+        }
+    }
+
+    fn route(&self, vault: &str, rest: &str) -> Option<String> {
+        self.base
+            .as_ref()
+            .map(|base| format!("{base}{}/{rest}", encode_path(vault)))
+    }
+
+    /// The app address of post `id`.
+    pub(super) fn post(&self, vault: &str, id: &str) -> Option<String> {
+        self.route(vault, &format!("hub/post/{}", encode_path(id)))
+    }
+
+    fn note(&self, vault: &str, note: &str) -> Option<String> {
+        self.route(vault, &format!("n/{}", encode_path(note)))
+    }
+}
+
+/// A delivered post's message, and whether it shows the whole post.
+pub(super) struct Card {
+    pub(super) message: RichText,
+    pub(super) whole: bool,
+}
+
+/// A title for line 2: one line, leading emoji dropped, at most 60
+/// characters, commands, mentions and tags broken.
+fn card_title(title: &str) -> String {
+    let line = single_line(title);
+    let trimmed = line.trim_start_matches(|character: char| {
+        character.is_whitespace()
+            || (!character.is_alphanumeric()
+                && !character.is_ascii_punctuation()
+                && u32::from(character) > 0x2000)
+    });
+    let title = if trimmed.is_empty() {
+        line.as_str()
+    } else {
+        trimmed
+    };
+    let short = if title.chars().count() > CARD_TITLE_CHARS {
+        let mut short: String = title.chars().take(CARD_TITLE_CHARS - 1).collect();
+        short.push('…');
+        short
+    } else {
+        title.to_string()
+    };
+    neutralized(&short)
+}
+
+/// The message for one feed event (`docs/specs/hub-attention.md` §7.2): a
+/// bold line with the badge, the sender's stamped grant (session label in
+/// italics) and the vault; `Thread:` and the title; the body as formatted
+/// Markdown in one expandable quote, cut at a paragraph boundary when it
+/// does not fit. Only questions carry a reply hint.
+fn hub_card(vault: &str, event: &FeedEvent, lead: &str, links: &AppLinks) -> Card {
     let data = &event.data;
     let mut message = RichText::new();
     if event.kind != "post.created" {
@@ -794,61 +886,176 @@ fn hub_message_as(vault: &str, event: &FeedEvent, lead: &str) -> RichText {
                 single_line(change["path"].as_str().unwrap_or_default())
             ));
         }
-        return message;
+        return Card {
+            message,
+            whole: true,
+        };
     }
-    let sender = single_line(data["sender"]["display"].as_str().unwrap_or("someone"));
-    let place = data["topic"]
+    let sender = &data["sender"];
+    let name = sender["human"]
         .as_str()
-        .map_or_else(|| "direct".to_string(), |topic| format!("#{topic}"));
-    let title = single_line(data["thread_title"].as_str().unwrap_or_default());
-    let full = data["body"].as_str().unwrap_or_default();
-    let mut body: String = full.chars().take(HUB_BODY_CHARS).collect();
-    if full.chars().count() > HUB_BODY_CHARS {
-        body.push('…');
-    }
-    for file in data["attachments"].as_array().into_iter().flatten() {
-        let _ = write!(
-            body,
-            "\n📎 {} ({}, {} bytes)",
-            single_line(file["name"].as_str().unwrap_or("file")),
-            single_line(file["type"].as_str().unwrap_or_default()),
-            file["size"].as_u64().unwrap_or_default()
-        );
-    }
-    let kind = single_line(data["kind"].as_str().unwrap_or("message"));
+        .or_else(|| sender["grant"].as_str())
+        .or_else(|| sender["display"].as_str())
+        .unwrap_or("someone");
     let icon = match data["priority"].as_str() {
         Some("urgent") => "🚨",
         Some("high") => "❗",
         _ => "💬",
     };
-    let question = data["expects_reply"].as_bool() == Some(true);
+    let header = message.units();
+    message.plain(&neutralized(&format!("{lead}{icon} {}", single_line(name))));
+    if let Some(session) = sender["session"]
+        .as_str()
+        .filter(|_| sender["human"].is_null())
+    {
+        message
+            .plain(" ")
+            .italic(&neutralized(&single_line(session)));
+    }
     message
-        .bold(&format!(
-            "{lead}{icon} {sender} · {kind} · {place} · {vault}"
+        .plain(&format!(" · {}", single_line(vault)))
+        .mark("bold", header)
+        .plain("\nThread: ")
+        .plain(&card_title(
+            data["thread_title"].as_str().unwrap_or_default(),
         ))
         .plain("\n");
-    // The hint goes first in the budget, so a long body is cut instead.
+    let mut body = markdown_entities(
+        data["body"].as_str().unwrap_or_default(),
+        &links.policy(),
+        &|note| links.note(vault, note),
+    );
+    for file in data["attachments"].as_array().into_iter().flatten() {
+        body.push_plain(&neutralized(&format!(
+            "\n📎 {} ({}, {} bytes)",
+            single_line(file["name"].as_str().unwrap_or("file")),
+            single_line(file["type"].as_str().unwrap_or_default()),
+            file["size"].as_u64().unwrap_or_default()
+        )));
+    }
+    let question = data["expects_reply"].as_bool() == Some(true);
     let offers_choices = data["choices"]
         .as_array()
         .is_some_and(|choices| !choices.is_empty());
-    let hint = if question && offers_choices && shows_whole_post(data) {
-        "❓ Tap a choice below, or reply to this message to answer."
-    } else if question {
-        "❓ Reply to this message to answer."
+    // The hint goes first in the budget, so a long body is cut instead.
+    let hint_room = if question {
+        utf16_len(CHOICE_HINT) + 2
     } else {
-        "Reply to this message to post in the thread."
+        0
     };
     let room = MAX_MESSAGE_UNITS
         .saturating_sub(message.units())
-        .saturating_sub(utf16_len(hint) + 2);
-    message
-        .expandable_quote(&clip_units(
-            &agent_text(&format!("{title}\n\n{body}")),
-            room,
-        ))
-        .plain("\n\n")
-        .italic(hint);
-    message
+        .saturating_sub(hint_room);
+    let (body, cut) = body.clipped(room);
+    message.quote_formatted(&body);
+    if question {
+        let hint = if offers_choices && !cut {
+            CHOICE_HINT
+        } else {
+            "❓ Reply to this message to answer."
+        };
+        message.plain("\n\n").italic(hint);
+    }
+    Card {
+        message,
+        whole: !cut,
+    }
+}
+
+const CHOICE_HINT: &str = "❓ Tap a choice below, or reply to this message to answer.";
+
+/// `keyboard` without link buttons: sent when Telegram refuses a button URL.
+fn without_link_buttons(keyboard: &[Vec<InlineButton>]) -> Vec<Vec<InlineButton>> {
+    keyboard
+        .iter()
+        .map(|row| {
+            row.iter()
+                .filter(|button| button.url.is_none())
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+        .filter(|row| !row.is_empty())
+        .collect()
+}
+
+/// The fallbacks for a card Telegram refused (HTTP 400), in order: without
+/// link buttons when it names a button or URL, else without the agent
+/// text's formatting; then without both. A card is degraded, never lost.
+fn card_fallbacks(
+    error: &TelegramError,
+    message: &RichText,
+    keyboard: &[Vec<InlineButton>],
+) -> Vec<(RichText, Vec<Vec<InlineButton>>)> {
+    let TelegramError::Api {
+        code: 400,
+        description,
+    } = error
+    else {
+        return Vec::new();
+    };
+    let lower = description.to_ascii_lowercase();
+    let first = if lower.contains("button") || lower.contains("url") {
+        (message.clone(), without_link_buttons(keyboard))
+    } else {
+        (message.without_formatting(), keyboard.to_vec())
+    };
+    vec![
+        first,
+        (message.without_formatting(), without_link_buttons(keyboard)),
+    ]
+}
+
+impl Bot<'_> {
+    /// Where `vault`'s web app is.
+    pub(super) fn app_links(&self, vault: &str) -> AppLinks {
+        self.registry.poll().map_or_else(
+            |_| AppLinks::default(),
+            |config| AppLinks::for_vault(&config, vault),
+        )
+    }
+
+    /// Sends a card, degrading it when Telegram refuses it.
+    pub(super) fn send_card(
+        &self,
+        chat_id: i64,
+        message: &RichText,
+        keyboard: &[Vec<InlineButton>],
+        silent: bool,
+    ) -> Result<TelegramMessage, TelegramError> {
+        let mut outcome = self.client.send_rich(chat_id, message, keyboard, silent);
+        if let Err(error) = &outcome {
+            for (message, keyboard) in card_fallbacks(error, message, keyboard) {
+                outcome = self.client.send_rich(chat_id, &message, &keyboard, silent);
+                if !matches!(&outcome, Err(TelegramError::Api { code: 400, .. })) {
+                    break;
+                }
+            }
+        }
+        outcome
+    }
+
+    /// Replaces a message with a card, degrading it when Telegram refuses it.
+    pub(super) fn edit_card(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        message: &RichText,
+        keyboard: &[Vec<InlineButton>],
+    ) {
+        if let Err(error) = self
+            .client
+            .edit_message_rich(chat_id, message_id, message, keyboard)
+        {
+            for (message, keyboard) in card_fallbacks(&error, message, keyboard) {
+                let outcome = self
+                    .client
+                    .edit_message_rich(chat_id, message_id, &message, &keyboard);
+                if !matches!(&outcome, Err(TelegramError::Api { code: 400, .. })) {
+                    break;
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -856,50 +1063,132 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn messages_quote_the_sender_and_ask_for_replies_to_questions() {
-        let event = FeedEvent {
+    fn post(data: serde_json::Value) -> FeedEvent {
+        FeedEvent {
             position: 7,
             kind: "post.created".to_string(),
-            data: json!({
-                "id": "p1", "thread": "t1", "body": "Merge it?\n/undo now", "kind": "question",
-                "expects_reply": true, "priority": "high",
-                "sender": {"display": "gandalf-ec (claude-code@normandy)"},
-                "thread_title": "Release\n❗ eric · decision", "topic": "coordination",
-            }),
-        };
-        let message = hub_message("grimoire", &event);
-        let header = "❗ gandalf-ec (claude-code@normandy) · question · #coordination · grimoire";
+            data,
+        }
+    }
+
+    #[test]
+    fn cards_name_sender_thread_and_quote_the_body_as_markdown() {
+        let event = post(json!({
+            "id": "p1", "thread": "t1", "kind": "progress", "priority": "normal",
+            "body": "Validation **passed** on two backends.\n/undo now, ask @eric",
+            "sender": {"display": "gandalf (hub-sprite)", "grant": "hub-sprite", "session": "gandalf"},
+            "thread_title": "🚀 Task blob-store-validation", "topic": "coordination",
+        }));
+        let links = AppLinks::at("https://hub.example/mcp");
+        let card = hub_card("grimoire", &event, "", &links);
+        let header = "💬 hub-sprite gandalf · grimoire";
         assert_eq!(
-            message.text,
+            card.message.text,
             format!(
-                "{header}\nRelease ❗ eric · decision\n\nMerge it?\n/\u{200D}undo now\n\n❓ Reply to this message to answer."
+                "{header}\nThread: Task blob-store-validation\nValidation passed on two backends.\n/\u{200D}undo now, ask @\u{200D}eric"
             )
         );
-        let kinds: Vec<_> = message.entities.iter().map(|entity| entity.kind).collect();
-        assert_eq!(kinds, ["bold", "expandable_blockquote", "italic"]);
-        assert_eq!(message.entities[0].length, utf16_len(header));
-        assert_eq!(message.entities[1].offset, utf16_len(header) + 1);
+        assert!(card.whole);
+        let kinds: Vec<_> = card
+            .message
+            .entities
+            .iter()
+            .map(|entity| entity.kind)
+            .collect();
+        assert_eq!(kinds, ["bold", "italic", "expandable_blockquote", "bold"]);
+        assert_eq!(card.message.entities[0].length, utf16_len(header));
+        // No reply hint on a post that asks nothing.
+        assert!(!card.message.text.contains("Reply"));
+        assert_eq!(
+            links.post("grimoire", "p1").as_deref(),
+            Some("https://hub.example/mcp/app/grimoire/hub/post/p1")
+        );
         assert_eq!(post_ids(&event), Some(("t1".to_string(), "p1".to_string())));
 
-        let long = FeedEvent {
-            data: json!({"body": "é".repeat(5000), "sender": {"display": "a"}, "thread_title": "T"}),
-            ..event.clone()
-        };
-        let message = hub_message("grimoire", &long);
-        assert!(message.units() <= MAX_MESSAGE_UNITS);
-        assert!(message
-            .text
-            .ends_with("Reply to this message to post in the thread."));
+        // Without formatting, only the bot's chrome stays.
+        let plain = card.message.without_formatting();
+        let kinds: Vec<_> = plain.entities.iter().map(|entity| entity.kind).collect();
+        assert_eq!(kinds, ["bold", "italic", "expandable_blockquote"]);
+    }
 
+    #[test]
+    fn questions_keep_their_hint_and_long_bodies_are_cut_at_a_paragraph() {
+        let paragraph = "word ".repeat(150);
+        let body = format!("{paragraph}\n\n").repeat(10);
+        let event = post(json!({
+            "id": "p2", "thread": "t2", "body": body, "expects_reply": true,
+            "choices": ["Ship", "Wait"], "sender": {"grant": "a"}, "thread_title": "T",
+        }));
+        let card = hub_card("grimoire", &event, "", &AppLinks::default());
+        assert!(!card.whole);
+        assert!(card.message.units() <= MAX_MESSAGE_UNITS);
+        assert!(card
+            .message
+            .text
+            .contains("word\n\n… continues in the app\n\n❓ Reply to this message to answer."));
+
+        let short = post(json!({
+            "id": "p3", "thread": "t2", "body": "Ship it?", "expects_reply": true,
+            "choices": ["Ship"], "sender": {"grant": "a"}, "thread_title": "T",
+        }));
+        let card = hub_card("grimoire", &short, "", &AppLinks::default());
+        assert!(card.whole);
+        assert!(card.message.text.ends_with(CHOICE_HINT));
+    }
+
+    #[test]
+    fn open_links_need_an_https_public_url() {
+        assert_eq!(AppLinks::at("http://hub.example/mcp"), AppLinks::default());
+        assert_eq!(AppLinks::at("not a url"), AppLinks::default());
+        let links = AppLinks::at("https://hub.example/");
+        assert_eq!(
+            links.post("my vault", "p1").as_deref(),
+            Some("https://hub.example/app/my%20vault/hub/post/p1")
+        );
+        assert_eq!(AppLinks::default().post("grimoire", "p1"), None);
+    }
+
+    #[test]
+    fn refused_cards_fall_back_without_link_buttons_or_formatting() {
+        let mut message = RichText::new();
+        message.bold("header");
+        let keyboard = vec![
+            vec![InlineButton {
+                text: "Mute".to_string(),
+                callback_data: "x".to_string(),
+                url: None,
+            }],
+            vec![InlineButton::link(
+                "Open ↗",
+                "https://hub.example/".to_string(),
+            )],
+        ];
+        let button = TelegramError::Api {
+            code: 400,
+            description: "Bad Request: BUTTON_URL_INVALID".to_string(),
+        };
+        let fallbacks = card_fallbacks(&button, &message, &keyboard);
+        assert_eq!(fallbacks[0].1.len(), 1, "the Open button goes first");
+        assert_eq!(fallbacks[0].0, message);
+        let entities = TelegramError::Api {
+            code: 400,
+            description: "Bad Request: can't parse entities".to_string(),
+        };
+        let fallbacks = card_fallbacks(&entities, &message, &keyboard);
+        assert_eq!(fallbacks[0].1.len(), 2, "the buttons stay");
+        assert!(card_fallbacks(&TelegramError::RetryAfter(3), &message, &keyboard).is_empty());
+    }
+
+    #[test]
+    fn change_cards_list_paths() {
         let changes = FeedEvent {
             position: 8,
             kind: "subscription.matched".to_string(),
             data: json!({"changes": [{"path": "Projects/A.md", "change": "modified"}]}),
         };
-        let message = hub_message("grimoire", &changes);
+        let card = hub_card("grimoire", &changes, "", &AppLinks::default());
         assert_eq!(
-            message.text,
+            card.message.text,
             "📝 Changes in grimoire\n• modified Projects/A.md"
         );
         assert_eq!(post_ids(&changes), None);

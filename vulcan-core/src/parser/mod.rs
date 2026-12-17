@@ -8,8 +8,7 @@ mod tag_extractor;
 pub mod types;
 
 pub(crate) use link_classifier::is_attachment_extension;
-pub(crate) use options::fragment_parser_options;
-pub use options::parser_options;
+pub use options::{fragment_parser_options, parser_options};
 pub use types::{
     ChunkText, InlineNumeralsMode, LinkKind, MetaBindSourceKind, OriginContext, ParseDiagnostic,
     ParseDiagnosticKind, ParsedDocument, RawBlockRef, RawDataviewBlock, RawHeading,

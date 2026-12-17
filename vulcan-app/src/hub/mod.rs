@@ -13,6 +13,7 @@ pub mod channel;
 pub mod client;
 pub mod feed;
 pub mod index;
+pub mod markdown;
 #[cfg(feature = "web")]
 pub mod picomq;
 pub mod record;

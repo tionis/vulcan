@@ -23,6 +23,9 @@ struct FakeState {
     offsets: Vec<Option<i64>>,
     /// Replies to `getMe` and `getUpdates` with this status and body.
     failure: Option<(u16, Value)>,
+    /// Refuses messages with a link button, as Telegram does for a URL it
+    /// will not open.
+    refuse_link_buttons: bool,
 }
 
 #[derive(Clone, Default)]
@@ -153,6 +156,21 @@ fn respond(fake: &Fake, path: &str, body: &[u8]) -> (u16, Value, bool) {
         "getFile" => {
             let id = body["file_id"].as_str().unwrap_or_default().to_string();
             ok(json!({ "file_id": id, "file_path": format!("photos/{id}.jpg") }))
+        }
+        "sendMessage"
+            if state.refuse_link_buttons
+                && body["reply_markup"]["inline_keyboard"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|row| row.as_array().cloned().unwrap_or_default())
+                    .any(|button| button.get("url").is_some()) =>
+        {
+            (
+                400,
+                json!({ "ok": false, "error_code": 400, "description": "Bad Request: BUTTON_URL_INVALID" }),
+                false,
+            )
         }
         // Each sent message gets its own id, the first 99.
         "sendMessage" => {
@@ -1578,6 +1596,104 @@ fn hub_posts_reach_the_mapped_person_and_replies_become_posts() {
     assert_eq!(reply.sender.human.as_deref(), Some("eric"));
     // The person's own reply is not delivered back to them.
     assert_eq!(fake.calls("sendMessage").len(), 2);
+}
+
+#[test]
+fn cards_open_the_web_app_and_are_resent_without_a_refused_button() {
+    let fake = Fake::default();
+    let fixture = fixture(&serve(&fake), None, "unrestricted");
+    std::fs::write(
+        fixture.vault.join(".vulcan/config.toml"),
+        "[hub]\nenabled = true\n\n[hub.humans.eric]\ndelivery = [\"telegram\"]\n\n[hub.humans.bob]\n",
+    )
+    .unwrap();
+    fixture
+        .registry
+        .add_mcp_remote(
+            crate::mcp_remote::AddMcpRemoteRequest {
+                id: crate::mcp_remote::McpRemoteId::parse("notes-remote").unwrap(),
+                bind: "127.0.0.1:18765".to_string(),
+                public_url: "https://hub.example/mcp".to_string(),
+                authentication: crate::mcp_remote::McpRemoteAuthentication::IndieAuth {
+                    identity: "https://eric.example/".to_string(),
+                },
+                vaults: vec![crate::mcp_remote::McpRemoteVault {
+                    wiki_id: WikiId::parse("notes").unwrap(),
+                    ceiling_profile: "unrestricted".to_string(),
+                    default_profile: "readonly".to_string(),
+                }],
+                redirect_hosts: Vec::new(),
+            },
+            false,
+        )
+        .unwrap();
+    let mut user = fixture.config.users[0].clone();
+    user.hub_human = Some("eric".to_string());
+    fixture.registry.set_bot_user(user, false).unwrap();
+    let paths = VaultPaths::new(&fixture.vault);
+    let hub = || vulcan_app::hub::Hub::open(&paths, &load_vault_config(&paths).config.hub).unwrap();
+    let bob = vulcan_app::hub::HubCaller::human("bob");
+    let say = |body: &str| {
+        hub()
+            .post(
+                &bob,
+                &vulcan_app::hub::PostRequest {
+                    to: Some("human:eric".parse().unwrap()),
+                    title: Some("Deploy".to_string()),
+                    body: body.to_string(),
+                    ..vulcan_app::hub::PostRequest::default()
+                },
+                jiff::Timestamp::now(),
+            )
+            .unwrap()
+    };
+    let (stop, handle) = start(&fixture);
+    fake.wait_for("getUpdates", 2);
+    let first = say("See [the log](https://ci.example/run/1) and **ship** it.");
+    let sent = fake.wait_for("sendMessage", 1);
+    let text = sent[0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("Thread: Deploy\nSee the log (ci.example) and ship it."),
+        "{text}"
+    );
+    assert!(!text.contains("Reply to this message"), "{text}");
+    let entities = sent[0]["entities"].as_array().unwrap();
+    assert!(
+        entities
+            .iter()
+            .any(|entity| entity["type"] == "text_link"
+                && entity["url"] == "https://ci.example/run/1")
+    );
+    let open = sent[0]["reply_markup"]["inline_keyboard"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|row| row.as_array().cloned().unwrap_or_default())
+        .find(|button| button["text"] == "Open ↗")
+        .expect("an Open button");
+    assert_eq!(
+        open["url"],
+        format!(
+            "https://hub.example/mcp/app/notes/hub/post/{}",
+            first.post.id
+        )
+    );
+
+    // Refused for its button, the card comes again without it.
+    fake.0.lock().unwrap().refuse_link_buttons = true;
+    say("Second.");
+    let sent = fake.wait_for("sendMessage", 3);
+    assert!(sent[2]["text"].as_str().unwrap().contains("Second."));
+    let labels: Vec<_> = sent[2]["reply_markup"]["inline_keyboard"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|row| row.as_array().cloned().unwrap_or_default())
+        .map(|button| button["text"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(labels, ["🔕 Mute", "⏰ Remind me"]);
+    stop.cancel();
+    handle.join().unwrap().unwrap();
 }
 
 /// The callback data of a sent message's button whose label starts with

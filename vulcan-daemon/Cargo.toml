@@ -23,6 +23,7 @@ base64.workspace = true
 blake3.workspace = true
 getrandom.workspace = true
 notify.workspace = true
+pulldown-cmark.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
