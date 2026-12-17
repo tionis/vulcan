@@ -1,7 +1,7 @@
 ---
 name: publishing-and-export
 description: Build static sites, export or package vault content, and operate Outline collection setup, publication, pull, exact document bindings, or named subtree routes, SilverBullet or Git-backed wiki pull, push, or mirror routes, HedgeDoc note routes (HedgeSync `hedgedoc` bindings), and rpg-engine wiki pull and push routes (adopting and detaching pages). Use when the user asks about site builds, export profiles, EPUB/ZIP/SQLite/JSON/CSV output, Outline ZIP, collection or wiki discovery/creation, API publishing or pull, wiki synchronization, local/remote document identity, graph-based publication scope, publishing a subset of a mixed-audience vault (players vs GM, explicit content), publication gates and redacted links, reconciliation conflicts, render diagnostics, publish filters, content transforms, or route/link policy.
-version: 8
+version: 9
 tools:
   - site
   - export
@@ -33,6 +33,7 @@ static output target or a configured Outline publication, import, or named route
 - Use `vulcan export ...` for one-off artifacts such as Markdown, JSON, CSV, graph, EPUB, ZIP, SQLite, search index, or frontend bundle outputs.
 - Use export profiles for repeatable export settings.
 - Use `vulcan site build --profile <name>` for static sites and `vulcan site doctor` for publish diagnostics.
+- Site pages render over the profile's published notes only: embeds and wikilinks of excluded notes do not resolve, and Dataview, Tasks, and Bases results leave them out. DataviewJS is not scoped yet, so for a profile that excludes private notes keep `dataview_js = "off"`.
 - Omitting a query exports the full vault. Use a query for one selection rule or `--selection-json` for an additive plan that unions query clauses and bounded or recursive graph traversals. Review global exclusions and permission boundaries because they also stop graph traversal.
 - EPUB exports render Dataview blocks, DataviewJS blocks, and embedded `.base` views with the selected `--permissions` profile. A view from an unreadable `.base` file renders as a `Bases error:` panel, and lists cover only readable notes. Do not rerun with a broader profile just to fill those panels.
 - When the selected notes live below a folder that should not appear in Outline (for example `Worlds/Chronicles/`), set the profile's `local_roots` so that folder maps to the collection root; otherwise every ancestor folder becomes a wrapper document and existing top-level documents would be moved under it. Check the dry run's `update_and_move` count before a first push to an existing collection.

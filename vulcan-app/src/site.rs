@@ -38,6 +38,7 @@ use vulcan_core::query::{execute_query_report, QueryAst, QueryReport};
 use vulcan_core::{ensure_vulcan_dir, export_graph, parse_document, VaultPaths};
 
 mod assets;
+mod guard;
 mod types;
 
 use assets::{DEFAULT_THEME_CSS, DEFAULT_THEME_JS};
@@ -1770,7 +1771,13 @@ where
 
     let total = notes_to_render.len();
     report_site_build_progress(progress, SiteBuildPhase::RenderingNotes, 0, total, None);
-    let html_renderer = (!notes_to_render.is_empty()).then(|| VaultHtmlRenderer::load(paths));
+    // Pages render over the published notes only, so embeds, links, and
+    // queries cannot reach the notes the profile leaves out.
+    let site_guard = guard::SitePublishedGuard::new(&shared.published_paths);
+    let html_renderer = (!notes_to_render.is_empty()).then(|| guard::SiteNoteRenderer {
+        html: VaultHtmlRenderer::load_with_guard(paths, Some(&site_guard)),
+        guard: &site_guard,
+    });
     let vault_config = (!notes_to_render.is_empty()).then(|| load_vault_config(paths).config);
     let mut rendered_notes = Vec::with_capacity(plan.notes.len());
     let mut next_state_notes = Vec::with_capacity(plan.notes.len());
@@ -1891,7 +1898,7 @@ fn render_site_plan_note(
     note: &SitePlanNote,
     source: &str,
     shared: &SiteRenderShared<'_>,
-    html_renderer: &VaultHtmlRenderer,
+    html_renderer: &guard::SiteNoteRenderer<'_>,
     vault_config: &vulcan_core::config::VaultConfig,
     link_state_hash: &str,
 ) -> Result<SiteBuildStateNote, AppError> {
@@ -1909,12 +1916,12 @@ fn render_site_plan_note(
         &shared.published_paths,
         plan.profile.link_policy,
     );
-    let rendered = html_renderer.render(
+    let rendered = html_renderer.html.render(
         adjusted.as_ref(),
         &HtmlRenderOptions {
             note_store: None,
             source_path: Some(&note.note.document_path),
-            guard: None,
+            guard: Some(html_renderer.guard),
             permission_profile: None,
             full_document: true,
             link_targets: Some(&shared.link_targets),
@@ -2314,6 +2321,14 @@ fn collect_note_embeds(
             }
             let (target_path, url_path) =
                 resolve_embed_target(&shared.route_map, &shared.asset_hrefs, link)?;
+            // An unpublished note's path stays out of the page.
+            let is_note = link
+                .resolved_target_extension
+                .as_deref()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("md"));
+            if is_note && !shared.published_paths.contains(&target_path) {
+                return None;
+            }
             Some(RenderedEmbed {
                 kind: link.link_kind.clone(),
                 source_path: source_path.to_string(),

@@ -53,7 +53,11 @@ Important rules:
 
 - The vault stays the source of truth. The output directory is disposable.
 - Profiles publish by omission. Excluded notes do not appear in HTML, search, graph assets, hover
-  previews, feeds, or copied assets.
+  previews, feeds, or copied assets. Pages render over the published notes only: an embed of an
+  excluded note does not resolve, a wikilink to one renders without an address, and Dataview,
+  Tasks, and Bases results leave it out. DataviewJS (`dataview_js = "static"`) does not have this
+  scope yet and can still list excluded notes, so keep it off for profiles that exclude private
+  notes.
 - `content_transforms`, link policy, and asset policy reuse the same publication model as export
   profiles. `link_policy` accepts `error`, `warn`, `drop_link`, and `render_plain_text`;
   `drop_link` removes unpublished embeds and renders normal links as text, while

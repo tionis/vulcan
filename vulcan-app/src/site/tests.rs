@@ -853,7 +853,7 @@ Alpha now stands on its own.
 }
 
 #[test]
-fn site_build_incrementally_rerenders_dataview_pages_for_non_published_vault_changes() {
+fn site_build_incrementally_rerenders_dataview_pages_when_a_queried_note_changes() {
     let temp_dir = TempDir::new().expect("temp dir should exist");
     let vault_root = temp_dir.path().join("vault");
     copy_fixture_vault("dataview", &vault_root);
@@ -862,7 +862,7 @@ fn site_build_incrementally_rerenders_dataview_pages_for_non_published_vault_cha
         r#"[site.profiles.public]
 title = "Dataview Demo"
 output_dir = ".vulcan/site/public"
-include_paths = ["Dashboard.md"]
+include_paths = ["Dashboard.md", "Projects/Beta.md"]
 search = false
 graph = false
 backlinks = false
@@ -917,7 +917,7 @@ priority:: 5
             .changed_files
             .iter()
             .any(|path| path == &dashboard_route),
-        "dashboard should rerender when a vault note changes its dataview result: {:?}",
+        "dashboard should rerender when a published note changes its dataview result: {:?}",
         second.changed_files
     );
 }
@@ -1346,6 +1346,70 @@ fn site_build_keeps_comments_out_of_excerpts_and_search() {
     let output_root = vault_root.join(".vulcan/site/default");
     assert!(tree_contains_text(&output_root, "Opening"));
     assert!(!tree_contains_text(&output_root, "confidential"));
+}
+
+#[test]
+fn site_build_keeps_excluded_notes_out_of_embeds_links_and_queries() {
+    for link_policy in ["warn", "drop_link"] {
+        let temp_dir = TempDir::new().expect("temp dir should exist");
+        let vault_root = temp_dir.path().join("vault");
+        fs::create_dir_all(vault_root.join("Private")).expect("private dir should exist");
+        fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir should exist");
+        fs::write(
+            vault_root.join(".vulcan/config.toml"),
+            format!(
+                "[site.profiles.public]\ntitle = \"Test\"\nexclude_folders = [\"Private/**\"]\n\
+                 link_policy = \"{link_policy}\"\n"
+            ),
+        )
+        .expect("config should write");
+        fs::write(
+            vault_root.join("Leak.md"),
+            concat!(
+                "# Leak\n\nLink: [[Private/Secret]] and [[Hidden Name]]\n\n",
+                "![[Private/Secret]]\n\n",
+                "```dataview\nLIST FROM \"Private\"\n```\n\n",
+                "```dataview\nTABLE file.name FROM \"\"\n```\n",
+            ),
+        )
+        .expect("leak note should write");
+        fs::write(
+            vault_root.join("Private/Secret.md"),
+            "---\naliases: [Hidden Name]\n---\n# Top Secret Plans\n\nThe password is hunter2.\n",
+        )
+        .expect("secret note should write");
+        scan_fixture(&vault_root);
+        let paths = VaultPaths::new(&vault_root);
+
+        let report = build_site(
+            &paths,
+            &SiteBuildRequest {
+                profile: Some("public".to_string()),
+                output_dir: None,
+                clean: true,
+                dry_run: false,
+            },
+        )
+        .expect("site build should succeed");
+
+        let output_root = vault_root.join(".vulcan/site/public");
+        let page = read_site_text(&output_root, &note_output_path(&report, "Leak.md"));
+        assert!(page.contains("Leak"), "{link_policy}: {page}");
+        // The author's own link text may stay; the note's content, address,
+        // and path may not.
+        for leaked in [
+            "hunter2",
+            "Top Secret Plans",
+            "Secret.md",
+            "href=\"Private",
+            "/private/secret",
+        ] {
+            assert!(
+                !tree_contains_text(&output_root, leaked),
+                "{link_policy}: `{leaked}` leaked into the site: {page}"
+            );
+        }
+    }
 }
 
 #[test]
