@@ -41,6 +41,10 @@ selection = { exclusions = { query = "from notes where tags contains draft" } }
 properties = { hide = ["review"] }
 ```
 
+`properties.show` and `properties.hide` only decide what a note's page displays: the note's
+frontmatter, property listings and search still carry hidden keys, so keep a value from a reader
+with a permission profile instead.
+
 Example:
 
 ```toml

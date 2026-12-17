@@ -374,12 +374,18 @@ skill and the static-sites guide are rewritten with the slice that changes the C
    explorer and search scoped, implicit `all`, vault-path URLs. Grimoire's app shows `wiki/`.
    `[sites.*]` coexists with `[site.profiles.*]` until slice 8. As built: `config.local.toml`
    counts as device configuration (it may set only `[sites] default` and a defined site's
-   `publish`); an invalid site definition (home or root escaping, a bad selection, a reserved
-   name such as `all` or `default`) is dropped with a diagnostic, and a `default` naming no site
-   falls back to `all`; a site's `selection` may have exclusions without clauses (it then starts
-   from every note), and seeds or excluded notes the reader cannot see are skipped; a configured
-   `home` the reader cannot open falls through to the lookup; live events report a changed note
-   that was or is a page; `active_attachments` (§2.5) is parsed with the other unused keys.
+   `publish`), and a device default naming no shared site is dropped so the shared default
+   stays; an invalid site definition (home or root escaping, a bad selection, a reserved name
+   such as `all` or `default`) is dropped with a diagnostic, and a `default` naming no site falls
+   back to `all`; roots and homes are compared in NFC, a leading `./` is dropped and a configured
+   home matches regardless of case; a site's `selection` may have exclusions without clauses (it
+   then starts from every note); seeds or excluded notes hidden from the reader are skipped, but
+   one that names no single note fails the selection for everyone, and `vulcan doctor` reports
+   it with roots that hold no notes and homes that are no note; a configured `home` the reader
+   cannot open falls through to the lookup; `me` leaves out sites with no page for the reader;
+   live events carry pages, readable notes outside the site, and page-set changes;
+   `properties.hide` is display only; `active_attachments` (§2.5) is parsed with the other
+   unused keys.
 3. **Layout on today's API:** grid, explorer, outline from existing headings, title rule, table
    boxes, article header contract, frames, phone switch. Playwright from here on (screenshots at
    390/900/1400 px, light and dark, axe).

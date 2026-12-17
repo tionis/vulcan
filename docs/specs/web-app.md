@@ -114,9 +114,13 @@ arrives with co-editing (§6), whose sync protocol is bidirectional and binary.
   stream compares the index's documents and hashes each second, so it works on a standalone
   listener as on the daemon, whoever changed the file. Paths outside the caller's read paths
   are left out, and a change only to those sends nothing. With `&site=<name>` (the vault's
-  default site when absent; an unknown site is 404) a changed note is reported only when it was
-  or is one of the site's pages, so a note leaving the site is seen to go; attachments are
-  reported as before.
+  default site when absent; an unknown site is 404) `paths` holds changed notes that were or are
+  pages (so a note leaving the site is seen to go) and other readable files; changed readable
+  notes that are not pages come in `outside` (a page may embed one, or the app may have it open);
+  and `site: {joined, left}` names the notes that joined or left the pages, whatever moved them
+  (an edit to another note, a changed selection, a changed profile). The site's definition is
+  read again on every poll; when the site is gone or its pages cannot be worked out, the stream
+  sends `closed` (`site_changed`) and the client reads again.
 - `hub.event`: a hub feed event, as in the push feed (`GET feed`), for the signed-in person;
   its event id is the hub position.
 - `hub.unread`: `{unread}`, first when the stream opens and then when it changes.
@@ -206,21 +210,33 @@ Milestone 1:
   default_site, sites}], sign_in, version}`. A vault whose person has a profile beyond the
   ceiling is listed with an `error` instead. A single-vault listener's vault has the id
   `default`; a named remote's are its wiki ids. `sites` lists the vault's sites, `all` first,
-  each `{name, title, root, home, properties: {show, hide}}` (`home` among the notes the reader
-  may read, `null` when the root has none); `default_site` is the one the app opens
-  (`[sites] default`, a device's `site = "…"`, else `all`).
+  each `{name, title, root, home, properties: {show, hide}}` (`home` among the site's pages for
+  this reader, `null` when there is none); a site with no page this reader may read is left
+  out, so a reader does not learn of a site it cannot see into, and one whose pages cannot be
+  worked out is listed without a home. `default_site` is the one the app opens
+  (`[sites] default`, a device's `site = "…"`, else `all`); the `home` that `notes` returns
+  wins over this one once loaded.
+
+Every read goes through the reader's **universe**: the notes the profile's read rules admit,
+with `tag:` rules checked against the index and, for a profile with a policy hook, the notes the
+hook lets it read (one hook call per note per listing, so such profiles are slower). Listings,
+links, backlinks and the graph are judged by membership in it, so they agree with single-note
+reads.
 
 Every wiki read below takes `site=<name>` (the vault's default site when absent; an unknown site
-is 404, a selection that fails 500 `site_selection_failed`) and the server enforces it
-([wiki-shell.md](wiki-shell.md) §2.2, §10): listings (`notes`, `search`, `graph`, `tags`,
-`properties`) cover the site's **pages**, the notes the reader may read under the site's root
-that its `selection` picks, and their counts are over the pages. Single-note reads (`note`,
-`preview`, `history`, `files`) stay bounded by the profile alone, so a page's links, embeds,
+is 404) and the server enforces it ([wiki-shell.md](wiki-shell.md) §2.2, §10): listings (`notes`,
+`search`, `graph`, `tags`, `properties`) cover the site's **pages**, the notes of the universe
+under the site's root that its `selection` picks (a graph clause never passes through a note
+outside the universe), and their counts are over the pages. When the pages cannot be worked out,
+a listing is 500 `site_selection_failed` with a generic message (the detail can name notes the
+reader cannot read; the host logs it and `vulcan doctor` reports it). Single-note reads (`note`,
+`preview`, `history`, `files`) stay bounded by the universe alone, so a page's links, embeds,
 backlinks and queries reach everything the reader may read; `note` and `preview` say
-`outside: true` for a readable note that is not a page, and the app shows it with a banner
-("Outside *Grimoire*: open in All notes") while the explorer stays on the site. Pages are cached
-per site, profile and store clock where the listener keeps a session for the vault, else
-computed per request.
+`outside: true` for a readable note that is not a page (`null` when the pages cannot be worked
+out), and the app shows it with a banner ("Outside *Grimoire*: open in All notes", a link that
+names `site=all`) while the explorer stays on the site. Universes and pages are cached per vault,
+profile, site and store clock by a listener for every vault it serves (never for a profile with
+a policy hook), else computed per request.
 
 - `GET app/api/<vault>/notes`: the site's readable pages' paths, filenames and aliases, with
   `site: {name, title, root, home, properties}`; the folder tree (starting at the site's root,

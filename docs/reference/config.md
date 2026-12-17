@@ -1915,7 +1915,7 @@ Named reader-facing sites of the vault: the folder and notes each shows, its hom
   Preferred command: `vulcan config set`
   Example: `vulcan config set sites.wiki '{ root = "wiki", home = "Home", title = "Grimoire" }'`
 - `sites.<name>.properties.hide` — type: `array`; target: `shared`; default: `[0 items]`
-  Properties a note's page never shows.
+  Properties a note's page does not show. Display only, not access control: the note's frontmatter, property listings and search still carry them; hide a value from a reader with a permission profile.
   Preferred command: `vulcan config set`
   Example: `vulcan config set sites.wiki '{ root = "wiki", home = "Home", title = "Grimoire" }'`
 - `sites.<name>.properties.show` — type: `array`; target: `shared`; default: `[0 items]`

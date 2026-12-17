@@ -2475,7 +2475,7 @@ fn sites_path_description(path: &str) -> Option<&'static str> {
         "sites.<name>.permissions" => "The permission profile that caps static builds and anonymous readers of the site. Parsed and checked, but not used by the live app yet: signed-in readers read through their own profile.",
         "sites.<name>.dataview_js" => "DataviewJS in the site's pages: `off`, `static`, or `on`. Parsed and checked, not used yet (static mode).",
         "sites.<name>.properties.show" => "Properties a note's page shows, in this order; empty shows all but `hide`.",
-        "sites.<name>.properties.hide" => "Properties a note's page never shows.",
+        "sites.<name>.properties.hide" => "Properties a note's page does not show. Display only, not access control: the note's frontmatter, property listings and search still carry them; hide a value from a reader with a permission profile.",
         "sites.<name>.css" => "Extra stylesheets for the site, vault-relative. Parsed and checked, not used yet (static mode).",
         "sites.<name>.outside_links" => "How static output shows links to notes that are not pages: `redact` (drop the title too) or `text`. The live app opens them under `all` instead. Not used yet.",
         "sites.<name>.remote_images" => "Load `http(s)` images in the site's notes. Parsed, not used yet.",
