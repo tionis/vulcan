@@ -399,6 +399,7 @@ where
         crate::mcp_sync_host::RegistrySyncHost::in_daemon(
             context.registry.clone(),
             Arc::clone(&supervisor),
+            (*state_store).clone(),
         ),
     ));
     let state = CompanionHttpState {
@@ -1377,6 +1378,24 @@ pub fn request_daemon_shutdown(
         thread::sleep(Duration::from_millis(50));
     }
     daemon_status(context)
+}
+
+/// One wiki's sync status now: from the running daemon, which knows its
+/// jobs' progress, else from the job ledger it left on disk.
+pub(crate) fn wiki_sync_status_now(
+    context: &DaemonProcessContext,
+    wiki_id: &crate::registry::WikiId,
+) -> Result<DaemonWikiSyncStatus, String> {
+    if let Some(record) = read_runtime_record(&context.runtime_path()).ok().flatten() {
+        if let Ok(status) = live_wiki_sync_status(context, &record, wiki_id.as_str()) {
+            return Ok(status);
+        }
+    }
+    let state_store = context.sync_state_store();
+    let ledger = SyncSupervisor::inspect_at(state_store.root().join("daemon/jobs.json"))
+        .map_err(|error| error.to_string())?;
+    wiki_sync_status(&context.registry, &ledger, &state_store, wiki_id)
+        .map_err(|error| error.to_string())
 }
 
 /// Reads one wiki's sync status, including live job progress, from the

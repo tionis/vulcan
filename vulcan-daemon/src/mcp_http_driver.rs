@@ -1871,6 +1871,86 @@ data: {"paths":[{"path":"Public/Open.md","change":"modified"}],"generation":1}"#
         assert!(body.contains("event: closed"), "{body}");
     }
 
+    #[cfg(feature = "oauth")]
+    #[test]
+    fn the_live_stream_reports_the_vaults_sync_state_as_it_changes() {
+        use crate::web_app_api::{handle_web_app_live_with, LiveTiming};
+        use vulcan_sync::{SyncState, SyncStatus};
+        let temporary = tempfile::tempdir().unwrap();
+        let listener = operator_listener(temporary.path());
+        let vault = temporary.path().join("vault");
+        reader_vault(&vault, "public");
+        let driver = McpHttpDriver {
+            inner: &listener,
+            hosted: None,
+            core_factory: factory,
+            indieauth_exchange: web_exchange,
+        };
+        let cookie = web_session(&driver);
+        let request = McpHttpRequest {
+            cancellation: vulcan_app::execution::ExecutionCancellationToken::default(),
+            method: "GET".into(),
+            path: "/mcp/app/live".into(),
+            query: "vault=personal".into(),
+            headers: BTreeMap::from([("cookie".into(), format!("vulcan_web_session={cookie}"))]),
+            body: Vec::new(),
+        };
+        // Idle, idle, fetching, failed, failed: three changes.
+        let script = [
+            SyncState::Clean,
+            SyncState::Clean,
+            SyncState::Fetching,
+            SyncState::Error,
+            SyncState::Error,
+        ];
+        let polls = std::cell::Cell::new(0);
+        let sync = |root: &std::path::Path| {
+            assert_eq!(root, vault.as_path());
+            let state = script[polls.get().min(script.len() - 1)];
+            polls.set(polls.get() + 1);
+            Some(SyncStatus {
+                state,
+                backend: "git".into(),
+                vault: root.to_path_buf(),
+                local_revision: None,
+                remote_revision: None,
+                accepted_revision: None,
+                unresolved_conflicts: 0,
+                detail: Some("push to origin failed".into()),
+            })
+        };
+        let (mut connection, capture) = McpHttpConnection::for_test();
+        handle_web_app_live_with(
+            &driver,
+            &request,
+            &mut connection,
+            LiveTiming {
+                poll: Duration::from_millis(1),
+                keepalive: Duration::from_secs(3600),
+            },
+            |tick| tick < 4,
+            &sync,
+        )
+        .unwrap();
+        let (status, _, body) = capture.response();
+        assert_eq!(status, 200, "{body}");
+        let events = body
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .filter(|data| data.contains("\"state\""))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            events,
+            [
+                r#"{"state":"idle","phase":"clean"}"#,
+                r#"{"state":"syncing","phase":"fetching"}"#,
+                r#"{"state":"error","phase":"error"}"#,
+            ],
+            "the `public` profile has no Git access, so no detail: {body}"
+        );
+        assert_eq!(body.matches("event: sync.status").count(), 3, "{body}");
+    }
+
     /// A GET of the web app's API, `<endpoint>/app/api/<path>`, with the
     /// web session `cookie` when one is given.
     #[cfg(feature = "oauth")]

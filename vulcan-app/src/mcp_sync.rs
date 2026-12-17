@@ -145,6 +145,12 @@ pub trait McpSyncHost: Send + Sync {
     }
     /// Clears the registration's pause and starts a synchronization.
     fn resume(&self, vault_root: &Path) -> Result<Value, String>;
+    /// The registered vault's sync state now, as `vulcan sync status`
+    /// reports it; `None` when Vulcan does not synchronize the vault or
+    /// cannot tell.
+    fn status(&self, _vault_root: &Path) -> Option<vulcan_sync::SyncStatus> {
+        None
+    }
 }
 
 static SYNC_HOST: RwLock<Option<Arc<dyn McpSyncHost>>> = RwLock::new(None);
@@ -193,6 +199,14 @@ fn sync_host() -> Result<Arc<dyn McpSyncHost>, McpMethodError> {
                 "this MCP server cannot start synchronization; run `vulcan sync refresh` instead",
             )
         })
+}
+
+/// The sync state of the vault at `vault_root` from this process's sync
+/// host, for the web app's live stream; `None` without a host, or when the
+/// vault is not synchronized.
+#[must_use]
+pub fn vault_sync_status(vault_root: &Path) -> Option<vulcan_sync::SyncStatus> {
+    sync_host().ok()?.status(vault_root)
 }
 
 pub fn sync_refresh(

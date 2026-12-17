@@ -5,6 +5,7 @@
   import { loadSession, openVault, session, vault } from "./lib/store.svelte";
   import { applyTheme, nextTheme, storedTheme, type Theme } from "./lib/theme";
   import { ancestors, buildTree, homeNote } from "./lib/tree";
+  import { syncLabel } from "./lib/live";
   import Tree from "./components/Tree.svelte";
   import NoteView from "./views/NoteView.svelte";
   import SearchView from "./views/SearchView.svelte";
@@ -83,6 +84,7 @@
   }
 
   const themeLabel = $derived(theme === "system" ? "Auto" : theme === "light" ? "Light" : "Dark");
+  const sync = $derived(vault.sync ? { state: vault.sync.state, ...syncLabel(vault.sync) } : null);
   const liveLabel = $derived(
     vault.live === "open" ? "Live" : vault.live === "connecting" ? "Connecting…" : "Offline",
   );
@@ -149,6 +151,9 @@
           Hub{#if vault.unread}<span class="badge" aria-label="{vault.unread} unread">{vault.unread}</span>{/if}
         </a>
       </nav>
+      {#if sync}
+        <span class="sync {sync.state}" title={sync.title}>{sync.text}</span>
+      {/if}
       <span class="live {vault.live}" title="Updates as the vault and the hub change">{liveLabel}</span>
       <button
         type="button"
@@ -282,6 +287,16 @@
   .live.closed::before {
     color: var(--danger);
   }
+  .sync {
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+  .sync.error {
+    color: var(--danger);
+  }
+  .sync.paused {
+    color: var(--accent);
+  }
   .theme {
     font-size: 0.8rem;
   }
@@ -330,7 +345,8 @@
       display: inline-block;
     }
     .who,
-    .live {
+    .live,
+    .sync {
       display: none;
     }
     main {

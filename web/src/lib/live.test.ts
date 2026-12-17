@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { changeEffect, patchNotes, touches } from "./live";
+import { changeEffect, patchNotes, syncLabel, touches } from "./live";
 
 const note = (path: string) => ({ path, filename: path, aliases: [] });
 
@@ -43,5 +43,17 @@ describe("vault changes", () => {
     expect(touches(modified("c.md"), "a.md", ["b.md"])).toBe(false);
     const added = changeEffect({ generation: 2, paths: [{ path: "c.md", change: "added" }] });
     expect(touches(added, "a.md", [])).toBe(true);
+  });
+});
+
+describe("sync status", () => {
+  it("reads as a word, with the engine's phase and detail on hover", () => {
+    expect(syncLabel({ state: "idle", phase: "clean" })).toEqual({ text: "Synced", title: "clean" });
+    expect(syncLabel({ state: "syncing", phase: "capture_pending" }).title).toBe("capture pending");
+    expect(syncLabel({ state: "error", phase: "offline", detail: "no route to host" })).toEqual({
+      text: "Sync failed",
+      title: "offline: no route to host",
+    });
+    expect(syncLabel({ state: "paused", phase: "paused" }).text).toBe("Sync paused");
   });
 });

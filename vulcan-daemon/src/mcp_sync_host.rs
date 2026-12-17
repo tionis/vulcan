@@ -13,6 +13,7 @@ use crate::process::{request_queued_sync, DaemonProcessContext, QueuedSyncError}
 use crate::registry::{UpdateWikiRequest, WikiRegistration, WikiRegistry};
 use crate::supervisor::SyncSupervisor;
 use crate::sync::{sync_registered_wiki_observed, sync_registered_wikis, RegisteredSyncSelection};
+use vulcan_app::sync_state::SyncStateStore;
 
 /// Idempotency scope of jobs MCP tools queue.
 const MCP_SCOPE: &str = "mcp";
@@ -26,17 +27,21 @@ pub struct RegistrySyncHost {
 }
 
 enum Target {
-    Supervisor(Arc<SyncSupervisor>),
+    Supervisor(Arc<SyncSupervisor>, SyncStateStore),
     Process(DaemonProcessContext),
 }
 
 impl RegistrySyncHost {
     /// The host for MCP sessions served inside the daemon.
     #[must_use]
-    pub fn in_daemon(registry: WikiRegistry, supervisor: Arc<SyncSupervisor>) -> Self {
+    pub fn in_daemon(
+        registry: WikiRegistry,
+        supervisor: Arc<SyncSupervisor>,
+        state_store: SyncStateStore,
+    ) -> Self {
         Self {
             registry,
-            target: Target::Supervisor(supervisor),
+            target: Target::Supervisor(supervisor, state_store),
         }
     }
 
@@ -57,7 +62,7 @@ impl RegistrySyncHost {
         let registration = self.registration(vault_root)?;
         let key = ulid::Ulid::new().to_string();
         match &self.target {
-            Target::Supervisor(supervisor) => {
+            Target::Supervisor(supervisor, _) => {
                 let report = supervisor
                     .enqueue_idempotent(
                         MCP_SCOPE,
@@ -153,6 +158,23 @@ impl McpSyncHost for RegistrySyncHost {
         hooks: &mut McpSyncHooks<'_>,
     ) -> Result<Value, String> {
         self.sync(vault_root, Some(hooks))
+    }
+
+    fn status(&self, vault_root: &Path) -> Option<vulcan_sync::SyncStatus> {
+        let registration = self.registration(vault_root).ok()?;
+        let report = match &self.target {
+            Target::Supervisor(supervisor, state_store) => crate::status::wiki_sync_status(
+                &self.registry,
+                supervisor,
+                state_store,
+                &registration.id,
+            )
+            .ok()?,
+            Target::Process(context) => {
+                crate::process::wiki_sync_status_now(context, &registration.id).ok()?
+            }
+        };
+        (report.status.backend != "none").then_some(report.status)
     }
 
     fn resume(&self, vault_root: &Path) -> Result<Value, String> {
@@ -263,12 +285,26 @@ mod tests {
                 false,
             )
             .unwrap();
-        let host = RegistrySyncHost::in_daemon(registry.clone(), Arc::clone(&supervisor));
+        let host = RegistrySyncHost::in_daemon(
+            registry.clone(),
+            Arc::clone(&supervisor),
+            SyncStateStore::at(temporary.path().join("state")),
+        );
+        assert_eq!(
+            host.status(&vault).map(|status| status.state),
+            Some(vulcan_sync::SyncState::Paused)
+        );
+        assert_eq!(host.status(&temporary.path().join("elsewhere")), None);
 
         let report = host.resume(&vault).unwrap();
         assert_eq!(report["resumed"], true, "{report}");
         assert_eq!(report["sync"]["queued"], true, "{report}");
         assert!(!registry.find_by_path(&vault).unwrap().sync_paused);
+        // The queued job is what the vault is doing now.
+        assert_eq!(
+            host.status(&vault).map(|status| status.state),
+            Some(vulcan_sync::SyncState::CapturePending)
+        );
         assert!(host.sync_now(&temporary.path().join("elsewhere")).is_err());
     }
 }

@@ -309,17 +309,41 @@ fn reader_key(reader: &Reader) -> Option<(Option<&str>, Option<&str>)> {
 }
 
 /// `GET <endpoint>/app/live?vault=<id>`: the live stream of `vault.changed`,
-/// `hub.event` and `hub.unread` events (`docs/specs/web-app.md` §5). It
-/// ends when the reader's session or profile changes, or when
-/// `keep_going(tick)` says so (tests).
+/// `hub.event`, `hub.unread` and `sync.status` events
+/// (`docs/specs/web-app.md` §5). It ends when the reader's session or
+/// profile changes, or when `keep_going(tick)` says so (tests).
 pub fn handle_web_app_live<C: McpRequestCore>(
     context: &McpHttpDriver<'_, C>,
     request: &McpHttpRequest,
     stream: &mut McpHttpConnection,
     timing: LiveTiming,
-    mut keep_going: impl FnMut(u32) -> bool,
+    keep_going: impl FnMut(u32) -> bool,
 ) -> std::io::Result<()> {
-    use vulcan_app::web_api::live::{HubWatch, VaultWatch};
+    handle_web_app_live_with(
+        context,
+        request,
+        stream,
+        timing,
+        keep_going,
+        &vulcan_app::mcp_sync::vault_sync_status,
+    )
+}
+
+/// Where a live stream learns a vault's sync state: this process's sync
+/// host, or a stand-in in tests.
+pub(crate) type SyncSource<'a> = &'a dyn Fn(&std::path::Path) -> Option<vulcan_sync::SyncStatus>;
+
+/// [`handle_web_app_live`] reading sync state from `sync`.
+pub(crate) fn handle_web_app_live_with<C: McpRequestCore>(
+    context: &McpHttpDriver<'_, C>,
+    request: &McpHttpRequest,
+    stream: &mut McpHttpConnection,
+    timing: LiveTiming,
+    mut keep_going: impl FnMut(u32) -> bool,
+    sync: SyncSource<'_>,
+) -> std::io::Result<()> {
+    use vulcan_app::web_api::live::{HubWatch, LiveSyncStatus, SyncWatch, VaultWatch};
+    use vulcan_core::PermissionGuard as _;
 
     let LiveReader {
         vault,
@@ -358,6 +382,9 @@ pub fn handle_web_app_live<C: McpRequestCore>(
         None => None,
     };
     let mut hub_watch = hub_watch.map(|caller| HubWatch::new(caller, resumed));
+    // A bearer connection follows the vault's files only.
+    let mut sync_watch = human.is_some().then(SyncWatch::default);
+    let detailed = guard.check_git().is_ok();
     stream.start_event_stream()?;
     if resumed.is_some() {
         // Vault changes are not kept between connections: whatever the
@@ -381,6 +408,14 @@ pub fn handle_web_app_live<C: McpRequestCore>(
                     }
                 }
                 Err(error) => return write_live_closed(stream, &error.to_string()),
+            }
+        }
+        if let Some(watch) = sync_watch.as_mut() {
+            let current =
+                sync(vault.paths.vault_root()).map(|status| LiveSyncStatus::new(&status, detailed));
+            if let Some(status) = watch.poll(current) {
+                write_live_event(stream, None, "sync.status", &status)?;
+                sent = true;
             }
         }
         match vault_watch.poll(&vault.paths, Some(&guard)) {

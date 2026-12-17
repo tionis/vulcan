@@ -1,7 +1,8 @@
 //! What the web app's live stream (`docs/specs/web-app.md` §5) reports:
-//! vault changes as the index takes them in, and a person's hub activity.
+//! vault changes as the index takes them in, a person's hub activity, and
+//! the vault's sync state.
 //!
-//! Both are polled, so they work wherever the API does (a daemon or a
+//! All are polled, so they work wherever the API does (a daemon or a
 //! standalone listener) and need no producer to cooperate. The vault side
 //! compares a cheap fingerprint of the index each time and diffs the
 //! document list only when it moved; the hub side follows the person's push
@@ -182,6 +183,67 @@ impl HubWatch {
     }
 }
 
+/// A `sync.status` event's data: the vault's sync state as the app shows
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LiveSyncStatus {
+    /// `idle`, `syncing`, `error` or `paused`.
+    pub state: &'static str,
+    /// The sync engine's own state (`fetching`, `conflicted`, …).
+    pub phase: vulcan_sync::SyncState,
+    /// What the engine says about it; only for readers with Git access,
+    /// since it can name remotes and errors.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl LiveSyncStatus {
+    /// The app's view of `status`, with its detail when `detailed`.
+    #[must_use]
+    pub fn new(status: &vulcan_sync::SyncStatus, detailed: bool) -> Self {
+        use vulcan_sync::SyncState;
+        let state = match status.state {
+            SyncState::Clean => "idle",
+            SyncState::Paused => "paused",
+            SyncState::Conflicted | SyncState::Offline | SyncState::Error => "error",
+            SyncState::Dirty
+            | SyncState::CapturePending
+            | SyncState::Capturing
+            | SyncState::CapturedUnpushed
+            | SyncState::Fetching
+            | SyncState::Fetched
+            | SyncState::Merging
+            | SyncState::Pushing
+            | SyncState::Applying => "syncing",
+        };
+        Self {
+            state,
+            phase: status.state,
+            detail: status.detail.clone().filter(|_| detailed),
+        }
+    }
+}
+
+/// Watches one vault's sync state, reporting it when it changes.
+#[derive(Debug, Default)]
+pub struct SyncWatch {
+    last: Option<LiveSyncStatus>,
+}
+
+impl SyncWatch {
+    /// `current` when it differs from what was last reported, the first
+    /// state included. A vault Vulcan does not synchronize (`None`) reports
+    /// nothing.
+    pub fn poll(&mut self, current: Option<LiveSyncStatus>) -> Option<LiveSyncStatus> {
+        let current = current?;
+        if self.last.as_ref() == Some(&current) {
+            return None;
+        }
+        self.last = Some(current.clone());
+        Some(current)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -286,5 +348,64 @@ mod tests {
         assert_eq!(update.events[0].kind, "post.created");
         assert!(update.events[0].data.to_string().contains("after"));
         assert_eq!(update.unread, Some(unread + 1));
+    }
+
+    fn status(state: vulcan_sync::SyncState, detail: Option<&str>) -> vulcan_sync::SyncStatus {
+        vulcan_sync::SyncStatus {
+            state,
+            backend: "git".into(),
+            vault: "/vault".into(),
+            local_revision: None,
+            remote_revision: None,
+            accepted_revision: None,
+            unresolved_conflicts: 0,
+            detail: detail.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn sync_states_read_as_idle_syncing_error_or_paused() {
+        use vulcan_sync::SyncState;
+        for (state, shown) in [
+            (SyncState::Clean, "idle"),
+            (SyncState::Fetching, "syncing"),
+            (SyncState::CapturePending, "syncing"),
+            (SyncState::Pushing, "syncing"),
+            (SyncState::Error, "error"),
+            (SyncState::Offline, "error"),
+            (SyncState::Conflicted, "error"),
+            (SyncState::Paused, "paused"),
+        ] {
+            assert_eq!(LiveSyncStatus::new(&status(state, None), true).state, shown);
+        }
+        let failed = status(SyncState::Error, Some("push to origin failed"));
+        assert_eq!(
+            LiveSyncStatus::new(&failed, true).detail.as_deref(),
+            Some("push to origin failed")
+        );
+        assert_eq!(LiveSyncStatus::new(&failed, false).detail, None);
+        assert_eq!(
+            serde_json::to_value(LiveSyncStatus::new(&failed, false)).unwrap(),
+            serde_json::json!({ "state": "error", "phase": "error" })
+        );
+    }
+
+    #[test]
+    fn a_sync_watch_reports_the_first_state_and_then_changes() {
+        use vulcan_sync::SyncState;
+        let live = |state| Some(LiveSyncStatus::new(&status(state, None), false));
+        let mut watch = SyncWatch::default();
+        assert_eq!(watch.poll(None), None, "not synchronized: nothing");
+        assert_eq!(watch.poll(live(SyncState::Clean)), live(SyncState::Clean));
+        assert_eq!(watch.poll(live(SyncState::Clean)), None);
+        assert_eq!(
+            watch.poll(live(SyncState::Fetching)),
+            live(SyncState::Fetching)
+        );
+        assert_eq!(
+            watch.poll(live(SyncState::Pushing)),
+            live(SyncState::Pushing)
+        );
+        assert_eq!(watch.poll(live(SyncState::Clean)), live(SyncState::Clean));
     }
 }

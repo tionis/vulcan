@@ -7,6 +7,7 @@ import {
   patchNotes,
   type ChangeEffect,
   type HubFeedEvent,
+  type SyncStatus,
   type VaultChanged,
 } from "./live";
 
@@ -37,6 +38,8 @@ export const vault = $state<{
   /** The hub's latest feed events, newest last. */
   hubEvents: HubFeedEvent[];
   live: LiveState;
+  /** The vault's sync state; `null` when it is not synchronized (or not yet known). */
+  sync: SyncStatus | null;
   /** Counts the changes the live stream reported; views watch it. */
   changes: number;
   /** The last change, or `null` after a reset (refetch everything shown). */
@@ -48,6 +51,7 @@ export const vault = $state<{
   unread: null,
   hubEvents: [],
   live: "closed",
+  sync: null,
   changes: 0,
   lastChange: null,
 });
@@ -66,6 +70,7 @@ export function openVault(id: string): void {
     unread: null,
     hubEvents: [],
     live: "closed",
+    sync: null,
     changes: 0,
     lastChange: null,
   });
@@ -111,6 +116,9 @@ function connect(id: string): void {
   });
   events.addEventListener("hub.event", (event) => {
     if (current()) vault.hubEvents = [...vault.hubEvents.slice(-199), parse<HubFeedEvent>(event)];
+  });
+  events.addEventListener("sync.status", (event) => {
+    if (current()) vault.sync = parse<SyncStatus>(event);
   });
   events.addEventListener("reset", () => {
     if (!current()) return;

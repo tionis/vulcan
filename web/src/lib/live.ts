@@ -19,6 +19,27 @@ export interface HubFeedEvent {
   data: unknown;
 }
 
+/** A `sync.status` event: the vault's sync state. */
+export interface SyncStatus {
+  state: "idle" | "syncing" | "error" | "paused";
+  /** The sync engine's own state, such as `fetching` or `conflicted`. */
+  phase: string;
+  /** What went wrong, for readers with Git access. */
+  detail?: string;
+}
+
+/** The shell's words for a sync state, and what hovering it says. */
+export function syncLabel(status: SyncStatus): { text: string; title: string } {
+  const text = {
+    idle: "Synced",
+    syncing: "Syncing…",
+    error: "Sync failed",
+    paused: "Sync paused",
+  }[status.state];
+  const phase = status.phase.replaceAll("_", " ");
+  return { text, title: status.detail ? `${phase}: ${status.detail}` : phase };
+}
+
 /** What a `vault.changed` event means for the app's caches. */
 export interface ChangeEffect {
   /** The note list gained or lost notes. */
