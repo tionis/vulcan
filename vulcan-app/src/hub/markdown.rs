@@ -67,12 +67,13 @@ pub fn safe_link(raw: &str, policy: &LinkPolicy<'_>) -> Option<SafeLink> {
     url.set_username("").ok()?;
     url.set_password(None).ok()?;
     let host = url.host_str()?.to_ascii_lowercase();
-    if let Some(own) = policy.own_origin {
-        if url.origin().ascii_serialization() == own.trim_end_matches('/') {
-            let app = policy.app_path?;
-            if !url.path().starts_with(app) {
-                return None;
-            }
+    if policy.own_origin.is_some_and(|own| is_own_host(&host, own)) {
+        // Whatever the scheme or port (a proxy or HSTS may upgrade `http`):
+        // only pages of the app, not its API.
+        let app = policy.app_path?;
+        let api = format!("{}/api/", app.trim_end_matches('/'));
+        if !url.path().starts_with(app) || url.path().starts_with(&api) {
+            return None;
         }
     }
     let punycode = host.split('.').any(|label| label.starts_with("xn--"));
@@ -83,11 +84,25 @@ pub fn safe_link(raw: &str, policy: &LinkPolicy<'_>) -> Option<SafeLink> {
     })
 }
 
+/// Whether `host` is the host of origin `own`, ignoring a trailing dot.
+fn is_own_host(host: &str, own: &str) -> bool {
+    let own = url::Url::parse(own)
+        .ok()
+        .and_then(|own| own.host_str().map(str::to_ascii_lowercase));
+    own.is_some_and(|own| host.trim_end_matches('.') == own.trim_end_matches('.'))
+}
+
 /// The note a `[[wikilink]]` names, without its heading or block part.
 #[must_use]
+/// A note path with an empty, `.` or `..` segment names none, so a
+/// wikilink can never climb out of the app's note route.
 pub fn wikilink_note(target: &str) -> Option<&str> {
     let note = target.split(['#', '|']).next().unwrap_or_default().trim();
-    (!note.is_empty()).then_some(note)
+    let climbs = note.split(['/', '\\']).any(|segment| {
+        let segment = segment.trim();
+        segment.is_empty() || segment == "." || segment == ".."
+    });
+    (!note.is_empty() && !climbs).then_some(note)
 }
 
 /// `path` percent-encoded segment by segment, for an app address.
@@ -138,7 +153,11 @@ pub fn body_html(
     // For each open link: what its end writes, if it was kept.
     let mut links: Vec<Option<String>> = Vec::new();
     let mut image: Option<(String, String)> = None;
-    for event in Parser::new_ext(source, vulcan_core::fragment_parser_options()) {
+    // No footnotes: their ids and `#` links would be chosen by the agent
+    // (and could take over a post's deep-link target).
+    let mut options = vulcan_core::fragment_parser_options();
+    options.remove(pulldown_cmark::Options::ENABLE_FOOTNOTES);
+    for event in Parser::new_ext(source, options) {
         if let Some((alt, destination)) = image.as_mut() {
             match event {
                 Event::End(TagEnd::Image) => {
@@ -249,6 +268,14 @@ mod tests {
             "Note.md",
             "https://hub.example/mcp/oauth/authorize",
             "https://hub.example/mcp/hub/logout",
+            // The own host by another scheme, port or a trailing dot.
+            "http://hub.example/mcp/oauth/authorize?client_id=x",
+            "https://hub.example./mcp/oauth/authorize?client_id=x",
+            "https://HUB.example:8443/mcp/hub/logout",
+            "https://hub.example/mcp/app/../oauth/authorize",
+            "https://hub.example/mcp/app/%2e%2e/oauth/authorize",
+            // The app's API is not a page.
+            "https://hub.example/mcp/app/api/files/x",
         ] {
             assert_eq!(safe_link(refused, &POLICY), None, "{refused}");
         }
@@ -282,6 +309,23 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("<table>"), "{html}");
+        for climbing in [
+            "../../../oauth/authorize",
+            "a/./b",
+            "a//b",
+            "./x",
+            "a\\..\\b",
+        ] {
+            assert_eq!(wikilink_note(climbing), None, "{climbing}");
+        }
+        let climbed = body_html("[[../../../oauth/authorize]]", &POLICY, &|note| {
+            Some(format!("grimoire/n/{}", encode_path(note)))
+        });
+        assert!(!climbed.contains("<a"), "{climbed}");
+        // Footnotes are plain text: no agent-chosen ids or `#` links.
+        let footnote = body_html("note[^post-01ABC]\n\n[^post-01ABC]: x", &POLICY, &|_| None);
+        assert!(!footnote.contains("id="), "{footnote}");
+        assert!(!footnote.contains("href"), "{footnote}");
         let plain = body_html("[[Alpha]]", &POLICY, &|_| None);
         assert!(!plain.contains("<a"), "{plain}");
         assert!(plain.contains("Alpha"), "{plain}");
