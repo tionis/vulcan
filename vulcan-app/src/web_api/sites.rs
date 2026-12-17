@@ -87,12 +87,14 @@ impl SiteScope {
 
     /// The filter listings use: the reader's read filter, narrowed to the
     /// site's pages; `None` when it restricts nothing.
+    /// `None` for `all`, whose listings the reader's universe bounds.
     #[must_use]
     pub fn listing_filter(&self, guard: &ProfilePermissionGuard) -> Option<PermissionFilter> {
-        match &self.pages {
-            Some(pages) => Some(guard.read_filter().with_readable_notes((**pages).clone())),
-            None => super::restricting(guard),
-        }
+        self.pages.as_ref().map(|pages| {
+            guard
+                .read_filter()
+                .with_readable_note_set(Arc::clone(pages))
+        })
     }
 
     /// The site as the app shows it, with its home among `notes` (the
@@ -123,12 +125,13 @@ fn site_summary<'a>(site: &ResolvedSite, notes: impl IntoIterator<Item = &'a str
 #[must_use]
 pub fn web_sites(paths: &VaultPaths, guard: &ProfilePermissionGuard) -> Value {
     let config = load_vault_config(paths).config;
-    let readable =
-        vulcan_core::list_note_identities_with_filter(paths, super::restricting(guard).as_ref())
-            .map_or_else(
-                |_| Vec::new(),
-                |notes| notes.into_iter().map(|note| note.path).collect::<Vec<_>>(),
-            );
+    let universe = super::universe::readable_notes(paths, guard).ok().flatten();
+    let filter = super::universe::universe_filter(guard, universe.as_ref());
+    let readable = vulcan_core::list_note_identities_with_filter(paths, filter.as_ref())
+        .map_or_else(
+            |_| Vec::new(),
+            |notes| notes.into_iter().map(|note| note.path).collect::<Vec<_>>(),
+        );
     let sites = list_sites(&config.sites)
         .iter()
         .map(|site| site_summary(site, readable.iter().map(String::as_str)))

@@ -1121,6 +1121,17 @@ impl PermissionFilter {
         self
     }
 
+    /// [`Self::with_readable_notes`] with a set the caller keeps, so a
+    /// cached set is shared instead of copied.
+    #[must_use]
+    pub fn with_readable_note_set(
+        mut self,
+        notes: Arc<std::collections::BTreeSet<String>>,
+    ) -> Self {
+        self.readable_notes = Some(notes);
+        self
+    }
+
     /// Whether Markdown paths are judged by a resolved note set.
     #[must_use]
     pub fn has_readable_notes(&self) -> bool {

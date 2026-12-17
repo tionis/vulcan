@@ -127,6 +127,7 @@ pub fn handle_web_api_retained(
         guard: &guard,
         address,
         scope: &scope,
+        universe: std::cell::OnceCell::new(),
     };
     match reader.route(route, &query) {
         Ok(body) => WebApiResponse::ok(body),
@@ -153,9 +154,33 @@ struct Reader<'a> {
     guard: &'a ProfilePermissionGuard,
     address: WebAppAddress<'a>,
     scope: &'a SiteScope,
+    /// The notes the reader may read, loaded on first use.
+    universe: std::cell::OnceCell<Option<std::sync::Arc<std::collections::BTreeSet<String>>>>,
 }
 
 impl Reader<'_> {
+    /// The filter every read of this reader goes through: the profile's,
+    /// with notes judged by the universe so `tag:` rules and policy hooks
+    /// hold for listings, links and backlinks; `None` when it restricts
+    /// nothing.
+    fn filter(&self) -> Result<Option<vulcan_core::PermissionFilter>, McpMethodError> {
+        if let Some(notes) = self.universe.get() {
+            return Ok(universe::universe_filter(self.guard, notes.as_ref()));
+        }
+        let notes = universe::readable_notes(self.paths, self.guard)
+            .map_err(|error| McpMethodError::tool(error.to_string()))?;
+        let notes = self.universe.get_or_init(|| notes);
+        Ok(universe::universe_filter(self.guard, notes.as_ref()))
+    }
+
+    /// The filter listings use: the site's pages, else the universe.
+    fn listing(&self) -> Result<Option<vulcan_core::PermissionFilter>, McpMethodError> {
+        match self.scope.listing_filter(self.guard) {
+            Some(filter) => Ok(Some(filter)),
+            None => self.filter(),
+        }
+    }
+
     fn route(&self, route: &str, query: &Query) -> Result<Value, Refusal> {
         let (paths, guard, scope) = (self.paths, self.guard, self.scope);
         let required = |key: &str| {
@@ -167,10 +192,10 @@ impl Reader<'_> {
                 ))
             })
         };
-        let listing = scope.listing_filter(guard);
+        let listing = self.listing()?;
         let failed = |error: vulcan_core::GraphQueryError| McpMethodError::tool(error.to_string());
         Ok(match route {
-            "notes" => notes(paths, guard, scope)?,
+            "notes" => notes(self)?,
             "note" => note(self, required("path")?)?,
             "preview" => preview(self, required("path")?, query.get("heading"))?,
             "search" => search(paths, guard, scope, query)?,
@@ -202,14 +227,10 @@ impl Reader<'_> {
 
 /// The site's pages the profile may read, for the folder tree and
 /// completion, with the site and its home.
-fn notes(
-    paths: &VaultPaths,
-    guard: &ProfilePermissionGuard,
-    scope: &SiteScope,
-) -> Result<Value, McpMethodError> {
-    let mut notes =
-        vulcan_core::list_note_identities_with_filter(paths, restricting(guard).as_ref())
-            .map_err(|error| McpMethodError::tool(error.to_string()))?;
+fn notes(reader: &Reader<'_>) -> Result<Value, McpMethodError> {
+    let (paths, scope) = (reader.paths, reader.scope);
+    let mut notes = vulcan_core::list_note_identities_with_filter(paths, reader.filter()?.as_ref())
+        .map_err(|error| McpMethodError::tool(error.to_string()))?;
     notes.retain(|note| scope.contains(&note.path));
     let site = scope.summary(notes.iter().map(|note| note.path.as_str()));
     Ok(json!({ "notes": notes, "site": site }))
@@ -225,7 +246,7 @@ fn note(reader: &Reader<'_>, path: &str) -> Result<Value, McpMethodError> {
         guard,
         &arguments::<McpNoteGetArgs>(json!({ "note": path, "no_frontmatter": true, "raw": true }))?,
     )?;
-    let filter = restricting(guard);
+    let filter = reader.filter()?;
     let links = vulcan_core::query_links_with_filter(paths, &source.path, filter.as_ref())
         .map_err(|error| McpMethodError::tool(error.to_string()))?;
     let backlinks = vulcan_core::query_backlinks_with_filter(paths, &source.path, filter.as_ref())
@@ -246,7 +267,7 @@ fn note(reader: &Reader<'_>, path: &str) -> Result<Value, McpMethodError> {
             note: source.path.clone(),
         },
     )?;
-    let targets = link_targets(paths, guard, address, &links)?;
+    let targets = link_targets(paths, guard, address, filter.as_ref(), &links)?;
     let rendered = VaultHtmlRenderer::load_with_guard(paths, Some(guard)).render(
         &source.content,
         &HtmlRenderOptions {
@@ -311,10 +332,10 @@ fn preview(
     let selection = vulcan_core::read_note(&visible, &parsed, &scope)
         .map_err(|error| McpMethodError::tool(error.to_string()))?;
     let (excerpt, truncated) = leading_blocks(&selection.content, PREVIEW_BUDGET);
-    let links =
-        vulcan_core::query_links_with_filter(paths, &source.path, restricting(guard).as_ref())
-            .map_err(|error| McpMethodError::tool(error.to_string()))?;
-    let targets = link_targets(paths, guard, address, &links)?;
+    let filter = reader.filter()?;
+    let links = vulcan_core::query_links_with_filter(paths, &source.path, filter.as_ref())
+        .map_err(|error| McpMethodError::tool(error.to_string()))?;
+    let targets = link_targets(paths, guard, address, filter.as_ref(), &links)?;
     let rendered = VaultHtmlRenderer::load_with_guard(paths, Some(guard)).render(
         &excerpt,
         &HtmlRenderOptions {
@@ -440,13 +461,13 @@ fn link_targets(
     paths: &VaultPaths,
     guard: &ProfilePermissionGuard,
     address: WebAppAddress<'_>,
+    filter: Option<&vulcan_core::PermissionFilter>,
     links: &vulcan_core::OutgoingLinksReport,
 ) -> Result<HtmlLinkTargets, McpMethodError> {
     let vault = format!("{}{}", address.base, encode_segment(address.vault));
-    let filter = restricting(guard);
     let folder_notes = vulcan_core::load_vault_config(paths).config.folder_notes;
     let mut note_hrefs = HashMap::new();
-    for identity in vulcan_core::list_note_identities_with_filter(paths, filter.as_ref())
+    for identity in vulcan_core::list_note_identities_with_filter(paths, filter)
         .map_err(|error| McpMethodError::tool(error.to_string()))?
     {
         let href = format!("{vault}/n/{}", encode_path(&identity.path));
@@ -454,7 +475,7 @@ fn link_targets(
             note_hrefs.insert(alias, href.clone());
         }
     }
-    let tag_hrefs = vulcan_core::list_tags_with_filter(paths, filter.as_ref())
+    let tag_hrefs = vulcan_core::list_tags_with_filter(paths, filter)
         .map_err(|error| McpMethodError::tool(error.to_string()))?
         .into_iter()
         .map(|tag| {
@@ -640,9 +661,8 @@ fn graph(reader: &Reader<'_>, query: &Query) -> Result<Value, McpMethodError> {
         ),
         None => None,
     };
-    let graph =
-        vulcan_core::export_graph_with_filter(paths, reader.scope.listing_filter(guard).as_ref())
-            .map_err(|error| McpMethodError::tool(error.to_string()))?;
+    let graph = vulcan_core::export_graph_with_filter(paths, reader.listing()?.as_ref())
+        .map_err(|error| McpMethodError::tool(error.to_string()))?;
     let reach = center
         .as_deref()
         .map(|center| neighbourhood(&graph.edges, center, depth));
@@ -772,12 +792,6 @@ fn arguments<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, McpMetho
     serde_json::from_value(value).map_err(|error| McpMethodError::invalid_params(error.to_string()))
 }
 
-/// The read filter a guard imposes, when it restricts anything.
-fn restricting(guard: &ProfilePermissionGuard) -> Option<vulcan_core::PermissionFilter> {
-    let filter = guard.read_filter();
-    (!filter.path_permission().is_unrestricted()).then_some(filter)
-}
-
 fn from_method_error(error: &McpMethodError) -> WebApiResponse {
     let (message, code) = match error {
         McpMethodError::JsonRpc { code, message, .. } => (
@@ -850,6 +864,7 @@ impl Query {
 
 pub mod live;
 pub mod sites;
+pub mod universe;
 
 #[cfg(test)]
 mod site_tests;

@@ -297,3 +297,216 @@ fn me_lists_the_sites_and_retained_renders_cache_their_pages() {
     let third = handle_web_api_retained(&paths, None, ADDRESS, &request, Some(&renders));
     assert!(paths_in(&third.body["notes"], "path").contains(&"wiki/New.md".to_string()));
 }
+
+/// A vault where a tag decides what some profiles read.
+fn tag_vault() -> (tempfile::TempDir, VaultPaths) {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("vault");
+    for (path, content) in [
+        (
+            "wiki/Home.md",
+            "# Home\n\nSee [[Secret]] and [[Guide]]. lantern\n",
+        ),
+        ("wiki/Guide.md", "# Guide\n\nlantern [[Home]]\n"),
+        (
+            "wiki/Secret.md",
+            "---\ntags: [secret]\nclassified: yes\n---\n# Secret\n\nlantern #hush [[Deep]]\n",
+        ),
+        (
+            "wiki/Deep.md",
+            "# Deep\n\nlantern, reached only through Secret\n",
+        ),
+    ] {
+        let file = root.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, content).unwrap();
+    }
+    fs::create_dir_all(root.join(".vulcan")).unwrap();
+    fs::write(
+        root.join(".vulcan/config.toml"),
+        r#"
+[sites.g]
+root = "wiki"
+selection = { clauses = [{ type = "graph", seeds = ["wiki/Home.md"] }] }
+
+[permissions.profiles.tagdeny]
+read = { allow = ["folder:**"], deny = ["tag:secret"] }
+
+[permissions.profiles.tagallow]
+read = { allow = ["tag:secret"] }
+
+[permissions.profiles.hooked]
+read = "all"
+policy_hook = ".vulcan/guard.js"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join(".vulcan/guard.js"),
+        "function policy_hook(input) { return input.resource === 'wiki/Guide.md' ? 'deny' : 'pass'; }",
+    )
+    .unwrap();
+    let paths = VaultPaths::new(&root);
+    scan_vault(&paths, ScanMode::Full).unwrap();
+    (temporary, paths)
+}
+
+/// Every place a listing could name a note, for `profile` through `site`.
+fn listed(paths: &VaultPaths, profile: &str, site: &str) -> Vec<(String, Vec<String>)> {
+    let query = format!("site={site}");
+    let names = |values: &Value| {
+        let mut names = values
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value["name"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    };
+    let tagged = get_as(paths, profile, "tags/hush", &query);
+    let values = get_as(
+        paths,
+        profile,
+        "properties",
+        &format!("{query}&key=classified"),
+    );
+    vec![
+        (
+            "notes".into(),
+            paths_in(
+                &get_as(paths, profile, "notes", &query).body["notes"],
+                "path",
+            ),
+        ),
+        (
+            "graph".into(),
+            paths_in(
+                &get_as(paths, profile, "graph", &query).body["nodes"],
+                "path",
+            ),
+        ),
+        (
+            "tags".into(),
+            names(&get_as(paths, profile, "tags", &query).body["tags"]),
+        ),
+        ("tags/hush".into(), paths_in(&tagged.body["notes"], "path")),
+        (
+            "properties".into(),
+            get_as(paths, profile, "properties", &query).body["properties"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|key| key["key"].as_str().unwrap().to_string())
+                .collect(),
+        ),
+        (
+            "classified".into(),
+            values.body["values"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|value| value["notes"].as_array().unwrap().clone())
+                .map(|note| note.as_str().unwrap().to_string())
+                .collect(),
+        ),
+    ]
+}
+
+#[test]
+fn tag_rules_hold_for_every_listing_of_the_whole_vault() {
+    let (_temporary, paths) = tag_vault();
+    let visible = ["wiki/Deep.md", "wiki/Guide.md", "wiki/Home.md"];
+    for (route, paths_listed) in listed(&paths, "tagdeny", "all") {
+        assert!(
+            !paths_listed.iter().any(|path| path == "wiki/Secret.md"
+                || path == "secret"
+                || path == "hush"
+                || path == "classified"),
+            "{route} lists what a tag hides: {paths_listed:?}"
+        );
+        if route == "notes" || route == "graph" {
+            assert_eq!(paths_listed, visible, "{route}");
+        }
+    }
+    // Links to the hidden note stay unresolved in the page that has them.
+    let home = get_as(&paths, "tagdeny", "note", "path=wiki/Home.md&site=all");
+    assert!(!home.body["html"]
+        .as_str()
+        .unwrap()
+        .contains("n/wiki/Secret.md"));
+    assert_eq!(
+        get_as(&paths, "tagdeny", "note", "path=wiki/Secret.md&site=all").status,
+        404
+    );
+
+    let listed = listed(&paths, "tagallow", "all");
+    let only = |route: &str| {
+        listed
+            .iter()
+            .find(|(name, _)| name == route)
+            .map(|(_, paths)| paths.clone())
+            .unwrap()
+    };
+    assert_eq!(only("notes"), ["wiki/Secret.md"]);
+    assert_eq!(only("graph"), ["wiki/Secret.md"]);
+    assert_eq!(only("tags"), ["hush", "secret"]);
+    assert_eq!(only("tags/hush"), ["wiki/Secret.md"]);
+    assert_eq!(only("classified"), ["wiki/Secret.md"]);
+}
+
+#[test]
+fn a_policy_hook_decides_listings_too() {
+    const CHILD: &str = "VULCAN_SITE_HOOK_TEST_ROOT";
+    let Some(home) = std::env::var_os(CHILD) else {
+        // Trust lives in the user's configuration: run in a child process
+        // with its own, so this process's environment stays untouched.
+        let temporary = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "web_api::site_tests::a_policy_hook_decides_listings_too",
+                "--nocapture",
+            ])
+            .env(CHILD, temporary.path())
+            .env("XDG_CONFIG_HOME", temporary.path().join("xdg"))
+            .env("XDG_STATE_HOME", temporary.path().join("state"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    };
+    assert!(std::path::Path::new(&home).exists());
+    let (_temporary, paths) = tag_vault();
+    let trust = vulcan_core::paths::trusted_vaults_file().unwrap();
+    fs::create_dir_all(trust.parent().unwrap()).unwrap();
+    fs::write(
+        &trust,
+        json!({ "vaults": [paths.vault_root().canonicalize().unwrap()] }).to_string(),
+    )
+    .unwrap();
+    for site in ["all"] {
+        for (route, listed) in listed(&paths, "hooked", site) {
+            assert!(
+                !listed.iter().any(|path| path == "wiki/Guide.md"),
+                "{site} {route}: {listed:?}"
+            );
+        }
+    }
+    assert_eq!(
+        get_as(&paths, "hooked", "note", "path=wiki/Guide.md&site=all").status,
+        404
+    );
+    assert_eq!(
+        paths_in(
+            &get_as(&paths, "hooked", "notes", "site=all").body["notes"],
+            "path"
+        ),
+        ["wiki/Deep.md", "wiki/Home.md", "wiki/Secret.md"]
+    );
+}
