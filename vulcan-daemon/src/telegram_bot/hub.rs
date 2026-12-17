@@ -427,9 +427,23 @@ impl Bot<'_> {
             };
             let card = hub_card(wiki.id.as_str(), event, "", &links);
             let keyboard = self.delivery_buttons(chat_id, wiki.id.as_str(), event, &card, &links);
-            let Ok(message) = self.send_card(chat_id, &card.message, &keyboard, silent) else {
+            let message = match self.send_card(chat_id, &card.message, &keyboard, silent) {
+                Ok(message) => message,
+                Err(error @ TelegramError::Api { code: 400, .. }) => {
+                    // Refused even plain and without link buttons: it never
+                    // will be sent, so it is dropped rather than holding up
+                    // every later post. The post stays in the app.
+                    let id = event.data["id"].as_str().unwrap_or_default();
+                    eprintln!("telegram: dropped hub post {id} in {}: {error}", wiki.id);
+                    self.status.last_error =
+                        Some(format!("hub post {id} could not be sent: {error}"));
+                    let _ = self
+                        .state
+                        .set_offset(&key, i64::try_from(event.position).unwrap_or(i64::MAX));
+                    continue;
+                }
                 // Not delivered: the next round starts after the last one sent.
-                return;
+                Err(_) => return,
             };
             if let Some((thread, post)) = post_ids(event) {
                 let _ = self.state.set_reply_target(
@@ -802,17 +816,21 @@ impl AppLinks {
     }
 
     /// The app of the named remote serving `vault`, if any.
+    /// A remote with an `https` address is preferred, since only those give
+    /// links.
     pub(super) fn for_vault(config: &crate::registry::DaemonConfig, vault: &str) -> Self {
         config
             .mcp_remotes
             .iter()
-            .find(|remote| {
+            .filter(|remote| {
                 remote
                     .vaults
                     .iter()
                     .any(|served| served.wiki_id.as_str() == vault)
             })
-            .map_or_else(Self::default, |remote| Self::at(&remote.public_url))
+            .map(|remote| Self::at(&remote.public_url))
+            .find(|links| links.base.is_some())
+            .unwrap_or_default()
     }
 
     fn policy(&self) -> LinkPolicy<'_> {
@@ -838,7 +856,8 @@ impl AppLinks {
     }
 }
 
-/// A delivered post's message, and whether it shows the whole post.
+/// A delivered post's message, and whether it shows the whole post (its
+/// title and body uncut).
 pub(super) struct Card {
     pub(super) message: RichText,
     pub(super) whole: bool,
@@ -912,13 +931,13 @@ fn hub_card(vault: &str, event: &FeedEvent, lead: &str, links: &AppLinks) -> Car
             .plain(" ")
             .italic(&neutralized(&single_line(session)));
     }
+    let title = data["thread_title"].as_str().unwrap_or_default();
+    let title_whole = single_line(title).chars().count() <= CARD_TITLE_CHARS;
     message
         .plain(&format!(" · {}", single_line(vault)))
         .mark("bold", header)
         .plain("\nThread: ")
-        .plain(&card_title(
-            data["thread_title"].as_str().unwrap_or_default(),
-        ))
+        .plain(&card_title(title))
         .plain("\n");
     let mut body = markdown_entities(
         data["body"].as_str().unwrap_or_default(),
@@ -949,7 +968,7 @@ fn hub_card(vault: &str, event: &FeedEvent, lead: &str, links: &AppLinks) -> Car
     let (body, cut) = body.clipped(room);
     message.quote_formatted(&body);
     if question {
-        let hint = if offers_choices && !cut {
+        let hint = if offers_choices && !cut && title_whole {
             CHOICE_HINT
         } else {
             "❓ Reply to this message to answer."
@@ -958,7 +977,7 @@ fn hub_card(vault: &str, event: &FeedEvent, lead: &str, links: &AppLinks) -> Car
     }
     Card {
         message,
-        whole: !cut,
+        whole: !cut && title_whole,
     }
 }
 
@@ -979,8 +998,9 @@ fn without_link_buttons(keyboard: &[Vec<InlineButton>]) -> Vec<Vec<InlineButton>
 }
 
 /// The fallbacks for a card Telegram refused (HTTP 400), in order: without
-/// link buttons when it names a button or URL, else without the agent
-/// text's formatting; then without both. A card is degraded, never lost.
+/// link buttons when it names a button, else without the agent text's
+/// formatting; then without both. A card still refused after that is
+/// dropped by the caller.
 fn card_fallbacks(
     error: &TelegramError,
     message: &RichText,
@@ -994,7 +1014,9 @@ fn card_fallbacks(
         return Vec::new();
     };
     let lower = description.to_ascii_lowercase();
-    let first = if lower.contains("button") || lower.contains("url") {
+    // Telegram names button errors `BUTTON_*` (`BUTTON_URL_INVALID`); a bad
+    // entity URL is a formatting error, which keeps the Open button.
+    let first = if lower.contains("button") {
         (message.clone(), without_link_buttons(keyboard))
     } else {
         (message.without_formatting(), keyboard.to_vec())
@@ -1192,5 +1214,80 @@ mod tests {
             "📝 Changes in grimoire\n• modified Projects/A.md"
         );
         assert_eq!(post_ids(&changes), None);
+    }
+
+    #[test]
+    fn choices_wait_for_a_whole_title() {
+        let long = "Should we ship the release candidate today or wait for the last review?";
+        let card = hub_card(
+            "notes",
+            &post(json!({
+                "id": "01P", "thread": "01T", "thread_title": long,
+                "body": "Short.", "expects_reply": true, "choices": ["Ship", "Wait"],
+                "sender": {"grant": "agent"},
+            })),
+            "",
+            &AppLinks::default(),
+        );
+        assert!(!card.whole);
+        assert!(!card.message.text.contains("Tap a choice"));
+    }
+
+    #[test]
+    fn only_button_errors_drop_the_open_button() {
+        let keyboard = vec![vec![InlineButton::link(
+            "Open ↗",
+            "https://hub.example/".to_string(),
+        )]];
+        let message = RichText::new();
+        let refused = |description: &str| TelegramError::Api {
+            code: 400,
+            description: description.to_string(),
+        };
+        let fallbacks = card_fallbacks(
+            &refused("Bad Request: BUTTON_URL_INVALID"),
+            &message,
+            &keyboard,
+        );
+        assert!(fallbacks[0].1.is_empty());
+        let fallbacks = card_fallbacks(
+            &refused("Bad Request: can't parse entities: wrong url in text_link"),
+            &message,
+            &keyboard,
+        );
+        assert_eq!(fallbacks[0].1.len(), 1, "the Open button stays");
+    }
+
+    #[test]
+    fn an_https_remote_is_preferred_for_app_links() {
+        let mut config = crate::registry::DaemonConfig::default();
+        for (id, url) in [
+            ("plain", "http://127.0.0.1:8080/mcp"),
+            ("public", "https://hub.example/mcp"),
+        ] {
+            config
+                .mcp_remotes
+                .push(crate::mcp_remote::McpRemoteDefinition {
+                    version: 1,
+                    id: crate::mcp_remote::McpRemoteId::parse(id).unwrap(),
+                    instance_id: ulid::Ulid::new(),
+                    bind: "127.0.0.1:0".to_string(),
+                    public_url: url.to_string(),
+                    authentication: crate::mcp_remote::McpRemoteAuthentication::IndieAuth {
+                        identity: "https://eric.example/".to_string(),
+                    },
+                    vaults: vec![crate::mcp_remote::McpRemoteVault {
+                        wiki_id: crate::registry::WikiId::parse("notes").unwrap(),
+                        ceiling_profile: "readonly".to_string(),
+                        default_profile: "readonly".to_string(),
+                    }],
+                    redirect_hosts: Vec::new(),
+                });
+        }
+        let links = AppLinks::for_vault(&config, "notes");
+        assert_eq!(
+            links.post("notes", "01P").as_deref(),
+            Some("https://hub.example/mcp/app/notes/hub/post/01P")
+        );
     }
 }

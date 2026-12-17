@@ -196,10 +196,13 @@ dropped, bidirectional and zero-width characters stripped, only `http(s)`, and l
 listener's own origin only below its `/app/`; `[[wikilinks]]` become app links when the vault's
 named remote has an `https` public URL. Entities never split a character; a cut drops a link
 rather than show it without its host; at most 90 body entities are sent. If Telegram refuses a
-card (HTTP 400), it is sent again without the Open button (when the error names a button or URL)
-or without the body's formatting, then without both: degraded, never lost. Link previews are off.
-A `/`, `@` or `#` that starts a word in agent text is followed by a zero-width joiner, so nothing
-in a post is a command, mention or hashtag to tap. Only `expects_reply` posts carry a reply
+card (HTTP 400), it is sent again without the Open button (when the error names a button) or
+without the body's formatting, then without both; a card refused even then is dropped and logged,
+and delivery goes on with the next post (the post stays in the app). Link previews are off. A
+`/`, `@` or `#` after anything but a letter, digit or `_` in agent text (code included; for `/`,
+not after `/`, `<` or `>`) is followed by a zero-width joiner, so nothing in a post is a
+command, mention or hashtag to tap. Choice buttons appear only when the card shows the title
+and body whole. The Open button uses the vault's named remote with an `https` public URL. Only `expects_reply` posts carry a reply
 hint. Buttons: choices (when the card shows the whole post), Mute, Remind me, and `Open ↗`, a
 URL button to `<public_url>/app/<vault>/hub/post/<id>` when the vault has an `https` public URL.
 

@@ -26,6 +26,8 @@ struct FakeState {
     /// Refuses messages with a link button, as Telegram does for a URL it
     /// will not open.
     refuse_link_buttons: bool,
+    /// Refuses every message whose text contains this, however it is sent.
+    refuse_text: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -156,6 +158,19 @@ fn respond(fake: &Fake, path: &str, body: &[u8]) -> (u16, Value, bool) {
         "getFile" => {
             let id = body["file_id"].as_str().unwrap_or_default().to_string();
             ok(json!({ "file_id": id, "file_path": format!("photos/{id}.jpg") }))
+        }
+        "sendMessage"
+            if state.refuse_text.as_deref().is_some_and(|refused| {
+                body["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(refused))
+            }) =>
+        {
+            (
+                400,
+                json!({ "ok": false, "error_code": 400, "description": "Bad Request: message is too long" }),
+                false,
+            )
         }
         "sendMessage"
             if state.refuse_link_buttons
@@ -1599,6 +1614,7 @@ fn hub_posts_reach_the_mapped_person_and_replies_become_posts() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one card's degradations in turn
 fn cards_open_the_web_app_and_are_resent_without_a_refused_button() {
     let fake = Fake::default();
     let fixture = fixture(&serve(&fake), None, "unrestricted");
@@ -1692,6 +1708,20 @@ fn cards_open_the_web_app_and_are_resent_without_a_refused_button() {
         .map(|button| button["text"].as_str().unwrap_or_default().to_string())
         .collect();
     assert_eq!(labels, ["🔕 Mute", "⏰ Remind me"]);
+
+    // A card refused however it is sent is dropped; later posts still come.
+    {
+        let mut state = fake.0.lock().unwrap();
+        state.refuse_link_buttons = false;
+        state.refuse_text = Some("Poison".to_string());
+    }
+    say("Poison.");
+    say("After.");
+    let sent = fake.wait_for("sendMessage", 7);
+    assert!(sent[3..6]
+        .iter()
+        .all(|message| message["text"].as_str().unwrap().contains("Poison")));
+    assert!(sent[6]["text"].as_str().unwrap().contains("After."));
     stop.cancel();
     handle.join().unwrap().unwrap();
 }
