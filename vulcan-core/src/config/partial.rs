@@ -70,6 +70,7 @@ pub(super) struct PartialHubLimitsConfig {
     pub(super) posts_per_hour: Option<u32>,
     pub(super) human_posts_per_hour: Option<u32>,
     pub(super) agent_only_streak: Option<u32>,
+    pub(super) urgent_per_hour: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, Default)]

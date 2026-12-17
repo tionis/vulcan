@@ -4249,6 +4249,9 @@ fn apply_partial_hub_config(hub: &mut HubConfig, overrides: PartialHubConfig) {
         if let Some(value) = limits.agent_only_streak {
             hub.limits.agent_only_streak = value;
         }
+        if let Some(value) = limits.urgent_per_hour {
+            hub.limits.urgent_per_hour = value;
+        }
     }
     if let Some(store) = overrides.store {
         if let Some(backend) = store.backend {

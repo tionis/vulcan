@@ -3542,6 +3542,7 @@ owner = ["human:eric"]
 
 [hub.limits]
 human_posts_per_hour = 3
+urgent_per_hour = 5
 
 [hub.webhooks]
 allowed_hosts = ["*.sprites.app", "hooks.example"]
@@ -3565,6 +3566,15 @@ token_env = "SECRET"
     assert_eq!(hub.roles["owner"].holders, vec!["human:eric".to_string()]);
     assert_eq!(hub.limits.human_posts_per_hour, 3);
     assert_eq!(hub.limits.posts_per_hour, 120);
+    assert_eq!(hub.limits.urgent_per_hour, 5);
+    assert!(
+        !loaded
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("urgent_per_hour")),
+        "{:?}",
+        loaded.diagnostics
+    );
     assert_eq!(hub.webhooks.allows("vulcan.sprites.app"), Some(false));
     assert_eq!(hub.webhooks.allows("Hooks.Example"), Some(true));
     assert_eq!(hub.webhooks.allows("sprites.app"), None);
