@@ -1973,6 +1973,34 @@ data: {"paths":[{"path":"Public/Open.md","change":"modified"}],"generation":1}"#
         assert!(refused.to_string().contains("exceeds"), "{refused}");
     }
 
+    /// Every wiki read beyond the note itself keeps to the person's read
+    /// paths: the hidden note neither appears nor shows through its links.
+    #[cfg(feature = "oauth")]
+    #[test]
+    fn every_wiki_read_keeps_to_the_persons_read_paths() {
+        let temporary = tempfile::tempdir().unwrap();
+        let listener = operator_listener(temporary.path());
+        let vault = temporary.path().join("vault");
+        reader_vault(&vault, "public");
+        let driver = McpHttpDriver {
+            inner: &listener,
+            hosted: None,
+            core_factory: factory,
+            indieauth_exchange: web_exchange,
+        };
+        let cookie = web_session(&driver);
+        let read = |path: &str| app_get(&driver, Some(&cookie), path);
+
+        let (status, preview) = read("personal/preview?path=Public/Open");
+        assert_eq!(status, 200, "{preview}");
+        assert!(
+            preview["html"].as_str().unwrap().contains("Open"),
+            "{preview}"
+        );
+        assert!(!preview.to_string().contains("/n/Private/"), "{preview}");
+        assert_eq!(read("personal/preview?path=Private/Secret").0, 404);
+    }
+
     #[cfg(feature = "oauth")]
     #[test]
     fn operators_rename_and_revoke_grants_on_the_web() {

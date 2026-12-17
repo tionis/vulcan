@@ -1863,7 +1863,9 @@ fn resolve_asset_href(
     None
 }
 
-fn slugify_fragment(text: &str) -> String {
+/// The fragment a link to the heading `text` carries in rendered HTML.
+#[must_use]
+pub fn slugify_fragment(text: &str) -> String {
     let mut slug = String::new();
     let mut last_was_dash = false;
     for character in text.trim().chars() {

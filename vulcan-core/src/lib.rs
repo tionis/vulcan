@@ -268,9 +268,9 @@ pub use history::{
     GraphTrendPoint, GraphTrendsReport,
 };
 pub use html::{
-    render_note_fragment_html, render_note_html, render_vault_html, HtmlDataviewJsPolicy,
-    HtmlLinkTargets, HtmlRenderDiagnostic, HtmlRenderHeading, HtmlRenderOptions, HtmlRenderResult,
-    VaultHtmlRenderer,
+    render_note_fragment_html, render_note_html, render_vault_html, slugify_fragment,
+    HtmlDataviewJsPolicy, HtmlLinkTargets, HtmlRenderDiagnostic, HtmlRenderHeading,
+    HtmlRenderOptions, HtmlRenderResult, VaultHtmlRenderer,
 };
 pub use init::{initialize_vault, InitError, InitSummary};
 pub use js_transform::{PureJsTransform, PureJsTransformError, PureJsTransformOptions};

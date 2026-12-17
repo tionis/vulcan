@@ -197,3 +197,69 @@ fn only_reads_and_known_routes_are_answered() {
     assert_eq!(get(&paths, "unrestricted", "note", "").status, 400);
     assert_eq!(get(&paths, "no-such-profile", "notes", "").status, 403);
 }
+
+#[test]
+fn a_preview_is_the_start_of_a_note_or_section_rendered_with_app_links() {
+    let (_temporary, paths) = vault();
+    let response = get(&paths, "unrestricted", "preview", "path=Home");
+    assert_eq!(response.status, 200, "{}", response.body);
+    let body = &response.body;
+    assert_eq!(body["path"], "Home.md");
+    let html = body["html"].as_str().unwrap();
+    assert!(
+        html.contains(r#"href="/mcp/app/my%20notes/n/Projects/Alpha.md""#),
+        "{html}"
+    );
+    assert!(!html.contains("tags: [dashboard]"), "{html}");
+
+    let section = get(&paths, "unrestricted", "preview", "path=Home&heading=Later");
+    assert_eq!(section.status, 200, "{}", section.body);
+    let html = section.body["html"].as_str().unwrap();
+    assert!(html.contains("More."), "{html}");
+    assert!(!html.contains("Alpha"), "{html}");
+    // As a rendered link's fragment names it.
+    let slug = get(&paths, "unrestricted", "preview", "path=Home&heading=later");
+    assert_eq!(slug.body["html"], section.body["html"]);
+    let unknown = get(
+        &paths,
+        "unrestricted",
+        "preview",
+        "path=Home&heading=nowhere",
+    );
+    assert_eq!(unknown.body["html"], response.body["html"]);
+    assert_eq!(get(&paths, "unrestricted", "preview", "").status, 400);
+}
+
+#[test]
+fn a_preview_of_a_note_outside_the_read_paths_is_absent() {
+    let (_temporary, paths) = vault();
+    let secret = get(&paths, "scoped", "preview", "path=Private/Secret.md");
+    assert_eq!(secret.status, 404, "{}", secret.body);
+    let home = get(&paths, "scoped", "preview", "path=Home.md");
+    assert_eq!(home.status, 200, "{}", home.body);
+    let html = home.body["html"].as_str().unwrap();
+    assert!(!html.contains("/n/Private/Secret.md"), "{html}");
+}
+
+#[test]
+fn a_preview_keeps_whole_blocks_within_its_budget() {
+    let (text, truncated) = leading_blocks("# A\n\nOne.\n\nTwo.\n", 600);
+    assert_eq!(text, "# A\n\nOne.\n\nTwo.\n");
+    assert!(!truncated);
+
+    let long = format!("First.\n\n{}\n\nLast.\n", "word ".repeat(40));
+    let (text, truncated) = leading_blocks(&long, 30);
+    assert_eq!(text, "First.\n");
+    assert!(truncated);
+
+    // A blank line inside a fence does not end the block.
+    let (text, _) = leading_blocks("```\na\n\nb\n```\n\nAfter.\n", 12);
+    assert_eq!(text, "```\na\n\nb\n```\n");
+
+    // A huge first block is cut at a line and its fence closed.
+    let code = format!("~~~\n{}~~~\n", "line of code\n".repeat(50));
+    let (text, truncated) = leading_blocks(&code, 40);
+    assert!(truncated);
+    assert!(text.starts_with("~~~\nline of code\n"), "{text}");
+    assert!(text.ends_with("line of code\n~~~\n"), "{text}");
+}

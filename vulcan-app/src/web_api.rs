@@ -102,6 +102,10 @@ pub fn handle_web_api(
             Some(path) => note(paths, &guard, profile, address, path),
             None => return WebApiResponse::error(400, "invalid_argument", "`path` is required"),
         },
+        "preview" => match query.get("path") {
+            Some(path) => preview(paths, &guard, profile, address, path, query.get("heading")),
+            None => return WebApiResponse::error(400, "invalid_argument", "`path` is required"),
+        },
         "search" => search(paths, &guard, &query),
         "tags" => vulcan_core::list_tags_with_filter(paths, restricting(&guard).as_ref())
             .map(|tags| json!({ "tags": tags }))
@@ -192,6 +196,159 @@ fn note(
         "backlinks": backlinks.backlinks,
         "info": info,
     }))
+}
+
+/// About how much Markdown a hover preview shows, in characters.
+const PREVIEW_BUDGET: usize = 600;
+
+/// The start of a note, or of one heading's section, rendered with app
+/// links for a hover preview: whole blocks up to [`PREVIEW_BUDGET`].
+fn preview(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    profile: &str,
+    address: WebAppAddress<'_>,
+    path: &str,
+    heading: Option<&str>,
+) -> Result<Value, McpMethodError> {
+    let mut args = json!({ "note": path, "no_frontmatter": true, "raw": true });
+    if let Some(wanted) = heading.filter(|heading| !heading.trim().is_empty()) {
+        let outline = mcp_read_tools::note_outline(
+            paths,
+            guard,
+            &McpNoteOutlineArgs {
+                note: path.to_string(),
+                section_id: None,
+                depth: None,
+            },
+        )?;
+        let (key, value) = preview_scope(&outline.sections, &outline.block_refs, wanted);
+        if let Some(key) = key {
+            args[key] = json!(value);
+        }
+    }
+    let source = mcp_read_tools::note_get(paths, guard, &arguments::<McpNoteGetArgs>(args)?)?;
+    let (excerpt, truncated) = leading_blocks(&source.content, PREVIEW_BUDGET);
+    let links =
+        vulcan_core::query_links_with_filter(paths, &source.path, restricting(guard).as_ref())
+            .map_err(|error| McpMethodError::tool(error.to_string()))?;
+    let targets = link_targets(paths, guard, address, &links)?;
+    let rendered = VaultHtmlRenderer::load_with_guard(paths, Some(guard)).render(
+        &excerpt,
+        &HtmlRenderOptions {
+            source_path: Some(&source.path),
+            guard: Some(guard),
+            permission_profile: Some(profile),
+            full_document: false,
+            link_targets: Some(&targets),
+            dataview_js_policy: vulcan_core::vault_dataview_js_policy(paths, None),
+            ..HtmlRenderOptions::default()
+        },
+    );
+    Ok(json!({
+        "path": source.path,
+        "heading": heading,
+        "html": rendered.html,
+        "truncated": truncated,
+    }))
+}
+
+/// The part of a note a preview of `wanted` shows, as a note read's
+/// argument: the heading of that text, else the heading or block a link
+/// fragment (`#later-on`, `#^block`) names; the whole note when none does.
+fn preview_scope(
+    sections: &[vulcan_core::NoteOutlineSection],
+    block_refs: &[vulcan_core::NoteOutlineBlockRef],
+    wanted: &str,
+) -> (Option<&'static str>, String) {
+    let wanted = wanted.trim();
+    let fragment = wanted.trim_start_matches('^');
+    let heading = |matches: &dyn Fn(&str) -> bool| {
+        sections
+            .iter()
+            .find(|section| section.heading.as_deref().is_some_and(matches))
+    };
+    if let Some(section) = heading(&|text| text == wanted)
+        .or_else(|| heading(&|text| vulcan_core::slugify_fragment(text) == wanted))
+    {
+        return (Some("section_id"), section.id.clone());
+    }
+    match block_refs
+        .iter()
+        .find(|block| block.id == fragment || vulcan_core::slugify_fragment(&block.id) == fragment)
+    {
+        Some(block) => (Some("block_ref"), block.id.clone()),
+        None => (None, String::new()),
+    }
+}
+
+/// The leading Markdown blocks of `source` (split at blank lines outside
+/// fenced code) while they fit in about `budget` characters, always at
+/// least the first; a first block far over the budget is cut at a line,
+/// closing a fence the cut leaves open. Whether anything was left out
+/// comes second.
+fn leading_blocks(source: &str, budget: usize) -> (String, bool) {
+    let mut blocks = Vec::new();
+    let mut block = String::new();
+    let mut fence = None;
+    for line in source.lines() {
+        fence = next_fence(fence, line);
+        if fence.is_none() && line.trim().is_empty() {
+            if !block.is_empty() {
+                blocks.push(std::mem::take(&mut block));
+            }
+            continue;
+        }
+        block.push_str(line);
+        block.push('\n');
+    }
+    if !block.is_empty() {
+        blocks.push(block);
+    }
+    let mut excerpt = String::new();
+    let mut used = 0;
+    for (index, block) in blocks.iter().enumerate() {
+        let size = block.chars().count();
+        if index > 0 && used + size > budget {
+            return (excerpt, true);
+        }
+        if index == 0 && size > budget * 2 {
+            let mut fence = None;
+            for line in block.lines() {
+                if used > budget {
+                    if let Some(marker) = fence {
+                        excerpt.push_str(marker);
+                        excerpt.push('\n');
+                    }
+                    return (excerpt, true);
+                }
+                fence = next_fence(fence, line);
+                excerpt.push_str(line);
+                excerpt.push('\n');
+                used += line.chars().count() + 1;
+            }
+            continue;
+        }
+        if index > 0 {
+            excerpt.push('\n');
+        }
+        excerpt.push_str(block);
+        used += size;
+    }
+    (excerpt, false)
+}
+
+/// The fence open after `line`, given the one open before it.
+fn next_fence(open: Option<&'static str>, line: &str) -> Option<&'static str> {
+    let trimmed = line.trim_start();
+    let marker = ["```", "~~~"]
+        .into_iter()
+        .find(|marker| trimmed.starts_with(marker));
+    match (open, marker) {
+        (None, Some(marker)) => Some(marker),
+        (Some(open), Some(marker)) if open == marker => None,
+        (open, _) => open,
+    }
 }
 
 /// Links to every readable note and tag, and to the attachments this note

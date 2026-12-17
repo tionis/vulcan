@@ -5,6 +5,7 @@
   import { href } from "../lib/router.svelte";
   import { vault } from "../lib/store.svelte";
   import { ancestors, noteTitle } from "../lib/tree";
+  import LinkPreview from "../components/LinkPreview.svelte";
 
   let { vaultId, path }: { vaultId: string; path: string } = $props();
 
@@ -12,6 +13,7 @@
   let error = $state<{ status: number; message: string } | null>(null);
   let gone = $state(false);
   let article = $state<HTMLElement | null>(null);
+  let page = $state<HTMLElement | null>(null);
   let seen = 0;
 
   async function load(target: string, keep: boolean): Promise<void> {
@@ -102,7 +104,7 @@
 {:else if !note}
   <p class="muted loading">Loading…</p>
 {:else}
-  <div class="page">
+  <div class="page" bind:this={page}>
     <div class="main">
       <nav class="crumbs" aria-label="Folders">
         {#each ancestors(note.path) as folder (folder)}
@@ -180,6 +182,7 @@
       {/if}
     </aside>
   </div>
+  <LinkPreview root={page} {vaultId} />
 {/if}
 
 <style>

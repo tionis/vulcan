@@ -69,6 +69,13 @@ export interface NoteView {
   info: NoteInfo;
 }
 
+export interface NotePreview {
+  path: string;
+  heading: string | null;
+  html: string;
+  truncated: boolean;
+}
+
 export interface SearchHit {
   document_path: string;
   section_id?: string;
@@ -135,6 +142,8 @@ export const api = {
   notes: (vault: string) =>
     get<{ notes: NoteIdentity[] }>(`${segment(vault)}/notes`).then((body) => body.notes),
   note: (vault: string, path: string) => get<NoteView>(`${segment(vault)}/note`, { path }),
+  preview: (vault: string, path: string, heading: string | null) =>
+    get<NotePreview>(`${segment(vault)}/preview`, { path, ...(heading ? { heading } : {}) }),
   search: (vault: string, query: string, cursor?: string) =>
     get<SearchPage>(`${segment(vault)}/search`, {
       q: query,
