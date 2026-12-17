@@ -237,7 +237,11 @@ the public web app.
 1. **Role descriptions** (§6). Done.
 2. **Shared hub views** with API routes and `HubClient`; the CLI uses them. Done.
 3. **Rendering** (§5.1) and title sanitizing in the hub. Done.
-4. **`/post`, `/inbox`, `/hub`** with ForceReply compose (§4.2–4.4) and reactions (§5.3).
+4. **`/post`, `/inbox`, `/hub`** with ForceReply compose (§4.2–4.4) and reactions (§5.3). Done, with three
+   changes: `/post` works in the chat's active vault (`/vault` switches) instead of asking which
+   vault holds an address; the acknowledgement is 👍, since Telegram's reaction set has no ✅;
+   and a new thread still gets a confirmation message, because replying to it is how the
+   conversation continues without topics. Reactions *from* the person (§5.3) are not read yet.
 5. **Topic mode** (§4.1) after checking the Bot API on a test bot.
 6. **Delivery** (§7): buzz/silent default, urgent capability, quiet hours, mute, remind me.
 7. **Voice and files in threads** (§8).

@@ -157,6 +157,9 @@ privacy = "title_only"
 | `/reminders [24h]` | upcoming reminders | tasks reminders |
 | `/find <query>` | top 8 search hits, each with a button that sends the note | search |
 | `/note <path or title>` | send the note as text (split at 4096 characters) or as a file when it is long | note get |
+| `/post [address] [text]` | for a user mapped to a hub person (`hub_human`), in the active vault: no address lists `addresses` as buttons, each sending a `ForceReply` prompt (`input_field_placeholder` "Message to <address>") stored as reply target `hub_compose`; an address alone sends that prompt; with text, posts at once. Addresses are `@role`, a bare role name, `role:`, `topic:`, `human:` or `grant:`, checked against `addresses`; anything else is an error. With several lines the first is the title. A new thread is confirmed by a message whose reply target is the new post, and the person's message gets a 👍 reaction | hub `addresses`, `post` |
+| `/inbox` | the person's `inbox_threads` (at most 10) with **Answer** (a `ForceReply` prompt whose reply target is the question), **Read** (`thread_tail` of 5, reply target the newest post) and **Mark all read** (`inbox` with `mark_read_through` = `read_through`); with text, a capture as before | hub `inbox_threads`, `thread_tail`, `inbox` |
+| `/hub` | one line per vault of the user with a readable hub: `summary` | hub `summary` |
 | `/vault [name]` | show or switch this chat's active vault | bot state |
 | `/undo` | revert the last capture, task, or attachment made from this chat within 7 days, all or nothing, if every file is byte-for-byte as the capture left it (a note an mdbase collection manages is restored or removed through a validated mdbase write, like the capture); each capture reply carries an Undo button that works only while its capture is the chat's latest | bot state + `run_chat_undo` |
 | `/help` | list commands (also registered with `setMyCommands`) | — |
@@ -168,7 +171,10 @@ Replies and captions are routed before anything is captured:
   target expired after 30 days, or the state is on another device), it says so and saves
   nothing, so an answer meant for an agent or a reminder never lands in the inbox note. A reply
   starting with `/` is a command; a reply to the person's own message is ordinary input.
-- A photo or file sent as a reply to a hub post, or to a bot message the bot cannot place, is
+- A text reply to a hub post or to a compose prompt is posted, and acknowledged with a 👍
+  reaction on the person's message (`setMessageReaction`; a text confirmation only when the
+  reaction fails).
+- A photo or file sent as a reply to a hub post or a compose prompt, or to a bot message the bot cannot place, is
   refused, not captured (files cannot be posted to the hub yet). One sent as a reply to a
   reminder or task is captured as usual.
 - A caption starting with `/` is neither run nor captured; the bot asks for the command as text.

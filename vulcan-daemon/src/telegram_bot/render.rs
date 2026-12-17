@@ -109,22 +109,6 @@ pub fn clip_units(text: &str, units: usize) -> String {
     clipped
 }
 
-/// Agent text made inert: a `/` that starts a word is followed by a zero
-/// width joiner, so tapping `/undo` in an agent's post runs nothing.
-#[must_use]
-pub fn neutralize_commands(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut at_word_start = true;
-    for character in text.chars() {
-        out.push(character);
-        if character == '/' && at_word_start {
-            out.push('\u{200D}');
-        }
-        at_word_start = character.is_whitespace();
-    }
-    out
-}
-
 /// A single display line: control and bidirectional formatting characters
 /// removed, whitespace runs collapsed to one space.
 #[must_use]
@@ -137,20 +121,7 @@ pub fn single_line(text: &str) -> String {
 /// inert. Newlines stay.
 #[must_use]
 pub fn agent_text(text: &str) -> String {
-    let lines: Vec<String> = text
-        .split('\n')
-        .map(|line| {
-            line.chars()
-                .filter(|character| {
-                    !matches!(
-                        character,
-                        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
-                    )
-                })
-                .collect()
-        })
-        .collect();
-    neutralize_commands(&lines.join("\n"))
+    vulcan_app::chat::hub::inert_text(text)
 }
 
 #[cfg(test)]
@@ -194,7 +165,7 @@ mod tests {
     #[test]
     fn commands_in_agent_text_are_inert() {
         assert_eq!(
-            neutralize_commands("/undo or a/b, then /done"),
+            agent_text("/undo or a/b, then \u{202E}/done"),
             "/\u{200D}undo or a/b, then /\u{200D}done"
         );
         assert_eq!(clip_units("héllo", 3), "hé…");

@@ -54,6 +54,12 @@ pub const CHAT_COMMANDS: &[(&str, &str)] = &[
         "meetings",
         "Today's calendar events, with buttons that create their meeting notes",
     ),
+    (
+        "post",
+        "Message the hub, e.g. /post @dispatcher look at the build",
+    ),
+    ("inbox", "Unread hub threads (with text: capture it)"),
+    ("hub", "Unread hub messages and questions in each vault"),
     ("vault", "Show or switch the active vault"),
     ("undo", "Revert the last capture from this chat"),
     ("help", "List commands"),
@@ -97,6 +103,17 @@ pub enum ChatCommand {
     Agenda {
         day: String,
     },
+    /// Post to the hub (`docs/specs/chat-interface.md` §4.2–4.3): no
+    /// address lists the addresses; an address without text asks for the
+    /// message. Handled by the adapter, which knows the person.
+    Post {
+        address: Option<String>,
+        text: String,
+    },
+    /// The person's unread hub threads; handled by the adapter.
+    HubInbox,
+    /// One line per vault about the hub; handled by the adapter.
+    Hub,
     /// Handled by the adapter, which owns the chat's active vault.
     Vault {
         name: Option<String>,
@@ -160,7 +177,22 @@ pub fn parse_chat_message(text: &str) -> ChatCommand {
         "qa" | "quickadd" => ChatCommand::QuickAdd {
             input: args.to_string(),
         },
-        "capture" | "c" | "inbox" => required("capture", |text| ChatCommand::Capture { text }),
+        "capture" | "c" => required("capture", |text| ChatCommand::Capture { text }),
+        // `/inbox <text>` captures, as before; alone it lists hub threads.
+        "inbox" if args.is_empty() => ChatCommand::HubInbox,
+        "inbox" => ChatCommand::Capture {
+            text: args.to_string(),
+        },
+        "hub" => ChatCommand::Hub,
+        "post" | "p" => {
+            let (address, text) = args
+                .split_once(char::is_whitespace)
+                .map_or((args, ""), |(address, text)| (address, text.trim()));
+            ChatCommand::Post {
+                address: (!address.is_empty()).then(|| address.to_string()),
+                text: text.to_string(),
+            }
+        }
         "today" => ChatCommand::Today,
         "agenda" | "a" => ChatCommand::Agenda {
             day: args.to_string(),
@@ -237,6 +269,14 @@ pub enum ChatAction {
     /// is still the chat's latest. Handled by the adapter, which keeps the
     /// undo record.
     UndoCapture { id: String },
+    /// Ask for a message to this hub address (a `ForceReply` prompt).
+    HubCompose { address: String },
+    /// Ask for an answer to this post's question.
+    HubAnswer { thread: String, post: String },
+    /// Show a thread's newest posts.
+    HubRead { thread: String },
+    /// Move the person's hub read position to this position.
+    HubMarkRead { through: u64 },
 }
 
 const VALIDATION_PREFIX: &str = "mdbase validation rejected the managed note write: ";
@@ -322,6 +362,8 @@ pub enum ChatReplyTarget {
     Reminder { row: i64 },
     /// Post the reply in this hub thread, answering this post.
     HubPost { thread: String, post: String },
+    /// Start a thread to this hub address with the reply.
+    HubCompose { address: String },
 }
 
 /// The hint shown when a reply is not a time.
@@ -412,6 +454,9 @@ pub fn run_chat_command(
         ChatCommand::Help => Ok(ChatReply::text(chat_help_text())),
         ChatCommand::Usage { command } => Ok(ChatReply::text(chat_usage_text(command))),
         ChatCommand::Vault { .. }
+        | ChatCommand::Post { .. }
+        | ChatCommand::HubInbox
+        | ChatCommand::Hub
         | ChatCommand::Agenda { .. }
         | ChatCommand::Undo
         | ChatCommand::Unknown { .. }
@@ -732,6 +777,12 @@ pub fn run_chat_action(vault: &ChatVault<'_>, action: &ChatAction) -> Result<Cha
         }
         ChatAction::UndoCapture { .. } => Err(AppError::operation(
             "undo buttons are handled by the chat adapter",
+        )),
+        ChatAction::HubCompose { .. }
+        | ChatAction::HubAnswer { .. }
+        | ChatAction::HubRead { .. }
+        | ChatAction::HubMarkRead { .. } => Err(AppError::operation(
+            "hub buttons are handled by the chat adapter",
         )),
     }
 }
@@ -1768,6 +1819,7 @@ fn mcp_error(error: McpMethodError) -> AppError {
     }
 }
 
+pub mod hub;
 mod links;
 pub mod reminders;
 pub mod state;

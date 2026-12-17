@@ -119,10 +119,12 @@ impl Bot<'_> {
 
     /// A reply to a delivered post: posted in its thread as the user's
     /// hub person.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn reply_to_hub_post(
         &mut self,
         user: &DaemonBotUser,
         chat_id: i64,
+        message_id: i64,
         vault: &str,
         thread: &str,
         post: &str,
@@ -161,7 +163,21 @@ impl Bot<'_> {
                 .map_err(|error| sanitize_error(&error.to_string(), &wiki.path))?;
             Ok(format!("Posted to “{}”.", outcome.thread.title))
         })();
-        let text = outcome.unwrap_or_else(|error| error);
+        // Posted: a reaction on the person's message says so, and a message
+        // only when the reaction cannot be set.
+        let text = match outcome {
+            Ok(confirmation) => {
+                if self
+                    .client
+                    .set_message_reaction(chat_id, message_id, "👍")
+                    .is_ok()
+                {
+                    return;
+                }
+                confirmation
+            }
+            Err(error) => error,
+        };
         let _ = self.client.send_message(chat_id, &text, &[]);
     }
 }

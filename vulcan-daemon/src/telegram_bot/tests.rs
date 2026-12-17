@@ -1550,8 +1550,10 @@ fn hub_posts_reach_the_mapped_person_and_replies_become_posts() {
         .any(|text| text.contains("Yesterday")));
 
     fake.reply(OWNER, sent_id(0), "Yes, go ahead.");
-    let sent = fake.wait_for("sendMessage", 2);
-    assert_eq!(sent[1]["text"], "Posted to “Release”.");
+    // Posted: acknowledged with a reaction on the person's message.
+    let reaction = fake.wait_for("setMessageReaction", 1);
+    assert_eq!(reaction[0]["message_id"], 1);
+    assert_eq!(reaction[0]["reaction"][0]["emoji"], "👍");
     stop.cancel();
     handle.join().unwrap().unwrap();
 
@@ -1569,7 +1571,7 @@ fn hub_posts_reach_the_mapped_person_and_replies_become_posts() {
     assert_eq!(reply.reply_to.as_deref(), Some(asked.post.id.as_str()));
     assert_eq!(reply.sender.human.as_deref(), Some("eric"));
     // The person's own reply is not delivered back to them.
-    assert_eq!(fake.calls("sendMessage").len(), 2);
+    assert_eq!(fake.calls("sendMessage").len(), 1);
 }
 
 #[test]
@@ -1705,4 +1707,141 @@ fn replies_the_bot_cannot_place_and_command_captions_are_refused_not_captured() 
         "{inbox}"
     );
     assert!(fake.calls("getFile").is_empty(), "no file was fetched");
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one conversation, end to end
+fn people_post_read_and_answer_the_hub_with_commands_buttons_and_prompts() {
+    let fake = Fake::default();
+    let fixture = fixture(&serve(&fake), None, "unrestricted");
+    std::fs::write(
+        fixture.vault.join(".vulcan/config.toml"),
+        "[hub]\nenabled = true\n\n[hub.topics.general]\ndescription = \"All.\"\n\n\
+         [hub.humans.eric]\ndelivery = [\"web\"]\n\n[hub.roles]\nowner = [\"human:eric\"]\n\n\
+         [hub.roles.dispatcher]\nholders = [\"grant:sprite\"]\ndescription = \"Dev work\"\n",
+    )
+    .unwrap();
+    let mut user = fixture.config.users[0].clone();
+    user.hub_human = Some("eric".to_string());
+    fixture.registry.set_bot_user(user, false).unwrap();
+    let paths = VaultPaths::new(&fixture.vault);
+    let hub = || vulcan_app::hub::Hub::open(&paths, &load_vault_config(&paths).config.hub).unwrap();
+    let eric = vulcan_app::hub::HubCaller::human("eric");
+    let button = |call: &Value, row: usize| {
+        call["reply_markup"]["inline_keyboard"][row][0]["callback_data"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let (stop, handle) = start(&fixture);
+
+    // /post lists the addresses; a button asks for the message.
+    fake.message(OWNER, "private", "/post");
+    let sent = fake.wait_for("sendMessage", 1);
+    assert_eq!(
+        sent[0]["reply_markup"]["inline_keyboard"][0][0]["text"],
+        "@dispatcher — Dev work"
+    );
+    fake.press(OWNER, &button(&sent[0], 0));
+    let sent = fake.wait_for("sendMessage", 2);
+    assert_eq!(sent[1]["reply_markup"]["force_reply"], true);
+    assert_eq!(
+        sent[1]["reply_markup"]["input_field_placeholder"],
+        "Message to @dispatcher"
+    );
+    fake.reply(OWNER, sent_id(1), "Build broken\nSee run 12");
+    let sent = fake.wait_for("sendMessage", 3);
+    let posted = sent[2]["text"].as_str().unwrap();
+    assert!(
+        posted.starts_with("Posted “Build broken” to @dispatcher in notes."),
+        "{posted}"
+    );
+    fake.wait_for("setMessageReaction", 1);
+    let threads = hub()
+        .threads(
+            &eric,
+            None,
+            vulcan_app::hub::ThreadStateFilter::All,
+            None,
+            10,
+            jiff::Timestamp::now(),
+        )
+        .unwrap();
+    assert_eq!(threads.threads[0].title, "Build broken");
+    assert_eq!(threads.threads[0].started_for, "@dispatcher");
+
+    // Typos are errors, never captures.
+    fake.message(OWNER, "private", "/post @dispatchr hello");
+    let sent = fake.wait_for("sendMessage", 4);
+    assert!(sent[3]["text"]
+        .as_str()
+        .unwrap()
+        .contains("You may post to: @dispatcher, @owner"));
+
+    // An agent asks; /inbox offers an answer, and the prompt's reply posts.
+    let sprite = vulcan_app::hub::HubCaller {
+        grant_key: "01SPRITE".to_string(),
+        grant_name: "sprite".to_string(),
+        session: None,
+        human: None,
+        access: vulcan_core::HubGrant::from_config(&vulcan_core::HubPermissionConfig::post_all()),
+        read_paths: None,
+    };
+    let asked = hub()
+        .post(
+            &sprite,
+            &vulcan_app::hub::PostRequest {
+                to: Some("@owner".parse().unwrap()),
+                title: Some("Release".to_string()),
+                body: "Merge it?".to_string(),
+                expects_reply: true,
+                ..vulcan_app::hub::PostRequest::default()
+            },
+            jiff::Timestamp::now(),
+        )
+        .unwrap();
+    fake.message(OWNER, "private", "/inbox");
+    let sent = fake.wait_for("sendMessage", 5);
+    let inbox = sent[4]["text"].as_str().unwrap();
+    assert!(inbox.contains("1. Release (direct): 1 unread"), "{inbox}");
+    assert!(inbox.contains("❓ Merge it?"), "{inbox}");
+    let labels: Vec<_> = sent[4]["reply_markup"]["inline_keyboard"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row[0]["text"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(labels, ["Answer 1", "Read 1", "Mark all read"]);
+    fake.press(OWNER, &button(&sent[4], 0));
+    let sent = fake.wait_for("sendMessage", 6);
+    assert_eq!(
+        sent[5]["reply_markup"]["input_field_placeholder"],
+        "Your answer"
+    );
+    fake.reply(OWNER, sent_id(5), "Yes, merge.");
+    fake.wait_for("setMessageReaction", 2);
+
+    fake.message(OWNER, "private", "/hub");
+    let sent = fake.wait_for("sendMessage", 7);
+    assert!(
+        sent[6]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("notes: 1 unread, 0 waiting on you, 0 scheduled"),
+        "{}",
+        sent[6]["text"]
+    );
+    fake.press(OWNER, &button(&sent[4], 2));
+    let answers = fake.wait_for("answerCallbackQuery", 3);
+    assert_eq!(answers.last().unwrap()["text"], "All read.");
+    stop.cancel();
+    handle.join().unwrap().unwrap();
+
+    let tail = hub()
+        .thread_tail(&eric, &asked.thread.id, 5, jiff::Timestamp::now())
+        .unwrap();
+    let answer = tail.posts.last().unwrap();
+    assert_eq!(answer.body, "Yes, merge.");
+    assert_eq!(answer.reply_to.as_deref(), Some(asked.post.id.as_str()));
+    assert_eq!(answer.sender.human.as_deref(), Some("eric"));
 }

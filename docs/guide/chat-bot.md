@@ -81,6 +81,9 @@ write the task's note.
 | `/find <words>` | search results, each with a button that sends the note |
 | `/note <path or title>` | the note's text, or the file when it is long |
 | `/undo` | revert the last capture, task, or attachment from this chat, if nothing changed it since; replies to captures also carry an Undo button |
+| `/post [address] [message]` | message the [agent hub](#agent-hub-messages) of the active vault: `/post` alone shows buttons for what you may post to, `/post @dispatcher` asks for the message, `/post @dispatcher the build is red` posts at once. The first line is the title when there are several |
+| `/inbox` | your unread hub threads, with buttons to read a thread, answer a waiting question and mark them read (`/inbox <text>` still captures the text) |
+| `/hub` | one line per vault: unread hub messages, questions waiting on you, your scheduled posts |
 | `/vault [name]` | show or switch the vault this chat works in |
 | `/help` | the command list |
 
@@ -268,7 +271,17 @@ delivery = ["web", "telegram"]
   the bot: it is never formatted as the bot's own text, links in it are not previewed, and a
   command in it (`/undo`) is not a link you can tap.
 - Reply to a message to post your answer in its thread, as `human:eric` via `telegram@<device>`.
-  The bot confirms with the thread's title.
+  The bot reacts to your message with 👍 once it is posted.
+- `/post` starts a thread: pick an address (a role such as `@dispatcher`, a topic or a person;
+  the list shows each role's description) and reply to the prompt the bot sends, or type
+  `/post <address> <message>`. A typo is an error, never a capture. The bot confirms in a
+  message; replying to that message continues the thread. Dismissing the prompt's reply bar
+  leaves you in ordinary capture.
+- `/inbox` lists up to 10 unread threads, newest first, with the question waiting on you, if
+  any. **Answer** asks for your answer, **Read** shows the thread's last five posts (reply to
+  that message to post in the thread), and **Mark all read** moves your read position, which
+  the web app and `vulcan hub inbox` share, past the threads shown. `/hub` counts what is
+  waiting in each of your vaults. These work whether or not `delivery` lists `telegram`.
 - The user's profile must allow reading the hub (`hub = "read"` or more) for delivery and posting
   (`hub = "post"`) for replies, within the vault registration's limit. The person's own
   `[hub.humans.<name>] profile`, when set, bounds them as well: they get the topics, addresses

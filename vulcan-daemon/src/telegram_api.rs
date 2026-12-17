@@ -345,6 +345,25 @@ impl TelegramClient {
         .map(|_| ())
     }
 
+    /// React to a message with one emoji (as an acknowledgement).
+    pub fn set_message_reaction(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        emoji: &str,
+    ) -> Result<(), TelegramError> {
+        self.call::<Value>(
+            "setMessageReaction",
+            &json!({
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "reaction": [{ "type": "emoji", "emoji": emoji }],
+            }),
+            REQUEST_TIMEOUT,
+        )
+        .map(|_| ())
+    }
+
     pub fn answer_callback_query(
         &self,
         callback_query_id: &str,

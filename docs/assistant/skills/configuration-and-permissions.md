@@ -1,7 +1,7 @@
 ---
 name: configuration-and-permissions
 description: Configure Vulcan safely, manage device-local wiki registrations and groups, inspect settings, manage permission profiles, schedule vault jobs, and understand trust boundaries. Use when the user asks about registered vaults, daemon.toml, setting up a device (`daemon plan`/`apply`), config, permissions, profiles, access control, sandboxing, trust, scheduled or recurring jobs, the Telegram chat bot, setup, or why a command/tool is denied.
-version: 52
+version: 53
 tools:
   - config_get
   - config_get
@@ -85,7 +85,8 @@ permission profiles, or diagnoses permission and trust failures.
     week's tasks, today's schedule and reminders, yesterday's completions and captures, and the inbox count, marking tasks postponed again and again;
     the bot's `/agenda [day]` sends it on demand; `--hub-human <name>` delivers that agent-hub
     person's posts in vaults whose `[hub.humans.<name>] delivery` lists `telegram`, and the user's
-    replies post in the thread as them, which needs a profile with `hub = "post"`; the person's
+    replies post in the thread as them, which needs a profile with `hub = "post"`; the same
+    mapping gives them `/post`, `/inbox` and `/hub` in the chat; the person's
     own `[hub.humans.<name>] profile` bounds them too, and vaults using `[hub.remote]` are not
     served by the bot):
     the profile defaults to `readonly` and must stay within each wiki registration's permissions

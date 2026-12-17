@@ -583,6 +583,24 @@ impl Bot<'_> {
                 (self.switch_vault(&user, chat_id, name.as_deref()), None)
             }
             ChatCommand::Undo => (self.undo(&user, chat_id), None),
+            ChatCommand::Post { address, text } => {
+                self.hub_post_command(
+                    &user,
+                    chat_id,
+                    message.message_id,
+                    address.as_deref(),
+                    &text,
+                );
+                return;
+            }
+            ChatCommand::HubInbox => {
+                self.hub_inbox_command(&user, chat_id);
+                return;
+            }
+            ChatCommand::Hub => {
+                self.hub_summary_command(&user, chat_id);
+                return;
+            }
             ChatCommand::Agenda { day } => {
                 self.send_agenda(&user, chat_id, &day);
                 return;
@@ -639,6 +657,16 @@ impl Bot<'_> {
         };
         if let vulcan_app::chat::ChatAction::UndoCapture { id } = &stored.action {
             self.press_undo(&user, callback, chat_id, &token, id, now);
+            return;
+        }
+        if matches!(
+            stored.action,
+            vulcan_app::chat::ChatAction::HubCompose { .. }
+                | vulcan_app::chat::ChatAction::HubAnswer { .. }
+                | vulcan_app::chat::ChatAction::HubRead { .. }
+                | vulcan_app::chat::ChatAction::HubMarkRead { .. }
+        ) {
+            self.press_hub(&user, callback, chat_id, &stored.vault, &stored.action);
             return;
         }
         let wiki = match self.user_vault(&user, &stored.vault) {
@@ -801,7 +829,7 @@ impl Bot<'_> {
             if text.trim_start().starts_with('/') {
                 return false;
             }
-            if !self.handle_reply(user, chat_id, replied.message_id, text) {
+            if !self.handle_reply(user, chat_id, message.message_id, replied.message_id, text) {
                 self.send_reply(chat_id, None, &ChatReply::text(UNPLACED_REPLY));
             }
             return true;
@@ -816,7 +844,7 @@ impl Bot<'_> {
             .state
             .reply_target(PLATFORM, chat_id, replied.message_id, now)
         {
-            Ok(Some((_, ChatReplyTarget::HubPost { .. }))) => Some(
+            Ok(Some((_, ChatReplyTarget::HubPost { .. } | ChatReplyTarget::HubCompose { .. }))) => Some(
                 "Files cannot be sent to a hub thread yet, and nothing was saved. Reply with text.",
             ),
             Ok(Some(_)) => None,
@@ -834,6 +862,7 @@ impl Bot<'_> {
         &mut self,
         user: &DaemonBotUser,
         chat_id: i64,
+        message_id: i64,
         replied_id: i64,
         text: &str,
     ) -> bool {
@@ -861,7 +890,11 @@ impl Bot<'_> {
                     return true;
                 }
                 Ok(Some((vault, ChatReplyTarget::HubPost { thread, post }))) => {
-                    self.reply_to_hub_post(user, chat_id, &vault, &thread, &post, text);
+                    self.reply_to_hub_post(user, chat_id, message_id, &vault, &thread, &post, text);
+                    return true;
+                }
+                Ok(Some((vault, ChatReplyTarget::HubCompose { address }))) => {
+                    self.reply_to_compose(user, chat_id, message_id, &vault, &address, text);
                     return true;
                 }
                 Ok(Some((_, ChatReplyTarget::Reminder { row }))) => self
@@ -1693,6 +1726,7 @@ fn sanitize_error(message: &str, vault_root: &Path) -> String {
 }
 
 mod hub;
+mod hub_commands;
 pub(crate) mod render;
 
 #[cfg(test)]
