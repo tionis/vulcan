@@ -263,3 +263,111 @@ fn a_preview_keeps_whole_blocks_within_its_budget() {
     assert!(text.starts_with("~~~\nline of code\n"), "{text}");
     assert!(text.ends_with("line of code\n~~~\n"), "{text}");
 }
+
+fn graph_paths(body: &Value) -> Vec<&str> {
+    let mut paths = body["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|node| node["path"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    paths.sort_unstable();
+    paths
+}
+
+fn graph_edges(body: &Value) -> Vec<(&str, &str)> {
+    let mut edges = body["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| {
+            (
+                edge["source"].as_str().unwrap(),
+                edge["target"].as_str().unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    edges.sort_unstable();
+    edges
+}
+
+#[test]
+fn the_graph_has_the_site_schema_with_app_addresses() {
+    let (_temporary, paths) = vault();
+    let response = get(&paths, "unrestricted", "graph", "");
+    assert_eq!(response.status, 200, "{}", response.body);
+    let body = &response.body;
+    assert_eq!(
+        graph_paths(body),
+        ["Home.md", "Private/Secret.md", "Projects/Alpha.md"]
+    );
+    let alpha = body["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["path"] == "Projects/Alpha.md")
+        .unwrap();
+    assert_eq!(alpha["id"], "Projects/Alpha.md");
+    assert_eq!(alpha["title"], "Alpha");
+    assert_eq!(alpha["url"], "/mcp/app/my%20notes/n/Projects/Alpha.md");
+    assert!(graph_edges(body).contains(&("Home.md", "Projects/Alpha.md")));
+    assert_eq!(body["around"], Value::Null);
+}
+
+#[test]
+fn a_local_graph_reaches_as_far_as_asked() {
+    let (temporary, paths) = vault();
+    fs::write(
+        temporary.path().join("Projects/Beta.md"),
+        "# Beta\n\nSee [[Alpha]].\n",
+    )
+    .unwrap();
+    scan_vault(&paths, ScanMode::Incremental).unwrap();
+    let near = get(&paths, "unrestricted", "graph", "around=Projects/Beta");
+    assert_eq!(near.status, 200, "{}", near.body);
+    assert_eq!(near.body["around"], "Projects/Beta.md");
+    assert_eq!(
+        graph_paths(&near.body),
+        ["Projects/Alpha.md", "Projects/Beta.md"]
+    );
+    let far = get(
+        &paths,
+        "unrestricted",
+        "graph",
+        "around=Projects/Beta&depth=2",
+    );
+    assert_eq!(
+        graph_paths(&far.body),
+        ["Home.md", "Projects/Alpha.md", "Projects/Beta.md"]
+    );
+    for bad in ["depth=0", "depth=9", "depth=x"] {
+        assert_eq!(
+            get(&paths, "unrestricted", "graph", bad).status,
+            400,
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        get(&paths, "unrestricted", "graph", "around=Nowhere").status,
+        404
+    );
+}
+
+#[test]
+fn the_graph_leaves_out_what_the_profile_may_not_read() {
+    let (_temporary, paths) = vault();
+    let scoped = get(&paths, "scoped", "graph", "");
+    assert_eq!(scoped.status, 200, "{}", scoped.body);
+    assert_eq!(graph_paths(&scoped.body), ["Home.md", "Projects/Alpha.md"]);
+    assert!(
+        !scoped.body.to_string().contains("Private/Secret"),
+        "no node and no edge: {}",
+        scoped.body
+    );
+    let local = get(&paths, "scoped", "graph", "around=Home&depth=3");
+    assert!(!local.body.to_string().contains("Private/Secret"));
+    assert_eq!(
+        get(&paths, "scoped", "graph", "around=Private/Secret").status,
+        404
+    );
+}

@@ -4089,40 +4089,47 @@ fn build_graph_asset(
 ) -> Result<String, AppError> {
     let published = rendered_notes
         .iter()
-        .map(|note| note.source_path.as_str())
-        .collect::<HashSet<_>>();
-    let route_map = rendered_notes
-        .iter()
-        .map(|note| (note.source_path.as_str(), note.route.url_path.clone()))
-        .collect::<HashMap<_, _>>();
-    let title_map = rendered_notes
-        .iter()
-        .map(|note| (note.source_path.as_str(), note.title.clone()))
+        .map(|note| (note.source_path.as_str(), note))
         .collect::<HashMap<_, _>>();
     let graph = export_graph(paths).map_err(AppError::operation)?;
+    let schema = graph_schema(graph, |path| {
+        published
+            .get(path)
+            .map(|note| (note.title.clone(), note.route.url_path.clone()))
+    });
+    serde_json::to_string_pretty(&schema).map_err(AppError::operation)
+}
+
+/// The graph schema of a site's `assets/graph.json`, which the web app's
+/// graph API answers with too: `{nodes: [{id, path, title, url}], edges:
+/// [{source, target}]}` for the notes `node` gives a title and URL, and the
+/// links between them.
+pub(crate) fn graph_schema(
+    graph: vulcan_core::GraphExportReport,
+    node: impl Fn(&str) -> Option<(String, String)>,
+) -> Value {
+    let mut kept = HashSet::new();
     let nodes = graph
         .nodes
         .into_iter()
-        .filter(|node| published.contains(node.path.as_str()))
-        .map(|node| {
-            serde_json::json!({
-                "id": node.id,
-                "path": node.path,
-                "title": title_map.get(node.path.as_str()).cloned().unwrap_or_else(|| trim_markdown_extension(&node.path).to_string()),
-                "url": route_map.get(node.path.as_str()).cloned().unwrap_or_default(),
-            })
+        .filter_map(|graph_node| {
+            let (title, url) = node(&graph_node.path)?;
+            kept.insert(graph_node.path.clone());
+            Some(serde_json::json!({
+                "id": graph_node.id,
+                "path": graph_node.path,
+                "title": title,
+                "url": url,
+            }))
         })
         .collect::<Vec<_>>();
     let edges = graph
         .edges
         .into_iter()
-        .filter(|edge| {
-            published.contains(edge.source.as_str()) && published.contains(edge.target.as_str())
-        })
+        .filter(|edge| kept.contains(&edge.source) && kept.contains(&edge.target))
         .map(|edge| serde_json::json!({ "source": edge.source, "target": edge.target }))
         .collect::<Vec<_>>();
-    serde_json::to_string_pretty(&serde_json::json!({ "nodes": nodes, "edges": edges }))
-        .map_err(AppError::operation)
+    serde_json::json!({ "nodes": nodes, "edges": edges })
 }
 
 fn build_rss_document(context: &RenderContext, notes: &[RenderedNote]) -> String {

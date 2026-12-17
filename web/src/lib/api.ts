@@ -1,5 +1,7 @@
 // The wiki API (`<endpoint>/app/api/…`, docs/specs/web-app.md §8).
 
+import type { GraphData } from "./graph";
+
 export interface VaultAccess {
   id: string;
   human?: string | null;
@@ -144,6 +146,11 @@ export const api = {
   note: (vault: string, path: string) => get<NoteView>(`${segment(vault)}/note`, { path }),
   preview: (vault: string, path: string, heading: string | null) =>
     get<NotePreview>(`${segment(vault)}/preview`, { path, ...(heading ? { heading } : {}) }),
+  graph: (vault: string, around?: string, depth?: number) =>
+    get<GraphData>(`${segment(vault)}/graph`, {
+      ...(around ? { around } : {}),
+      ...(depth ? { depth: String(depth) } : {}),
+    }),
   search: (vault: string, query: string, cursor?: string) =>
     get<SearchPage>(`${segment(vault)}/search`, {
       q: query,

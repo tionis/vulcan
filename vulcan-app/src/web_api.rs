@@ -107,6 +107,7 @@ pub fn handle_web_api(
             None => return WebApiResponse::error(400, "invalid_argument", "`path` is required"),
         },
         "search" => search(paths, &guard, &query),
+        "graph" => graph(paths, &guard, address, &query),
         "tags" => vulcan_core::list_tags_with_filter(paths, restricting(&guard).as_ref())
             .map(|tags| json!({ "tags": tags }))
             .map_err(|error| McpMethodError::tool(error.to_string())),
@@ -425,6 +426,90 @@ fn search(
         args["limit"] = json!(limit);
     }
     mcp_read_tools::search(paths, guard, arguments::<McpSearchArgs>(args)?)
+}
+
+/// How far from `around` a local graph reaches by default, and at most.
+const GRAPH_DEFAULT_DEPTH: usize = 1;
+const GRAPH_MAX_DEPTH: usize = 3;
+
+/// The link graph of the notes the profile may read, in the schema of a
+/// site's `assets/graph.json` with app addresses: all of it, or the notes
+/// within `depth` links (either way) of the note `around`.
+fn graph(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    address: WebAppAddress<'_>,
+    query: &Query,
+) -> Result<Value, McpMethodError> {
+    let depth = match query.get("depth") {
+        Some(depth) => depth
+            .parse::<usize>()
+            .ok()
+            .filter(|depth| (1..=GRAPH_MAX_DEPTH).contains(depth))
+            .ok_or_else(|| {
+                McpMethodError::invalid_argument(
+                    format!("`depth` is a number from 1 to {GRAPH_MAX_DEPTH}"),
+                    Some("depth".to_string()),
+                )
+            })?,
+        None => GRAPH_DEFAULT_DEPTH,
+    };
+    let center = match query.get("around").filter(|around| !around.is_empty()) {
+        Some(around) => Some(
+            mcp_read_tools::note_info(
+                paths,
+                guard,
+                &McpNoteInfoArgs {
+                    note: around.to_string(),
+                },
+            )?
+            .path,
+        ),
+        None => None,
+    };
+    let graph = vulcan_core::export_graph_with_filter(paths, restricting(guard).as_ref())
+        .map_err(|error| McpMethodError::tool(error.to_string()))?;
+    let reach = center
+        .as_deref()
+        .map(|center| neighbourhood(&graph.edges, center, depth));
+    let vault = format!("{}{}", address.base, encode_segment(address.vault));
+    let mut schema = crate::site::graph_schema(graph, |path| {
+        if reach.as_ref().is_some_and(|reach| !reach.contains(path)) {
+            return None;
+        }
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let title = name.strip_suffix(".md").unwrap_or(name).to_string();
+        Some((title, format!("{vault}/n/{}", encode_path(path))))
+    });
+    schema["around"] = json!(center);
+    Ok(schema)
+}
+
+/// The notes within `depth` links of `center`, following links either way.
+fn neighbourhood(
+    edges: &[vulcan_core::GraphExportEdge],
+    center: &str,
+    depth: usize,
+) -> std::collections::HashSet<String> {
+    let mut adjacent = HashMap::<&str, Vec<&str>>::new();
+    for edge in edges {
+        adjacent.entry(&edge.source).or_default().push(&edge.target);
+        adjacent.entry(&edge.target).or_default().push(&edge.source);
+    }
+    let mut reached = std::collections::HashSet::from([center.to_string()]);
+    let mut frontier = vec![center];
+    for _ in 0..depth {
+        let mut next = Vec::new();
+        for path in frontier {
+            for &neighbour in adjacent.get(path).into_iter().flatten() {
+                if reached.insert(neighbour.to_string()) {
+                    next.push(neighbour);
+                }
+            }
+        }
+        frontier = next;
+    }
+    reached
 }
 
 /// A vault file the profile may read. Kinds that could run script in the

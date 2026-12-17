@@ -1999,6 +1999,16 @@ data: {"paths":[{"path":"Public/Open.md","change":"modified"}],"generation":1}"#
         );
         assert!(!preview.to_string().contains("/n/Private/"), "{preview}");
         assert_eq!(read("personal/preview?path=Private/Secret").0, 404);
+
+        let (status, graph) = read("personal/graph");
+        assert_eq!(status, 200, "{graph}");
+        assert_eq!(graph["nodes"][0]["path"], "Public/Open.md", "{graph}");
+        assert_eq!(graph["nodes"].as_array().unwrap().len(), 1, "{graph}");
+        assert_eq!(graph["edges"], serde_json::json!([]), "{graph}");
+        let (status, local) = read("personal/graph?around=Public/Open&depth=2");
+        assert_eq!(status, 200, "{local}");
+        assert!(!local.to_string().contains("Private/"), "{local}");
+        assert_eq!(read("personal/graph?around=Private/Secret").0, 404);
     }
 
     #[cfg(feature = "oauth")]

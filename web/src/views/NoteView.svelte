@@ -1,11 +1,13 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { api, ApiError, type NoteView } from "../lib/api";
+  import type { GraphData } from "../lib/graph";
   import { touches } from "../lib/live";
-  import { href } from "../lib/router.svelte";
+  import { go, href } from "../lib/router.svelte";
   import { vault } from "../lib/store.svelte";
   import { ancestors, noteTitle } from "../lib/tree";
   import LinkPreview from "../components/LinkPreview.svelte";
+  import GraphCanvas from "../components/GraphCanvas.svelte";
 
   let { vaultId, path }: { vaultId: string; path: string } = $props();
 
@@ -14,13 +16,22 @@
   let gone = $state(false);
   let article = $state<HTMLElement | null>(null);
   let page = $state<HTMLElement | null>(null);
+  let local = $state<GraphData | null>(null);
   let seen = 0;
 
   async function load(target: string, keep: boolean): Promise<void> {
     if (!keep) {
       note = null;
       error = null;
+      local = null;
     }
+    // The local graph is a side panel: without it the note still shows.
+    api.graph(vaultId, target, 1).then(
+      (loaded) => {
+        if (target === path) local = loaded;
+      },
+      () => {},
+    );
     try {
       const loaded = await api.note(vaultId, target);
       if (target !== path) return;
@@ -152,6 +163,17 @@
           </ul>
         </section>
       {/if}
+      {#if local && local.nodes.length > 1}
+        <section>
+          <h2>Local graph <a class="more" href={href({ view: "graph", vault: vaultId })}>all</a></h2>
+          <GraphCanvas
+            data={local}
+            current={note.path}
+            height={200}
+            onopen={(target) => go({ view: "note", vault: vaultId, path: target })}
+          />
+        </section>
+      {/if}
       <section>
         <h2>Backlinks <span class="count">{backlinks.length}</span></h2>
         {#if backlinks.length === 0}
@@ -265,6 +287,12 @@
     color: var(--accent);
   }
   .count {
+    font-weight: normal;
+  }
+  .more {
+    float: right;
+    text-transform: none;
+    letter-spacing: 0;
     font-weight: normal;
   }
   .facts {

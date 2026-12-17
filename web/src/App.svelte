@@ -9,6 +9,7 @@
   import NoteView from "./views/NoteView.svelte";
   import SearchView from "./views/SearchView.svelte";
   import TagsView from "./views/TagsView.svelte";
+  import GraphView from "./views/GraphView.svelte";
   import HubView from "./views/HubView.svelte";
 
   let theme = $state<Theme>(storedTheme());
@@ -140,6 +141,7 @@
         />
       </form>
       <nav class="links">
+        <a href={href({ view: "graph", vault: vaultId })}>Graph</a>
         <a href={href({ view: "tags", vault: vaultId, tag: null })}>Tags</a>
         <a href={href({ view: "hub", vault: vaultId, section: "inbox", id: null })} class="hub">
           Hub{#if vault.unread}<span class="badge" aria-label="{vault.unread} unread">{vault.unread}</span>{/if}
@@ -181,8 +183,7 @@
       {:else if route.view === "hub"}
         <HubView />
       {:else if route.view === "graph"}
-        <h1>Graph</h1>
-        <p class="muted">The graph view arrives with the graph API.</p>
+        <GraphView {vaultId} />
       {:else if route.view === "home"}
         {@const home = vault.notes ? homeNote(vault.notes) : null}
         {#if home}
