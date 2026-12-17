@@ -676,6 +676,8 @@ impl Bot<'_> {
                 | vulcan_app::chat::ChatAction::HubRemind { .. }
                 | vulcan_app::chat::ChatAction::HubVoicePost { .. }
                 | vulcan_app::chat::ChatAction::HubVoiceDiscard
+                | vulcan_app::chat::ChatAction::HubChoose { .. }
+                | vulcan_app::chat::ChatAction::HubChooseUndo
         ) {
             self.press_hub(&user, callback, chat_id, &stored.vault, &stored.action);
             return;

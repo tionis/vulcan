@@ -29,6 +29,10 @@ export interface Post {
   reply_to?: string;
   resolve?: boolean;
   attachments?: Attachment[];
+  /** Answers a question offers as buttons. */
+  choices?: string[];
+  /** The choice this post answers with. */
+  answer?: { post: string; choice: string };
   time: string;
 }
 
@@ -197,6 +201,9 @@ export const hub = {
   thread: (vault: string, thread: string) =>
     call<{ thread: Thread; posts: Post[] }>(vault, `threads/${id(thread)}`, { limit: "100" }),
   post: (vault: string, body: PostBody) => call<Outcome>(vault, "post", {}, body),
+  /** Answer a question with one of its choices, as the signed-in person. */
+  answer: (vault: string, thread: string, post: string, choice: string) =>
+    call<Outcome>(vault, "answer", {}, { thread, post, choice }),
   scheduled: (vault: string) =>
     call<{ scheduled: Outcome[] }>(vault, "scheduled").then((list) => list.scheduled),
   cancelScheduled: (vault: string, post: string) =>
@@ -232,6 +239,17 @@ export function openQuestions(posts: Post[]): Post[] {
   return posts.filter(
     (post) => post.expects_reply && !posts.some((reply) => reply.reply_to === post.id),
   );
+}
+
+/**
+ * The question whose choices can still be tapped: the thread's latest question, while the thread
+ * is open and nobody has answered it with a choice. The hub checks this again.
+ */
+export function choosable(posts: Post[], state: string): Post | null {
+  if (state !== "open") return null;
+  const question = [...posts].reverse().find((post) => post.expects_reply);
+  if (!question?.choices?.length) return null;
+  return posts.some((post) => post.answer?.post === question.id) ? null : question;
 }
 
 /** Whether a live hub event should refresh a view showing `thread` (or any view). */

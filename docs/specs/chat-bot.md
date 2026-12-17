@@ -207,6 +207,13 @@ hourly limit, so an agent cannot buzz at will. Each post has two buttons:
   sent again with "⏰ Reminder ·" before its header (and the same buttons and reply target), and
   the first message is edited to a one-line stub. It does not mark anything unread.
 
+A question with `choices` (agent-hub spec §4) gets one `→ <choice>` button per row above Mute
+and Remind me, only when its message shows the whole title and body. A tap edits the message to
+"Answering “<choice>”…" with **Undo**, keeps the pending answer in the bot's state
+(`hub_choices`), and posts it with `Hub::answer` on the first poll round 5 seconds later, then
+edits the message to "✅ Answered “<choice>”." (or the hub's refusal). Undo restores the message
+and its buttons. A reminder resends a post with choices but leaves the first message as it is.
+
 When the bot first delivers a person's vault (a new device, or a person newly mapped), it
 starts at the hub's end and, if anything is unread, says so once ("N unread: /inbox").
 

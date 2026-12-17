@@ -84,6 +84,9 @@ pub struct HubGrant {
     /// May send `urgent` posts.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub urgent: bool,
+    /// May offer `choices` on questions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub choices: bool,
 }
 
 impl HubGrant {
@@ -95,6 +98,7 @@ impl HubGrant {
             topics: hub_scope(&rules.topics),
             address: hub_scope(&rules.address),
             urgent: rules.urgent && rules.access == crate::config::HubAccess::Post,
+            choices: rules.choices && rules.access == crate::config::HubAccess::Post,
         }
     }
 
@@ -106,6 +110,7 @@ impl HubGrant {
             topics: self.topics.intersect(&other.topics),
             address: self.address.intersect(&other.address),
             urgent: self.urgent && other.urgent,
+            choices: self.choices && other.choices,
         }
     }
 
@@ -115,7 +120,8 @@ impl HubGrant {
             && (self.access == crate::config::HubAccess::None
                 || (self.topics.is_subset_of(&active.topics)
                     && self.address.is_subset_of(&active.address)
-                    && (!self.urgent || active.urgent)))
+                    && (!self.urgent || active.urgent)
+                    && (!self.choices || active.choices)))
     }
 }
 
@@ -2479,6 +2485,7 @@ mod tests {
             topics: HubNameScopeConfig::Names(vec!["coordination".to_string()]),
             address: HubNameScopeConfig::Names(vec!["owner".to_string()]),
             urgent: false,
+            choices: false,
         }));
         assert!(narrow.is_subset_of(writer.hub.as_ref().unwrap()));
         assert!(narrow.topics.allows("coordination"));
@@ -2497,6 +2504,11 @@ mod tests {
             ..narrow.clone()
         };
         assert!(!urgent.is_subset_of(&narrow) && narrow.is_subset_of(&urgent));
+        let choices = HubGrant {
+            choices: true,
+            ..narrow.clone()
+        };
+        assert!(!choices.is_subset_of(&narrow) && narrow.is_subset_of(&choices));
         // No access at all fits under anything, whatever its scopes say.
         let none = HubGrant::from_config(&HubPermissionConfig::default());
         assert!(none.is_subset_of(&narrow));
@@ -2628,12 +2640,14 @@ mod tests {
             topics: all.clone(),
             address: scope(&["owner", "dispatcher"]),
             urgent: true,
+            choices: true,
         };
         let narrow = super::HubGrant {
             access: crate::config::HubAccess::Read,
             topics: scope(&["coordination"]),
             address: scope(&["owner", "eric"]),
             urgent: false,
+            choices: false,
         };
         let both = wide.intersect(&narrow);
         assert!(!both.urgent && wide.intersect(&wide).urgent);

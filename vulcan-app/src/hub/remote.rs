@@ -269,6 +269,23 @@ impl RemoteHub {
         )
     }
 
+    /// A person's tap on one of a question's choices.
+    pub fn answer(
+        &self,
+        session: Option<&str>,
+        thread: &str,
+        post: &str,
+        choice: &str,
+    ) -> Result<PostOutcome, HubError> {
+        self.send(
+            "POST",
+            "answer",
+            &[],
+            session,
+            Body::Json(json!({ "thread": thread, "post": post, "choice": choice })),
+        )
+    }
+
     /// What `request` would do, without posting.
     pub fn check_post(
         &self,
@@ -477,6 +494,7 @@ fn post_body(request: &PostRequest, dry_run: bool) -> Value {
         "resolve": request.resolve,
         "refs": request.refs,
         "attachments": request.attachments,
+        "choices": request.choices,
         "idempotency_key": request.idempotency_key,
         "not_before": request.not_before,
     });

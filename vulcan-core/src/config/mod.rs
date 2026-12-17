@@ -2589,7 +2589,7 @@ impl PermissionProfile {
             policy_hook: None,
             sources: SourcePermissionConfig::all(),
             publication: None,
-            hub: HubPermissionConfig::post_all(),
+            hub: HubPermissionConfig::everything(),
         }
     }
 

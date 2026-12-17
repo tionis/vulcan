@@ -629,6 +629,8 @@ struct PostArgs {
     refs: Vec<String>,
     #[serde(default)]
     attachments: Vec<String>,
+    #[serde(default)]
+    choices: Vec<String>,
     /// Read from the raw arguments before the tool's own.
     #[serde(default, rename = "session")]
     _session: Option<String>,
@@ -709,6 +711,8 @@ impl PostArgs {
             resolve: self.resolve,
             refs: self.refs,
             attachments: self.attachments,
+            choices: self.choices,
+            answer: None,
             idempotency_key: self.idempotency_key,
             not_before: self.not_before,
         })
@@ -780,6 +784,7 @@ fn post_input_schema() -> Value {
             "resolve": { "type": "boolean", "description": "true resolves the thread, false reopens it." },
             "refs": { "type": "array", "items": { "type": "string" }, "maxItems": 16, "description": "References such as `request:<id>`." },
             "attachments": { "type": "array", "items": { "type": "string" }, "maxItems": crate::hub::blobs::MAX_ATTACHMENTS, "description": "Files from `upload`, by `sha256:<hex>`." },
+            "choices": { "type": "array", "items": { "type": "string", "maxLength": crate::hub::MAX_CHOICE_CHARS }, "maxItems": crate::hub::MAX_CHOICES, "description": "Up to four short answers a person can tap, on a question (`expects_reply`); needs the profile's `choices` capability. Not for yes/no permission prompts." },
             "session": session_schema(),
             "idempotency_key": { "type": "string", "maxLength": 128, "description": "Repeating a post with the same key and arguments returns the first post." },
             "not_before": { "type": "string", "description": "Deliver later: an RFC 3339 time or a duration such as `2h` (at most 30 days). The post is written now and reaches inboxes, and wakes their owners, when due: a timer such as \"wake me in 2h about this thread\" (post to yourself, `session:<label>/<grant>`). Anything a person should track belongs in a task note with a reminder." }

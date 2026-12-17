@@ -209,6 +209,7 @@ pub(crate) fn handle_hub_command(
             Ok(())
         }
         HubCommand::Post { .. } => run_post(cli, paths, &config, command),
+        HubCommand::Answer { .. } => run_answer(cli, paths, &config, command),
         HubCommand::Scheduled { .. } => run_scheduled(cli, paths, &config, command),
         HubCommand::Thread {
             actor,
@@ -411,6 +412,35 @@ fn run_subscribe(
     Ok(())
 }
 
+/// `vulcan hub answer`.
+fn run_answer(
+    cli: &Cli,
+    paths: &VaultPaths,
+    config: &vulcan_core::HubConfig,
+    command: &HubCommand,
+) -> Result<(), CliError> {
+    let HubCommand::Answer {
+        actor,
+        target,
+        thread,
+        post,
+        choice,
+    } = command
+    else {
+        unreachable!("run_answer serves `hub answer`")
+    };
+    let client = hub_client(cli, paths, config, actor, target)?;
+    let outcome = client.answer(thread, post, choice).map_err(hub_error)?;
+    if cli.output == OutputFormat::Json {
+        return print_json(&outcome);
+    }
+    println!(
+        "{} in “{}” ({})",
+        outcome.post.body, outcome.thread.title, outcome.post.id
+    );
+    Ok(())
+}
+
 /// `vulcan hub post`.
 fn run_post(
     cli: &Cli,
@@ -432,6 +462,7 @@ fn run_post(
         reopen,
         refs,
         attach,
+        choices,
         idempotency_key,
         not_before,
         file,
@@ -480,6 +511,8 @@ fn run_post(
         },
         refs: refs.clone(),
         attachments,
+        choices: choices.clone(),
+        answer: None,
         idempotency_key: idempotency_key.clone(),
         not_before: not_before.clone(),
     };
@@ -771,6 +804,7 @@ fn print_inbox(page: &InboxPage) {
             post.kind
         );
         print_body(&post.body);
+        print_choices(post);
     }
     println!(
         "{} unread. Mark these read with --mark-read-through {}{}",
@@ -778,6 +812,22 @@ fn print_inbox(page: &InboxPage) {
         page.next_position,
         if page.has_more { "; more follow" } else { "" }
     );
+}
+
+/// A question's choices, for `vulcan hub answer`.
+fn print_choices(post: &vulcan_app::hub::PostView) {
+    if !post.choices.is_empty() {
+        println!(
+            "    choices: {} (answer with `vulcan hub answer {} {} <choice>`)",
+            post.choices
+                .iter()
+                .map(|choice| format!("“{choice}”"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            post.thread,
+            post.id
+        );
+    }
 }
 
 fn print_thread_line(thread: &ThreadView) {
@@ -805,6 +855,7 @@ fn print_thread(page: &ThreadPage) {
             post.position, post.sender.display, post.kind, post.time
         );
         print_body(&post.body);
+        print_choices(post);
     }
     if let Some(after) = page.next_after.filter(|_| page.has_more) {
         println!("More posts follow: --after {after}");

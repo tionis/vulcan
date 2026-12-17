@@ -473,6 +473,9 @@ pub struct HubPermissionRules {
     /// May send `urgent` posts, which buzz a person even in quiet hours.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub urgent: bool,
+    /// May offer `choices` on a question, which people answer with a tap.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub choices: bool,
 }
 
 fn all_names() -> HubNameScopeConfig {
@@ -506,6 +509,20 @@ impl HubPermissionConfig {
             topics: all_names(),
             address: all_names(),
             urgent: false,
+            choices: false,
+        })
+    }
+
+    /// [`Self::post_all`] with every capability (urgent posts, choices):
+    /// the `unrestricted` profile.
+    #[must_use]
+    pub fn everything() -> Self {
+        Self::Rules(HubPermissionRules {
+            access: HubAccess::Post,
+            topics: all_names(),
+            address: all_names(),
+            urgent: true,
+            choices: true,
         })
     }
 
@@ -517,6 +534,7 @@ impl HubPermissionConfig {
                 topics: all_names(),
                 address: no_names(),
                 urgent: false,
+                choices: false,
             },
             Self::Rules(rules) => rules.clone(),
         }

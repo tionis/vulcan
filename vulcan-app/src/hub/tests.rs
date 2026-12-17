@@ -368,6 +368,7 @@ fn permissions_bound_reading_posting_topics_and_addresses() {
             topics: HubNameScopeConfig::Names(vec!["coordination".to_string()]),
             address: HubNameScopeConfig::Names(Vec::new()),
             urgent: false,
+            choices: false,
         }),
     );
     assert_eq!(
@@ -1283,6 +1284,126 @@ fn the_feed_carries_inbox_items_and_holds_back_agent_loops() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one choice story, end to end
+fn people_answer_choices_once_and_only_on_the_open_latest_question() {
+    let mut config = config();
+    config.humans.insert(
+        "ana".to_string(),
+        HubHumanConfig {
+            me: None,
+            delivery: Vec::new(),
+            profile: None,
+        },
+    );
+    config.roles.insert(
+        "owner".to_string(),
+        vec!["human:eric".to_string(), "human:ana".to_string()].into(),
+    );
+    let fixture = fixture(config);
+    let hub = &fixture.hub;
+    let offer = |choices: &[&str], expects_reply: bool| PostRequest {
+        expects_reply,
+        choices: choices.iter().map(ToString::to_string).collect(),
+        ..post("@owner", "Ship the release?")
+    };
+    let plain = writer("01PLAIN", "plain");
+    let refused = hub
+        .post(&plain, &offer(&["Ship", "Wait"], true), now())
+        .unwrap_err();
+    assert_eq!(refused.code(), "permission_denied");
+    let asker = agent(
+        "01ASK",
+        "asker",
+        &HubPermissionConfig::Rules(HubPermissionRules {
+            choices: true,
+            ..HubPermissionConfig::post_all().rules()
+        }),
+    );
+    for bad in [
+        offer(&["Ship"], false),
+        offer(&["Yes"], true),
+        offer(&["no 7f3a"], true),
+        offer(&["Mute"], true),
+        offer(&["Ship", "ship"], true),
+        offer(&["A", "B", "C", "D", "E"], true),
+        offer(&["two\nlines"], true),
+        offer(&[""], true),
+    ] {
+        let error = hub.post(&asker, &bad, now()).unwrap_err();
+        assert_eq!(error.code(), "invalid_argument", "{bad:?}: {error}");
+    }
+    let offered = hub
+        .post(&asker, &offer(&["Ship", " Wait a day "], true), now())
+        .unwrap();
+    assert_eq!(offered.post.choices, ["Ship", "Wait a day"]);
+    let thread = offered.thread.id.clone();
+    let question = offered.post.id.clone();
+
+    let eric = HubCaller::human("eric");
+    let wrong = hub
+        .answer(&eric, &thread, &question, "Maybe", now())
+        .unwrap_err();
+    assert!(wrong.to_string().contains("Ship, Wait a day"), "{wrong}");
+    let agent_tap = hub
+        .answer(&asker, &thread, &question, "Ship", now())
+        .unwrap_err();
+    assert_eq!(agent_tap.code(), "permission_denied");
+
+    let answered = hub
+        .answer(&eric, &thread, &question, "Ship", now())
+        .unwrap();
+    assert_eq!(answered.post.body, "Chose “Ship”");
+    assert_eq!(answered.post.reply_to.as_deref(), Some(question.as_str()));
+    assert_eq!(
+        answered.post.answer,
+        Some(ChoiceAnswer {
+            post: question.clone(),
+            choice: "Ship".to_string()
+        })
+    );
+    // Tapping again gives the first answer back; another choice is refused.
+    let again = hub
+        .answer(&eric, &thread, &question, "Ship", later(1))
+        .unwrap();
+    assert!(again.replayed);
+    assert_eq!(again.post.id, answered.post.id);
+    assert!(hub
+        .answer(&eric, &thread, &question, "Wait a day", later(1))
+        .is_err());
+    // Someone else cannot answer what is answered.
+    let late = hub
+        .answer(
+            &HubCaller::human("ana"),
+            &thread,
+            &question,
+            "Wait a day",
+            later(1),
+        )
+        .unwrap_err();
+    assert!(late.to_string().contains("already answered"), "{late}");
+    // An answer is never mistaken for a verdict, and survives a rebuild.
+    hub.rebuild(now()).unwrap();
+    let page = hub.thread(&eric, &thread, None, 10, now()).unwrap();
+    assert_eq!(page.posts[0].choices, ["Ship", "Wait a day"]);
+    assert_eq!(page.posts[1].answer.as_ref().unwrap().choice, "Ship");
+    // A post cannot claim to be an answer through the ordinary path.
+    let forged = hub
+        .post(
+            &asker,
+            &PostRequest {
+                answer: Some(ChoiceAnswer {
+                    post: question.clone(),
+                    choice: "Ship".to_string(),
+                }),
+                ..reply(&thread, "Chose “Ship”")
+            },
+            now(),
+        )
+        .unwrap_err();
+    assert_eq!(forged.code(), "permission_denied");
+}
+
+#[test]
 fn urgent_posts_need_the_capability_and_have_their_own_limit() {
     let fixture = fixture(config());
     let hub = &fixture.hub;
@@ -2010,6 +2131,7 @@ fn addresses_list_what_the_caller_may_post_to() {
             topics: HubNameScopeConfig::Names(vec!["feedback".to_string()]),
             address: HubNameScopeConfig::Names(vec!["ana".to_string()]),
             urgent: false,
+            choices: false,
         })),
         ..HubCaller::human("eric")
     };

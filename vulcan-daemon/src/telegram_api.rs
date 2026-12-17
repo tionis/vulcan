@@ -345,6 +345,29 @@ impl TelegramClient {
         .map(|_| ())
     }
 
+    /// Replace a message's text, entities and buttons.
+    pub fn edit_message_rich(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        message: &crate::telegram_bot::render::RichText,
+        keyboard: &[Vec<InlineButton>],
+    ) -> Result<(), TelegramError> {
+        self.call::<Value>(
+            "editMessageText",
+            &json!({
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "text": message.text,
+                "entities": message.entities,
+                "link_preview_options": { "is_disabled": true },
+                "reply_markup": { "inline_keyboard": keyboard },
+            }),
+            REQUEST_TIMEOUT,
+        )
+        .map(|_| ())
+    }
+
     /// React to a message with one emoji (as an acknowledgement).
     pub fn set_message_reaction(
         &self,

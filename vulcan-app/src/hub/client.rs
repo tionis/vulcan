@@ -154,6 +154,16 @@ impl HubClient {
         }
     }
 
+    /// A person's tap on one of a question's choices.
+    pub fn answer(&self, thread: &str, post: &str, choice: &str) -> Result<PostOutcome, HubError> {
+        match self {
+            Self::Local { hub, caller } => {
+                hub.answer(caller, thread, post, choice, jiff::Timestamp::now())
+            }
+            Self::Remote { hub, session } => hub.answer(session.as_deref(), thread, post, choice),
+        }
+    }
+
     pub fn check_post(&self, request: &PostRequest) -> Result<PostPlan, HubError> {
         match self {
             Self::Local { hub, caller } => hub.check_post(caller, request, jiff::Timestamp::now()),

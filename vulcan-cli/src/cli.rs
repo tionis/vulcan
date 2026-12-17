@@ -6381,6 +6381,19 @@ pub enum HubCommand {
         #[command(flatten)]
         target: HubRemoteArgs,
     },
+    #[command(about = "Answer a question with one of the choices it offers, as a person")]
+    Answer {
+        #[command(flatten)]
+        actor: HubActorArgs,
+        #[command(flatten)]
+        target: HubRemoteArgs,
+        #[arg(help = "The question's thread")]
+        thread: String,
+        #[arg(help = "The question's post id")]
+        post: String,
+        #[arg(help = "The choice, as the question offers it")]
+        choice: String,
+    },
     #[command(about = "List what you may post to: roles, topics and people")]
     Addresses {
         #[command(flatten)]
@@ -6460,6 +6473,13 @@ pub enum HubCommand {
             help = "Upload this file and attach it (repeatable)"
         )]
         attach: Vec<PathBuf>,
+        #[arg(
+            long = "choice",
+            value_name = "LABEL",
+            requires = "expects_reply",
+            help = "An answer people can tap, on a question (repeatable, at most 4; needs the profile's choices capability)"
+        )]
+        choices: Vec<String>,
         #[arg(
             long,
             help = "Repeating a post with the same key and arguments returns the first post"

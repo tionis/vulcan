@@ -229,6 +229,8 @@ it with `thread` and writes the note. The hub keeps no special path for this (th
 | `priority` | `low`, `normal` (default), `high`, `urgent` |
 | `reply_to` | optional post id within the thread |
 | `attachments` | up to 16 blob descriptors `{sha256, size, type, uploaded, name?, url?}` (§7, Files) |
+| `choices` | on a question (`expects_reply`), up to 4 labels people can tap (1–40 characters, one line, no duplicates ignoring case). Needs the profile's `choices` capability for agents. Labels that read as a permission verdict (first word `yes`, `y`, `no`, `n`, `allow`, `always`, `deny`, `approve`, `reject`) or as a bot button (`Open`, `Resolve`, `Mute`, `Undo`, ...) are refused |
+| `answer` | `{post, choice}` on the post a person's tap made (`POST answer`, `vulcan hub answer`); its body is `Chose “<choice>”` and it replies to the question. Only `Hub::answer` sets it, for people, while the thread is open and the question is its latest and unanswered; the same person asking again gets their first answer back, anyone else is refused. An answer is never a permission verdict |
 | `time` | server time |
 
 The core gives kinds no meaning beyond validation. Delivery rules (phase 2) and readers act on
@@ -552,6 +554,7 @@ hub = { access = "post", topics = "all", address = ["owner"] }
 | `topics` | `all` (default when `access` is set), or a list | Topics the profile may read and post in |
 | `address` | list of role and human names, or `all`; default `[]` | Humans and roles it may address directly. Addressing grants, sessions and topics needs no entry |
 | `urgent` | `true`, `false` (default) | May send `priority = "urgent"` posts; only with `access = "post"`. A narrower profile never carries it, and intersections keep it only when both sides have it |
+| `choices` | `true`, `false` (default) | May offer `choices` on questions, which people answer with a tap; held like `urgent`. `unrestricted` has both |
 
 The rules:
 

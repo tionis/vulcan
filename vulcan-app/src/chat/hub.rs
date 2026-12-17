@@ -376,6 +376,8 @@ mod tests {
             resolve: None,
             refs: Vec::new(),
             attachments: Vec::new(),
+            choices: Vec::new(),
+            answer: None,
             time: "2026-12-17T10:00:00Z".to_string(),
         };
         let thread = ThreadView {

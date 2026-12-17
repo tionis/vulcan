@@ -1,7 +1,16 @@
 <script lang="ts">
   import { hub, type Post } from "../lib/hub";
 
-  let { post, vaultId }: { post: Post; vaultId: string } = $props();
+  let {
+    post,
+    vaultId,
+    choose = null,
+  }: {
+    post: Post;
+    vaultId: string;
+    /** Set when this post's choices can be tapped; answers with the chosen label. */
+    choose?: ((choice: string) => void) | null;
+  } = $props();
 
   const when = (time: string): string => new Date(time).toLocaleString();
 </script>
@@ -26,6 +35,14 @@
       {/each}
     </ul>
   {/if}
+  {#if post.choices?.length}
+    <div class="choices">
+      {#each post.choices as choice (choice)}
+        <button type="button" disabled={choose === null} onclick={() => choose?.(choice)}>→ {choice}</button>
+      {/each}
+    </div>
+  {/if}
+  {#if post.answer}<p class="muted">Answered “{post.answer.choice}”.</p>{/if}
   {#if post.resolve === true}<p class="muted">Resolved the thread.</p>{/if}
   {#if post.resolve === false}<p class="muted">Reopened the thread.</p>{/if}
 </article>
@@ -58,6 +75,13 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     margin: 6px 0 0;
+  }
+  .choices {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    margin-top: 8px;
   }
   .files {
     list-style: none;

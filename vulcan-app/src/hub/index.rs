@@ -16,7 +16,7 @@ use super::record::{
 use super::store::HubStreamStore;
 use super::HubError;
 
-pub(crate) const SCHEMA_VERSION: i64 = 6;
+pub(crate) const SCHEMA_VERSION: i64 = 7;
 const CATCH_UP_BATCH: usize = 500;
 /// A session's read position is forgotten after this long without a move.
 pub const SESSION_POSITION_RETENTION: jiff::SignedDuration =
@@ -61,6 +61,9 @@ CREATE TABLE IF NOT EXISTS posts (
     resolve INTEGER,
     refs TEXT NOT NULL,
     attachments TEXT NOT NULL DEFAULT '[]',
+    choices TEXT NOT NULL DEFAULT '[]',
+    answer_post TEXT,
+    answer_choice TEXT,
     reaches_human INTEGER NOT NULL,
     time TEXT NOT NULL
 );
@@ -167,6 +170,8 @@ pub struct IndexedPost {
     pub resolve: Option<bool>,
     pub refs: Vec<String>,
     pub attachments: Vec<super::blobs::BlobDescriptor>,
+    pub choices: Vec<String>,
+    pub answer: Option<super::record::ChoiceAnswer>,
     pub time: String,
 }
 
@@ -758,13 +763,16 @@ fn fold_post(
         serde_json::to_string(&post.refs).map_err(|error| HubError::Internal(error.to_string()))?;
     let attachments = serde_json::to_string(&post.attachments)
         .map_err(|error| HubError::Internal(error.to_string()))?;
+    let choices = serde_json::to_string(&post.choices)
+        .map_err(|error| HubError::Internal(error.to_string()))?;
     transaction
         .execute(
             "INSERT OR IGNORE INTO posts
                 (seq, id, thread, sender_key, sender_session, sender_human, sender_json, kind,
                  body, expects_reply, priority, reply_to, resolve, refs, attachments,
-                 reaches_human, time)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                 reaches_human, time, choices, answer_post, answer_choice)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                     ?18, ?19, ?20)",
             params![
                 sequence,
                 record.id,
@@ -782,7 +790,10 @@ fn fold_post(
                 refs,
                 attachments,
                 post.reaches_human,
-                record.time
+                record.time,
+                choices,
+                post.answer.as_ref().map(|answer| answer.post.as_str()),
+                post.answer.as_ref().map(|answer| answer.choice.as_str())
             ],
         )
         .map_err(sql)?;
@@ -818,6 +829,14 @@ pub(super) fn post_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Indexed
         resolve: row.get("resolve")?,
         refs: serde_json::from_str(&refs).unwrap_or_default(),
         attachments: serde_json::from_str(&attachments).unwrap_or_default(),
+        choices: serde_json::from_str(&row.get::<_, String>("choices")?).unwrap_or_default(),
+        answer: match (
+            row.get::<_, Option<String>>("answer_post")?,
+            row.get::<_, Option<String>>("answer_choice")?,
+        ) {
+            (Some(post), Some(choice)) => Some(super::record::ChoiceAnswer { post, choice }),
+            _ => None,
+        },
         time: row.get("time")?,
     })
 }

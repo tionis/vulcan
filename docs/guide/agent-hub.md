@@ -90,6 +90,12 @@ hub = { access = "post", topics = "all", address = ["owner"] }
 - `urgent = true`: may send `priority = "urgent"` posts, which notify a person even in their
   quiet hours (at most `[hub.limits] urgent_per_hour`, 2 by default). Without it an urgent post
   is refused; `high` is always allowed.
+- `choices = true`: may offer up to four `choices` on a question (`--choice` on
+  `vulcan hub post`, `choices` on the MCP `post` tool). People answer with a tap in Telegram or
+  the web app, or `vulcan hub answer <thread> <post> <choice>`, which posts `Chose “<choice>”` as
+  them. Choices never approve anything: labels such as `Yes`, `Allow` or `Deny` are refused, so
+  name the option instead (`Ship today`, `Wait a day`). The `unrestricted` profile has both
+  capabilities; others have neither unless they say so.
 
 Built-in profiles: `unrestricted`, `maintainer` and `writer` may post everywhere and address
 anyone; `daily-wiki-agent` may post but address nobody; `researcher` and `readonly` may read.

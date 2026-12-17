@@ -1601,6 +1601,83 @@ fn button(message: &Value, label: &str) -> String {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // one choice story, end to end
+fn choice_buttons_answer_after_an_undo_window() {
+    let fake = Fake::default();
+    let fixture = fixture(&serve(&fake), None, "unrestricted");
+    std::fs::write(
+        fixture.vault.join(".vulcan/config.toml"),
+        "[hub]\nenabled = true\n\n[hub.humans.eric]\ndelivery = [\"telegram\"]\n\n[hub.humans.bob]\n",
+    )
+    .unwrap();
+    let mut user = fixture.config.users[0].clone();
+    user.hub_human = Some("eric".to_string());
+    fixture.registry.set_bot_user(user, false).unwrap();
+    let paths = VaultPaths::new(&fixture.vault);
+    let hub = || vulcan_app::hub::Hub::open(&paths, &load_vault_config(&paths).config.hub).unwrap();
+    let bob = vulcan_app::hub::HubCaller::human("bob");
+    let (stop, handle) = start(&fixture);
+    fake.wait_for("getUpdates", 2);
+
+    let asked = hub()
+        .post(
+            &bob,
+            &vulcan_app::hub::PostRequest {
+                to: Some("human:eric".parse().unwrap()),
+                body: "Ship the release today?".to_string(),
+                expects_reply: true,
+                choices: vec!["Ship".to_string(), "Wait a day".to_string()],
+                ..vulcan_app::hub::PostRequest::default()
+            },
+            jiff::Timestamp::now(),
+        )
+        .unwrap();
+    let sent = fake.wait_for("sendMessage", 1);
+    assert!(
+        sent[0]["text"].as_str().unwrap().contains("Tap a choice"),
+        "{}",
+        sent[0]
+    );
+    // One choice per row, above Mute and Remind me.
+    let rows = sent[0]["reply_markup"]["inline_keyboard"]
+        .as_array()
+        .unwrap();
+    assert_eq!(rows[0][0]["text"], "→ Ship");
+    assert_eq!(rows[1][0]["text"], "→ Wait a day");
+
+    // A tap shows the pending answer with Undo; Undo brings the question back.
+    fake.press(OWNER, &button(&sent[0], "→ Ship"));
+    let edits = fake.wait_for("editMessageText", 1);
+    assert_eq!(edits[0]["text"], "Answering “Ship”…");
+    fake.press(OWNER, &button(&edits[0], "Undo"));
+    let edits = fake.wait_for("editMessageText", 2);
+    assert!(edits[1]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Ship the release"));
+    std::thread::sleep(Duration::from_millis(600));
+    let posts = || {
+        hub()
+            .thread(&bob, &asked.thread.id, None, 10, jiff::Timestamp::now())
+            .unwrap()
+            .posts
+    };
+    assert_eq!(posts().len(), 1, "an undone choice is not posted");
+
+    // Tapped again and left alone, it is posted as Eric's answer.
+    fake.press(OWNER, &button(&edits[1], "→ Wait a day"));
+    let edits = fake.wait_for("editMessageText", 4);
+    assert_eq!(edits[3]["text"], "✅ Answered “Wait a day”.");
+    let posts = posts();
+    assert_eq!(posts.len(), 2);
+    assert_eq!(posts[1].body, "Chose “Wait a day”");
+    assert_eq!(posts[1].sender.human.as_deref(), Some("eric"));
+
+    stop.cancel();
+    handle.join().unwrap().unwrap();
+}
+
+#[test]
 #[allow(clippy::too_many_lines)] // one delivery story, end to end
 fn hub_delivery_buzzes_for_the_person_and_mutes_reminds_and_keeps_quiet() {
     let fake = Fake::default();

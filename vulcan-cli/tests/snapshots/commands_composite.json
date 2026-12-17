@@ -16100,6 +16100,115 @@
             "subcommands": []
           },
           {
+            "about": "Answer a question with one of the choices it offers, as a person",
+            "name": "answer",
+            "options": [
+              {
+                "help": "Act as this person, declared in `[hub.humans]`, instead of as `cli@<device>`",
+                "id": "as_human",
+                "long": "as-human",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "Act as this session of `cli@<device>`",
+                "id": "session",
+                "long": "session",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "LABEL"
+                ]
+              },
+              {
+                "help": "Use the hub on a Vulcan MCP listener: its endpoint URL (HTTPS, or HTTP to loopback). The listener stamps the sender from the token. Default: [hub.remote] in config.local.toml",
+                "id": "remote",
+                "long": "remote",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "URL"
+                ]
+              },
+              {
+                "help": "Environment variable holding the bearer token for --remote",
+                "id": "token_env",
+                "long": "token-env",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "VAR"
+                ]
+              },
+              {
+                "help": "Vault on a named --remote",
+                "id": "remote_vault",
+                "long": "remote-vault",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "Use this device's hub even when [hub.remote] is set",
+                "id": "local",
+                "long": "local",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "LOCAL"
+                ]
+              },
+              {
+                "help": "The question's thread",
+                "id": "thread",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "THREAD"
+                ]
+              },
+              {
+                "help": "The question's post id",
+                "id": "post",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "POST"
+                ]
+              },
+              {
+                "help": "The choice, as the question offers it",
+                "id": "choice",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "CHOICE"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
             "about": "List what you may post to: roles, topics and people",
             "name": "addresses",
             "options": [
@@ -16569,6 +16678,17 @@
                 "short": null,
                 "value_names": [
                   "PATH"
+                ]
+              },
+              {
+                "help": "An answer people can tap, on a question (repeatable, at most 4; needs the profile's choices capability)",
+                "id": "choices",
+                "long": "choice",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "LABEL"
                 ]
               },
               {

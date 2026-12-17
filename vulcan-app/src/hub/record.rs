@@ -231,6 +231,12 @@ pub struct PostData {
     /// Files attached from the blob store.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<super::blobs::BlobDescriptor>,
+    /// Answers a question offers as buttons (at most four).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+    /// The choice this post answers with, when it is a tap on one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<ChoiceAnswer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
     /// Digest of the arguments an idempotency key was used with.
@@ -240,6 +246,14 @@ pub struct PostData {
     /// stricter rate limit counts these.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reaches_human: bool,
+}
+
+/// A person's tap on one of a question's choices: the question's post id
+/// and the chosen label. Never a permission verdict.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChoiceAnswer {
+    pub post: String,
+    pub choice: String,
 }
 
 /// Whose read position: `grant:<key>`, `session:<label>/<key>` or

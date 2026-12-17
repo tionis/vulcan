@@ -325,6 +325,16 @@ pub enum ChatAction {
     },
     /// Drop a transcribed voice message without posting it.
     HubVoiceDiscard,
+    /// Answer the question at `position` with one of its choices, after a
+    /// short wait in which it can be undone.
+    HubChoose {
+        thread: String,
+        post: String,
+        position: u64,
+        choice: String,
+    },
+    /// Call off a choice still waiting to be posted.
+    HubChooseUndo,
 }
 
 const VALIDATION_PREFIX: &str = "mdbase validation rejected the managed note write: ";
@@ -837,7 +847,9 @@ pub fn run_chat_action(vault: &ChatVault<'_>, action: &ChatAction) -> Result<Cha
         | ChatAction::HubRemindMenu { .. }
         | ChatAction::HubRemind { .. }
         | ChatAction::HubVoicePost { .. }
-        | ChatAction::HubVoiceDiscard => Err(AppError::operation(
+        | ChatAction::HubVoiceDiscard
+        | ChatAction::HubChoose { .. }
+        | ChatAction::HubChooseUndo => Err(AppError::operation(
             "hub buttons are handled by the chat adapter",
         )),
     }

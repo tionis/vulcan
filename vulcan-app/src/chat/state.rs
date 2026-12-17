@@ -38,6 +38,18 @@ pub struct HubMute {
     pub until_ms: i64,
 }
 
+/// A tapped choice waiting out its undo time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HubChoice {
+    pub chat_id: i64,
+    pub message_id: i64,
+    pub vault: String,
+    pub thread: String,
+    pub post: String,
+    pub position: u64,
+    pub choice: String,
+}
+
 /// A hub post to send again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HubReminder {
@@ -111,6 +123,18 @@ const SCHEMA: &str = "PRAGMA journal_mode = WAL;
                      vault TEXT NOT NULL,
                      thread TEXT NOT NULL,
                      position INTEGER NOT NULL,
+                     due_ms INTEGER NOT NULL,
+                     PRIMARY KEY (platform, chat_id, message_id)
+                 );
+                 CREATE TABLE IF NOT EXISTS hub_choices (
+                     platform TEXT NOT NULL,
+                     chat_id INTEGER NOT NULL,
+                     message_id INTEGER NOT NULL,
+                     vault TEXT NOT NULL,
+                     thread TEXT NOT NULL,
+                     post TEXT NOT NULL,
+                     position INTEGER NOT NULL,
+                     choice TEXT NOT NULL,
                      due_ms INTEGER NOT NULL,
                      PRIMARY KEY (platform, chat_id, message_id)
                  );
@@ -432,6 +456,82 @@ impl ChatStateStore {
             )
             .map(|count| count > 0)
             .map_err(AppError::operation)
+    }
+
+    /// Hold a tapped choice until `due_ms`; a later tap on the same message
+    /// replaces it.
+    pub fn put_hub_choice(
+        &self,
+        platform: &str,
+        choice: &HubChoice,
+        due_ms: i64,
+    ) -> Result<(), AppError> {
+        self.connection
+            .execute(
+                "INSERT OR REPLACE INTO hub_choices
+                 (platform, chat_id, message_id, vault, thread, post, position, choice, due_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    platform,
+                    choice.chat_id,
+                    choice.message_id,
+                    choice.vault,
+                    choice.thread,
+                    choice.post,
+                    i64::try_from(choice.position).unwrap_or(i64::MAX),
+                    choice.choice,
+                    due_ms
+                ],
+            )
+            .map(|_| ())
+            .map_err(AppError::operation)
+    }
+
+    /// Takes the choice held for a message, due or not (Undo), or every
+    /// choice due at `now_ms` when `message_id` is `None`.
+    pub fn take_hub_choices(
+        &self,
+        platform: &str,
+        chat_id: Option<i64>,
+        message_id: Option<i64>,
+        now_ms: i64,
+    ) -> Result<Vec<HubChoice>, AppError> {
+        let filter = if message_id.is_some() {
+            "platform = ?1 AND chat_id = ?2 AND message_id = ?3 AND ?4 IS NOT NULL"
+        } else {
+            "platform = ?1 AND due_ms <= ?4 AND ?2 IS NULL AND ?3 IS NULL"
+        };
+        let mut statement = self
+            .connection
+            .prepare(&format!(
+                "SELECT chat_id, message_id, vault, thread, post, position, choice
+                 FROM hub_choices WHERE {filter} ORDER BY due_ms"
+            ))
+            .map_err(AppError::operation)?;
+        let choices = statement
+            .query_map(params![platform, chat_id, message_id, now_ms], |row| {
+                Ok(HubChoice {
+                    chat_id: row.get(0)?,
+                    message_id: row.get(1)?,
+                    vault: row.get(2)?,
+                    thread: row.get(3)?,
+                    post: row.get(4)?,
+                    position: u64::try_from(row.get::<_, i64>(5)?).unwrap_or_default(),
+                    choice: row.get(6)?,
+                })
+            })
+            .map_err(AppError::operation)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(AppError::operation)?;
+        for choice in &choices {
+            self.connection
+                .execute(
+                    "DELETE FROM hub_choices WHERE platform = ?1 AND chat_id = ?2 AND message_id = ?3",
+                    params![platform, choice.chat_id, choice.message_id],
+                )
+                .map_err(AppError::operation)?;
+        }
+        Ok(choices)
     }
 
     /// Send a hub post again at `due_ms`, for the delivered message
@@ -878,6 +978,37 @@ mod tests {
         assert_eq!(due.len(), 1);
         assert_eq!((due[0].message_id, due[0].position), (100, 12));
         store.remove_hub_reminder("telegram", 7, 100).unwrap();
+
+        let choice = HubChoice {
+            chat_id: 7,
+            message_id: 100,
+            vault: "notes".to_string(),
+            thread: "01T".to_string(),
+            post: "01P".to_string(),
+            position: 12,
+            choice: "Ship".to_string(),
+        };
+        store.put_hub_choice("telegram", &choice, 5_000).unwrap();
+        assert!(store
+            .take_hub_choices("telegram", None, None, 4_000)
+            .unwrap()
+            .is_empty());
+        // Undo takes it before it is due; then nothing is left.
+        let undone = store
+            .take_hub_choices("telegram", Some(7), Some(100), 4_000)
+            .unwrap();
+        assert_eq!(undone, std::slice::from_ref(&choice));
+        store.put_hub_choice("telegram", &choice, 5_000).unwrap();
+        assert_eq!(
+            store
+                .take_hub_choices("telegram", None, None, 5_000)
+                .unwrap(),
+            [choice]
+        );
+        assert!(store
+            .take_hub_choices("telegram", None, None, 9_000)
+            .unwrap()
+            .is_empty());
         assert!(store
             .due_hub_reminders("telegram", 9_000)
             .unwrap()

@@ -6,7 +6,7 @@
 
 use std::fmt::Write as _;
 
-use vulcan_app::chat::state::HubMute;
+use vulcan_app::chat::state::{HubChoice, HubMute};
 use vulcan_app::chat::{ChatAction, ChatReplyTarget};
 use vulcan_app::hub::{FeedEvent, Hub, HubCaller, PostRequest};
 use vulcan_core::{load_vault_config, HubAccess, VaultPaths};
@@ -14,10 +14,12 @@ use vulcan_core::{load_vault_config, HubAccess, VaultPaths};
 use super::render::{agent_text, clip_units, single_line, utf16_len, RichText, MAX_MESSAGE_UNITS};
 use super::{sanitize_error, user_guard, Bot, CALLBACK_PREFIX, PLATFORM};
 use crate::registry::{DaemonBotUser, WikiRegistration};
-use crate::telegram_api::{InlineButton, TelegramFileRef, TelegramMessage};
+use crate::telegram_api::{InlineButton, TelegramCallbackQuery, TelegramFileRef, TelegramMessage};
 use vulcan_app::chat::{ChatButton, ChatReply};
 use vulcan_app::hub::blobs;
 
+/// How long a tapped choice can be undone before it is posted.
+const CHOICE_UNDO_MS: i64 = if cfg!(test) { 300 } else { 5_000 };
 /// How often the bot reads the feeds.
 const HUB_INTERVAL_MS: i64 = if cfg!(test) { 200 } else { 5_000 };
 /// Posts sent per person and vault per round.
@@ -29,6 +31,7 @@ impl Bot<'_> {
     /// Sends each mapped user the hub posts and vault changes that reached
     /// their person since the last round.
     pub(super) fn deliver_hub(&mut self) {
+        self.answer_due_hub_choices();
         let now = vulcan_core::current_utc_timestamp_ms();
         if now < self.next_hub_ms {
             return;
@@ -74,37 +77,10 @@ impl Bot<'_> {
             else {
                 continue;
             };
-            let Ok(context) = self.hub_context(user, &reminder.vault) else {
-                continue;
-            };
-            let Ok(page) = context.hub.thread(
-                &context.caller,
-                &reminder.thread,
-                Some(reminder.position.saturating_sub(1)),
-                1,
-                jiff::Timestamp::now(),
-            ) else {
-                continue;
-            };
-            let Some(post) = page
-                .posts
-                .into_iter()
-                .find(|post| post.position == reminder.position)
+            let Some((event, title)) =
+                self.post_event(user, &reminder.vault, &reminder.thread, reminder.position)
             else {
                 continue;
-            };
-            let mut data = serde_json::to_value(vulcan_app::hub::InboxItem {
-                post,
-                thread_title: page.thread.title.clone(),
-                topic: page.thread.topic.clone(),
-                thread_state: page.thread.state.clone(),
-            })
-            .unwrap_or_default();
-            data["for_you"] = serde_json::Value::Bool(true);
-            let event = FeedEvent {
-                position: reminder.position,
-                kind: "post.created".to_string(),
-                data,
             };
             let message = hub_message_as(&reminder.vault, &event, "⏰ Reminder · ");
             let keyboard = self.delivery_buttons(reminder.chat_id, &reminder.vault, &event);
@@ -126,11 +102,173 @@ impl Bot<'_> {
                 },
                 vulcan_core::current_utc_timestamp_ms(),
             );
-            let _ = self.client.edit_message_text(
-                reminder.chat_id,
-                reminder.message_id,
-                &format!("⏰ {} (sent again below)", single_line(&page.thread.title)),
-            );
+            // A message with choice buttons is left as it is.
+            if event.data["choices"].as_array().is_none_or(Vec::is_empty) {
+                let _ = self.client.edit_message_text(
+                    reminder.chat_id,
+                    reminder.message_id,
+                    &format!("⏰ {} (sent again below)", single_line(&title)),
+                );
+            }
+        }
+    }
+
+    /// The post at `position` of `thread` as a feed event, with the
+    /// thread's title, read as the user's person.
+    fn post_event(
+        &self,
+        user: &DaemonBotUser,
+        vault: &str,
+        thread: &str,
+        position: u64,
+    ) -> Option<(FeedEvent, String)> {
+        let context = self.hub_context(user, vault).ok()?;
+        let page = context
+            .hub
+            .thread(
+                &context.caller,
+                thread,
+                Some(position.saturating_sub(1)),
+                1,
+                jiff::Timestamp::now(),
+            )
+            .ok()?;
+        let post = page
+            .posts
+            .into_iter()
+            .find(|post| post.position == position)?;
+        let mut data = serde_json::to_value(vulcan_app::hub::InboxItem {
+            post,
+            thread_title: page.thread.title.clone(),
+            topic: page.thread.topic.clone(),
+            thread_state: page.thread.state.clone(),
+        })
+        .ok()?;
+        data["for_you"] = serde_json::Value::Bool(true);
+        Some((
+            FeedEvent {
+                position,
+                kind: "post.created".to_string(),
+                data,
+            },
+            page.thread.title,
+        ))
+    }
+
+    /// Posts the choices whose undo time has passed.
+    fn answer_due_hub_choices(&mut self) {
+        let now_ms = vulcan_core::current_utc_timestamp_ms();
+        let Ok(due) = self.state.take_hub_choices(PLATFORM, None, None, now_ms) else {
+            return;
+        };
+        if due.is_empty() {
+            return;
+        }
+        let users = self
+            .registry
+            .poll()
+            .ok()
+            .and_then(|config| config.bot.telegram)
+            .map_or_else(Vec::new, |telegram| telegram.users);
+        for choice in due {
+            let Some(user) = users.iter().find(|user| user.telegram_id == choice.chat_id) else {
+                continue;
+            };
+            let outcome = self.hub_context(user, &choice.vault).and_then(|context| {
+                context
+                    .hub
+                    .answer(
+                        &context.caller,
+                        &choice.thread,
+                        &choice.post,
+                        &choice.choice,
+                        jiff::Timestamp::now(),
+                    )
+                    .map_err(|error| error.to_string())
+            });
+            let text = match outcome {
+                Ok(_) => format!("✅ Answered “{}”.", single_line(&choice.choice)),
+                Err(error) => format!("Not answered: {error}"),
+            };
+            let _ = self
+                .client
+                .edit_message_text(choice.chat_id, choice.message_id, &text);
+        }
+    }
+
+    /// A tap on a choice: shown as pending with Undo, posted once the undo
+    /// time has passed; or Undo, which brings the question back.
+    pub(super) fn press_hub_choice(
+        &mut self,
+        user: &DaemonBotUser,
+        callback: &TelegramCallbackQuery,
+        chat_id: i64,
+        vault: &str,
+        action: &ChatAction,
+    ) -> Option<String> {
+        let message_id = callback.message.as_ref()?.message_id;
+        let now = vulcan_core::current_utc_timestamp_ms();
+        match action {
+            ChatAction::HubChoose {
+                thread,
+                post,
+                position,
+                choice,
+            } => {
+                let pending = HubChoice {
+                    chat_id,
+                    message_id,
+                    vault: vault.to_string(),
+                    thread: thread.clone(),
+                    post: post.clone(),
+                    position: *position,
+                    choice: choice.clone(),
+                };
+                if let Err(error) =
+                    self.state
+                        .put_hub_choice(PLATFORM, &pending, now + CHOICE_UNDO_MS)
+                {
+                    return Some(error.to_string());
+                }
+                let undo = self
+                    .state
+                    .store_action(PLATFORM, chat_id, vault, &ChatAction::HubChooseUndo, now)
+                    .ok()
+                    .map_or_else(Vec::new, |token| {
+                        vec![vec![InlineButton {
+                            text: "Undo".to_string(),
+                            callback_data: format!("{CALLBACK_PREFIX}{token}"),
+                        }]]
+                    });
+                let mut text = RichText::new();
+                text.plain(&format!("Answering “{}”…", single_line(choice)));
+                let _ = self
+                    .client
+                    .edit_message_rich(chat_id, message_id, &text, &undo);
+                None
+            }
+            ChatAction::HubChooseUndo => {
+                let taken = self
+                    .state
+                    .take_hub_choices(PLATFORM, Some(chat_id), Some(message_id), now)
+                    .unwrap_or_default();
+                let Some(choice) = taken.into_iter().next() else {
+                    return Some("Already answered.".to_string());
+                };
+                if let Some((event, _)) =
+                    self.post_event(user, &choice.vault, &choice.thread, choice.position)
+                {
+                    let keyboard = self.delivery_buttons(chat_id, &choice.vault, &event);
+                    let _ = self.client.edit_message_rich(
+                        chat_id,
+                        message_id,
+                        &hub_message(&choice.vault, &event),
+                        &keyboard,
+                    );
+                }
+                Some("Not answered.".to_string())
+            }
+            _ => None,
         }
     }
 
@@ -162,11 +300,36 @@ impl Bot<'_> {
             (
                 "⏰ Remind me",
                 ChatAction::HubRemindMenu {
-                    thread,
+                    thread: thread.clone(),
                     position: event.position,
                 },
             ),
         ];
+        let mut rows = Vec::new();
+        // Choices only under a post shown whole, so nobody picks an answer
+        // to a question they could not read to the end.
+        if shows_whole_post(data) {
+            for choice in data["choices"].as_array().into_iter().flatten() {
+                let Some(choice) = choice.as_str() else {
+                    continue;
+                };
+                let action = ChatAction::HubChoose {
+                    thread: thread.clone(),
+                    post: data["id"].as_str().unwrap_or_default().to_string(),
+                    position: event.position,
+                    choice: choice.to_string(),
+                };
+                if let Ok(token) = self
+                    .state
+                    .store_action(PLATFORM, chat_id, vault, &action, now)
+                {
+                    rows.push(vec![InlineButton {
+                        text: format!("→ {}", single_line(choice)),
+                        callback_data: format!("{CALLBACK_PREFIX}{token}"),
+                    }]);
+                }
+            }
+        }
         let row = actions
             .into_iter()
             .filter_map(|(label, action)| {
@@ -180,11 +343,10 @@ impl Bot<'_> {
                 })
             })
             .collect::<Vec<_>>();
-        if row.is_empty() {
-            Vec::new()
-        } else {
-            vec![row]
+        if !row.is_empty() {
+            rows.push(row);
         }
+        rows
     }
 
     fn deliver_hub_vault(&mut self, user: &DaemonBotUser, human: &str, wiki: &WikiRegistration) {
@@ -551,6 +713,14 @@ pub(super) fn hub_caller(
     Ok(caller)
 }
 
+/// Whether a post's message shows its whole title and body (nothing cut).
+fn shows_whole_post(data: &serde_json::Value) -> bool {
+    let body = data["body"].as_str().unwrap_or_default();
+    let title = data["thread_title"].as_str().unwrap_or_default();
+    body.chars().count() <= HUB_BODY_CHARS
+        && utf16_len(title) + utf16_len(body) + 400 < MAX_MESSAGE_UNITS
+}
+
 /// Who a Mute of this post's sender mutes: the person, or the agent's grant.
 fn mute_sender(data: &serde_json::Value) -> String {
     data["sender"]["human"].as_str().map_or_else(
@@ -658,7 +828,12 @@ fn hub_message_as(vault: &str, event: &FeedEvent, lead: &str) -> RichText {
         ))
         .plain("\n");
     // The hint goes first in the budget, so a long body is cut instead.
-    let hint = if question {
+    let offers_choices = data["choices"]
+        .as_array()
+        .is_some_and(|choices| !choices.is_empty());
+    let hint = if question && offers_choices && shows_whole_post(data) {
+        "❓ Tap a choice below, or reply to this message to answer."
+    } else if question {
         "❓ Reply to this message to answer."
     } else {
         "Reply to this message to post in the thread."

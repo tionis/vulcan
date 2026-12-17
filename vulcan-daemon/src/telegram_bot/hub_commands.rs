@@ -335,6 +335,9 @@ impl Bot<'_> {
             | ChatAction::HubRemind { .. } => {
                 toast = self.press_hub_delivery(callback, chat_id, vault, action);
             }
+            ChatAction::HubChoose { .. } | ChatAction::HubChooseUndo => {
+                toast = self.press_hub_choice(user, callback, chat_id, vault, action);
+            }
             ChatAction::HubVoicePost { .. } | ChatAction::HubVoiceDiscard => {
                 self.press_hub_voice(user, callback, chat_id, vault, action);
             }

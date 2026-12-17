@@ -43,7 +43,7 @@ pub use blobs::{BlobDescriptor, BlobStore, LocalBlobStore};
 pub use client::HubClient;
 pub use feed::{FeedEvent, FeedPage};
 pub use index::{HubIndex, IndexedPost, IndexedThread};
-pub use record::{format_time, Priority, Sender};
+pub use record::{format_time, ChoiceAnswer, Priority, Sender};
 pub use record::{ChangeKind, WikiChange};
 pub use remote::RemoteHub;
 pub use store::{HubStreamStore, LocalLogStore};
@@ -60,6 +60,10 @@ use record::{
 
 /// The largest post body, in bytes.
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
+/// The most choices a question offers.
+pub const MAX_CHOICES: usize = 4;
+/// The longest a choice label may be, in characters.
+pub const MAX_CHOICE_CHARS: usize = 40;
 /// The longest thread title, in characters.
 pub const MAX_TITLE_CHARS: usize = 120;
 /// The default and largest page of inbox items or thread posts.
@@ -288,6 +292,7 @@ impl HubCaller {
                     names: BTreeSet::new(),
                 },
                 urgent: true,
+                choices: true,
             },
             read_paths: None,
         }
@@ -413,6 +418,13 @@ pub struct PostRequest {
     /// Files from `upload`, by SHA-256 (`<hex>` or `sha256:<hex>`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
+    /// Answers to offer as buttons on a question (`expects_reply`), at most
+    /// four; needs the profile's `choices` capability.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+    /// Set by [`Hub::answer`] only: the choice this post taps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<ChoiceAnswer>,
     pub idempotency_key: Option<String>,
     /// Deliver at this time (RFC 3339) or after this long (`2h`, `30m`)
     /// instead of now: the post is written now and reaches inboxes when
@@ -440,6 +452,12 @@ pub struct PostView {
     pub refs: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<BlobDescriptor>,
+    /// Answers the question offers as buttons.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+    /// The choice this post answers with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<ChoiceAnswer>,
     pub time: String,
 }
 
@@ -485,6 +503,8 @@ impl From<IndexedPost> for PostView {
             resolve: post.resolve,
             refs: post.refs,
             attachments: post.attachments,
+            choices: post.choices,
+            answer: post.answer,
             time: post.time,
         }
     }
@@ -775,6 +795,8 @@ impl Hub {
                 resolve: data.resolve,
                 refs: data.refs,
                 attachments: data.attachments,
+                choices: data.choices,
+                answer: data.answer,
                 time: record.time.clone(),
             },
             thread,
@@ -876,6 +898,103 @@ impl Hub {
         }
     }
 
+    /// A person's tap on one of a question's `choices`: posted in its
+    /// thread as `Chose “<choice>”`, answering it. Accepted while the
+    /// thread is open and the question is its latest one and unanswered;
+    /// the same person tapping again gets their first answer back, and a
+    /// different choice is refused (idempotent per person and question).
+    pub fn answer(
+        &self,
+        caller: &HubCaller,
+        thread_id: &str,
+        post_id: &str,
+        choice: &str,
+        now: jiff::Timestamp,
+    ) -> Result<PostOutcome, HubError> {
+        let Some(human) = caller.human.as_deref() else {
+            return Err(HubError::PermissionDenied(
+                "only people answer choices".to_string(),
+            ));
+        };
+        let connection = self.connection(now)?;
+        let thread = self.visible_thread(&connection, caller, thread_id)?;
+        let question = post_by_id(&connection, post_id)
+            .ok()
+            .filter(|post| post.thread == thread.id)
+            .ok_or_else(|| {
+                HubError::argument(
+                    "post",
+                    format!("no post `{post_id}` in thread `{thread_id}`"),
+                )
+            })?;
+        let Some(label) = question
+            .choices
+            .iter()
+            .find(|label| label.as_str() == choice.trim())
+            .cloned()
+        else {
+            return Err(HubError::argument(
+                "choice",
+                if question.choices.is_empty() {
+                    "that post offers no choices".to_string()
+                } else {
+                    format!("choose one of: {}", question.choices.join(", "))
+                },
+            ));
+        };
+        let key = format!("answer:{post_id}:{human}");
+        let answered_before: bool = connection
+            .query_row(
+                "SELECT COUNT(*) > 0 FROM idempotency WHERE sender_key = ?1 AND key = ?2",
+                params![caller.grant_key, key],
+                |row| row.get(0),
+            )
+            .map_err(sql)?;
+        if !answered_before {
+            if thread.state != "open" {
+                return Err(HubError::argument("thread", "the thread is resolved"));
+            }
+            let latest: Option<String> = connection
+                .query_row(
+                    "SELECT id FROM posts WHERE thread = ?1 AND expects_reply = 1
+                     ORDER BY seq DESC LIMIT 1",
+                    [&thread.id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(sql)?;
+            let answered: bool = connection
+                .query_row(
+                    "SELECT COUNT(*) > 0 FROM posts WHERE answer_post = ?1",
+                    [post_id],
+                    |row| row.get(0),
+                )
+                .map_err(sql)?;
+            if latest.as_deref() != Some(post_id) || answered {
+                return Err(HubError::argument(
+                    "post",
+                    "that question was already answered or a newer one was asked; reply in the thread instead",
+                ));
+            }
+        }
+        drop(connection);
+        self.post(
+            caller,
+            &PostRequest {
+                thread: Some(thread.id),
+                reply_to: Some(post_id.to_string()),
+                body: format!("Chose “{label}”"),
+                answer: Some(ChoiceAnswer {
+                    post: post_id.to_string(),
+                    choice: label,
+                }),
+                idempotency_key: Some(key),
+                ..PostRequest::default()
+            },
+            now,
+        )
+    }
+
     /// Checks a post as [`Self::post`] would, without writing it.
     pub fn check_post(
         &self,
@@ -920,6 +1039,17 @@ impl Hub {
             ));
         }
         validate_post(request)?;
+        if !request.choices.is_empty() && caller.human.is_none() && !caller.access.choices {
+            return Err(HubError::PermissionDenied(format!(
+                "grant `{}` may not offer choices: its profile needs `hub = {{ choices = true, ... }}`; ask in the body instead",
+                caller.grant_name
+            )));
+        }
+        if request.answer.is_some() && caller.human.is_none() {
+            return Err(HubError::PermissionDenied(
+                "only people answer choices".to_string(),
+            ));
+        }
         let connection = self.connection(now)?;
         let digest = request_digest(request);
         if let Some(key) = &request.idempotency_key {
@@ -1059,6 +1189,12 @@ impl Hub {
             participants,
             refs: request.refs.clone(),
             attachments: self.resolve_attachments(&request.attachments)?,
+            choices: request
+                .choices
+                .iter()
+                .map(|choice| choice.trim().to_string())
+                .collect(),
+            answer: request.answer.clone(),
             idempotency_key: request.idempotency_key.clone(),
             request_digest: request.idempotency_key.as_ref().map(|_| digest.clone()),
             reaches_human,
@@ -1932,7 +2068,81 @@ fn grant_name_record(
     .map(Some)
 }
 
+/// A choice label that could pass for a permission verdict (`yes`, `no
+/// <id>`, ...) or for the bot's own buttons; such labels are refused.
+fn reserved_choice(label: &str) -> bool {
+    let lower = label.to_lowercase();
+    let first = lower.split_whitespace().next().unwrap_or_default();
+    matches!(
+        first,
+        "yes" | "y" | "no" | "n" | "allow" | "always" | "deny" | "approve" | "reject"
+    ) || matches!(
+        lower.as_str(),
+        "open"
+            | "resolve"
+            | "reopen"
+            | "mute"
+            | "undo"
+            | "remind me"
+            | "post"
+            | "discard"
+            | "answer"
+            | "read"
+            | "mark all read"
+    )
+}
+
+fn validate_choices(request: &PostRequest) -> Result<(), HubError> {
+    if request.choices.is_empty() {
+        return Ok(());
+    }
+    if !request.expects_reply {
+        return Err(HubError::argument(
+            "choices",
+            "choices are offered on a question: set `expects_reply`",
+        ));
+    }
+    if request.answer.is_some() {
+        return Err(HubError::argument("choices", "an answer offers no choices"));
+    }
+    if request.choices.len() > MAX_CHOICES {
+        return Err(HubError::argument(
+            "choices",
+            format!("at most {MAX_CHOICES} choices"),
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    for choice in &request.choices {
+        let label = choice.trim();
+        if label.is_empty()
+            || label.chars().count() > MAX_CHOICE_CHARS
+            || sanitize_title(label) != label
+        {
+            return Err(HubError::argument(
+                "choices",
+                format!(
+                    "`{label}` is not a choice: use 1–{MAX_CHOICE_CHARS} characters on one line"
+                ),
+            ));
+        }
+        if reserved_choice(label) {
+            return Err(HubError::argument(
+                "choices",
+                format!("`{label}` reads as a permission verdict or a button of the bot; choices never approve anything, so name the option instead"),
+            ));
+        }
+        if !seen.insert(label.to_lowercase()) {
+            return Err(HubError::argument(
+                "choices",
+                format!("`{label}` is offered twice"),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_post(request: &PostRequest) -> Result<(), HubError> {
+    validate_choices(request)?;
     if request.body.trim().is_empty() && request.resolve.is_none() {
         return Err(HubError::argument("body", "a post needs a body"));
     }

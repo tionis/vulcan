@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hubUrl, openQuestions, sendAfter, touches, type Post } from "./hub";
+import { choosable, hubUrl, openQuestions, sendAfter, touches, type Post } from "./hub";
 
 const post = (id: string, extra: Partial<Post> = {}): Post => ({
   id,
@@ -43,5 +43,21 @@ describe("hub helpers", () => {
     expect(touches(event, null)).toBe(true);
     expect(touches(event, "t1")).toBe(true);
     expect(touches(event, "t2")).toBe(false);
+  });
+});
+
+describe("choosable", () => {
+  const question = post("q", { expects_reply: true, choices: ["Ship", "Wait"] });
+
+  it("offers the latest open question's choices", () => {
+    expect(choosable([question], "open")?.id).toBe("q");
+    expect(choosable([question], "resolved")).toBeNull();
+  });
+
+  it("stops once answered or superseded", () => {
+    const answer = post("a", { answer: { post: "q", choice: "Ship" } });
+    expect(choosable([question, answer], "open")).toBeNull();
+    const newer = post("n", { expects_reply: true });
+    expect(choosable([question, newer], "open")).toBeNull();
   });
 });

@@ -253,7 +253,11 @@ the public web app.
    gating transcription per vault. Not built: the **Retract** button (a reaction cannot carry
    one; edits are already ignored, since `edited_message` is not requested) and files sent to a
    compose prompt, which is refused with a hint to start the thread with text.
-8. **Choices** end to end (§5.4): record, index, MCP, CLI, web, bot, skill.
+8. **Choices** end to end (§5.4): record, index, MCP, CLI, web, bot, skill. Done: `choices` and
+   `answer` on posts, the `choices` profile capability, `POST answer` and `vulcan hub answer`,
+   `vulcan hub post --choice`, buttons in the web app's thread view and under Telegram messages
+   with a 5-second Undo held in the bot's state. A second answer from another surface is refused
+   rather than returning the first, because the person's two callers are different grants.
 9. **Mini App** (§9), its own spec.
 
 Every slice updates `docs/specs/chat-bot.md`, `docs/guide/chat-bot.md`, the agent-hub guide and

@@ -44830,6 +44830,34 @@ fn hub_cli_posts_reads_threads_and_acts_as_a_declared_human() {
         .output()
         .unwrap();
     assert!(String::from_utf8_lossy(&human.stdout).contains("Ship it?"));
+    // A question with choices, answered by a person with one of them.
+    let offered = json(&[
+        "hub",
+        "post",
+        "--to",
+        "@owner",
+        "--expects-reply",
+        "--choice",
+        "Ship",
+        "--choice",
+        "Wait",
+        "Release now?",
+    ]);
+    assert_eq!(
+        offered["post"]["choices"],
+        serde_json::json!(["Ship", "Wait"])
+    );
+    let chosen = json(&[
+        "hub",
+        "answer",
+        "--as-human",
+        "eric",
+        offered["thread"]["id"].as_str().unwrap(),
+        offered["post"]["id"].as_str().unwrap(),
+        "Wait",
+    ]);
+    assert_eq!(chosen["post"]["body"], "Chose “Wait”");
+    assert_eq!(chosen["post"]["answer"]["choice"], "Wait");
 }
 
 #[test]

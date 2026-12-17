@@ -1,6 +1,7 @@
 <script lang="ts">
   import PostCard from "../components/PostCard.svelte";
   import {
+    choosable,
     hub,
     openQuestions,
     sendAfter,
@@ -189,6 +190,16 @@
       sendError = message(caught);
     } finally {
       sending = false;
+    }
+  }
+
+  async function answer(post: Post, choice: string): Promise<void> {
+    if (id === null) return;
+    try {
+      await hub.answer(vaultId, id, post.id, choice);
+      await load("thread", id);
+    } catch (caught) {
+      error = message(caught);
     }
   }
 
@@ -381,8 +392,9 @@
         · <button type="button" onclick={reopen}>Reopen</button>
       {/if}
     </p>
+    {@const open = choosable(shown.posts, shown.thread.state)}
     {#each shown.posts as post (post.id)}
-      <PostCard {post} {vaultId} />
+      <PostCard {post} {vaultId} choose={open?.id === post.id ? (choice) => answer(post, choice) : null} />
     {/each}
     {@render form(true)}
   {/if}

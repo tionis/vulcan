@@ -171,6 +171,12 @@ pub fn handle_hub_api(
             }
             Err(response) => return response,
         },
+        ("POST", "answer") => match parse::<AnswerBody>(request.body) {
+            Ok(body) => hub
+                .answer(caller, &body.thread, &body.post, &body.choice, now)
+                .map(|outcome| to_value(&outcome)),
+            Err(response) => return response,
+        },
         ("GET", "subscriptions") => hub
             .subscriptions(caller, now)
             .map(|list| json!({ "subscriptions": list })),
@@ -216,8 +222,8 @@ pub fn handle_hub_api(
         (
             _,
             "me" | "topics" | "roles" | "addresses" | "summary" | "inbox" | "inbox/threads"
-            | "unread" | "threads" | "post" | "subscriptions" | "subscribe" | "feed" | "requests"
-            | "blobs" | "webhooks" | "scheduled",
+            | "unread" | "threads" | "post" | "answer" | "subscriptions" | "subscribe" | "feed"
+            | "requests" | "blobs" | "webhooks" | "scheduled",
         ) => {
             return HubApiResponse::error(405, "method_not_allowed", "method not allowed");
         }
@@ -352,12 +358,23 @@ struct PostBody {
     #[serde(default)]
     attachments: Vec<String>,
     #[serde(default)]
+    choices: Vec<String>,
+    #[serde(default)]
     idempotency_key: Option<String>,
     /// Check the post and answer with what it would do, without posting.
     #[serde(default)]
     dry_run: bool,
     #[serde(default)]
     not_before: Option<String>,
+}
+
+/// `POST answer`: a person's tap on one of a question's choices.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnswerBody {
+    thread: String,
+    post: String,
+    choice: String,
 }
 
 impl PostBody {
@@ -381,6 +398,8 @@ impl PostBody {
             resolve: self.resolve,
             refs: self.refs,
             attachments: self.attachments,
+            choices: self.choices,
+            answer: None,
             idempotency_key: self.idempotency_key,
             not_before: self.not_before,
         })
