@@ -318,9 +318,17 @@ impl<'a> SemanticProcessor<'a> {
                 link.display_text.push_str(&clean_text);
             }
 
-            self.parsed
-                .tags
-                .extend(extract_inline_tags(visible_text, visible_range.start));
+            // A wikilink's text is its target or display text, so
+            // `[[#Heading]]` names a heading, not a tag.
+            let in_wikilink = self
+                .current_links
+                .iter()
+                .any(|link| matches!(link.link_type, LinkType::WikiLink { .. }));
+            if !in_wikilink {
+                self.parsed
+                    .tags
+                    .extend(extract_inline_tags(visible_text, visible_range.start));
+            }
         }
 
         if overlaps_comment(&range, self.comment_regions) {

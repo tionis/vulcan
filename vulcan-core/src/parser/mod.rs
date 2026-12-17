@@ -512,6 +512,27 @@ mod tests {
     }
 
     #[test]
+    fn same_note_heading_links_are_not_tags() {
+        let parsed = parse_document(
+            "See [[#Same]], [[Other#Part|#shown]] and ![[#Embedded]] but #real.\n\n# Same\n",
+            &VaultConfig::default(),
+        );
+
+        let tags = parsed
+            .tags
+            .iter()
+            .map(|tag| tag.tag_text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(tags, ["real"]);
+        let headings = parsed
+            .links
+            .iter()
+            .map(|link| link.target_heading.as_deref())
+            .collect::<Vec<_>>();
+        assert_eq!(headings, [Some("Same"), Some("Part"), Some("Embedded")]);
+    }
+
+    #[test]
     fn dataviewjs_code_blocks_preserve_equality_operators() {
         let parsed = parse_document(
             concat!(
