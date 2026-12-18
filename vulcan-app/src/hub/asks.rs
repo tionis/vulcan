@@ -4,11 +4,18 @@
 //! An ask's state changes only through stream records that name the state
 //! they leave; the index applies such a record only when the ask is in that
 //! state, so of two concurrent answers the first in stream order wins.
-//! Deadlines, the lapse of an unused Allow, the liveness of channel asks and
-//! withdrawals for revoked askers are applied by the device that hosts the
-//! store, lazily on the next hub call or by its daemon. Their records carry
-//! ids derived from the ask, so two hosts applying the same transition write
-//! one record as far as any reader is concerned.
+//! Deadlines, the lapse of an unused Allow and withdrawals for revoked
+//! askers are applied by the device that hosts the store, lazily on the next
+//! hub call or by its daemon; the liveness of channel asks only by the
+//! hosting daemon. Their records carry ids derived from the ask and the
+//! state they leave, so two hosts applying the same transition write one
+//! record as far as any reader is concerned.
+//!
+//! The store is the trust boundary: whoever may append to it may write any
+//! record. The fold still refuses transitions no hub writes (an answer by
+//! the asker or by someone the ask is not for, an expiry before the
+//! deadline, an outcome inside the retract window), so a confused or buggy
+//! writer cannot settle an ask.
 
 use std::collections::BTreeSet;
 
@@ -20,7 +27,7 @@ use super::address::Address;
 use super::index::sql;
 use super::record::{
     self, format_time, HubRecord, PostData, Priority, Sender, TYPE_ASK_ANSWERED, TYPE_ASK_EXPIRED,
-    TYPE_ASK_FORWARDED, TYPE_ASK_OUTCOME, TYPE_ASK_RETRACTED, TYPE_ASK_WITHDRAWN,
+    TYPE_ASK_FORWARDED, TYPE_ASK_LEASE, TYPE_ASK_OUTCOME, TYPE_ASK_RETRACTED, TYPE_ASK_WITHDRAWN,
 };
 use super::{
     sanitize_title, Hub, HubCaller, HubError, PostOutcome, PostRequest, PostView, SenderView,
@@ -39,6 +46,12 @@ pub const MAX_OPEN_ASKS: u64 = 5;
 /// How long a channel shim may go without polling before its pending asks
 /// are withdrawn: three of its longest polling intervals (60 s).
 pub const CHANNEL_LEASE: jiff::SignedDuration = jiff::SignedDuration::from_secs(180);
+/// How often a polling channel shim with pending asks renews its lease in
+/// the stream.
+pub const LEASE_RENEWAL: jiff::SignedDuration = jiff::SignedDuration::from_secs(60);
+/// How old an `expects_reply` post may be for the migration to make it an
+/// ask (§9.2).
+pub const MIGRATION_HORIZON: jiff::SignedDuration = jiff::SignedDuration::from_hours(30 * 24);
 /// The most choices a decision offers, and the fewest.
 pub const MAX_ASK_CHOICES: usize = 4;
 pub const MIN_ASK_CHOICES: usize = 2;
@@ -264,6 +277,14 @@ impl AskTransitionData {
 pub struct AskAttachedData {
     pub post: String,
     pub ask: AskSpec,
+}
+
+/// Data of an `ask.lease` record: the channel shim of `by` (its grant and
+/// session) was polling at the record's time, so its pending asks stay
+/// (§4.1 rule 7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskLeaseData {
+    pub by: Sender,
 }
 
 /// The answer a person or agent gives.
@@ -724,38 +745,227 @@ pub(crate) fn fold_transition(
 }
 
 /// Whether a transition record applies: the ask is in the state it names,
-/// and the transition's own rule holds.
+/// and the transition's own rule holds. The rules are those the hub's own
+/// calls check, so a record no hub writes (an answer by the asker, an
+/// expiry before the deadline) changes nothing.
 fn transition_applies(
     connection: &Connection,
     record: &HubRecord,
     data: &AskTransitionData,
 ) -> Result<bool, HubError> {
-    type Current = (String, Option<String>, Option<String>, Option<String>);
-    let current: Option<Current> = connection
-        .query_row(
-            "SELECT state, answer_by, window_ends, outcome FROM asks WHERE id = ?1",
-            [&data.ask],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
-        .optional()
-        .map_err(sql)?;
-    Ok(match &current {
+    let Some(row) = ask_by_id(connection, &data.ask)? else {
+        return Ok(false);
+    };
+    let Some(time) = record.timestamp() else {
+        return Ok(false);
+    };
+    if row.state != data.from {
+        return Ok(false);
+    }
+    let window_over = row
+        .window_ends
+        .as_deref()
+        .and_then(|end| end.parse::<jiff::Timestamp>().ok())
+        .is_none_or(|end| time >= end);
+    let asker = sender_principal(connection, &row.asker)?;
+    let by_asker = match &data.by {
+        Some(by) => sender_principal(connection, by)? == asker,
         None => false,
-        Some((state, answer_by, window_ends, outcome)) => {
-            *state == data.from
-                && match record.kind.as_str() {
-                    TYPE_ASK_ANSWERED | TYPE_ASK_WITHDRAWN | TYPE_ASK_EXPIRED
-                    | TYPE_ASK_FORWARDED => data.from == "pending",
-                    TYPE_ASK_RETRACTED => {
-                        data.from == "answered"
-                            && same_actor(answer_by.as_deref(), data.by.as_ref())
-                            && within(window_ends.as_deref(), &record.time)
+    };
+    Ok(match record.kind.as_str() {
+        TYPE_ASK_ANSWERED => {
+            data.from == "pending"
+                && match &data.by {
+                    Some(by) => !by_asker && acts_for_addressee(connection, &row, by)?,
+                    None => false,
+                }
+        }
+        TYPE_ASK_FORWARDED => {
+            data.from == "pending"
+                && match (&data.by, &data.to) {
+                    (Some(by), Some(to)) => {
+                        !by_asker
+                            && acts_for_addressee(connection, &row, by)?
+                            && *to != row.spec.to
+                            && !row.forwarded_from.contains(to)
+                            && address_principal(connection, to)? != asker
                     }
-                    TYPE_ASK_OUTCOME => data.from == "answered" && outcome.is_none(),
                     _ => false,
                 }
         }
+        TYPE_ASK_RETRACTED => {
+            data.from == "answered"
+                && same_actor(
+                    row.answer
+                        .as_ref()
+                        .and_then(|(_, by, ..)| serde_json::to_string(by).ok())
+                        .as_deref(),
+                    data.by.as_ref(),
+                )
+                && within(row.window_ends.as_deref(), &record.time)
+                && (row.spec.kind != AskType::Permission
+                    || data.by.as_ref().is_some_and(approving_surface))
+        }
+        TYPE_ASK_WITHDRAWN => {
+            data.from == "pending"
+                && match &data.by {
+                    Some(_) => by_asker,
+                    None => host_withdrawal(connection, &row, data.reason.as_deref(), time)?,
+                }
+        }
+        TYPE_ASK_EXPIRED => {
+            data.from == "pending"
+                && window_over
+                && row.deadline().is_some_and(|deadline| time >= deadline)
+        }
+        TYPE_ASK_OUTCOME => {
+            data.from == "answered"
+                && row.outcome.is_none()
+                && window_over
+                && match data.outcome.as_deref() {
+                    Some("lapsed") => data.by.is_none() && lapse_due(&row, time),
+                    Some("applied" | "not_applied" | "failed") => by_asker,
+                    _ => false,
+                }
+        }
+        _ => false,
     })
+}
+
+/// Whether `by` may act for an ask's addressee: the person it names (for a
+/// permission ask only through the web app or Telegram), the grant it names
+/// or one bound to the same principal, or for a role anyone but the asker
+/// (who holds a role is configuration, not stream state).
+fn acts_for_addressee(
+    connection: &Connection,
+    row: &AskRow,
+    by: &Sender,
+) -> Result<bool, HubError> {
+    let to = row.spec.to.as_str();
+    if let Some(human) = to.strip_prefix("human:") {
+        return Ok(by.human.as_deref() == Some(human)
+            && (row.spec.kind != AskType::Permission || approving_surface(by)));
+    }
+    if row.spec.kind == AskType::Permission {
+        return Ok(false);
+    }
+    if let Some(key) = to.strip_prefix("grant:") {
+        return Ok(by.human.is_none()
+            && (by.grant_key == key
+                || principal_of(connection, &by.grant_key)? == principal_of(connection, key)?));
+    }
+    Ok(to.starts_with("role:"))
+}
+
+/// Whether `by` came through a surface that answers permission asks.
+fn approving_surface(by: &Sender) -> bool {
+    by.human.is_some()
+        && by
+            .grant
+            .split_once('@')
+            .is_some_and(|(via, _)| PERMISSION_VIAS.contains(&via))
+}
+
+/// The principal an ask address stands for: a grant's principal, else the
+/// address itself.
+fn address_principal(connection: &Connection, address: &str) -> Result<String, HubError> {
+    match address.strip_prefix("grant:") {
+        Some(key) => principal_of(connection, key),
+        None => Ok(address.to_string()),
+    }
+}
+
+/// Whether a host withdrawal holds at `time`: the asker's grant is revoked,
+/// or a channel ask's shim has not renewed its lease for [`CHANNEL_LEASE`].
+fn host_withdrawal(
+    connection: &Connection,
+    row: &AskRow,
+    reason: Option<&str>,
+    time: jiff::Timestamp,
+) -> Result<bool, HubError> {
+    match reason {
+        Some("asker revoked") => {
+            if row.asker.human.is_some() {
+                return Ok(false);
+            }
+            Ok(connection
+                .query_row(
+                    "SELECT revoked FROM grant_names WHERE grant_key = ?1",
+                    [&row.asker.grant_key],
+                    |row| row.get::<_, bool>(0),
+                )
+                .optional()
+                .map_err(sql)?
+                .unwrap_or(false))
+        }
+        Some("session ended") => {
+            if row.spec.origin != AskOrigin::Channel {
+                return Ok(false);
+            }
+            Ok(lease_ends(connection, row)?.is_some_and(|ends| time >= ends))
+        }
+        _ => Ok(false),
+    }
+}
+
+/// When a channel ask's lease runs out: [`CHANNEL_LEASE`] after its shim
+/// last renewed it, or after the ask was made.
+fn lease_ends(connection: &Connection, row: &AskRow) -> Result<Option<jiff::Timestamp>, HubError> {
+    let seen: Option<String> = connection
+        .query_row(
+            "SELECT seen_at FROM leases WHERE grant_key = ?1 AND session = ?2",
+            params![
+                row.asker.grant_key,
+                row.asker.session.clone().unwrap_or_default()
+            ],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql)?;
+    let created = row.created_at.parse::<jiff::Timestamp>().ok();
+    let seen = seen.and_then(|seen| seen.parse::<jiff::Timestamp>().ok());
+    let last = match (created, seen) {
+        (Some(created), Some(seen)) => Some(created.max(seen)),
+        (created, seen) => created.or(seen),
+    };
+    Ok(last.and_then(|last| last.checked_add(CHANNEL_LEASE).ok()))
+}
+
+/// Whether an answered permission ask's Allow has lapsed at `time`.
+fn lapse_due(row: &AskRow, time: jiff::Timestamp) -> bool {
+    row.spec.kind == AskType::Permission
+        && row.answer.as_ref().is_some_and(|(input, _, _, at, _)| {
+            input.choice.as_deref() == Some("Allow")
+                && at
+                    .parse::<jiff::Timestamp>()
+                    .ok()
+                    .and_then(|at| at.checked_add(ALLOW_VALID_FOR).ok())
+                    .is_some_and(|due| time >= due)
+        })
+}
+
+/// Folds a channel shim's lease: the latest renewal counts.
+pub(crate) fn fold_lease(
+    connection: &Connection,
+    time: &str,
+    lease: &AskLeaseData,
+) -> Result<(), HubError> {
+    if lease.by.human.is_some() {
+        return Ok(());
+    }
+    connection
+        .execute(
+            "INSERT INTO leases (grant_key, session, seen_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (grant_key, session) DO UPDATE
+                SET seen_at = MAX(seen_at, excluded.seen_at)",
+            params![
+                lease.by.grant_key,
+                lease.by.session.clone().unwrap_or_default(),
+                time
+            ],
+        )
+        .map_err(sql)?;
+    Ok(())
 }
 
 /// Applies a transition that [`transition_applies`] accepted.
@@ -818,7 +1028,8 @@ fn apply_transition(
                     "UPDATE asks SET state = IFNULL(prior_state, 'pending'), prior_state = NULL,
                         state_seq = ?2, answer_json = NULL, answer_by = NULL, answer_via = NULL,
                         answer_at = NULL, answer_post = NULL, answer_transition = NULL,
-                        settled_at = NULL
+                        settled_at = NULL, outcome = NULL, outcome_reason = NULL,
+                        outcome_at = NULL
                      WHERE id = ?1",
                     params![data.ask, sequence],
                 )
@@ -844,9 +1055,10 @@ fn apply_transition(
                     "UPDATE asks SET
                         forwarded_from = json_insert(forwarded_from, '$[#]', to_addr),
                         to_addr = ?2,
-                        spec = json_set(spec, '$.to', ?2)
+                        spec = json_set(spec, '$.to', ?2),
+                        state_seq = ?3
                      WHERE id = ?1",
-                    params![data.ask, data.to],
+                    params![data.ask, data.to, sequence],
                 )
                 .map_err(sql)?;
         }
@@ -1251,23 +1463,7 @@ impl Hub {
         };
         if caller.human.is_none() {
             let principal = caller_principal(connection, caller)?;
-            let open: u64 = connection
-                .query_row(
-                    &format!(
-                        "SELECT COUNT(*) FROM asks a WHERE a.to_addr = ?1
-                           AND (a.state = 'pending' OR (a.state = 'answered' AND a.window_ends > ?2))
-                           AND {ASKER_PRINCIPAL} = ?3"
-                    ),
-                    params![to, format_time(now), principal],
-                    |row| row.get(0),
-                )
-                .map_err(sql)?;
-            if open >= MAX_OPEN_ASKS {
-                return Err(HubError::PermissionDenied(format!(
-                    "you have {open} open asks to {}; at most {MAX_OPEN_ASKS} may wait at once, so withdraw one or wait for answers",
-                    display_address(connection, &to)
-                )));
-            }
+            Self::check_cap(connection, &to, &principal, now)?;
         }
         Ok(AskSpec {
             to,
@@ -1277,9 +1473,45 @@ impl Hub {
             scope,
             deadline: format_time(due),
             notify,
-            origin: request.origin.unwrap_or_else(|| AskOrigin::of(caller)),
+            // Callers name only the channel origin, which binds their asks
+            // to their session; the rest follow from the caller.
+            origin: match request.origin {
+                Some(AskOrigin::Channel) if caller.human.is_none() => AskOrigin::Channel,
+                _ => AskOrigin::of(caller),
+            },
             compat: false,
         })
+    }
+
+    /// Refuses a sixth non-settled ask from `asker` (a principal) to `to`
+    /// (§4.1 rule 11).
+    fn check_cap(
+        connection: &Connection,
+        to: &str,
+        asker: &str,
+        now: jiff::Timestamp,
+    ) -> Result<(), HubError> {
+        let open: u64 = connection
+            .query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM asks a WHERE a.to_addr = ?1
+                       AND (a.state = 'pending' OR (a.state = 'answered' AND a.window_ends > ?2))
+                       AND {ASKER_PRINCIPAL} = ?3"
+                ),
+                params![to, format_time(now), asker],
+                |row| row.get(0),
+            )
+            .map_err(sql)?;
+        if open >= MAX_OPEN_ASKS {
+            return Err(HubError::RateLimited {
+                message: format!(
+                    "{open} asks from this asker to {} are open; at most {MAX_OPEN_ASKS} may wait at once, so withdraw one or wait for answers",
+                    display_address(connection, to)
+                ),
+                retry_after: String::new(),
+            });
+        }
+        Ok(())
     }
 
     /// An ask's addressee as stored (`human:`, `role:`, `grant:<key>`), once
@@ -1371,14 +1603,17 @@ impl Hub {
         let connection = self.connection(now)?;
         let rows = match filter {
             AskFilter::NeedsMe => {
-                let addresses = self.answer_addresses(&connection, caller)?;
-                let marks = vec!["?"; addresses.len()].join(", ");
+                let mut addresses = vec![format_time(now)];
+                addresses.extend(self.answer_addresses(&connection, caller)?);
+                let marks = vec!["?"; addresses.len() - 1].join(", ");
+                // Answers still inside their window stay, so their Undo does.
                 let mut statement = connection
                     .prepare(&format!(
                         "SELECT a.*, p.body AS post_body, t.title AS thread_title FROM asks a
                          LEFT JOIN posts p ON p.id = a.id
                          LEFT JOIN threads t ON t.id = a.thread
-                         WHERE a.state = 'pending' AND a.to_addr IN ({marks})
+                         WHERE (a.state = 'pending' OR (a.state = 'answered' AND a.window_ends > ?))
+                           AND a.to_addr IN ({marks})
                          ORDER BY a.deadline, CASE a.urgency WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
                             ELSE 2 END, a.seq"
                     ))
@@ -1417,7 +1652,8 @@ impl Hub {
                 continue;
             }
             let view = self.ask_view(&connection, caller, &row, now)?;
-            if filter == AskFilter::NeedsMe && !view.answerable {
+            let undoable = view.state == "answered" && !view.settled;
+            if filter == AskFilter::NeedsMe && !view.answerable && !undoable {
                 continue;
             }
             asks.push(view);
@@ -1540,15 +1776,28 @@ impl Hub {
             .human
             .as_deref()
             .is_some_and(|human| super::api::is_operator(&self.config, human));
-        let redacted = row.spec.kind == AskType::Permission && !(mine || addressee || operator);
-        let answerable =
-            row.state == "pending" && self.answer_refusal(connection, caller, row)?.is_none();
-        let settled = row.settled(now);
-        let answer = row
-            .answer
-            .as_ref()
-            .filter(|_| !redacted)
-            .map(|(input, by, via, at, post)| AskAnswerView {
+        // Who held the ask before a forward still sees what they forwarded.
+        let earlier = caller.human.as_deref().is_some_and(|human| {
+            row.forwarded_from
+                .iter()
+                .any(|address| *address == format!("human:{human}"))
+        });
+        let redacted =
+            row.spec.kind == AskType::Permission && !(mine || addressee || operator || earlier);
+        // Inside the retract window only who answered sees the answer: to
+        // everyone else, the asker included, the ask is still pending.
+        let hidden = Self::answer_hidden(caller, row, now);
+        let state = if hidden {
+            "pending"
+        } else {
+            row.state.as_str()
+        };
+        let answerable = row.state == "pending"
+            && !hidden
+            && self.answer_refusal(connection, caller, row)?.is_none();
+        let settled = !hidden && row.settled(now);
+        let answer = row.answer.as_ref().filter(|_| !redacted && !hidden).map(
+            |(input, by, via, at, post)| AskAnswerView {
                 choice: input.choice.clone(),
                 text: input.text.clone(),
                 by: SenderView::from(by),
@@ -1556,7 +1805,8 @@ impl Hub {
                 at: at.clone(),
                 retract_until: row.window_ends.clone().unwrap_or_default(),
                 post: post.clone(),
-            });
+            },
+        );
         let to = display_address(connection, &row.spec.to);
         Ok(AskView {
             id: row.id.clone(),
@@ -1570,7 +1820,7 @@ impl Hub {
             state_position: row.state_seq,
             asker: SenderView::from(&row.asker),
             title: if redacted {
-                format!("A permission ask to {to}, {}", row.state)
+                format!("A permission ask to {to}, {state}")
             } else {
                 row.spec.title.clone()
             },
@@ -1590,13 +1840,21 @@ impl Hub {
                 .as_deref()
                 .map(|notify| display_address(connection, notify)),
             origin: row.spec.origin,
-            state: row.state.clone(),
+            state: state.to_string(),
             settled,
             created_at: row.created_at.clone(),
             settled_at: settled.then(|| row.settled_at.clone()).flatten(),
             answer,
-            reason: row.reason.clone(),
-            outcome: row.outcome.clone(),
+            // Reasons may name what was asked ("Deny for git push").
+            reason: row.reason.clone().filter(|_| !redacted),
+            outcome: row
+                .outcome
+                .clone()
+                .filter(|_| !hidden)
+                .map(|outcome| AskOutcomeView {
+                    reason: outcome.reason.filter(|_| !redacted),
+                    ..outcome
+                }),
             forwarded_from: row
                 .forwarded_from
                 .iter()
@@ -1608,6 +1866,18 @@ impl Hub {
             to,
             kind: row.spec.kind,
         })
+    }
+
+    /// Whether `row`'s answer is inside its retract window and `caller` is
+    /// not who gave it.
+    pub(crate) fn answer_hidden(caller: &HubCaller, row: &AskRow, now: jiff::Timestamp) -> bool {
+        row.window_open(now).is_some()
+            && !row.answer.as_ref().is_some_and(|(_, by, ..)| {
+                same_actor(
+                    serde_json::to_string(by).ok().as_deref(),
+                    Some(&caller.sender()),
+                )
+            })
     }
 
     /// Answers an ask (§4.1): a choice for buttons, a text where the type
@@ -1751,6 +2021,10 @@ impl Hub {
                 format!("Already answered: {what}, by {who}{surface}")
             }
             ("answered", None) => "Already answered.".to_string(),
+            ("pending", _) if row.state == "answered" => {
+                "This ask was just answered and may still be taken back; look again in a few seconds."
+                    .to_string()
+            }
             ("expired", _) => "This ask expired.".to_string(),
             ("withdrawn", _) => format!(
                 "This ask was withdrawn{}.",
@@ -1790,6 +2064,12 @@ impl Hub {
                 "the answer can no longer be taken back (5 seconds have passed)".to_string(),
             ));
         }
+        if row.spec.kind == AskType::Permission && !approving_surface(&caller.sender()) {
+            return Err(HubError::PermissionDenied(
+                "a permission ask's answer is taken back in the web app or Telegram, never through the CLI"
+                    .to_string(),
+            ));
+        }
         drop(connection);
         let mut data = AskTransitionData::new(&row.id, "answered");
         data.by = Some(caller.sender());
@@ -1818,6 +2098,7 @@ impl Hub {
         let connection = self.connection(now)?;
         let row = self.visible_ask(&connection, caller, id)?;
         Self::require_asker(&connection, caller, &row)?;
+        Self::refuse_in_window(&row, now)?;
         let reason = reason
             .map(sanitize_title)
             .filter(|reason| !reason.is_empty())
@@ -1868,6 +2149,7 @@ impl Hub {
         let connection = self.connection(now)?;
         let row = self.visible_ask(&connection, caller, id)?;
         Self::require_asker(&connection, caller, &row)?;
+        Self::refuse_in_window(&row, now)?;
         if row.state != "answered" {
             return Err(HubError::Conflict(format!(
                 "only an answered ask has an outcome; this one is {}",
@@ -1922,19 +2204,34 @@ impl Hub {
                 display_address(&connection, &row.spec.to)
             )));
         }
+        // Whoever forwards a permission ask picks who approves it: like
+        // answering, only its person through the web app or Telegram.
+        if row.spec.kind == AskType::Permission && !approving_surface(&caller.sender()) {
+            return Err(HubError::PermissionDenied(
+                "permission asks are forwarded in the web app or Telegram, never through the CLI"
+                    .to_string(),
+            ));
+        }
         let new_to = self.ask_address(&connection, caller, to, row.spec.kind)?;
         if new_to == row.spec.to {
             return Err(HubError::argument("to", "the ask is already for them"));
         }
-        let new_principal = match new_to.strip_prefix("grant:") {
-            Some(key) => principal_of(&connection, key)?,
-            None => new_to.clone(),
-        };
-        if new_principal == sender_principal(&connection, &row.asker)? {
+        if row.forwarded_from.contains(&new_to) {
+            return Err(HubError::argument(
+                "to",
+                "the ask was forwarded from them already; an ask is never forwarded back",
+            ));
+        }
+        let asker = sender_principal(&connection, &row.asker)?;
+        if address_principal(&connection, &new_to)? == asker {
             return Err(HubError::argument(
                 "to",
                 "the ask came from them; an asker never answers its own ask",
             ));
+        }
+        // The asker's cap carries over to the new addressee (§4.1 rule 10).
+        if row.asker.human.is_none() {
+            Self::check_cap(&connection, &new_to, &asker, now)?;
         }
         let mut data = AskTransitionData::new(&row.id, "pending");
         data.by = Some(caller.sender());
@@ -1945,7 +2242,11 @@ impl Hub {
         let request = PostRequest {
             thread: Some(row.thread.clone()),
             reply_to: Some(row.id.clone()),
-            body: format!("Forwarded “{}” to {to_display}", row.spec.title),
+            body: if row.spec.kind == AskType::Permission {
+                format!("Forwarded a permission ask to {to_display}")
+            } else {
+                format!("Forwarded “{}” to {to_display}", row.spec.title)
+            },
             extra_participants: vec![new_to],
             ..PostRequest::default()
         };
@@ -1983,6 +2284,18 @@ impl Hub {
         })
     }
 
+    /// Refuses the asker's withdrawal or outcome while an answer may still
+    /// be taken back: they must not act on, or learn, an answer before then.
+    fn refuse_in_window(row: &AskRow, now: jiff::Timestamp) -> Result<(), HubError> {
+        if row.window_open(now).is_some() {
+            return Err(HubError::Conflict(
+                "this ask was just answered and the answer may still be taken back; try again in a few seconds"
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     fn require_asker(
         connection: &Connection,
         caller: &HubCaller,
@@ -2018,16 +2331,18 @@ impl Hub {
         self.ask_view(&connection, caller, &row, now)
     }
 
-    /// Attaches the ask each post carries or answers, and hides what a
+    /// Attaches the ask each post carries or answers, hides what a
     /// permission ask keeps from readers who are neither its asker, its
-    /// addressee nor an operator (§3.2).
+    /// addressee nor an operator (§3.2), and drops an answer inside its
+    /// retract window for everyone but who gave it (§4.1 rule 3).
     pub(crate) fn present(
         &self,
         connection: &Connection,
         caller: &HubCaller,
-        posts: &mut [PostView],
+        posts: &mut Vec<PostView>,
         now: jiff::Timestamp,
     ) -> Result<(), HubError> {
+        let mut hidden = BTreeSet::new();
         for post in posts.iter_mut() {
             let id = post
                 .ask_answer
@@ -2036,6 +2351,14 @@ impl Hub {
             let Some(row) = ask_by_id(connection, &id)? else {
                 continue;
             };
+            if let Some(answer) = &post.ask_answer {
+                if row.answer_transition.as_deref() == Some(answer.transition.as_str())
+                    && Self::answer_hidden(caller, &row, now)
+                {
+                    hidden.insert(post.id.clone());
+                    continue;
+                }
+            }
             let view = self.ask_view(connection, caller, &row, now)?;
             if view.redacted {
                 if post.ask_answer.is_some() {
@@ -2053,6 +2376,7 @@ impl Hub {
                 post.ask = Some(Box::new(view));
             }
         }
+        posts.retain(|post| !hidden.contains(&post.id));
         Ok(())
     }
 
@@ -2061,14 +2385,22 @@ impl Hub {
         &self,
         connection: &Connection,
         caller: &HubCaller,
-        items: &mut [super::InboxItem],
+        items: &mut Vec<super::InboxItem>,
         now: jiff::Timestamp,
     ) -> Result<(), HubError> {
         let mut posts: Vec<PostView> = items.iter().map(|item| item.post.clone()).collect();
         self.present(connection, caller, &mut posts, now)?;
-        for (item, post) in items.iter_mut().zip(posts) {
-            item.post = post;
-        }
+        let mut posts: std::collections::BTreeMap<String, PostView> = posts
+            .into_iter()
+            .map(|post| (post.id.clone(), post))
+            .collect();
+        items.retain_mut(|item| match posts.remove(&item.post.id) {
+            Some(post) => {
+                item.post = post;
+                true
+            }
+            None => false,
+        });
         Ok(())
     }
 
@@ -2182,6 +2514,7 @@ impl Hub {
             rusqlite::types::Value::Integer(i64::try_from(position).unwrap_or(i64::MAX)),
             rusqlite::types::Value::Text(format_time(now)),
             rusqlite::types::Value::Text(principal),
+            rusqlite::types::Value::Text(caller.session.clone().unwrap_or_default()),
         ];
         values.extend(addresses.into_iter().map(rusqlite::types::Value::Text));
         let mut statement = connection
@@ -2192,7 +2525,11 @@ impl Hub {
                  WHERE a.state_seq > ?
                    AND (a.state IN ('expired', 'withdrawn')
                         OR (a.state = 'answered' AND a.window_ends <= ?))
-                   AND ({ASKER_PRINCIPAL} = ? OR a.notify IN ({marks}))
+                   AND (({ASKER_PRINCIPAL} = ?
+                         -- A channel ask is its session's: another session
+                         -- of a shared grant must not take its verdict.
+                         AND (a.origin <> 'channel' OR IFNULL(a.asker_session, '') = ?))
+                        OR a.notify IN ({marks}))
                  ORDER BY a.state_seq"
             ))
             .map_err(sql)?;
@@ -2206,50 +2543,53 @@ impl Hub {
             .collect()
     }
 
-    /// Applies what is due on the host (§4.1 rules 4, 7, 8; §4.2): expired
-    /// deadlines, lapsed Allows, channel asks whose session ended, and asks
-    /// of revoked askers; and once, the migration of open `expects_reply`
-    /// posts. Record ids derive from the ask, so hosts racing write one.
+    /// What is due on the host (§4.1 rules 4, 7, 8; §4.2): expired
+    /// deadlines, lapsed Allows and asks of revoked askers; with `host`
+    /// (the hosting daemon, the single timer owner) also channel asks whose
+    /// session ended; and the migration of open `expects_reply` posts.
+    /// Record ids derive from the ask and the state they leave, so hosts
+    /// racing write one record, and a record that did not apply (an expiry
+    /// behind an answer later taken back) does not block the next.
     pub(crate) fn due_ask_records(
         connection: &Connection,
         now: jiff::Timestamp,
+        host: bool,
     ) -> Result<Vec<HubRecord>, HubError> {
         let mut records = Vec::new();
+        let at = format_time(now);
+        let lapsed_before = format_time(
+            now.checked_sub(ALLOW_VALID_FOR)
+                .map_err(|error| HubError::Internal(error.to_string()))?,
+        );
+        // Only rows that may be due: SQL narrows, the checks below decide.
         let mut statement = connection
             .prepare(
                 "SELECT a.*, p.body AS post_body, t.title AS thread_title,
-                        (SELECT g.revoked FROM grant_names g WHERE g.grant_key = a.asker_key) AS revoked,
-                        (SELECT l.seen_at FROM leases l WHERE l.grant_key = a.asker_key
-                            AND l.session = IFNULL(a.asker_session, '')) AS seen_at
+                        (SELECT g.revoked FROM grant_names g WHERE g.grant_key = a.asker_key) AS revoked
                  FROM asks a LEFT JOIN posts p ON p.id = a.id LEFT JOIN threads t ON t.id = a.thread
-                 WHERE a.state = 'pending' OR (a.state = 'answered' AND a.outcome IS NULL
-                    AND a.type = 'permission')",
+                 WHERE (a.state = 'pending'
+                        AND (a.deadline <= ?1 OR (?3 AND a.origin = 'channel')
+                             OR EXISTS (SELECT 1 FROM grant_names g
+                                        WHERE g.grant_key = a.asker_key AND g.revoked = 1)))
+                    OR (a.state = 'answered' AND a.outcome IS NULL AND a.type = 'permission'
+                        AND json_extract(a.answer_json, '$.choice') = 'Allow'
+                        AND a.answer_at <= ?2)",
             )
             .map_err(sql)?;
         let rows = statement
-            .query_map([], |row| {
+            .query_map(params![at, lapsed_before, host], |row| {
                 Ok((
                     ask_from_row(row)?,
                     row.get::<_, Option<bool>>("revoked")?.unwrap_or(false),
-                    row.get::<_, Option<String>>("seen_at")?,
                 ))
             })
             .map_err(sql)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(sql)?;
-        for (row, revoked, seen_at) in rows {
+        for (row, revoked) in rows {
             if row.state == "answered" {
                 // An Allow not acted on within 15 minutes lapses.
-                let allowed = row
-                    .answer
-                    .as_ref()
-                    .is_some_and(|(input, ..)| input.choice.as_deref() == Some("Allow"));
-                let due = row
-                    .answer
-                    .as_ref()
-                    .and_then(|(_, _, _, at, _)| at.parse::<jiff::Timestamp>().ok())
-                    .and_then(|at| at.checked_add(ALLOW_VALID_FOR).ok());
-                if allowed && due.is_some_and(|due| now >= due) {
+                if lapse_due(&row, now) {
                     let mut data = AskTransitionData::new(&row.id, "answered");
                     data.outcome = Some("lapsed".to_string());
                     data.reason = Some("not acted on within 15 minutes".to_string());
@@ -2265,15 +2605,11 @@ impl Hub {
             }
             let withdraw = if revoked && row.asker.human.is_none() {
                 Some("asker revoked")
-            } else if row.spec.origin == AskOrigin::Channel {
-                let last = seen_at
-                    .as_deref()
-                    .unwrap_or(row.created_at.as_str())
-                    .parse::<jiff::Timestamp>()
-                    .ok();
-                last.and_then(|last| last.checked_add(CHANNEL_LEASE).ok())
-                    .is_some_and(|ends| now >= ends)
-                    .then_some("session ended")
+            } else if host
+                && row.spec.origin == AskOrigin::Channel
+                && lease_ends(connection, &row)?.is_some_and(|ends| now >= ends)
+            {
+                Some("session ended")
             } else {
                 None
             };
@@ -2282,7 +2618,7 @@ impl Hub {
                 data.reason = Some(reason.to_string());
                 let mut record =
                     HubRecord::new(TYPE_ASK_WITHDRAWN, Some(row.thread.clone()), &data, now)?;
-                record.id = format!("{}.withdrawn", row.id);
+                record.id = format!("{}.withdrawn.{}", row.id, row.state_seq);
                 records.push(record);
                 continue;
             }
@@ -2299,7 +2635,7 @@ impl Hub {
                 let data = AskTransitionData::new(&row.id, "pending");
                 let mut record =
                     HubRecord::new(TYPE_ASK_EXPIRED, Some(row.thread.clone()), &data, now)?;
-                record.id = format!("{}.expired", row.id);
+                record.id = format!("{}.expired.{}", row.id, row.state_seq);
                 records.push(record);
             }
         }
@@ -2321,13 +2657,21 @@ impl Hub {
         let after: u64 = super::index::meta(connection, "asks_migrated_seq")?
             .and_then(|value| value.parse().ok())
             .unwrap_or(0);
+        let horizon = format_time(
+            now.checked_sub(MIGRATION_HORIZON)
+                .map_err(|error| HubError::Internal(error.to_string()))?,
+        );
+        // Not a person's own post in a thread started for them: that would
+        // be an ask to themselves, which nobody may answer.
         let mut statement = connection
             .prepare(
                 "SELECT p.id, p.choices, t.title, t.started_for, p.thread FROM posts p
                  JOIN threads t ON t.id = p.thread
                  WHERE p.seq > ?1 AND p.expects_reply = 1
                    AND t.state = 'open'
+                   AND p.time >= ?2
                    AND (t.started_for LIKE 'human:%' OR t.started_for LIKE '@%')
+                   AND (p.sender_human IS NULL OR t.started_for <> 'human:' || p.sender_human)
                    AND NOT EXISTS (SELECT 1 FROM asks a WHERE a.id = p.id)
                    AND NOT EXISTS (SELECT 1 FROM posts q WHERE q.thread = p.thread
                        AND q.seq > p.seq
@@ -2336,7 +2680,7 @@ impl Hub {
             )
             .map_err(sql)?;
         let rows = statement
-            .query_map([after], |row| {
+            .query_map(params![after, horizon], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
@@ -2392,27 +2736,47 @@ impl Hub {
         Ok(records)
     }
 
-    /// Notes that a channel shim (or any feed reader) is alive.
-    pub(crate) fn note_lease(
+    /// The lease record a channel shim's feed read writes (§4.1 rule 7):
+    /// only while its session has pending channel asks, and at most once a
+    /// [`LEASE_RENEWAL`], so an idle shim adds nothing to the stream.
+    pub(crate) fn lease_record(
         connection: &Connection,
         caller: &HubCaller,
         now: jiff::Timestamp,
-    ) -> Result<(), HubError> {
+    ) -> Result<Option<HubRecord>, HubError> {
         if caller.human.is_some() {
-            return Ok(());
+            return Ok(None);
         }
-        connection
-            .execute(
-                "INSERT INTO leases (grant_key, session, seen_at) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (grant_key, session) DO UPDATE SET seen_at = excluded.seen_at",
-                params![
-                    caller.grant_key,
-                    caller.session.clone().unwrap_or_default(),
-                    format_time(now)
-                ],
+        let session = caller.session.clone().unwrap_or_default();
+        let (pending, seen): (bool, Option<String>) = connection
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM asks WHERE asker_key = ?1
+                            AND IFNULL(asker_session, '') = ?2 AND origin = 'channel'
+                            AND state = 'pending'),
+                        (SELECT seen_at FROM leases WHERE grant_key = ?1 AND session = ?2)",
+                params![caller.grant_key, session],
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(sql)?;
-        Ok(())
+        if !pending {
+            return Ok(None);
+        }
+        let fresh = seen
+            .and_then(|seen| seen.parse::<jiff::Timestamp>().ok())
+            .and_then(|seen| seen.checked_add(LEASE_RENEWAL).ok())
+            .is_some_and(|renew| now < renew);
+        if fresh {
+            return Ok(None);
+        }
+        HubRecord::new(
+            TYPE_ASK_LEASE,
+            None,
+            &AskLeaseData {
+                by: caller.sender(),
+            },
+            now,
+        )
+        .map(Some)
     }
 }
 

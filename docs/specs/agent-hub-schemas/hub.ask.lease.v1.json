@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hub ask lease",
+  "description": "Data of a `dev.tionis.vulcan.hub.ask.lease.v1` record (docs/specs/hub-attention.md §4.1 rule 7): the channel shim of `by` (its grant and session) was polling at the record's time. Written by a feed read while the session has pending `origin = channel` asks, at most once a minute. The hosting daemon withdraws such asks (\"session ended\") 180 seconds after the latest lease, or after the ask when there is none; readers apply a withdrawal only then.",
+  "type": "object",
+  "required": ["by"],
+  "properties": {
+    "by": {
+      "type": "object",
+      "required": ["grant_key", "grant"],
+      "properties": {
+        "grant_key": { "type": "string" },
+        "grant": { "type": "string" },
+        "session": { "type": "string" },
+        "human": { "type": "string" }
+      },
+      "description": "The shim, as a post's sender."
+    }
+  },
+  "examples": [
+    { "by": { "grant_key": "01KBX4A1B2C3D4E5F6G7H8J9K0", "grant": "claude-code@normandy", "session": "gandalf-ec" } }
+  ]
+}

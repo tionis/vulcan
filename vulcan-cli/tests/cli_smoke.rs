@@ -45005,6 +45005,8 @@ fn hub_cli_posts_reads_threads_and_acts_as_a_declared_human() {
         .output()
         .unwrap();
     assert!(!again.status.success(), "the first answer wins");
+    // The asker acts on an answer only once it can no longer be taken back.
+    std::thread::sleep(std::time::Duration::from_millis(5_200));
     let closed = json(&["hub", "asks", "outcome", &id, "applied"]);
     assert_eq!(closed["ask"]["outcome"]["outcome"], "applied");
     let mine = json(&["hub", "asks", "--mine"]);

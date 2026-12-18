@@ -16,7 +16,7 @@ use super::record::{
 use super::store::HubStreamStore;
 use super::HubError;
 
-pub(crate) const SCHEMA_VERSION: i64 = 9;
+pub(crate) const SCHEMA_VERSION: i64 = 10;
 const CATCH_UP_BATCH: usize = 500;
 /// A session's read position is forgotten after this long without a move.
 pub const SESSION_POSITION_RETENTION: jiff::SignedDuration =
@@ -556,6 +556,9 @@ fn fold(transaction: &Transaction<'_>, sequence: u64, record: &HubRecord) -> Res
         }
         Some(HubEvent::AskAttached(attached)) => {
             super::asks::fold_attached(transaction, sequence, &record.time, &attached)
+        }
+        Some(HubEvent::AskLease(lease)) => {
+            super::asks::fold_lease(transaction, &record.time, &lease)
         }
         // Folded by `note_format` before this match.
         Some(HubEvent::Format(_)) | None => Ok(()),

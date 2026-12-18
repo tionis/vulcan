@@ -48,9 +48,18 @@ impl Hub {
         now: jiff::Timestamp,
     ) -> Result<FeedPage, HubError> {
         Self::require_read(caller)?;
-        let connection = self.connection(now)?;
-        // Reading the feed is the channel shim's lease on its asks.
-        Self::note_lease(&connection, caller, now)?;
+        let mut connection = self.connection(now)?;
+        // Reading the feed is the channel shim's lease on its asks, renewed
+        // in the stream so every index (and a rebuilt one) knows it.
+        if let Some(lease) = Self::lease_record(&connection, caller, now)? {
+            drop(connection);
+            // A store this device may not write leaves the lease to the
+            // shim's next read elsewhere.
+            let _ = self.append(std::slice::from_ref(&lease), now);
+            connection = self.index.connect()?;
+            self.index
+                .catch_up(&mut connection, self.store.as_ref(), now)?;
+        }
         let tail = self.store.bounds()?.next.saturating_sub(1);
         let limit = limit.clamp(1, MAX_PAGE);
         let hold = super::asks::answer_hold(&connection, now)?;

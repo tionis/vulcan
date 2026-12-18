@@ -90,8 +90,11 @@ fn an_ask_waits_for_its_addressee_and_the_first_answer_wins() {
         late,
         HubError::Conflict("Already answered: Allow, by you in the web app".to_string())
     );
+    // Needs me keeps the card while its Undo lasts, then drops it.
+    let needs = hub.asks(&web(), AskFilter::NeedsMe, seconds(2)).unwrap();
+    assert!(needs.asks.len() == 1 && !needs.asks[0].answerable);
     assert!(hub
-        .asks(&web(), AskFilter::NeedsMe, seconds(2))
+        .asks(&web(), AskFilter::NeedsMe, seconds(7))
         .unwrap()
         .asks
         .is_empty());
@@ -379,7 +382,7 @@ fn capabilities_and_the_cap_bound_asking() {
         &ask_request("human:eric", AskType::Ack, "Note 6"),
         now(),
     ) {
-        Err(HubError::PermissionDenied(message)) => assert!(message.contains("5 open asks")),
+        Err(HubError::RateLimited { message, .. }) => assert!(message.contains("at most 5")),
         other => panic!("{other:?}"),
     }
     // Another addressee is counted apart.
@@ -745,12 +748,21 @@ fn a_channel_ask_ends_with_its_session_and_a_revoked_asker_s_asks_are_withdrawn(
     request.origin = Some(AskOrigin::Channel);
     let asked = hub.ask(&channel, &request, now()).unwrap();
     hub.feed(&channel, 0, 10, later(2)).unwrap();
+    hub.apply_due(later(4)).unwrap();
     assert_eq!(
         hub.ask_detail(&web(), &asked.ask.id, later(4))
             .unwrap()
             .state,
         "pending"
     );
+    // Hub calls never end a session; the hosting daemon's timer does.
+    assert_eq!(
+        hub.ask_detail(&web(), &asked.ask.id, later(6))
+            .unwrap()
+            .state,
+        "pending"
+    );
+    hub.apply_due(later(6)).unwrap();
     let view = hub.ask_detail(&web(), &asked.ask.id, later(6)).unwrap();
     assert_eq!(view.state, "withdrawn");
     assert_eq!(view.reason.as_deref(), Some("session ended"));
@@ -767,6 +779,118 @@ fn a_channel_ask_ends_with_its_session_and_a_revoked_asker_s_asks_are_withdrawn(
     let view = hub.ask_detail(&web(), &asked.ask.id, later(1)).unwrap();
     assert_eq!(view.state, "withdrawn");
     assert_eq!(view.reason.as_deref(), Some("asker revoked"));
+}
+
+/// The lease is a stream record: a second index over the same store (or a
+/// rebuilt one) knows the shim is alive and withdraws nothing.
+#[test]
+fn a_channel_lease_survives_a_second_index_and_a_rebuild() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let mut channel = asker("01CHAN");
+    channel.session = Some("gandalf".to_string());
+    let mut request = permission("human:eric");
+    request.origin = Some(AskOrigin::Channel);
+    let asked = hub.ask(&channel, &request, now()).unwrap();
+    // The shim polls every minute for ten minutes.
+    for minute in 1..=10 {
+        hub.feed(&channel, 0, 10, later(minute)).unwrap();
+    }
+    let leases = hub
+        .store()
+        .read(0, 200)
+        .unwrap()
+        .records
+        .into_iter()
+        .filter(|(_, record)| record.kind == record::TYPE_ASK_LEASE)
+        .count();
+    assert!((5..=10).contains(&leases), "{leases}");
+    let other = Hub::with_store(
+        config(),
+        hub.store_arc(),
+        HubIndex::at(fixture.directory.join("other.sqlite")),
+    );
+    other.apply_due(later(11)).unwrap();
+    assert_eq!(
+        other
+            .ask_detail(&web(), &asked.ask.id, later(11))
+            .unwrap()
+            .state,
+        "pending"
+    );
+    // The same after this device's index is rebuilt.
+    let rebuilt = Hub::with_store(
+        config(),
+        hub.store_arc(),
+        HubIndex::at(fixture.directory.join("rebuilt.sqlite")),
+    );
+    rebuilt.apply_due(later(12)).unwrap();
+    assert_eq!(
+        rebuilt
+            .ask_detail(&web(), &asked.ask.id, later(12))
+            .unwrap()
+            .state,
+        "pending"
+    );
+    // An idle shim without pending asks writes no leases.
+    let idle = {
+        let mut idle = asker("01IDLE");
+        idle.session = Some("frodo".to_string());
+        idle
+    };
+    let before = hub.store().bounds().unwrap().next;
+    hub.feed(&idle, 0, 10, later(12)).unwrap();
+    hub.feed(&idle, 0, 10, later(14)).unwrap();
+    assert_eq!(hub.store().bounds().unwrap().next, before);
+}
+
+/// An expiry written while the ask was answered does not apply; once the
+/// answer is taken back, the next expiry has another id and does.
+#[test]
+fn an_expiry_behind_a_retracted_answer_is_written_again() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let mut request = ask_request("human:eric", AskType::Question, "Soon");
+    request.deadline = Some("1m".to_string());
+    let asked = hub.ask(&asker("01AGENT"), &request, now()).unwrap();
+    let answer = hub
+        .answer_ask(&web(), &asked.ask.id, &say("in a bit"), seconds(58))
+        .unwrap();
+    assert_eq!(answer.ask.state, "answered");
+    // Another device's expiry, written as the deadline passed, lands
+    // behind the answer and does not apply.
+    let data = asks::AskTransitionData {
+        ask: asked.ask.id.clone(),
+        from: "pending".to_string(),
+        by: None,
+        choice: None,
+        text: None,
+        via: None,
+        post: None,
+        to: None,
+        outcome: None,
+        reason: None,
+    };
+    let mut early = HubRecord::new(record::TYPE_ASK_EXPIRED, None, &data, seconds(60)).unwrap();
+    early.id = format!("{}.expired.{}", asked.ask.id, asked.ask.state_position);
+    hub.append(&[early], seconds(60)).unwrap();
+    hub.retract_answer(&web(), &asked.ask.id, seconds(61))
+        .unwrap();
+    let view = hub.ask_detail(&web(), &asked.ask.id, seconds(64)).unwrap();
+    assert_eq!(view.state, "expired");
+    let expiries = |hub: &Hub| {
+        hub.store()
+            .read(0, 200)
+            .unwrap()
+            .records
+            .into_iter()
+            .filter(|(_, record)| record.kind == record::TYPE_ASK_EXPIRED)
+            .count()
+    };
+    let written = expiries(hub);
+    hub.ask_detail(&web(), &asked.ask.id, later(5)).unwrap();
+    hub.ask_detail(&web(), &asked.ask.id, later(6)).unwrap();
+    assert_eq!(expiries(hub), written, "the stream grows on every call");
 }
 
 #[test]
@@ -884,4 +1008,420 @@ fn the_channel_relays_approval_prompts_as_permission_asks_when_it_may() {
         .ask_detail(&web(), &ask.id, jiff::Timestamp::now())
         .unwrap();
     assert_eq!(view.outcome.unwrap().outcome, "applied");
+}
+
+/// Undo protects against the asker too (§4.1 rule 3): inside the window
+/// the answer and its post are the answerer's alone, the asker may not act
+/// on it, and a retract leaves no outcome behind.
+#[test]
+fn inside_the_retract_window_only_who_answered_sees_the_answer() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let agent = asker("01AGENT");
+    let asked = hub.ask(&agent, &permission("human:eric"), now()).unwrap();
+    let id = asked.ask.id.clone();
+    hub.answer_ask(&web(), &id, &choose("Allow"), seconds(1))
+        .unwrap();
+
+    let view = hub.ask_detail(&agent, &id, seconds(2)).unwrap();
+    assert_eq!(view.state, "pending");
+    assert!(view.answer.is_none() && !view.settled);
+    let mine = hub.asks(&agent, AskFilter::Mine, seconds(2)).unwrap();
+    assert_eq!(mine.asks[0].state, "pending");
+    assert!(mine.asks[0].answer.is_none());
+    let thread = hub
+        .thread(&agent, &asked.ask.thread, None, 50, seconds(2))
+        .unwrap();
+    assert!(
+        thread.posts.iter().all(|post| post.ask_answer.is_none()),
+        "{thread:?}"
+    );
+    let inbox = hub.inbox(&agent, None, 50, seconds(2)).unwrap();
+    assert!(inbox
+        .items
+        .iter()
+        .all(|item| item.post.ask_answer.is_none()));
+    let feed = hub.feed(&agent, 0, 50, seconds(2)).unwrap();
+    assert!(!feed
+        .events
+        .iter()
+        .any(|event| event.data["ask_answer"].is_object() || event.kind == "ask.settled"));
+    // Who answered sees it, on any surface, with the Undo still open.
+    let theirs = hub
+        .ask_detail(&HubCaller::human_via("eric", "telegram"), &id, seconds(2))
+        .unwrap();
+    assert_eq!(theirs.state, "answered");
+    let thread = hub
+        .thread(&web(), &asked.ask.thread, None, 50, seconds(2))
+        .unwrap();
+    assert!(thread.posts.iter().any(|post| post.ask_answer.is_some()));
+    let needs = hub.asks(&web(), AskFilter::NeedsMe, seconds(2)).unwrap();
+    assert_eq!(needs.asks.len(), 1, "the card keeps its Undo");
+    assert_eq!(needs.asks[0].state, "answered");
+
+    // The asker may not act on it yet, nor withdraw.
+    assert!(matches!(
+        hub.record_outcome(&agent, &id, "applied", None, seconds(2)),
+        Err(HubError::Conflict(_))
+    ));
+    assert!(matches!(
+        hub.withdraw_ask(&agent, &id, None, seconds(2)),
+        Err(HubError::Conflict(_))
+    ));
+    // Nor may a record written behind the hub's back.
+    let mut data = asks::AskTransitionData {
+        ask: id.clone(),
+        from: "answered".to_string(),
+        by: Some(agent.sender()),
+        choice: None,
+        text: None,
+        via: None,
+        post: None,
+        to: None,
+        outcome: Some("applied".to_string()),
+        reason: None,
+    };
+    let early = HubRecord::new(record::TYPE_ASK_OUTCOME, None, &data, seconds(2)).unwrap();
+    hub.append(std::slice::from_ref(&early), seconds(2))
+        .unwrap();
+    hub.retract_answer(&web(), &id, seconds(3)).unwrap();
+    hub.answer_ask(&web(), &id, &choose("Deny"), seconds(4))
+        .unwrap();
+    let view = hub.ask_detail(&agent, &id, seconds(20)).unwrap();
+    assert_eq!(view.answer.unwrap().choice.as_deref(), Some("Deny"));
+    assert!(view.outcome.is_none(), "{:?}", view.outcome);
+    data.outcome = Some("not_applied".to_string());
+    let late = HubRecord::new(record::TYPE_ASK_OUTCOME, None, &data, seconds(20)).unwrap();
+    hub.append(&[late], seconds(20)).unwrap();
+    let view = hub.ask_detail(&agent, &id, seconds(21)).unwrap();
+    assert_eq!(view.outcome.unwrap().outcome, "not_applied");
+}
+
+/// Records no hub writes do not move an ask (§4.1; the store stays the
+/// trust boundary).
+#[test]
+fn the_fold_refuses_transitions_no_hub_writes() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let agent = asker("01AGENT");
+    let asked = hub.ask(&agent, &permission("human:eric"), now()).unwrap();
+    let id = asked.ask.id.clone();
+    let transition = |kind: &str, from: &str, by: Option<Sender>, time: jiff::Timestamp| {
+        let data = asks::AskTransitionData {
+            ask: id.clone(),
+            from: from.to_string(),
+            by,
+            choice: Some("Allow".to_string()),
+            text: None,
+            via: Some("web".to_string()),
+            post: None,
+            to: Some("human:bob".to_string()),
+            outcome: Some("lapsed".to_string()),
+            reason: Some("session ended".to_string()),
+        };
+        HubRecord::new(kind, None, &data, time).unwrap()
+    };
+    let refused = [
+        // The asker approves its own permission ask.
+        transition(
+            record::TYPE_ASK_ANSWERED,
+            "pending",
+            Some(agent.sender()),
+            seconds(1),
+        ),
+        // Another agent, or eric through the CLI.
+        transition(
+            record::TYPE_ASK_ANSWERED,
+            "pending",
+            Some(asker("01OTHER").sender()),
+            seconds(1),
+        ),
+        transition(
+            record::TYPE_ASK_ANSWERED,
+            "pending",
+            Some(HubCaller::human("eric").sender()),
+            seconds(1),
+        ),
+        // Expired a week early; withdrawn as an ended session it is not.
+        transition(record::TYPE_ASK_EXPIRED, "pending", None, seconds(1)),
+        transition(record::TYPE_ASK_WITHDRAWN, "pending", None, seconds(1)),
+        // Withdrawn by someone else; forwarded by the asker or the CLI.
+        transition(
+            record::TYPE_ASK_WITHDRAWN,
+            "pending",
+            Some(asker("01OTHER").sender()),
+            seconds(1),
+        ),
+        transition(
+            record::TYPE_ASK_FORWARDED,
+            "pending",
+            Some(agent.sender()),
+            seconds(1),
+        ),
+        transition(
+            record::TYPE_ASK_FORWARDED,
+            "pending",
+            Some(HubCaller::human("eric").sender()),
+            seconds(1),
+        ),
+    ];
+    hub.append(&refused, seconds(1)).unwrap();
+    let view = hub.ask_detail(&web(), &id, seconds(2)).unwrap();
+    assert_eq!(view.state, "pending");
+    assert_eq!(view.to, "human:eric");
+
+    hub.answer_ask(&web(), &id, &choose("Allow"), seconds(2))
+        .unwrap();
+    // A lapse before 15 minutes, and an outcome by someone but the asker.
+    let refused = [
+        transition(record::TYPE_ASK_OUTCOME, "answered", None, later(5)),
+        {
+            let mut record = transition(
+                record::TYPE_ASK_OUTCOME,
+                "answered",
+                Some(asker("01OTHER").sender()),
+                later(5),
+            );
+            record.data["outcome"] = serde_json::json!("applied");
+            record
+        },
+    ];
+    hub.append(&refused, later(5)).unwrap();
+    let view = hub.ask_detail(&agent, &id, later(5)).unwrap();
+    assert!(view.outcome.is_none(), "{:?}", view.outcome);
+}
+
+#[test]
+fn forwarding_keeps_the_cap_and_never_goes_back() {
+    let mut config = config();
+    config
+        .humans
+        .insert("anna".to_string(), HubHumanConfig::default());
+    config
+        .humans
+        .insert("bob".to_string(), HubHumanConfig::default());
+    let fixture = fixture(config);
+    let hub = &fixture.hub;
+    let agent = asker("01AGENT");
+    let eric = web();
+    let anna = HubCaller::human_via("anna", "web");
+    for index in 0..5 {
+        hub.ask(
+            &agent,
+            &ask_request("human:eric", AskType::Question, &format!("E{index}")),
+            now(),
+        )
+        .unwrap();
+    }
+    let to_anna = hub
+        .ask(
+            &agent,
+            &ask_request("human:anna", AskType::Question, "A"),
+            now(),
+        )
+        .unwrap();
+    // Eric has five from this asker: a sixth may not arrive by forward.
+    assert!(matches!(
+        hub.forward_ask(
+            &anna,
+            &to_anna.ask.id,
+            &"human:eric".parse().unwrap(),
+            now()
+        ),
+        Err(HubError::RateLimited { .. })
+    ));
+    // Anna -> bob -> anna is refused: an ask is never forwarded back.
+    hub.forward_ask(&anna, &to_anna.ask.id, &"human:bob".parse().unwrap(), now())
+        .unwrap();
+    let bob = HubCaller::human_via("bob", "web");
+    assert!(matches!(
+        hub.forward_ask(&bob, &to_anna.ask.id, &"human:anna".parse().unwrap(), now()),
+        Err(HubError::Argument { .. })
+    ));
+    // Nor by a record behind the hub's back.
+    let data = asks::AskTransitionData {
+        ask: to_anna.ask.id.clone(),
+        from: "pending".to_string(),
+        by: Some(bob.sender()),
+        choice: None,
+        text: None,
+        via: None,
+        post: None,
+        to: Some("human:anna".to_string()),
+        outcome: None,
+        reason: None,
+    };
+    let back = HubRecord::new(record::TYPE_ASK_FORWARDED, None, &data, seconds(1)).unwrap();
+    hub.append(&[back], seconds(1)).unwrap();
+    let view = hub.ask_detail(&bob, &to_anna.ask.id, seconds(1)).unwrap();
+    assert_eq!(view.to, "human:bob");
+    assert_eq!(view.forwarded_from, ["human:anna"]);
+    let _ = eric;
+}
+
+/// A permission ask is forwarded and taken back like it is answered: by
+/// its person in the web app or Telegram, never through the CLI.
+#[test]
+fn the_cli_neither_forwards_nor_takes_back_a_permission_ask() {
+    let mut config = config();
+    config
+        .humans
+        .insert("bob".to_string(), HubHumanConfig::default());
+    let fixture = fixture(config);
+    let hub = &fixture.hub;
+    let agent = asker("01AGENT");
+    let asked = hub.ask(&agent, &permission("human:eric"), now()).unwrap();
+    let cli = HubCaller::human("eric");
+    assert!(matches!(
+        hub.forward_ask(&cli, &asked.ask.id, &"human:bob".parse().unwrap(), now()),
+        Err(HubError::PermissionDenied(_))
+    ));
+    hub.answer_ask(&web(), &asked.ask.id, &choose("Deny"), seconds(1))
+        .unwrap();
+    assert!(matches!(
+        hub.retract_answer(&cli, &asked.ask.id, seconds(2)),
+        Err(HubError::PermissionDenied(_))
+    ));
+    hub.retract_answer(
+        &HubCaller::human_via("eric", "telegram"),
+        &asked.ask.id,
+        seconds(2),
+    )
+    .unwrap();
+    // Forwarded in the web app, the post names no title.
+    let forwarded = hub
+        .forward_ask(
+            &web(),
+            &asked.ask.id,
+            &"human:bob".parse().unwrap(),
+            seconds(3),
+        )
+        .unwrap();
+    assert_eq!(
+        forwarded.post.unwrap().body,
+        "Forwarded a permission ask to human:bob"
+    );
+    // Eric, who forwarded it, still reads it whole.
+    let view = hub.ask_detail(&web(), &asked.ask.id, seconds(3)).unwrap();
+    assert!(!view.redacted);
+}
+
+/// A redacted view drops reasons, which may name what was asked.
+#[test]
+fn a_redacted_permission_ask_keeps_its_reasons() {
+    let mut config = config();
+    config
+        .humans
+        .insert("anna".to_string(), HubHumanConfig::default());
+    let fixture = fixture(config);
+    let hub = &fixture.hub;
+    let agent = asker("01AGENT");
+    let mut request = permission("human:eric");
+    request.to = None;
+    request.thread = Some(
+        hub.post(&agent, &post("topic:coordination", "Pushing"), now())
+            .unwrap()
+            .thread
+            .id,
+    );
+    request.to = Some("human:eric".parse().unwrap());
+    let asked = hub.ask(&agent, &request, now()).unwrap();
+    hub.answer_ask(&web(), &asked.ask.id, &choose("Allow"), seconds(1))
+        .unwrap();
+    hub.withdraw_ask(
+        &agent,
+        &asked.ask.id,
+        Some("answered in the terminal: Deny for git push origin main"),
+        seconds(10),
+    )
+    .unwrap();
+    let anna = HubCaller::human_via("anna", "web");
+    let view = hub.ask_detail(&anna, &asked.ask.id, seconds(11)).unwrap();
+    assert!(view.redacted);
+    let outcome = view.outcome.unwrap();
+    assert_eq!(outcome.outcome, "not_applied");
+    assert!(outcome.reason.is_none() && view.reason.is_none());
+    let own = hub.ask_detail(&web(), &asked.ask.id, seconds(11)).unwrap();
+    assert!(own.outcome.unwrap().reason.is_some());
+}
+
+/// On a shared grant, only the session that asked hears its channel ask
+/// settle.
+#[test]
+fn a_channel_ask_settles_for_its_own_session() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let mut gandalf = asker("01SHARED");
+    gandalf.session = Some("gandalf".to_string());
+    let mut frodo = asker("01SHARED");
+    frodo.session = Some("frodo".to_string());
+    let mut request = ask_request("human:eric", AskType::Question, "Which way");
+    request.origin = Some(AskOrigin::Channel);
+    let asked = hub.ask(&gandalf, &request, now()).unwrap();
+    assert_eq!(asked.ask.origin, AskOrigin::Channel);
+    hub.answer_ask(&web(), &asked.ask.id, &say("left"), seconds(1))
+        .unwrap();
+    let settled = |caller: &HubCaller| {
+        hub.feed(caller, 0, 50, seconds(10))
+            .unwrap()
+            .events
+            .iter()
+            .filter(|event| event.kind == "ask.settled")
+            .count()
+    };
+    assert_eq!(settled(&gandalf), 1);
+    assert_eq!(settled(&frodo), 0);
+    // Origins other than the channel follow from the caller.
+    let mut claimed = ask_request("human:eric", AskType::Question, "Web?");
+    claimed.origin = Some(AskOrigin::Web);
+    let asked = hub.ask(&gandalf, &claimed, seconds(11)).unwrap();
+    assert_eq!(asked.ask.origin, AskOrigin::Mcp);
+}
+
+/// A person's own `expects_reply` post in a thread started for them would
+/// be an ask to themselves; the migration leaves it, and old posts.
+#[test]
+fn the_migration_skips_a_person_s_own_questions_and_old_ones() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let agent = writer("01OLD", "old@host");
+    let started = hub
+        .post(&agent, &post("human:eric", "Hello"), now())
+        .unwrap();
+    let mut own = reply(&started.thread.id, "Shall I?");
+    own.expects_reply = true;
+    let mut old = post("@owner", "Ancient question?");
+    old.expects_reply = true;
+    let mut written = Vec::new();
+    for (caller, request, at) in [
+        (HubCaller::human_via("eric", "web"), own, now()),
+        (
+            agent.clone(),
+            old,
+            now()
+                .checked_sub(jiff::SignedDuration::from_hours(40 * 24))
+                .unwrap(),
+        ),
+    ] {
+        let PreparedPost::New { mut records, .. } =
+            hub.prepare_post(&caller, &request, at).unwrap()
+        else {
+            unreachable!()
+        };
+        for record in &mut records {
+            record.data.as_object_mut().unwrap().remove("ask");
+        }
+        written.extend(records);
+    }
+    hub.store().append(&written).unwrap();
+    hub.apply_due(later(1)).unwrap();
+    let attached = hub
+        .store()
+        .read(0, 200)
+        .unwrap()
+        .records
+        .into_iter()
+        .filter(|(_, record)| record.kind == record::TYPE_ASK_ATTACHED)
+        .count();
+    assert_eq!(attached, 0);
 }

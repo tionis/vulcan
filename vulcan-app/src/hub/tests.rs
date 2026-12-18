@@ -1151,6 +1151,12 @@ fn records_match_their_published_schemas() {
         (crate::hub::record::TYPE_ASK_EXPIRED, transition()),
         (crate::hub::record::TYPE_ASK_FORWARDED, transition()),
         (crate::hub::record::TYPE_ASK_OUTCOME, transition()),
+        (
+            crate::hub::record::TYPE_ASK_LEASE,
+            validator(include_str!(
+                "../../../docs/specs/agent-hub-schemas/hub.ask.lease.v1.json"
+            )),
+        ),
     ];
     let _ = validator(include_str!(
         "../../../docs/specs/agent-hub-schemas/hub.grant.revoked.v1.json"
@@ -1234,7 +1240,7 @@ fn records_match_their_published_schemas() {
             }
         }
     }
-    assert_eq!(seen.len(), 21, "{seen:?}");
+    assert_eq!(seen.len(), 22, "{seen:?}");
 
     let logged = crate::request_log::RequestRecord {
         id: "01X".to_string(),
@@ -1293,6 +1299,13 @@ fn write_asks(fixture: &Fixture) {
     short.deadline = Some("1h".to_string());
     let expiring = hub.ask(&agent, &short, later(1)).unwrap().ask.id;
     hub.ask_detail(&agent, &expiring, later(120)).unwrap();
+    // A channel shim's ask and the lease its feed read renews.
+    let mut shim = writer("01SHIM", "claude-code@host");
+    shim.session = Some("gandalf".to_string());
+    let mut prompt = request("Bash");
+    prompt.origin = Some(crate::hub::AskOrigin::Channel);
+    hub.ask(&shim, &prompt, later(120)).unwrap();
+    hub.feed(&shim, 0, 10, later(122)).unwrap();
     // A question written before asks, migrated.
     let mut question = post("@owner", "Old question?");
     question.expects_reply = true;

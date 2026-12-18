@@ -532,7 +532,7 @@ fn the_host_applies_ask_deadlines_while_nobody_calls() {
             .unwrap()
             .records
             .iter()
-            .any(|(_, record)| record.id == format!("{}.expired", asked.ask.id))
+            .any(|(_, record)| record.id.starts_with(&format!("{}.expired.", asked.ask.id)))
     };
     assert!(!expired(&hub));
     apply_due_asks(&registry.show(&id).unwrap().registration, temporary.path());

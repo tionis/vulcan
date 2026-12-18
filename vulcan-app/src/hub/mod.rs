@@ -723,11 +723,24 @@ impl Hub {
             self.index
                 .catch_up(&mut connection, self.store.as_ref(), now)?;
         }
-        // Ask transitions that came due (deadlines, lapsed Allows, ended
-        // channel sessions, revoked askers) and the one-time migration are
-        // applied here too: every hub on this device hosts its store, and
-        // their record ids make a second application a no-op.
-        let due = Self::due_ask_records(&connection, now)?;
+        // Ask transitions that came due (deadlines, lapsed Allows, revoked
+        // askers) and the migration are applied here too, the spec's lazy
+        // rule for a device without a running daemon (§4.1 rule 4). Their
+        // record ids derive from the ask and its state, so a call racing
+        // the daemon writes the same record. Channel leases are left to the
+        // daemon alone: see [`Self::apply_due`].
+        self.apply_due_asks(connection, now, false)
+    }
+
+    /// Appends the due ask records and catches up again; a store this
+    /// device may not write leaves them to another.
+    fn apply_due_asks(
+        &self,
+        mut connection: Connection,
+        now: jiff::Timestamp,
+        host: bool,
+    ) -> Result<Connection, HubError> {
+        let due = Self::due_ask_records(&connection, now, host)?;
         let migrated_through: u64 = connection
             .query_row("SELECT IFNULL(MAX(seq), 0) FROM posts", [], |row| {
                 row.get(0)
@@ -735,29 +748,34 @@ impl Hub {
             .map_err(index::sql)?;
         if !due.is_empty() {
             drop(connection);
-            if self.append(&due, now).is_err() {
-                // A store this device may not write leaves them to another.
-                let mut connection = self.index.connect()?;
-                self.index
-                    .catch_up(&mut connection, self.store.as_ref(), now)?;
-                return Ok(connection);
-            }
+            let written = self.append(&due, now).is_ok();
             connection = self.index.connect()?;
             self.index
                 .catch_up(&mut connection, self.store.as_ref(), now)?;
+            if !written {
+                return Ok(connection);
+            }
         }
-        index::set_meta(
-            &connection,
-            "asks_migrated_seq",
-            &migrated_through.to_string(),
-        )?;
+        let migrated = index::meta(&connection, "asks_migrated_seq")?
+            .and_then(|value| value.parse::<u64>().ok());
+        if migrated != Some(migrated_through) {
+            index::set_meta(
+                &connection,
+                "asks_migrated_seq",
+                &migrated_through.to_string(),
+            )?;
+        }
         Ok(connection)
     }
 
-    /// Applies what is due: delayed posts, ask deadlines and the other
-    /// transitions the store's host applies; every hub call does this too.
+    /// The hosting daemon's timer (§4.1 rule 4): applies what hub calls
+    /// apply, and withdraws channel asks whose shim stopped renewing its
+    /// lease. Only the daemon that hosts the store calls this, so a hub
+    /// opened elsewhere (another device on a shared store, a fresh index)
+    /// never ends a live session's asks.
     pub fn apply_due(&self, now: jiff::Timestamp) -> Result<(), HubError> {
-        self.connection(now).map(drop)
+        let connection = self.connection(now)?;
+        self.apply_due_asks(connection, now, true).map(drop)
     }
 
     /// What this hub supports (`GET /hub/capabilities`).
@@ -1084,7 +1102,9 @@ impl Hub {
                 let mut posts = vec![PostView::from(post)];
                 self.present(&connection, caller, &mut posts, now)?;
                 Ok(PostOutcome {
-                    post: posts.remove(0),
+                    post: posts
+                        .pop()
+                        .ok_or_else(|| HubError::Internal("the post is hidden".to_string()))?,
                     thread,
                     replayed: false,
                     not_before: None,

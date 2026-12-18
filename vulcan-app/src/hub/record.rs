@@ -40,6 +40,8 @@ pub const TYPE_ASK_FORWARDED: &str = "dev.tionis.vulcan.hub.ask.forwarded.v1";
 pub const TYPE_ASK_OUTCOME: &str = "dev.tionis.vulcan.hub.ask.outcome.v1";
 /// The migration's ask for a post written before asks (§9.2).
 pub const TYPE_ASK_ATTACHED: &str = "dev.tionis.vulcan.hub.ask.attached.v1";
+/// A channel shim's lease on its pending asks (§4.1 rule 7).
+pub const TYPE_ASK_LEASE: &str = "dev.tionis.vulcan.hub.ask.lease.v1";
 /// The hub stream format this version writes and reads. A stream whose
 /// `hub.format` record names a higher `min_reader` is refused, not served
 /// with records skipped.
@@ -154,6 +156,9 @@ impl HubRecord {
             TYPE_ASK_ATTACHED => HubEvent::AskAttached(
                 serde_json::from_value(self.data.clone()).map_err(|_| parse("attached ask"))?,
             ),
+            TYPE_ASK_LEASE => HubEvent::AskLease(
+                serde_json::from_value(self.data.clone()).map_err(|_| parse("ask lease"))?,
+            ),
             _ => return Ok(None),
         }))
     }
@@ -183,6 +188,7 @@ pub enum HubEvent {
     PrincipalUnbound(PrincipalUnboundData),
     AskTransition(super::asks::AskTransitionData),
     AskAttached(super::asks::AskAttachedData),
+    AskLease(super::asks::AskLeaseData),
 }
 
 /// Whether a record needs readers of [`ASKS_FORMAT`]: asks, their

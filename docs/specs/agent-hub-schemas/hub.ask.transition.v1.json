@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Hub ask transition",
-  "description": "Data of the `dev.tionis.vulcan.hub.ask.{answered,retracted,withdrawn,expired,forwarded,outcome}.v1` records (docs/specs/hub-attention.md §4.1). Each names the state it leaves in `from`; a reader applies it only when the ask is in that state, so of two concurrent transitions the first in stream order wins. Transitions the store's host applies (expired, withdrawn for a revoked asker or an ended channel session, outcome `lapsed`) have no `by` and ids derived from the ask.",
+  "description": "Data of the `dev.tionis.vulcan.hub.ask.{answered,retracted,withdrawn,expired,forwarded,outcome}.v1` records (docs/specs/hub-attention.md §4.1). Each names the state it leaves in `from`; a reader applies it only when the ask is in that state, so of two concurrent transitions the first in stream order wins. Transitions the store's host applies (expired, withdrawn for a revoked asker or an ended channel session, outcome `lapsed`) have no `by` and ids derived from the ask and the state they leave (`<ask>.expired.<state position>`, `<ask>.withdrawn.<state position>`, `<answered record>.lapsed`). The store is the trust boundary, but readers still apply only what a hub writes: an answer or forward by the addressee (a permission ask's person through `web` or `telegram`) and never by the asker, a forward to an address the ask has not been with, a withdrawal or outcome by the asker, an expiry at or after the deadline, a lapse 15 minutes after an Allow, and no outcome inside the 5-second retract window.",
   "type": "object",
   "required": ["ask", "from"],
   "properties": {
