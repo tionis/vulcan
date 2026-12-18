@@ -1,7 +1,10 @@
 <script lang="ts" module>
   import type { TitleIndex as Titles } from "../lib/api";
 
-  /** Title indexes by vault and site, kept across opens; refreshed when older. */
+  /**
+   * Title indexes by vault, site and reader (`recentKey`), kept across
+   * opens and refreshed when older; another reader never sees them.
+   */
   const titleCache = new Map<string, { fetched: number; value: Titles }>();
   const TITLES_FRESH_MS = 30_000;
 </script>
@@ -24,10 +27,11 @@
     type TitleIndex,
   } from "../lib/api";
   import { go } from "../lib/router.svelte";
-  import { vault } from "../lib/store.svelte";
+  import { session, vault } from "../lib/store.svelte";
   import { t } from "../lib/strings";
   import {
     matchTitles,
+    recentKey,
     recentPages,
     segments,
     slugifyFragment,
@@ -149,7 +153,7 @@
   $effect(() => {
     const scope = site;
     void api.searchCapabilities(vaultId, scope).then((value) => (capabilities = value), () => {});
-    const key = `${vaultId}\n${scope}`;
+    const key = recentKey(vaultId, scope, session.me?.subject ?? null);
     const kept = titleCache.get(key);
     if (kept) titles = kept.value;
     if (kept && Date.now() - kept.fetched < TITLES_FRESH_MS) return;

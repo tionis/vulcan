@@ -372,12 +372,31 @@ fn pages_of_one_search_are_cut_from_one_ranking() {
 #[test]
 fn hybrid_search_without_a_provider_falls_back_to_keyword() {
     let (_temporary, paths) = vault();
-    let body = ok(&paths, "unrestricted", "search", "q=lantern&mode=hybrid");
+    let response = get(&paths, "unrestricted", "search", "q=lantern&mode=hybrid");
+    assert_eq!(response.status, 200, "{}", response.body);
+    let body = response.body;
     assert!(!note_paths(&body).is_empty());
-    // Without the vectors feature, hybrid search is keyword search.
+    // Without the vectors feature, hybrid search is keyword search. With
+    // it, readers get a fixed warning, never the provider error (which
+    // names config files and settings).
+    // The cause goes to the host's log.
     #[cfg(feature = "vectors")]
-    assert!(body["warnings"][0]
-        .as_str()
-        .unwrap()
-        .starts_with("hybrid search is unavailable"));
+    {
+        assert_eq!(
+            body["warnings"],
+            serde_json::json!([super::search::HYBRID_FALLBACK_WARNING])
+        );
+        let log = response.log.expect("the fallback is logged");
+        assert!(
+            log.starts_with("hybrid search fell back to keyword search: "),
+            "{log}"
+        );
+        assert!(log.contains("embedding"), "{log}");
+    }
+    #[cfg(not(feature = "vectors"))]
+    assert!(response.log.is_none());
+    #[cfg(not(feature = "vectors"))]
+    assert!(body["warnings"].as_array().is_none_or(Vec::is_empty));
+    let text = body.to_string();
+    assert!(!text.contains("embedding") && !text.contains("config.toml"));
 }

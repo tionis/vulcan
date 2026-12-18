@@ -6,6 +6,7 @@
 //! absent here as everywhere else. Notes are rendered by the shared HTML
 //! renderer with links pointing at the app's own routes.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use serde_json::{json, Value};
@@ -137,13 +138,18 @@ pub fn handle_web_api_retained(
         guard: &guard,
         address,
         site,
+        log: RefCell::new(None),
     };
-    match reader.route(route, &query) {
+    let mut response = match reader.route(route, &query) {
         Ok(body) => WebApiResponse::ok(body),
         Err(Refusal::Response(response)) => *response,
         Err(Refusal::Method(error)) => from_method_error(&error),
         Err(Refusal::Site(failure)) => failure.response(&reader.site.site.name),
+    };
+    if response.log.is_none() {
+        response.log = reader.log.take();
     }
+    response
 }
 
 /// Why a route gave no body.
@@ -172,6 +178,9 @@ struct Reader<'a> {
     guard: &'a ProfilePermissionGuard,
     address: WebAppAddress<'a>,
     site: SiteReader<'a>,
+    /// What the host should log about an answer that still succeeded
+    /// (see [`WebApiResponse::log`]).
+    log: RefCell<Option<String>>,
 }
 
 impl Reader<'_> {

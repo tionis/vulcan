@@ -18,6 +18,9 @@ use crate::mcp_protocol::McpMethodError;
 /// Notes a results page holds by default, and at most.
 const SEARCH_DEFAULT_LIMIT: usize = 20;
 const SEARCH_MAX_LIMIT: usize = 50;
+/// What readers see when hybrid search falls back to keyword search.
+pub(super) const HYBRID_FALLBACK_WARNING: &str =
+    "hybrid search is unavailable; showing keyword results";
 /// Completions returned at most.
 const COMPLETION_LIMIT: usize = 50;
 
@@ -93,9 +96,12 @@ pub(super) fn search(reader: &Reader<'_>, query: &Query) -> Result<Value, Refusa
             if mode == SearchMode::Hybrid
                 && !matches!(error, SearchError::Parse(_) | SearchError::CacheMissing) =>
         {
-            warnings.push(format!(
-                "hybrid search is unavailable ({error}); showing keyword results"
-            ));
+            // Readers get a fixed message; the cause (provider settings,
+            // endpoints, index paths) is for the operator's log.
+            reader.log.replace(Some(format!(
+                "hybrid search fell back to keyword search: {error}"
+            )));
+            warnings.push(HYBRID_FALLBACK_WARNING.to_string());
             ranked(
                 reader,
                 scope.as_ref(),

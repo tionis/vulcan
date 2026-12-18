@@ -302,9 +302,11 @@ a policy hook), else computed per request.
   offsets into the snippet. `total` counts notes among the first 2,000 matching sections
   (`capped` when there were more). The ranking (ids, heading paths and tiers, no content) is
   kept per site, profile, query and store state, so later pages are cut from it; snippets and
-  section ids are loaded for the page only. `mode=hybrid` without an embedding provider answers
-  keyword results with a warning. A query that does not parse is a 400 with
-  `{error: {code: "invalid_query", message, suggestions, start, end}}` (character offsets).
+  section ids are loaded for the page only. `mode=hybrid` that fails for any reason but a
+  parse error or a missing index answers keyword results with the fixed warning "hybrid search
+  is unavailable; showing keyword results"; the cause goes to the host's log
+  (`WebApiResponse::log`, which the daemon writes to standard error). A query that does not
+  parse is a 400 with `{error: {code: "invalid_query", message, suggestions, start, end}}` (character offsets).
 - `GET app/api/<vault>/search/capabilities`: `{backend: "live", syntax: "obsidian", operators:
   [{name, insert, example, description, kind, completes}], sections_per_note}`, the operators this
   backend supports, which hints and completion offer; operators with known gaps are left out.

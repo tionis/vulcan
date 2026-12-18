@@ -430,14 +430,16 @@ skill and the static-sites guide are rewritten with the slice that changes the C
    queries are capped at 4,096 bytes, 64 nesting levels and 64 parts (nested parentheses had
    overflowed the stack); filter-only queries start from `documents`, so empty and
    frontmatter-only notes match; text exclusions are note-level everywhere except inside a
-   scope; only uppercase `OR` is the operator; `/usr/bin` is text; `word*` is a prefix, which
-   the palette adds to the word being typed; the title tier needs every term; grouped search
+   scope; only uppercase `OR` is the operator, and lowercase `or` between terms warns; `/usr/bin` is
+   text; `word*` is a prefix of two or more characters (`a*` is the word `a`, with a warning:
+   a one-letter prefix expands to most of the index), which the palette adds to the word being
+   typed; the hybrid fallback shows a fixed warning and hands the cause to the host's log; the title tier needs every term; grouped search
    ranks ids only, caches the ranking per (site, profile, query, store clock) and loads content
    for one page (uncached palette requests on 4,300 notes went from 0.7–1.8 s to 0.1–0.35 s in a
    debug build, cached pages about 15 ms); the shell is inert while the palette is open, focus
    returns where it was, IME composition keeps Enter and the arrows; recent pages are kept per
    vault, site and reader and pruned to readable pages; the client keeps the title index across
-   opens for 30 s. Not done: serving titles as cached bytes with an ETag (the web API has no
+   opens for 30 s, per vault, site and reader. Not done: serving titles as cached bytes with an ETag (the web API has no
    request headers), opening a duplicate heading by its section id, and FTS narrowing for terms
    beside a filter inside `OR`.
 5. **Document tree and emitter** in the parser, indexer rows derived from it, behind the existing
