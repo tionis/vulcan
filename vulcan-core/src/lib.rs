@@ -300,7 +300,7 @@ pub use note::{
     NoteOutlineSection, NoteOutlineSelection, NoteReadOptions, NoteReadSelection, NoteSelectedLine,
     NoteSelectionError,
 };
-pub use note_titles::{indexed_note_titles, note_title, NoteTitle};
+pub use note_titles::{indexed_note_title, indexed_note_titles, note_title, NoteTitle};
 #[cfg(feature = "oauth")]
 pub use oauth::{
     discover_indieauth_endpoints, exchange_indieauth_code, fetch_client_id_metadata,

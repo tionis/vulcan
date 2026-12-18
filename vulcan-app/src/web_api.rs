@@ -302,19 +302,21 @@ fn note(reader: &Reader<'_>, path: &str) -> Result<Value, Refusal> {
             ..HtmlRenderOptions::default()
         },
     );
-    let title = vulcan_core::note_title(
-        source
-            .frontmatter
-            .as_ref()
-            .and_then(|frontmatter| frontmatter.get("title"))
-            .and_then(Value::as_str),
-        rendered
-            .headings
-            .iter()
-            .find(|heading| heading.level == 1)
-            .map(|heading| heading.text.as_str()),
-        &source.path,
-    );
+    // The index's rule, so the page and the explorer agree; the rendered
+    // headings stand in until the note is indexed.
+    let title = vulcan_core::indexed_note_title(paths, &source.path)
+        .map_err(|error| McpMethodError::tool(error.to_string()))?
+        .unwrap_or_else(|| {
+            vulcan_core::note_title(
+                None,
+                rendered
+                    .headings
+                    .iter()
+                    .find(|heading| heading.level == 1)
+                    .map(|heading| heading.text.as_str()),
+                &source.path,
+            )
+        });
     Ok(json!({
         "path": source.path,
         "site": reader.site.site.name,
@@ -333,38 +335,60 @@ fn note(reader: &Reader<'_>, path: &str) -> Result<Value, Refusal> {
     }))
 }
 
+/// The answer for a folder that is missing, hidden or outside the site,
+/// all alike.
+fn no_folder(folder: &str) -> Refusal {
+    Refusal::Response(Box::new(WebApiResponse::error(
+        404,
+        "not_found",
+        format!("no folder `{folder}`"),
+    )))
+}
+
+/// `path` NFC-normalised: folder pages compare paths so, as
+/// `contains_path` does, and a folder name decomposed on disk (macOS)
+/// matches its composed spelling.
+fn nfc(path: &str) -> String {
+    use unicode_normalization::UnicodeNormalization as _;
+    if path.is_ascii() {
+        path.to_string()
+    } else {
+        path.nfc().collect()
+    }
+}
+
 /// A folder of the site as its folder page shows it: the folder note's
 /// page (per the vault's `folder_notes` convention, when it is one of the
 /// site's pages the reader may read) and the folder's children among those
 /// pages. `folder` empty is the site's root; a folder outside the root, or
 /// holding no page, is absent.
 fn folder(reader: &Reader<'_>, folder: &str) -> Result<Value, Refusal> {
-    let root = reader.site.site.definition.root.trim_matches('/');
+    let root = nfc(reader.site.site.definition.root.trim_matches('/'));
     let folder = match folder.trim_matches('/') {
-        "" => root,
-        folder => folder,
+        "" => root.clone(),
+        folder => nfc(folder),
     };
-    let absent = || {
-        Refusal::Response(Box::new(WebApiResponse::error(
-            404,
-            "not_found",
-            format!("no folder `{folder}`"),
-        )))
-    };
+    let absent = || no_folder(&folder);
     if !(root.is_empty() || folder == root || folder.starts_with(&format!("{root}/"))) {
         return Err(absent());
     }
-    let pages = vulcan_core::list_note_identities_with_filter(
+    let listed = vulcan_core::list_note_identities_with_filter(
         reader.paths,
         reader.site.listing()?.as_ref(),
     )
     .map_err(|error| McpMethodError::tool(error.to_string()))?;
+    // Each page by its normalised path, which the listing below uses; the
+    // stored path is what is read.
+    let pages = listed
+        .iter()
+        .map(|page| (nfc(&page.path), page.path.as_str()))
+        .collect::<std::collections::BTreeMap<_, _>>();
     let prefix = if folder.is_empty() {
         String::new()
     } else {
         format!("{folder}/")
     };
-    if folder != root && !pages.iter().any(|page| page.path.starts_with(&prefix)) {
+    if folder != root && !pages.keys().any(|path| path.starts_with(&prefix)) {
         return Err(absent());
     }
     let titles = vulcan_core::indexed_note_titles(reader.paths)
@@ -372,7 +396,7 @@ fn folder(reader: &Reader<'_>, folder: &str) -> Result<Value, Refusal> {
     let conventions = vulcan_core::load_vault_config(reader.paths)
         .config
         .folder_notes;
-    let is_page = |path: &str| pages.iter().any(|page| page.path == path);
+    let page = |path: &str| pages.get(&nfc(path)).copied();
     let title_of = |path: &str| {
         titles.get(path).map_or_else(
             || vulcan_core::note_title(None, None, path).title,
@@ -380,17 +404,17 @@ fn folder(reader: &Reader<'_>, folder: &str) -> Result<Value, Refusal> {
         )
     };
     let folder_note = conventions
-        .note_path_for_folder(folder)
-        .filter(|path| is_page(path));
+        .note_path_for_folder(&folder)
+        .and_then(|path| page(&path));
     let mut folders = std::collections::BTreeMap::<&str, usize>::new();
     let mut notes = Vec::new();
-    for page in &pages {
-        let Some(rest) = page.path.strip_prefix(&prefix) else {
+    for (path, stored) in &pages {
+        let Some(rest) = path.strip_prefix(&prefix) else {
             continue;
         };
         match rest.split_once('/') {
             Some((child, _)) => *folders.entry(child).or_default() += 1,
-            None => notes.push(page),
+            None => notes.push(*stored),
         }
     }
     let folders = folders
@@ -399,11 +423,11 @@ fn folder(reader: &Reader<'_>, folder: &str) -> Result<Value, Refusal> {
             let path = format!("{prefix}{name}");
             let note = conventions
                 .note_path_for_folder(&path)
-                .filter(|note| is_page(note));
+                .and_then(|note| page(&note));
             json!({
                 "path": path,
                 "name": name,
-                "title": note.as_deref().map_or_else(|| name.to_string(), title_of),
+                "title": note.map_or_else(|| name.to_string(), title_of),
                 "note": note,
                 "count": count,
             })
@@ -413,19 +437,20 @@ fn folder(reader: &Reader<'_>, folder: &str) -> Result<Value, Refusal> {
     // (placed next to it) stands for that folder: neither is listed twice.
     let notes = notes
         .into_iter()
-        .filter(|page| {
-            Some(page.path.as_str()) != folder_note.as_deref()
-                && conventions
-                    .folder_for_note_path(&page.path)
-                    .is_none_or(|child| !folders.iter().any(|entry| entry["path"] == child))
+        .filter(|path| {
+            Some(*path) != folder_note
+                && conventions.folder_for_note_path(path).is_none_or(|child| {
+                    let child = nfc(&child);
+                    !folders.iter().any(|entry| entry["path"] == child)
+                })
         })
-        .map(|page| json!({ "path": page.path, "title": title_of(&page.path) }))
+        .map(|path| json!({ "path": path, "title": title_of(path) }))
         .collect::<Vec<_>>();
-    let body = match &folder_note {
+    let body = match folder_note {
         Some(path) => Some(note(reader, path)?),
         None => None,
     };
-    let name = folder.rsplit('/').next().unwrap_or(folder);
+    let name = folder.rsplit('/').next().unwrap_or(&folder);
     let title = match &body {
         Some(body) => body["title"].as_str().unwrap_or(name).to_string(),
         None if folder == root => reader.site.site.title(),

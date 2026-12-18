@@ -229,3 +229,49 @@ fn folder_notes_placed_outside_stand_for_their_folder() {
     let notes = get(&paths, "notes", "").body;
     assert_eq!(entry(&notes["notes"], "Topics.md")["folder_note"], "Topics");
 }
+
+#[test]
+fn folder_pages_match_names_decomposed_on_disk() {
+    // macOS stores "é" decomposed; the site's root is typed composed.
+    let (_temporary, paths) = vault_with(
+        &[
+            ("Cafe\u{301}/Menu.md", "# Menu\n"),
+            ("Cafe\u{301}/Re\u{301}sume\u{301}/Note.md", "# Note\n"),
+        ],
+        "[sites]\ndefault = \"cafe\"\n\n[sites.cafe]\nroot = \"Caf\u{e9}\"\n",
+    );
+    let root = get(&paths, "folder", "").body;
+    assert_eq!(root["path"], "Caf\u{e9}");
+    assert_eq!(listed(&root["notes"]), ["Cafe\u{301}/Menu.md"]);
+    assert_eq!(listed(&root["folders"]), ["Caf\u{e9}/R\u{e9}sum\u{e9}"]);
+    for spelling in [
+        "Caf\u{e9}/R\u{e9}sum\u{e9}",
+        "Cafe\u{301}/Re\u{301}sume\u{301}",
+    ] {
+        let inner = get(&paths, "folder", &format!("path={spelling}"));
+        assert_eq!(inner.status, 200, "{spelling}: {}", inner.body);
+        assert_eq!(
+            listed(&inner.body["notes"]),
+            ["Cafe\u{301}/Re\u{301}sume\u{301}/Note.md"]
+        );
+    }
+}
+
+#[test]
+fn a_page_and_the_listing_agree_on_titles_of_any_string() {
+    let (_temporary, paths) = vault_with(
+        &[
+            ("Dated.md", "---\ntitle: 2024-01-01\n---\n# Dated\n"),
+            ("Linked.md", "---\ntitle: \"[[Dated]]\"\n---\n# Linked\n"),
+        ],
+        "",
+    );
+    let notes = get(&paths, "notes", "").body;
+    for (path, title) in [("Dated.md", "2024-01-01"), ("Linked.md", "[[Dated]]")] {
+        assert_eq!(entry(&notes["notes"], path)["title"], title);
+        assert_eq!(
+            get(&paths, "note", &format!("path={path}")).body["title"],
+            title
+        );
+    }
+}

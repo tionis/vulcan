@@ -46,7 +46,8 @@ fn file_stem(path: &str) -> &str {
 }
 
 /// The title of every indexed note, by vault path, from the index: the
-/// frontmatter `title` (when it is text) and the first level-one heading.
+/// frontmatter `title` (when it is a string: text, a link or a date) and the
+/// first level-one heading.
 ///
 /// # Errors
 ///
@@ -57,34 +58,80 @@ pub fn indexed_note_titles(
     if !paths.cache_db().exists() {
         return Err(GraphQueryError::CacheMissing);
     }
-    titles_from(&crate::open_cache_connection(paths)?)
+    titles_from(&crate::open_cache_connection(paths)?, None)
 }
 
-fn titles_from(connection: &Connection) -> Result<HashMap<String, NoteTitle>, GraphQueryError> {
-    let mut statement = connection.prepare(
-        "SELECT d.path,
-                (SELECT p.value_text FROM property_values p
-                  WHERE p.document_id = d.id AND p.key = 'title'
-                    AND p.origin = 'frontmatter' AND p.value_type = 'text'),
-                (SELECT h.text FROM headings h
-                  WHERE h.document_id = d.id AND h.level = 1
-                  ORDER BY h.byte_offset LIMIT 1)
-           FROM documents d WHERE d.extension = 'md'",
-    )?;
-    let rows = statement.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, Option<String>>(1)?,
-            row.get::<_, Option<String>>(2)?,
-        ))
-    })?;
-    let mut titles = HashMap::new();
-    for row in rows {
-        let (path, property, heading) = row?;
-        let title = note_title(property.as_deref(), heading.as_deref(), &path);
-        titles.insert(path, title);
+/// The title of the indexed note at `path`, by the same rule as
+/// [`indexed_note_titles`], so a page and a listing never disagree; `None`
+/// when the note is not indexed.
+///
+/// # Errors
+///
+/// When the cache is missing or cannot be read.
+pub fn indexed_note_title(
+    paths: &VaultPaths,
+    path: &str,
+) -> Result<Option<NoteTitle>, GraphQueryError> {
+    if !paths.cache_db().exists() {
+        return Err(GraphQueryError::CacheMissing);
     }
-    Ok(titles)
+    Ok(titles_from(&crate::open_cache_connection(paths)?, Some(path))?.remove(path))
+}
+
+/// Titles of the indexed notes (or of the one at `only`), from three
+/// linear reads joined here: correlated subqueries let SQLite pick the
+/// `(key, origin)` index and rescan every `title` row per note.
+fn titles_from(
+    connection: &Connection,
+    only: Option<&str>,
+) -> Result<HashMap<String, NoteTitle>, GraphQueryError> {
+    let scope = if only.is_some() {
+        " AND d.path = ?1"
+    } else {
+        ""
+    };
+    let read = |sql: &str| -> Result<HashMap<String, String>, GraphQueryError> {
+        let mut statement = connection.prepare(&sql.replace("{scope}", scope))?;
+        let map = |row: &rusqlite::Row<'_>| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        };
+        let rows = match only {
+            Some(path) => statement
+                .query_map([path], map)?
+                .collect::<Result<Vec<_>, _>>()?,
+            None => statement
+                .query_map([], map)?
+                .collect::<Result<Vec<_>, _>>()?,
+        };
+        Ok(rows
+            .into_iter()
+            .filter_map(|(path, value)| value.map(|value| (path, value)))
+            .collect())
+    };
+    let properties = read(
+        "SELECT d.path, COALESCE(p.value_text, p.value_date)
+           FROM property_values p JOIN documents d ON d.id = p.document_id
+          WHERE p.key = 'title' AND p.origin = 'frontmatter'
+            AND p.value_type IN ('text', 'link', 'date'){scope}",
+    )?;
+    // SQLite takes the bare `h.text` from the row holding the minimum.
+    let headings = read(
+        "SELECT d.path, h.text, MIN(h.byte_offset)
+           FROM headings h JOIN documents d ON d.id = h.document_id
+          WHERE h.level = 1{scope} GROUP BY h.document_id",
+    )?;
+    let documents = read("SELECT d.path, d.path FROM documents d WHERE d.extension = 'md'{scope}")?;
+    Ok(documents
+        .into_keys()
+        .map(|path| {
+            let title = note_title(
+                properties.get(&path).map(String::as_str),
+                headings.get(&path).map(String::as_str),
+                &path,
+            );
+            (path, title)
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -137,6 +184,8 @@ mod tests {
             ),
             ("Bare.md", "No headings.\n"),
             ("Number.md", "---\ntitle: 42\n---\nText.\n"),
+            ("Dated.md", "---\ntitle: 2024-01-01\n---\n# Dated\n"),
+            ("Linked.md", "---\ntitle: \"[[Prop]]\"\n---\nText.\n"),
         ] {
             std::fs::write(root.join(path), content).unwrap();
         }
@@ -151,5 +200,76 @@ mod tests {
         assert_eq!(titles["Bare.md"].title, "Bare");
         // A number is not a text title.
         assert_eq!(titles["Number.md"].title, "Number");
+        assert_eq!(titles["Dated.md"].title, "2024-01-01");
+        assert_eq!(titles["Linked.md"].title, "[[Prop]]");
+        assert_eq!(
+            indexed_note_title(&paths, "Dated.md").unwrap(),
+            Some(titles["Dated.md"].clone())
+        );
+        assert_eq!(indexed_note_title(&paths, "Missing.md").unwrap(), None);
+    }
+
+    /// Regression: correlated subqueries let SQLite pick the `(key,
+    /// origin)` index on the real schema and rescan every `title` row per
+    /// note (1.3 s at 3,000 notes, quadratic). Linear reads finish at once.
+    #[test]
+    fn many_titled_notes_are_read_in_linear_time() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        std::fs::write(root.join("n.md"), "---\ntitle: Titled\n---\n# Head\n").unwrap();
+        std::fs::create_dir_all(root.join(".vulcan")).unwrap();
+        let paths = VaultPaths::new(root);
+        scan_vault(&paths, ScanMode::Full).unwrap();
+        let connection = crate::open_cache_connection(&paths).unwrap();
+        // Copy the scanned note's rows 6,000 times on the real schema.
+        let copy = |table: &str, replace: &[(&str, &str)]| {
+            let columns = connection
+                .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            let values = columns
+                .iter()
+                .map(|column| {
+                    replace
+                        .iter()
+                        .find(|(name, _)| name == column)
+                        .map_or_else(|| column.clone(), |(_, value)| (*value).to_string())
+                })
+                .collect::<Vec<_>>();
+            connection
+                .execute_batch(&format!(
+                    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 6000)
+                     INSERT INTO {table} ({}) SELECT {} FROM {table}, n",
+                    columns.join(", "),
+                    values.join(", ")
+                ))
+                .unwrap();
+        };
+        copy(
+            "documents",
+            &[
+                ("id", "id || '-' || i"),
+                ("path", "'n' || i || '.md'"),
+                ("filename", "'n' || i"),
+            ],
+        );
+        let id = "(SELECT id FROM documents WHERE path = 'n.md') || '-' || i";
+        copy(
+            "property_values",
+            &[("id", "id || '-' || i"), ("document_id", id)],
+        );
+        copy("headings", &[("id", "id || '-' || i"), ("document_id", id)]);
+        let started = std::time::Instant::now();
+        let titles = indexed_note_titles(&paths).unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(titles.len(), 6_001);
+        assert_eq!(titles["n42.md"].title, "Titled");
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "reading 6,001 titles took {elapsed:?}"
+        );
     }
 }
