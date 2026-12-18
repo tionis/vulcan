@@ -269,6 +269,8 @@ pub struct SearchHit {
 }
 
 #[derive(Debug, Clone)]
+// Independent switches of one query; an enum per pair would not read better.
+#[allow(clippy::struct_excessive_bools)]
 struct PreparedSearchQuery {
     effective_query: String,
     semantic_text: String,
@@ -305,6 +307,9 @@ struct PreparedSearchQuery {
     filter_sets: HashMap<String, HashSet<String>>,
     /// Text that parsed but looks like a mistake.
     warnings: Vec<String>,
+    /// Rank only: no snippets, no content unless a check needs it, no note
+    /// structure (grouped search loads those for one page afterwards).
+    lean: bool,
 }
 
 impl PreparedSearchQuery {
@@ -332,6 +337,7 @@ impl PreparedSearchQuery {
             filter_conjuncts: Vec::new(),
             filter_sets: HashMap::new(),
             warnings: Vec::new(),
+            lean: false,
         }
     }
 
@@ -384,7 +390,37 @@ pub fn search_vault_scoped(
 ) -> Result<SearchReport, SearchError> {
     let database = open_existing_cache(paths)?;
     let connection = database.connection();
+    let (hits, prepared) = scoped_hits(paths, connection, query, filter, scope, false)?;
+    let suggestions = if query.explain && hits.is_empty() {
+        no_result_suggestions(&prepared)
+    } else {
+        Vec::new()
+    };
+
+    Ok(SearchReport {
+        query: query.text.clone(),
+        mode: query.mode,
+        tag: prepared.report_tag.clone(),
+        path_prefix: prepared.report_path_prefix.clone(),
+        has_property: prepared.report_has_property.clone(),
+        filters: prepared.filters.clone(),
+        plan: query.explain.then(|| prepared.plan(&suggestions)),
+        hits,
+    })
+}
+
+/// The hits of `query` within `scope`, and the prepared query. `lean`
+/// ranks only: hits carry no snippet and no note structure.
+fn scoped_hits(
+    paths: &VaultPaths,
+    connection: &Connection,
+    query: &SearchQuery,
+    filter: Option<&PermissionFilter>,
+    scope: Option<&std::collections::BTreeSet<String>>,
+    lean: bool,
+) -> Result<(Vec<SearchHit>, PreparedSearchQuery), SearchError> {
     let mut prepared = prepare_search_query(query)?;
+    prepared.lean = lean;
     filters::resolve(paths, connection, query, &mut prepared, filter)?;
     if let Some(scope) = scope {
         prepared.filter_paths = Some(match prepared.filter_paths.take() {
@@ -404,23 +440,10 @@ pub fn search_vault_scoped(
             hits = execute_search(paths, connection, query, &prepared, filter)?;
         }
     }
-    annotate_hit_note_structure(paths, connection, &mut hits)?;
-    let suggestions = if query.explain && hits.is_empty() {
-        no_result_suggestions(&prepared)
-    } else {
-        Vec::new()
-    };
-
-    Ok(SearchReport {
-        query: query.text.clone(),
-        mode: query.mode,
-        tag: prepared.report_tag.clone(),
-        path_prefix: prepared.report_path_prefix.clone(),
-        has_property: prepared.report_has_property.clone(),
-        filters: prepared.filters.clone(),
-        plan: query.explain.then(|| prepared.plan(&suggestions)),
-        hits,
-    })
+    if !lean {
+        annotate_hit_note_structure(paths, connection, &mut hits)?;
+    }
+    Ok((hits, prepared))
 }
 
 pub fn export_static_search_index(
@@ -542,6 +565,23 @@ fn keyword_search_hits(
     let permission_sql =
         filter.map_or_default(|filter| filter.document_scope_sql("_permission_documents"));
     let use_fts = !candidate_query.trim().is_empty();
+    // A lean pass skips the snippet, and the content when nothing checks it.
+    let snippet_column = if prepared.lean {
+        "''".to_string()
+    } else {
+        format!(
+            "snippet(search_chunks_fts, 0, '[', ']', '…', {})",
+            query.context_size
+        )
+    };
+    let content_columns = if prepared.lean && !post_filter {
+        "'', '', '', ''"
+    } else {
+        "search_chunk_content.content,
+                search_chunk_content.document_title,
+                search_chunk_content.aliases,
+                search_chunk_content.headings"
+    };
     let mut sql = permission_sql.cte.clone();
     if use_fts {
         let _ = write!(
@@ -550,45 +590,57 @@ fn keyword_search_hits(
                 documents.path,
                 chunks.id,
                 chunks.heading_path,
-                snippet(search_chunks_fts, 0, '[', ']', '…', {context_size}),
+                {snippet_column},
                 bm25(search_chunks_fts, 10.0, 5.0, 3.0, 2.0),
-                search_chunk_content.content,
-                search_chunk_content.document_title,
-                search_chunk_content.aliases,
-                search_chunk_content.headings
+                {content_columns}
             FROM search_chunks_fts
             JOIN search_chunk_content ON search_chunks_fts.rowid = search_chunk_content.id
             JOIN chunks ON chunks.id = search_chunk_content.chunk_id
             JOIN documents ON documents.id = search_chunk_content.document_id
-            WHERE search_chunks_fts MATCH ?",
-            context_size = query.context_size
+            WHERE search_chunks_fts MATCH ?"
+        );
+    } else if prepared.filter_only() {
+        // Filters alone select notes: one hit each, at its first section,
+        // and notes without indexed text (empty, or frontmatter only) too.
+        sql.push_str(
+            "SELECT
+                documents.path,
+                COALESCE(chunks.id, ''),
+                COALESCE(chunks.heading_path, '[]'),
+                COALESCE(search_chunk_content.content, ''),
+                0.0,
+                COALESCE(search_chunk_content.content, ''),
+                COALESCE(search_chunk_content.document_title, ''),
+                COALESCE(search_chunk_content.aliases, ''),
+                COALESCE(search_chunk_content.headings, '')
+            FROM documents
+            LEFT JOIN search_chunk_content ON search_chunk_content.id = (
+                SELECT MIN(first.id) FROM search_chunk_content AS first
+                WHERE first.document_id = documents.id
+            )
+            LEFT JOIN chunks ON chunks.id = search_chunk_content.chunk_id
+            WHERE documents.extension = 'md'",
         );
     } else {
-        sql.push_str(
+        let snippet_column = if prepared.lean {
+            "''"
+        } else {
+            "search_chunk_content.content"
+        };
+        let _ = write!(
+            sql,
             "SELECT
                 documents.path,
                 chunks.id,
                 chunks.heading_path,
-                search_chunk_content.content,
+                {snippet_column},
                 0.0,
-                search_chunk_content.content,
-                search_chunk_content.document_title,
-                search_chunk_content.aliases,
-                search_chunk_content.headings
+                {content_columns}
             FROM search_chunk_content
             JOIN chunks ON chunks.id = search_chunk_content.chunk_id
             JOIN documents ON documents.id = search_chunk_content.document_id
-            WHERE 1 = 1",
+            WHERE 1 = 1"
         );
-        if prepared.filter_only() {
-            // Filters alone select notes: one hit each, its first section.
-            sql.push_str(
-                " AND search_chunk_content.id = (
-                    SELECT MIN(first.id) FROM search_chunk_content AS first
-                    WHERE first.document_id = documents.id
-                )",
-            );
-        }
     }
 
     // A broad term can match most notes. With nothing but the match to
@@ -1061,7 +1113,7 @@ impl CandidateCheck<'_> {
             SearchExpr::Filter(filter) => self
                 .prepared
                 .filter_sets
-                .get(&parse::display_filter(filter))
+                .get(&parse::filter_key(filter))
                 .is_some_and(|notes| notes.contains(&candidate.hit.document_path)),
             SearchExpr::Scoped {
                 scope: SearchScope::Section,
@@ -1966,8 +2018,15 @@ fn render_candidate_node(
             scope: SearchScope::Section,
             expression,
         } => (render_section_scope_terms(expression, fuzzy_map)?, 4),
+        // An exclusion within a scope (`line:(mix -flour)`) excludes lines,
+        // not chunks: the chunk may hold it elsewhere. Only the positive
+        // terms find candidates; the scope check does the rest.
         SearchExpr::Scoped { expression, .. } => {
-            return render_candidate_node(expression, fuzzy_map, parent_precedence);
+            return render_candidate_node(
+                &without_exclusions(expression),
+                fuzzy_map,
+                parent_precedence,
+            );
         }
         SearchExpr::And(children) => {
             let positive = children
@@ -2009,6 +2068,23 @@ fn render_candidate_node(
     })
 }
 
+/// `expression` without the exclusions in its conjunctions.
+fn without_exclusions(expression: &SearchExpr) -> SearchExpr {
+    match expression {
+        SearchExpr::And(children) => SearchExpr::And(
+            children
+                .iter()
+                .filter(|child| !matches!(child, SearchExpr::Not(_)))
+                .map(without_exclusions)
+                .collect(),
+        ),
+        SearchExpr::Or(children) => {
+            SearchExpr::Or(children.iter().map(without_exclusions).collect())
+        }
+        other => other.clone(),
+    }
+}
+
 /// A section scope's terms may lie in different chunks of the section:
 /// any of them finds a candidate.
 fn render_section_scope_terms(
@@ -2033,10 +2109,15 @@ fn render_section_scope_terms(
 
 fn render_fts_term(term: &SearchTerm, fuzzy_map: &HashMap<String, Vec<String>>) -> String {
     let base = quote_fts_term(&term.text);
+    let base = if term.prefix {
+        format!("{base}*")
+    } else {
+        base
+    };
     if term.field == TermField::Content {
         return format!("{{content}} : {base}");
     }
-    if term.quoted {
+    if term.quoted || term.prefix {
         return base;
     }
     let Some(normalized) = normalize_term(&term.text) else {
@@ -2169,6 +2250,8 @@ fn operator_plan_lines(expression: &SearchExpr, lines: &mut Vec<String>) {
 fn display_search_term(term: &SearchTerm) -> String {
     if term.quoted {
         format!("\"{}\"", term.text)
+    } else if term.prefix {
+        format!("{}*", term.text)
     } else {
         term.text.clone()
     }
@@ -2443,6 +2526,10 @@ impl PreparedSearchQuery {
         for conjunct in &self.filter_conjuncts {
             parsed_query_explanation.push(match conjunct {
                 SearchExpr::Filter(filter) => explain_filter(filter),
+                SearchExpr::Not(child) if parse::has_lifted_text(child) => format!(
+                    "EXCLUDE NOTES MATCHING {}",
+                    parse::summary(&parse::unlift_text(child))
+                ),
                 other => format!("FILTER {}", parse::summary(other)),
             });
         }

@@ -81,7 +81,7 @@ pub fn indexed_note_title(
 /// Titles of the indexed notes (or of the one at `only`), from three
 /// linear reads joined here: correlated subqueries let SQLite pick the
 /// `(key, origin)` index and rescan every `title` row per note.
-fn titles_from(
+pub(crate) fn titles_from(
     connection: &Connection,
     only: Option<&str>,
 ) -> Result<HashMap<String, NoteTitle>, GraphQueryError> {

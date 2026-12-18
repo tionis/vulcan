@@ -8815,7 +8815,7 @@ pub enum SavedCreateCommand {
         #[arg(help = "Saved report name")]
         name: String,
         #[arg(
-            help = "Full-text query string; supports phrases, `or`, `-term`, and inline tag:/path:/has: filters"
+            help = "Full-text query string; supports phrases, `OR`, `-term`, and inline tag:/path:/has: filters"
         )]
         query: String,
         #[arg(
@@ -9513,7 +9513,7 @@ pub enum Command {
     Search {
         #[arg(
             required_unless_present = "regex",
-            help = "Full-text query string; supports phrases, `or`, `-term`, and inline tag:/path:/has: filters"
+            help = "Full-text query string; supports phrases, `OR`, `-term`, and inline tag:/path:/has: filters"
         )]
         query: Option<String>,
         #[arg(

@@ -7,8 +7,10 @@ use std::collections::{BTreeSet, HashMap};
 
 use serde::Serialize;
 
+use rusqlite::Connection;
+
 use super::{
-    collect_positive_search_terms, open_existing_cache, prepare_search_query, search_vault_scoped,
+    annotate_hit_note_structure, collect_positive_search_terms, open_existing_cache, scoped_hits,
     SearchError, SearchExpr, SearchQuery,
 };
 use crate::permissions::PermissionFilter;
@@ -61,6 +63,8 @@ pub struct GroupedSearchReport {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct NoteMatch {
     pub path: String,
+    /// The title readers see ([`crate::note_title`]).
+    pub title: String,
     /// What ranked it: `title` (title or alias), `heading` or `body`.
     pub matched: &'static str,
     pub sections: Vec<SectionMatch>,
@@ -81,7 +85,191 @@ pub struct SectionMatch {
     pub highlights: Vec<[usize; 2]>,
 }
 
-/// Searches like [`search_vault_scoped`] and groups the hits by note.
+/// A query's matching notes in rank order, without content: what a page
+/// of [`GroupedSearchReport`] is cut from. Cheap to keep and page through.
+#[derive(Debug, Clone)]
+pub struct RankedSearch {
+    query: String,
+    notes: Vec<RankedNote>,
+    capped: bool,
+    warnings: Vec<String>,
+    /// Positive terms, lowercased, and positive regexes, for highlights.
+    terms: Vec<String>,
+    regexes: Vec<regex::Regex>,
+}
+
+#[derive(Debug, Clone)]
+struct RankedNote {
+    path: String,
+    tier: usize,
+    /// Matching sections in rank order; none for a note found by filters
+    /// that has no indexed text.
+    hits: Vec<super::SearchHit>,
+}
+
+impl RankedSearch {
+    /// Notes found (up to the engine's cap).
+    #[must_use]
+    pub fn total(&self) -> usize {
+        self.notes.len()
+    }
+}
+
+/// Ranks the notes matching `query` within `scope` (see
+/// [`super::search_vault_scoped`]): ids, heading paths and scores only, grouped by
+/// note, title and alias matches first, then headings, then the body.
+///
+/// # Errors
+///
+/// When the index is missing or the query does not parse.
+pub fn rank_notes(
+    paths: &VaultPaths,
+    query: &SearchQuery,
+    filter: Option<&PermissionFilter>,
+    scope: Option<&BTreeSet<String>>,
+) -> Result<RankedSearch, SearchError> {
+    let database = open_existing_cache(paths)?;
+    let connection = database.connection();
+    let (hits, prepared) = scoped_hits(
+        paths,
+        connection,
+        &SearchQuery {
+            limit: Some(GROUPED_CANDIDATE_CAP),
+            explain: false,
+            ..query.clone()
+        },
+        filter,
+        scope,
+        true,
+    )?;
+    let mut terms = Vec::new();
+    if let Some(text) = prepared.text.as_ref() {
+        collect_positive_search_terms(text, false, &mut terms);
+    }
+    let terms = terms
+        .into_iter()
+        .map(|term| term.text.to_lowercase())
+        .filter(|term| !term.trim().is_empty())
+        .collect::<Vec<_>>();
+    let regexes = prepared
+        .text
+        .as_ref()
+        .map_or_else(Vec::new, positive_regexes);
+    let capped = hits.len() >= GROUPED_CANDIDATE_CAP;
+
+    // Notes in the order of their best section, sections in rank order.
+    let mut order = Vec::<String>::new();
+    let mut by_note = HashMap::<String, Vec<super::SearchHit>>::new();
+    for hit in hits {
+        if !by_note.contains_key(&hit.document_path) {
+            order.push(hit.document_path.clone());
+        }
+        by_note
+            .entry(hit.document_path.clone())
+            .or_default()
+            .push(hit);
+    }
+    let names = if terms.is_empty() {
+        HashMap::new()
+    } else {
+        note_names(connection, &order)?
+    };
+    let mut notes = order
+        .into_iter()
+        .map(|path| {
+            let hits = by_note
+                .remove(&path)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|hit| !hit.chunk_id.is_empty())
+                .collect::<Vec<_>>();
+            let tier = match_tier(&terms, names.get(&path).map_or("", String::as_str), &hits);
+            RankedNote { path, tier, hits }
+        })
+        .collect::<Vec<_>>();
+    notes.sort_by_key(|note| note.tier);
+    Ok(RankedSearch {
+        query: query.text.clone(),
+        notes,
+        capped,
+        warnings: prepared.warnings,
+        terms,
+        regexes,
+    })
+}
+
+/// One page of `ranked`: snippets, highlights, section ids and titles are
+/// loaded for the page's notes only.
+///
+/// # Errors
+///
+/// When the index is missing or cannot be read.
+pub fn page(
+    paths: &VaultPaths,
+    ranked: &RankedSearch,
+    options: GroupedSearchOptions,
+) -> Result<GroupedSearchReport, SearchError> {
+    let database = open_existing_cache(paths)?;
+    let connection = database.connection();
+    let chosen = ranked
+        .notes
+        .iter()
+        .skip(options.offset)
+        .take(options.limit)
+        .collect::<Vec<_>>();
+    let mut shown = chosen
+        .iter()
+        .flat_map(|note| note.hits.iter().take(options.sections_per_note).cloned())
+        .collect::<Vec<_>>();
+    annotate_hit_note_structure(paths, connection, &mut shown)?;
+    let texts = chunk_texts(connection, shown.iter().map(|hit| hit.chunk_id.as_str()))?;
+    let mut shown = shown.into_iter();
+    let notes = chosen
+        .into_iter()
+        .map(|note| {
+            let count = note.hits.len().min(options.sections_per_note);
+            let sections = shown
+                .by_ref()
+                .take(count)
+                .map(|hit| {
+                    let content = texts.get(&hit.chunk_id).map_or("", String::as_str);
+                    let (snippet, highlights) = snippet(content, &ranked.terms, &ranked.regexes);
+                    SectionMatch {
+                        heading_path: hit.heading_path,
+                        section_id: hit.section_id,
+                        line: hit.line_spans.first().map(|span| span.start_line),
+                        snippet,
+                        highlights,
+                    }
+                })
+                .collect();
+            let title = crate::note_titles::titles_from(connection, Some(&note.path))
+                .ok()
+                .and_then(|mut titles| titles.remove(&note.path))
+                .unwrap_or_else(|| crate::note_title(None, None, &note.path))
+                .title;
+            NoteMatch {
+                path: note.path.clone(),
+                title,
+                matched: ["title", "heading", "body"][note.tier],
+                sections,
+                more_sections: note.hits.len() - count,
+            }
+        })
+        .collect::<Vec<_>>();
+    let total = ranked.notes.len();
+    Ok(GroupedSearchReport {
+        query: ranked.query.clone(),
+        has_more: options.offset + notes.len() < total,
+        notes,
+        total,
+        capped: ranked.capped,
+        offset: options.offset,
+        warnings: ranked.warnings.clone(),
+    })
+}
+
+/// [`rank_notes`] and its [`page`] in one call.
 ///
 /// # Errors
 ///
@@ -93,153 +281,71 @@ pub fn search_notes(
     scope: Option<&BTreeSet<String>>,
     options: GroupedSearchOptions,
 ) -> Result<GroupedSearchReport, SearchError> {
-    let prepared = prepare_search_query(query)?;
-    let mut terms = Vec::new();
-    if let Some(text) = prepared.text.as_ref() {
-        collect_positive_search_terms(text, false, &mut terms);
-    }
-    let regexes = prepared
-        .text
-        .as_ref()
-        .map_or_else(Vec::new, positive_regexes);
-    let terms = terms
-        .into_iter()
-        .map(|term| term.text.to_lowercase())
-        .filter(|term| !term.trim().is_empty())
-        .collect::<Vec<_>>();
-    let report = search_vault_scoped(
-        paths,
-        &SearchQuery {
-            limit: Some(GROUPED_CANDIDATE_CAP),
-            explain: false,
-            ..query.clone()
-        },
-        filter,
-        scope,
-    )?;
-    let capped = report.hits.len() >= GROUPED_CANDIDATE_CAP;
-    let texts = chunk_texts(paths, report.hits.iter().map(|hit| hit.chunk_id.as_str()))?;
-
-    // Notes in the order of their best section, sections in rank order.
-    let mut order = Vec::<String>::new();
-    let mut by_note = HashMap::<String, Vec<super::SearchHit>>::new();
-    for hit in report.hits {
-        if !by_note.contains_key(&hit.document_path) {
-            order.push(hit.document_path.clone());
-        }
-        by_note
-            .entry(hit.document_path.clone())
-            .or_default()
-            .push(hit);
-    }
-    let mut notes = order
-        .into_iter()
-        .map(|path| {
-            let hits = by_note.remove(&path).unwrap_or_default();
-            let tier = match_tier(&terms, &hits, &texts);
-            (tier, path, hits)
-        })
-        .collect::<Vec<_>>();
-    notes.sort_by_key(|(tier, _, _)| *tier);
-    let total = notes.len();
-    let notes = notes
-        .into_iter()
-        .skip(options.offset)
-        .take(options.limit)
-        .map(|(tier, path, hits)| {
-            let more_sections = hits.len().saturating_sub(options.sections_per_note);
-            let sections = hits
-                .into_iter()
-                .take(options.sections_per_note)
-                .map(|hit| {
-                    let content = texts
-                        .get(&hit.chunk_id)
-                        .map_or("", |text| text.content.as_str());
-                    let (snippet, highlights) = snippet(content, &terms, &regexes);
-                    SectionMatch {
-                        heading_path: hit.heading_path,
-                        section_id: hit.section_id,
-                        line: hit.line_spans.first().map(|span| span.start_line),
-                        snippet,
-                        highlights,
-                    }
-                })
-                .collect();
-            NoteMatch {
-                path,
-                matched: ["title", "heading", "body"][tier],
-                sections,
-                more_sections,
-            }
-        })
-        .collect::<Vec<_>>();
-    Ok(GroupedSearchReport {
-        query: query.text.clone(),
-        has_more: options.offset + notes.len() < total,
-        notes,
-        total,
-        capped,
-        offset: options.offset,
-        warnings: prepared.warnings,
-    })
+    page(paths, &rank_notes(paths, query, filter, scope)?, options)
 }
 
-struct ChunkText {
-    content: String,
-    /// Title and aliases, lowercased.
-    names: String,
-}
-
+/// The content of each chunk, by id.
 fn chunk_texts<'a>(
-    paths: &VaultPaths,
+    connection: &Connection,
     ids: impl Iterator<Item = &'a str>,
-) -> Result<HashMap<String, ChunkText>, SearchError> {
+) -> Result<HashMap<String, String>, SearchError> {
     let ids = ids.collect::<Vec<_>>();
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let database = open_existing_cache(paths)?;
-    let mut statement = database.connection().prepare(
-        "SELECT search_chunk_content.chunk_id, search_chunk_content.content,
-                search_chunk_content.document_title, search_chunk_content.aliases
+    let mut statement = connection.prepare(
+        "SELECT search_chunk_content.chunk_id, search_chunk_content.content
          FROM search_chunk_content
          WHERE search_chunk_content.chunk_id IN (SELECT value FROM json_each(?1))",
     )?;
     let rows = statement.query_map(
         [serde_json::to_string(&ids).expect("ids serialize")],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+    )?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Each note's title and aliases, lowercased, by path.
+fn note_names(
+    connection: &Connection,
+    paths: &[String],
+) -> Result<HashMap<String, String>, SearchError> {
+    if paths.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut statement = connection.prepare(
+        "SELECT documents.path, search_chunk_content.document_title, search_chunk_content.aliases
+         FROM documents
+         JOIN search_chunk_content ON search_chunk_content.document_id = documents.id
+         WHERE documents.path IN (SELECT value FROM json_each(?1))
+         GROUP BY documents.path",
+    )?;
+    let rows = statement.query_map(
+        [serde_json::to_string(paths).expect("paths serialize")],
         |row| {
             Ok((
                 row.get::<_, String>(0)?,
-                ChunkText {
-                    content: row.get(1)?,
-                    names: format!("{}\n{}", row.get::<_, String>(2)?, row.get::<_, String>(3)?)
-                        .to_lowercase(),
-                },
+                format!("{}\n{}", row.get::<_, String>(1)?, row.get::<_, String>(2)?)
+                    .to_lowercase(),
             ))
         },
     )?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// 0 when a term is in the note's title or aliases, 1 when in a heading of
-/// a matching section, else 2. A query without terms ranks everything 2.
-fn match_tier(
-    terms: &[String],
-    hits: &[super::SearchHit],
-    texts: &HashMap<String, ChunkText>,
-) -> usize {
-    let names = hits
-        .first()
-        .and_then(|hit| texts.get(&hit.chunk_id))
-        .map_or("", |text| text.names.as_str());
-    if terms.iter().any(|term| names.contains(term.as_str())) {
+/// 0 when every term is in the note's title or aliases, 1 when every term
+/// is in the headings over one matching section, else 2. A query without
+/// terms ranks everything 2.
+fn match_tier(terms: &[String], names: &str, hits: &[super::SearchHit]) -> usize {
+    if terms.is_empty() {
+        return 2;
+    }
+    if terms.iter().all(|term| names.contains(term.as_str())) {
         return 0;
     }
     let in_heading = hits.iter().any(|hit| {
-        hit.heading_path.iter().any(|heading| {
-            let heading = heading.to_lowercase();
-            terms.iter().any(|term| heading.contains(term.as_str()))
-        })
+        let headings = hit.heading_path.join("\n").to_lowercase();
+        terms.iter().all(|term| headings.contains(term.as_str()))
     });
     if in_heading {
         1

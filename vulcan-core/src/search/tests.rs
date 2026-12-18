@@ -612,11 +612,12 @@ fn search_parses_inline_filters_and_explain_plan() {
     assert_eq!(report.tag.as_deref(), Some("project"));
     assert_eq!(report.hits[0].document_path, "Projects/Alpha.md");
     let plan = report.plan.expect("plan should be populated");
-    assert_eq!(plan.effective_query, "\"Owned by\" NOT \"Robert\"");
+    // `-Robert` leaves out notes mentioning Robert anywhere, before ranking.
+    assert_eq!(plan.effective_query, "\"Owned by\"");
     assert!(plan
         .parsed_query_explanation
         .iter()
-        .any(|line| line == "AND"));
+        .any(|line| line == "EXCLUDE NOTES MATCHING (term \"Robert\")"));
     assert!(plan
         .parsed_query_explanation
         .iter()
@@ -644,7 +645,7 @@ fn search_parenthesized_grouping_preserves_or_scope() {
     let report = search_vault(
         &paths,
         &SearchQuery {
-            text: "(alpha or beta) project".to_string(),
+            text: "(alpha OR beta) project".to_string(),
             explain: true,
             ..SearchQuery::default()
         },
@@ -706,7 +707,7 @@ fn search_grouped_negation_requires_all_terms_in_negated_group() {
     );
     assert_eq!(
         report.plan.expect("plan should exist").effective_query,
-        "\"alpha\" NOT (\"work\" AND \"meetup\")"
+        "\"alpha\""
     );
 }
 

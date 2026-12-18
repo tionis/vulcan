@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde_json::{json, Value};
 use vulcan_core::config::SiteDefinition;
 use vulcan_core::note_session::NoteStoreSession;
+use vulcan_core::search::grouped::RankedSearch;
 use vulcan_core::sites::{
     list_sites, resolve_site, site_home, site_pages, ResolvedSite, UnknownSite,
 };
@@ -278,15 +279,19 @@ pub struct SiteCache {
     sessions: Mutex<HashMap<PathBuf, Arc<NoteStoreSession>>>,
     universes: Mutex<HashMap<UniverseKey, Retained>>,
     pages: Mutex<HashMap<PagesKey, Retained>>,
-    titles: Mutex<HashMap<PagesKey, RetainedValue>>,
+    titles: Mutex<HashMap<PagesKey, RetainedValue<Arc<Value>>>>,
+    ranked: Mutex<HashMap<RankedKey, RetainedValue<Arc<RankedSearch>>>>,
 }
 
-/// A JSON answer computed at one store clock for one profile and site.
-struct RetainedValue {
+/// A ranked search's key: the pages key and the request's search terms.
+type RankedKey = (PathBuf, String, String, String);
+
+/// An answer computed at one store clock for one profile and site.
+struct RetainedValue<T> {
     state: (String, i64),
     profile: ResolvedPermissionProfile,
     site: SiteDefinition,
-    value: Arc<Value>,
+    value: T,
 }
 
 impl SiteCache {
@@ -384,27 +389,63 @@ impl SiteCache {
         guard: &ProfilePermissionGuard,
         build: impl FnOnce() -> Result<Arc<Value>, E>,
     ) -> Result<Arc<Value>, E> {
-        let state = match self.state(paths) {
-            Some(state) if !guard.has_policy_hook() => state,
-            _ => return build(),
-        };
         let key = (
             paths.vault_root().to_path_buf(),
             site.name.clone(),
             guard.selection().name.clone(),
         );
+        self.retained(&self.titles, paths, key, site, guard, build)
+    }
+
+    /// A search ranked over `site`'s pages for the reader, kept per vault,
+    /// site, profile, `request` (the query and its options) and store
+    /// clock, so later pages of the same search are cut from it.
+    ///
+    /// # Errors
+    ///
+    /// When `build` fails.
+    pub fn ranked<E>(
+        &self,
+        paths: &VaultPaths,
+        site: &ResolvedSite,
+        guard: &ProfilePermissionGuard,
+        request: String,
+        build: impl FnOnce() -> Result<Arc<RankedSearch>, E>,
+    ) -> Result<Arc<RankedSearch>, E> {
+        let key = (
+            paths.vault_root().to_path_buf(),
+            site.name.clone(),
+            guard.selection().name.clone(),
+            request,
+        );
+        self.retained(&self.ranked, paths, key, site, guard, build)
+    }
+
+    fn retained<K: Clone + Eq + std::hash::Hash, T: Clone, E>(
+        &self,
+        slots: &Mutex<HashMap<K, RetainedValue<T>>>,
+        paths: &VaultPaths,
+        key: K,
+        site: &ResolvedSite,
+        guard: &ProfilePermissionGuard,
+        build: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        let state = match self.state(paths) {
+            Some(state) if !guard.has_policy_hook() => state,
+            _ => return build(),
+        };
         {
-            let slots = self.titles.lock().unwrap_or_else(PoisonError::into_inner);
+            let slots = slots.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(retained) = slots.get(&key).filter(|retained| {
                 retained.state == state
                     && &retained.profile == guard.selection()
                     && retained.site == site.definition
             }) {
-                return Ok(Arc::clone(&retained.value));
+                return Ok(retained.value.clone());
             }
         }
         let value = build()?;
-        let mut slots = self.titles.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut slots = slots.lock().unwrap_or_else(PoisonError::into_inner);
         if slots.len() >= SITE_CACHE_CAPACITY && !slots.contains_key(&key) {
             slots.clear();
         }
@@ -414,10 +455,19 @@ impl SiteCache {
                 state,
                 profile: guard.selection().clone(),
                 site: site.definition.clone(),
-                value: Arc::clone(&value),
+                value: value.clone(),
             },
         );
         Ok(value)
+    }
+
+    /// How many ranked searches are kept (tests).
+    #[must_use]
+    pub fn ranked_len(&self) -> usize {
+        self.ranked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
     }
 
     /// How many title indexes are kept (tests).

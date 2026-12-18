@@ -1465,7 +1465,7 @@
         "name": "search",
         "options": [
           {
-            "help": "Full-text query string; supports phrases, `or`, `-term`, and inline tag:/path:/has: filters",
+            "help": "Full-text query string; supports phrases, `OR`, `-term`, and inline tag:/path:/has: filters",
             "id": "query",
             "long": null,
             "possible_values": [],
@@ -4402,7 +4402,7 @@
                     ]
                   },
                   {
-                    "help": "Full-text query string; supports phrases, `or`, `-term`, and inline tag:/path:/has: filters",
+                    "help": "Full-text query string; supports phrases, `OR`, `-term`, and inline tag:/path:/has: filters",
                     "id": "query",
                     "long": null,
                     "possible_values": [],

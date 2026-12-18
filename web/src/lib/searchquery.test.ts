@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { applyCompletion, completionAt, isQueryMode, operatorsUsed, tokenize } from "./searchquery";
+import { applyCompletion, completionAt, isQueryMode, operatorsUsed, prefixLast, tokenize } from "./searchquery";
 
 interface Case {
   query: string;
@@ -33,6 +33,22 @@ describe("the tokenizer", () => {
     ]);
     expect(tokenize("http://x.org")[0]).toMatchObject({ kind: "word", text: "http://x.org" });
     expect(tokenize('"open phrase')[0]).toMatchObject({ kind: "phrase", open: true });
+  });
+
+  it("reads only uppercase OR as the operator, and a path-like slash as text", () => {
+    expect(tokenize("cats or dogs").map((token) => token.kind)).toEqual(["word", "word", "word"]);
+    expect(tokenize("cats OR dogs")[1]?.kind).toBe("or");
+    expect(tokenize("/usr/bin")[0]).toMatchObject({ kind: "word", text: "/usr/bin" });
+    expect(tokenize("/s.nc/ x")[0]).toMatchObject({ kind: "regex", value: "s.nc" });
+  });
+
+  it("marks the word being typed as a prefix", () => {
+    expect(prefixLast("sync rel")).toBe("sync rel*");
+    expect(prefixLast("sync rel ")).toBe("sync rel ");
+    expect(prefixLast('"rel')).toBe('"rel');
+    expect(prefixLast("tag:pro")).toBe("tag:pro");
+    expect(prefixLast("a")).toBe("a");
+    expect(prefixLast("rel*")).toBe("rel*");
   });
 
   it("tells plain text from a query", () => {

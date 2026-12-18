@@ -39,6 +39,36 @@
       ]
     },
     {
+      "query": "flour or sync",
+      "ast": "(and (term \"flour\") (term \"or\") (term \"sync\"))",
+      "operators": [
+        "term"
+      ],
+      "notes": [],
+      "note": "only uppercase OR is the operator, as in Obsidian"
+    },
+    {
+      "query": "engi*",
+      "ast": "(prefix \"engi\")",
+      "operators": [
+        "term"
+      ],
+      "notes": [
+        "wiki/Architecture/Overview.md",
+        "wiki/Home.md"
+      ],
+      "note": "a trailing * matches words starting with the text (an extension; the palette adds it to the word being typed)"
+    },
+    {
+      "query": "/usr/bin",
+      "ast": "(term \"/usr/bin\")",
+      "operators": [
+        "term"
+      ],
+      "notes": [],
+      "note": "a / with no closing / before a space or the end is text, not a regex"
+    },
+    {
       "query": "mix flour",
       "ast": "(and (term \"mix\") (term \"flour\"))",
       "operators": [
@@ -115,7 +145,9 @@
         "My Folder/Note with spaces.md",
         "archive/Old Notes.md",
         "journal/2026-03-26.md",
-        "scripts/README.md"
+        "scripts/README.md",
+        "stubs/Empty.md",
+        "stubs/Person stub.md"
       ]
     },
     {
@@ -224,6 +256,7 @@
       ],
       "notes": [
         "archive/Old Notes.md",
+        "stubs/Person stub.md",
         "wiki/Architecture/Overview.md",
         "wiki/Architecture/Search Design.md"
       ]
@@ -260,6 +293,7 @@
         "My Folder/Note with spaces.md",
         "journal/2026-03-26.md",
         "scripts/README.md",
+        "stubs/Empty.md",
         "wiki/Home.md"
       ]
     },
@@ -303,6 +337,20 @@
       "note": "a filter inside OR"
     },
     {
+      "query": "(path:\"/wiki/\" OR flour) (path:/wiki/ OR flour)",
+      "ast": "(and (or (path \"/wiki/\") (term \"flour\")) (or (path-regex \"wiki\") (term \"flour\")))",
+      "operators": [
+        "or",
+        "path",
+        "term"
+      ],
+      "notes": [
+        "archive/Old Notes.md",
+        "journal/2026-03-26.md"
+      ],
+      "note": "a quoted path and a path regex that display alike keep separate note sets"
+    },
+    {
       "query": "-sync",
       "ast": "(not (term \"sync\"))",
       "operators": [
@@ -314,9 +362,90 @@
         "archive/Old Notes.md",
         "journal/2026-03-26.md",
         "scripts/README.md",
+        "stubs/Empty.md",
+        "stubs/Person stub.md",
         "wiki/Architecture/Search Design.md"
       ],
       "note": "exclusions alone apply to whole notes"
+    },
+    {
+      "query": "tag:stub",
+      "ast": "(tag \"stub\")",
+      "operators": [
+        "tag"
+      ],
+      "notes": [
+        "stubs/Person stub.md"
+      ],
+      "note": "a frontmatter-only note has no indexed text and is still found by filters"
+    },
+    {
+      "query": "[status:stub]",
+      "ast": "(property \"status:stub\")",
+      "operators": [
+        "property-value"
+      ],
+      "notes": [
+        "stubs/Person stub.md"
+      ]
+    },
+    {
+      "query": "file:empty",
+      "ast": "(file \"empty\")",
+      "operators": [
+        "file"
+      ],
+      "notes": [
+        "stubs/Empty.md"
+      ],
+      "note": "an empty note is found by filters"
+    },
+    {
+      "query": "overview -release",
+      "ast": "(and (term \"overview\") (not (term \"release\")))",
+      "operators": [
+        "exclude",
+        "term"
+      ],
+      "notes": [],
+      "note": "exclusions are note-level, as in Obsidian: Overview mentions release in another section"
+    },
+    {
+      "query": "sync -release",
+      "ast": "(and (term \"sync\") (not (term \"release\")))",
+      "operators": [
+        "exclude",
+        "term"
+      ],
+      "notes": [
+        "wiki/Home.md"
+      ]
+    },
+    {
+      "query": "-(sync OR flour) path:wiki",
+      "ast": "(and (not (or (term \"sync\") (term \"flour\"))) (path \"wiki\"))",
+      "operators": [
+        "exclude",
+        "or",
+        "path",
+        "term"
+      ],
+      "notes": [
+        "wiki/Architecture/Search Design.md"
+      ]
+    },
+    {
+      "query": "line:(mix -flour)",
+      "ast": "(line (and (term \"mix\") (not (term \"flour\"))))",
+      "operators": [
+        "exclude",
+        "line",
+        "term"
+      ],
+      "notes": [
+        "archive/Old Notes.md"
+      ],
+      "note": "inside a scope an exclusion stays within the scope: Old Notes has mix on a line without flour"
     },
     {
       "query": "content:Arch",

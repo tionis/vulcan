@@ -161,6 +161,26 @@ fn queries_use_filters_and_bad_ones_answer_with_suggestions() {
 }
 
 #[test]
+fn filters_find_notes_without_indexed_text() {
+    let (temporary, paths) = vault();
+    fs::write(
+        temporary.path().join("wiki/Person.md"),
+        "---\nstatus: stub\n---\n",
+    )
+    .unwrap();
+    fs::write(temporary.path().join("wiki/Empty.md"), "").unwrap();
+    scan_vault(&paths, ScanMode::Incremental).unwrap();
+    let found = ok(&paths, "unrestricted", "search", "q=%5Bstatus%3Astub%5D");
+    assert_eq!(note_paths(&found), ["wiki/Person.md"]);
+    assert_eq!(found["notes"][0]["title"], "Person");
+    assert!(found["notes"][0]["sections"].as_array().unwrap().is_empty());
+    let found = ok(&paths, "unrestricted", "search", "q=-lantern");
+    let found = note_paths(&found);
+    assert!(found.contains(&"wiki/Empty.md".to_string()), "{found:?}");
+    assert!(found.contains(&"wiki/Person.md".to_string()), "{found:?}");
+}
+
+#[test]
 fn oversized_and_deeply_nested_queries_answer_400() {
     let (_temporary, paths) = vault();
     let nested = format!("q={}a{}", "%28".repeat(500), "%29".repeat(500));
@@ -319,4 +339,45 @@ fn the_title_index_lists_readable_pages_and_is_cached_per_profile() {
     // A second read is the cached one.
     assert_eq!(titles("nosecret"), limited);
     assert_eq!(renders.site_cache().titles_len(), 2);
+}
+
+#[test]
+fn pages_of_one_search_are_cut_from_one_ranking() {
+    let (_temporary, paths) = vault();
+    let renders = RetainedRenders::new(&paths);
+    let search = |query: &str| {
+        let response = handle_web_api_retained(
+            &paths,
+            Some("unrestricted"),
+            ADDRESS,
+            &WebApiRequest {
+                method: "GET",
+                route: "search",
+                query,
+            },
+            Some(&renders),
+        );
+        assert_eq!(response.status, 200, "{}", response.body);
+        response.body
+    };
+    let first = search("q=lantern&limit=1");
+    let second = search("q=lantern&limit=1&offset=1");
+    assert_eq!(renders.site_cache().ranked_len(), 1);
+    assert_ne!(first["notes"][0]["path"], second["notes"][0]["path"]);
+    assert_eq!(first["total"], second["total"]);
+    search("q=lantern%20glass");
+    assert_eq!(renders.site_cache().ranked_len(), 2);
+}
+
+#[test]
+fn hybrid_search_without_a_provider_falls_back_to_keyword() {
+    let (_temporary, paths) = vault();
+    let body = ok(&paths, "unrestricted", "search", "q=lantern&mode=hybrid");
+    assert!(!note_paths(&body).is_empty());
+    // Without the vectors feature, hybrid search is keyword search.
+    #[cfg(feature = "vectors")]
+    assert!(body["warnings"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("hybrid search is unavailable"));
 }

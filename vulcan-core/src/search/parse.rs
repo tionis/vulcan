@@ -32,6 +32,8 @@ pub(crate) struct SearchTerm {
     /// `match-case:` (`Some(true)`) or `ignore-case:` (`Some(false)`).
     pub case_override: Option<bool>,
     pub field: TermField,
+    /// `word*`: words starting with the text.
+    pub prefix: bool,
 }
 
 impl SearchTerm {
@@ -41,6 +43,7 @@ impl SearchTerm {
             quoted: false,
             case_override: None,
             field: TermField::Any,
+            prefix: false,
         }
     }
 }
@@ -288,6 +291,14 @@ pub const SEARCH_OPERATORS: &[SearchOperator] = &[
         None,
     ),
     op(
+        "prefix",
+        "*",
+        "engi*",
+        "Words starting with the text",
+        "syntax",
+        None,
+    ),
+    op(
         "exclude",
         "-",
         "-draft",
@@ -443,7 +454,7 @@ pub(crate) fn parse_query(text: &str) -> Result<ParsedQuery, SearchParseError> {
         .tokens
         .iter()
         .filter(|token| match &token.kind {
-            TokenKind::Word { text, quoted } => *quoted || !text.eq_ignore_ascii_case("or"),
+            TokenKind::Word { text, quoted } => *quoted || text != "OR",
             TokenKind::Bracket(_) | TokenKind::Regex(_) => true,
             _ => false,
         })
@@ -644,11 +655,11 @@ fn lex(text: &str) -> Lexed {
                 index = end;
                 push(&mut tokens, TokenKind::Bracket(value), index);
             }
-            '/' => {
-                let (pattern, end, closed) = read_regex(&characters, index + 1);
-                if !closed {
-                    warnings.push("a regex is not closed with `/`; it runs to the end".to_string());
-                }
+            // A regex ends at a `/` before a space, `)` or the end; without
+            // one (`/usr/bin`) the word is text.
+            '/' if read_regex(&characters, index + 1).is_some() => {
+                let (pattern, end) =
+                    read_regex(&characters, index + 1).expect("the guard found its end");
                 index = end;
                 push(&mut tokens, TokenKind::Regex(pattern), index);
             }
@@ -708,18 +719,22 @@ fn read_until(characters: &[char], start: usize, close: char) -> (String, usize,
     }
 }
 
-/// A regex pattern up to an unescaped `/`.
-fn read_regex(characters: &[char], start: usize) -> (String, usize, bool) {
+/// A regex pattern up to an unescaped `/` followed by whitespace, `)` or
+/// the end, and the index after it; `None` when there is no such `/`.
+fn read_regex(characters: &[char], start: usize) -> Option<(String, usize)> {
     let mut pattern = String::new();
     let mut escaped = false;
     for (index, &character) in characters.iter().enumerate().skip(start) {
-        if character == '/' && !escaped {
-            return (pattern, index + 1, true);
+        let closes = characters
+            .get(index + 1)
+            .is_none_or(|next| next.is_whitespace() || *next == ')');
+        if character == '/' && !escaped && closes {
+            return Some((pattern, index + 1));
         }
         escaped = character == '\\' && !escaped;
         pattern.push(character);
     }
-    (pattern, characters.len(), false)
+    None
 }
 
 struct Parser<'a> {
@@ -739,7 +754,7 @@ impl Parser<'_> {
     fn at_or(&self) -> bool {
         matches!(
             self.peek().map(|token| &token.kind),
-            Some(TokenKind::Word { text, quoted: false }) if text.eq_ignore_ascii_case("or")
+            Some(TokenKind::Word { text, quoted: false }) if text == "OR"
         )
     }
 
@@ -768,11 +783,10 @@ impl Parser<'_> {
         if factors.is_empty() {
             let (start, end) = self.end_position();
             let error = SearchParseError::new("expected a search term or group").at(start, end);
-            let after_or = self.index > 0
-                && {
-                    let previous = &self.tokens[self.index - 1];
-                    matches!(&previous.kind, TokenKind::Word { text, quoted: false } if text.eq_ignore_ascii_case("or"))
-                };
+            let after_or = self.index > 0 && {
+                let previous = &self.tokens[self.index - 1];
+                matches!(&previous.kind, TokenKind::Word { text, quoted: false } if text == "OR")
+            };
             return Err(if self.at_or() || after_or {
                 error.suggest("`OR` needs a term or group on each side")
             } else {
@@ -814,10 +828,20 @@ impl Parser<'_> {
         };
         self.index += 1;
         match token.kind {
-            TokenKind::Word { text, quoted } => Ok(SearchExpr::Term(SearchTerm {
-                quoted,
-                ..SearchTerm::plain(text)
-            })),
+            TokenKind::Word { text, quoted } => {
+                // `rel*` is a prefix; a lone `*` is text.
+                let prefix = !quoted && text.chars().count() > 1 && text.ends_with('*');
+                let text = if prefix {
+                    text.trim_end_matches('*').to_string()
+                } else {
+                    text
+                };
+                Ok(SearchExpr::Term(SearchTerm {
+                    quoted,
+                    prefix: prefix && !text.is_empty(),
+                    ..SearchTerm::plain(text)
+                }))
+            }
             TokenKind::Bracket(raw) => bracket_filter(&raw)
                 .map(SearchExpr::Filter)
                 .map_err(|error| error.at(token.start, token.end)),
@@ -1204,6 +1228,8 @@ fn write_summary(expression: &SearchExpr, out: &mut String) {
         SearchExpr::Term(term) => {
             let mut inner = if term.quoted {
                 format!("(phrase {:?})", term.text)
+            } else if term.prefix {
+                format!("(prefix {:?})", term.text)
             } else {
                 format!("(term {:?})", term.text)
             };
@@ -1370,6 +1396,35 @@ fn lift_text(expression: SearchExpr) -> SearchExpr {
     }
 }
 
+/// The key a filter's note set is kept under: distinct for every distinct
+/// filter, unlike its display (`path:"/x/"` and `path:/x/` look alike).
+pub(crate) fn filter_key(filter: &NoteFilter) -> String {
+    format!("{filter:?}")
+}
+
+/// Whether `expression` holds text lifted to a note filter.
+pub(crate) fn has_lifted_text(expression: &SearchExpr) -> bool {
+    match expression {
+        SearchExpr::Filter(NoteFilter::Text(_)) => true,
+        SearchExpr::Not(child) => has_lifted_text(child),
+        SearchExpr::And(children) | SearchExpr::Or(children) => {
+            children.iter().any(has_lifted_text)
+        }
+        _ => false,
+    }
+}
+
+/// `expression` with lifted text back in place, for plans.
+pub(crate) fn unlift_text(expression: &SearchExpr) -> SearchExpr {
+    match expression {
+        SearchExpr::Filter(NoteFilter::Text(text)) => (**text).clone(),
+        SearchExpr::Not(child) => SearchExpr::Not(Box::new(unlift_text(child))),
+        SearchExpr::And(children) => SearchExpr::And(children.iter().map(unlift_text).collect()),
+        SearchExpr::Or(children) => SearchExpr::Or(children.iter().map(unlift_text).collect()),
+        other => other.clone(),
+    }
+}
+
 /// A query split for evaluation: top-level conjuncts that are pure note
 /// filters (evaluated to one note set before ranking), and the text the
 /// index ranks, which may still hold filters inside `OR` or `-( )`.
@@ -1378,8 +1433,24 @@ pub(crate) struct SplitQuery {
     pub text: Option<SearchExpr>,
 }
 
+/// Text exclusions as note filters: `-word` leaves out notes containing the
+/// word anywhere, as in Obsidian, not sections. Inside a scope (`line:(a -b)`)
+/// an exclusion stays within the scope.
+fn note_level_exclusions(expression: SearchExpr) -> SearchExpr {
+    match expression {
+        SearchExpr::Not(child) if has_text(&child) => SearchExpr::Not(Box::new(lift_text(*child))),
+        SearchExpr::And(children) => {
+            SearchExpr::And(children.into_iter().map(note_level_exclusions).collect())
+        }
+        SearchExpr::Or(children) => {
+            SearchExpr::Or(children.into_iter().map(note_level_exclusions).collect())
+        }
+        other => other,
+    }
+}
+
 pub(crate) fn split_query(expression: SearchExpr) -> SplitQuery {
-    let conjuncts = match expression {
+    let conjuncts = match note_level_exclusions(expression) {
         SearchExpr::And(children) => children,
         other => vec![other],
     };
@@ -1526,11 +1597,17 @@ mod tests {
         let split = split_query(parse_query("-foo tag:x").unwrap().expression);
         assert!(split.text.is_none());
         assert_eq!(split.filters.len(), 2);
+        // Beside positive text, an exclusion is still a note filter: `-bar`
+        // leaves out notes containing `bar` anywhere.
         let split = split_query(parse_query("foo -bar tag:x").unwrap().expression);
-        assert_eq!(split.filters.len(), 1);
+        assert_eq!(split.filters.len(), 2);
+        assert_eq!(summary(split.text.as_ref().unwrap()), "(term \"foo\")");
+        // Within a scope it stays within the scope.
+        let split = split_query(parse_query("line:(foo -bar)").unwrap().expression);
+        assert!(split.filters.is_empty());
         assert_eq!(
             summary(split.text.as_ref().unwrap()),
-            "(and (term \"foo\") (not (term \"bar\")))"
+            "(line (and (term \"foo\") (not (term \"bar\"))))"
         );
     }
 }

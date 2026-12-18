@@ -37,6 +37,21 @@ export interface Token {
   open?: boolean;
 }
 
+/**
+ * Where a regex starting at `from` ends: the index of an unescaped `/`
+ * followed by whitespace, `)` or the end; `null` when there is none, and
+ * the `/` starts plain text (`/usr/bin`).
+ */
+function regexEnd(query: string, from: number): number | null {
+  let escaped = false;
+  for (let index = from; index < query.length; index++) {
+    const next = query[index + 1];
+    if (query[index] === "/" && !escaped && (next === undefined || /[\s)]/.test(next))) return index;
+    escaped = query[index] === "\\" && !escaped;
+  }
+  return null;
+}
+
 /** Splits `query` into tokens, leniently, as the server's lexer does. */
 export function tokenize(query: string): Token[] {
   const tokens: Token[] = [];
@@ -65,17 +80,10 @@ export function tokenize(query: string): Token[] {
       const value = query.slice(index + 1, found < 0 ? query.length : found);
       tokens.push({ kind: char === '"' ? "phrase" : "bracket", text: query.slice(start, end), value, start, end, open: found < 0 });
       index = end;
-    } else if (char === "/") {
-      let end = index + 1;
-      let escaped = false;
-      while (end < query.length && !(query[end] === "/" && !escaped)) {
-        escaped = query[end] === "\\" && !escaped;
-        end++;
-      }
-      const open = end >= query.length;
-      const stop = open ? query.length : end + 1;
-      tokens.push({ kind: "regex", text: query.slice(start, stop), value: query.slice(index + 1, end), start, end: stop, open });
-      index = stop;
+    } else if (char === "/" && regexEnd(query, index + 1) !== null) {
+      const end = regexEnd(query, index + 1) ?? query.length;
+      tokens.push({ kind: "regex", text: query.slice(start, end + 1), value: query.slice(index + 1, end), start, end: end + 1 });
+      index = end + 1;
     } else {
       let end = index;
       while (end < query.length && !/[\s()]/.test(query[end] ?? " ")) end++;
@@ -88,7 +96,8 @@ export function tokenize(query: string): Token[] {
         valueNext = true;
       } else {
         index = end;
-        const kind = word.toLowerCase() === "or" ? "or" : "word";
+        // Only uppercase `OR` is the operator, as in Obsidian.
+        const kind = word === "OR" ? "or" : "word";
         tokens.push({ kind, text: word, value: word, start, end });
       }
     }
@@ -211,4 +220,20 @@ export function applyCompletion(query: string, completion: Completion, value: st
   if (completion.kind === "operator") after = after.replace(/^\S*/, "");
   const next = query.slice(0, completion.start) + text + after;
   return { query: next, caret: completion.start + text.length };
+}
+
+/**
+ * `query` with the word being typed (the last, unquoted, right at the end)
+ * marked as a prefix (`rel` becomes `rel*`), so results appear before the
+ * word is complete. Anything else is left as it is.
+ */
+export function prefixLast(query: string): string {
+  if (query === "" || /\s$/.test(query)) return query;
+  const tokens = tokenize(query);
+  const last = tokens.at(-1);
+  if (last?.kind !== "word" || last.end !== query.length || last.text.endsWith("*")) return query;
+  // An operator's value (`tag:pro`) is not text.
+  if (tokens.at(-2)?.kind === "operator" && tokens.at(-2)?.end === last.start) return query;
+  if (last.text.includes(":") || last.text.length < 2) return query;
+  return `${query}*`;
 }

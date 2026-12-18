@@ -22573,16 +22573,18 @@ fn search_explain_human_output_includes_grouped_query_plan() {
                 .to_str()
                 .expect("vault path should be valid utf-8"),
             "search",
-            "(dashboard or bob) -(\"owned by\" draft)",
+            "(dashboard OR bob) -(\"owned by\" draft)",
             "--explain",
         ])
         .assert()
         .success()
         .stdout(
             predicate::str::contains("Query plan:")
-                .and(predicate::str::contains("AND"))
                 .and(predicate::str::contains("OR"))
-                .and(predicate::str::contains("NOT")),
+                // Exclusions drop whole notes before ranking.
+                .and(predicate::str::contains(
+                    "EXCLUDE NOTES MATCHING (and (phrase \"owned by\") (term \"draft\"))",
+                )),
         );
 }
 

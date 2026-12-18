@@ -5,10 +5,11 @@
 //! caller may read.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use rusqlite::{params_from_iter, types::Value as SqlValue, Connection};
 
-use super::parse::{display_filter, NoteFilter, SearchExpr};
+use super::parse::{NoteFilter, SearchExpr};
 use super::{
     keyword_search_hits, render_candidate_query, PreparedSearchQuery, SearchError, SearchMode,
     SearchQuery, SearchSort,
@@ -46,6 +47,7 @@ pub(super) fn resolve(
         permission,
         match_case: prepared.match_case,
         documents: None,
+        universe: None,
         tags: None,
         keys: None,
     };
@@ -70,6 +72,9 @@ struct FilterContext<'a> {
     match_case: Option<bool>,
     /// Readable notes: path and file name.
     documents: Option<Vec<(String, String)>>,
+    /// The readable notes' paths, built once and shared by every `-` and
+    /// tag or property filter.
+    universe: Option<Rc<HashSet<String>>>,
     /// Tags by note path, lowercased.
     tags: Option<HashMap<String, Vec<String>>>,
     /// Property keys by note path.
@@ -102,8 +107,9 @@ impl FilterContext<'_> {
             SearchExpr::Not(child) => {
                 let excluded = self.evaluate(child)?;
                 self.universe()?
-                    .into_iter()
-                    .filter(|path| !excluded.contains(path))
+                    .iter()
+                    .filter(|path| !excluded.contains(*path))
+                    .cloned()
                     .collect()
             }
             // Text inside a filter conjunct was lifted to `NoteFilter::Text`.
@@ -122,7 +128,7 @@ impl FilterContext<'_> {
     ) -> Result<(), SearchError> {
         match expression {
             SearchExpr::Filter(filter) => {
-                let key = display_filter(filter);
+                let key = super::parse::filter_key(filter);
                 if let std::collections::hash_map::Entry::Vacant(slot) = sets.entry(key) {
                     slot.insert(self.leaf(filter)?);
                 }
@@ -189,6 +195,8 @@ impl FilterContext<'_> {
     /// that text alone.
     fn text_matches(&self, expression: &SearchExpr) -> Result<HashSet<String>, SearchError> {
         let mut sub = PreparedSearchQuery::blank(&SearchQuery::default());
+        // Paths only: no snippets, no content unless a check needs it.
+        sub.lean = true;
         sub.match_case = self.match_case;
         sub.effective_query =
             render_candidate_query(expression, &HashMap::new()).unwrap_or_default();
@@ -221,12 +229,18 @@ impl FilterContext<'_> {
             .collect())
     }
 
-    fn universe(&mut self) -> Result<HashSet<String>, SearchError> {
-        Ok(self
-            .documents()?
-            .iter()
-            .map(|(path, _)| path.clone())
-            .collect())
+    fn universe(&mut self) -> Result<Rc<HashSet<String>>, SearchError> {
+        if let Some(universe) = &self.universe {
+            return Ok(Rc::clone(universe));
+        }
+        let universe = Rc::new(
+            self.documents()?
+                .iter()
+                .map(|(path, _)| path.clone())
+                .collect::<HashSet<_>>(),
+        );
+        self.universe = Some(Rc::clone(&universe));
+        Ok(universe)
     }
 
     fn documents(&mut self) -> Result<&[(String, String)], SearchError> {

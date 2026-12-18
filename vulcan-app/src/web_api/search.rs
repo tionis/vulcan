@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-use vulcan_core::search::grouped::{search_notes, GroupedSearchOptions};
+use vulcan_core::search::grouped::{self, GroupedSearchOptions, RankedSearch};
 use vulcan_core::{PermissionGuard as _, SearchError, SearchMode, SearchQuery, SEARCH_OPERATORS};
 
 use super::sites::NoteSet;
@@ -74,66 +74,111 @@ pub(super) fn search(reader: &Reader<'_>, query: &Query) -> Result<Value, Refusa
         Some("hybrid") => SearchMode::Hybrid,
         Some(_) => return Err(invalid("`mode` is `keyword` or `hybrid`", "mode")),
     };
-    let scope = search_scope(reader)?;
-    let report = match search_notes(
-        reader.paths,
-        &SearchQuery {
-            text: text.to_string(),
-            mode,
-            // The options earlier clients sent, kept beside the query's own operators.
-            tag: query
-                .get("tag")
-                .filter(|tag| !tag.is_empty())
-                .map(str::to_string),
-            path_prefix: query
-                .get("path_prefix")
-                .filter(|prefix| !prefix.is_empty())
-                .map(str::to_string),
-            context_size: 1,
-            ..SearchQuery::default()
-        },
-        Some(&reader.guard.read_filter()),
-        scope.as_deref(),
-        options,
-    ) {
-        Ok(report) => report,
-        Err(SearchError::Parse(error)) => {
-            return Err(Refusal::Response(Box::new(WebApiResponse {
-                status: 400,
-                body: json!({ "error": {
-                    "code": "invalid_query",
-                    "message": error.message,
-                    "suggestions": error.suggestions,
-                    "start": error.start,
-                    "end": error.end,
-                }}),
-                file: None,
-                log: None,
-            })));
-        }
-        Err(SearchError::CacheMissing) => {
-            return Err(Refusal::Response(Box::new(WebApiResponse::error(
-                503,
-                "index_missing",
-                "the vault is not indexed yet",
-            ))));
-        }
-        Err(error) => return Err(failed(error)),
+    let tag = query.get("tag").filter(|tag| !tag.is_empty());
+    let path_prefix = query.get("path_prefix").filter(|prefix| !prefix.is_empty());
+    let search = SearchQuery {
+        text: text.to_string(),
+        mode,
+        // The options earlier clients sent, kept beside the query's own operators.
+        tag: tag.map(str::to_string),
+        path_prefix: path_prefix.map(str::to_string),
+        context_size: 1,
+        ..SearchQuery::default()
     };
-    let titles = vulcan_core::indexed_note_titles(reader.paths).map_err(failed)?;
-    let mut body = serde_json::to_value(&report).map_err(failed)?;
-    if let Some(notes) = body["notes"].as_array_mut() {
-        for note in notes {
-            let path = note["path"].as_str().unwrap_or_default().to_string();
-            let title = titles.get(&path).map_or_else(
-                || vulcan_core::note_title(None, None, &path).title,
-                |title| title.title.clone(),
-            );
-            note["title"] = json!(title);
+    let scope = search_scope(reader)?;
+    let mut warnings = Vec::new();
+    let ranked = match ranked(reader, scope.as_ref(), &search) {
+        // Hybrid search needs an embedding provider: without one, keyword.
+        Err(error)
+            if mode == SearchMode::Hybrid
+                && !matches!(error, SearchError::Parse(_) | SearchError::CacheMissing) =>
+        {
+            warnings.push(format!(
+                "hybrid search is unavailable ({error}); showing keyword results"
+            ));
+            ranked(
+                reader,
+                scope.as_ref(),
+                &SearchQuery {
+                    mode: SearchMode::Keyword,
+                    ..search
+                },
+            )
         }
+        other => other,
+    };
+    let report = ranked
+        .and_then(|ranked| grouped::page(reader.paths, &ranked, options))
+        .map_err(search_refusal)?;
+    let mut body = serde_json::to_value(&report).map_err(failed)?;
+    if !warnings.is_empty() {
+        warnings.extend(report.warnings);
+        body["warnings"] = json!(warnings);
     }
     body["site"] = json!(reader.site.site.name);
     Ok(body)
+}
+
+/// The query's notes in rank order, from the host's cache while it holds,
+/// so paging through results ranks once.
+fn ranked(
+    reader: &Reader<'_>,
+    scope: Option<&NoteSet>,
+    search: &SearchQuery,
+) -> Result<Arc<RankedSearch>, SearchError> {
+    let build = || {
+        grouped::rank_notes(
+            reader.paths,
+            search,
+            Some(&reader.guard.read_filter()),
+            scope.map(AsRef::as_ref),
+        )
+        .map(Arc::new)
+    };
+    match reader.site.cache() {
+        Some(cache) => {
+            let request = serde_json::to_string(&(
+                &search.text,
+                matches!(search.mode, SearchMode::Hybrid),
+                &search.tag,
+                &search.path_prefix,
+            ))
+            .expect("request serializes");
+            cache.ranked(
+                reader.paths,
+                &reader.site.site,
+                reader.guard,
+                request,
+                build,
+            )
+        }
+        None => build(),
+    }
+}
+
+/// How a search error answers: a query that does not parse is a 400 with
+/// the parser's message, suggestions and position.
+fn search_refusal(error: SearchError) -> Refusal {
+    match error {
+        SearchError::Parse(error) => Refusal::Response(Box::new(WebApiResponse {
+            status: 400,
+            body: json!({ "error": {
+                "code": "invalid_query",
+                "message": error.message,
+                "suggestions": error.suggestions,
+                "start": error.start,
+                "end": error.end,
+            }}),
+            file: None,
+            log: None,
+        })),
+        SearchError::CacheMissing => Refusal::Response(Box::new(WebApiResponse::error(
+            503,
+            "index_missing",
+            "the vault is not indexed yet",
+        ))),
+        error => failed(error),
+    }
 }
 
 /// `search/capabilities`: the operators hints and completion may offer.
