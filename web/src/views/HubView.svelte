@@ -21,6 +21,7 @@
     type Webhook,
   } from "../lib/hub";
   import { go, href } from "../lib/router.svelte";
+  import { taskLabel } from "../lib/work";
   import { session, vault } from "../lib/store.svelte";
 
   let {
@@ -499,6 +500,17 @@
         · <button type="button" onclick={reopen}>Reopen</button>
       {/if}
     </p>
+    {#if shown.thread.task}
+      {@const task = shown.thread.task}
+      <p class="task-ref">
+        Task:
+        {#if task.state === "linked" && task.slug}
+          <a href={href({ view: "work", vault: vaultId, slug: task.slug })}>{taskLabel(task)}</a>
+        {:else}
+          <span class="muted">{taskLabel(task)}</span>
+        {/if}
+      </p>
+    {/if}
     {@const open = choosable(shown.posts, shown.thread.state)}
     {#each shown.posts as post (post.id)}
       <PostCard

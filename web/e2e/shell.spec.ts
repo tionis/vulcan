@@ -274,7 +274,7 @@ test.describe("phone", () => {
   test("switches between wiki and hub and opens the explorer as a drawer", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 800 });
     await openHome(page);
-    const switcher = page.getByRole("navigation", { name: "Wiki or hub" });
+    const switcher = page.getByRole("navigation", { name: "Wiki, hub or work" });
     await expect(switcher.getByRole("link", { name: "Wiki" })).toHaveAttribute("aria-current", "page");
     await expect(page.getByRole("tree", { name: "Notes" })).toBeHidden();
     const menu = page.getByRole("button", { name: "Open folders and pages" });
@@ -287,6 +287,55 @@ test.describe("phone", () => {
     await switcher.getByRole("link", { name: "Hub" }).click();
     await expect(page).toHaveURL(/\/hub\/needs-me$/);
     await expect(switcher.getByRole("link", { name: "Hub" })).toHaveAttribute("aria-current", "page");
+    await switcher.getByRole("link", { name: "Work" }).click();
+    await expect(page).toHaveURL(/\/work$/);
+    await expect(switcher.getByRole("link", { name: "Work" })).toHaveAttribute("aria-current", "page");
+  });
+});
+
+test.describe("work", () => {
+  test("lists task notes with counts and filters kept across reloads", async ({ page }) => {
+    const problems = watchConsole(page);
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await page.goto(`${VAULT}/work`);
+    await expect(page.locator("main h1")).toHaveText("Work");
+    await expect(page.locator(".counts")).toHaveText("1 open · 1 closed");
+    const items = page.locator("ul.items > li > a");
+    await expect(items).toHaveText(["Ship the guide"]);
+    await expect(page.locator("ul.items .meta").first()).toContainText("Field Guide");
+    await expect(page.locator("ul.items .meta").first()).toContainText("Mara");
+    const filters = page.getByRole("form", { name: "Filter work" });
+    await filters.getByLabel("Show").selectOption("all");
+    await expect(items).toHaveText(["Print the maps", "Ship the guide"]);
+    await filters.getByLabel("Project").selectOption("Logistics");
+    await expect(items).toHaveText(["Print the maps"]);
+    await expect(page.locator(".counts")).toHaveText("0 open · 1 closed");
+    expect(await axe(page)).toEqual([]);
+    await page.reload();
+    await expect(page.getByRole("form", { name: "Filter work" }).getByLabel("Project")).toHaveValue(
+      "Logistics",
+    );
+    await expect(items).toHaveText(["Print the maps"]);
+    // Needs me narrows to tasks with asks waiting; this vault has no hub.
+    await page.getByRole("form", { name: "Filter work" }).getByLabel("Needs me").check();
+    await expect(page.getByText("No task note you can read matches.")).toBeVisible();
+    expect(problems.filter((problem) => !problem.includes("404"))).toEqual([]);
+  });
+
+  test("opens a task's item page with the rendered note", async ({ page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await page.goto(`${VAULT}/work`);
+    await page.getByRole("link", { name: "Ship the guide" }).click();
+    await expect(page).toHaveURL(/\/work\/ship-guide$/);
+    await expect(page.locator("main h1").first()).toHaveText("Ship the guide");
+    await expect(page.locator("main article.prose")).toContainText("Publish the field guide");
+    await expect(page.locator("main article.prose")).toContainText("drafted the outline");
+    await expect(page.getByRole("region", { name: "Threads" })).toContainText(
+      "No thread you can see is about this task.",
+    );
+    expect(await axe(page)).toEqual([]);
+    await page.goto(`${VAULT}/work/no-such-task`);
+    await expect(page.getByText("There is no task note with this slug you can read.")).toBeVisible();
   });
 });
 

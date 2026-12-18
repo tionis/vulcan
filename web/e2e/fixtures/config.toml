@@ -7,3 +7,7 @@ default = "wiki"
 root = "wiki"
 title = "Field Guide"
 properties = { hide = ["review"] }
+
+# Work shows a task's project from this property (docs/specs/hub-attention.md §6.2).
+[hub]
+project_property = "project"

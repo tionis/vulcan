@@ -208,6 +208,18 @@ impl Reader<'_> {
             "graph" => graph(self, query)?,
             "properties" => properties(paths, self.site.listing()?.as_ref(), query.get("key"))?,
             "history" => history(paths, guard, required("path")?, query)?,
+            "work" => {
+                let filter = work::WorkFilter {
+                    project: query.get("project").map(ToOwned::to_owned),
+                    status: query.get("status").map(ToOwned::to_owned),
+                    owner: query.get("owner").map(ToOwned::to_owned),
+                    tag: query.get("tag").map(ToOwned::to_owned),
+                    state: query.get("state").map(ToOwned::to_owned),
+                };
+                let items = work::work_items(paths, guard).map_err(McpMethodError::tool)?;
+                serde_json::to_value(work::work_list(items, &filter))
+                    .map_err(|error| McpMethodError::tool(error.to_string()))?
+            }
             "tags" => vulcan_core::list_tags_with_filter(paths, self.site.listing()?.as_ref())
                 .map(|tags| json!({ "tags": tags }))
                 .map_err(failed)?,
@@ -1013,6 +1025,7 @@ pub mod live;
 mod search;
 pub mod sites;
 pub mod universe;
+pub mod work;
 
 #[cfg(test)]
 mod search_tests;

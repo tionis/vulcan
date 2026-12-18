@@ -63,6 +63,8 @@ describe("routes", () => {
       { view: "properties", vault: "v", key: "a/b c" },
       { view: "hub", vault: "v", section: "threads", id: "01X" },
       { view: "hub", vault: "v", section: "ask", id: "01ASK" },
+      { view: "work", vault: "v", slug: null },
+      { view: "work", vault: "v", slug: "ship it+1" },
     ];
     for (const route of routes) {
       const [path, search] = routePath(route).split("?");
@@ -85,6 +87,7 @@ describe("routes", () => {
     expect(routePath({ view: "hub", vault: "v", section: "inbox", id: null }, "wiki")).toBe(
       "v/hub/inbox",
     );
+    expect(routePath({ view: "work", vault: "v", slug: "a b" }, "wiki")).toBe("v/work/a%20b");
     expect(routePath({ view: "home", vault: null }, "wiki")).toBe("");
     const [path, search] = routePath({ view: "search", vault: "v", query: "a&b" }, "wiki").split("?");
     expect(parseRoute(path ?? "", `?${search}`)).toEqual({ view: "search", vault: "v", query: "a&b" });

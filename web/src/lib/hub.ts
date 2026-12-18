@@ -105,6 +105,35 @@ export interface Thread {
   created_at: string;
   updated_at: string;
   last_position: number;
+  /** The thread's task note, as far as the reader may read it. */
+  task?: TaskRef;
+}
+
+/**
+ * A thread's task reference (docs/specs/hub-attention.md §6.2): only
+ * `state` when the reader may not read the note ("a task note").
+ */
+export interface TaskRef {
+  state: "linked" | "hidden" | "unsynced" | "missing" | "ambiguous";
+  slug?: string;
+  title?: string;
+  path?: string;
+  status?: string;
+  closed?: boolean;
+  project?: string;
+}
+
+/** The threads referencing one task, with their asks. */
+export interface TaskThreads {
+  task: TaskRef;
+  threads: { thread: Thread; asks?: Ask[] }[];
+}
+
+/** One task's marks on Work. */
+export interface TaskWork {
+  slug: string;
+  threads: number;
+  needs_me: number;
 }
 
 export interface InboxThread {
@@ -291,6 +320,19 @@ export const hub = {
   /** Take an answer back within its five seconds. */
   retractAnswer: (vault: string, ask: string) =>
     call<Ask>(vault, `asks/${id(ask)}/retract`, {}, {}),
+  /** Per task the reader may read: referencing threads and asks waiting for them. */
+  work: (vault: string) =>
+    call<{ tasks: TaskWork[] }>(vault, "work").then((body) => body.tasks),
+  taskThreads: (vault: string, slug: string) =>
+    call<TaskThreads>(vault, `tasks/${id(slug)}/threads`),
+  /** Append a dated line to the task note's `## Log`, as the signed-in person. */
+  taskLog: (vault: string, slug: string, text: string, post = false) =>
+    call<{ log: { path: string; line: string }; post?: Outcome; post_skipped?: string }>(
+      vault,
+      `tasks/${id(slug)}/log`,
+      {},
+      { text, post },
+    ),
   webhooks: (vault: string) =>
     call<{ webhooks: Webhook[] }>(vault, "webhooks").then((list) => list.webhooks),
   blobUrl: (vault: string, sha256: string) =>

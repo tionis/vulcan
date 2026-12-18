@@ -12,6 +12,8 @@ export type Route =
   | { view: "tags"; vault: string; tag: string | null }
   | { view: "properties"; vault: string; key: string | null }
   | { view: "hub"; vault: string; section: string; id: string | null }
+  /** Work: the task notes, or one task's item page (`slug`). */
+  | { view: "work"; vault: string; slug: string | null }
   | { view: "missing"; path: string };
 
 const decode = (segments: string[]): string =>
@@ -51,6 +53,8 @@ export function parseRoute(path: string, search = ""): Route {
         id: id.length > 0 ? decode(id) : null,
       };
     }
+    case "work":
+      return { view: "work", vault, slug: rest.length > 0 ? decode(rest) : null };
     default:
       return { view: "missing", path };
   }
@@ -76,7 +80,13 @@ const encode = (path: string): string =>
  */
 export function routePath(route: Route, site: string | null = null): string {
   const path = basePath(route);
-  if (site === null || route.view === "hub" || route.view === "missing" || route.vault === null) {
+  if (
+    site === null ||
+    route.view === "hub" ||
+    route.view === "work" ||
+    route.view === "missing" ||
+    route.vault === null
+  ) {
     return path;
   }
   return `${path}${path.includes("?") ? "&" : "?"}${new URLSearchParams({ site })}`;
@@ -103,6 +113,10 @@ function basePath(route: Route): string {
     case "hub":
       return `${encodeURIComponent(route.vault)}/hub/${encodeURIComponent(route.section)}${
         route.id === null ? "" : `/${encode(route.id)}`
+      }`;
+    case "work":
+      return `${encodeURIComponent(route.vault)}/work${
+        route.slug === null ? "" : `/${encodeURIComponent(route.slug)}`
       }`;
     case "missing":
       return route.path;

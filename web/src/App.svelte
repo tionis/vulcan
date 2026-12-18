@@ -21,6 +21,7 @@
   import HubView from "./views/HubView.svelte";
   import SearchPalette from "./components/SearchPalette.svelte";
   import { recentKey, rememberPage } from "./lib/palette";
+  import WorkView from "./views/WorkView.svelte";
 
   let theme = $state<Theme>(storedTheme());
   let menu = $state(false);
@@ -83,7 +84,7 @@
   const frame = $derived(
     route.view === "note" || route.view === "home"
       ? "note"
-      : route.view === "graph" || route.view === "hub"
+      : route.view === "graph" || route.view === "hub" || route.view === "work"
         ? "full"
         : "listing",
   );
@@ -104,6 +105,7 @@
     properties: "nav.properties",
     graph: "nav.graph",
     hub: "nav.hub",
+    work: "nav.work",
   };
   $effect(() => {
     void router.visits;
@@ -229,6 +231,7 @@
         : t("live.closed"),
   );
   const inHub = $derived(route.view === "hub");
+  const inWork = $derived(route.view === "work");
 </script>
 
 <svelte:window onkeydown={keys} />
@@ -319,6 +322,7 @@
         <a href={href({ view: "graph", vault: vaultId })} aria-current={route.view === "graph" ? "page" : undefined}>{t("nav.graph")}</a>
         <a href={href({ view: "tags", vault: vaultId, tag: null })} aria-current={route.view === "tags" ? "page" : undefined}>{t("nav.tags")}</a>
         <a href={href({ view: "properties", vault: vaultId, key: null })} aria-current={route.view === "properties" ? "page" : undefined}>{t("nav.properties")}</a>
+        <a href={href({ view: "work", vault: vaultId, slug: null })} aria-current={inWork ? "page" : undefined}>{t("nav.work")}</a>
         <a href={href({ view: "hub", vault: vaultId, section: "needs-me", id: null })} class="hub" aria-current={inHub ? "page" : undefined}>
           {t("nav.hub")}{@render unreadBadge()}
         </a>
@@ -339,10 +343,11 @@
       <span class="who muted" title={session.me.subject ?? ""}>{access?.human ?? session.me.subject}</span>
     </header>
     <nav class="phone-switch no-print" aria-label={t("nav.switch")} inert={menu}>
-      <a href={href({ view: "home", vault: vaultId })} aria-current={inHub ? undefined : "page"}>{t("nav.wiki")}</a>
+      <a href={href({ view: "home", vault: vaultId })} aria-current={inHub || inWork ? undefined : "page"}>{t("nav.wiki")}</a>
       <a href={href({ view: "hub", vault: vaultId, section: "needs-me", id: null })} aria-current={inHub ? "page" : undefined}>
         {t("nav.hub")}{@render unreadBadge()}
       </a>
+      <a href={href({ view: "work", vault: vaultId, slug: null })} aria-current={inWork ? "page" : undefined}>{t("nav.work")}</a>
     </nav>
     {#if frame !== "full"}
       <nav class="explorer no-print" id="explorer" aria-label={t("nav.folders")} bind:this={drawer}>
@@ -380,6 +385,10 @@
         <TagsView {vaultId} tag={route.tag} />
       {:else if route.view === "hub"}
         <HubView {vaultId} section={route.section} id={route.id} />
+      {:else if route.view === "work"}
+        {#key `${vaultId}/${route.slug ?? ""}`}
+          <WorkView {vaultId} slug={route.slug} human={access?.human ?? null} />
+        {/key}
       {:else if route.view === "properties"}
         <PropertiesView {vaultId} key={route.key} />
       {:else if route.view === "graph"}

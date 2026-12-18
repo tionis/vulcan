@@ -2,6 +2,7 @@
 
 import type { GraphData } from "./graph";
 import type { SiteInfo } from "./sites";
+import type { WorkList } from "./work";
 
 export interface VaultAccess {
   id: string;
@@ -367,6 +368,9 @@ export const api = {
       `${segment(vault)}/properties`,
       scoped(site, { key }),
     ).then((body) => body.values),
+  /** The task notes the reader may read, filtered (docs/specs/hub-attention.md §6.2). */
+  work: (vault: string, query: Record<string, string>) =>
+    get<WorkList>(`${segment(vault)}/work`, query),
   tagNotes: (vault: string, site: string, tag: string) =>
     get<{ notes: NoteIdentity[] }>(
       `${segment(vault)}/tags/${tag.split("/").map(segment).join("/")}`,
