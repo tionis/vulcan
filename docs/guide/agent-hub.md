@@ -218,6 +218,45 @@ registers again or a device is renamed, `vulcan mcp connections rebind <new-id> 
 `vulcan mcp connections unbind <id>` reverses it. `GET <endpoint>/hub/api/capabilities` tells
 clients whether a hub has asks.
 
+## Task references and Work
+
+Work items are task notes. A task note's slug is the value of its `id` property (the property
+`[tasknotes] id_property` names), else its file name; `vulcan tasks add` and MCP `task_create`
+write it, and `vulcan doctor` lists task notes without one. A thread can be about a task:
+
+```sh
+vulcan hub post --to topic:coordination --task ship-guide "Starting on the guide"
+vulcan tasks thread ship-guide              # threads about the task; opens the newest
+vulcan tasks log ship-guide "Draft sent for review" --post
+```
+
+`post` takes `task` when it starts a thread or replies (a reply moves the reference), and the
+thread's starter, its participants and operators can change or clear it later (`POST
+threads/<id>/task` on the hub API). `tasks log` (MCP `task_log`) appends `- <date>: <text>` to
+the note's `## Log` section and, with `--post`, posts the line to the newest thread about the
+task. MCP `thread` with `task` lists those threads with their asks, and `task_create` with
+`from_thread` makes the new task note a thread's task. Older threads titled `Task <slug>` get
+their reference automatically when exactly one task note has that slug.
+
+A reference shows the task note's title, status and project only to readers whose profile may
+read the note (path and tag rules and policy hooks alike); everyone else sees "a task note",
+without the slug. A slug no note has yet reads "task note not yet synced", and after 7 days
+"missing". `[hub] project_property` names the property holding a task's project:
+
+```toml
+[hub]
+project_property = "project"
+```
+
+A wikilink there shows as its alias or target's name, cut to 24 characters. Telegram cards of
+posts in a task's thread read `Task: <title>` and name the project after the vault.
+
+The web app's **Work** page (`<endpoint>/app/<vault>/work`) lists the task notes you may read,
+filtered by project, status, owner (the `[hub.reminders]` field), tag and open or closed, with
+"needs me" marking tasks whose threads have asks waiting for you; your filters are kept in the
+browser. A task's page (`<endpoint>/app/<vault>/work/<slug>`) shows the note and its threads with
+their asks; an answered decision offers **Add to Log**.
+
 ## Subscriptions
 
 By default an inbox holds posts addressed to you (your connection, session or roles), direct

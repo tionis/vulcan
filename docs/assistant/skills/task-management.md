@@ -1,7 +1,7 @@
 ---
 name: task-management
 description: Query task state across notes and periodic workflows.
-version: 35
+version: 36
 tools:
   - tasks_query
   - query
@@ -33,6 +33,8 @@ Use this skill when the task depends on extracting, filtering, reviewing, or upd
 - `tasks list --filter` takes a Tasks DSL query or a Dataview expression over task fields, custom ones included (`owner = "agent" and status != "done"`; `and`/`or` and `&&`/`||` both work). As in Dataview, a missing field compares below every value, so `review <= date("2026-12-31")` also matches tasks without `review`: write `review != null and review <= date("2026-12-31")`. Add `--source tasknotes` to leave inline checkbox tasks out.
 - Change TaskNotes fields with `tasks set <task> <property> <value> [<property> <value> ...]`: every pair is written in one change and one auto-commit, so set all the fields of one step together. Values are YAML (`null` removes a field, `[shell, approval]` is a list); a lone `[[wikilink]]` stays a string. Values are checked before anything is written: `status` and `priority` must be configured values, `due`, `scheduled`, and user fields of type date must be dates (`tomorrow` resolves to one), list fields (`projects`, `contexts`, `blockedBy`, list user fields) take a list or a single value, and `tasknotes.user_fields` keep their declared type. Undeclared custom fields (`owner`, `review`) take any value.
 - Create a TaskNotes task with its whole frontmatter in one commit: `tasks add <title> --status <s> --project '[[Page]]' --blocked-by '[[other-task]]' --field owner=agent --field 'needs=[shell]'`, rather than `tasks add` followed by several `tasks set` runs. `--body TEXT` (`--body -` reads standard input) writes the note's text below the frontmatter in the same commit, so a task never needs a separate `note append`.
+- A task note's slug is its `id` property (`tasknotes.id_property`), else its file name; `tasks add` writes it (the stem, or `-2`, `-3`, … when taken) and reports it, and `vulcan doctor` lists task notes without one. Hub threads reference tasks by slug.
+- `tasks log <slug> "<text>"` appends a dated line to the task's `## Log` (made when missing) through the task write path; `--post` also posts it to the newest hub thread about the task. `tasks thread <slug>` lists the hub threads about a task and opens the newest. `vulcan task` is an alias of `vulcan tasks`.
 - Combine task views with daily note review when date-based workflows matter.
 - Use `help` when the Tasks query syntax or recurrence behavior is unclear.
 <!-- /vulcan:cli -->
@@ -44,6 +46,7 @@ Use this skill when the task depends on extracting, filtering, reviewing, or upd
 - Change TaskNotes fields with `task_set` (`task`, `fields`): every field in one write and one commit, custom ones included, `null` to remove one. Pass `expected_hash` (a `content_hash` from `note_get`, or from the previous `task_set` result) so a concurrent edit is refused with `stale_content` instead of overwritten; reread and reapply then. Values are checked before writing: statuses and priorities must be configured values, dates must be dates, list fields (`projects`, `blockedBy`, list user fields) take a list or one value. Prefer it to patching task frontmatter with `note_patch`. A claim is one call: `{"status": "in-progress", "claimedBy": "<session>", "claimedAt": "<time>"}`.
 - Complete a task with `task_complete` (`task` is a TaskNotes path or an inline task's `path:line` from `task_query`), move it with `task_reschedule` (`task`, `due`), and manage reminders with `task_reminder_add` (`task`, `reminder` such as `-15m` or `due-1h` or a date-time, optional `description`) and `task_reminder_remove` (`task`, `id`). All of them take `dry_run: true`.
 - Completing a recurring task also inserts its next occurrence; read the note afterwards instead of adding it by hand.
+- Record progress or a decision on a task with `task_log` (`task` is the slug: its `id` property, else its file name; `text` one line; `post: true` also posts it to the newest hub thread about the task). `task_create` with `from_thread` makes the new task note that thread's task; the result's `slug` is how threads name it.
 - Combine tasks with the `daily` tool when the work is date-based.
 <!-- /vulcan:mcp -->
 

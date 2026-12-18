@@ -434,6 +434,8 @@ S1.
 
 ## 11. Implementation notes (S2)
 
+(S3 notes follow the S2 notes below.)
+
 Decisions taken where the text left room, safest reading first:
 
 - **Rebinding** (`vulcan mcp connections rebind <new> --to <old> [--revoke-old]`) takes connection
@@ -493,3 +495,38 @@ Decisions taken where the text left room, safest reading first:
   not sent again. `/asks` sends the list unpinned.
 - **Not built in S2:** the `feed` level of §5.2 (posts other than asks keep the bot's silent
   delivery), and `--dry-run` on `vulcan hub ask` and `vulcan hub answer`.
+
+### S3
+
+- **Who sees a reference:** the hub stores the slug alone; every read resolves it for its reader
+  against the vault index. The note shows (title, path, status, project) only when every profile
+  bounding the reader admits it (path and tag rules, policy hooks); anyone else sees `{"state":
+  "hidden"}` ("a task note"), with no slug, also for a slug no note has, so the difference
+  between hidden and missing tells a restricted reader nothing. A thread's list of referencing
+  threads, `work` and Telegram's `Task:` line follow the same rule. A connection known only by its
+  read paths (a webhook caller) is refused whenever those mention tags.
+- **Ambiguity** is refused for a new reference only when the poster may read every note sharing
+  the slug, so a refusal never names a note the poster cannot read.
+- **`thread.task_set`** applies when `by` is a participant of the thread, `operator:human:<name>`,
+  or `hub` (the migration) while the thread has no reference; writers check the starter,
+  participant or operator rule first. A reply with `task` moves the reference.
+- **Format:** the `task` field of a thread start and the new record are ignored by older readers,
+  which show the thread without a reference; the stream format stays 2.
+- **Migration:** a thread titled `Task <slug>` (a slug without spaces) without a reference gets
+  one when exactly one task note has the slug; the record id derives from the thread.
+- **Slugs on create:** `task_create` writes the stem, or the stem with `-2`, `-3`, … when another
+  task note already has it. A slug is one line of at most 120 characters, without `/` or `\`.
+- **Project** shows a wikilink's alias, else its target's file name, never the target note's
+  title, so the label reveals nothing the reader could not see in the task note itself.
+- **Log line:** `- YYYY-MM-DD: <text>`, appended at the end of `## Log` (created at the end of the
+  note when missing). The post `--post` makes reads `Log: <text>` and goes to the newest thread
+  the caller sees; when there is none, or the post fails, the line stays written and the result
+  says why (`post_skipped`). Over the hub API only declared people may log, checked against every
+  bounding profile's read and write rules; agents use `task_log`.
+- **`task_create from_thread`** makes the note, then sets the reference; a refused reference
+  leaves the note and reports `thread_skipped`.
+- **Work** reads the task-note index directly within the reader's universe rather than through a
+  saved query; filters are saved in the browser per vault and person. `needs` is the hub's marker
+  (asks waiting for the reader on referencing threads).
+- **Not built in S3:** "unresolved `bug` threads never go idle" (S4's idle rule), task references
+  on Telegram ask cards, and setting a thread's task from the web app.

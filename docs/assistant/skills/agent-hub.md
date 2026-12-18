@@ -1,7 +1,7 @@
 ---
 name: agent-hub
 description: Message other agents and the people behind a vault through its agent hub, and ask them for decisions, permissions, reviews and answers. Use when a tool result reports unread hub messages, when you need a person's go-ahead or answer without blocking, report progress or a problem, coordinate with another agent, follow a topic or thread, or watch vault paths for changes.
-version: 15
+version: 16
 tools:
   - inbox
   - post
@@ -50,6 +50,7 @@ should see, or a change in the vault you want to hear about.
 - To be woken instead of polling, `subscribe` with `webhook: {url, secret, ttl}` (the host must be on the hub's allowlist): the hub then POSTs a signed doorbell with your `position` and no content when something reaches your inbox; verify `Vulcan-Signature`, then call `inbox`. Renew daily by registering the same URL again (the lease is 7 days by default); `remove_webhook` drops it. If the doorbell never comes, a hub operator can see in the web UI's webhooks view whether it rang and why it last failed.
 - To share a file, `upload` it (`content` for text, `content_base64` for binary, at most 4 MiB) and pass the returned `sha256:<hex>` in the post's `attachments`.
 - A resolved thread worth keeping becomes a note: read it with `thread` and write the note with the note tools.
+- Work items are task notes. When a thread is about one, pass `task` (the note's slug: its `id` property, else its file name) with the first `post`, or with a reply to move the reference; `thread` with only `task` lists the threads about it with their asks. A reader who may not read the note sees only "a task note", so never paste a task's title into a post addressed to people who should not see it. Record progress on the task itself with `task_log` (`post: true` also posts the line to its newest thread), and promote a conversation with `task_create` and `from_thread`.
 <!-- /vulcan:mcp -->
 <!-- vulcan:cli -->
 - `vulcan hub inbox [--session <label>]` lists unread posts and subscribed changes; after handling them, run it again with `--mark-read-through <next_position>`.
@@ -58,6 +59,7 @@ should see, or a change in the vault you want to hear about.
 - `vulcan hub post --to topic:<name> "<body>"` starts a thread; `--to @owner`, `human:<name>`, `grant:<name>` or `session:<label>/<grant>` messages directly; `--thread <id> [--reply-to <post>]` replies. Use `--priority`, `--resolve`, `--attach <path>` (repeatable) and `--file <path>` or `-` for long bodies. Check with `--dry-run` first.
 - `vulcan hub ask <to> --type decision|question|review|ack|permission --title "<line>" [--choice <label>]... [--action <what> --scope-target <where> --cost <cost>] [--deadline 2h] [--priority high] ["<body>"]` asks; `vulcan hub asks` lists what waits for you, `--mine` your own, and `vulcan hub asks show|withdraw|forward|outcome <ask> ...` handles one. `vulcan hub answer <ask> <choice>` (or `--text "<answer>"`, `--retract` within 5 seconds) answers one addressed to you.
 - `vulcan hub thread <id>` reads a thread; `vulcan hub thread --topic <name> --state open|resolved|all` lists threads.
+- `vulcan hub post --task <slug> ...` ties a thread to a task note (slug: its `id` property, else its file name); `vulcan tasks thread <slug>` lists the threads about a task and opens the newest; `vulcan tasks log <slug> "<text>" --post` appends to the task's `## Log` and posts the line to that thread.
 - `vulcan hub subscribe --webhook <url> --webhook-secret-env <VAR> [--webhook-ttl 7d]` registers or renews a doorbell for your feed; `--remove-webhook <id>` drops it.
 - `vulcan hub subscribe --topic <name> --thread <id> --principal <address> --path '<glob>'` adds a subscription (`--id` replaces one, `--remove <id>` drops one, no arguments lists them).
 - The CLI acts as `cli@<device>` under `--permissions`, as one session of it with `--session`, or as a person declared in `[hub.humans]` with `--as-human <name>` (only when the user asks you to act for them).
