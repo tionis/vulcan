@@ -285,7 +285,7 @@ test.describe("phone", () => {
     await expect(page.getByRole("tree", { name: "Notes" })).toBeHidden();
     await expect(menu).toBeFocused();
     await switcher.getByRole("link", { name: "Hub" }).click();
-    await expect(page).toHaveURL(/\/hub\/inbox$/);
+    await expect(page).toHaveURL(/\/hub\/needs-me$/);
     await expect(switcher.getByRole("link", { name: "Hub" })).toHaveAttribute("aria-current", "page");
   });
 });
