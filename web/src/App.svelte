@@ -40,6 +40,19 @@
     void route;
     return signInHref();
   });
+  // The skip link names the page shown, which changes without a reload.
+  const skipHref = $derived.by(() => {
+    void route;
+    return fragmentHref("main");
+  });
+
+  /** Skips to the page's content without leaving it: the router would follow the link. */
+  function skip(event: MouseEvent): void {
+    event.preventDefault();
+    main?.focus();
+    main?.scrollIntoView({ block: "start" });
+  }
+
   const usable = $derived((session.me?.vaults ?? []).filter((each) => !each.error));
   const refused = $derived((session.me?.vaults ?? []).filter((each) => each.error));
   const routeVault = $derived(route.view === "missing" ? null : route.vault);
@@ -108,11 +121,30 @@
     });
   });
 
+  /**
+   * Opens the drawer and moves focus into it: to the explorer's row in the
+   * tab order (the page shown, else the first), else its first control.
+   * The drawer is visible at once (only its slide is animated), so focus
+   * lands; the page behind is inert while it is open.
+   */
   async function openMenu(): Promise<void> {
     menu = true;
     await tick();
-    drawer?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"], a, button')?.focus();
+    const target =
+      drawer?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]') ??
+      drawer?.querySelector<HTMLElement>("a[href], button, select");
+    target?.focus();
   }
+
+  // The drawer is the phone's: widening the window past it closes it.
+  onMount(() => {
+    const wide = window.matchMedia("(min-width: 800px)");
+    const close = (): void => {
+      if (wide.matches && menu) closeMenu(false);
+    };
+    wide.addEventListener("change", close);
+    return () => wide.removeEventListener("change", close);
+  });
 
   function closeMenu(restore = true): void {
     menu = false;
@@ -221,7 +253,7 @@
     {/if}
   </main>
 {:else}
-  <a class="skip-link" href={fragmentHref("main")} onclick={() => main?.focus()}>{t("skip.content")}</a>
+  <a class="skip-link" href={skipHref} onclick={skip}>{t("skip.content")}</a>
   <div class="shell frame-{frame}" class:drawer-open={menu}>
     <header class="topbar no-print">
       {#if frame !== "full"}
@@ -269,7 +301,7 @@
       >
       <span class="who muted" title={session.me.subject ?? ""}>{access?.human ?? session.me.subject}</span>
     </header>
-    <nav class="phone-switch no-print" aria-label={t("nav.switch")}>
+    <nav class="phone-switch no-print" aria-label={t("nav.switch")} inert={menu}>
       <a href={href({ view: "home", vault: vaultId })} aria-current={inHub ? undefined : "page"}>{t("nav.wiki")}</a>
       <a href={href({ view: "hub", vault: vaultId, section: "inbox", id: null })} aria-current={inHub ? "page" : undefined}>
         {t("nav.hub")}{@render unreadBadge()}
@@ -296,7 +328,7 @@
         <div class="backdrop no-print" onclick={() => closeMenu()}></div>
       {/if}
     {/if}
-    <main id="main" tabindex="-1" bind:this={main}>
+    <main id="main" tabindex="-1" bind:this={main} inert={menu}>
       {#if route.view === "note"}
         {#key `${vaultId}/${route.path}`}
           <NoteView {vaultId} path={route.path} />
@@ -514,9 +546,10 @@
   .drawer-links li {
     padding: 4px 0;
   }
+  /* Narrower, only a sync failure keeps its place in the bar. */
   @media (max-width: 1199px) {
     .who,
-    .sync {
+    .sync:not(.error) {
       display: none;
     }
   }
@@ -542,6 +575,11 @@
     .scope,
     .links {
       display: none;
+    }
+    .sync {
+      max-width: 30vw;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .drawer-only {
       display: block;
@@ -583,13 +621,15 @@
       box-shadow: var(--shadow);
       transform: translateX(-100%);
       visibility: hidden;
+      /* Closing, it hides once slid away; opening, it shows at once. */
       transition:
         transform 0.18s ease,
-        visibility 0.18s;
+        visibility 0s linear 0.18s;
     }
     .drawer-open .explorer {
       transform: none;
       visibility: visible;
+      transition: transform 0.18s ease;
     }
     .backdrop {
       display: block;

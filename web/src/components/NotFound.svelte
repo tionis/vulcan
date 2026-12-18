@@ -35,7 +35,7 @@
     margin: 0;
     font-size: 3rem;
     font-weight: 700;
-    color: var(--line-strong);
+    color: var(--muted);
     line-height: 1;
   }
   h1 {
