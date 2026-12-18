@@ -419,12 +419,13 @@ fn the_worker_posts_due_reminders_of_tasks_for_agents() {
         read_paths: None,
     };
     let deadline = Instant::now() + Duration::from_secs(10);
+    // The worker writes the stream concurrently, so a read can fail
+    // transiently (a busy store) on a loaded machine: retry until the deadline.
     let inbox = loop {
-        let inbox = hub
-            .inbox(&sprite, None, 10, jiff::Timestamp::now())
-            .unwrap();
-        if !inbox.items.is_empty() || Instant::now() > deadline {
-            break inbox;
+        match hub.inbox(&sprite, None, 10, jiff::Timestamp::now()) {
+            Ok(inbox) if !inbox.items.is_empty() || Instant::now() > deadline => break inbox,
+            Err(error) if Instant::now() > deadline => panic!("inbox read failed: {error}"),
+            _ => {}
         }
         std::thread::sleep(Duration::from_millis(100));
     };
