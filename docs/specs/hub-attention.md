@@ -472,8 +472,9 @@ Decisions taken where the text left room, safest reading first:
 - **Channel shim:** its lease is a stream record (`ask.lease`), written by its feed read at most
   once a minute while its session has pending channel asks, so every index, a rebuilt one
   included, knows the shim is alive; the hosting daemon withdraws its asks 180 seconds (three
-  polls at the longest interval) after the latest lease. Its permission asks have a one-hour
-  deadline. It relays an Allow only when no outcome is recorded yet and the hub accepts
+  polls at the longest interval) after the latest lease; that withdrawal's id also names the
+  lease it outlived, so one a racing renewal kept from applying is not written again. A channel
+  ask's deadline is at most one hour, which bounds its leases. It relays an Allow only when no outcome is recorded yet and the hub accepts
   `applied`; a lapsed or refused Allow leaves the terminal prompt open. It falls back to `yes
   <id>` prompts only when the hub has no asks or the grant may not ask for permission, not on the
   cap. `ask.settled` for a channel ask reaches only the session that asked. `yes <id>` text

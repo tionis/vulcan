@@ -49,6 +49,9 @@ pub const CHANNEL_LEASE: jiff::SignedDuration = jiff::SignedDuration::from_secs(
 /// How often a polling channel shim with pending asks renews its lease in
 /// the stream.
 pub const LEASE_RENEWAL: jiff::SignedDuration = jiff::SignedDuration::from_secs(60);
+/// The latest deadline of a channel ask, whose lease is renewed in the
+/// stream while it waits.
+pub const MAX_CHANNEL_DEADLINE: jiff::SignedDuration = jiff::SignedDuration::from_hours(1);
 /// How old an `expects_reply` post may be for the migration to make it an
 /// ask (§9.2).
 pub const MIGRATION_HORIZON: jiff::SignedDuration = jiff::SignedDuration::from_hours(30 * 24);
@@ -1447,7 +1450,20 @@ impl Hub {
         }
         let choices = validate_ask_choices(kind, &request.choices)?;
         let scope = validate_scope(kind, request.scope.as_ref())?;
-        let due = deadline(request.deadline.as_deref(), now)?;
+        // Callers name only the channel origin, which binds their asks to
+        // their session; the rest follow from the caller.
+        let origin = match request.origin {
+            Some(AskOrigin::Channel) if caller.human.is_none() => AskOrigin::Channel,
+            _ => AskOrigin::of(caller),
+        };
+        let mut due = deadline(request.deadline.as_deref(), now)?;
+        if origin == AskOrigin::Channel {
+            // A channel ask lives while its session polls, renewing its lease
+            // in the stream once a minute: an hour at most keeps that bounded.
+            if let Ok(latest) = now.checked_add(MAX_CHANNEL_DEADLINE) {
+                due = due.min(latest);
+            }
+        }
         let notify = match &request.notify {
             None => None,
             Some(Address::Topic(_)) => {
@@ -1473,12 +1489,7 @@ impl Hub {
             scope,
             deadline: format_time(due),
             notify,
-            // Callers name only the channel origin, which binds their asks
-            // to their session; the rest follow from the caller.
-            origin: match request.origin {
-                Some(AskOrigin::Channel) if caller.human.is_none() => AskOrigin::Channel,
-                _ => AskOrigin::of(caller),
-            },
+            origin,
             compat: false,
         })
     }
@@ -2603,22 +2614,37 @@ impl Hub {
                 }
                 continue;
             }
+            // A session's withdrawal also names the lease it outlived: one
+            // that a racing renewal kept from applying is not repeated, and
+            // the next, once the renewal runs out too, has an id of its own.
             let withdraw = if revoked && row.asker.human.is_none() {
-                Some("asker revoked")
-            } else if host
-                && row.spec.origin == AskOrigin::Channel
-                && lease_ends(connection, &row)?.is_some_and(|ends| now >= ends)
-            {
-                Some("session ended")
+                Some((
+                    "asker revoked",
+                    format!("{}.withdrawn.{}", row.id, row.state_seq),
+                ))
+            } else if host && row.spec.origin == AskOrigin::Channel {
+                lease_ends(connection, &row)?
+                    .filter(|ends| now >= *ends)
+                    .map(|ends| {
+                        (
+                            "session ended",
+                            format!(
+                                "{}.withdrawn.{}.{}",
+                                row.id,
+                                row.state_seq,
+                                ends.as_millisecond()
+                            ),
+                        )
+                    })
             } else {
                 None
             };
-            if let Some(reason) = withdraw {
+            if let Some((reason, id)) = withdraw {
                 let mut data = AskTransitionData::new(&row.id, "pending");
                 data.reason = Some(reason.to_string());
                 let mut record =
                     HubRecord::new(TYPE_ASK_WITHDRAWN, Some(row.thread.clone()), &data, now)?;
-                record.id = format!("{}.withdrawn.{}", row.id, row.state_seq);
+                record.id = id;
                 records.push(record);
                 continue;
             }

@@ -1702,3 +1702,76 @@ fn no_read_shows_what_presentation_hides() {
         }
     }
 }
+
+/// A session's withdrawal that a racing lease renewal kept from applying
+/// is not written again on every tick; once the renewal runs out too, the
+/// next has an id of its own and applies.
+#[test]
+fn a_withdrawal_behind_a_racing_lease_is_not_repeated() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let mut channel = asker("01CHAN");
+    channel.session = Some("gandalf".to_string());
+    let mut request = permission("human:eric");
+    request.origin = Some(AskOrigin::Channel);
+    let asked = hub.ask(&channel, &request, now()).unwrap();
+    hub.feed(&channel, 0, 10, later(1)).unwrap();
+    // The daemon decides at minute 4 that the session ended; the shim's
+    // renewal reaches the stream first.
+    let due = {
+        let connection = hub.connection(later(4)).unwrap();
+        Hub::due_ask_records(&connection, later(4), true).unwrap()
+    };
+    assert_eq!(due.len(), 1);
+    hub.feed(&channel, 0, 10, later(4)).unwrap();
+    hub.append(&due, later(4)).unwrap();
+    let state = |at| hub.ask_detail(&web(), &asked.ask.id, at).unwrap().state;
+    assert_eq!(state(later(4)), "pending");
+    let withdrawals = || {
+        hub.store()
+            .read(0, 200)
+            .unwrap()
+            .records
+            .into_iter()
+            .filter(|(_, record)| record.kind == record::TYPE_ASK_WITHDRAWN)
+            .count()
+    };
+    for minute in 4..7 {
+        hub.apply_due(later(minute)).unwrap();
+    }
+    assert_eq!(withdrawals(), 1, "the skipped withdrawal is written again");
+    hub.apply_due(later(7)).unwrap();
+    assert_eq!(state(later(7)), "withdrawn");
+    hub.apply_due(later(8)).unwrap();
+    assert_eq!(withdrawals(), 2);
+}
+
+#[test]
+fn a_channel_ask_waits_an_hour_at_most() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let mut channel = asker("01CHAN");
+    channel.session = Some("gandalf".to_string());
+    let mut request = ask_request("human:eric", AskType::Question, "Which way");
+    request.origin = Some(AskOrigin::Channel);
+    request.deadline = Some("30d".to_string());
+    let asked = hub.ask(&channel, &request, now()).unwrap();
+    assert_eq!(
+        asked.ask.deadline,
+        format_time(
+            now()
+                .checked_add(jiff::SignedDuration::from_hours(1))
+                .unwrap()
+        )
+    );
+    request.origin = None;
+    let asked = hub.ask(&channel, &request, now()).unwrap();
+    assert_eq!(
+        asked.ask.deadline,
+        format_time(
+            now()
+                .checked_add(jiff::SignedDuration::from_hours(30 * 24))
+                .unwrap()
+        )
+    );
+}
