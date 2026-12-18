@@ -1,6 +1,7 @@
 # Hub attention model: asks, subjects, notification-first delivery
 
-Status: **draft, revision 3** (2026-12-17), after two first-round adversarial reviews
+Status: **draft, revision 3** (2026-12-17); S1 and S2 implemented (2026-12-18, see §11 for the
+decisions S2 took where this text left room), after two first-round adversarial reviews
 (model/semantics; UX/safety) and a second-round review of revision 2. Changes
 [agent-hub.md](agent-hub.md) §4–§5 and §11 and replaces the rendering rules of
 [chat-interface.md](chat-interface.md) §5; keeps the stream store, grants, permission profiles and
@@ -430,3 +431,31 @@ S1.
    vaults)" page, and the Telegram pinned message counts across the vaults the bot serves.
 2. **Standup (Eric, 2026-12-17):** the dispatcher keeps a shorter daily summary post at `feed`
    level and forwards asks as real asks (`ask_forward`) instead of retelling them.
+
+## 11. Implementation notes (S2)
+
+Decisions taken where the text left room, safest reading first:
+
+- **Rebinding** (`vulcan mcp connections rebind <new> --to <old> [--revoke-old]`) takes connection
+  ids of one wiki, resolves to the old grant's own principal, and refuses unless the old grant is
+  revoked (or `--revoke-old` revokes it); `unbind` reverses it. Revoking a connection writes
+  `grant.revoked` to the vault's hub, and the daemon copies revocations made elsewhere, so the
+  asker-revoked withdrawal (§4.1 rule 8) applies.
+- **Who answers:** a permission ask only by its person through the web app or Telegram, never the
+  CLI; asks to `grant:` only for `question` and `review`; people may ask without the capability or
+  the cap; scheduled (`not_before`) asks are refused; forwarding to the asker is refused.
+- **Compatibility:** an `expects_reply` post to a person or role becomes an ask whoever writes it;
+  the legacy `answer` call maps onto the ask and gives the first answer back when the same person
+  taps the same choice. The answer post's body is `Answered “<choice>”`.
+- **Migration** runs incrementally from the last migrated position, with a deadline 7 days after
+  it; record ids derive from the post, so the first record in the stream wins across devices.
+- **Channel shim:** a lease of 180 seconds (three polls at the longest interval); its permission
+  asks have a one-hour deadline; after relaying an Allow it records `applied`; `yes <id>` text
+  verdicts apply only to prompts sent without an ask.
+- **Agent push:** subscription matches no longer wake agents; they stay in the inbox.
+- **Telegram:** the person's settled cards are found by following each card's ask, since the
+  person's feed carries `ask.settled` only for their own asks and those that notify them. A
+  snoozed card shrinks to one line at once and the ask comes back as a reminder; a settled ask is
+  not sent again. `/asks` sends the list unpinned.
+- **Not built in S2:** the `feed` level of §5.2 (posts other than asks keep the bot's silent
+  delivery), and `--dry-run` on `vulcan hub ask` and `vulcan hub answer`.

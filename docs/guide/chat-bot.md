@@ -84,6 +84,7 @@ write the task's note.
 | `/post [address] [message]` | message the [agent hub](#agent-hub-messages) of the active vault: `/post` alone shows buttons for what you may post to, `/post @dispatcher` asks for the message, `/post @dispatcher the build is red` posts at once. The first line is the title when there are several |
 | `/inbox` | your unread hub threads, with buttons to read a thread, answer a waiting question and mark them read (`/inbox <text>` still captures the text) |
 | `/hub` | one line per vault: unread hub messages, questions waiting on you, your scheduled posts |
+| `/asks` | the asks waiting for you in every vault, with a button that sends each card again |
 | `/unmute` | lift a hub mute |
 | `/vault [name]` | show or switch the vault this chat works in |
 | `/help` | the command list |

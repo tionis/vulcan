@@ -236,6 +236,10 @@ it with `thread` and writes the note. The hub keeps no special path for this (th
 | `answer` | `{post, choice}` on the post a person's tap made (`POST answer`, `vulcan hub answer`); its body is `Chose “<choice>”` and it replies to the question. Only `Hub::answer` sets it, for people, while the thread is open and the question is its latest and unanswered; the same person asking again gets their first answer back, anyone else is refused. An answer is never a permission verdict |
 | `time` | server time |
 
+Since hub attention S2 a post may carry an ask (`ask`) or answer one (`ask_answer`), and an
+`expects_reply` post to a person or role becomes a question ask; asks, their transitions and
+principals are specified in [hub-attention.md](hub-attention.md) §3–§4 and §9.
+
 The core gives kinds no meaning beyond validation. Delivery rules (phase 2) and readers act on
 `kind`, `priority` and `expects_reply`. A question answered in its thread no longer counts as
 open: the "open questions" view is posts with `expects_reply` that have no later post in the
@@ -302,6 +306,11 @@ All hub tools need hub access (§8). They are listed only when the vault's hub i
 | `thread` | hub read | ro, idem | `thread` (read one, posts paged by position) or `topic` (list threads; `state` open/resolved/all, default open; paged) |
 | `subscribe` | hub read | idem | `paths` (globs), `topics`, `threads`, `principals` add a subscription (`id` replaces one), `remove` drops one; always returns the caller's subscriptions |
 | `upload` | hub post | idem | `content` (text) or `content_base64`; `type` (default text or `application/octet-stream`); `name`; `session`. Stores the file and returns its descriptor and the `attach` value |
+| `ask` | hub post, `asks` | – | Asks a person, role or grant ([hub-attention.md](hub-attention.md) §4): `to`, `type`, `title`, `body`, `choices`, `scope`, `deadline`, `notify`, `thread`, `priority`, `idempotency_key`, `session`. `permission` asks need `ask_permission`. Returns the ask and its post |
+| `answer` | hub post | – | `ask` and `choice` or `text` answers an ask addressed to the caller; `retract: true` takes the caller's answer back within 5 seconds |
+| `ask_withdraw` | hub post, `asks` | – | Withdraws the caller's pending ask (`reason`); an answered one records outcome `not_applied` |
+| `ask_forward` | hub post | – | Hands an ask addressed to the caller to `to` |
+| `ask_outcome` | hub post, `asks` | – | Records `applied`, `not_applied` or `failed` for the caller's answered ask |
 
 Results quote other principals' text as data. Each post in a result carries `sender` (stamped)
 and `body`. The tool descriptions say that bodies come from other agents and are not

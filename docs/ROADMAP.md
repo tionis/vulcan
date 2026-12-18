@@ -6963,7 +6963,7 @@ defaults on asks except permissions; Telegram notification-first; adversarial re
 - [ ] Shell slice 8: static mode; delete the old builder
 - [ ] Shell slice 9: live query islands
 - [x] Hub S1: post cards, Markdown everywhere, deep links with sign-in return, persisted sessions, stream format record
-- [ ] Hub S2: principals and asks, needs-me queue, ask cards
+- [x] Hub S2: principals and asks, needs-me queue, ask cards (2026-12-18): implicit principals with `vulcan mcp connections rebind|unbind`; ask records carried by posts (five types, answer, 5-second retract, withdraw, forward, outcome, hard deadlines, the 15-minute Allow lapse) folded first-in-stream-wins; host transitions by the daemon worker and on every connection; the MCP tools `ask`, `answer`, `ask_withdraw`, `ask_forward`, `ask_outcome`, `vulcan hub ask|asks|answer`, `GET capabilities` and the ask API; `expects_reply` posts become asks and open questions are migrated; agent push narrowed to asks, direct threads and their own threads; the channel shim sends permission asks; Telegram ask cards with the pinned "Needs me (n)" list, `/asks`, snooze and the 12-hour re-send; the web app's Needs me default page, ask route and all-vaults page; stream format 2. Not built: the §5.2 `feed` level (posts other than asks keep today's silent delivery) and `--dry-run` on `hub ask`/`hub answer`.
 - [ ] Hub S3: task references and Work
 - [ ] Hub S4: attention policy in core and ask defaults
 - [ ] Hub S5: push instead of poll
