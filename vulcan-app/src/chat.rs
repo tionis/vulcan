@@ -60,6 +60,10 @@ pub const CHAT_COMMANDS: &[(&str, &str)] = &[
     ),
     ("inbox", "Unread hub threads (with text: capture it)"),
     ("hub", "Unread hub messages and questions in each vault"),
+    (
+        "asks",
+        "Asks waiting for you in every vault, with their cards",
+    ),
     ("unmute", "Lift hub mutes"),
     ("vault", "Show or switch the active vault"),
     ("undo", "Revert the last capture from this chat"),
@@ -115,6 +119,8 @@ pub enum ChatCommand {
     HubInbox,
     /// One line per vault about the hub; handled by the adapter.
     Hub,
+    /// The asks waiting for the person in every vault.
+    HubAsks,
     /// The chat's hub mutes, each with a button that lifts it; handled by
     /// the adapter, which keeps them.
     HubUnmute,
@@ -188,6 +194,7 @@ pub fn parse_chat_message(text: &str) -> ChatCommand {
             text: args.to_string(),
         },
         "hub" => ChatCommand::Hub,
+        "asks" => ChatCommand::HubAsks,
         "unmute" => ChatCommand::HubUnmute,
         "post" | "p" => {
             let (address, text) = args
@@ -335,6 +342,28 @@ pub enum ChatAction {
     },
     /// Call off a choice still waiting to be posted.
     HubChooseUndo,
+    /// Answer an ask with one of its buttons, at once
+    /// (`docs/specs/hub-attention.md` §7.2); Undo takes it back.
+    HubAskAnswer {
+        ask: String,
+        thread: String,
+        position: u64,
+        choice: String,
+    },
+    /// Take an answer back within its 5 seconds.
+    HubAskRetract {
+        ask: String,
+        thread: String,
+        position: u64,
+    },
+    /// Send the ask's card again in an hour.
+    HubAskSnooze { thread: String, position: u64 },
+    /// Send the card of a pending ask again, at the bottom of the chat.
+    HubAskResend {
+        ask: String,
+        thread: String,
+        position: u64,
+    },
 }
 
 const VALIDATION_PREFIX: &str = "mdbase validation rejected the managed note write: ";
@@ -515,6 +544,7 @@ pub fn run_chat_command(
         | ChatCommand::Post { .. }
         | ChatCommand::HubInbox
         | ChatCommand::Hub
+        | ChatCommand::HubAsks
         | ChatCommand::HubUnmute
         | ChatCommand::Agenda { .. }
         | ChatCommand::Undo
@@ -849,7 +879,11 @@ pub fn run_chat_action(vault: &ChatVault<'_>, action: &ChatAction) -> Result<Cha
         | ChatAction::HubVoicePost { .. }
         | ChatAction::HubVoiceDiscard
         | ChatAction::HubChoose { .. }
-        | ChatAction::HubChooseUndo => Err(AppError::operation(
+        | ChatAction::HubChooseUndo
+        | ChatAction::HubAskAnswer { .. }
+        | ChatAction::HubAskRetract { .. }
+        | ChatAction::HubAskSnooze { .. }
+        | ChatAction::HubAskResend { .. } => Err(AppError::operation(
             "hub buttons are handled by the chat adapter",
         )),
     }

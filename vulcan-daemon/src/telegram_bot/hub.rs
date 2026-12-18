@@ -58,6 +58,7 @@ impl Bot<'_> {
                 };
                 self.deliver_hub_vault(user, human, &wiki);
             }
+            self.refresh_needs_me(user);
         }
         self.send_due_hub_reminders(&users);
     }
@@ -84,14 +85,24 @@ impl Bot<'_> {
             else {
                 continue;
             };
+            let ask = super::hub_asks::event_ask(&event);
+            // A snoozed ask that settled meanwhile is not sent again.
+            if ask.as_ref().is_some_and(|ask| ask.state != "pending") {
+                continue;
+            }
             let links = self.app_links(&reminder.vault);
-            let card = hub_card(&reminder.vault, &event, "⏰ Reminder · ", &links);
-            let keyboard =
-                self.delivery_buttons(reminder.chat_id, &reminder.vault, &event, &card, &links);
+            let (card, keyboard) = self.event_card(
+                reminder.chat_id,
+                &reminder.vault,
+                &event,
+                "⏰ Reminder · ",
+                &links,
+            );
             let quiet = user.in_quiet_hours(jiff::Zoned::now().time());
             let Ok(sent) = self.send_card(reminder.chat_id, &card.message, &keyboard, quiet) else {
                 continue;
             };
+            self.note_ask_card(reminder.chat_id, &reminder.vault, &event, sent.message_id);
             let _ = self.state.set_reply_target(
                 PLATFORM,
                 reminder.chat_id,
@@ -103,8 +114,9 @@ impl Bot<'_> {
                 },
                 vulcan_core::current_utc_timestamp_ms(),
             );
-            // A message with choice buttons is left as it is.
-            if event.data["choices"].as_array().is_none_or(Vec::is_empty) {
+            // A message with choice buttons is left as it is, and a snoozed
+            // ask was shortened when it was snoozed.
+            if ask.is_none() && event.data["choices"].as_array().is_none_or(Vec::is_empty) {
                 let _ = self.client.edit_message_text(
                     reminder.chat_id,
                     reminder.message_id,
@@ -116,7 +128,7 @@ impl Bot<'_> {
 
     /// The post at `position` of `thread` as a feed event, with the
     /// thread's title, read as the user's person.
-    fn post_event(
+    pub(super) fn post_event(
         &self,
         user: &DaemonBotUser,
         vault: &str,
@@ -425,8 +437,7 @@ impl Bot<'_> {
                     .set_offset(&key, i64::try_from(event.position).unwrap_or(i64::MAX));
                 continue;
             };
-            let card = hub_card(wiki.id.as_str(), event, "", &links);
-            let keyboard = self.delivery_buttons(chat_id, wiki.id.as_str(), event, &card, &links);
+            let (card, keyboard) = self.event_card(chat_id, wiki.id.as_str(), event, "", &links);
             let message = match self.send_card(chat_id, &card.message, &keyboard, silent) {
                 Ok(message) => message,
                 Err(error @ TelegramError::Api { code: 400, .. }) => {
@@ -445,6 +456,7 @@ impl Bot<'_> {
                 // Not delivered: the next round starts after the last one sent.
                 Err(_) => return,
             };
+            self.note_ask_card(chat_id, wiki.id.as_str(), event, message.message_id);
             if let Some((thread, post)) = post_ids(event) {
                 let _ = self.state.set_reply_target(
                     PLATFORM,
@@ -463,6 +475,7 @@ impl Bot<'_> {
         let _ = self
             .state
             .set_offset(&key, i64::try_from(page.next).unwrap_or(i64::MAX));
+        self.follow_ask_cards(chat_id, wiki.id.as_str(), human, &hub, &caller);
     }
 
     /// A reply to a delivered post: posted in its thread as the user's
@@ -759,6 +772,13 @@ fn delivery(event: &FeedEvent, vault: &str, mutes: &[HubMute], quiet: bool) -> O
     let data = &event.data;
     let priority = data["priority"].as_str().unwrap_or("normal");
     let urgent = priority == "urgent";
+    // An ask to me (`docs/specs/hub-attention.md` §5.2): `notify`, `alert`
+    // when urgent, an `ack` silent; mutes do not hold it, quiet hours let
+    // only `alert` through.
+    let ask = &data["ask"];
+    if ask["answerable"].as_bool() == Some(true) && ask["state"] == "pending" {
+        return Some(!urgent && (ask["type"] == "ack" || quiet));
+    }
     let direct_question = data["expects_reply"].as_bool() == Some(true) && data["topic"].is_null();
     let thread = data["thread"].as_str().unwrap_or_default();
     let sender = mute_sender(data);
@@ -833,7 +853,7 @@ impl AppLinks {
             .unwrap_or_default()
     }
 
-    fn policy(&self) -> LinkPolicy<'_> {
+    pub(super) fn policy(&self) -> LinkPolicy<'_> {
         LinkPolicy {
             own_origin: self.origin.as_deref(),
             app_path: self.app_path.as_deref(),
@@ -851,7 +871,12 @@ impl AppLinks {
         self.route(vault, &format!("hub/post/{}", encode_path(id)))
     }
 
-    fn note(&self, vault: &str, note: &str) -> Option<String> {
+    /// The app address of ask `id`.
+    pub(super) fn ask(&self, vault: &str, id: &str) -> Option<String> {
+        self.route(vault, &format!("hub/ask/{}", encode_path(id)))
+    }
+
+    pub(super) fn note(&self, vault: &str, note: &str) -> Option<String> {
         self.route(vault, &format!("n/{}", encode_path(note)))
     }
 }
@@ -865,7 +890,7 @@ pub(super) struct Card {
 
 /// A title for line 2: one line, leading emoji dropped, at most 60
 /// characters, commands, mentions and tags broken.
-fn card_title(title: &str) -> String {
+pub(super) fn card_title(title: &str) -> String {
     let line = single_line(title);
     let trimmed = line.trim_start_matches(|character: char| {
         character.is_whitespace()
@@ -893,7 +918,7 @@ fn card_title(title: &str) -> String {
 /// italics) and the vault; `Thread:` and the title; the body as formatted
 /// Markdown in one expandable quote, cut at a paragraph boundary when it
 /// does not fit. Only questions carry a reply hint.
-fn hub_card(vault: &str, event: &FeedEvent, lead: &str, links: &AppLinks) -> Card {
+pub(super) fn hub_card(vault: &str, event: &FeedEvent, lead: &str, links: &AppLinks) -> Card {
     let data = &event.data;
     let mut message = RichText::new();
     if event.kind != "post.created" {

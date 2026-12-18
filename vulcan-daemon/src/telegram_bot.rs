@@ -601,6 +601,10 @@ impl Bot<'_> {
                 self.hub_summary_command(&user, chat_id);
                 return;
             }
+            ChatCommand::HubAsks => {
+                self.hub_asks_command(&user, chat_id);
+                return;
+            }
             ChatCommand::HubUnmute => {
                 self.hub_unmute_command(chat_id);
                 return;
@@ -678,6 +682,10 @@ impl Bot<'_> {
                 | vulcan_app::chat::ChatAction::HubVoiceDiscard
                 | vulcan_app::chat::ChatAction::HubChoose { .. }
                 | vulcan_app::chat::ChatAction::HubChooseUndo
+                | vulcan_app::chat::ChatAction::HubAskAnswer { .. }
+                | vulcan_app::chat::ChatAction::HubAskRetract { .. }
+                | vulcan_app::chat::ChatAction::HubAskSnooze { .. }
+                | vulcan_app::chat::ChatAction::HubAskResend { .. }
         ) {
             self.press_hub(&user, callback, chat_id, &stored.vault, &stored.action);
             return;
@@ -1762,6 +1770,7 @@ fn sanitize_error(message: &str, vault_root: &Path) -> String {
 }
 
 mod hub;
+mod hub_asks;
 mod hub_commands;
 pub(crate) mod markdown;
 pub(crate) mod render;

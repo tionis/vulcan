@@ -338,6 +338,12 @@ impl Bot<'_> {
             ChatAction::HubChoose { .. } | ChatAction::HubChooseUndo => {
                 toast = self.press_hub_choice(user, callback, chat_id, vault, action);
             }
+            ChatAction::HubAskAnswer { .. }
+            | ChatAction::HubAskRetract { .. }
+            | ChatAction::HubAskSnooze { .. }
+            | ChatAction::HubAskResend { .. } => {
+                toast = self.press_hub_ask(user, callback, chat_id, vault, action);
+            }
             ChatAction::HubVoicePost { .. } | ChatAction::HubVoiceDiscard => {
                 self.press_hub_voice(user, callback, chat_id, vault, action);
             }
@@ -458,7 +464,7 @@ impl Bot<'_> {
     }
 
     /// Records a reminder and words the answer.
-    fn set_hub_reminder(
+    pub(super) fn set_hub_reminder(
         &mut self,
         chat_id: i64,
         vault: &str,

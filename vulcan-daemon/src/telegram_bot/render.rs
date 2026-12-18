@@ -73,6 +73,12 @@ impl RichText {
         self.push(text, Some("expandable_blockquote"))
     }
 
+    /// Appends a preformatted block: the bot's own chrome, such as an
+    /// ask's scope.
+    pub fn pre(&mut self, text: &str) -> &mut Self {
+        self.push(text, Some("pre"))
+    }
+
     /// Appends italic text.
     pub fn italic(&mut self, text: &str) -> &mut Self {
         self.push(text, Some("italic"))

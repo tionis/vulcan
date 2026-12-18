@@ -14,6 +14,8 @@ use std::time::Instant;
 const TOKEN: &str = "123:test-token";
 const OWNER: i64 = 1001;
 const STRANGER: i64 = 666;
+/// The ids the fake gives "Needs me" lists.
+const NEEDS_ME_IDS: i64 = 5_000;
 
 #[derive(Default)]
 struct FakeState {
@@ -133,6 +135,22 @@ fn respond(fake: &Fake, path: &str, body: &[u8]) -> (u16, Value, bool) {
     let body: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     let ok = |result: Value| (200, json!({ "ok": true, "result": result }), false);
     let mut state = fake.0.lock().unwrap();
+    // The "Needs me" list (pinned, or sent by /asks) is recorded apart, with
+    // ids of its own, so card numbering stays put (`needsMe`, `editNeedsMe`).
+    let lists = body["text"]
+        .as_str()
+        .is_some_and(|text| text.starts_with("📌 Needs me") || text == "Nothing needs you.");
+    let method = match method {
+        "sendMessage" if lists => "needsMe",
+        "editMessageText"
+            if body["message_id"]
+                .as_i64()
+                .is_some_and(|id| id >= NEEDS_ME_IDS) =>
+        {
+            "editNeedsMe"
+        }
+        other => other,
+    };
     state.calls.push((method.to_string(), body.clone()));
     if matches!(method, "getMe" | "getUpdates") {
         if let Some((code, body)) = state.failure.clone() {
@@ -186,6 +204,17 @@ fn respond(fake: &Fake, path: &str, body: &[u8]) -> (u16, Value, bool) {
                 json!({ "ok": false, "error_code": 400, "description": "Bad Request: BUTTON_URL_INVALID" }),
                 false,
             )
+        }
+        "needsMe" => {
+            let sent = state
+                .calls
+                .iter()
+                .filter(|(name, _)| name == "needsMe")
+                .count();
+            ok(json!({
+                "message_id": NEEDS_ME_IDS + i64::try_from(sent).unwrap(),
+                "chat": { "id": body["chat_id"], "type": "private" },
+            }))
         }
         // Each sent message gets its own id, the first 99.
         "sendMessage" => {
@@ -1746,9 +1775,29 @@ fn button(message: &Value, label: &str) -> String {
         .to_string()
 }
 
+/// Wait until a `method` call satisfies `matches`, and return it.
+fn wait_until(fake: &Fake, method: &str, matches: impl Fn(&Value) -> bool) -> Value {
+    let start = Instant::now();
+    loop {
+        if let Some(call) = fake.calls(method).into_iter().find(|call| matches(call)) {
+            return call;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "timed out waiting for {method}; got {:?}",
+            fake.calls(method)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn text_of(call: &Value) -> &str {
+    call["text"].as_str().unwrap_or_default()
+}
+
 #[test]
-#[allow(clippy::too_many_lines)] // one choice story, end to end
-fn choice_buttons_answer_after_an_undo_window() {
+#[allow(clippy::too_many_lines)] // one ask story, end to end
+fn ask_cards_answer_at_once_take_back_and_shrink_once_settled() {
     let fake = Fake::default();
     let fixture = fixture(&serve(&fake), None, "unrestricted");
     std::fs::write(
@@ -1766,59 +1815,243 @@ fn choice_buttons_answer_after_an_undo_window() {
     fake.wait_for("getUpdates", 2);
 
     let asked = hub()
-        .post(
+        .ask(
             &bob,
-            &vulcan_app::hub::PostRequest {
+            &vulcan_app::hub::AskRequest {
                 to: Some("human:eric".parse().unwrap()),
-                body: "Ship the release today?".to_string(),
-                expects_reply: true,
+                kind: Some(vulcan_app::hub::AskType::Decision),
+                title: "Ship the release today?".to_string(),
+                body: "CI is green on main.".to_string(),
                 choices: vec!["Ship".to_string(), "Wait a day".to_string()],
-                ..vulcan_app::hub::PostRequest::default()
+                ..vulcan_app::hub::AskRequest::default()
             },
             jiff::Timestamp::now(),
         )
-        .unwrap();
+        .unwrap()
+        .ask;
     let sent = fake.wait_for("sendMessage", 1);
-    assert!(
-        sent[0]["text"].as_str().unwrap().contains("Tap a choice"),
-        "{}",
-        sent[0]
-    );
-    // One choice per row, above Mute and Remind me.
+    let card = text_of(&sent[0]);
+    assert!(card.starts_with("🔀 Decision · notes · bob"), "{card}");
+    assert!(card.contains("Ship the release today?"), "{card}");
+    assert!(card.contains("waits for you"), "{card}");
+    // An ask to the person sounds.
+    assert!(sent[0].get("disable_notification").is_none(), "{}", sent[0]);
+    // One choice per row, then Snooze.
     let rows = sent[0]["reply_markup"]["inline_keyboard"]
         .as_array()
         .unwrap();
     assert_eq!(rows[0][0]["text"], "→ Ship");
     assert_eq!(rows[1][0]["text"], "→ Wait a day");
+    assert_eq!(rows[2][0]["text"], "⏰ Snooze 1 h");
+    // The pinned list counts it.
+    let pinned = fake.wait_for("needsMe", 1);
+    assert!(
+        text_of(&pinned[0]).starts_with("📌 Needs me (1)"),
+        "{}",
+        pinned[0]
+    );
+    let pin = fake.wait_for("pinChatMessage", 1);
+    assert_eq!(pin[0]["message_id"], NEEDS_ME_IDS + 1);
 
-    // A tap shows the pending answer with Undo; Undo brings the question back.
+    // A tap answers at once, with Undo; Undo brings the ask back.
     fake.press(OWNER, &button(&sent[0], "→ Ship"));
-    let edits = fake.wait_for("editMessageText", 1);
-    assert_eq!(edits[0]["text"], "Answering “Ship”…");
-    fake.press(OWNER, &button(&edits[0], "Undo"));
-    let edits = fake.wait_for("editMessageText", 2);
-    assert!(edits[1]["text"]
-        .as_str()
-        .unwrap()
-        .contains("Ship the release"));
-    std::thread::sleep(Duration::from_millis(600));
-    let posts = || {
+    let answered = wait_until(&fake, "editMessageText", |edit| {
+        text_of(edit).starts_with("✅ Ship")
+    });
+    let state = || {
         hub()
-            .thread(&bob, &asked.thread.id, None, 10, jiff::Timestamp::now())
+            .ask_detail(&bob, &asked.id, jiff::Timestamp::now())
             .unwrap()
-            .posts
+            .state
     };
-    assert_eq!(posts().len(), 1, "an undone choice is not posted");
+    assert_eq!(state(), "answered");
+    fake.press(OWNER, &button(&answered, "↩ Undo"));
+    let back = wait_until(&fake, "editMessageText", |edit| {
+        text_of(edit).contains("Ship the release") && !text_of(edit).starts_with('✅')
+    });
+    assert_eq!(state(), "pending");
+    let toasts = fake.wait_for("answerCallbackQuery", 2);
+    assert_eq!(toasts[1]["text"], "Answer taken back.");
 
-    // Tapped again and left alone, it is posted as Eric's answer.
-    fake.press(OWNER, &button(&edits[1], "→ Wait a day"));
-    let edits = fake.wait_for("editMessageText", 4);
-    assert_eq!(edits[3]["text"], "✅ Answered “Wait a day”.");
-    let posts = posts();
-    assert_eq!(posts.len(), 2);
-    assert_eq!(posts[1].body, "Answered “Wait a day”");
-    assert_eq!(posts[1].sender.human.as_deref(), Some("eric"));
+    // Tapped again and left alone, the card shrinks to one line once the
+    // answer can no longer be taken back, and the pinned list empties.
+    fake.press(OWNER, &button(&back, "→ Wait a day"));
+    let settled = wait_until(&fake, "editMessageText", |edit| {
+        text_of(edit).starts_with("✅ Wait a day · you, via telegram")
+    });
+    assert!(
+        text_of(&settled).contains("Thread: Ship the release"),
+        "{settled}"
+    );
+    wait_until(&fake, "unpinChatMessage", |_| true);
+    let posts = hub()
+        .thread(&bob, &asked.thread, None, 10, jiff::Timestamp::now())
+        .unwrap()
+        .posts;
+    assert_eq!(posts.len(), 3, "the ask, the answer taken back, the answer");
+    assert_eq!(posts[2].body, "Answered “Wait a day”");
+    assert_eq!(posts[2].sender.human.as_deref(), Some("eric"));
+    assert!(posts[1].answer_retracted);
 
+    // A tap on a card of a settled ask says what was recorded.
+    fake.press(OWNER, &button(&sent[0], "→ Ship"));
+    let toasts = fake.wait_for("answerCallbackQuery", 4);
+    assert!(
+        toasts[3]["text"].as_str().unwrap().contains("Wait a day"),
+        "{}",
+        toasts[3]
+    );
+    stop.cancel();
+    handle.join().unwrap().unwrap();
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one permission story, end to end
+fn permission_cards_show_their_scope_snooze_and_list_with_asks() {
+    let fake = Fake::default();
+    let fixture = fixture(&serve(&fake), None, "unrestricted");
+    std::fs::write(
+        fixture.vault.join(".vulcan/config.toml"),
+        "[hub]\nenabled = true\n\n[hub.humans.eric]\ndelivery = [\"telegram\"]\n",
+    )
+    .unwrap();
+    let mut user = fixture.config.users[0].clone();
+    user.hub_human = Some("eric".to_string());
+    // Quiet all day: only an urgent ask sounds.
+    user.quiet_hours = Some("00:00-23:59".to_string());
+    fixture.registry.set_bot_user(user, false).unwrap();
+    let paths = VaultPaths::new(&fixture.vault);
+    let hub = || vulcan_app::hub::Hub::open(&paths, &load_vault_config(&paths).config.hub).unwrap();
+    let agent = vulcan_app::hub::HubCaller {
+        grant_key: "01AGENT".to_string(),
+        grant_name: "agent@box".to_string(),
+        session: None,
+        human: None,
+        access: vulcan_core::HubGrant::from_config(&vulcan_core::HubPermissionConfig::everything()),
+        read_paths: None,
+    };
+    let (stop, handle) = start(&fixture);
+    fake.wait_for("getUpdates", 2);
+
+    let mut request = vulcan_app::hub::AskRequest {
+        to: Some("human:eric".parse().unwrap()),
+        kind: Some(vulcan_app::hub::AskType::Permission),
+        title: "Push the resolver fix?".to_string(),
+        body: "Tests pass locally.".to_string(),
+        scope: Some(vulcan_app::hub::AskScope {
+            action: "git push origin main".to_string(),
+            target: Some("forge.example:eric/vulcan".to_string()),
+            cost: None,
+        }),
+        priority: vulcan_app::hub::Priority::Urgent,
+        ..vulcan_app::hub::AskRequest::default()
+    };
+    let urgent = hub()
+        .ask(&agent, &request, jiff::Timestamp::now())
+        .unwrap()
+        .ask;
+    let sent = fake.wait_for("sendMessage", 1);
+    let card = text_of(&sent[0]);
+    assert!(
+        card.starts_with("🔐 Permission · notes · agent@box"),
+        "{card}"
+    );
+    let scope = "ACTION  git push origin main\nTARGET  forge.example:eric/vulcan";
+    let offset =
+        card.encode_utf16().count() - card[card.find(scope).unwrap()..].encode_utf16().count();
+    assert!(
+        sent[0]["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entity| entity["type"] == "pre"
+                && entity["offset"] == offset
+                && entity["length"] == scope.encode_utf16().count()),
+        "{}",
+        sent[0]
+    );
+    // Urgent: it passes quiet hours.
+    assert!(sent[0].get("disable_notification").is_none(), "{}", sent[0]);
+    assert_eq!(
+        sent[0]["reply_markup"]["inline_keyboard"][0][0]["text"],
+        "✅ Allow"
+    );
+    assert_eq!(
+        sent[0]["reply_markup"]["inline_keyboard"][1][0]["text"],
+        "⛔ Deny"
+    );
+    // Not urgent: quiet hours keep it silent.
+    request.priority = vulcan_app::hub::Priority::Normal;
+    request.title = "Delete the old branch?".to_string();
+    hub().ask(&agent, &request, jiff::Timestamp::now()).unwrap();
+    let sent = fake.wait_for("sendMessage", 2);
+    let midnight = jiff::Zoned::now().time() >= jiff::civil::time(23, 59, 0, 0);
+    if !midnight {
+        assert_eq!(sent[1]["disable_notification"], true, "{}", sent[1]);
+    }
+
+    // Snooze: the card shrinks now and comes back in an hour.
+    fake.press(OWNER, &button(&sent[0], "⏰ Snooze 1 h"));
+    wait_until(&fake, "editMessageText", |edit| {
+        text_of(edit).starts_with("⏰ Snoozed for 1 h")
+    });
+    let toasts = fake.wait_for("answerCallbackQuery", 1);
+    assert!(
+        toasts[0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("I'll send it again at"),
+        "{}",
+        toasts[0]
+    );
+    vulcan_app::chat::state::ChatStateStore::open(&fixture.state)
+        .unwrap()
+        .put_hub_reminder(
+            "telegram",
+            OWNER,
+            2,
+            "notes",
+            &urgent.thread,
+            urgent.position,
+            0,
+        )
+        .unwrap();
+    let sent = fake.wait_for("sendMessage", 3);
+    assert!(
+        text_of(&sent[2]).starts_with("⏰ Reminder · 🔐 Permission"),
+        "{}",
+        sent[2]
+    );
+
+    // /asks lists both, with a button that sends a card again.
+    fake.message(OWNER, "private", "/asks");
+    let lists = wait_until(&fake, "needsMe", |list| {
+        text_of(list).starts_with("📌 Needs me (2)")
+    });
+    assert!(
+        text_of(&lists).contains("Push the resolver fix?"),
+        "{lists}"
+    );
+    fake.press(OWNER, &button(&lists, "🔐 Delete the old branch?"));
+    let sent = fake.wait_for("sendMessage", 4);
+    assert!(
+        text_of(&sent[3]).contains("Delete the old branch?"),
+        "{}",
+        sent[3]
+    );
+
+    // Withdrawn by its asker, the card shrinks to one line.
+    hub()
+        .withdraw_ask(
+            &agent,
+            &urgent.id,
+            Some("pushed by CI"),
+            jiff::Timestamp::now(),
+        )
+        .unwrap();
+    wait_until(&fake, "editMessageText", |edit| {
+        text_of(edit).starts_with("↩ Withdrawn: pushed by CI")
+    });
     stop.cancel();
     handle.join().unwrap().unwrap();
 }
@@ -1911,21 +2144,19 @@ fn hub_delivery_buzzes_for_the_person_and_mutes_reminds_and_keeps_quiet() {
     let toasts = fake.wait_for("answerCallbackQuery", 3);
     assert_eq!(toasts[2]["text"], "Unmuted.");
 
-    // Remind me: the menu offers times; the choice is confirmed.
-    fake.press(OWNER, &button(&sent[2], "⏰ Remind me"));
-    let sent = fake.wait_for("sendMessage", 5);
-    fake.press(OWNER, &button(&sent[4], "In 1 hour"));
-    let toasts = fake.wait_for("answerCallbackQuery", 5);
+    // The question is an ask: Snooze sends it again in an hour, and the
+    // card it sat on shrinks at once.
+    fake.press(OWNER, &button(&sent[2], "⏰ Snooze 1 h"));
+    let toasts = fake.wait_for("answerCallbackQuery", 4);
     assert!(
-        toasts[4]["text"]
+        toasts[3]["text"]
             .as_str()
             .unwrap()
             .starts_with("I'll send it again at"),
         "{}",
-        toasts[4]
+        toasts[3]
     );
-    // Once due (moved forward here), the post comes again and the first
-    // message (the one the button sat on) becomes a stub.
+    // Once due (moved forward here), the ask comes again.
     vulcan_app::chat::state::ChatStateStore::open(&fixture.state)
         .unwrap()
         .put_hub_reminder(
@@ -1938,14 +2169,14 @@ fn hub_delivery_buzzes_for_the_person_and_mutes_reminds_and_keeps_quiet() {
             0,
         )
         .unwrap();
-    let sent = fake.wait_for("sendMessage", 6);
-    let again = sent[5]["text"].as_str().unwrap();
-    assert!(again.starts_with("⏰ Reminder · "), "{again}");
+    let sent = fake.wait_for("sendMessage", 5);
+    let again = sent[4]["text"].as_str().unwrap();
+    assert!(again.starts_with("⏰ Reminder · ❓ Question"), "{again}");
     assert!(again.contains("Can you look"), "{again}");
-    let edits = fake.wait_for("editMessageText", 2);
-    assert!(edits.iter().any(
-        |edit| edit["message_id"] == 2 && edit["text"].as_str().unwrap().contains("sent again")
-    ));
+    let edits = fake.wait_for("editMessageText", 1);
+    assert!(edits
+        .iter()
+        .any(|edit| edit["message_id"] == 2 && edit["text"].as_str().unwrap().contains("Snoozed")));
 
     // Quiet hours: a direct post arrives silently, an urgent one buzzes.
     let mut quiet = user;
@@ -1953,19 +2184,19 @@ fn hub_delivery_buzzes_for_the_person_and_mutes_reminds_and_keeps_quiet() {
     fixture.registry.set_bot_user(quiet, false).unwrap();
     std::thread::sleep(Duration::from_millis(500));
     post(to("human:eric", "Lunch?"));
-    let sent = fake.wait_for("sendMessage", 7);
-    assert!(sent[6]["text"].as_str().unwrap().contains("Lunch?"));
+    let sent = fake.wait_for("sendMessage", 6);
+    assert!(sent[5]["text"].as_str().unwrap().contains("Lunch?"));
     let midnight = jiff::Zoned::now().time() >= jiff::civil::time(23, 59, 0, 0);
     if !midnight {
-        assert_eq!(sent[6]["disable_notification"], true, "{}", sent[6]);
+        assert_eq!(sent[5]["disable_notification"], true, "{}", sent[5]);
     }
     post(vulcan_app::hub::PostRequest {
         priority: vulcan_app::hub::Priority::Urgent,
         ..to("human:eric", "The server is down.")
     });
-    let sent = fake.wait_for("sendMessage", 8);
-    assert!(sent[7]["text"].as_str().unwrap().contains("server is down"));
-    assert!(sent[7].get("disable_notification").is_none(), "{}", sent[7]);
+    let sent = fake.wait_for("sendMessage", 7);
+    assert!(sent[6]["text"].as_str().unwrap().contains("server is down"));
+    assert!(sent[6].get("disable_notification").is_none(), "{}", sent[6]);
     stop.cancel();
     handle.join().unwrap().unwrap();
 }

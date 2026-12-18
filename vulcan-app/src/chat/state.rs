@@ -50,6 +50,19 @@ pub struct HubChoice {
     pub choice: String,
 }
 
+/// A message carrying an ask card, edited when the ask settles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HubAskCard {
+    pub chat_id: i64,
+    pub message_id: i64,
+    pub vault: String,
+    pub ask: String,
+    pub thread: String,
+    pub position: u64,
+    /// Sent again after waiting 12 hours (§7.2), which happens once.
+    pub resent: bool,
+}
+
 /// A hub post to send again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HubReminder {
@@ -124,6 +137,17 @@ const SCHEMA: &str = "PRAGMA journal_mode = WAL;
                      thread TEXT NOT NULL,
                      position INTEGER NOT NULL,
                      due_ms INTEGER NOT NULL,
+                     PRIMARY KEY (platform, chat_id, message_id)
+                 );
+                 CREATE TABLE IF NOT EXISTS hub_ask_cards (
+                     platform TEXT NOT NULL,
+                     chat_id INTEGER NOT NULL,
+                     message_id INTEGER NOT NULL,
+                     vault TEXT NOT NULL,
+                     ask TEXT NOT NULL,
+                     thread TEXT NOT NULL,
+                     position INTEGER NOT NULL,
+                     resent INTEGER NOT NULL DEFAULT 0,
                      PRIMARY KEY (platform, chat_id, message_id)
                  );
                  CREATE TABLE IF NOT EXISTS hub_choices (
@@ -211,6 +235,33 @@ impl ChatStateStore {
             )
             .map(|_| ())
             .map_err(AppError::operation)
+    }
+
+    /// A value an adapter keeps under `key`, such as the id of a pinned
+    /// message.
+    pub fn adapter_value(&self, key: &str) -> Result<Option<String>, AppError> {
+        self.connection
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()
+            .map_err(AppError::operation)
+    }
+
+    /// Keeps `value` under `key`, or (`None`) forgets it.
+    pub fn set_adapter_value(&self, key: &str, value: Option<&str>) -> Result<(), AppError> {
+        match value {
+            Some(value) => self.connection.execute(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            ),
+            None => self
+                .connection
+                .execute("DELETE FROM meta WHERE key = ?1", [key]),
+        }
+        .map(|_| ())
+        .map_err(AppError::operation)
     }
 
     /// The local day (`YYYY-MM-DD`) a chat last got its digest of `vault`.
@@ -455,6 +506,76 @@ impl ChatStateStore {
                 params![platform, chat_id, vault, kind, value],
             )
             .map(|count| count > 0)
+            .map_err(AppError::operation)
+    }
+
+    /// Remembers that `card.message_id` shows the ask `card.ask`.
+    pub fn put_hub_ask_card(&self, platform: &str, card: &HubAskCard) -> Result<(), AppError> {
+        self.connection
+            .execute(
+                "INSERT OR REPLACE INTO hub_ask_cards
+                    (platform, chat_id, message_id, vault, ask, thread, position, resent)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    platform,
+                    card.chat_id,
+                    card.message_id,
+                    card.vault,
+                    card.ask,
+                    card.thread,
+                    i64::try_from(card.position).unwrap_or(i64::MAX),
+                    card.resent
+                ],
+            )
+            .map(|_| ())
+            .map_err(AppError::operation)
+    }
+
+    /// The ask cards of one chat in one vault, oldest first.
+    pub fn hub_ask_cards(
+        &self,
+        platform: &str,
+        chat_id: i64,
+        vault: &str,
+    ) -> Result<Vec<HubAskCard>, AppError> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT message_id, ask, thread, position, resent FROM hub_ask_cards
+                 WHERE platform = ?1 AND chat_id = ?2 AND vault = ?3 ORDER BY message_id",
+            )
+            .map_err(AppError::operation)?;
+        let cards = statement
+            .query_map(params![platform, chat_id, vault], |row| {
+                Ok(HubAskCard {
+                    chat_id,
+                    message_id: row.get(0)?,
+                    vault: vault.to_string(),
+                    ask: row.get(1)?,
+                    thread: row.get(2)?,
+                    position: u64::try_from(row.get::<_, i64>(3)?).unwrap_or_default(),
+                    resent: row.get(4)?,
+                })
+            })
+            .map_err(AppError::operation)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(AppError::operation);
+        cards
+    }
+
+    /// Forgets an ask card (it settled, or was sent again).
+    pub fn remove_hub_ask_card(
+        &self,
+        platform: &str,
+        chat_id: i64,
+        message_id: i64,
+    ) -> Result<(), AppError> {
+        self.connection
+            .execute(
+                "DELETE FROM hub_ask_cards WHERE platform = ?1 AND chat_id = ?2 AND message_id = ?3",
+                params![platform, chat_id, message_id],
+            )
+            .map(|_| ())
             .map_err(AppError::operation)
     }
 
@@ -1148,6 +1269,51 @@ mod tests {
             .reminder_entries("telegram", 1, "notes", 0)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn ask_cards_and_adapter_values_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = ChatStateStore::open(dir.path()).unwrap();
+        let card = HubAskCard {
+            chat_id: 1,
+            message_id: 7,
+            vault: "notes".to_string(),
+            ask: "01ASK".to_string(),
+            thread: "01T".to_string(),
+            position: 4,
+            resent: false,
+        };
+        state.put_hub_ask_card("telegram", &card).unwrap();
+        state
+            .put_hub_ask_card(
+                "telegram",
+                &HubAskCard {
+                    message_id: 9,
+                    resent: true,
+                    ..card.clone()
+                },
+            )
+            .unwrap();
+        let cards = state.hub_ask_cards("telegram", 1, "notes").unwrap();
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[0], card);
+        assert!(cards[1].resent);
+        assert!(state
+            .hub_ask_cards("telegram", 2, "notes")
+            .unwrap()
+            .is_empty());
+        state.remove_hub_ask_card("telegram", 1, 7).unwrap();
+        assert_eq!(
+            state.hub_ask_cards("telegram", 1, "notes").unwrap().len(),
+            1
+        );
+
+        assert_eq!(state.adapter_value("pin").unwrap(), None);
+        state.set_adapter_value("pin", Some("12")).unwrap();
+        assert_eq!(state.adapter_value("pin").unwrap().as_deref(), Some("12"));
+        state.set_adapter_value("pin", None).unwrap();
+        assert_eq!(state.adapter_value("pin").unwrap(), None);
     }
 
     #[test]

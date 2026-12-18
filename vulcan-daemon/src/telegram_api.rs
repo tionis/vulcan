@@ -402,6 +402,29 @@ impl TelegramClient {
         .map(|_| ())
     }
 
+    /// Pins a message without a notification.
+    pub fn pin_chat_message(&self, chat_id: i64, message_id: i64) -> Result<(), TelegramError> {
+        self.call::<Value>(
+            "pinChatMessage",
+            &json!({
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "disable_notification": true,
+            }),
+            REQUEST_TIMEOUT,
+        )
+        .map(|_| ())
+    }
+
+    pub fn unpin_chat_message(&self, chat_id: i64, message_id: i64) -> Result<(), TelegramError> {
+        self.call::<Value>(
+            "unpinChatMessage",
+            &json!({ "chat_id": chat_id, "message_id": message_id }),
+            REQUEST_TIMEOUT,
+        )
+        .map(|_| ())
+    }
+
     pub fn answer_callback_query(
         &self,
         callback_query_id: &str,
