@@ -303,7 +303,7 @@
     </header>
     <nav class="phone-switch no-print" aria-label={t("nav.switch")} inert={menu}>
       <a href={href({ view: "home", vault: vaultId })} aria-current={inHub ? undefined : "page"}>{t("nav.wiki")}</a>
-      <a href={href({ view: "hub", vault: vaultId, section: "inbox", id: null })} aria-current={inHub ? "page" : undefined}>
+      <a href={href({ view: "hub", vault: vaultId, section: "needs-me", id: null })} aria-current={inHub ? "page" : undefined}>
         {t("nav.hub")}{@render unreadBadge()}
       </a>
     </nav>

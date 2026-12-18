@@ -370,7 +370,8 @@ export function settledLine(ask: Ask): string {
       const what = ask.answer?.choice ?? ask.answer?.text ?? "Answered";
       if (ask.outcome?.outcome === "lapsed") return `${what} lapsed`;
       const by = ask.answer ? ` · ${ask.answer.by.display}${ask.answer.via ? `, via ${ask.answer.via}` : ""}` : "";
-      return `✅ ${what}${by}`;
+      const mark = what === "Deny" || what === "Changes requested" ? "⛔" : "✅";
+      return `${mark} ${what}${by}`;
     }
     case "withdrawn":
       return ask.reason ? `↩ Withdrawn: ${ask.reason}` : "↩ Withdrawn";

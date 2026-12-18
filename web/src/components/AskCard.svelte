@@ -72,9 +72,18 @@
     }
   }
 
-  // Once the answer stands, the list refreshes without it.
+  // Once the answer stands, the list refreshes without it. A reload inside the window (a live
+  // event) brings the ask back answered, with its Undo, so this watches the window itself and
+  // fires once when it closes.
+  let undoOpen = $state(false);
   $effect(() => {
-    if (ask.state === "answered" && left === 0 && initial.state === "pending") changed();
+    if (left > 0) undoOpen = true;
+  });
+  $effect(() => {
+    if (undoOpen && left === 0) {
+      undoOpen = false;
+      if (ask.state === "answered") changed();
+    }
   });
 
   function submitText(event: SubmitEvent): void {

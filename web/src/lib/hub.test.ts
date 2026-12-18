@@ -78,6 +78,15 @@ describe("asks", () => {
         }),
       ),
     ).toBe("Allow lapsed");
+    expect(
+      settledLine(
+        ask("d", {
+          type: "permission",
+          state: "answered",
+          answer: { choice: "Deny", by: { display: "eric", grant: "web" }, at: "", retract_until: "" },
+        }),
+      ),
+    ).toBe("⛔ Deny · eric");
     expect(askBadge("permission")).toBe("🔐 Permission");
     expect(askBadge("ack")).toBe("☑️ Ack");
   });
