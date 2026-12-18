@@ -25,6 +25,7 @@
   let gone = $state(false);
   let article = $state<HTMLElement | null>(null);
   let heading = $state<HTMLElement | null>(null);
+  let failedHeading = $state<HTMLElement | null>(null);
   let hiddenTitle = $state<string | null>(null);
   let page = $state<HTMLElement | null>(null);
   let local = $state<GraphData | null>(null);
@@ -115,6 +116,14 @@
   const outline = $derived((note?.headings ?? []).filter((heading) => heading.id !== hiddenTitle));
   const siteTitle = $derived(vault.site.name === ALL_SITE ? vaultId : vault.site.title);
 
+  // A failed load settles too: focus, scroll and title move to the notice.
+  $effect(() => {
+    if (error && error.status !== 404 && failedHeading) {
+      const target = failedHeading;
+      untrack(() => settle(target, t("note.failed"), siteTitle));
+    }
+  });
+
   function ready(root: HTMLElement, hidden: string | null): void {
     article = root;
     hiddenTitle = hidden;
@@ -127,7 +136,7 @@
     <NotFound {vaultId} title={t("note.notFound")} text={t("note.notFoundText", { path })} />
   {:else}
     <div class="notice">
-      <h1>{t("note.failed")}</h1>
+      <h1 tabindex="-1" bind:this={failedHeading}>{t("note.failed")}</h1>
       <p>{error.message}</p>
     </div>
   {/if}

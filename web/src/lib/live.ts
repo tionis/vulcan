@@ -98,6 +98,15 @@ export function touches(effect: ChangeEffect, shown: string, related: readonly s
 }
 
 /** The note list after `effect`, without fetching it again when it can be patched. */
+/**
+ * Whether the change may alter what the note list says of a note it
+ * holds or gains (its title, or the folder it stands for): any note
+ * written. The list is read again then; `patchNotes` only bridges the gap.
+ */
+export function notesMayChange(effect: ChangeEffect): boolean {
+  return effect.membershipChanged || [...effect.modified].some(isNote);
+}
+
 export function patchNotes(notes: readonly NoteIdentity[], effect: ChangeEffect): NoteIdentity[] {
   const kept = notes.filter((note) => !effect.deleted.has(note.path));
   const known = new Set(kept.map((note) => note.path));

@@ -1,7 +1,7 @@
 // The current route and site, kept in step with the address bar.
 import { parseRoute, parseSite, routePath, type Route } from "./route";
 import { withSite } from "./sites";
-import { beginNavigation, saveScroll, savedScroll } from "./navigation";
+import { beginNavigation, followFragment, saveScroll, savedScroll } from "./navigation";
 
 const base = new URL(document.baseURI);
 
@@ -51,10 +51,18 @@ const currentVault = (): string | null =>
 
 /**
  * Gives the links below `root` (a rendered note) the current site, so a
- * link opened in a new tab or copied keeps it as a click does.
+ * link opened in a new tab or copied keeps it as a click does, and points
+ * its links within the note at the page shown.
  */
 export function keepSite(root: HTMLElement): void {
   for (const anchor of root.querySelectorAll<HTMLAnchorElement>("a[href]")) {
+    // A link within the note (`[[#Heading]]`) is a bare fragment, which the
+    // `<base>` would resolve against the app's root: it names this page.
+    const raw = anchor.getAttribute("href") ?? "";
+    if (raw.startsWith("#")) {
+      anchor.setAttribute("href", `${location.pathname}${location.search}${raw}`);
+      continue;
+    }
     const url = new URL(anchor.href, location.href);
     if (url.origin !== location.origin || !url.pathname.startsWith(base.pathname)) continue;
     const kept = withSite(url, base, router.site, currentVault());
@@ -77,6 +85,7 @@ window.addEventListener("popstate", () => {
   beginNavigation("pop", savedScroll());
   update();
 });
+window.addEventListener("hashchange", () => followFragment(location.hash));
 let saving = 0;
 window.addEventListener(
   "scroll",

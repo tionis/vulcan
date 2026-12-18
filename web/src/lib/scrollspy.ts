@@ -40,7 +40,8 @@ export function spyHeadings(
     frame = 0;
     const tops = ids.flatMap((id) => {
       const element = root.querySelector(`#${CSS.escape(id)}`);
-      return element instanceof HTMLElement && !element.hidden
+      // A heading without layout (hidden, or in a folded callout) has no place to be in.
+      return element instanceof HTMLElement && !element.hidden && element.getClientRects().length > 0
         ? [{ id, top: element.getBoundingClientRect().top }]
         : [];
     });

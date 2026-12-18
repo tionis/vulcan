@@ -19,10 +19,11 @@ const cleanups = new WeakMap<Element, () => void>();
 export function enhance(root: Element): () => void {
   cleanups.get(root)?.();
   const undo: (() => void)[] = [];
+  // Callouts first: their undo puts back a copy taken before the rest.
+  callouts(root, undo);
   tables(root, undo);
   codeBlocks(root, undo);
   headingAnchors(root, undo);
-  callouts(root, undo);
   const cleanup = (): void => {
     if (cleanups.get(root) !== cleanup) return;
     cleanups.delete(root);
@@ -53,21 +54,26 @@ function tables(root: Element, undo: (() => void)[]): void {
 }
 
 function codeBlocks(root: Element, undo: (() => void)[]): void {
+  // Without the Clipboard API (plain HTTP) a button could only fail.
+  if (typeof navigator.clipboard?.writeText !== "function") return;
   for (const pre of root.querySelectorAll("pre")) {
-    const code = pre.querySelector("code") ?? pre;
+    const code = pre.querySelector("code");
     const button = document.createElement("button");
     button.type = "button";
     button.className = "copy-code";
     button.textContent = t("enhance.copy");
     button.setAttribute("aria-label", t("enhance.copyLabel"));
     let reset = 0;
+    const show = (key: "enhance.copied" | "enhance.copyFailed"): void => {
+      button.textContent = t(key);
+      clearTimeout(reset);
+      reset = window.setTimeout(() => (button.textContent = t("enhance.copy")), 2000);
+    };
     const copy = (): void => {
-      const text = code.textContent ?? "";
-      void navigator.clipboard?.writeText(text).then(() => {
-        button.textContent = t("enhance.copied");
-        clearTimeout(reset);
-        reset = window.setTimeout(() => (button.textContent = t("enhance.copy")), 2000);
-      });
+      navigator.clipboard.writeText(codeText(pre, code, button)).then(
+        () => show("enhance.copied"),
+        () => show("enhance.copyFailed"),
+      );
     };
     button.addEventListener("click", copy);
     const classes = pre.getAttribute("class");
@@ -80,6 +86,15 @@ function codeBlocks(root: Element, undo: (() => void)[]): void {
       else pre.setAttribute("class", classes);
     });
   }
+}
+
+/** The text a code block copies: its `<code>`, else the block without the button. */
+export function codeText(pre: Element, code: Element | null, button: Element): string {
+  if (code) return code.textContent ?? "";
+  return [...pre.childNodes]
+    .filter((node) => node !== button)
+    .map((node) => node.textContent ?? "")
+    .join("");
 }
 
 function headingAnchors(root: Element, undo: (() => void)[]): void {
@@ -176,4 +191,21 @@ function foldable(quote: HTMLElement, title: HTMLElement, content: HTMLElement, 
   title.prepend(button);
   quote.classList.add("is-collapsible");
   set(!folded);
+}
+
+/**
+ * Opens the folded callouts around `element`, so a link to a heading inside
+ * one shows it. Returns whether any was opened.
+ */
+export function reveal(element: Element): boolean {
+  let opened = false;
+  for (let at = element.parentElement; at; at = at.parentElement) {
+    if (!at.classList.contains("callout") || !at.classList.contains("is-collapsed")) continue;
+    const fold = at.querySelector<HTMLButtonElement>(":scope > .callout-title > .callout-fold");
+    if (fold) {
+      fold.click();
+      opened = true;
+    }
+  }
+  return opened;
 }

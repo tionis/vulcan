@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
-import { enhance } from "./enhance";
+import { codeText, enhance, reveal } from "./enhance";
 
 const HTML = [
   "<h2 id='intro'>Intro</h2>",
@@ -68,5 +68,41 @@ describe("enhance", () => {
     expect(root.querySelectorAll(".copy-code")).toHaveLength(1);
     newer();
     expect(root.innerHTML).toBe(original);
+  });
+
+  it("is exact inside callouts: twice is once, and the cleanup restores the HTML", () => {
+    const root = document.createElement("article");
+    const inner =
+      "<blockquote><p>[!info]- Inside</p><h3 id='deep'>Deep</h3>" +
+      "<pre><code>x</code></pre><table><tr><td>1</td></tr></table></blockquote>";
+    root.innerHTML = inner;
+    const parsed = root.innerHTML;
+    document.body.append(root);
+    enhance(root);
+    const cleanup = enhance(root);
+    const callout = root.querySelector(".callout")!;
+    expect(callout.querySelectorAll(".copy-code")).toHaveLength(1);
+    expect(callout.querySelectorAll(".heading-anchor")).toHaveLength(1);
+    expect(callout.querySelectorAll(".table-box")).toHaveLength(1);
+    cleanup();
+    expect(root.innerHTML).toBe(parsed);
+  });
+
+  it("copies a block without <code> without the button's label", () => {
+    const pre = document.createElement("pre");
+    pre.innerHTML = "<button>Copy</button>plain text";
+    expect(codeText(pre, null, pre.querySelector("button")!)).toBe("plain text");
+  });
+
+  it("opens the folded callouts around a heading a link names", () => {
+    const root = document.createElement("article");
+    root.innerHTML = "<blockquote><p>[!tip]- Folded</p><h3 id='inside'>Inside</h3></blockquote>";
+    document.body.append(root);
+    enhance(root);
+    const heading = root.querySelector("#inside")!;
+    expect(root.querySelector<HTMLElement>(".callout-content")!.hidden).toBe(true);
+    expect(reveal(heading)).toBe(true);
+    expect(root.querySelector<HTMLElement>(".callout-content")!.hidden).toBe(false);
+    expect(reveal(heading)).toBe(false);
   });
 });

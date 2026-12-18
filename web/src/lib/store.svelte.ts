@@ -5,6 +5,7 @@ import { api, appBase, type Me, type NoteIdentity } from "./api";
 import { allSite, type SiteInfo } from "./sites";
 import {
   changeEffect,
+  notesMayChange,
   patchNotes,
   type ChangeEffect,
   type HubFeedEvent,
@@ -106,6 +107,16 @@ async function loadNotes(id: string, site: string): Promise<void> {
   }
 }
 
+let reloadTimer = 0;
+
+/** Reads the note list again shortly, once for changes that come together. */
+function reloadNotesSoon(id: string, site: string): void {
+  clearTimeout(reloadTimer);
+  reloadTimer = window.setTimeout(() => {
+    if (showing(id, site)) void loadNotes(id, site);
+  }, 250);
+}
+
 const parse = <T>(event: Event): T => JSON.parse((event as MessageEvent<string>).data) as T;
 
 function connect(id: string, site: string): void {
@@ -127,8 +138,9 @@ function connect(id: string, site: string): void {
     if (!current()) return;
     const effect = changeEffect(parse<VaultChanged>(event));
     if (vault.notes && effect.listChanged) vault.notes = patchNotes(vault.notes, effect);
-    // Notes joined or left the site: the list needs their identities.
-    if (effect.membershipChanged) void loadNotes(id, site);
+    // Notes joined or left the site, or a note's title may have changed:
+    // the list is read again, once for a burst of changes.
+    if (notesMayChange(effect)) reloadNotesSoon(id, site);
     vault.lastChange = effect;
     vault.changes += 1;
   });

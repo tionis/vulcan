@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { changeEffect, patchNotes, syncLabel, touches } from "./live";
+import { changeEffect, notesMayChange, patchNotes, syncLabel, touches } from "./live";
 
 const note = (path: string) => ({ path, filename: path, aliases: [] });
 
@@ -33,6 +33,15 @@ describe("vault changes", () => {
     });
     const patched = patchNotes([note("gone.md"), note("kept.md")], effect).map((each) => each.path);
     expect(patched).toEqual(["kept.md", "new/n.md"]);
+  });
+
+  it("reads the note list again when a note is written, for its title", () => {
+    const one = (path: string, change: "modified" | "added" | "deleted") =>
+      changeEffect({ generation: 1, paths: [{ path, change }] });
+    expect(notesMayChange(one("a.md", "modified"))).toBe(true);
+    expect(notesMayChange(one("new.md", "added"))).toBe(true);
+    expect(notesMayChange(one("pic.png", "modified"))).toBe(false);
+    expect(notesMayChange(one("old.md", "deleted"))).toBe(false);
   });
 
   it("refetches a page when it or its neighbours change, or notes come and go", () => {

@@ -20,6 +20,7 @@
   let folder = $state<FolderPage | null>(null);
   let error = $state<{ status: number; message: string } | null>(null);
   let heading = $state<HTMLElement | null>(null);
+  let failedHeading = $state<HTMLElement | null>(null);
   let page = $state<HTMLElement | null>(null);
 
   const siteTitle = $derived(vault.site.name === ALL_SITE ? vaultId : vault.site.title);
@@ -59,6 +60,14 @@
     untrack(() => void load(path, true));
   });
 
+  // A failed load settles too: focus, scroll and title move to the notice.
+  $effect(() => {
+    if (error && error.status !== 404 && failedHeading) {
+      const target = failedHeading;
+      untrack(() => settle(target, t("folder.failed"), siteTitle));
+    }
+  });
+
   // A folder without a note settles once its listing shows.
   $effect(() => {
     if (folder && !folder.note) untrack(() => settle(heading, folder!.title, siteTitle));
@@ -76,7 +85,10 @@
   {#if error.status === 404}
     <NotFound {vaultId} title={t("folder.notFound")} text={t("folder.notFoundText", { path })} />
   {:else}
-    <p class="error">{error.message}</p>
+    <div class="notice">
+      <h1 tabindex="-1" bind:this={failedHeading}>{t("folder.failed")}</h1>
+      <p class="error">{error.message}</p>
+    </div>
   {/if}
 {:else if !folder}
   <p class="muted">{t("app.loading")}</p>
@@ -92,7 +104,7 @@
         onready={() => settle(heading, display, siteTitle)}
       />
     {/if}
-    {#if folders.length === 0 && notes.length === 0}
+    {#if folders.length === 0 && notes.length === 0 && !folder.note}
       <p class="muted">{t("folder.empty")}</p>
     {/if}
     {#if folders.length > 0}

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
-import { frontmatterTags, leadingTitle } from "./titles";
+import { demoteHeadings, frontmatterTags, leadingTitle } from "./titles";
 
 const article = (html: string): HTMLElement => {
   const root = document.createElement("article");
@@ -28,5 +28,17 @@ describe("frontmatter tags", () => {
     expect(frontmatterTags({ tags: "x, #y z" })).toEqual(["x", "y", "z"]);
     expect(frontmatterTags({ tag: "solo" })).toEqual(["solo"]);
     expect(frontmatterTags(null)).toEqual([]);
+  });
+});
+
+describe("demoted headings", () => {
+  it("makes every H1 but the hidden title an H2, keeping ids and content", () => {
+    const root = article("<h1 id='t'>Title</h1><p>x</p><h1 id='g' class='c'>Guides <em>all</em></h1>");
+    demoteHeadings(root, root.querySelector("#t"));
+    expect(root.querySelector("#t")?.tagName).toBe("H1");
+    const demoted = root.querySelector("#g")!;
+    expect(demoted.tagName).toBe("H2");
+    expect(demoted.className).toBe("c");
+    expect(demoted.innerHTML).toBe("Guides <em>all</em>");
   });
 });

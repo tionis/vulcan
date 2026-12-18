@@ -3,6 +3,7 @@
 // heading and announce it, so client routing reads like page loads
 // (docs/specs/wiki-shell.md §5.2).
 
+import { reveal } from "./enhance";
 import { t } from "./strings";
 
 export type NavigationKind = "initial" | "push" | "pop";
@@ -13,7 +14,8 @@ interface Pending {
   scrollY: number | null;
 }
 
-let pending: Pending | null = { kind: "initial", scrollY: null };
+// A reload comes back to where the page was: the entry kept its scroll.
+let pending: Pending | null = { kind: "initial", scrollY: savedScroll() };
 
 /** Starts a navigation; the page that shows next calls {@link settle}. */
 export function beginNavigation(kind: NavigationKind, scrollY: number | null = null): void {
@@ -64,9 +66,11 @@ export function fragmentTarget(root: ParentNode, hash: string): HTMLElement | nu
 
 /**
  * Finishes the navigation in progress once its page shows `title`: puts
- * the scroll where it belongs, and after a client navigation moves focus to
- * `focus` (the page's heading) and announces the title. Called once per
- * navigation; later calls do nothing.
+ * the scroll where it belongs (back where the entry was, to the fragment,
+ * or to the top), and after a client navigation moves focus to `focus`
+ * (the page's heading). Focus on a heading that says the title is
+ * announced by it, so only other targets announce the title as well.
+ * Called once per navigation; later calls do nothing.
  */
 export function settle(focus: HTMLElement | null, title: string, siteTitle: string): void {
   document.title = title === "" || title === siteTitle ? siteTitle : `${title} · ${siteTitle}`;
@@ -74,9 +78,10 @@ export function settle(focus: HTMLElement | null, title: string, siteTitle: stri
   if (current === null) return;
   pending = null;
   const target = location.hash ? fragmentTarget(document, location.hash) : null;
-  if (current.kind === "pop" && current.scrollY !== null) {
+  if (current.kind !== "push" && current.scrollY !== null) {
     window.scrollTo(0, current.scrollY);
   } else if (target) {
+    reveal(target);
     target.scrollIntoView({ block: "start" });
   } else if (current.kind !== "initial") {
     window.scrollTo(0, 0);
@@ -86,7 +91,18 @@ export function settle(focus: HTMLElement | null, title: string, siteTitle: stri
     if (!focus.hasAttribute("tabindex")) focus.tabIndex = -1;
     focus.focus({ preventScroll: true });
   }
-  announce(t("route.loaded", { title: document.title }));
+  if (!focus || (focus.textContent ?? "").trim() !== title.trim()) {
+    announce(t("route.loaded", { title: document.title }));
+  }
+}
+
+/**
+ * Follows a fragment link within the page: opens the folded callout the
+ * target is in, which the browser cannot scroll to while it is hidden.
+ */
+export function followFragment(hash: string): void {
+  const target = hash ? fragmentTarget(document, hash) : null;
+  if (target && reveal(target)) target.scrollIntoView({ block: "start" });
 }
 
 /** Says `text` through the route announcer (a polite live region). */

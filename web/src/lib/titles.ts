@@ -18,6 +18,21 @@ export function leadingTitle(root: ParentNode, title: string, h1IsTitle: boolean
   return text === normalise(title) ? (first as HTMLElement) : null;
 }
 
+/**
+ * Makes the level-one headings below `root` other than `keep` (the hidden
+ * leading title) level two, so the title block's `<h1>` is the page's only
+ * one. Attributes and content carry over.
+ */
+export function demoteHeadings(root: ParentNode, keep: Element | null): void {
+  for (const heading of root.querySelectorAll("h1")) {
+    if (heading === keep) continue;
+    const demoted = document.createElement("h2");
+    for (const { name, value } of heading.attributes) demoted.setAttribute(name, value);
+    demoted.append(...heading.childNodes);
+    heading.replaceWith(demoted);
+  }
+}
+
 /** The tags a note's frontmatter lists, without `#`, deduplicated. */
 export function frontmatterTags(frontmatter: Record<string, unknown> | null | undefined): string[] {
   const raw = frontmatter?.tags ?? frontmatter?.tag;
