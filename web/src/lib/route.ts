@@ -46,7 +46,8 @@ export function parseRoute(path: string, search = ""): Route {
       return {
         view: "hub",
         vault,
-        section: section ?? "inbox",
+        // Needs me is the hub's default page (docs/specs/hub-attention.md §7.3).
+        section: section ?? "needs-me",
         id: id.length > 0 ? decode(id) : null,
       };
     }

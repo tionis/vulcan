@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { hub, type Post } from "../lib/hub";
+  import { askBadge, hub, settledLine, type Post } from "../lib/hub";
+  import { href } from "../lib/router.svelte";
 
   let {
     post,
@@ -51,7 +52,15 @@
       {/each}
     </div>
   {/if}
+  {#if post.ask}
+    <p class="muted">
+      {askBadge(post.ask.type)} ·
+      {post.ask.state === "pending" ? `waits for ${post.ask.to}` : settledLine(post.ask)} ·
+      <a href={href({ view: "hub", vault: vaultId, section: "ask", id: post.ask.id })}>open the ask</a>
+    </p>
+  {/if}
   {#if post.answer}<p class="muted">Answered “{post.answer.choice}”.</p>{/if}
+  {#if post.answer_retracted}<p class="muted">This answer was taken back.</p>{/if}
   {#if post.resolve === true}<p class="muted">Resolved the thread.</p>{/if}
   {#if post.resolve === false}<p class="muted">Reopened the thread.</p>{/if}
 </article>

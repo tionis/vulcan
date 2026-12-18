@@ -1,5 +1,87 @@
 import { describe, expect, it } from "vitest";
-import { choosable, hubUrl, openQuestions, sendAfter, touches, type Post } from "./hub";
+import {
+  askBadge,
+  choosable,
+  hubUrl,
+  openQuestions,
+  sendAfter,
+  settledLine,
+  sortNeedsMe,
+  touches,
+  undoSeconds,
+  type Ask,
+  type Post,
+} from "./hub";
+
+const ask = (id: string, extra: Partial<Ask> = {}): Ask => ({
+  id,
+  thread: "t1",
+  thread_title: "Release",
+  position: 1,
+  state_position: 1,
+  asker: { display: "agent", grant: "agent" },
+  to: "human:eric",
+  type: "decision",
+  title: "Ship?",
+  buttons: ["Ship", "Wait"],
+  text: true,
+  deadline: "2026-12-20T10:00:00Z",
+  urgency: "normal",
+  state: "pending",
+  settled: false,
+  created_at: "2026-12-17T10:00:00Z",
+  ...extra,
+});
+
+describe("asks", () => {
+  it("sorts Needs me by deadline, then urgency, then age", () => {
+    const sorted = sortNeedsMe([
+      { ask: ask("late", { deadline: "2026-12-21T10:00:00Z" }) },
+      { ask: ask("old", { created_at: "2026-12-16T10:00:00Z" }) },
+      { ask: ask("urgent", { urgency: "urgent" }) },
+      { ask: ask("new") },
+    ]);
+    expect(sorted.map((entry) => entry.ask.id)).toEqual(["urgent", "old", "new", "late"]);
+  });
+
+  it("counts down the five seconds an answer can be taken back", () => {
+    const answered = ask("a", {
+      state: "answered",
+      answer: {
+        choice: "Ship",
+        by: { display: "eric", grant: "web@box", human: "eric" },
+        via: "web",
+        at: "2026-12-17T10:00:00Z",
+        retract_until: "2026-12-17T10:00:05Z",
+      },
+    });
+    const at = (time: string): number => Date.parse(time);
+    expect(undoSeconds(answered, at("2026-12-17T10:00:00Z"))).toBe(5);
+    expect(undoSeconds(answered, at("2026-12-17T10:00:04.5Z"))).toBe(1);
+    expect(undoSeconds(answered, at("2026-12-17T10:00:06Z"))).toBe(0);
+    expect(undoSeconds(ask("p"), at("2026-12-17T10:00:00Z"))).toBe(0);
+    expect(settledLine(answered)).toBe("✅ Ship · eric, via web");
+  });
+
+  it("reads settled asks as one line and badges each type", () => {
+    expect(settledLine(ask("w", { state: "withdrawn", reason: "session ended" }))).toBe(
+      "↩ Withdrawn: session ended",
+    );
+    expect(settledLine(ask("e", { state: "expired" }))).toBe("⌛ Expired");
+    expect(
+      settledLine(
+        ask("l", {
+          type: "permission",
+          state: "answered",
+          answer: { choice: "Allow", by: { display: "eric", grant: "web" }, at: "", retract_until: "" },
+          outcome: { outcome: "lapsed", at: "" },
+        }),
+      ),
+    ).toBe("Allow lapsed");
+    expect(askBadge("permission")).toBe("🔐 Permission");
+    expect(askBadge("ack")).toBe("☑️ Ack");
+  });
+});
 
 const post = (id: string, extra: Partial<Post> = {}): Post => ({
   id,

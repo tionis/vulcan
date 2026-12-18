@@ -15,11 +15,18 @@ describe("routes", () => {
       vault: "grimoire",
       query: "hub web",
     });
+    // Needs me is the hub's default page.
     expect(parseRoute("grimoire/hub")).toEqual({
       view: "hub",
       vault: "grimoire",
-      section: "inbox",
+      section: "needs-me",
       id: null,
+    });
+    expect(parseRoute("grimoire/hub/ask/01ASK")).toEqual({
+      view: "hub",
+      vault: "grimoire",
+      section: "ask",
+      id: "01ASK",
     });
     expect(parseRoute("grimoire/hub/threads/01ABC")).toEqual({
       view: "hub",
@@ -55,6 +62,7 @@ describe("routes", () => {
       { view: "properties", vault: "v", key: null },
       { view: "properties", vault: "v", key: "a/b c" },
       { view: "hub", vault: "v", section: "threads", id: "01X" },
+      { view: "hub", vault: "v", section: "ask", id: "01ASK" },
     ];
     for (const route of routes) {
       const [path, search] = routePath(route).split("?");

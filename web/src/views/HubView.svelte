@@ -1,8 +1,11 @@
 <script lang="ts">
+  import AskCard from "../components/AskCard.svelte";
   import PostCard from "../components/PostCard.svelte";
   import {
     choosable,
     hub,
+    sortNeedsMe,
+    type Ask,
     openQuestions,
     sendAfter,
     touches,
@@ -35,7 +38,9 @@
   const operator = $derived(
     session.me?.vaults.find((each) => each.id === vaultId)?.operator === true,
   );
+  let needsMe = $state<{ ask: Ask }[] | null>(null);
   const sections = $derived<[string, string][]>([
+    ["needs-me", needsMe === null ? "Needs me" : `Needs me (${needsMe.length})`],
     ["inbox", "Inbox"],
     ["questions", "Questions"],
     ["threads", "Threads"],
@@ -48,6 +53,7 @@
           ["webhooks", "Webhooks"],
         ] as [string, string][])
       : []),
+    ...((session.me?.vaults.length ?? 0) > 1 ? ([["all", "All vaults"]] as [string, string][]) : []),
   ]);
   const link = (name: string, thread: string | null = null): string =>
     href({ view: "hub", vault: vaultId, section: name, id: thread });
@@ -72,11 +78,39 @@
   let grants = $state<Grant[] | null>(null);
   let webhooks = $state<Webhook[] | null>(null);
   let addresses = $state<Address[]>([]);
+  let oneAsk = $state<Ask | null>(null);
+  let everywhere = $state<{ vault: string; ask: Ask }[] | null>(null);
+
+  // The tab title counts what waits (docs/specs/hub-attention.md §7.3).
+  $effect(() => {
+    if (needsMe === null) return;
+    const previous = document.title;
+    document.title = needsMe.length > 0 ? `(${needsMe.length}) Needs me · ${vaultId}` : `Hub · ${vaultId}`;
+    return () => {
+      document.title = previous;
+    };
+  });
 
   async function load(name: string, thread: string | null): Promise<void> {
     error = null;
     try {
       switch (name) {
+        case "needs-me":
+          needsMe = sortNeedsMe((await hub.asks(vaultId)).map((ask) => ({ ask })));
+          break;
+        case "ask":
+          if (thread !== null) oneAsk = await hub.ask(vaultId, thread);
+          break;
+        case "all": {
+          // Read-only: each ask is answered on its own vault's page.
+          const found: { vault: string; ask: Ask }[] = [];
+          for (const each of session.me?.vaults ?? []) {
+            const asks = await hub.asks(each.id).catch(() => [] as Ask[]);
+            found.push(...asks.map((ask) => ({ vault: each.id, ask })));
+          }
+          everywhere = sortNeedsMe(found);
+          break;
+        }
         case "inbox":
           [inbox, events] = await Promise.all([
             hub.inboxThreads(vaultId),
@@ -160,7 +194,10 @@
     if (latest === undefined || latest.position <= seen) return;
     seen = latest.position;
     const thread = section === "thread" ? id : null;
-    if (["inbox", "questions", "threads", "thread", "scheduled"].includes(section) && touches(latest, thread)) {
+    if (
+      ["needs-me", "ask", "all", "inbox", "questions", "threads", "thread", "scheduled"].includes(section) &&
+      touches(latest, thread)
+    ) {
       void load(section, id);
     }
   });
@@ -336,7 +373,41 @@
   </form>
 {/snippet}
 
-{#if section === "inbox"}
+{#if section === "needs-me"}
+  <h1>Needs me</h1>
+  {#if needsMe === null}
+    <p class="muted">Loading…</p>
+  {:else}
+    {#each needsMe as entry (entry.ask.id)}
+      <AskCard ask={entry.ask} {vaultId} changed={() => void load("needs-me", null)} />
+    {:else}
+      <p class="muted">Nothing needs you.</p>
+    {/each}
+  {/if}
+{:else if section === "ask"}
+  {#if oneAsk === null}
+    <p class="muted">Loading…</p>
+  {:else}
+    <h1>{oneAsk.title}</h1>
+    <AskCard ask={oneAsk} {vaultId} changed={() => void load("ask", id)} />
+    <p><a href={link("t", oneAsk.thread)}>Open the thread</a></p>
+  {/if}
+{:else if section === "all"}
+  <h1>Needs me (all vaults)</h1>
+  {#if everywhere === null}
+    <p class="muted">Loading…</p>
+  {:else}
+    {#each everywhere as entry (`${entry.vault}/${entry.ask.id}`)}
+      <p class="muted">
+        {entry.vault} ·
+        <a href={href({ view: "hub", vault: entry.vault, section: "ask", id: entry.ask.id })}>answer it there</a>
+      </p>
+      <AskCard ask={entry.ask} vaultId={entry.vault} readOnly />
+    {:else}
+      <p class="muted">Nothing needs you in any vault.</p>
+    {/each}
+  {/if}
+{:else if section === "inbox"}
   <h1>Inbox</h1>
   {#if inbox === null}
     <p class="muted">Loading…</p>
@@ -594,7 +665,7 @@
   {/if}
 {:else}
   <h1>Nothing here</h1>
-  <p><a href={link("inbox")}>Go to the inbox</a></p>
+  <p><a href={link("needs-me")}>Go to Needs me</a></p>
 {/if}
 
 <style>

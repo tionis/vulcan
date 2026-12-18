@@ -33,9 +33,65 @@ export interface Post {
   attachments?: Attachment[];
   /** Answers a question offers as buttons. */
   choices?: string[];
-  /** The choice this post answers with. */
+  /** The choice this post answers with (posts written before asks). */
   answer?: { post: string; choice: string };
+  /** The ask this post carries (docs/specs/hub-attention.md §4). */
+  ask?: Ask;
+  /** The ask this post answers. */
+  ask_answer?: { ask: string; choice?: string; text?: string };
+  /** An answer taken back within its five seconds. */
+  answer_retracted?: boolean;
   time: string;
+}
+
+export type AskType = "permission" | "decision" | "question" | "review" | "ack";
+
+/** An ask as the hub shows it to the reader (docs/specs/hub-attention.md §4). */
+export interface Ask {
+  id: string;
+  thread: string;
+  thread_title: string;
+  position: number;
+  state_position: number;
+  asker: Sender;
+  to: string;
+  type: AskType;
+  title: string;
+  body?: string;
+  choices?: string[];
+  /** The buttons that answer it. */
+  buttons: string[];
+  /** Whether a text answer is taken. */
+  text: boolean;
+  scope?: { action: string; target?: string; cost?: string };
+  deadline: string;
+  urgency: string;
+  notify?: string;
+  state: "pending" | "answered" | "expired" | "withdrawn";
+  settled: boolean;
+  created_at: string;
+  settled_at?: string;
+  answer?: {
+    choice?: string;
+    text?: string;
+    by: Sender;
+    via?: string;
+    at: string;
+    retract_until: string;
+  };
+  reason?: string;
+  outcome?: { outcome: string; reason?: string; at: string };
+  forwarded_from?: string[];
+  redacted?: boolean;
+  answerable?: boolean;
+  mine?: boolean;
+}
+
+/** What answering an ask returned. */
+export interface AskOutcome {
+  ask: Ask;
+  post?: Post;
+  replayed?: boolean;
 }
 
 export interface Thread {
@@ -226,6 +282,15 @@ export const hub = {
   grants: (vault: string) => call<{ grants: Grant[] }>(vault, "grants").then((list) => list.grants),
   grantAction: (vault: string, grant: string, action: "rename" | "revoke", body: unknown) =>
     call<unknown>(vault, `grants/${id(grant)}/${action}`, {}, body),
+  /** Asks waiting for the person (`needs_me`) or their own (`mine`). */
+  asks: (vault: string, filter: "needs_me" | "mine" = "needs_me") =>
+    call<{ asks: Ask[] }>(vault, "asks", { filter }).then((list) => list.asks),
+  ask: (vault: string, ask: string) => call<Ask>(vault, `asks/${id(ask)}`),
+  answerAsk: (vault: string, ask: string, answer: { choice?: string; text?: string }) =>
+    call<AskOutcome>(vault, `asks/${id(ask)}/answer`, {}, answer),
+  /** Take an answer back within its five seconds. */
+  retractAnswer: (vault: string, ask: string) =>
+    call<Ask>(vault, `asks/${id(ask)}/retract`, {}, {}),
   webhooks: (vault: string) =>
     call<{ webhooks: Webhook[] }>(vault, "webhooks").then((list) => list.webhooks),
   blobUrl: (vault: string, sha256: string) =>
@@ -262,4 +327,56 @@ export function touches(event: { type: string; data: unknown }, thread: string |
   if (thread === null) return true;
   const data = event.data as { thread?: string; post?: { thread?: string } } | null;
   return data?.thread === thread || data?.post?.thread === thread;
+}
+
+/** The badge an ask carries; posts never carry one. */
+export function askBadge(type: AskType): string {
+  switch (type) {
+    case "permission":
+      return "🔐 Permission";
+    case "decision":
+      return "🔀 Decision";
+    case "question":
+      return "❓ Question";
+    case "review":
+      return "👀 Review";
+    case "ack":
+      return "☑️ Ack";
+  }
+}
+
+const URGENCY: Record<string, number> = { urgent: 0, high: 1, normal: 2, low: 3 };
+
+/** Needs me's order: deadline, then urgency, then age (docs/specs/hub-attention.md §7.3). */
+export function sortNeedsMe<T extends { ask: Ask }>(entries: T[]): T[] {
+  return [...entries].sort(
+    (a, b) =>
+      Date.parse(a.ask.deadline) - Date.parse(b.ask.deadline) ||
+      (URGENCY[a.ask.urgency] ?? 2) - (URGENCY[b.ask.urgency] ?? 2) ||
+      Date.parse(a.ask.created_at) - Date.parse(b.ask.created_at),
+  );
+}
+
+/** Whole seconds left to take an answer back at `now` (milliseconds), 0 once it is too late. */
+export function undoSeconds(ask: Ask, now: number): number {
+  if (ask.state !== "answered" || ask.answer === undefined) return 0;
+  return Math.max(0, Math.ceil((Date.parse(ask.answer.retract_until) - now) / 1000));
+}
+
+/** The one line a settled ask reads as. */
+export function settledLine(ask: Ask): string {
+  switch (ask.state) {
+    case "answered": {
+      const what = ask.answer?.choice ?? ask.answer?.text ?? "Answered";
+      if (ask.outcome?.outcome === "lapsed") return `${what} lapsed`;
+      const by = ask.answer ? ` · ${ask.answer.by.display}${ask.answer.via ? `, via ${ask.answer.via}` : ""}` : "";
+      return `✅ ${what}${by}`;
+    }
+    case "withdrawn":
+      return ask.reason ? `↩ Withdrawn: ${ask.reason}` : "↩ Withdrawn";
+    case "expired":
+      return "⌛ Expired";
+    default:
+      return "Waiting";
+  }
 }

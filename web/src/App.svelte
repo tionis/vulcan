@@ -282,7 +282,7 @@
         <a href={href({ view: "graph", vault: vaultId })} aria-current={route.view === "graph" ? "page" : undefined}>{t("nav.graph")}</a>
         <a href={href({ view: "tags", vault: vaultId, tag: null })} aria-current={route.view === "tags" ? "page" : undefined}>{t("nav.tags")}</a>
         <a href={href({ view: "properties", vault: vaultId, key: null })} aria-current={route.view === "properties" ? "page" : undefined}>{t("nav.properties")}</a>
-        <a href={href({ view: "hub", vault: vaultId, section: "inbox", id: null })} class="hub" aria-current={inHub ? "page" : undefined}>
+        <a href={href({ view: "hub", vault: vaultId, section: "needs-me", id: null })} class="hub" aria-current={inHub ? "page" : undefined}>
           {t("nav.hub")}{@render unreadBadge()}
         </a>
       </nav>
