@@ -951,12 +951,26 @@ pub(super) fn hub_card(vault: &str, event: &FeedEvent, lead: &str, links: &AppLi
             .plain(" ")
             .italic(&neutralized(&single_line(session)));
     }
-    let title = data["thread_title"].as_str().unwrap_or_default();
+    // A task reference the user may read names the task (§7.2, S3); a
+    // hidden or unresolved one leaves the card as for any thread.
+    let task = &data["task"];
+    let linked = task["state"].as_str() == Some("linked");
+    let (word, title) = match task["title"].as_str().filter(|_| linked) {
+        Some(task_title) => ("Task: ", task_title),
+        None => (
+            "Thread: ",
+            data["thread_title"].as_str().unwrap_or_default(),
+        ),
+    };
     let title_whole = single_line(title).chars().count() <= CARD_TITLE_CHARS;
+    message.plain(&format!(" · {}", single_line(vault)));
+    if let Some(project) = task["project"].as_str().filter(|_| linked) {
+        message.plain(&format!(" · {}", single_line(project)));
+    }
     message
-        .plain(&format!(" · {}", single_line(vault)))
         .mark("bold", header)
-        .plain("\nThread: ")
+        .plain("\n")
+        .plain(word)
         .plain(&card_title(title))
         .plain("\n");
     let mut body = markdown_entities(
@@ -1179,6 +1193,38 @@ mod tests {
         let card = hub_card("grimoire", &short, "", &AppLinks::default());
         assert!(card.whole);
         assert!(card.message.text.ends_with(CHOICE_HINT));
+    }
+
+    #[test]
+    fn task_cards_name_the_task_only_when_the_reader_may_read_it() {
+        let linked = post(json!({
+            "id": "p4", "thread": "t4", "body": "Passed", "sender": {"grant": "hub-sprite"},
+            "thread_title": "Validation run",
+            "task": {"state": "linked", "slug": "blob", "title": "Blob store validation", "project": "Storage"},
+        }));
+        let card = hub_card("grimoire", &linked, "", &AppLinks::default());
+        let first = card.message.text.lines().next().unwrap().to_string();
+        assert!(first.ends_with(" · grimoire · Storage"), "{first}");
+        assert!(card
+            .message
+            .text
+            .contains("\nTask: Blob store validation\n"));
+        assert!(!card.message.text.contains("Validation run"));
+
+        let hidden = post(json!({
+            "id": "p5", "thread": "t4", "body": "Passed", "sender": {"grant": "hub-sprite"},
+            "thread_title": "Validation run", "task": {"state": "hidden"},
+        }));
+        let card = hub_card("grimoire", &hidden, "", &AppLinks::default());
+        assert!(card.message.text.contains("\nThread: Validation run\n"));
+        assert!(!card.message.text.contains("Task:"));
+        assert!(card
+            .message
+            .text
+            .lines()
+            .next()
+            .unwrap()
+            .ends_with(" · grimoire"));
     }
 
     #[test]
