@@ -9086,6 +9086,7 @@ fn print_doctor_report(
                 println!("- binding issues: {}", report.summary.bindings);
             }
 
+            print_task_identity(&report.task_identity);
             if report.summary == zero_summary() {
                 println!("No issues found.");
                 return Ok(());
@@ -10764,6 +10765,20 @@ fn print_link_section(title: &str, issues: &[DoctorLinkIssue]) {
         } else {
             println!("- {path}: {} [{}]", issue.message, issue.matches.join(", "));
         }
+    }
+}
+
+/// Task-note identity, information only: never counted as an issue.
+fn print_task_identity(identity: &vulcan_core::DoctorTaskIdentity) {
+    if !identity.without_id.is_empty() {
+        println!(
+            "- task notes without `{}` (known by filename): {}",
+            identity.id_property,
+            identity.without_id.len()
+        );
+    }
+    for (slug, paths) in &identity.duplicate_slugs {
+        println!("- task slug `{slug}` is shared by: {}", paths.join(", "));
     }
 }
 

@@ -2588,6 +2588,7 @@ default_priority = "urgent"
 enable_natural_language_input = false
 nlp_default_to_scheduled = true
 nlp_language = "fr"
+id_property = "slug"
 
 [tasknotes.field_mapping]
 due = "deadline"
@@ -2699,6 +2700,8 @@ description = "Prep"
     assert!(!loaded.config.tasknotes.enable_natural_language_input);
     assert!(loaded.config.tasknotes.nlp_default_to_scheduled);
     assert_eq!(loaded.config.tasknotes.nlp_language, "fr");
+    assert_eq!(loaded.config.tasknotes.id_property, "slug");
+    assert_eq!(TaskNotesConfig::default().id_property, "id");
     assert_eq!(loaded.config.tasknotes.nlp_triggers.len(), 1);
     assert_eq!(loaded.config.tasknotes.nlp_triggers[0].trigger, "context:");
     assert_eq!(loaded.config.tasknotes.pomodoro.work_duration, 30);
@@ -3646,10 +3649,11 @@ fn hub_reminders_default_layer_and_check_their_addresses() {
     assert_eq!(defaults.field, "owner");
     assert_eq!(defaults.catch_up_window, "24h");
     assert!(defaults.recipients.is_empty());
+    assert_eq!(load_vault_config(&paths).config.hub.project_property, None);
 
     fs::write(
         vault_root.join(".vulcan/config.toml"),
-        "[hub]\nenabled = true\n\n[hub.reminders]\nenabled = true\n\n[hub.reminders.recipients]\nagent = \"@dispatcher\"\n",
+        "[hub]\nenabled = true\nproject_property = \" project \"\n\n[hub.reminders]\nenabled = true\n\n[hub.reminders.recipients]\nagent = \"@dispatcher\"\n",
     )
     .expect("config should be written");
     fs::write(
@@ -3662,6 +3666,7 @@ fn hub_reminders_default_layer_and_check_their_addresses() {
     assert!(hub.reminders.enabled);
     assert_eq!(hub.reminders.field, "assignee");
     assert_eq!(hub.reminders.recipients["agent"], "@dispatcher");
+    assert_eq!(hub.project_property.as_deref(), Some("project"));
     assert!(hub.problems().is_empty(), "{:?}", hub.problems());
     let mut bad = hub;
     bad.reminders

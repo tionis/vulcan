@@ -1031,9 +1031,20 @@ pub fn apply_task_add_with_guard(
         }
     }
 
+    let slug = unique_task_slug(paths, &config.tasknotes.id_property, &relative_path)?;
+    frontmatter.insert(
+        YamlValue::String(config.tasknotes.id_property.clone()),
+        YamlValue::String(slug.clone()),
+    );
+
     for field in &extra_fields {
         set_tasknote_frontmatter_value(&mut frontmatter, &field.key, field.value.clone());
     }
+    let slug = frontmatter
+        .get(YamlValue::String(config.tasknotes.id_property.clone()))
+        .and_then(yaml_string)
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(slug);
     let mapped_text = |key: &str| {
         frontmatter
             .get(YamlValue::String(key.to_string()))
@@ -1109,6 +1120,7 @@ pub fn apply_task_add_with_guard(
         created: !request.dry_run,
         used_nlp,
         path: relative_path.clone(),
+        slug,
         title,
         status,
         priority,
@@ -1125,6 +1137,38 @@ pub fn apply_task_add_with_guard(
         parsed_input,
         changed_paths: vec![relative_path],
     })
+}
+
+/// The slug a new task note at `relative_path` gets: its filename stem, or
+/// with `-2`, `-3`, … appended when another task note already has it, so
+/// references stay unique (`docs/specs/hub-attention.md` §6.1).
+fn unique_task_slug(
+    paths: &VaultPaths,
+    id_property: &str,
+    relative_path: &str,
+) -> Result<String, AppError> {
+    let stem = Path::new(relative_path)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(relative_path)
+        .to_string();
+    let taken = |slug: &str| {
+        vulcan_core::tasknotes::tasknote_paths_by_slug(paths, id_property, slug)
+            .map(|found| found.iter().any(|path| path != relative_path))
+            .map_err(AppError::operation)
+    };
+    if !taken(&stem)? {
+        return Ok(stem);
+    }
+    for suffix in 2..1000 {
+        let candidate = format!("{stem}-{suffix}");
+        if !taken(&candidate)? {
+            return Ok(candidate);
+        }
+    }
+    Err(AppError::operation(format!(
+        "no free task slug for {relative_path}"
+    )))
 }
 
 pub fn apply_task_create(

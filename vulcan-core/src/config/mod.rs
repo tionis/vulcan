@@ -35,11 +35,12 @@ use defaults::{
     default_in_progress_task_statuses, default_js_runtime_default_timeout_seconds,
     default_js_runtime_memory_limit_mb, default_js_runtime_scripts_folder,
     default_js_runtime_stack_limit_kb, default_non_task_statuses,
-    default_tasknotes_auto_archive_delay, default_tasknotes_nlp_language,
-    default_tasknotes_nlp_triggers, default_tasknotes_pomodoro_long_break,
-    default_tasknotes_pomodoro_long_break_interval, default_tasknotes_pomodoro_short_break,
-    default_tasknotes_pomodoro_work_duration, default_tasknotes_priorities,
-    default_tasknotes_statuses, default_todo_task_statuses, default_true,
+    default_tasknotes_auto_archive_delay, default_tasknotes_id_property,
+    default_tasknotes_nlp_language, default_tasknotes_nlp_triggers,
+    default_tasknotes_pomodoro_long_break, default_tasknotes_pomodoro_long_break_interval,
+    default_tasknotes_pomodoro_short_break, default_tasknotes_pomodoro_work_duration,
+    default_tasknotes_priorities, default_tasknotes_statuses, default_todo_task_statuses,
+    default_true,
 };
 
 pub use importers::{
@@ -1795,6 +1796,11 @@ pub struct TaskNotesConfig {
     pub task_creation_defaults: TaskNotesTaskCreationDefaults,
     #[serde(default)]
     pub saved_views: Vec<TaskNotesSavedViewConfig>,
+    /// The property holding a task note's slug, its identity in hub task
+    /// references (`docs/specs/hub-attention.md` §6.1); a note without it is
+    /// known by its filename stem.
+    #[serde(default = "default_tasknotes_id_property")]
+    pub id_property: String,
 }
 
 impl Default for TaskNotesConfig {
@@ -1821,6 +1827,7 @@ impl Default for TaskNotesConfig {
             pomodoro: TaskNotesPomodoroConfig::default(),
             task_creation_defaults: TaskNotesTaskCreationDefaults::default(),
             saved_views: Vec::new(),
+            id_property: default_tasknotes_id_property(),
         }
     }
 }
@@ -4307,6 +4314,9 @@ fn apply_partial_hub_config(hub: &mut HubConfig, overrides: PartialHubConfig) {
     if let Some(remote) = overrides.remote {
         hub.remote = Some(remote);
     }
+    if let Some(property) = overrides.project_property {
+        hub.project_property = normalize_optional_text(Some(property));
+    }
     if let Some(webhooks) = overrides.webhooks {
         hub.webhooks = webhooks;
     }
@@ -6554,6 +6564,9 @@ fn apply_vulcan_overrides(config: &mut VaultConfig, overrides: PartialVulcanConf
         }
         if let Some(saved_views) = tasknotes.saved_views {
             config.tasknotes.saved_views = saved_views;
+        }
+        if let Some(id_property) = normalize_optional_text(tasknotes.id_property) {
+            config.tasknotes.id_property = id_property;
         }
     }
 

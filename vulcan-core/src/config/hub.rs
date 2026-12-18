@@ -58,6 +58,11 @@ pub struct HubConfig {
     /// Task reminders delivered to agents as hub posts.
     #[serde(default)]
     pub reminders: HubRemindersConfig,
+    /// The task-note property naming a task's project, shown with task
+    /// references and on Work (`docs/specs/hub-attention.md` §6.2): opaque
+    /// text, or a wikilink shown by its alias or target name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_property: Option<String>,
 }
 
 /// A role: who holds it (`human:<name>` or `grant:<name>`) and what it is

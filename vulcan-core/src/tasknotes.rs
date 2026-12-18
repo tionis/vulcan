@@ -1517,6 +1517,148 @@ pub fn tasknote_paths_by_title(
         .collect())
 }
 
+/// The longest task slug a reference may name.
+pub const MAX_TASK_SLUG_CHARS: usize = 120;
+
+/// Whether `slug` may name a task note in a reference: one line of at most
+/// [`MAX_TASK_SLUG_CHARS`] characters, without control characters, path
+/// separators or surrounding whitespace.
+#[must_use]
+pub fn valid_task_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.trim() == slug
+        && slug.chars().count() <= MAX_TASK_SLUG_CHARS
+        && !slug
+            .chars()
+            .any(|character| character.is_control() || matches!(character, '/' | '\\'))
+        && !matches!(slug, "." | "..")
+}
+
+/// A task note's slug (`docs/specs/hub-attention.md` §6.1): the text of
+/// `id_property` in its frontmatter when that is a non-empty string or
+/// number, else its filename stem.
+#[must_use]
+pub fn tasknote_slug(path: &str, frontmatter: &Value, id_property: &str) -> String {
+    frontmatter
+        .get(id_property)
+        .and_then(slug_value)
+        .unwrap_or_else(|| {
+            std::path::Path::new(path)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or(path)
+                .to_string()
+        })
+}
+
+fn slug_value(value: &Value) -> Option<String> {
+    let text = match value {
+        Value::String(text) => text.trim().to_string(),
+        Value::Number(number) => number.to_string(),
+        _ => return None,
+    };
+    (!text.is_empty()).then_some(text)
+}
+
+/// The `TaskNotes` task notes whose slug is `slug`, by path: those whose
+/// `id_property` holds it, else those whose filename stem is it and that
+/// have no `id_property` of their own. More than one is an ambiguous
+/// reference; none is a note not (yet) in the index.
+///
+/// # Errors
+///
+/// When the cache cannot be read.
+pub fn tasknote_paths_by_slug(
+    paths: &crate::paths::VaultPaths,
+    id_property: &str,
+    slug: &str,
+) -> Result<Vec<String>, rusqlite::Error> {
+    if !paths.cache_db().exists() {
+        return Ok(Vec::new());
+    }
+    let connection = crate::open_cache_connection(paths)?;
+    let by_property = connection
+        .prepare(
+            "SELECT documents.path FROM tasknotes_tasks
+             JOIN documents ON documents.id = tasknotes_tasks.document_id
+             JOIN property_values ON property_values.document_id = documents.id
+             WHERE property_values.key = ?1 AND property_values.origin = 'frontmatter'
+               AND (TRIM(property_values.value_text) = ?2
+                    OR (property_values.value_text IS NULL
+                        AND CASE WHEN property_values.value_number
+                                      = CAST(property_values.value_number AS INTEGER)
+                                 THEN CAST(CAST(property_values.value_number AS INTEGER) AS TEXT)
+                                 ELSE CAST(property_values.value_number AS TEXT) END = ?2))
+             ORDER BY documents.path",
+        )?
+        .query_map([id_property, slug], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if !by_property.is_empty() {
+        return Ok(by_property);
+    }
+    let by_stem = connection
+        .prepare(
+            "SELECT documents.path FROM tasknotes_tasks
+             JOIN documents ON documents.id = tasknotes_tasks.document_id
+             WHERE documents.filename = ?2
+               AND NOT EXISTS (
+                   SELECT 1 FROM property_values
+                   WHERE property_values.document_id = documents.id
+                     AND property_values.key = ?1
+                     AND property_values.origin = 'frontmatter'
+                     AND (property_values.value_text IS NOT NULL
+                          AND TRIM(property_values.value_text) != ''
+                          OR property_values.value_number IS NOT NULL))
+             ORDER BY documents.path",
+        )?
+        .query_map([id_property, slug], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(by_stem)
+}
+
+/// Every indexed `TaskNotes` task note with its slug, by path.
+///
+/// # Errors
+///
+/// When the cache cannot be read.
+pub fn tasknote_slugs(
+    paths: &crate::paths::VaultPaths,
+    id_property: &str,
+) -> Result<Vec<(String, String)>, rusqlite::Error> {
+    if !paths.cache_db().exists() {
+        return Ok(Vec::new());
+    }
+    let connection = crate::open_cache_connection(paths)?;
+    let rows = connection
+        .prepare(
+            "SELECT documents.path, documents.filename,
+                    (SELECT COALESCE(NULLIF(TRIM(value_text), ''),
+                                     CASE WHEN value_number = CAST(value_number AS INTEGER)
+                                          THEN CAST(CAST(value_number AS INTEGER) AS TEXT)
+                                          ELSE CAST(value_number AS TEXT) END)
+                     FROM property_values
+                     WHERE property_values.document_id = documents.id
+                       AND property_values.key = ?1
+                       AND property_values.origin = 'frontmatter'
+                     LIMIT 1)
+             FROM tasknotes_tasks
+             JOIN documents ON documents.id = tasknotes_tasks.document_id
+             ORDER BY documents.path",
+        )?
+        .query_map([id_property], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows
+        .into_iter()
+        .map(|(path, stem, id)| (path, id.unwrap_or(stem)))
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
 

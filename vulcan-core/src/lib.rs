@@ -222,7 +222,7 @@ pub use decomposition::{
 pub use doctor::{
     doctor_fix, doctor_vault, documents_with_diagnostics, DoctorAudienceIssue, DoctorByteRange,
     DoctorDiagnosticIssue, DoctorError, DoctorFixAction, DoctorFixReport, DoctorLinkIssue,
-    DoctorReport, DoctorSummary,
+    DoctorReport, DoctorSummary, DoctorTaskIdentity,
 };
 pub use dql::{
     evaluate_dql, evaluate_dql_with_filter, evaluate_dql_with_guard, evaluate_parsed_dql,

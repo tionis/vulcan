@@ -670,6 +670,9 @@ TaskNotes folders, statuses, NLP, pomodoro, and saved views.
 - `tasknotes.filename_format` — type: `string`; target: `shared|local|device`; default: `title`
   TaskNotes task storage, metadata mapping, automation defaults, and saved view settings.
   Example: `vulcan config set tasknotes.filename_format <value>`
+- `tasknotes.id_property` — type: `string`; target: `shared|local|device`; default: `id`
+  TaskNotes task storage, metadata mapping, automation defaults, and saved view settings.
+  Example: `vulcan config set tasknotes.id_property <value>`
 - `tasknotes.identification_method` — type: `string`; target: `shared|local|device`; default: `tag`
   TaskNotes task storage, metadata mapping, automation defaults, and saved view settings.
   Example: `vulcan config set tasknotes.identification_method <value>`

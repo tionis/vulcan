@@ -129,6 +129,10 @@ pub(super) fn default_tasknotes_pomodoro_long_break_interval() -> usize {
     4
 }
 
+pub(super) fn default_tasknotes_id_property() -> String {
+    "id".to_string()
+}
+
 pub(super) fn default_tasknotes_nlp_language() -> String {
     "en".to_string()
 }

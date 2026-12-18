@@ -5046,3 +5046,82 @@ fn task_add_takes_a_file_name_and_a_body() {
         );
     }
 }
+
+fn add_request(text: &str) -> TaskAddRequest {
+    TaskAddRequest {
+        text: text.to_string(),
+        no_nlp: true,
+        status: None,
+        priority: None,
+        due: None,
+        scheduled: None,
+        contexts: Vec::new(),
+        projects: Vec::new(),
+        tags: Vec::new(),
+        template: None,
+        reminders: Vec::new(),
+        blocked_by: Vec::new(),
+        fields: Vec::new(),
+        file: None,
+        body: None,
+        dry_run: false,
+    }
+}
+
+#[test]
+fn task_add_writes_a_unique_slug_that_references_resolve() {
+    let temp_dir = tempdir().expect("temp dir");
+    let paths = VaultPaths::new(temp_dir.path());
+    initialize_vulcan_dir(&paths).expect("init should succeed");
+    // An archived task already known as `Ship it` by its stem.
+    fs::create_dir_all(temp_dir.path().join("TaskNotes/Archive")).expect("archive");
+    fs::write(
+        temp_dir.path().join("TaskNotes/Archive/Ship it.md"),
+        "---\ntitle: Old ship\nstatus: done\ntags: [task]\n---\n",
+    )
+    .expect("old task");
+    fs::create_dir_all(temp_dir.path().join("Projects")).expect("projects");
+    fs::write(
+        temp_dir.path().join("Projects/Numbered.md"),
+        "---\ntitle: Numbered\nstatus: open\ntags: [task]\nid: 42\n---\n",
+    )
+    .expect("numbered task");
+    scan_vault_with_progress(&paths, ScanMode::Full, |_| {}).expect("scan");
+
+    let report = apply_task_add(&paths, &add_request("Ship it")).expect("add");
+    assert_eq!(report.path, "TaskNotes/Tasks/Ship it.md");
+    assert_eq!(report.slug, "Ship it-2");
+    let rendered = fs::read_to_string(temp_dir.path().join(&report.path)).expect("task");
+    assert!(rendered.contains("id: Ship it-2"), "{rendered}");
+
+    scan_vault_with_progress(&paths, ScanMode::Incremental, |_| {}).expect("rescan");
+    let by_slug = |slug: &str| {
+        vulcan_core::tasknotes::tasknote_paths_by_slug(&paths, "id", slug).expect("resolve")
+    };
+    assert_eq!(by_slug("Ship it-2"), vec!["TaskNotes/Tasks/Ship it.md"]);
+    // The stem of a note with its own id no longer names it.
+    assert_eq!(by_slug("Ship it"), vec!["TaskNotes/Archive/Ship it.md"]);
+    assert_eq!(by_slug("42"), vec!["Projects/Numbered.md"]);
+    assert!(by_slug("Numbered").is_empty());
+    assert!(by_slug("nothing").is_empty());
+
+    let doctor = vulcan_core::doctor_vault(&paths).expect("doctor");
+    assert_eq!(
+        doctor.task_identity.without_id,
+        vec!["TaskNotes/Archive/Ship it.md".to_string()]
+    );
+    assert!(doctor.task_identity.duplicate_slugs.is_empty());
+}
+
+#[test]
+fn task_slugs_are_one_line_without_separators() {
+    use vulcan_core::tasknotes::valid_task_slug;
+    assert!(valid_task_slug("blob-store-validation"));
+    assert!(valid_task_slug("Ship it-2"));
+    assert!(!valid_task_slug(""));
+    assert!(!valid_task_slug(" padded"));
+    assert!(!valid_task_slug("a/b"));
+    assert!(!valid_task_slug("a\nb"));
+    assert!(!valid_task_slug(".."));
+    assert!(!valid_task_slug(&"x".repeat(121)));
+}

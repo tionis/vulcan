@@ -100,6 +100,32 @@ pub struct DoctorReport {
     /// Filled by the application layer, which owns the connectors.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub bindings: Vec<DoctorDiagnosticIssue>,
+    /// Information, never an issue: task notes known only by their
+    /// filename stem, and slugs more than one task note shares
+    /// (`docs/specs/hub-attention.md` §6.1). Doctor never writes the slug.
+    #[serde(default, skip_serializing_if = "DoctorTaskIdentity::is_empty")]
+    pub task_identity: DoctorTaskIdentity,
+}
+
+/// What `vulcan doctor` reports about task-note identity: information only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct DoctorTaskIdentity {
+    /// The property slugs are read from (`[tasknotes] id_property`).
+    pub id_property: String,
+    /// Task notes without that property, known by their filename stem.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub without_id: Vec<String>,
+    /// Slugs shared by several task notes, with their paths: references to
+    /// them are ambiguous and refused.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub duplicate_slugs: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+impl DoctorTaskIdentity {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.without_id.is_empty() && self.duplicate_slugs.is_empty()
+    }
 }
 
 /// One note a profile's publication rules would refuse.
@@ -248,7 +274,8 @@ pub fn doctor_vault(paths: &VaultPaths) -> Result<DoctorReport, DoctorError> {
     .with_sync_conflict_copies(&on_disk_paths)
     .with_plugin_settings(paths)
     .with_config_diagnostics(paths)
-    .with_site_diagnostics(paths);
+    .with_site_diagnostics(paths)
+    .with_task_identity(paths, &connection)?;
     fill_issue_lines(paths, &mut report);
     Ok(report)
 }
@@ -459,6 +486,49 @@ impl DoctorReport {
         self
     }
 
+    fn with_task_identity(
+        mut self,
+        paths: &VaultPaths,
+        connection: &Connection,
+    ) -> Result<Self, DoctorError> {
+        let id_property = crate::config::load_vault_config(paths)
+            .config
+            .tasknotes
+            .id_property;
+        let mut statement = connection.prepare(
+            "SELECT documents.path,
+                    EXISTS (SELECT 1 FROM property_values
+                            WHERE property_values.document_id = documents.id
+                              AND property_values.key = ?1
+                              AND property_values.origin = 'frontmatter'
+                              AND (TRIM(property_values.value_text) != ''
+                                   OR property_values.value_number IS NOT NULL))
+             FROM tasknotes_tasks
+             JOIN documents ON documents.id = tasknotes_tasks.document_id
+             ORDER BY documents.path",
+        )?;
+        self.task_identity.without_id = statement
+            .query_map([&id_property], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+            })?
+            .filter_map(|row| match row {
+                Ok((path, false)) => Some(Ok(path)),
+                Ok(_) => None,
+                Err(error) => Some(Err(error)),
+            })
+            .collect::<Result<_, _>>()?;
+        let mut by_slug = std::collections::BTreeMap::<String, Vec<String>>::new();
+        for (path, slug) in crate::tasknotes::tasknote_slugs(paths, &id_property)? {
+            by_slug.entry(slug).or_default().push(path);
+        }
+        by_slug.retain(|_, paths| paths.len() > 1);
+        self.task_identity.duplicate_slugs = by_slug;
+        if !self.task_identity.is_empty() {
+            self.task_identity.id_property = id_property;
+        }
+        Ok(self)
+    }
+
     fn with_sync_conflict_copies<'a>(
         mut self,
         on_disk: impl IntoIterator<Item = &'a String>,
@@ -568,6 +638,7 @@ impl DoctorReport {
             config: Vec::new(),
             audience: Vec::new(),
             bindings: Vec::new(),
+            task_identity: DoctorTaskIdentity::default(),
         }
     }
 }

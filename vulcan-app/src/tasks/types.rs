@@ -105,6 +105,9 @@ pub struct TaskAddReport {
     pub created: bool,
     pub used_nlp: bool,
     pub path: String,
+    /// The task's slug, written to `[tasknotes] id_property`: its identity
+    /// in hub task references.
+    pub slug: String,
     pub title: String,
     pub status: String,
     pub priority: String,

@@ -55,6 +55,7 @@ pub(super) struct PartialHubConfig {
     pub(super) remote: Option<HubRemoteConfig>,
     pub(super) webhooks: Option<HubWebhooksConfig>,
     pub(super) reminders: Option<PartialHubRemindersConfig>,
+    pub(super) project_property: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -487,6 +488,7 @@ pub(super) struct PartialTaskNotesConfig {
     pub(super) pomodoro: Option<TaskNotesPomodoroConfig>,
     pub(super) task_creation_defaults: Option<TaskNotesTaskCreationDefaults>,
     pub(super) saved_views: Option<Vec<TaskNotesSavedViewConfig>>,
+    pub(super) id_property: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
