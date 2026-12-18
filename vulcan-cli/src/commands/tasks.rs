@@ -71,6 +71,9 @@ pub(crate) fn handle_tasks_command(
     }
 
     match command {
+        TasksCommand::Log { .. } | TasksCommand::Thread { .. } => {
+            crate::commands::task_hub::run(cli, paths, &guard, command)
+        }
         TasksCommand::Add {
             text,
             no_nlp,
@@ -1805,7 +1808,8 @@ fn should_process_tasknotes_auto_archive(command: &TasksCommand) -> bool {
         | TasksCommand::Archive { dry_run, .. }
         | TasksCommand::Convert { dry_run, .. }
         | TasksCommand::Create { dry_run, .. }
-        | TasksCommand::Reschedule { dry_run, .. } => !*dry_run,
+        | TasksCommand::Reschedule { dry_run, .. }
+        | TasksCommand::Log { dry_run, .. } => !*dry_run,
         TasksCommand::Reminder { command } => match command {
             TasksReminderCommand::Add { dry_run, .. }
             | TasksReminderCommand::Remove { dry_run, .. } => !*dry_run,
@@ -1834,7 +1838,8 @@ fn should_process_tasknotes_auto_archive(command: &TasksCommand) -> bool {
         | TasksCommand::Reminders { .. }
         | TasksCommand::ExportIcs { .. }
         | TasksCommand::Due { .. }
-        | TasksCommand::View { .. } => true,
+        | TasksCommand::View { .. }
+        | TasksCommand::Thread { .. } => true,
     }
 }
 
@@ -1845,7 +1850,9 @@ fn auto_archive_excluded_task(command: &TasksCommand) -> Option<&str> {
         | TasksCommand::Archive { task, .. }
         | TasksCommand::Set { task, .. }
         | TasksCommand::Complete { task, .. }
-        | TasksCommand::Reschedule { task, .. } => Some(task.as_str()),
+        | TasksCommand::Reschedule { task, .. }
+        | TasksCommand::Log { task, .. }
+        | TasksCommand::Thread { task, .. } => Some(task.as_str()),
         TasksCommand::Reminder { command } => match command {
             TasksReminderCommand::Add { task, .. } | TasksReminderCommand::Remove { task, .. } => {
                 Some(task.as_str())

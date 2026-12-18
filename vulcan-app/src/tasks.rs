@@ -1268,6 +1268,111 @@ pub fn apply_task_create_with_guard(
     })
 }
 
+/// The heading `tasks log` writes under.
+pub const TASK_LOG_HEADING: &str = "## Log";
+
+/// Appends a dated line to the `## Log` section of the task note with slug
+/// `request.task` (`docs/specs/hub-attention.md` §6.2), adding the heading
+/// when the note has none, through the normal task write path. A slug no
+/// readable task note has is not found, whether or not an unreadable one
+/// has it; a slug several readable notes share is refused.
+pub fn apply_task_log_with_guard(
+    paths: &VaultPaths,
+    request: &TaskLogRequest,
+    guard: Option<&ProfilePermissionGuard>,
+) -> Result<TaskLogReport, AppError> {
+    preflight_task_mutation_guard(paths, guard)?;
+    let profile = task_mutation_profile(paths, guard)?;
+    let access = TaskLogAccess {
+        may_read: &|path| guard.is_none_or(|guard| guard.check_read_path(path).is_ok()),
+        check_write: &|path| {
+            guard.map_or(Ok(()), |guard| {
+                guard.check_write_path(path).map_err(AppError::operation)
+            })
+        },
+        guard,
+        profile,
+    };
+    task_log(paths, request, &access)
+}
+
+/// Who writes a task log line: the reads and writes they may make, and the
+/// guard and profile the write goes through when they have one.
+pub(crate) struct TaskLogAccess<'a> {
+    pub may_read: &'a dyn Fn(&str) -> bool,
+    pub check_write: &'a dyn Fn(&str) -> Result<(), AppError>,
+    pub guard: Option<&'a ProfilePermissionGuard>,
+    pub profile: Option<&'a str>,
+}
+
+pub(crate) fn task_log(
+    paths: &VaultPaths,
+    request: &TaskLogRequest,
+    access: &TaskLogAccess<'_>,
+) -> Result<TaskLogReport, AppError> {
+    let text = request
+        .text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if text.is_empty() {
+        return Err(AppError::operation("the log text cannot be empty"));
+    }
+    let config = load_vault_config(paths).config;
+    let slug = request.task.trim();
+    let mut matches =
+        vulcan_core::tasknotes::tasknote_paths_by_slug(paths, &config.tasknotes.id_property, slug)
+            .map_err(AppError::operation)?;
+    matches.retain(|path| (access.may_read)(path));
+    let relative_path = match matches.as_slice() {
+        [path] => path.clone(),
+        [] => {
+            return Err(AppError::operation_with_code(
+                "not_found",
+                format!("no task note with slug `{slug}`"),
+            ))
+        }
+        several => {
+            return Err(AppError::operation(format!(
+                "task slug `{slug}` is ambiguous: {}",
+                several.join(", ")
+            )))
+        }
+    };
+    (access.check_write)(&relative_path)?;
+    let existing = read_task_source(paths, &relative_path).map_err(AppError::operation)?;
+    let line = format!("- {}: {text}", jiff::Zoned::now().strftime("%Y-%m-%d"));
+    let insertion = crate::notes::insert_entry_under_heading(&existing, TASK_LOG_HEADING, &line);
+    let routed = route_task_note_write(
+        paths,
+        &relative_path,
+        Some(&existing),
+        Some(&insertion.updated),
+        MdbaseWriteOperation::Update,
+        request.dry_run,
+        access.guard,
+    )?;
+    if !request.dry_run && !routed {
+        write_ordinary_note_if_unchanged_with_profile(
+            paths,
+            &relative_path,
+            Some(&existing),
+            &insertion.updated,
+            "task log",
+            access.profile,
+        )?;
+    }
+    Ok(TaskLogReport {
+        action: "log".to_string(),
+        dry_run: request.dry_run,
+        task: slug.to_string(),
+        path: relative_path.clone(),
+        line,
+        line_number: insertion.line_number,
+        changed_paths: vec![relative_path],
+    })
+}
+
 pub fn apply_task_convert(
     paths: &VaultPaths,
     request: &TaskConvertRequest,

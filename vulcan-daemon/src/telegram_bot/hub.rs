@@ -150,13 +150,8 @@ impl Bot<'_> {
             .posts
             .into_iter()
             .find(|post| post.position == position)?;
-        let mut data = serde_json::to_value(vulcan_app::hub::InboxItem {
-            post,
-            thread_title: page.thread.title.clone(),
-            topic: page.thread.topic.clone(),
-            thread_state: page.thread.state.clone(),
-        })
-        .ok()?;
+        let mut data =
+            serde_json::to_value(vulcan_app::hub::InboxItem::of_thread(post, &page.thread)).ok()?;
         data["for_you"] = serde_json::Value::Bool(true);
         Some((
             FeedEvent {

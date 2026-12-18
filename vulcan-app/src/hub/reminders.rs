@@ -43,6 +43,7 @@ pub fn reminder_caller() -> HubCaller {
         human: None,
         access: vulcan_core::HubGrant::from_config(&HubPermissionConfig::post_all()),
         read_paths: None,
+        read_profiles: Vec::new(),
     }
 }
 

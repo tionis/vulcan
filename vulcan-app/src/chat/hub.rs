@@ -394,6 +394,8 @@ mod tests {
             created_at: String::new(),
             updated_at: String::new(),
             last_position: 9,
+            task: None,
+            task_slug: None,
         };
         let threads = InboxThreads {
             threads: vec![InboxThread {

@@ -45850,3 +45850,122 @@ fn hub_commands_and_stdio_hub_tools_use_a_remote_hub_that_stamps_the_sender() {
     assert_eq!(posts.as_array().unwrap().len(), 2, "{posts}");
     drop(mcp);
 }
+
+#[test]
+fn hub_task_references_logs_and_threads_through_the_cli_and_mcp() {
+    let temporary = TempDir::new().expect("temp dir should be created");
+    let root = temporary.path();
+    fs::create_dir_all(root.join(".vulcan")).unwrap();
+    fs::write(
+        root.join(".vulcan/config.toml"),
+        "[hub]\nenabled = true\n\n[hub.topics.coordination]\ndescription = \"Between agents.\"\n\n[hub.humans.eric]\n",
+    )
+    .unwrap();
+    let json = |arguments: &[&str]| -> Value {
+        let output = Command::cargo_bin("vulcan")
+            .unwrap()
+            .env("VULCAN_DEVICE_NAME", "testbox")
+            .args(["--root", root.to_str().unwrap(), "--output", "json"])
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+
+    let added = json(&["tasks", "add", "Ship it", "--no-nlp"]);
+    assert_eq!(added["slug"], "Ship it", "{added}");
+    let posted = json(&[
+        "hub",
+        "post",
+        "--to",
+        "topic:coordination",
+        "--task",
+        "Ship it",
+        "Shipping today",
+    ]);
+    assert_eq!(posted["thread"]["task"]["state"], "linked", "{posted}");
+    let thread = posted["thread"]["id"].as_str().unwrap().to_string();
+    // `task` is an alias of `tasks`.
+    let opened = json(&["task", "thread", "Ship it"]);
+    assert_eq!(
+        opened["threads"][0]["thread"]["id"],
+        thread.as_str(),
+        "{opened}"
+    );
+    assert_eq!(opened["open"]["posts"][0]["body"], "Shipping today");
+    let logged = json(&["tasks", "log", "Ship it", "Released", "--post"]);
+    assert_eq!(logged["path"], "TaskNotes/Tasks/Ship it.md", "{logged}");
+    assert_eq!(logged["post"]["thread"]["id"], thread.as_str(), "{logged}");
+    let note = fs::read_to_string(root.join("TaskNotes/Tasks/Ship it.md")).unwrap();
+    assert!(note.contains("## Log\n- "), "{note}");
+    assert!(note.contains(": Released"), "{note}");
+    let unknown = Command::cargo_bin("vulcan")
+        .unwrap()
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "tasks",
+            "log",
+            "nope",
+            "x",
+        ])
+        .output()
+        .unwrap();
+    assert!(!unknown.status.success());
+
+    let mut mcp =
+        McpSession::start_with_env(root, &[], FIXED_NOW, &[("VULCAN_DEVICE_NAME", "testbox")]);
+    mcp.send(serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "probe", "version": "1"}}
+    }));
+    let call = |mcp: &mut McpSession, id: u64, name: &str, arguments: Value| -> Value {
+        let reply = mcp.send(serde_json::json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}
+        }));
+        let result = reply.last().unwrap()["result"].clone();
+        assert_eq!(result["isError"], false, "{name}: {result}");
+        result["structuredContent"].clone()
+    };
+    let logged = call(
+        &mut mcp,
+        2,
+        "task_log",
+        serde_json::json!({"task": "Ship it", "text": "Tagged v1", "post": true}),
+    );
+    assert_eq!(logged["post"]["thread"]["id"], thread.as_str(), "{logged}");
+    let listed = call(
+        &mut mcp,
+        3,
+        "thread",
+        serde_json::json!({"task": "Ship it"}),
+    );
+    assert_eq!(
+        listed["threads"][0]["thread"]["id"],
+        thread.as_str(),
+        "{listed}"
+    );
+    let fresh = call(
+        &mut mcp,
+        4,
+        "post",
+        serde_json::json!({"to": "topic:coordination", "body": "Needs a task"}),
+    );
+    let fresh_id = fresh["thread"]["id"].as_str().unwrap().to_string();
+    let created = call(
+        &mut mcp,
+        5,
+        "task_create",
+        serde_json::json!({"text": "Follow up", "no_nlp": true, "from_thread": fresh_id, "no_commit": true}),
+    );
+    assert_eq!(created["slug"], "Follow up", "{created}");
+    assert_eq!(created["thread"]["task"]["state"], "linked", "{created}");
+    assert_eq!(created["thread"]["task"]["title"], "Follow up", "{created}");
+    drop(mcp);
+}

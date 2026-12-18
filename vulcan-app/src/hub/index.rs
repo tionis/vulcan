@@ -16,7 +16,7 @@ use super::record::{
 use super::store::HubStreamStore;
 use super::HubError;
 
-pub(crate) const SCHEMA_VERSION: i64 = 10;
+pub(crate) const SCHEMA_VERSION: i64 = 11;
 const CATCH_UP_BATCH: usize = 500;
 /// A session's read position is forgotten after this long without a move.
 pub const SESSION_POSITION_RETENTION: jiff::SignedDuration =
@@ -35,9 +35,12 @@ CREATE TABLE IF NOT EXISTS threads (
     last_seq INTEGER NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    posts INTEGER NOT NULL DEFAULT 0
+    posts INTEGER NOT NULL DEFAULT 0,
+    task TEXT,
+    task_set_at TEXT
 );
 CREATE INDEX IF NOT EXISTS threads_topic ON threads (topic, state, last_seq);
+CREATE INDEX IF NOT EXISTS threads_task ON threads (task, last_seq);
 CREATE TABLE IF NOT EXISTS participants (
     thread TEXT NOT NULL,
     address TEXT NOT NULL,
@@ -196,6 +199,8 @@ pub struct IndexedThread {
     pub updated_at: String,
     pub posts: u64,
     pub participants: Vec<String>,
+    /// The task note's slug, and when the reference was set.
+    pub task: Option<(String, String)>,
 }
 
 pub struct HubIndex {
@@ -501,21 +506,7 @@ fn fold(transaction: &Transaction<'_>, sequence: u64, record: &HubRecord) -> Res
             fold_subscription(transaction, sequence, record, &subscription)
         }
         Some(HubEvent::SubscriptionRemoved(removed)) => {
-            for table in ["subscription_terms", "event_matches"] {
-                transaction
-                    .execute(
-                        &format!("DELETE FROM {table} WHERE subscription = ?1"),
-                        [&removed.id],
-                    )
-                    .map_err(sql)?;
-            }
-            transaction
-                .execute(
-                    "DELETE FROM subscriptions WHERE id = ?1 AND owner = ?2",
-                    params![removed.id, removed.owner],
-                )
-                .map_err(sql)?;
-            Ok(())
+            fold_subscription_removed(transaction, &removed.id, &removed.owner)
         }
         Some(HubEvent::WikiChanged(changed)) => {
             fold_wiki_changed(transaction, sequence, record, &changed)
@@ -560,9 +551,33 @@ fn fold(transaction: &Transaction<'_>, sequence: u64, record: &HubRecord) -> Res
         Some(HubEvent::AskLease(lease)) => {
             super::asks::fold_lease(transaction, &record.time, &lease)
         }
+        Some(HubEvent::ThreadTaskSet(data)) => fold_thread_task(transaction, record, &data),
         // Folded by `note_format` before this match.
         Some(HubEvent::Format(_)) | None => Ok(()),
     }
+}
+
+/// Drops a subscription its owner removed, with its terms and matches.
+fn fold_subscription_removed(
+    transaction: &Transaction<'_>,
+    id: &str,
+    owner: &str,
+) -> Result<(), HubError> {
+    for table in ["subscription_terms", "event_matches"] {
+        transaction
+            .execute(
+                &format!("DELETE FROM {table} WHERE subscription = ?1"),
+                [id],
+            )
+            .map_err(sql)?;
+    }
+    transaction
+        .execute(
+            "DELETE FROM subscriptions WHERE id = ?1 AND owner = ?2",
+            params![id, owner],
+        )
+        .map_err(sql)?;
+    Ok(())
 }
 
 /// Marks a grant revoked and drops its read positions.
@@ -865,15 +880,20 @@ fn fold_post(
         transaction
             .execute(
                 "INSERT OR IGNORE INTO threads
-                    (id, topic, title, started_for, state, created_seq, last_seq, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, 'open', ?5, ?5, ?6, ?6)",
+                    (id, topic, title, started_for, state, created_seq, last_seq, created_at,
+                     updated_at, task, task_set_at)
+                 VALUES (?1, ?2, ?3, ?4, 'open', ?5, ?5, ?6, ?6, ?7, CASE WHEN ?7 IS NULL THEN NULL ELSE ?6 END)",
                 params![
                     post.thread,
                     start.topic,
                     start.title,
                     start.to.to_string(),
                     sequence,
-                    record.time
+                    record.time,
+                    start
+                        .task
+                        .as_deref()
+                        .filter(|slug| vulcan_core::tasknotes::valid_task_slug(slug))
                 ],
             )
             .map_err(sql)?;
@@ -1024,7 +1044,60 @@ pub(super) fn thread_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Index
         updated_at: row.get("updated_at")?,
         posts: row.get("posts")?,
         participants: Vec::new(),
+        task: match (
+            row.get::<_, Option<String>>("task")?,
+            row.get::<_, Option<String>>("task_set_at")?,
+        ) {
+            (Some(slug), at) => Some((slug, at.unwrap_or_default())),
+            (None, _) => None,
+        },
     })
+}
+
+/// Folds a `thread.task_set` record: applied when its writer took part in
+/// the thread (the writer checks starters, participants and operators;
+/// operators are named `operator:human:<name>`), or for the migration's
+/// `hub` when the thread has no reference yet.
+fn fold_thread_task(
+    transaction: &Transaction<'_>,
+    record: &HubRecord,
+    data: &super::tasks::ThreadTaskSetData,
+) -> Result<(), HubError> {
+    if let Some(slug) = &data.task {
+        if !vulcan_core::tasknotes::valid_task_slug(slug) {
+            return Ok(());
+        }
+    }
+    let allowed: bool = if data.by == "hub" {
+        transaction
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM threads WHERE id = ?1 AND task IS NULL)",
+                [&data.thread],
+                |row| row.get(0),
+            )
+            .map_err(sql)?
+    } else if data.by.starts_with("operator:human:") {
+        true
+    } else {
+        transaction
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM participants WHERE thread = ?1 AND address = ?2)",
+                params![data.thread, data.by],
+                |row| row.get(0),
+            )
+            .map_err(sql)?
+    };
+    if !allowed {
+        return Ok(());
+    }
+    transaction
+        .execute(
+            "UPDATE threads SET task = ?2, task_set_at = CASE WHEN ?2 IS NULL THEN NULL ELSE ?3 END
+             WHERE id = ?1",
+            params![data.thread, data.task, record.time],
+        )
+        .map_err(sql)?;
+    Ok(())
 }
 
 #[allow(clippy::needless_pass_by_value)] // shaped for `map_err(sql)`

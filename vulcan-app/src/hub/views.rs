@@ -172,7 +172,7 @@ impl Hub {
         };
         let mut threads = Vec::with_capacity(listed.len());
         for (thread_id, count, last_seq, question_seq) in listed {
-            let thread = Self::thread_view(&connection, &thread_id)?;
+            let thread = self.shown_thread(&connection, caller, &thread_id, now)?;
             let last = post_at(&connection, last_seq)?;
             let question = match question_seq {
                 Some(seq) if !answered_since(&connection, caller, &thread_id, seq)? => {
@@ -236,8 +236,10 @@ impl Hub {
         // Redacted and held back as `thread` shows them.
         let mut posts: Vec<PostView> = posts.into_iter().map(PostView::from).collect();
         self.present(&connection, caller, &mut posts, now)?;
+        let mut thread = super::thread_view(thread);
+        self.show_tasks(caller, std::iter::once(&mut thread), now);
         Ok(ThreadTail {
-            thread: super::thread_view(thread),
+            thread,
             posts,
             earlier,
         })

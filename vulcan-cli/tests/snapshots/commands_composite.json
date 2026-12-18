@@ -2485,6 +2485,247 @@
             "subcommands": []
           },
           {
+            "about": "Append a dated line to a task note's ## Log section",
+            "name": "log",
+            "options": [
+              {
+                "help": "Task slug: its id property, else its file name",
+                "id": "task",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "TASK"
+                ]
+              },
+              {
+                "help": "What to log",
+                "id": "text",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "TEXT"
+                ]
+              },
+              {
+                "help": "Also post the line to the newest hub thread referencing the task",
+                "id": "post",
+                "long": "post",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "POST"
+                ]
+              },
+              {
+                "help": "Act as this person, declared in `[hub.humans]`, instead of as `cli@<device>`",
+                "id": "as_human",
+                "long": "as-human",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "Act as this session of `cli@<device>`",
+                "id": "session",
+                "long": "session",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "LABEL"
+                ]
+              },
+              {
+                "help": "Use the hub on a Vulcan MCP listener: its endpoint URL (HTTPS, or HTTP to loopback). The listener stamps the sender from the token. Default: [hub.remote] in config.local.toml",
+                "id": "remote",
+                "long": "remote",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "URL"
+                ]
+              },
+              {
+                "help": "Environment variable holding the bearer token for --remote",
+                "id": "token_env",
+                "long": "token-env",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "VAR"
+                ]
+              },
+              {
+                "help": "Vault on a named --remote",
+                "id": "remote_vault",
+                "long": "remote-vault",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "Use this device's hub even when [hub.remote] is set",
+                "id": "local",
+                "long": "local",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "LOCAL"
+                ]
+              },
+              {
+                "help": "Report the planned change without writing the task",
+                "id": "dry_run",
+                "long": "dry-run",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "DRY_RUN"
+                ]
+              },
+              {
+                "help": "Skip auto-commit even when enabled in config",
+                "id": "no_commit",
+                "long": "no-commit",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NO_COMMIT"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "List the hub threads that reference a task and open the newest",
+            "name": "thread",
+            "options": [
+              {
+                "help": "Task slug: its id property, else its file name",
+                "id": "task",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "TASK"
+                ]
+              },
+              {
+                "help": "List the threads without opening the newest",
+                "id": "list",
+                "long": "list",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "LIST"
+                ]
+              },
+              {
+                "help": "Act as this person, declared in `[hub.humans]`, instead of as `cli@<device>`",
+                "id": "as_human",
+                "long": "as-human",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "Act as this session of `cli@<device>`",
+                "id": "session",
+                "long": "session",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "LABEL"
+                ]
+              },
+              {
+                "help": "Use the hub on a Vulcan MCP listener: its endpoint URL (HTTPS, or HTTP to loopback). The listener stamps the sender from the token. Default: [hub.remote] in config.local.toml",
+                "id": "remote",
+                "long": "remote",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "URL"
+                ]
+              },
+              {
+                "help": "Environment variable holding the bearer token for --remote",
+                "id": "token_env",
+                "long": "token-env",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "VAR"
+                ]
+              },
+              {
+                "help": "Vault on a named --remote",
+                "id": "remote_vault",
+                "long": "remote-vault",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "Use this device's hub even when [hub.remote] is set",
+                "id": "local",
+                "long": "local",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "LOCAL"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
             "about": "Evaluate a Tasks plugin query string",
             "name": "query",
             "options": [
@@ -17165,6 +17406,17 @@
                 "short": null,
                 "value_names": [
                   "TIME|DURATION"
+                ]
+              },
+              {
+                "help": "The task note the thread is about, by slug (its id property, else its file name)",
+                "id": "task",
+                "long": "task",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "SLUG"
                 ]
               },
               {

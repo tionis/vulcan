@@ -23,6 +23,7 @@ pub mod remote;
 pub mod scheduled;
 pub mod store;
 pub mod subscriptions;
+pub mod tasks;
 pub mod views;
 pub mod webhooks;
 
@@ -56,6 +57,7 @@ pub use store::{HubStreamStore, LocalLogStore};
 pub use subscriptions::{
     record_vault_changes, InboxEvent, SubscribeRequest, SubscriptionList, SubscriptionView,
 };
+pub use tasks::{TaskRefState, TaskRefView, TaskThread, TaskThreads, TaskWork};
 pub use views::{AddressView, HubSummary, InboxThread, InboxThreads, ThreadTail};
 
 use index::{post_from_row, sql, thread_from_row};
@@ -220,6 +222,11 @@ pub struct HubCaller {
     /// The vault paths the connection may read, which bounds path
     /// subscriptions and the changes they show; `None` reads everything.
     pub read_paths: Option<vulcan_core::PathPermission>,
+    /// The permission profiles that bound what the caller may read in the
+    /// vault, each of which must admit a note (path and tag rules, policy
+    /// hooks): task references show a note only to callers they all admit.
+    /// Empty: `read_paths` alone decides.
+    pub read_profiles: Vec<vulcan_core::PermissionProfile>,
 }
 
 impl HubCaller {
@@ -274,6 +281,7 @@ impl HubCaller {
             });
         }
         caller.read_paths = read;
+        caller.read_profiles = limits.iter().map(|profile| (*profile).clone()).collect();
         Ok(caller)
     }
 
@@ -303,6 +311,7 @@ impl HubCaller {
                 ask_permission: true,
             },
             read_paths: None,
+            read_profiles: Vec::new(),
         }
     }
 
@@ -449,6 +458,10 @@ pub struct PostRequest {
     /// due. At most 30 days ahead.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub not_before: Option<String>,
+    /// The slug of the task note the thread is about (§6.2): set on a new
+    /// thread, or on the replied-to thread when it names another.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -554,6 +567,14 @@ pub struct ThreadView {
     pub created_at: String,
     pub updated_at: String,
     pub last_position: u64,
+    /// The task note the thread is about, as far as the reader may read
+    /// it (§3.2, §6.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<TaskRefView>,
+    /// The stored slug and when it was set, never shown: [`Hub`] reads
+    /// resolve it into `task` for their caller.
+    #[serde(skip)]
+    pub(crate) task_slug: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -576,6 +597,27 @@ pub struct InboxItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topic: Option<String>,
     pub thread_state: String,
+    /// The thread's task note, as far as the reader may read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<TaskRefView>,
+    #[serde(skip)]
+    pub(crate) task_slug: Option<(String, String)>,
+}
+
+impl InboxItem {
+    /// `post` as an inbox item of `thread`, as the thread was read (its
+    /// task reference already resolved for that reader).
+    #[must_use]
+    pub fn of_thread(post: PostView, thread: &ThreadView) -> Self {
+        Self {
+            post,
+            thread_title: thread.title.clone(),
+            topic: thread.topic.clone(),
+            thread_state: thread.state.clone(),
+            task: thread.task.clone(),
+            task_slug: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -644,6 +686,9 @@ pub struct Hub {
     store: Arc<dyn HubStreamStore>,
     index: HubIndex,
     blobs: Option<Arc<dyn BlobStore>>,
+    /// The vault, whose index task references resolve against; without
+    /// it every reference shows as "a task note".
+    vault: Option<VaultPaths>,
 }
 
 impl Hub {
@@ -673,7 +718,15 @@ impl Hub {
             store,
             HubIndex::at(directory.join("index.sqlite")),
         )
-        .with_blobs(Arc::new(LocalBlobStore::at(directory.join("blobs")))))
+        .with_blobs(Arc::new(LocalBlobStore::at(directory.join("blobs"))))
+        .with_vault(paths))
+    }
+
+    /// The same hub resolving task references in the vault at `paths`.
+    #[must_use]
+    pub fn with_vault(mut self, paths: &VaultPaths) -> Self {
+        self.vault = Some(paths.clone());
+        self
     }
 
     /// The same hub with files kept in `blobs`.
@@ -691,6 +744,7 @@ impl Hub {
             store,
             index,
             blobs: None,
+            vault: None,
         }
     }
 
@@ -740,7 +794,8 @@ impl Hub {
         now: jiff::Timestamp,
         host: bool,
     ) -> Result<Connection, HubError> {
-        let due = Self::due_ask_records(&connection, now, host)?;
+        let mut due = Self::due_ask_records(&connection, now, host)?;
+        due.extend(self.task_migration_records(&connection, now)?);
         let migrated_through: u64 = connection
             .query_row("SELECT IFNULL(MAX(seq), 0) FROM posts", [], |row| {
                 row.get(0)
@@ -918,6 +973,7 @@ impl Hub {
                 let records: Vec<HubRecord> = serde_json::from_str(&records)
                     .map_err(|error| HubError::Index(error.to_string()))?;
                 let mut outcome = Self::scheduled_outcome(&connection, &records)?;
+                self.show_tasks(caller, std::iter::once(&mut outcome.thread), now);
                 outcome.replayed = true;
                 return Ok(outcome);
             }
@@ -933,7 +989,8 @@ impl Hub {
             record.time = format_time(due);
         }
         let connection = self.connection(now)?;
-        let outcome = Self::scheduled_outcome(&connection, &records)?;
+        let mut outcome = Self::scheduled_outcome(&connection, &records)?;
+        self.show_tasks(caller, std::iter::once(&mut outcome.thread), now);
         drop(connection);
         let scheduled = HubRecord::new(
             TYPE_POST_SCHEDULED,
@@ -974,6 +1031,8 @@ impl Hub {
                 created_at: record.time.clone(),
                 updated_at: record.time.clone(),
                 last_position: 0,
+                task: start.task.as_ref().map(|_| TaskRefView::hidden()),
+                task_slug: start.task.clone().map(|slug| (slug, record.time.clone())),
             },
             None => Self::thread_view(connection, &data.thread)?,
         };
@@ -1098,7 +1157,7 @@ impl Hub {
                 self.append(&records, now)?;
                 let connection = self.connection(now)?;
                 let post = post_by_id(&connection, &post_id)?;
-                let thread = Self::thread_view(&connection, &thread_id)?;
+                let thread = self.shown_thread(&connection, caller, &thread_id, now)?;
                 let mut posts = vec![PostView::from(post)];
                 self.present(&connection, caller, &mut posts, now)?;
                 Ok(PostOutcome {
@@ -1135,7 +1194,7 @@ impl Hub {
                 let connection = self.connection(now)?;
                 let post = post_by_id(&connection, answer_post)?;
                 return Ok(PostOutcome {
-                    thread: Self::thread_view(&connection, &post.thread)?,
+                    thread: self.shown_thread(&connection, caller, &post.thread, now)?,
                     post: post.into(),
                     replayed: true,
                     not_before: None,
@@ -1156,7 +1215,7 @@ impl Hub {
             .ok_or_else(|| HubError::Internal("an answer without its post".to_string()))?;
         let connection = self.connection(now)?;
         Ok(PostOutcome {
-            thread: Self::thread_view(&connection, &post.thread)?,
+            thread: self.shown_thread(&connection, caller, &post.thread, now)?,
             post,
             replayed: outcome.replayed,
             not_before: None,
@@ -1340,7 +1399,7 @@ impl Hub {
                     )));
                 }
                 let post = post_by_id(&connection, &post_id)?;
-                let thread = Self::thread_view(&connection, &post.thread)?;
+                let thread = self.shown_thread(&connection, caller, &post.thread, now)?;
                 return Ok(PreparedPost::Replay(Box::new(PostOutcome {
                     post: post.into(),
                     thread,
@@ -1365,6 +1424,12 @@ impl Hub {
             ));
         }
 
+        let task = request
+            .task
+            .as_deref()
+            .map(|slug| self.check_task_reference(caller, slug))
+            .transpose()?;
+        let mut retask: Option<String> = None;
         let mut participants = caller.own_participants();
         let mut thread_to: Option<Address> = request.to.clone();
         let mut thread_title: Option<String> = None;
@@ -1388,6 +1453,7 @@ impl Hub {
                         topic,
                         title: truncate_chars(&title, MAX_TITLE_CHARS),
                         to: to.clone(),
+                        task: task.clone(),
                     }),
                     reaches_human,
                 )
@@ -1414,6 +1480,9 @@ impl Hub {
                     .any(|address| address.starts_with("role:") || address.starts_with("human:"));
                 thread_to = thread.started_for.parse().ok();
                 thread_title = Some(thread.title.clone());
+                retask = task
+                    .clone()
+                    .filter(|slug| thread.task.as_ref().map(|(current, _)| current) != Some(slug));
                 (thread.id, None, reaches_human)
             }
             _ => {
@@ -1492,6 +1561,10 @@ impl Hub {
         let record = HubRecord::new(TYPE_POST_CREATED, Some(thread_id.clone()), &data, now)?;
         let post_id = record.id.clone();
         records.push(record);
+        if let Some(slug) = retask {
+            // After the post, which makes its sender a participant.
+            records.push(self.task_set_record(caller, &thread_id, Some(slug), now)?);
+        }
         Ok(PreparedPost::New {
             records,
             post_id,
@@ -1672,20 +1745,14 @@ impl Hub {
         ));
         let mut statement = connection
             .prepare(&format!(
-                "SELECT p.*, t.title AS thread_title, t.topic AS thread_topic, t.state AS thread_state
+                "SELECT p.*, t.title AS thread_title, t.topic AS thread_topic, t.state AS thread_state,
+                        t.task AS thread_task, t.task_set_at AS thread_task_at
                  FROM posts p JOIN threads t ON t.id = p.thread
                  WHERE {filter} ORDER BY p.seq LIMIT ?"
             ))
             .map_err(sql)?;
         let mut items = statement
-            .query_map(params_from_iter(values.iter()), |row| {
-                Ok(InboxItem {
-                    post: post_from_row(row)?.into(),
-                    thread_title: row.get("thread_title")?,
-                    topic: row.get("thread_topic")?,
-                    thread_state: row.get("thread_state")?,
-                })
-            })
+            .query_map(params_from_iter(values.iter()), inbox_item_from_row)
             .map_err(sql)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(sql)?;
@@ -1696,6 +1763,7 @@ impl Hub {
         let mut events: Vec<InboxEvent> = all_events.into_iter().take(limit + 1).collect();
         settled.truncate(limit + 1);
         self.present_items(&connection, caller, &mut items, now)?;
+        self.show_item_tasks(caller, &mut items, now);
         // The first `limit` of posts, events and settled asks together, by
         // position.
         let mut positions: Vec<u64> = items
@@ -1832,8 +1900,10 @@ impl Hub {
             .flatten();
         let mut posts: Vec<PostView> = posts.into_iter().map(PostView::from).collect();
         self.present(&connection, caller, &mut posts, now)?;
+        let mut thread = thread_view(thread);
+        self.show_tasks(caller, std::iter::once(&mut thread), now);
         Ok(ThreadPage {
-            thread: thread_view(thread),
+            thread,
             posts,
             next_after,
             has_more,
@@ -1902,13 +1972,14 @@ impl Hub {
         let next_before = has_more
             .then(|| threads.last().map(|thread| thread.last_seq))
             .flatten();
-        let threads = threads
+        let mut threads = threads
             .into_iter()
             .map(|mut thread| {
                 thread.participants = participants(&connection, &thread.id)?;
                 Ok(thread_view(thread))
             })
             .collect::<Result<Vec<_>, HubError>>()?;
+        self.show_tasks(caller, threads.iter_mut(), now);
         Ok(ThreadList {
             threads,
             next_before,
@@ -2443,6 +2514,27 @@ impl Hub {
     }
 }
 
+/// An inbox or feed item from a row of posts joined with their threads.
+pub(crate) fn inbox_item_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<InboxItem> {
+    let task: Option<String> = row.get("thread_task")?;
+    Ok(InboxItem {
+        post: post_from_row(row)?.into(),
+        thread_title: row.get("thread_title")?,
+        topic: row.get("thread_topic")?,
+        thread_state: row.get("thread_state")?,
+        task: task.as_ref().map(|_| TaskRefView::hidden()),
+        task_slug: task.map(|slug| {
+            (
+                slug,
+                row.get::<_, Option<String>>("thread_task_at")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default(),
+            )
+        }),
+    })
+}
+
 /// The stream position at which a settled ask reached its state.
 fn ask_position(ask: &AskView) -> u64 {
     ask.state_position
@@ -2460,6 +2552,8 @@ fn thread_view(thread: IndexedThread) -> ThreadView {
         created_at: thread.created_at,
         updated_at: thread.updated_at,
         last_position: thread.last_seq,
+        task: thread.task.as_ref().map(|_| TaskRefView::hidden()),
+        task_slug: thread.task,
     }
 }
 

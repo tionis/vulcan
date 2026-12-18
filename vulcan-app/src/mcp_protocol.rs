@@ -58,8 +58,8 @@ const INSTRUCTION_FAMILIES: &[(&[&str], &str)] = &[
         "Read or write non-Markdown files with file_get and file_put.",
     ),
     (
-        &["task_query", "task_create", "task_set", "task_complete", "task_reschedule"],
-        "Tasks: task_query lists them (Tasks query source or filters); task_create, task_set (TaskNotes fields, custom ones included), task_complete, task_reschedule, and the reminder tools change them.",
+        &["task_query", "task_create", "task_set", "task_complete", "task_reschedule", "task_log"],
+        "Tasks: task_query lists them (Tasks query source or filters); task_create, task_set (TaskNotes fields, custom ones included), task_complete, task_reschedule, and the reminder tools change them; task_log appends a dated line to a task's `## Log`.",
     ),
     (
         &["graph_communities", "link_suggestions"],
@@ -650,6 +650,11 @@ pub struct McpTaskCreateArgs {
     pub body: Option<String>,
     #[serde(default)]
     pub no_nlp: bool,
+    /// A hub thread the new task note becomes the task of.
+    #[serde(default)]
+    pub from_thread: Option<String>,
+    #[serde(default)]
+    pub session: Option<String>,
     #[serde(default)]
     pub dry_run: bool,
     #[serde(default)]
@@ -694,6 +699,21 @@ pub struct McpTaskCompleteArgs {
 pub struct McpTaskRescheduleArgs {
     pub task: String,
     pub due: String,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub no_commit: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpTaskLogArgs {
+    pub task: String,
+    pub text: String,
+    #[serde(default)]
+    pub post: bool,
+    #[serde(default)]
+    pub session: Option<String>,
     #[serde(default)]
     pub dry_run: bool,
     #[serde(default)]

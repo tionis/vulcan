@@ -42,6 +42,9 @@ pub const TYPE_ASK_OUTCOME: &str = "dev.tionis.vulcan.hub.ask.outcome.v1";
 pub const TYPE_ASK_ATTACHED: &str = "dev.tionis.vulcan.hub.ask.attached.v1";
 /// A channel shim's lease on its pending asks (§4.1 rule 7).
 pub const TYPE_ASK_LEASE: &str = "dev.tionis.vulcan.hub.ask.lease.v1";
+/// A thread's task reference set or cleared after it started (§6.2).
+/// Readers before task references skip it and show the thread without one.
+pub const TYPE_THREAD_TASK_SET: &str = "dev.tionis.vulcan.hub.thread.task_set.v1";
 /// The hub stream format this version writes and reads. A stream whose
 /// `hub.format` record names a higher `min_reader` is refused, not served
 /// with records skipped.
@@ -159,6 +162,9 @@ impl HubRecord {
             TYPE_ASK_LEASE => HubEvent::AskLease(
                 serde_json::from_value(self.data.clone()).map_err(|_| parse("ask lease"))?,
             ),
+            TYPE_THREAD_TASK_SET => HubEvent::ThreadTaskSet(
+                serde_json::from_value(self.data.clone()).map_err(|_| parse("thread task"))?,
+            ),
             _ => return Ok(None),
         }))
     }
@@ -189,6 +195,7 @@ pub enum HubEvent {
     AskTransition(super::asks::AskTransitionData),
     AskAttached(super::asks::AskAttachedData),
     AskLease(super::asks::AskLeaseData),
+    ThreadTaskSet(super::tasks::ThreadTaskSetData),
 }
 
 /// Whether a record needs readers of [`ASKS_FORMAT`]: asks, their
@@ -311,6 +318,10 @@ pub struct ThreadStart {
     pub title: String,
     /// The address the thread was started for.
     pub to: Address,
+    /// The slug of the task note the thread is about (§6.2). Readers before
+    /// task references ignore it and show the thread without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

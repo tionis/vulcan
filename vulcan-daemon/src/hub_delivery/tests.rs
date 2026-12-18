@@ -245,6 +245,7 @@ fn an_agent_s_webhook_is_rung_with_a_signed_doorbell_and_no_content() {
         human: None,
         access: vulcan_core::HubGrant::from_config(&vulcan_core::HubPermissionConfig::post_all()),
         read_paths: None,
+        read_profiles: Vec::new(),
     };
     let now = jiff::Timestamp::now();
     let started = hub
@@ -417,6 +418,7 @@ fn the_worker_posts_due_reminders_of_tasks_for_agents() {
         human: None,
         access: vulcan_core::HubGrant::from_config(&vulcan_core::HubPermissionConfig::post_all()),
         read_paths: None,
+        read_profiles: Vec::new(),
     };
     let deadline = Instant::now() + Duration::from_secs(10);
     // The worker writes the stream concurrently, so a read can fail

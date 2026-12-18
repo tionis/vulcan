@@ -16,6 +16,7 @@
       "task_set",
       "task_complete",
       "task_reschedule",
+      "task_log",
       "task_reminder_add",
       "note_create",
       "note_append",
@@ -45,6 +46,7 @@
       "task_set",
       "task_complete",
       "task_reschedule",
+      "task_log",
       "task_reminder_add",
       "task_reminder_remove",
       "note_create",
@@ -930,6 +932,10 @@
             "description": "File name for the new task note in the tasks folder, such as `phoenix-check` (`.md` is added), instead of one made from the title by `tasknotes.filename_format`. No folders or `..`; an existing file is refused (tasknote only).",
             "type": "string"
           },
+          "from_thread": {
+            "description": "A hub thread id: the new task note becomes that thread's task (tasknote only). You must be the thread's starter or a participant.",
+            "type": "string"
+          },
           "kind": {
             "description": "`tasknote` makes a TaskNotes note; `inline` adds a checkbox line to `note` or the inbox. Default: `tasknote` when a TaskNotes-only argument is given or `tasks.default_source` is `tasknotes`, else `inline`.",
             "enum": [
@@ -964,6 +970,10 @@
           },
           "scheduled": {
             "description": "TaskNotes scheduled date (tasknote only).",
+            "type": "string"
+          },
+          "session": {
+            "description": "Your hub session label, with `from_thread`.",
             "type": "string"
           },
           "status": {
@@ -1117,6 +1127,51 @@
       },
       "name": "task_reschedule",
       "title": "Reschedule Task"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Append a dated line to a TaskNotes task's `## Log` section (made when missing), naming the task by its slug (its `id` property, else its file name). With `post: true` the line is also posted to the newest hub thread that references the task. Use it to record progress or a decision on the task itself.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "dry_run": {
+            "description": "Preview without writing.",
+            "type": "boolean"
+          },
+          "no_commit": {
+            "description": "Suppress auto-commit for this mutation.",
+            "type": "boolean"
+          },
+          "post": {
+            "description": "Also post the line to the newest hub thread referencing the task.",
+            "type": "boolean"
+          },
+          "session": {
+            "description": "Your hub session label, for the post.",
+            "type": "string"
+          },
+          "task": {
+            "description": "The task's slug: its `id` property, else its file name.",
+            "type": "string"
+          },
+          "text": {
+            "description": "What to log, one line; the date is added.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task",
+          "text"
+        ],
+        "type": "object"
+      },
+      "name": "task_log",
+      "title": "Log to Task"
     },
     {
       "annotations": {
@@ -2691,6 +2746,7 @@
       "task_set",
       "task_complete",
       "task_reschedule",
+      "task_log",
       "task_reminder_add",
       "task_reminder_remove",
       "note_create",

@@ -318,6 +318,33 @@ impl RemoteHub {
         self.get(&format!("asks/{}", escape(id)), &[], session)
     }
 
+    /// The threads that reference task `slug`, with their asks.
+    pub fn task_threads(
+        &self,
+        session: Option<&str>,
+        slug: &str,
+    ) -> Result<super::TaskThreads, HubError> {
+        self.get(&format!("tasks/{}/threads", escape(slug)), &[], session)
+    }
+
+    /// Sets or clears a thread's task reference.
+    pub fn set_thread_task(
+        &self,
+        session: Option<&str>,
+        thread: &str,
+        task: Option<&str>,
+    ) -> Result<super::ThreadView, HubError> {
+        let value: serde_json::Value = self.send(
+            "POST",
+            &format!("threads/{}/task", escape(thread)),
+            &[],
+            session,
+            Body::Json(serde_json::json!({ "task": task })),
+        )?;
+        serde_json::from_value(value["thread"].clone())
+            .map_err(|error| HubError::Internal(error.to_string()))
+    }
+
     /// Answers an ask.
     pub fn answer_ask(
         &self,

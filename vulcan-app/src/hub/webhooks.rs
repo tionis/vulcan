@@ -239,6 +239,7 @@ impl Hub {
                     human: None,
                     access: webhook.caller.access,
                     read_paths: webhook.caller.read_paths,
+                    read_profiles: Vec::new(),
                 },
                 id: webhook.id,
                 owner: webhook.owner,

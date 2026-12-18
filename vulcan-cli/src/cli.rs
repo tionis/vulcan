@@ -6571,6 +6571,12 @@ pub enum HubCommand {
         not_before: Option<String>,
         #[arg(
             long,
+            value_name = "SLUG",
+            help = "The task note the thread is about, by slug (its id property, else its file name)"
+        )]
+        task: Option<String>,
+        #[arg(
+            long,
             conflicts_with = "body",
             help = "Read the body from this file (`-` for standard input)"
         )]
@@ -7656,6 +7662,37 @@ pub enum TasksCommand {
         dry_run: bool,
         #[arg(long, help = "Skip auto-commit even when enabled in config")]
         no_commit: bool,
+    },
+    #[command(about = "Append a dated line to a task note's ## Log section")]
+    Log {
+        #[arg(help = "Task slug: its id property, else its file name")]
+        task: String,
+        #[arg(help = "What to log")]
+        text: String,
+        #[arg(
+            long,
+            help = "Also post the line to the newest hub thread referencing the task"
+        )]
+        post: bool,
+        #[command(flatten)]
+        actor: HubActorArgs,
+        #[command(flatten)]
+        target: HubRemoteArgs,
+        #[arg(long, help = "Report the planned change without writing the task")]
+        dry_run: bool,
+        #[arg(long, help = "Skip auto-commit even when enabled in config")]
+        no_commit: bool,
+    },
+    #[command(about = "List the hub threads that reference a task and open the newest")]
+    Thread {
+        #[arg(help = "Task slug: its id property, else its file name")]
+        task: String,
+        #[arg(long, help = "List the threads without opening the newest")]
+        list: bool,
+        #[command(flatten)]
+        actor: HubActorArgs,
+        #[command(flatten)]
+        target: HubRemoteArgs,
     },
     #[command(about = "Evaluate a Tasks plugin query string")]
     Query {
@@ -9616,6 +9653,7 @@ pub enum Command {
         about = "Evaluate and list Tasks plugin queries against indexed tasks",
         after_help = TASKS_COMMAND_AFTER_HELP
     )]
+    #[command(alias = "task")]
     Tasks {
         #[command(subcommand)]
         command: TasksCommand,

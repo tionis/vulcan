@@ -85,6 +85,7 @@ fn agent(key: &str, name: &str, permission: &HubPermissionConfig) -> HubCaller {
         human: None,
         access: HubGrant::from_config(permission),
         read_paths: None,
+        read_profiles: Vec::new(),
     }
 }
 
@@ -1152,6 +1153,12 @@ fn records_match_their_published_schemas() {
         (crate::hub::record::TYPE_ASK_FORWARDED, transition()),
         (crate::hub::record::TYPE_ASK_OUTCOME, transition()),
         (
+            crate::hub::record::TYPE_THREAD_TASK_SET,
+            validator(include_str!(
+                "../../../docs/specs/agent-hub-schemas/hub.thread.task_set.v1.json"
+            )),
+        ),
+        (
             crate::hub::record::TYPE_ASK_LEASE,
             validator(include_str!(
                 "../../../docs/specs/agent-hub-schemas/hub.ask.lease.v1.json"
@@ -1169,8 +1176,10 @@ fn records_match_their_published_schemas() {
     let hub = &fixture.hub;
     let mut alice = writer("01A", "alice@host");
     alice.session = Some("gandalf-ec".to_string());
-    let started = hub
-        .post(&alice, &post("@owner", "Ship it?"), now())
+    let mut asked = post("@owner", "Ship it?");
+    asked.task = Some("ship-it".to_string());
+    let started = hub.post(&alice, &asked, now()).unwrap();
+    hub.set_thread_task(&alice, &started.thread.id, None, now())
         .unwrap();
     let mut answer = reply(&started.thread.id, "Yes");
     answer.resolve = Some(true);
@@ -1240,7 +1249,7 @@ fn records_match_their_published_schemas() {
             }
         }
     }
-    assert_eq!(seen.len(), 22, "{seen:?}");
+    assert_eq!(seen.len(), 23, "{seen:?}");
 
     let logged = crate::request_log::RequestRecord {
         id: "01X".to_string(),

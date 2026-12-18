@@ -438,6 +438,7 @@ fn run_post(
         choices,
         idempotency_key,
         not_before,
+        task,
         file,
         dry_run,
         body,
@@ -487,6 +488,7 @@ fn run_post(
         choices: choices.clone(),
         idempotency_key: idempotency_key.clone(),
         not_before: not_before.clone(),
+        task: task.clone(),
         ..PostRequest::default()
     };
     if *dry_run {
@@ -693,6 +695,7 @@ pub(crate) fn caller(
         read_paths: Some(vulcan_core::PathPermission::from_config(
             &selection.profile.read,
         )),
+        read_profiles: vec![selection.profile.clone()],
     })
 }
 
@@ -803,7 +806,7 @@ fn print_choices(post: &vulcan_app::hub::PostView) {
     }
 }
 
-fn print_thread_line(thread: &ThreadView) {
+pub(crate) fn print_thread_line(thread: &ThreadView) {
     println!(
         "{} {} [{}] \"{}\" ({} posts, last at {})",
         thread.id,
@@ -813,9 +816,12 @@ fn print_thread_line(thread: &ThreadView) {
         thread.posts,
         thread.updated_at
     );
+    if let Some(task) = &thread.task {
+        println!("  Task: {}", task.label());
+    }
 }
 
-fn print_thread(page: &ThreadPage) {
+pub(crate) fn print_thread(page: &ThreadPage) {
     print_thread_line(&page.thread);
     for post in &page.posts {
         let ask = if post.expects_reply {

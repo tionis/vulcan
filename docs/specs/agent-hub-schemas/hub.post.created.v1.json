@@ -35,6 +35,12 @@
           "type": "string",
           "description": "`topic:<name>`, `@<role>`, `human:<name>`, `grant:<name>` or `session:<label>/<grant>`.",
           "pattern": "^(topic:|@|human:|grant:|session:[^/]+/).+"
+        },
+        "task": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Slug of the task note the thread is about (`docs/specs/hub-attention.md` §6.2): the note's id property, else its file name. Readers that predate task references ignore it."
         }
       }
     },

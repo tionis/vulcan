@@ -136,6 +136,13 @@ pub fn handle_hub_api(
             )
             .map(|threads| to_value(&threads)),
         ("GET", "summary") => hub.summary(caller, now).map(|summary| to_value(&summary)),
+        (_, task_path)
+            if task_path == "work"
+                || task_path.starts_with("tasks/")
+                || (task_path.starts_with("threads/") && task_path.ends_with("/task")) =>
+        {
+            return tasks_api(&hub, caller, request.method, task_path, request.body, now);
+        }
         ("GET", tail) if tail.starts_with("threads/") && tail.ends_with("/tail") => hub
             .thread_tail(
                 caller,
@@ -252,6 +259,91 @@ pub fn handle_hub_api(
         Ok(body) => HubApiResponse::ok(body),
         Err(error) => HubApiResponse::from_hub(&error),
     }
+}
+
+/// `GET work`, `GET tasks/<slug>/threads`, `POST tasks/<slug>/log` and
+/// `POST threads/<id>/task` (`docs/specs/hub-attention.md` §6.2, §9.2).
+fn tasks_api(
+    hub: &Hub,
+    caller: &HubCaller,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    now: jiff::Timestamp,
+) -> HubApiResponse {
+    let segment = |prefix: &str, suffix: &str| {
+        path.strip_prefix(prefix)
+            .and_then(|rest| rest.strip_suffix(suffix))
+            .filter(|middle| !middle.is_empty() && !middle.contains('/'))
+            .map(|middle| {
+                url::form_urlencoded::parse(format!("x={middle}").as_bytes())
+                    .next()
+                    .map_or_else(String::new, |(_, value)| value.into_owned())
+            })
+    };
+    let result = match (method, path) {
+        ("GET", "work") => hub
+            .work_summary(caller, now)
+            .map(|tasks| json!({ "tasks": tasks })),
+        ("GET", _) if segment("tasks/", "/threads").is_some() => {
+            let slug = segment("tasks/", "/threads").unwrap_or_default();
+            hub.task_threads(caller, &slug, now)
+                .map(|threads| to_value(&threads))
+        }
+        ("POST", _) if segment("tasks/", "/log").is_some() => {
+            let slug = segment("tasks/", "/log").unwrap_or_default();
+            match parse::<TaskLogBody>(body) {
+                Ok(body) => hub
+                    .task_log(
+                        caller,
+                        &crate::tasks::TaskLogRequest {
+                            task: slug,
+                            text: body.text,
+                            dry_run: body.dry_run,
+                        },
+                        body.post,
+                        now,
+                    )
+                    .map(|outcome| to_value(&outcome)),
+                Err(response) => return response,
+            }
+        }
+        ("POST", _) if segment("threads/", "/task").is_some() => {
+            let thread = segment("threads/", "/task").unwrap_or_default();
+            match parse::<ThreadTaskBody>(body) {
+                Ok(body) => hub
+                    .set_thread_task(caller, &thread, body.task.as_deref(), now)
+                    .map(|thread| json!({ "thread": thread })),
+                Err(response) => return response,
+            }
+        }
+        ("GET", _) if path != "work" && !path.ends_with("/task") && !path.ends_with("/log") => {
+            return HubApiResponse::error(404, "not_found", format!("no hub API `{path}`"))
+        }
+        _ => return HubApiResponse::error(405, "method_not_allowed", "method not allowed"),
+    };
+    match result {
+        Ok(body) => HubApiResponse::ok(body),
+        Err(error) => HubApiResponse::from_hub(&error),
+    }
+}
+
+/// `POST tasks/<slug>/log`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskLogBody {
+    text: String,
+    #[serde(default)]
+    post: bool,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+/// `POST threads/<id>/task`: `null` clears the reference.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThreadTaskBody {
+    task: Option<String>,
 }
 
 /// `GET capabilities`, `POST ask`, `GET asks` (`?filter=mine`),
@@ -510,6 +602,8 @@ struct PostBody {
     dry_run: bool,
     #[serde(default)]
     not_before: Option<String>,
+    #[serde(default)]
+    task: Option<String>,
 }
 
 /// `POST answer`: a person's tap on one of a question's choices.
@@ -549,6 +643,7 @@ impl PostBody {
             extra_participants: Vec::new(),
             idempotency_key: self.idempotency_key,
             not_before: self.not_before,
+            task: self.task,
         })
     }
 }
@@ -758,6 +853,7 @@ mod tests {
                 &vulcan_core::HubPermissionConfig::post_all(),
             ),
             read_paths: None,
+            read_profiles: Vec::new(),
         };
         hub.register_webhook(
             &agent,
@@ -930,5 +1026,72 @@ mod tests {
     fn a_vault_without_a_hub_has_no_api() {
         let (_temporary, paths) = vault("");
         assert_eq!(call(&paths, "GET", "topics", "", "").status, 404);
+    }
+
+    #[test]
+    fn task_references_and_logs_go_through_the_api() {
+        let (temporary, paths) = vault(
+            "[hub]\nenabled = true\n\n[hub.humans.eric]\n\n[hub.topics.coordination]\ndescription = \"C\"\n",
+        );
+        std::fs::create_dir_all(temporary.path().join("TaskNotes/Tasks")).unwrap();
+        std::fs::write(
+            temporary.path().join("TaskNotes/Tasks/Ship it.md"),
+            "---\ntitle: Ship it\nstatus: open\ntags: [task]\nid: ship it+1\n---\n",
+        )
+        .unwrap();
+        vulcan_core::scan_vault(&paths, vulcan_core::ScanMode::Full).unwrap();
+        let posted = call(
+            &paths,
+            "POST",
+            "post",
+            "",
+            r#"{"to":"topic:coordination","body":"Shipping","task":"ship it+1"}"#,
+        );
+        assert_eq!(posted.status, 200, "{}", posted.body);
+        assert_eq!(posted.body["thread"]["task"]["state"], "linked");
+        assert_eq!(posted.body["thread"]["task"]["title"], "Ship it");
+        let thread = posted.body["thread"]["id"].as_str().unwrap().to_string();
+        let work = call(&paths, "GET", "work", "", "");
+        assert_eq!(work.body["tasks"][0]["slug"], "ship it+1");
+        assert_eq!(work.body["tasks"][0]["threads"], 1);
+        // Slugs travel percent-encoded, spaces and plus signs included.
+        let listed = call(&paths, "GET", "tasks/ship%20it%2B1/threads", "", "");
+        assert_eq!(listed.status, 200, "{}", listed.body);
+        assert_eq!(listed.body["threads"][0]["thread"]["id"], thread.as_str());
+        let cleared = call(
+            &paths,
+            "POST",
+            &format!("threads/{thread}/task"),
+            "",
+            r#"{"task":null}"#,
+        );
+        assert_eq!(cleared.status, 200, "{}", cleared.body);
+        assert!(cleared.body["thread"].get("task").is_none());
+        let set = call(
+            &paths,
+            "POST",
+            &format!("threads/{thread}/task"),
+            "",
+            r#"{"task":"ship it+1"}"#,
+        );
+        assert_eq!(set.body["thread"]["task"]["state"], "linked");
+        let logged = call(
+            &paths,
+            "POST",
+            "tasks/ship%20it%2B1/log",
+            "",
+            r#"{"text":"Released","post":true}"#,
+        );
+        assert_eq!(logged.status, 200, "{}", logged.body);
+        assert_eq!(logged.body["post"]["thread"]["id"], thread.as_str());
+        let note =
+            std::fs::read_to_string(temporary.path().join("TaskNotes/Tasks/Ship it.md")).unwrap();
+        assert!(note.contains("## Log\n- "), "{note}");
+        assert!(note.contains(": Released"), "{note}");
+        assert_eq!(
+            call(&paths, "GET", "tasks/ship%20it%2B1/log", "", "").status,
+            405
+        );
+        assert_eq!(call(&paths, "GET", "tasks/a/b/threads", "", "").status, 404);
     }
 }

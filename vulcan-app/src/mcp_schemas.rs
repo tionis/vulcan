@@ -508,6 +508,14 @@ pub fn task_create_input_schema() -> Value {
                 "no_nlp",
                 schema_boolean("Use `text` as the title without natural-language parsing (tasknote only)."),
             ),
+            (
+                "from_thread",
+                schema_string("A hub thread id: the new task note becomes that thread's task (tasknote only). You must be the thread's starter or a participant."),
+            ),
+            (
+                "session",
+                schema_string("Your hub session label, with `from_thread`."),
+            ),
             ("dry_run", schema_boolean("Preview without writing.")),
             (
                 "no_commit",
@@ -578,6 +586,35 @@ pub fn task_reschedule_input_schema() -> Value {
             ),
         ],
         &["task", "due"],
+    )
+}
+
+pub fn task_log_input_schema() -> Value {
+    schema_object(
+        vec![
+            (
+                "task",
+                schema_string("The task's slug: its `id` property, else its file name."),
+            ),
+            (
+                "text",
+                schema_string("What to log, one line; the date is added."),
+            ),
+            (
+                "post",
+                schema_boolean("Also post the line to the newest hub thread referencing the task."),
+            ),
+            (
+                "session",
+                schema_string("Your hub session label, for the post."),
+            ),
+            ("dry_run", schema_boolean("Preview without writing.")),
+            (
+                "no_commit",
+                schema_boolean("Suppress auto-commit for this mutation."),
+            ),
+        ],
+        &["task", "text"],
     )
 }
 

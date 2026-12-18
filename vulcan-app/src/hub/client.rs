@@ -261,6 +261,42 @@ impl HubClient {
         }
     }
 
+    /// The threads that reference task `slug`, newest first, with asks.
+    pub fn task_threads(&self, slug: &str) -> Result<super::TaskThreads, HubError> {
+        match self {
+            Self::Local { hub, caller } => hub.task_threads(caller, slug, jiff::Timestamp::now()),
+            Self::Remote { hub, session } => hub.task_threads(session.as_deref(), slug),
+        }
+    }
+
+    /// Sets (or with `None` clears) a thread's task reference.
+    pub fn set_thread_task(
+        &self,
+        thread: &str,
+        task: Option<&str>,
+    ) -> Result<super::ThreadView, HubError> {
+        match self {
+            Self::Local { hub, caller } => {
+                hub.set_thread_task(caller, thread, task, jiff::Timestamp::now())
+            }
+            Self::Remote { hub, session } => hub.set_thread_task(session.as_deref(), thread, task),
+        }
+    }
+
+    /// Posts `text` as a log line to the newest thread referencing `slug`;
+    /// `None` when no thread the caller sees does.
+    pub fn post_task_log(&self, slug: &str, text: &str) -> Result<Option<PostOutcome>, HubError> {
+        let Some(thread) = self.task_threads(slug)?.threads.into_iter().next() else {
+            return Ok(None);
+        };
+        self.post(&PostRequest {
+            thread: Some(thread.thread.id),
+            body: super::tasks::task_log_post_body(text),
+            ..PostRequest::default()
+        })
+        .map(Some)
+    }
+
     /// A person's tap on one of a question's choices.
     pub fn answer(&self, thread: &str, post: &str, choice: &str) -> Result<PostOutcome, HubError> {
         match self {

@@ -6,7 +6,7 @@ use vulcan_core::{ProfilePermissionGuard, VaultPaths};
 use crate::commit::AutoCommitPolicy;
 use crate::mcp_access::check_write_path_access;
 use crate::mcp_protocol::{
-    McpMethodError, McpTaskCompleteArgs, McpTaskCreateArgs, McpTaskCreateKind,
+    McpMethodError, McpTaskCompleteArgs, McpTaskCreateArgs, McpTaskCreateKind, McpTaskLogArgs,
     McpTaskReminderAddArgs, McpTaskReminderRemoveArgs, McpTaskRescheduleArgs, McpTaskSetArgs,
 };
 use crate::scan::refresh_cache_for_paths;
@@ -14,9 +14,10 @@ use serde::Serialize;
 
 use crate::tasks::{
     apply_task_add_with_guard, apply_task_complete_with_guard, apply_task_create_with_guard,
-    apply_task_reminder_add_with_guard, apply_task_reminder_remove_with_guard,
-    apply_task_reschedule_with_guard, apply_task_set_with_guard, TaskAddReport, TaskAddRequest,
-    TaskCompleteRequest, TaskCreateReport, TaskCreateRequest, TaskFieldAssignment,
+    apply_task_log_with_guard, apply_task_reminder_add_with_guard,
+    apply_task_reminder_remove_with_guard, apply_task_reschedule_with_guard,
+    apply_task_set_with_guard, TaskAddReport, TaskAddRequest, TaskCompleteRequest,
+    TaskCreateReport, TaskCreateRequest, TaskFieldAssignment, TaskLogReport, TaskLogRequest,
     TaskMutationReport, TaskReminderAddRequest, TaskReminderRemoveRequest, TaskRescheduleRequest,
     TaskSetRequest,
 };
@@ -54,6 +55,7 @@ pub fn task_create(
         || !args.fields.is_empty()
         || args.filename.is_some()
         || args.body.is_some()
+        || args.from_thread.is_some()
         || args.no_nlp;
     let kind = args.kind.unwrap_or_else(|| {
         let default_source = vulcan_core::load_vault_config(paths)
@@ -71,7 +73,7 @@ pub fn task_create(
     });
     match kind {
         McpTaskCreateKind::Inline if tasknote_only => Err(McpMethodError::tool(
-            "status, scheduled, contexts, projects, tags, blocked_by, fields, filename, body, and no_nlp make a TaskNotes task; drop them or use kind `tasknote`",
+            "status, scheduled, contexts, projects, tags, blocked_by, fields, filename, body, from_thread, and no_nlp make a TaskNotes task; drop them or use kind `tasknote`",
         )),
         McpTaskCreateKind::Inline => {
             task_create_inline(paths, guard, profile_name, args)
@@ -292,6 +294,80 @@ pub fn task_reschedule(
         args.no_commit,
     )?;
     Ok(report)
+}
+
+/// What `task_log` did: the line written and, with `post`, the post.
+#[derive(Debug, Clone, Serialize)]
+pub struct McpTaskLogReport {
+    #[serde(flatten)]
+    pub log: TaskLogReport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub post: Option<serde_json::Value>,
+    /// Why no post was made although one was asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub post_skipped: Option<String>,
+}
+
+pub fn task_log(
+    paths: &VaultPaths,
+    guard: &ProfilePermissionGuard,
+    profile_name: &str,
+    profile: &vulcan_core::PermissionProfile,
+    client: &crate::mcp_authority::McpClientAttribution,
+    args: McpTaskLogArgs,
+) -> Result<McpTaskLogReport, McpMethodError> {
+    let mut request = TaskLogRequest {
+        task: args.task,
+        text: args.text.clone(),
+        dry_run: true,
+    };
+    let planned = apply_task_log_with_guard(paths, &request, Some(guard))
+        .map_err(|error| McpMethodError::tool(error.to_string()))?;
+    for path in &planned.changed_paths {
+        check_write_path_access(guard, path)?;
+    }
+    if args.dry_run {
+        return Ok(McpTaskLogReport {
+            log: planned,
+            post: None,
+            post_skipped: None,
+        });
+    }
+    request.dry_run = false;
+    let report = apply_task_log_with_guard(paths, &request, Some(guard))
+        .map_err(|error| McpMethodError::tool(error.to_string()))?;
+    refresh_and_commit(
+        paths,
+        profile_name,
+        "task-log",
+        &report.changed_paths,
+        false,
+        args.no_commit,
+    )?;
+    let (post, post_skipped) = if args.post {
+        match crate::mcp_hub::post_task_log(
+            paths,
+            profile,
+            client,
+            args.session,
+            &report.task,
+            &args.text,
+        ) {
+            Ok(Some(post)) => (Some(post), None),
+            Ok(None) => (
+                None,
+                Some("no hub thread you can see references this task".to_string()),
+            ),
+            Err(reason) => (None, Some(reason)),
+        }
+    } else {
+        (None, None)
+    };
+    Ok(McpTaskLogReport {
+        log: report,
+        post,
+        post_skipped,
+    })
 }
 
 pub fn task_reminder_add(

@@ -2495,7 +2495,7 @@ impl Hub {
             .post
             .ok_or_else(|| HubError::Internal("an answer without its post".to_string()))?;
         let connection = self.connection(now)?;
-        let thread = Self::thread_view(&connection, &post.thread)?;
+        let thread = self.shown_thread(&connection, caller, &post.thread, now)?;
         Ok(PostOutcome {
             post,
             thread,

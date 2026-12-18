@@ -158,6 +158,28 @@ pub struct TaskCreateReport {
     pub changed_paths: Vec<String>,
 }
 
+/// `tasks log`: a dated line for a task note's `## Log`.
+#[derive(Debug, Clone)]
+pub struct TaskLogRequest {
+    /// The task's slug (`docs/specs/hub-attention.md` §6.1).
+    pub task: String,
+    pub text: String,
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TaskLogReport {
+    pub action: String,
+    pub dry_run: bool,
+    pub task: String,
+    pub path: String,
+    /// The line written, as it reads in the note.
+    pub line: String,
+    pub line_number: usize,
+    #[serde(skip)]
+    pub changed_paths: Vec<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct TaskConvertRequest {
     pub file: String,

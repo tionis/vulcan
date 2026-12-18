@@ -301,7 +301,74 @@ pub fn hub_caller(
         human: None,
         access: HubGrant::from_config(&profile.hub),
         read_paths: Some(vulcan_core::PathPermission::from_config(&profile.read)),
+        read_profiles: vec![profile.clone()],
     }
+}
+
+/// Posts a task log line for `task_log` (`post: true`) to the newest thread
+/// referencing `slug`, as the connection's grant. `Ok(None)` when no thread
+/// it sees does; `Err` says why no post was made (no hub, no post access, a
+/// refused post): the log line itself is already written.
+pub(crate) fn post_task_log(
+    paths: &VaultPaths,
+    profile: &PermissionProfile,
+    client: &McpClientAttribution,
+    session: Option<String>,
+    slug: &str,
+    text: &str,
+) -> Result<Option<Value>, String> {
+    if HubGrant::from_config(&profile.hub).access < HubAccess::Post {
+        return Err("this connection may not post in the hub".to_string());
+    }
+    let hub = if let Some(remote) = remote_for(paths, client) {
+        HubClient::Remote {
+            hub: remote.map_err(|error| error.to_string())?,
+            session: session.or_else(|| client.hub_session.clone()),
+        }
+    } else {
+        let Some(hub) = open_hub(paths).map_err(|error| error.to_string())? else {
+            return Err("this vault has no hub".to_string());
+        };
+        HubClient::Local {
+            hub: Box::new(hub),
+            caller: hub_caller(profile, client, session),
+        }
+    };
+    hub.post_task_log(slug, text)
+        .map_err(|error| error.to_string())?
+        .map(|outcome| serde_json::to_value(&outcome).map_err(|error| error.to_string()))
+        .transpose()
+}
+
+/// Points thread `thread` at task `slug` for `task_create`'s
+/// `from_thread`, as the connection's grant; `Err` says why it did not (the
+/// task note is already made).
+pub(crate) fn link_thread_task(
+    paths: &VaultPaths,
+    profile: &PermissionProfile,
+    client: &McpClientAttribution,
+    session: Option<String>,
+    thread: &str,
+    slug: &str,
+) -> Result<Value, String> {
+    let hub = if let Some(remote) = remote_for(paths, client) {
+        HubClient::Remote {
+            hub: remote.map_err(|error| error.to_string())?,
+            session: session.or_else(|| client.hub_session.clone()),
+        }
+    } else {
+        let Some(hub) = open_hub(paths).map_err(|error| error.to_string())? else {
+            return Err("this vault has no hub".to_string());
+        };
+        HubClient::Local {
+            hub: Box::new(hub),
+            caller: hub_caller(profile, client, session),
+        }
+    };
+    let view = hub
+        .set_thread_task(thread, Some(slug))
+        .map_err(|error| error.to_string())?;
+    serde_json::to_value(&view).map_err(|error| error.to_string())
 }
 
 /// Serves a hub tool call; `None` when `name` is not a hub tool.
@@ -503,6 +570,17 @@ fn remote_for(
 fn thread_call(hub: &HubClient, arguments: &Map<String, Value>) -> Result<Value, McpMethodError> {
     let args: ThreadArgs = parse(arguments)?;
     let limit = args.limit.unwrap_or(DEFAULT_PAGE);
+    if let Some(task) = &args.task {
+        if args.thread.is_some() || args.topic.is_some() {
+            return Err(McpMethodError::invalid_argument(
+                "give `task` alone: it lists the threads that reference the task",
+                Some("task".to_string()),
+            ));
+        }
+        let mut value = to_value(&hub.task_threads(task).map_err(hub_error)?)?;
+        value["unread"] = json!(hub.unread().map_err(hub_error)?);
+        return Ok(value);
+    }
     let mut value = match (&args.thread, &args.topic) {
         (Some(_), Some(_)) => return Err(McpMethodError::invalid_argument(
             "give `thread` to read one thread, or `topic` (or neither) to list threads, not both",
@@ -797,6 +875,8 @@ struct PostArgs {
     idempotency_key: Option<String>,
     #[serde(default)]
     not_before: Option<String>,
+    #[serde(default)]
+    task: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -877,6 +957,7 @@ impl PostArgs {
             extra_participants: Vec::new(),
             idempotency_key: self.idempotency_key,
             not_before: self.not_before,
+            task: self.task,
         })
     }
 }
@@ -896,6 +977,8 @@ struct ThreadArgs {
     before: Option<u64>,
     #[serde(default)]
     limit: Option<usize>,
+    #[serde(default)]
+    task: Option<String>,
     /// Read from the raw arguments before the tool's own.
     #[serde(default, rename = "session")]
     _session: Option<String>,
@@ -949,7 +1032,8 @@ fn post_input_schema() -> Value {
             "choices": { "type": "array", "items": { "type": "string", "maxLength": crate::hub::MAX_CHOICE_CHARS }, "maxItems": crate::hub::MAX_CHOICES, "description": "Up to four short answers a person can tap, on a question (`expects_reply`); needs the profile's `choices` capability. Not for yes/no permission prompts." },
             "session": session_schema(),
             "idempotency_key": { "type": "string", "maxLength": 128, "description": "Repeating a post with the same key and arguments returns the first post." },
-            "not_before": { "type": "string", "description": "Deliver later: an RFC 3339 time or a duration such as `2h` (at most 30 days). The post is written now and reaches inboxes, and wakes their owners, when due: a timer such as \"wake me in 2h about this thread\" (post to yourself, `session:<label>/<grant>`). Anything a person should track belongs in a task note with a reminder." }
+            "not_before": { "type": "string", "description": "Deliver later: an RFC 3339 time or a duration such as `2h` (at most 30 days). The post is written now and reaches inboxes, and wakes their owners, when due: a timer such as \"wake me in 2h about this thread\" (post to yourself, `session:<label>/<grant>`). Anything a person should track belongs in a task note with a reminder." },
+            "task": { "type": "string", "maxLength": vulcan_core::tasknotes::MAX_TASK_SLUG_CHARS, "description": "The slug of the task note this thread is about (its `id` property, else its file name): set when starting a thread, or on the thread you reply in. Readers who may not read the note see only \"a task note\"." }
         },
         "required": ["body"],
         "additionalProperties": false
@@ -966,6 +1050,7 @@ fn thread_input_schema() -> Value {
             "after": { "type": "integer", "minimum": 0, "description": "Page a thread's posts after this position." },
             "before": { "type": "integer", "minimum": 0, "description": "Page a thread list before this position (next_before)." },
             "limit": limit_schema(),
+            "task": { "type": "string", "maxLength": vulcan_core::tasknotes::MAX_TASK_SLUG_CHARS, "description": "List the threads that reference this task (its slug), newest first, with their asks; give it alone." },
             "session": session_schema(),
         },
         "additionalProperties": false

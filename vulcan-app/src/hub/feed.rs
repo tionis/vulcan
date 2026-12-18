@@ -10,7 +10,7 @@ use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::index::{post_from_row, sql};
+use super::index::sql;
 use super::{Hub, HubCaller, HubError, InboxItem, MAX_PAGE};
 
 /// One event of the feed. `position` is the stream sequence, which is also
@@ -69,24 +69,19 @@ impl Hub {
         ));
         let mut statement = connection
             .prepare(&format!(
-                "SELECT p.*, t.title AS thread_title, t.topic AS thread_topic, t.state AS thread_state
+                "SELECT p.*, t.title AS thread_title, t.topic AS thread_topic, t.state AS thread_state,
+                        t.task AS thread_task, t.task_set_at AS thread_task_at
                  FROM posts p JOIN threads t ON t.id = p.thread
                  WHERE {filter} ORDER BY p.seq LIMIT ?"
             ))
             .map_err(sql)?;
         let mut posts = statement
-            .query_map(params_from_iter(values.iter()), |row| {
-                Ok(InboxItem {
-                    post: post_from_row(row)?.into(),
-                    thread_title: row.get("thread_title")?,
-                    topic: row.get("thread_topic")?,
-                    thread_state: row.get("thread_state")?,
-                })
-            })
+            .query_map(params_from_iter(values.iter()), super::inbox_item_from_row)
             .map_err(sql)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(sql)?;
         self.present_items(&connection, caller, &mut posts, now)?;
+        self.show_item_tasks(caller, &mut posts, now);
         let streak = self.config.limits.agent_only_streak;
         let wakes = if caller.human.is_none() {
             Some(Self::agent_wakes(&connection, caller)?)

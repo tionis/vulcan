@@ -12,8 +12,9 @@ use crate::mcp_protocol::{
     McpNoteAppendArgs, McpNoteCreateArgs, McpNoteDeleteArgs, McpNoteGetArgs, McpNoteInfoArgs,
     McpNoteOutlineArgs, McpNotePatchArgs, McpNoteSetArgs, McpQueryArgs, McpSearchArgs,
     McpSyncConflictsArgs, McpSyncDoctorArgs, McpSyncTargetArgs, McpTaskCompleteArgs,
-    McpTaskCreateArgs, McpTaskQueryArgs, McpTaskReminderAddArgs, McpTaskReminderRemoveArgs,
-    McpTaskRescheduleArgs, McpTaskSetArgs, McpWebFetchArgs, McpWebSearchArgs,
+    McpTaskCreateArgs, McpTaskLogArgs, McpTaskQueryArgs, McpTaskReminderAddArgs,
+    McpTaskReminderRemoveArgs, McpTaskRescheduleArgs, McpTaskSetArgs, McpWebFetchArgs,
+    McpWebSearchArgs,
 };
 use crate::{
     browse, mcp_changesets, mcp_config, mcp_custom, mcp_files, mcp_git, mcp_graph, mcp_notes,
@@ -220,10 +221,32 @@ impl McpToolExecution<'_> {
                 }
                 McpToolId::TaskCreate => {
                     let args: McpTaskCreateArgs = parse(arguments)?;
-                    self.report(
-                        tool.name,
-                        &mcp_tasks::task_create(self.paths, self.guard, self.profile_name, args)?,
-                    )
+                    let link = args
+                        .from_thread
+                        .clone()
+                        .filter(|_| !args.dry_run)
+                        .map(|thread| (thread, args.session.clone()));
+                    let report =
+                        mcp_tasks::task_create(self.paths, self.guard, self.profile_name, args)?;
+                    let mut value = self.report(tool.name, &report)?;
+                    if let (
+                        Some((thread, session)),
+                        mcp_tasks::McpTaskCreateReport::Tasknote(made),
+                    ) = (link, &report)
+                    {
+                        match crate::mcp_hub::link_thread_task(
+                            self.paths,
+                            self.profile,
+                            self.client,
+                            session,
+                            &thread,
+                            &made.slug,
+                        ) {
+                            Ok(view) => value["thread"] = view,
+                            Err(reason) => value["thread_skipped"] = json!(reason),
+                        }
+                    }
+                    Ok(value)
                 }
                 McpToolId::TaskSet => {
                     let args: McpTaskSetArgs = parse(arguments)?;
@@ -250,6 +273,18 @@ impl McpToolExecution<'_> {
                             args,
                         )?,
                     )
+                }
+                McpToolId::TaskLog => {
+                    let args: McpTaskLogArgs = parse(arguments)?;
+                    let report = mcp_tasks::task_log(
+                        self.paths,
+                        self.guard,
+                        self.profile_name,
+                        self.profile,
+                        self.client,
+                        args,
+                    )?;
+                    self.report(tool.name, &report)
                 }
                 McpToolId::TaskReminderAdd => {
                     let args: McpTaskReminderAddArgs = parse(arguments)?;
@@ -616,6 +651,7 @@ const fn reports_commit(tool: McpToolId) -> bool {
             | McpToolId::TaskSet
             | McpToolId::TaskComplete
             | McpToolId::TaskReschedule
+            | McpToolId::TaskLog
             | McpToolId::TaskReminderAdd
             | McpToolId::TaskReminderRemove
             | McpToolId::ConfigSet

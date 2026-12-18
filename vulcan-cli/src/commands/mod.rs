@@ -43,6 +43,7 @@ pub(crate) mod schedule;
 pub(crate) mod skill;
 pub(crate) mod status;
 pub(crate) mod sync;
+pub(crate) mod task_hub;
 pub(crate) mod tasks;
 pub(crate) mod template;
 pub(crate) mod textbundle;
