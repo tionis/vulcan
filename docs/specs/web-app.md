@@ -181,13 +181,14 @@ screen.
   the explorer is a drawer opened from the header and the header shows a **Wiki · Hub** switch.
   Frames: notes use `note`; folder, tag, property and search pages `listing`; graph and hub
   `full` (no explorer). Vault switcher (on a remote serving several), site switcher next to it
-  (when the vault defines a site besides `all`), search box, the hub's unread count, sign-in
+  (when the vault defines a site besides `all`), search button, the hub's unread count, sign-in
   state, and a theme toggle (auto, light, dark) over semantic colour tokens applied before the
   first paint by the external blocking script `theme.js` (the CSP allows no inline script);
   the system font stack; a skip link, focus moved to the new page's title after client
   navigation (the route announcer speaks only when focus lands elsewhere), scroll restored on
   back, forward and reload, reduced motion respected, a
-  print stylesheet; `/` focuses search; every string from one English table (`lib/strings.ts`),
+  print stylesheet; `/` and Ctrl+K (Cmd+K) open the search palette; every string from one
+  English table (`lib/strings.ts`),
   dates through `Intl`.
 - **Explorer:** an ARIA tree of the site's pages (one row in the tab order; arrow keys, Home,
   End, `*` and type-ahead), naturally sorted by title, folders named by their folder note and
@@ -209,8 +210,12 @@ screen.
 - **Folder pages** (`/app/<vault>/f/<folder>`): the folder note's body, when the folder has one
   among the site's pages, then its folders and pages; the site's root folder page stands in for
   a site without a home note. A missing note, folder or address shows a 404 page.
-- **Search:** full-text and, where configured, hybrid search, with snippets and filters (path,
-  tag, property).
+- **Search:** a palette (`docs/specs/wiki-shell.md` §6): an ARIA combobox that matches titles,
+  aliases and headings at once from the title index, runs full-text queries in Obsidian's search
+  syntax (`docs/guide/search.md`) with completion of operator values, shows parse errors with
+  the parser's suggestions, groups results by note with highlighted matches, and previews the
+  active page on wide screens; on phones it fills the screen with operator chips and no preview.
+  `/app/<vault>/search?q=` is the linkable results page; hybrid search where configured.
 - **Graph:** the global graph, filterable, clicking through to notes.
 - **Tags and properties:** browse by tag and by property value.
 - **Hub:** everything today's page does (inbox, open questions, threads with reply and resolve,
@@ -287,8 +292,25 @@ a policy hook), else computed per request.
   `{path, heading, html, truncated}`, whole blocks of the note (or of the section a heading's
   text or a link fragment such as `later-on` or `^block` names) up to about 600 characters,
   rendered with app links like the note.
-- `GET app/api/<vault>/search?q=&mode=&limit=&cursor=`: over the site's pages, a note-set
-  filter applied after the query is parsed, never through the query's own `path:`.
+- `GET app/api/<vault>/search?q=&mode=&limit=&offset=`: over the site's pages, a note-set
+  filter applied after the query is parsed, never through the query's own `path:`. Results are
+  grouped by note and paged by note (`limit` notes, default 20, at most 50):
+  `{query, site, notes: [{path, title, matched, sections: [{heading_path, section_id, line,
+  snippet, highlights}], more_sections}], total, capped, offset, has_more, warnings}`, where
+  `matched` is `title` (title or alias), `heading` or `body`, the ranking tiers in that order with
+  BM25 within each, at most three sections per note, and `highlights` are `[start, end)` UTF-16
+  offsets into the snippet. `total` counts notes among the first 2,000 matching sections
+  (`capped` when there were more). A query that does not parse is a 400 with
+  `{error: {code: "invalid_query", message, suggestions, start, end}}` (character offsets).
+- `GET app/api/<vault>/search/capabilities`: `{backend: "live", syntax: "obsidian", operators:
+  [{name, insert, example, description, kind, completes}], sections_per_note}`, the operators this
+  backend supports, which hints and completion offer; operators with known gaps are left out.
+- `GET app/api/<vault>/search/complete?kind=&prefix=&key=`: completion values for `tag`,
+  `property` (keys), `value` (of property `key`), `folder` and `file`, taken from the site's
+  pages the profile may read only and ordered by how many notes use each: `{kind, items: [{value,
+  count}]}`, at most 50.
+- `GET app/api/<vault>/search/titles`: the title index of the site's pages, `{site, entries:
+  [{path, title, aliases, headings}]}`, cached per site, profile and store state like the pages.
 - `GET app/api/<vault>/graph?around=&depth=`: the graph schema of `assets/graph.json`
   (`{nodes: [{id, path, title, url}], edges: [{source, target}]}`, built by the function the site
   uses, with app URLs) over the readable notes: a note outside the read paths is neither a node

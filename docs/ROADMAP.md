@@ -6956,7 +6956,7 @@ defaults on asks except permissions; Telegram notification-first; adversarial re
 - [x] Shell slice 1: renderer fixes (index link resolution, frontmatter corruption, `[[#heading]]` as tag, comment leaks, unguarded site renderer)
 - [x] Shell slice 2: sites as navigation scope in the live app
 - [x] Shell slice 3: layout on today's API, Playwright
-- [ ] Shell slice 4: search parser repair and palette
+- [x] Shell slice 4: search parser repair and palette (2026-12-18; live mode, static search in slice 8)
 - [ ] Shell slice 5: document tree and emitter
 - [ ] Shell slice 6: page data contract, audience-keyed cache, deletion-equivalence tests
 - [ ] Shell slice 7: remaining components (previews, backlinks, graph, highlighting, math, Mermaid)

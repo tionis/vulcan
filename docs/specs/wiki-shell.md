@@ -318,12 +318,12 @@ definition enables them (they disclose readers' addresses to other hosts).
 
 ## 6. Search
 
-- **One grammar:** the existing parser in `vulcan-core/src/search.rs`, repaired first. Today
-  `path:wiki/Arch` is an FTS syntax error, `-path:`/`-tag:` are ignored, two `tag:` or `path:`
-  filters keep only the last, a filter-only query is refused, and `-[prop]` is an error. Slice 4
-  starts by making filters expression nodes (negatable, combinable, quoted and slashed values,
-  filter-only queries) and `path:` a substring match as in Obsidian; the conformance corpus pins
-  each case. Operators: terms, phrases, `-`, `OR`, parentheses, `path:`, `file:`, `tag:`,
+- **One grammar:** the parser in `vulcan-core/src/search/parse.rs`, repaired in slice 4. Before
+  it, `path:wiki/Arch` was an FTS syntax error, `-path:`/`-tag:` were ignored, two `tag:` or
+  `path:` filters kept only the last, a filter-only query was refused, and `-[prop]` was an
+  error. Filters are now expression nodes (negatable, combinable, quoted and slashed values,
+  filter-only queries) and `path:` is a substring match as in Obsidian; the conformance corpus
+  `tests/fixtures/search-conformance.json` pins each case (user guide: `docs/guide/search.md`). Operators: terms, phrases, `-`, `OR`, parentheses, `path:`, `file:`, `tag:`,
   `content:`, `line:`, `block:`, `section:`, `task:`, `task-todo:`, `task-done:`, `[prop]`,
   `[prop:value]`, `match-case:`, `ignore-case:`, `/regex/`. A site's scope is a note-set filter
   applied after parsing, never the user's `path:`. Each backend
@@ -337,8 +337,8 @@ definition enables them (they disclose readers' addresses to other hosts).
   three section hits each) with highlighted matches and a preview pane. Ranking: title and alias
   matches, then headings, then body BM25. Phones: full-screen palette, no preview, operator chips.
   `/search?q=` is a linkable results page.
-- **Live:** FTS5 filtered to the site's pages; grouping by note is added server-side (today
-  results page by chunk); hybrid search when configured.
+- **Live:** FTS5 filtered to the site's pages, grouped by note server-side
+  (`vulcan_core::search::grouped`); hybrid search when configured.
 - **Static:** design after evaluating Pagefind's architecture (hash shards, per-page fragments);
   phrases by candidate verification against per-page text, not positions; property and negation
   filters over a pages-only table; regex hidden. Budgets: always-loaded bytes and fetches per
@@ -405,7 +405,28 @@ skill and the static-sites guide are rewritten with the slice that changes the C
    Obsidian variable aliases wait for slice 7. Sign-in for tests by a minted web session (§10
    item 8) is not built: the tests use a loopback listener without a token, which admits local
    callers as a connection to its vault.
-4. **Search palette** on the existing parser and FTS5 API (can run alongside 3).
+4. **Search palette** (implemented 2026-12-18, live mode; static search is slice 8). As built:
+   top-level filter conjuncts are evaluated to one note set within the readable notes before
+   ranking and limits, and filters nested in `OR` or `-( )` are checked per candidate note; a
+   query of exclusions only applies them per note (`-sync` lists notes without the word); a
+   filter-only query returns one hit per note (notes with no indexed text are not found);
+   words still meet within one indexed chunk, not anywhere in the note (a gap the corpus
+   records); `tag:` matches nested tags case-insensitively while the CLI's `--tag` stays exact;
+   `[prop:value]` keeps the equality semantics of `--where`; `path:` and `file:` are
+   case-insensitive substrings; `task:`, `task-todo:` and `task-done:` are scopes like `line:`;
+   scope and text operators reject filters inside them with a suggestion to move the filter
+   out; unknown `word:` prefixes are text with a "did you mean" warning; unclosed quotes,
+   brackets and regexes are closed leniently with a warning; parse errors carry character
+   offsets. `block:` parses (blank-line paragraphs, list items not split) and `has:`/`property:`
+   are accepted, but both stay out of the capability list. The web API's `search` answers grouped
+   results (at most 2,000 sections considered, at most three per note, ranked title or alias,
+   then heading, then body BM25; highlight ranges in UTF-16) while CLI and MCP search keep their
+   chunk hits; `search/capabilities`, `search/complete` (from the site's readable pages only)
+   and `search/titles` (cached per site, profile and store state) are new. The palette is an
+   ARIA combobox over one listbox of `group`s; recent pages are kept in `localStorage` per vault;
+   the preview pane uses `preview` and shows from 900 px; below 640 px the palette fills the
+   screen with operator chips. The Vitest suite runs the corpus's parse half (operators used)
+   against the client tokenizer in `web/src/lib/searchquery.ts`.
 5. **Document tree and emitter** in the parser, indexer rows derived from it, behind the existing
    APIs; golden suite; the resolver oracle; a categorised differential run over Eric's vaults
    (local script, counts only) with every class of difference signed off.
