@@ -8,7 +8,7 @@
 use vulcan_app::chat::state::HubAskCard;
 use vulcan_app::chat::ChatAction;
 use vulcan_app::hub::{
-    AnswerInput, AskFilter, AskType, AskView, FeedEvent, Hub, HubCaller, HubError,
+    AnswerInput, AskFilter, AskType, AskView, FeedEvent, Hub, HubCaller, HubError, Priority,
 };
 
 use super::hub::{card_title, hub_card, AppLinks, Card};
@@ -16,7 +16,7 @@ use super::markdown::{markdown_entities, neutralized};
 use super::render::{single_line, utf16_len, RichText, MAX_MESSAGE_UNITS};
 use super::{Bot, CALLBACK_PREFIX, PLATFORM};
 use crate::registry::DaemonBotUser;
-use crate::telegram_api::{InlineButton, TelegramCallbackQuery};
+use crate::telegram_api::{InlineButton, TelegramCallbackQuery, TelegramError};
 
 /// How long an ask waits before its card is sent again, once.
 const RESEND_AFTER: jiff::SignedDuration = jiff::SignedDuration::from_hours(12);
@@ -204,7 +204,12 @@ pub(super) fn settled_line(ask: &AskView, human: &str) -> String {
                     });
                     format!(" · {who}{via}{at}")
                 });
-                format!("✅ {what}{by}")
+                // A Deny (or Changes requested) is not a green tick.
+                let mark = match answer.and_then(|answer| answer.choice.as_deref()) {
+                    Some("Deny" | "Changes requested") => "⛔",
+                    _ => "✅",
+                };
+                format!("{mark} {what}{by}")
             }
         }
         "withdrawn" => match ask.reason.as_deref() {
@@ -364,7 +369,7 @@ impl Bot<'_> {
 
     /// Shortens the cards of asks that settled, wherever they were
     /// answered, and sends once more the card of an ask pending for 12
-    /// hours.
+    /// hours: silently in quiet hours unless it is urgent.
     pub(super) fn follow_ask_cards(
         &mut self,
         chat_id: i64,
@@ -372,6 +377,7 @@ impl Bot<'_> {
         human: &str,
         hub: &Hub,
         caller: &HubCaller,
+        quiet: bool,
     ) {
         let Ok(cards) = self.state.hub_ask_cards(PLATFORM, chat_id, vault) else {
             return;
@@ -402,7 +408,8 @@ impl Bot<'_> {
             let waited = parse_time(&ask.created_at)
                 .is_some_and(|created| now.duration_since(created) >= RESEND_AFTER);
             if ask.state == "pending" && waited && !card.resent {
-                self.resend_ask_card(chat_id, vault, &ask, &card, true);
+                let silent = quiet && ask.urgency != Priority::Urgent;
+                self.resend_ask_card(chat_id, vault, &ask, &card, true, silent);
             }
         }
     }
@@ -416,6 +423,7 @@ impl Bot<'_> {
         ask: &AskView,
         old: &HubAskCard,
         resent: bool,
+        silent: bool,
     ) {
         let links = self.app_links(vault);
         let event = FeedEvent {
@@ -425,7 +433,7 @@ impl Bot<'_> {
         };
         let card = ask_card(vault, &event, ask, "", &links);
         let keyboard = self.ask_buttons(chat_id, vault, ask, &links);
-        let Ok(sent) = self.send_card(chat_id, &card.message, &keyboard, false) else {
+        let Ok(sent) = self.send_card(chat_id, &card.message, &keyboard, silent) else {
             return;
         };
         let _ = self.client.edit_message_text(
@@ -469,9 +477,11 @@ impl Bot<'_> {
                 continue;
             };
             if let Ok(list) = context.hub.asks(&context.caller, AskFilter::NeedsMe, now) {
+                // Not the answers still inside their Undo window.
                 asks.extend(
                     list.asks
                         .into_iter()
+                        .filter(|ask| ask.answerable)
                         .map(|ask| (vault.as_str().to_string(), ask)),
                 );
             }
@@ -535,8 +545,19 @@ impl Bot<'_> {
         }
         let text = needs_me_text(&asks);
         let keyboard = self.needs_me_buttons(chat_id, &asks);
-        let message_id = if let Some(pinned) = pinned {
-            self.edit_card(chat_id, pinned, &text, &keyboard);
+        // An edit of a list the person deleted fails: send a new one, else
+        // the signature would be saved and the list stay lost.
+        let edited =
+            pinned.filter(
+                |pinned| match self.edit_card(chat_id, *pinned, &text, &keyboard) {
+                    Ok(()) => true,
+                    Err(TelegramError::Api { description, .. }) => {
+                        description.contains("message is not modified")
+                    }
+                    Err(_) => false,
+                },
+            );
+        let message_id = if let Some(pinned) = edited {
             pinned
         } else {
             let Ok(sent) = self.send_card(chat_id, &text, &keyboard, true) else {
@@ -613,7 +634,7 @@ impl Bot<'_> {
                             single_line(choice),
                             card_title(&outcome.ask.thread_title)
                         )));
-                        self.edit_card(chat_id, message_id, &text, &keyboard);
+                        let _ = self.edit_card(chat_id, message_id, &text, &keyboard);
                         None
                     }
                     Err(error) => {
@@ -649,7 +670,7 @@ impl Bot<'_> {
                     {
                         let links = self.app_links(vault);
                         let (card, keyboard) = self.event_card(chat_id, vault, &event, "", &links);
-                        self.edit_card(chat_id, message_id, &card.message, &keyboard);
+                        let _ = self.edit_card(chat_id, message_id, &card.message, &keyboard);
                     }
                     Some("Answer taken back.".to_string())
                 }
@@ -726,7 +747,8 @@ impl Bot<'_> {
                     .state
                     .remove_hub_ask_card(PLATFORM, chat_id, card.message_id);
             }
-            self.resend_ask_card(chat_id, vault, &view, first, false);
+            // Asked for by a tap: the person is looking at the chat.
+            self.resend_ask_card(chat_id, vault, &view, first, false, true);
         } else {
             let links = self.app_links(vault);
             let (card, keyboard) = self.event_card(chat_id, vault, &event, "", &links);
@@ -758,5 +780,29 @@ mod tests {
         assert_eq!(button_label(AskType::Permission, "Deny"), "⛔ Deny");
         assert_eq!(button_label(AskType::Decision, "Ship"), "→ Ship");
         assert_eq!(badge(AskType::Ack), "☑️ Ack");
+    }
+
+    #[test]
+    fn a_settled_deny_is_not_a_green_tick() {
+        let ask = |choice: &str| -> AskView {
+            serde_json::from_value(serde_json::json!({
+                "id": "01A", "thread": "01T", "thread_title": "Claude Code: Bash",
+                "position": 1, "state_position": 2,
+                "asker": { "display": "agent", "grant": "agent@host" },
+                "to": "human:eric", "type": "permission", "title": "Claude Code: Bash",
+                "text": false, "deadline": "2026-12-18T13:00:00.000Z", "urgency": "high",
+                "origin": "channel", "state": "answered", "settled": true,
+                "created_at": "2026-12-18T12:00:00.000Z",
+                "answer": {
+                    "choice": choice,
+                    "by": { "display": "eric", "grant": "telegram@normandy", "human": "eric" },
+                    "via": "telegram", "at": "2026-12-18T12:01:00.000Z",
+                    "retract_until": "2026-12-18T12:01:05.000Z"
+                }
+            }))
+            .unwrap()
+        };
+        assert!(settled_line(&ask("Deny"), "eric").starts_with("⛔ Deny · you, via telegram"));
+        assert!(settled_line(&ask("Allow"), "eric").starts_with("✅ Allow"));
     }
 }

@@ -30,6 +30,8 @@ struct FakeState {
     refuse_link_buttons: bool,
     /// Refuses every message whose text contains this, however it is sent.
     refuse_text: Option<String>,
+    /// Messages the person deleted: edits of them fail.
+    deleted: Vec<i64>,
 }
 
 #[derive(Clone, Default)]
@@ -129,6 +131,14 @@ async fn handle(
     )
 }
 
+fn bad_request(description: &str) -> (u16, Value, bool) {
+    (
+        400,
+        json!({ "ok": false, "error_code": 400, "description": description }),
+        false,
+    )
+}
+
 fn respond(fake: &Fake, path: &str, body: &[u8]) -> (u16, Value, bool) {
     let (token, method) = path.split_once('/').unwrap_or((path, ""));
     assert_eq!(token, format!("bot{TOKEN}"));
@@ -184,11 +194,7 @@ fn respond(fake: &Fake, path: &str, body: &[u8]) -> (u16, Value, bool) {
                     .is_some_and(|text| text.contains(refused))
             }) =>
         {
-            (
-                400,
-                json!({ "ok": false, "error_code": 400, "description": "Bad Request: message is too long" }),
-                false,
-            )
+            bad_request("Bad Request: message is too long")
         }
         "sendMessage"
             if state.refuse_link_buttons
@@ -199,11 +205,14 @@ fn respond(fake: &Fake, path: &str, body: &[u8]) -> (u16, Value, bool) {
                     .flat_map(|row| row.as_array().cloned().unwrap_or_default())
                     .any(|button| button.get("url").is_some()) =>
         {
-            (
-                400,
-                json!({ "ok": false, "error_code": 400, "description": "Bad Request: BUTTON_URL_INVALID" }),
-                false,
-            )
+            bad_request("Bad Request: BUTTON_URL_INVALID")
+        }
+        "editMessageText" | "editNeedsMe"
+            if body["message_id"]
+                .as_i64()
+                .is_some_and(|id| state.deleted.contains(&id)) =>
+        {
+            bad_request("Bad Request: message to edit not found")
         }
         "needsMe" => {
             let sent = state
@@ -1625,9 +1634,11 @@ fn hub_posts_reach_the_mapped_person_and_replies_become_posts() {
     stop.cancel();
     handle.join().unwrap().unwrap();
 
+    // Read as the person: to the asker a reply that answers stays hidden
+    // until its 5-second Undo has passed.
     let page = hub()
         .thread(
-            &vulcan_app::hub::HubCaller::human("bob"),
+            &vulcan_app::hub::HubCaller::human_via("eric", "telegram"),
             &asked.thread.id,
             None,
             10,
@@ -1858,9 +1869,11 @@ fn ask_cards_answer_at_once_take_back_and_shrink_once_settled() {
     let answered = wait_until(&fake, "editMessageText", |edit| {
         text_of(edit).starts_with("✅ Ship")
     });
+    // As the person: inside the Undo window the asker still sees pending.
+    let eric = vulcan_app::hub::HubCaller::human_via("eric", "telegram");
     let state = || {
         hub()
-            .ask_detail(&bob, &asked.id, jiff::Timestamp::now())
+            .ask_detail(&eric, &asked.id, jiff::Timestamp::now())
             .unwrap()
             .state
     };
@@ -1901,6 +1914,49 @@ fn ask_cards_answer_at_once_take_back_and_shrink_once_settled() {
         "{}",
         toasts[3]
     );
+    stop.cancel();
+    handle.join().unwrap().unwrap();
+}
+
+/// A pinned list the person deleted is sent again, not edited in vain.
+#[test]
+fn a_deleted_needs_me_list_is_sent_again() {
+    let fake = Fake::default();
+    let fixture = fixture(&serve(&fake), None, "unrestricted");
+    std::fs::write(
+        fixture.vault.join(".vulcan/config.toml"),
+        "[hub]\nenabled = true\n\n[hub.humans.eric]\ndelivery = [\"telegram\"]\n\n[hub.humans.bob]\n",
+    )
+    .unwrap();
+    let mut user = fixture.config.users[0].clone();
+    user.hub_human = Some("eric".to_string());
+    fixture.registry.set_bot_user(user, false).unwrap();
+    let paths = VaultPaths::new(&fixture.vault);
+    let hub = || vulcan_app::hub::Hub::open(&paths, &load_vault_config(&paths).config.hub).unwrap();
+    let bob = vulcan_app::hub::HubCaller::human("bob");
+    let ask = |title: &str| vulcan_app::hub::AskRequest {
+        to: Some("human:eric".parse().unwrap()),
+        kind: Some(vulcan_app::hub::AskType::Question),
+        title: title.to_string(),
+        ..vulcan_app::hub::AskRequest::default()
+    };
+    let (stop, handle) = start(&fixture);
+    fake.wait_for("getUpdates", 2);
+    hub()
+        .ask(&bob, &ask("First?"), jiff::Timestamp::now())
+        .unwrap();
+    wait_until(&fake, "needsMe", |list| {
+        text_of(list).starts_with("📌 Needs me (1)")
+    });
+    fake.0.lock().unwrap().deleted.push(NEEDS_ME_IDS + 1);
+    hub()
+        .ask(&bob, &ask("Second?"), jiff::Timestamp::now())
+        .unwrap();
+    wait_until(&fake, "needsMe", |list| {
+        text_of(list).starts_with("📌 Needs me (2)")
+    });
+    let pins = fake.wait_for("pinChatMessage", 2);
+    assert_eq!(pins[1]["message_id"], NEEDS_ME_IDS + 2);
     stop.cancel();
     handle.join().unwrap().unwrap();
 }
@@ -2541,9 +2597,12 @@ fn photos_files_and_voice_messages_reach_hub_threads() {
         )
         .unwrap();
     fake.wait_for("sendMessage", 1);
+    // Read as the person: replies answering the question stay hidden from
+    // the asker for 5 seconds.
+    let eric = vulcan_app::hub::HubCaller::human_via("eric", "telegram");
     let posts = || {
         hub()
-            .thread(&bob, &asked.thread.id, None, 10, jiff::Timestamp::now())
+            .thread(&eric, &asked.thread.id, None, 10, jiff::Timestamp::now())
             .unwrap()
             .posts
     };

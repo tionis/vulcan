@@ -276,7 +276,7 @@ impl Bot<'_> {
                     let card = hub_card(&choice.vault, &event, "", &links);
                     let keyboard =
                         self.delivery_buttons(chat_id, &choice.vault, &event, &card, &links);
-                    self.edit_card(chat_id, message_id, &card.message, &keyboard);
+                    let _ = self.edit_card(chat_id, message_id, &card.message, &keyboard);
                 }
                 Some("Not answered.".to_string())
             }
@@ -475,7 +475,7 @@ impl Bot<'_> {
         let _ = self
             .state
             .set_offset(&key, i64::try_from(page.next).unwrap_or(i64::MAX));
-        self.follow_ask_cards(chat_id, wiki.id.as_str(), human, &hub, &caller);
+        self.follow_ask_cards(chat_id, wiki.id.as_str(), human, &hub, &caller, quiet);
     }
 
     /// A reply to a delivered post: posted in its thread as the user's
@@ -1088,20 +1088,23 @@ impl Bot<'_> {
         message_id: i64,
         message: &RichText,
         keyboard: &[Vec<InlineButton>],
-    ) {
-        if let Err(error) = self
+    ) -> Result<(), TelegramError> {
+        let mut outcome = self
             .client
             .edit_message_rich(chat_id, message_id, message, keyboard)
-        {
+            .map(drop);
+        if let Err(error) = outcome.clone() {
             for (message, keyboard) in card_fallbacks(&error, message, keyboard) {
-                let outcome = self
+                outcome = self
                     .client
-                    .edit_message_rich(chat_id, message_id, &message, &keyboard);
+                    .edit_message_rich(chat_id, message_id, &message, &keyboard)
+                    .map(drop);
                 if !matches!(&outcome, Err(TelegramError::Api { code: 400, .. })) {
                     break;
                 }
             }
         }
+        outcome
     }
 }
 
