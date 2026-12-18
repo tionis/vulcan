@@ -300,7 +300,10 @@ a policy hook), else computed per request.
   `matched` is `title` (title or alias), `heading` or `body`, the ranking tiers in that order with
   BM25 within each, at most three sections per note, and `highlights` are `[start, end)` UTF-16
   offsets into the snippet. `total` counts notes among the first 2,000 matching sections
-  (`capped` when there were more). A query that does not parse is a 400 with
+  (`capped` when there were more). The ranking (ids, heading paths and tiers, no content) is
+  kept per site, profile, query and store state, so later pages are cut from it; snippets and
+  section ids are loaded for the page only. `mode=hybrid` without an embedding provider answers
+  keyword results with a warning. A query that does not parse is a 400 with
   `{error: {code: "invalid_query", message, suggestions, start, end}}` (character offsets).
 - `GET app/api/<vault>/search/capabilities`: `{backend: "live", syntax: "obsidian", operators:
   [{name, insert, example, description, kind, completes}], sections_per_note}`, the operators this

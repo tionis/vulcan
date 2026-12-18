@@ -426,7 +426,20 @@ skill and the static-sites guide are rewritten with the slice that changes the C
    ARIA combobox over one listbox of `group`s; recent pages are kept in `localStorage` per vault;
    the preview pane uses `preview` and shows from 900 px; below 640 px the palette fills the
    screen with operator chips. The Vitest suite runs the corpus's parse half (operators used)
-   against the client tokenizer in `web/src/lib/searchquery.ts`.
+   against the client tokenizer in `web/src/lib/searchquery.ts`. After the adversarial review:
+   queries are capped at 4,096 bytes, 64 nesting levels and 64 parts (nested parentheses had
+   overflowed the stack); filter-only queries start from `documents`, so empty and
+   frontmatter-only notes match; text exclusions are note-level everywhere except inside a
+   scope; only uppercase `OR` is the operator; `/usr/bin` is text; `word*` is a prefix, which
+   the palette adds to the word being typed; the title tier needs every term; grouped search
+   ranks ids only, caches the ranking per (site, profile, query, store clock) and loads content
+   for one page (uncached palette requests on 4,300 notes went from 0.7–1.8 s to 0.1–0.35 s in a
+   debug build, cached pages about 15 ms); the shell is inert while the palette is open, focus
+   returns where it was, IME composition keeps Enter and the arrows; recent pages are kept per
+   vault, site and reader and pruned to readable pages; the client keeps the title index across
+   opens for 30 s. Not done: serving titles as cached bytes with an ETag (the web API has no
+   request headers), opening a duplicate heading by its section id, and FTS narrowing for terms
+   beside a filter inside `OR`.
 5. **Document tree and emitter** in the parser, indexer rows derived from it, behind the existing
    APIs; golden suite; the resolver oracle; a categorised differential run over Eric's vaults
    (local script, counts only) with every class of difference signed off.
