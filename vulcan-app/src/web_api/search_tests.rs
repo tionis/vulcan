@@ -161,6 +161,18 @@ fn queries_use_filters_and_bad_ones_answer_with_suggestions() {
 }
 
 #[test]
+fn oversized_and_deeply_nested_queries_answer_400() {
+    let (_temporary, paths) = vault();
+    let nested = format!("q={}a{}", "%28".repeat(500), "%29".repeat(500));
+    let refused = get(&paths, "unrestricted", "search", &nested);
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert_eq!(refused.body["error"]["code"], "invalid_query");
+    let long = format!("q={}", "lantern%20".repeat(500));
+    let refused = get(&paths, "unrestricted", "search", &long);
+    assert_eq!(refused.status, 400, "{}", refused.body);
+}
+
+#[test]
 fn search_never_reaches_notes_the_profile_or_site_hides() {
     let (_temporary, paths) = vault();
     // A tag rule hides the secret note: not by text, not by filter, not by

@@ -411,17 +411,54 @@ pub(crate) struct ParsedQuery {
     pub warnings: Vec<String>,
 }
 
+/// The longest query accepted, in bytes: queries come from URLs and tool
+/// calls, and every part of one costs a pass over the index.
+pub const MAX_SEARCH_QUERY_BYTES: usize = 4096;
+/// How deep parentheses may nest; the parser and every walk over the
+/// expression recurse once per level.
+pub const MAX_SEARCH_GROUP_DEPTH: usize = 64;
+/// How many terms, phrases, regexes and filters one query may hold.
+pub const MAX_SEARCH_PARTS: usize = 64;
+
+/// Refuses a query longer than [`MAX_SEARCH_QUERY_BYTES`].
+pub(crate) fn check_query_length(text: &str) -> Result<(), SearchParseError> {
+    if text.len() > MAX_SEARCH_QUERY_BYTES {
+        return Err(SearchParseError::new(format!(
+            "search query is longer than {MAX_SEARCH_QUERY_BYTES} bytes"
+        ))
+        .suggest("search for fewer or shorter terms"));
+    }
+    Ok(())
+}
+
 pub(crate) fn parse_query(text: &str) -> Result<ParsedQuery, SearchParseError> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Err(SearchParseError::new("search query must not be empty")
             .suggest("type a word, a \"phrase\", or a filter such as `tag:` or `path:`"));
     }
+    check_query_length(trimmed)?;
     let lexed = lex(trimmed);
+    let parts = lexed
+        .tokens
+        .iter()
+        .filter(|token| match &token.kind {
+            TokenKind::Word { text, quoted } => *quoted || !text.eq_ignore_ascii_case("or"),
+            TokenKind::Bracket(_) | TokenKind::Regex(_) => true,
+            _ => false,
+        })
+        .count();
+    if parts > MAX_SEARCH_PARTS {
+        return Err(SearchParseError::new(format!(
+            "search query has {parts} terms and filters, more than {MAX_SEARCH_PARTS}"
+        ))
+        .suggest("split it into several searches, or narrow it with fewer terms"));
+    }
     let mut parser = Parser {
         tokens: &lexed.tokens,
         index: 0,
         length: trimmed.chars().count(),
+        depth: 0,
     };
     let expression = parser.parse_or()?;
     if let Some(token) = parser.tokens.get(parser.index) {
@@ -690,6 +727,8 @@ struct Parser<'a> {
     index: usize,
     /// The query's length in characters, for errors at its end.
     length: usize,
+    /// How many groups enclose the token being parsed.
+    depth: usize,
 }
 
 impl Parser<'_> {
@@ -786,7 +825,17 @@ impl Parser<'_> {
                 .map(SearchExpr::Regex)
                 .map_err(|error| error.at(token.start, token.end)),
             TokenKind::Open => {
-                let expression = self.parse_or()?;
+                if self.depth >= MAX_SEARCH_GROUP_DEPTH {
+                    return Err(SearchParseError::new(format!(
+                        "search query nests groups more than {MAX_SEARCH_GROUP_DEPTH} deep"
+                    ))
+                    .at(token.start, token.end)
+                    .suggest("remove parentheses that group a single term or group"));
+                }
+                self.depth += 1;
+                let expression = self.parse_or();
+                self.depth -= 1;
+                let expression = expression?;
                 match self.peek() {
                     Some(Token {
                         kind: TokenKind::Close,
@@ -1397,6 +1446,51 @@ mod tests {
         assert_eq!(parsed("task-todo:write"), "(task-todo (term \"write\"))");
         assert_eq!(parsed("foo/bar"), "(term \"foo/bar\")");
         assert_eq!(parsed("http://x.org"), "(term \"http://x.org\")");
+    }
+
+    /// Runs `check` on a thread with a daemon worker's 2 MB stack, so deep
+    /// recursion shows as a failed test rather than passing on a big stack.
+    fn on_small_stack(check: impl FnOnce() + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(check)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn deep_nesting_is_refused_without_overflowing_the_stack() {
+        on_small_stack(|| {
+            // 20 kB: refused for its length before it is parsed.
+            let deep = format!("{}a{}", "(".repeat(10_000), ")".repeat(10_000));
+            assert!(error(&deep).message.contains("longer than 4096 bytes"));
+            // Within the length cap, the depth limit refuses it.
+            let nested = format!("{}a{}", "(".repeat(2_000), ")".repeat(2_000));
+            let refused = error(&nested);
+            assert!(refused.message.contains("more than 64 deep"), "{refused:?}");
+            assert_eq!(refused.start, Some(64));
+            let negated = format!("{}a{}", "-(".repeat(1_300), ")".repeat(1_300));
+            assert!(error(&negated).message.contains("more than 64 deep"));
+            let filtered = format!("{}a{}", "path:(".repeat(500), ")".repeat(500));
+            let refused = error(&filtered);
+            assert!(refused.message.contains("more than 64 deep"), "{refused:?}");
+            // At the limit it parses.
+            let fine = format!("{}a{}", "(".repeat(64), ")".repeat(64));
+            assert!(parse_search_query(&fine).is_ok());
+        });
+    }
+
+    #[test]
+    fn queries_are_bounded_in_parts() {
+        let many = (0..65)
+            .map(|index| format!("-tag:t{index}"))
+            .collect::<Vec<_>>();
+        let refused = error(&many.join(" "));
+        assert!(refused.message.contains("more than 64"), "{refused:?}");
+        let words = (0..64).map(|index| format!("w{index}")).collect::<Vec<_>>();
+        // `OR` between them does not count.
+        assert!(parse_search_query(&words.join(" OR ")).is_ok());
     }
 
     #[test]

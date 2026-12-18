@@ -1880,6 +1880,7 @@ fn matching_note_paths(
 
 fn prepare_search_query(query: &SearchQuery) -> Result<PreparedSearchQuery, SearchError> {
     let trimmed = query.text.trim();
+    parse::check_query_length(trimmed).map_err(SearchError::Parse)?;
     let mut prepared = PreparedSearchQuery::blank(query);
     if query.raw_query {
         if trimmed.is_empty() {
