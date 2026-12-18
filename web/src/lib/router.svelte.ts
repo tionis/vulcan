@@ -1,6 +1,7 @@
 // The current route and site, kept in step with the address bar.
 import { parseRoute, parseSite, routePath, type Route } from "./route";
 import { withSite } from "./sites";
+import { beginNavigation, saveScroll, savedScroll } from "./navigation";
 
 const base = new URL(document.baseURI);
 
@@ -11,12 +12,29 @@ function current(): Route {
   return parseRoute(below, location.search);
 }
 
-/** `route`, and the site the address names (`null`: the vault's default). */
-export const router = $state({ route: current(), site: parseSite(location.search) });
+/**
+ * `route`, the site the address names (`null`: the vault's default), and a
+ * count of navigations, which views watch to settle.
+ */
+export const router = $state({ route: current(), site: parseSite(location.search), visits: 0 });
+
+// Scrolling back is the app's: the browser would restore before the page is there.
+history.scrollRestoration = "manual";
 
 function update(): void {
   router.route = current();
   router.site = parseSite(location.search);
+  router.visits += 1;
+}
+
+/** Adds a history entry for `target`, keeping how far the page it leaves was scrolled. */
+function push(target: URL, replace: boolean): void {
+  saveScroll();
+  if (replace) history.replaceState(null, "", target);
+  else history.pushState(null, "", target);
+  // Replacing the entry (a search as it is typed) keeps scroll and focus.
+  if (!replace) beginNavigation("push");
+  update();
 }
 
 /**
@@ -24,10 +42,7 @@ function update(): void {
  * entry unless `replace`.
  */
 export function go(route: Route, replace = false, site: string | null = router.site): void {
-  const target = new URL(routePath(route, site), base);
-  if (replace) history.replaceState(null, "", target);
-  else history.pushState(null, "", target);
-  update();
+  push(new URL(routePath(route, site), base), replace);
 }
 
 /** The vault the address shows, if any. */
@@ -53,7 +68,25 @@ export function href(route: Route, site: string | null = router.site): string {
   return url.pathname + url.search;
 }
 
-window.addEventListener("popstate", update);
+window.addEventListener("popstate", () => {
+  // A fragment link within the page is the browser's own; only a new page settles.
+  const before = `${router.route.view}:${JSON.stringify(router.route)}:${router.site}`;
+  const route = current();
+  const site = parseSite(location.search);
+  if (`${route.view}:${JSON.stringify(route)}:${site}` === before) return;
+  beginNavigation("pop", savedScroll());
+  update();
+});
+let saving = 0;
+window.addEventListener(
+  "scroll",
+  () => {
+    clearTimeout(saving);
+    saving = window.setTimeout(saveScroll, 150);
+  },
+  { passive: true },
+);
+window.addEventListener("pagehide", saveScroll);
 
 // Same-origin links below the base are handled here instead of reloading.
 // Links in rendered notes are vault paths without a site: they keep the
@@ -65,7 +98,12 @@ document.addEventListener("click", (event) => {
   if (!anchor || anchor.target || anchor.hasAttribute("download")) return;
   const url = new URL(anchor.href, location.href);
   if (url.origin !== location.origin || !url.pathname.startsWith(base.pathname)) return;
+  // A fragment of the page shown: the browser scrolls to it.
+  if (url.hash !== "" && url.pathname === location.pathname && url.search === location.search) return;
   event.preventDefault();
-  history.pushState(null, "", withSite(url, base, router.site, currentVault()));
-  update();
+  push(withSite(url, base, router.site, currentVault()), false);
 });
+
+/** An address within the page shown, for fragment links (the `<base>` points elsewhere). */
+export const fragmentHref = (id: string): string =>
+  `${location.pathname}${location.search}#${encodeURIComponent(id)}`;

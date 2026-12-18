@@ -32,12 +32,20 @@ describe("routes", () => {
       vault: "grimoire",
       key: "due date",
     });
+    expect(parseRoute("grimoire/f/wiki/Big%20Ideas")).toEqual({
+      view: "folder",
+      vault: "grimoire",
+      path: "wiki/Big Ideas",
+    });
+    expect(parseRoute("grimoire/f/")).toEqual({ view: "folder", vault: "grimoire", path: "" });
     expect(parseRoute("grimoire/bogus")).toEqual({ view: "missing", path: "grimoire/bogus" });
   });
 
   it("round-trips paths with spaces, slashes and reserved characters", () => {
     const routes: Route[] = [
       { view: "home", vault: null },
+      { view: "folder", vault: "v", path: "a b/c#d" },
+      { view: "folder", vault: "v", path: "" },
       { view: "home", vault: "my vault" },
       { view: "note", vault: "v", path: "a b/c#d?.md" },
       { view: "search", vault: "v", query: "tag:#x & y" },

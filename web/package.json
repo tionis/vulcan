@@ -17,6 +17,7 @@
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "7.3.3",
     "@tsconfig/svelte": "5.0.9",
+    "happy-dom": "21.0.4",
     "svelte": "5.61.1",
     "svelte-check": "4.8.1",
     "typescript": "6.0.3",

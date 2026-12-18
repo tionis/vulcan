@@ -4,12 +4,19 @@
   import { ago } from "../lib/time";
   import type { GraphData } from "../lib/graph";
   import { touches } from "../lib/live";
-  import { go, href, keepSite } from "../lib/router.svelte";
+  import { go, href } from "../lib/router.svelte";
   import { vault } from "../lib/store.svelte";
   import { noteTitle } from "../lib/tree";
-  import { ALL_SITE, crumbs, visibleProperties } from "../lib/sites";
+  import { ALL_SITE } from "../lib/sites";
+  import { settle } from "../lib/navigation";
+  import { t } from "../lib/strings";
   import LinkPreview from "../components/LinkPreview.svelte";
   import GraphCanvas from "../components/GraphCanvas.svelte";
+  import Article from "../components/Article.svelte";
+  import Breadcrumbs from "../components/Breadcrumbs.svelte";
+  import NotFound from "../components/NotFound.svelte";
+  import Outline from "../components/Outline.svelte";
+  import TitleBlock from "../components/TitleBlock.svelte";
 
   let { vaultId, path }: { vaultId: string; path: string } = $props();
 
@@ -17,6 +24,8 @@
   let error = $state<{ status: number; message: string } | null>(null);
   let gone = $state(false);
   let article = $state<HTMLElement | null>(null);
+  let heading = $state<HTMLElement | null>(null);
+  let hiddenTitle = $state<string | null>(null);
   let page = $state<HTMLElement | null>(null);
   let local = $state<GraphData | null>(null);
   let history = $state<NoteHistory | null>(null);
@@ -83,21 +92,6 @@
     });
   });
 
-  // Rendered links keep the site when opened in a new tab or copied.
-  $effect(() => {
-    void note;
-    void vault.site.name;
-    if (article) keepSite(article);
-  });
-
-  const properties = $derived(
-    note?.frontmatter
-      ? visibleProperties(
-          Object.entries(note.frontmatter).filter(([key]) => key !== "position"),
-          vault.site.properties,
-        )
-      : [],
-  );
   // "Open in All notes": the same note under the implicit site `all`,
   // named outright so following the link leaves the current site even
   // when `all` is the vault's default.
@@ -116,63 +110,56 @@
         ]
       : [],
   );
-  const headings = $derived((note?.outline ?? []).filter((section) => section.heading));
+  const titles = $derived(new Map((vault.notes ?? []).map((each) => [each.path, each.title])));
+  const titleOf = (target: string): string => titles.get(target) ?? noteTitle(target);
+  const outline = $derived((note?.headings ?? []).filter((heading) => heading.id !== hiddenTitle));
+  const siteTitle = $derived(vault.site.name === ALL_SITE ? vaultId : vault.site.title);
 
-  function show(value: unknown): string {
-    if (Array.isArray(value)) return value.map(show).join(", ");
-    if (value !== null && typeof value === "object") return JSON.stringify(value);
-    return String(value);
-  }
-
-  function scrollTo(heading: string): void {
-    const target = [...(article?.querySelectorAll("h1, h2, h3, h4, h5, h6") ?? [])].find(
-      (element) => element.textContent?.trim() === heading.trim(),
-    );
-    target?.scrollIntoView({ behavior: "smooth", block: "start" });
+  function ready(root: HTMLElement, hidden: string | null): void {
+    article = root;
+    hiddenTitle = hidden;
+    if (note) settle(heading, note.title, siteTitle);
   }
 </script>
 
 {#if error}
-  <div class="notice">
-    {#if error.status === 404}
-      <h1>Not found</h1>
-      <p>There is no note <code>{path}</code> you can read in this vault.</p>
-    {:else}
-      <h1>Could not open this note</h1>
+  {#if error.status === 404}
+    <NotFound {vaultId} title={t("note.notFound")} text={t("note.notFoundText", { path })} />
+  {:else}
+    <div class="notice">
+      <h1>{t("note.failed")}</h1>
       <p>{error.message}</p>
-    {/if}
-  </div>
+    </div>
+  {/if}
 {:else if !note}
-  <p class="muted loading">Loading…</p>
+  <p class="muted loading">{t("app.loading")}</p>
 {:else}
-  <div class="page" bind:this={page}>
-    <div class="main">
-      <nav class="crumbs" aria-label="Folders">
-        {#each crumbs(note.path, note.outside ? "" : vault.site.root) as folder (folder.path)}
-          <span title={folder.path}>{folder.label}</span><span class="sep">/</span>
-        {/each}
-      </nav>
+  <div class="note-frame" bind:this={page}>
+    <div class="article-column">
+      <Breadcrumbs {vaultId} path={note.path} root={note.outside ? "" : vault.site.root} />
       {#if note.outside}
         <p class="banner outside">
-          Outside <em>{vault.site.title}</em>: <a href={allNotesHref}>open in All notes</a>
+          {t("note.outside", { site: vault.site.title })} <a href={allNotesHref}>{t("note.openAll")}</a>
         </p>
       {/if}
       {#if gone}
-        <p class="banner">This note was deleted or moved. What you see is its last version.</p>
+        <p class="banner">{t("note.gone")}</p>
       {/if}
-      {#if properties.length > 0}
-        <dl class="properties">
-          {#each properties as [key, value] (key)}
-            <dt><a href={href({ view: "properties", vault: vaultId, key })}>{key}</a></dt>
-            <dd>{show(value)}</dd>
-          {/each}
-        </dl>
-      {/if}
-      <!-- Rendered and sanitized by the daemon's renderer; the CSP allows no inline script. -->
-      <article class="prose" bind:this={article}>{@html note.html}</article>
+      <TitleBlock
+        {vaultId}
+        title={note.title}
+        frontmatter={note.frontmatter}
+        updated={history?.entries[0]?.committed_at ?? null}
+        bind:heading
+      />
+      <Article html={note.html} title={note.title} h1IsTitle={note.h1_is_title} onready={ready} />
       {#if note.diagnostics.length > 0}
         <details class="diagnostics">
-          <summary>{note.diagnostics.length} rendering notice{note.diagnostics.length === 1 ? "" : "s"}</summary>
+          <summary>
+            {note.diagnostics.length === 1
+              ? t("note.notice")
+              : t("note.notices", { count: note.diagnostics.length })}
+          </summary>
           <ul>
             {#each note.diagnostics as diagnostic, index (index)}
               <li><code>{diagnostic.kind}</code> {diagnostic.message}</li>
@@ -181,18 +168,35 @@
         </details>
       {/if}
       <p class="facts muted">
-        {note.info.word_count} words · {note.info.backlink_count} backlinks ·
+        {t("note.words", { count: note.info.word_count })} ·
         <span title={note.content_hash}>{note.path}</span>
       </p>
     </div>
-    <aside class="side">
-      {#if headings.length > 1}
+    <aside class="side" aria-label={t("side.label")}>
+      <Outline headings={outline} root={article} />
+      <section>
+        <h2>{t("side.backlinks")} <span class="count">{backlinks.length}</span></h2>
+        {#if backlinks.length === 0}
+          <p class="muted">{t("side.noBacklinks")}</p>
+        {:else}
+          <ul>
+            {#each backlinks as link (link.source_path)}
+              <li><a href={href({ view: "note", vault: vaultId, path: link.source_path })}>{titleOf(link.source_path)}</a></li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+      {#if links.length > 0}
         <section>
-          <h2>Outline</h2>
-          <ul class="outline">
-            {#each headings as section (section.id)}
-              <li style:padding-left="{Math.max(0, section.level - 1) * 10}px">
-                <button type="button" onclick={() => scrollTo(section.heading ?? "")}>{section.heading}</button>
+          <h2>{t("side.links")} <span class="count">{links.length}</span></h2>
+          <ul>
+            {#each links as link (link.resolved_target_path ?? link.raw_text)}
+              <li>
+                {#if link.resolved_target_path?.endsWith(".md")}
+                  <a href={href({ view: "note", vault: vaultId, path: link.resolved_target_path })}>{titleOf(link.resolved_target_path)}</a>
+                {:else}
+                  <span class="unresolved" title={t("side.unresolved")}>{link.display_text ?? link.raw_text}</span>
+                {/if}
               </li>
             {/each}
           </ul>
@@ -200,7 +204,7 @@
       {/if}
       {#if local && local.nodes.length > 1}
         <section>
-          <h2>Local graph <a class="more" href={href({ view: "graph", vault: vaultId })}>all</a></h2>
+          <h2>{t("side.graph")} <a class="more" href={href({ view: "graph", vault: vaultId })}>{t("side.graphAll")}</a></h2>
           <GraphCanvas
             data={local}
             current={note.path}
@@ -209,37 +213,9 @@
           />
         </section>
       {/if}
-      <section>
-        <h2>Backlinks <span class="count">{backlinks.length}</span></h2>
-        {#if backlinks.length === 0}
-          <p class="muted">No note you can read links here.</p>
-        {:else}
-          <ul>
-            {#each backlinks as link (link.source_path)}
-              <li><a href={href({ view: "note", vault: vaultId, path: link.source_path })}>{noteTitle(link.source_path)}</a></li>
-            {/each}
-          </ul>
-        {/if}
-      </section>
-      {#if links.length > 0}
-        <section>
-          <h2>Links <span class="count">{links.length}</span></h2>
-          <ul>
-            {#each links as link (link.resolved_target_path ?? link.raw_text)}
-              <li>
-                {#if link.resolved_target_path?.endsWith(".md")}
-                  <a href={href({ view: "note", vault: vaultId, path: link.resolved_target_path })}>{noteTitle(link.resolved_target_path)}</a>
-                {:else}
-                  <span class="muted" title="Unresolved, or not a note you can read">{link.display_text ?? link.raw_text}</span>
-                {/if}
-              </li>
-            {/each}
-          </ul>
-        </section>
-      {/if}
       {#if history && history.entries.length > 0}
         <section>
-          <h2>History</h2>
+          <h2>{t("side.history")}</h2>
           <ul class="history">
             {#each history.entries as entry (entry.commit)}
               <li title={`${entry.commit}\n${entry.committed_at}`}>
@@ -256,64 +232,54 @@
 {/if}
 
 <style>
-  .page {
+  /* The note frame: article and side column side by side from 1200 px,
+     the side column under the article below that. */
+  .note-frame {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 240px;
+    grid-template-columns: minmax(0, 1fr);
     gap: 32px;
-    max-width: 1100px;
   }
-  @media (max-width: 1000px) {
-    .page {
-      grid-template-columns: minmax(0, 1fr);
+  @media (min-width: 1200px) {
+    .note-frame {
+      grid-template-columns: minmax(0, 1fr) 248px;
+      gap: 48px;
+    }
+    .side {
+      position: sticky;
+      top: calc(var(--header-height) + 16px);
+      align-self: start;
+      max-height: calc(100vh - var(--header-height) - 32px);
+      overflow: auto;
+      overscroll-behavior: contain;
     }
   }
-  .crumbs {
-    color: var(--muted);
-    font-size: 0.85rem;
-    min-height: 1.2em;
-  }
-  .sep {
-    margin: 0 4px;
+  @media (max-width: 1199px) {
+    .side {
+      max-width: var(--measure);
+      padding-top: 16px;
+      border-top: 1px solid var(--line);
+    }
   }
   .banner {
+    max-width: var(--measure);
     padding: 8px 12px;
-    border-radius: 8px;
+    border-radius: var(--radius);
     background: var(--warn-bg);
     border: 1px solid var(--warn-line);
   }
-  .properties {
-    display: grid;
-    grid-template-columns: max-content minmax(0, 1fr);
-    gap: 4px 16px;
-    margin: 12px 0 4px;
-    padding: 10px 14px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--card);
-    font-size: 0.9rem;
-  }
-  .properties dt a {
-    color: var(--muted);
-    text-decoration: none;
-  }
-  .properties dd {
-    margin: 0;
-    overflow-wrap: anywhere;
-  }
   .side {
-    font-size: 0.9rem;
-    position: sticky;
-    top: 16px;
-    align-self: start;
-    max-height: calc(100vh - 100px);
-    overflow: auto;
+    font-size: 0.875rem;
   }
-  .side h2 {
+  .side :global(h2) {
     font-size: 0.75rem;
     text-transform: uppercase;
-    letter-spacing: 0.05em;
+    letter-spacing: 0.06em;
     color: var(--muted);
-    margin: 18px 0 6px;
+    margin: 20px 0 8px;
+  }
+  .side > :global(:first-child h2),
+  .side > section:first-child h2 {
+    margin-top: 0;
   }
   .side ul {
     list-style: none;
@@ -323,17 +289,14 @@
   .side li {
     padding: 2px 0;
   }
-  .outline button {
-    background: none;
-    border: 0;
-    padding: 0;
-    font: inherit;
-    color: var(--fg);
-    cursor: pointer;
-    text-align: left;
+  .side a {
+    text-decoration: none;
   }
-  .outline button:hover {
-    color: var(--accent);
+  .side a:hover {
+    text-decoration: underline;
+  }
+  .unresolved {
+    color: var(--unresolved);
   }
   .count {
     font-weight: normal;
@@ -354,16 +317,14 @@
   }
   .facts {
     font-size: 0.8rem;
-    margin-top: 32px;
+    margin-top: 40px;
   }
   .diagnostics {
     font-size: 0.85rem;
     color: var(--muted);
+    max-width: var(--measure);
   }
   .notice {
     max-width: 640px;
-  }
-  .muted {
-    color: var(--muted);
   }
 </style>

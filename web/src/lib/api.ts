@@ -28,6 +28,19 @@ export interface NoteIdentity {
   path: string;
   filename: string;
   aliases: string[];
+  /** The title readers see: the `title` property, else the first H1, else the file name. */
+  title?: string;
+  /** Whether the note's first H1 says its title. */
+  h1_is_title?: boolean;
+  /** The folder this note is the folder note of, by the vault's convention. */
+  folder_note?: string | null;
+}
+
+/** A heading as the renderer emitted it, with its element id. */
+export interface RenderedHeading {
+  level: number;
+  text: string;
+  id: string;
 }
 
 export interface OutlineSection {
@@ -70,6 +83,11 @@ export interface NoteView {
   site?: string;
   /** Readable, but not one of the site's pages. */
   outside?: boolean;
+  title: string;
+  /** Whether the note's first H1 says its title; a leading one is then not shown. */
+  h1_is_title: boolean;
+  /** The headings of `html`, in order, with their ids. */
+  headings: RenderedHeading[];
   html: string;
   frontmatter: Record<string, unknown> | null;
   content_hash: string;
@@ -78,6 +96,22 @@ export interface NoteView {
   links: OutgoingLink[];
   backlinks: Backlink[];
   info: NoteInfo;
+}
+
+export interface FolderChild {
+  path: string;
+  title: string;
+}
+
+export interface FolderPage {
+  /** The folder's vault path; the site's root when none was asked for. */
+  path: string;
+  site: string;
+  title: string;
+  /** The folder note's page, when the folder has one among the pages. */
+  note: NoteView | null;
+  folders: (FolderChild & { name: string; note: string | null; count: number })[];
+  notes: FolderChild[];
 }
 
 export interface NotePreview {
@@ -225,6 +259,8 @@ export const api = {
     get<{ notes: NoteIdentity[]; site: SiteInfo }>(`${segment(vault)}/notes`, scoped(site)),
   note: (vault: string, site: string, path: string) =>
     get<NoteView>(`${segment(vault)}/note`, scoped(site, { path })),
+  folder: (vault: string, site: string, path: string) =>
+    get<FolderPage>(`${segment(vault)}/folder`, scoped(site, { path })),
   preview: (vault: string, site: string, path: string, heading: string | null) =>
     get<NotePreview>(
       `${segment(vault)}/preview`,

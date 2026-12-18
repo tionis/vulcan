@@ -5,6 +5,8 @@
 export type Route =
   | { view: "home"; vault: string | null }
   | { view: "note"; vault: string; path: string }
+  /** A folder page; `""` is the site's root. */
+  | { view: "folder"; vault: string; path: string }
   | { view: "search"; vault: string; query: string }
   | { view: "graph"; vault: string }
   | { view: "tags"; vault: string; tag: string | null }
@@ -29,6 +31,8 @@ export function parseRoute(path: string, search = ""): Route {
       return rest.length > 0
         ? { view: "note", vault, path: decode(rest) }
         : { view: "home", vault };
+    case "f":
+      return { view: "folder", vault, path: decode(rest) };
     case "search":
       return { view: "search", vault, query: query.get("q") ?? "" };
     case "graph":
@@ -83,6 +87,8 @@ function basePath(route: Route): string {
       return route.vault === null ? "" : `${encodeURIComponent(route.vault)}/`;
     case "note":
       return `${encodeURIComponent(route.vault)}/n/${encode(route.path)}`;
+    case "folder":
+      return `${encodeURIComponent(route.vault)}/f/${encode(route.path)}`;
     case "search":
       return `${encodeURIComponent(route.vault)}/search?${new URLSearchParams({ q: route.query })}`;
     case "graph":

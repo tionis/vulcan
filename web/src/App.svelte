@@ -1,14 +1,19 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { rememberFragment, signInHref } from "./lib/api";
-  import { go, href, router } from "./lib/router.svelte";
+  import { fragmentHref, go, href, router } from "./lib/router.svelte";
   import { loadSession, openVault, session, vault } from "./lib/store.svelte";
-  import { applyTheme, nextTheme, storedTheme, type Theme } from "./lib/theme";
-  import { ancestors, buildTree } from "./lib/tree";
-  import { currentSite, siteParam } from "./lib/sites";
+  import { applyTheme, followSystem, nextTheme, storedTheme, type Theme } from "./lib/theme";
+  import { buildTree } from "./lib/tree";
+  import { folderId } from "./lib/treenav";
+  import { ALL_SITE, currentSite, siteParam } from "./lib/sites";
   import { syncLabel } from "./lib/live";
-  import Tree from "./components/Tree.svelte";
+  import { settle } from "./lib/navigation";
+  import { t, type StringKey } from "./lib/strings";
+  import Explorer from "./components/Explorer.svelte";
+  import NotFound from "./components/NotFound.svelte";
   import NoteView from "./views/NoteView.svelte";
+  import FolderView from "./views/FolderView.svelte";
   import SearchView from "./views/SearchView.svelte";
   import TagsView from "./views/TagsView.svelte";
   import GraphView from "./views/GraphView.svelte";
@@ -16,14 +21,17 @@
   import HubView from "./views/HubView.svelte";
 
   let theme = $state<Theme>(storedTheme());
-  let open = $state(new Set<string>());
   let menu = $state(false);
+  let menuButton = $state<HTMLButtonElement | null>(null);
+  let drawer = $state<HTMLElement | null>(null);
+  let main = $state<HTMLElement | null>(null);
   let searchBox = $state<HTMLInputElement | null>(null);
   let headerQuery = $state("");
 
   onMount(() => {
     applyTheme(theme);
     void loadSession();
+    return followSystem(() => theme);
   });
 
   const route = $derived(router.route);
@@ -46,27 +54,69 @@
   const tree = $derived(vault.notes ? buildTree(vault.notes, vault.site.root) : null);
   // The note the site opens on, as the server found it among its pages.
   const homePath = $derived(vault.site.home);
-  const shownNote = $derived(route.view === "note" ? route.path : null);
+  /** The explorer row of the page shown: a note, or a folder's row id. */
+  const shown = $derived(
+    route.view === "note"
+      ? route.path
+      : route.view === "folder"
+        ? folderId(route.path === "" ? vault.site.root : route.path)
+        : route.view === "home"
+          ? homePath
+          : null,
+  );
+  /** The frame (docs/specs/wiki-shell.md §10 item 6). */
+  const frame = $derived(
+    route.view === "note" || route.view === "home"
+      ? "note"
+      : route.view === "graph" || route.view === "hub"
+        ? "full"
+        : "listing",
+  );
+  const siteTitle = $derived(vault.site.name === ALL_SITE ? (vaultId ?? "") : vault.site.title);
 
   // Follow the vault and site the address names, and name a vault when it names none.
   $effect(() => {
     if (vaultId === null) return;
-    openVault(vaultId, site);
+    const [id, shownSite] = [vaultId, site];
+    untrack(() => openVault(id, shownSite));
     if (routeVault === null && route.view === "home") go({ view: "home", vault: vaultId }, true);
   });
 
-  // Open the folders leading to the note shown.
+  // Views that show at once settle here; notes and folders when loaded.
+  const viewTitles: Partial<Record<string, StringKey>> = {
+    search: "search.label",
+    tags: "nav.tags",
+    properties: "nav.properties",
+    graph: "nav.graph",
+    hub: "nav.hub",
+  };
   $effect(() => {
-    if (shownNote === null) return;
-    const missing = ancestors(shownNote).filter((folder) => !open.has(folder));
-    if (missing.length > 0) open = new Set([...open, ...missing]);
+    void router.visits;
+    const key = viewTitles[route.view];
+    if (!key || !main) return;
+    const region = main;
+    void tick().then(() =>
+      untrack(() => settle(region.querySelector<HTMLElement>("h1") ?? region, t(key), siteTitle)),
+    );
   });
 
-  function toggle(path: string): void {
-    const next = new Set(open);
-    if (next.has(path)) next.delete(path);
-    else next.add(path);
-    open = next;
+  // The drawer closes when the page changes.
+  $effect(() => {
+    void router.visits;
+    untrack(() => {
+      if (menu) closeMenu(false);
+    });
+  });
+
+  async function openMenu(): Promise<void> {
+    menu = true;
+    await tick();
+    drawer?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"], a, button')?.focus();
+  }
+
+  function closeMenu(restore = true): void {
+    menu = false;
+    if (restore) menuButton?.focus();
   }
 
   function search(event: SubmitEvent): void {
@@ -78,6 +128,10 @@
   }
 
   function keys(event: KeyboardEvent): void {
+    if (event.key === "Escape" && menu) {
+      closeMenu();
+      return;
+    }
     const target = event.target as HTMLElement | null;
     const typing =
       target?.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target?.tagName ?? "");
@@ -99,26 +153,56 @@
     go({ view: "home", vault: vaultId }, false, siteParam(name, access?.default_site));
   }
 
-  const themeLabel = $derived(theme === "system" ? "Auto" : theme === "light" ? "Light" : "Dark");
+  const themeLabel = $derived(
+    theme === "system" ? t("theme.system") : theme === "light" ? t("theme.light") : t("theme.dark"),
+  );
   const sync = $derived(vault.sync ? { state: vault.sync.state, ...syncLabel(vault.sync) } : null);
   const liveLabel = $derived(
-    vault.live === "open" ? "Live" : vault.live === "connecting" ? "Connecting…" : "Offline",
+    vault.live === "open"
+      ? t("live.open")
+      : vault.live === "connecting"
+        ? t("live.connecting")
+        : t("live.closed"),
   );
+  const inHub = $derived(route.view === "hub");
 </script>
 
 <svelte:window onkeydown={keys} />
 
+{#snippet scope(id: string)}
+  {#if usable.length > 1}
+    <select id="vault-{id}" aria-label={t("vault.label")} value={vaultId} onchange={switchVault}>
+      {#each usable as each (each.id)}
+        <option value={each.id}>{each.id}</option>
+      {/each}
+    </select>
+  {:else}
+    <span class="vault">{vaultId}</span>
+  {/if}
+  {#if sites.length > 1}
+    <select id="site-{id}" aria-label={t("site.label")} value={site.name} onchange={switchSite}>
+      {#each sites as each (each.name)}
+        <option value={each.name}>{each.title}</option>
+      {/each}
+    </select>
+  {/if}
+{/snippet}
+
+{#snippet unreadBadge()}
+  {#if vault.unread}<span class="badge" aria-label={t("nav.unread", { count: vault.unread })}>{vault.unread}</span>{/if}
+{/snippet}
+
 {#if session.loading}
-  <div class="center muted">Loading…</div>
+  <main class="center muted">{t("app.loading")}</main>
 {:else if session.error}
-  <div class="center">
-    <h1>Vulcan is unreachable</h1>
+  <main class="center">
+    <h1>{t("app.unreachable")}</h1>
     <p class="muted">{session.error}</p>
-    <button type="button" onclick={() => loadSession()}>Try again</button>
-  </div>
+    <button type="button" onclick={() => loadSession()}>{t("app.retry")}</button>
+  </main>
 {:else if !session.me?.signed_in || vaultId === null}
-  <div class="center">
-    <h1>Vulcan</h1>
+  <main class="center">
+    <h1>{t("app.name")}</h1>
     {#if session.me?.signed_in}
       <p>
         You are signed in as <code>{session.me.subject}</code>, but no vault here lets you in.
@@ -135,53 +219,49 @@
         (see the MCP setup guide).
       </p>
     {/if}
-  </div>
+  </main>
 {:else}
-  <div class="shell" class:menu>
-    <header>
-      <button type="button" class="icon menu-toggle" aria-label="Folders" onclick={() => (menu = !menu)}>☰</button>
-      <a class="brand" href={href({ view: "home", vault: vaultId })}>Vulcan</a>
-      {#if usable.length > 1}
-        <select aria-label="Vault" value={vaultId} onchange={switchVault}>
-          {#each usable as each (each.id)}
-            <option value={each.id}>{each.id}</option>
-          {/each}
-        </select>
-      {:else}
-        <span class="vault">{vaultId}</span>
+  <a class="skip-link" href={fragmentHref("main")} onclick={() => main?.focus()}>{t("skip.content")}</a>
+  <div class="shell frame-{frame}" class:drawer-open={menu}>
+    <header class="topbar no-print">
+      {#if frame !== "full"}
+        <button
+          type="button"
+          class="icon menu-toggle"
+          aria-label={menu ? t("nav.closeMenu") : t("nav.openMenu")}
+          aria-expanded={menu}
+          aria-controls="explorer"
+          bind:this={menuButton}
+          onclick={() => (menu ? closeMenu() : void openMenu())}><span aria-hidden="true">☰</span></button
+        >
       {/if}
-      {#if sites.length > 1}
-        <select aria-label="Site" value={site.name} onchange={switchSite}>
-          {#each sites as each (each.name)}
-            <option value={each.name}>{each.title}</option>
-          {/each}
-        </select>
-      {/if}
+      <a class="brand" href={href({ view: "home", vault: vaultId })}>{t("app.name")}</a>
+      <div class="scope">{@render scope("top")}</div>
       <form class="search" role="search" onsubmit={search}>
         <input
           type="search"
-          placeholder="Search  /"
-          aria-label="Search"
+          placeholder={t("search.placeholder")}
+          aria-label={t("search.label")}
           bind:this={searchBox}
           bind:value={headerQuery}
         />
       </form>
-      <nav class="links">
-        <a href={href({ view: "graph", vault: vaultId })}>Graph</a>
-        <a href={href({ view: "tags", vault: vaultId, tag: null })}>Tags</a>
-        <a href={href({ view: "properties", vault: vaultId, key: null })}>Properties</a>
-        <a href={href({ view: "hub", vault: vaultId, section: "inbox", id: null })} class="hub">
-          Hub{#if vault.unread}<span class="badge" aria-label="{vault.unread} unread">{vault.unread}</span>{/if}
+      <nav class="links" aria-label={t("nav.main")}>
+        <a href={href({ view: "graph", vault: vaultId })} aria-current={route.view === "graph" ? "page" : undefined}>{t("nav.graph")}</a>
+        <a href={href({ view: "tags", vault: vaultId, tag: null })} aria-current={route.view === "tags" ? "page" : undefined}>{t("nav.tags")}</a>
+        <a href={href({ view: "properties", vault: vaultId, key: null })} aria-current={route.view === "properties" ? "page" : undefined}>{t("nav.properties")}</a>
+        <a href={href({ view: "hub", vault: vaultId, section: "inbox", id: null })} class="hub" aria-current={inHub ? "page" : undefined}>
+          {t("nav.hub")}{@render unreadBadge()}
         </a>
       </nav>
       {#if sync}
         <span class="sync {sync.state}" title={sync.title}>{sync.text}</span>
       {/if}
-      <span class="live {vault.live}" title="Updates as the vault and the hub change">{liveLabel}</span>
+      <span class="live {vault.live}" title={t("live.title")}>{liveLabel}</span>
       <button
         type="button"
         class="theme"
-        title="Colour theme"
+        aria-label={t("theme.label", { theme: themeLabel })}
         onclick={() => {
           theme = nextTheme(theme);
           applyTheme(theme);
@@ -189,22 +269,41 @@
       >
       <span class="who muted" title={session.me.subject ?? ""}>{access?.human ?? session.me.subject}</span>
     </header>
-    <nav class="sidebar" aria-label="Notes">
-      {#if vault.error}
-        <p class="error">{vault.error}</p>
-      {:else if tree}
-        <Tree folder={tree} vault={vaultId} current={shownNote} {open} {toggle} />
-        {#if tree.notes.length === 0 && tree.folders.length === 0}
-          <p class="muted">No notes you can read.</p>
-        {/if}
-      {:else}
-        <p class="muted">Loading…</p>
-      {/if}
+    <nav class="phone-switch no-print" aria-label={t("nav.switch")}>
+      <a href={href({ view: "home", vault: vaultId })} aria-current={inHub ? undefined : "page"}>{t("nav.wiki")}</a>
+      <a href={href({ view: "hub", vault: vaultId, section: "inbox", id: null })} aria-current={inHub ? "page" : undefined}>
+        {t("nav.hub")}{@render unreadBadge()}
+      </a>
     </nav>
-    <main onclick={() => (menu = false)} role="presentation">
+    {#if frame !== "full"}
+      <nav class="explorer no-print" id="explorer" aria-label={t("nav.folders")} bind:this={drawer}>
+        <div class="drawer-only">{@render scope("drawer")}</div>
+        {#if vault.error}
+          <p class="error">{vault.error}</p>
+        {:else if tree}
+          <Explorer {tree} vault={vaultId} site={site.name} current={shown} />
+        {:else}
+          <p class="muted">{t("app.loading")}</p>
+        {/if}
+        <ul class="drawer-only drawer-links">
+          <li><a href={href({ view: "graph", vault: vaultId })}>{t("nav.graph")}</a></li>
+          <li><a href={href({ view: "tags", vault: vaultId, tag: null })}>{t("nav.tags")}</a></li>
+          <li><a href={href({ view: "properties", vault: vaultId, key: null })}>{t("nav.properties")}</a></li>
+        </ul>
+      </nav>
+      {#if menu}
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+        <div class="backdrop no-print" onclick={() => closeMenu()}></div>
+      {/if}
+    {/if}
+    <main id="main" tabindex="-1" bind:this={main}>
       {#if route.view === "note"}
         {#key `${vaultId}/${route.path}`}
           <NoteView {vaultId} path={route.path} />
+        {/key}
+      {:else if route.view === "folder"}
+        {#key `${vaultId}/${route.path}`}
+          <FolderView {vaultId} path={route.path} />
         {/key}
       {:else if route.view === "search"}
         <SearchView {vaultId} query={route.query} />
@@ -221,19 +320,20 @@
           {#key `${vaultId}/${homePath}`}
             <NoteView {vaultId} path={homePath} />
           {/key}
+        {:else if vault.notes !== null}
+          <!-- No home note: the site's root folder page stands in. -->
+          {#key `${vaultId}/${vault.site.name}`}
+            <FolderView {vaultId} path="" />
+          {/key}
         {:else}
-          <h1>{vault.site.name === "all" ? vaultId : vault.site.title}</h1>
-          <p class="muted">
-            {vault.notes?.length ?? 0} notes. Pick one on the left, search with <kbd>/</kbd>, or
-            browse the <a href={href({ view: "tags", vault: vaultId, tag: null })}>tags</a>.
-          </p>
+          <p class="muted">{t("app.loading")}</p>
         {/if}
       {:else}
-        <h1>Nothing here</h1>
-        <p><a href={href({ view: "home", vault: vaultId })}>Back to the vault</a></p>
+        <NotFound {vaultId} />
       {/if}
     </main>
   </div>
+  <div id="route-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 {/if}
 
 <style>
@@ -242,62 +342,114 @@
     margin: 18vh auto 0;
     padding: 0 24px;
   }
+  .skip-link {
+    position: absolute;
+    left: 8px;
+    top: -60px;
+    z-index: 100;
+    padding: 8px 14px;
+    border-radius: var(--radius);
+    background: var(--accent);
+    color: var(--accent-fg);
+    font-weight: 600;
+  }
+  .skip-link:focus {
+    top: 8px;
+  }
+  /* Three regions: explorer, article (with its side column in the note
+     frame), from 800 px; below, the explorer is a drawer. */
   .shell {
     display: grid;
-    grid-template-columns: 280px minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-    height: 100vh;
+    grid-template-columns: 272px minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+    grid-template-areas: "top top" "explorer main";
+    min-height: 100vh;
   }
-  header {
-    grid-column: 1 / -1;
+  .shell.frame-full {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "top" "main";
+  }
+  .topbar {
+    grid-area: top;
+    position: sticky;
+    top: 0;
+    z-index: 20;
     display: flex;
     align-items: center;
     gap: 12px;
-    padding: 8px 16px;
+    height: var(--header-height);
+    padding: 0 16px;
     border-bottom: 1px solid var(--line);
-    background: var(--card);
+    background: color-mix(in srgb, var(--bg) 92%, transparent);
+    backdrop-filter: blur(6px);
   }
   .brand {
     font-weight: 700;
     color: var(--fg);
     text-decoration: none;
   }
+  .scope {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
   .vault {
     color: var(--muted);
+  }
+  select {
+    font: inherit;
+    font-size: 0.875rem;
+    padding: 3px 6px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--bg-raised);
+    color: var(--fg);
+    max-width: 180px;
   }
   .search {
     flex: 1;
     max-width: 420px;
+    min-width: 0;
   }
   .search input {
     width: 100%;
-    box-sizing: border-box;
     padding: 6px 10px;
     border: 1px solid var(--line);
     border-radius: 6px;
-    background: var(--bg);
+    background: var(--bg-raised);
     color: var(--fg);
     font: inherit;
   }
   .links {
     display: flex;
-    gap: 12px;
+    gap: 14px;
   }
   .links a {
     color: var(--fg);
     text-decoration: none;
+    white-space: nowrap;
+  }
+  .links a:hover,
+  .links a[aria-current="page"] {
+    color: var(--link);
+  }
+  .links a[aria-current="page"] {
+    text-decoration: underline;
+    text-underline-offset: 6px;
   }
   .badge {
     margin-left: 4px;
     padding: 0 6px;
     border-radius: 9px;
     background: var(--accent);
-    color: var(--card);
+    color: var(--accent-fg);
     font-size: 0.75rem;
   }
-  .live {
+  .live,
+  .sync {
     font-size: 0.75rem;
     color: var(--muted);
+    white-space: nowrap;
   }
   .live::before {
     content: "●";
@@ -308,10 +460,6 @@
   }
   .live.closed::before {
     color: var(--danger);
-  }
-  .sync {
-    font-size: 0.75rem;
-    color: var(--muted);
   }
   .sync.error {
     color: var(--danger);
@@ -329,50 +477,137 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .sidebar {
+  .explorer {
+    grid-area: explorer;
+    position: sticky;
+    top: var(--header-height);
+    height: calc(100vh - var(--header-height));
     overflow: auto;
-    padding: 12px 8px;
+    overscroll-behavior: contain;
+    padding: 16px 8px 24px;
     border-right: 1px solid var(--line);
-    font-size: 0.92rem;
+    font-size: 0.9rem;
   }
   main {
-    overflow: auto;
-    padding: 24px 32px 64px;
+    grid-area: main;
+    min-width: 0;
+    padding: 28px 40px 80px;
   }
-  .menu-toggle {
+  main:focus {
+    outline: none;
+  }
+  .frame-listing main {
+    max-width: 1100px;
+  }
+  .menu-toggle,
+  .phone-switch,
+  .drawer-only,
+  .backdrop {
     display: none;
   }
-  .muted {
-    color: var(--muted);
+  .drawer-links {
+    list-style: none;
+    margin: 16px 0 0;
+    padding: 12px 8px 0;
+    border-top: 1px solid var(--line);
   }
-  .error {
-    color: var(--danger);
+  .drawer-links li {
+    padding: 4px 0;
   }
-  @media (max-width: 760px) {
-    .shell {
-      grid-template-columns: minmax(0, 1fr);
-    }
-    .sidebar {
+  @media (max-width: 1199px) {
+    .who,
+    .sync {
       display: none;
-      position: fixed;
-      inset: 49px auto 0 0;
-      width: 80vw;
-      background: var(--bg);
-      z-index: 2;
     }
-    .shell.menu .sidebar {
-      display: block;
+  }
+  @media (max-width: 999px) {
+    .live {
+      display: none;
+    }
+  }
+  @media (max-width: 799px) {
+    .shell,
+    .shell.frame-full {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas: "top" "switch" "main";
+      grid-template-rows: auto auto 1fr;
+    }
+    .topbar {
+      gap: 8px;
+      padding: 0 10px;
     }
     .menu-toggle {
       display: inline-block;
     }
-    .who,
-    .live,
-    .sync {
+    .scope,
+    .links {
       display: none;
     }
+    .drawer-only {
+      display: block;
+    }
+    .drawer-only:first-child {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 0 8px 12px;
+    }
+    .phone-switch {
+      grid-area: switch;
+      display: flex;
+      gap: 4px;
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--line);
+      background: var(--bg);
+    }
+    .phone-switch a {
+      flex: 1;
+      padding: 6px;
+      border-radius: 6px;
+      text-align: center;
+      color: var(--fg);
+      text-decoration: none;
+    }
+    .phone-switch a[aria-current="page"] {
+      background: var(--selected);
+      color: var(--link);
+      font-weight: 600;
+    }
+    .explorer {
+      position: fixed;
+      z-index: 30;
+      inset: var(--header-height) auto 0 0;
+      width: min(85vw, 320px);
+      height: auto;
+      background: var(--bg);
+      box-shadow: var(--shadow);
+      transform: translateX(-100%);
+      visibility: hidden;
+      transition:
+        transform 0.18s ease,
+        visibility 0.18s;
+    }
+    .drawer-open .explorer {
+      transform: none;
+      visibility: visible;
+    }
+    .backdrop {
+      display: block;
+      position: fixed;
+      z-index: 25;
+      inset: var(--header-height) 0 0 0;
+      background: rgb(0 0 0 / 0.35);
+    }
     main {
-      padding: 16px;
+      padding: 18px 16px 64px;
+    }
+  }
+  @media print {
+    .shell {
+      display: block;
+    }
+    main {
+      padding: 0;
     }
   }
 </style>

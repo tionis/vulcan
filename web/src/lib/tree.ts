@@ -1,31 +1,37 @@
-// The folder tree, built in the browser from the vault's note list.
+// The folder tree, built in the browser from the site's note list.
 
 import type { NoteIdentity } from "./api";
+import { naturalCompare } from "./natural";
 
 export interface TreeFolder {
+  /** The name shown: the folder note's title, else the folder's name. */
   name: string;
   /** The folder's path, `""` for the vault root. */
   path: string;
+  /** The folder's own note, when it has one among the pages. */
+  note: string | null;
   folders: TreeFolder[];
   notes: TreeNote[];
 }
 
 export interface TreeNote {
-  /** The name shown: the file name without `.md`. */
+  /** The name shown: the note's title. */
   name: string;
   path: string;
 }
 
 const byName = <T extends { name: string }>(left: T, right: T): number =>
-  left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: "base" });
+  naturalCompare(left.name, right.name);
 
 /**
- * Folders and notes, each level sorted by name, folders first. With a site
- * `root`, the tree starts there: notes under it are shown without it (paths
- * stay vault paths), anything else from the vault's top.
+ * Folders and notes, each level sorted naturally by the name shown,
+ * folders first. A folder note (`folder_note`) names its folder and is not
+ * listed inside it. With a site `root`, the tree starts there: notes under
+ * it are shown without it (paths stay vault paths), anything else from the
+ * vault's top.
  */
 export function buildTree(notes: readonly NoteIdentity[], siteRoot = ""): TreeFolder {
-  const root: TreeFolder = { name: "", path: siteRoot, folders: [], notes: [] };
+  const root: TreeFolder = { name: "", path: siteRoot, note: null, folders: [], notes: [] };
   const folders = new Map<string, TreeFolder>([[siteRoot, root]]);
   const folder = (path: string): TreeFolder => {
     const known = folders.get(path);
@@ -37,6 +43,7 @@ export function buildTree(notes: readonly NoteIdentity[], siteRoot = ""): TreeFo
     const created: TreeFolder = {
       name: cut < 0 ? path : path.slice(cut + 1),
       path,
+      note: null,
       folders: [],
       notes: [],
     };
@@ -44,13 +51,22 @@ export function buildTree(notes: readonly NoteIdentity[], siteRoot = ""): TreeFo
     folders.set(path, created);
     return created;
   };
+  const parentOf = (path: string): string => {
+    const cut = path.lastIndexOf("/");
+    const parent = cut < 0 ? "" : path.slice(0, cut);
+    return parent === "" && siteRoot !== "" ? siteRoot : parent;
+  };
+  for (const note of notes) folder(parentOf(note.path));
   for (const note of notes) {
-    const cut = note.path.lastIndexOf("/");
-    const parent = cut < 0 ? "" : note.path.slice(0, cut);
-    folder(parent === "" && siteRoot !== "" ? siteRoot : parent).notes.push({
-      name: noteTitle(note.path),
-      path: note.path,
-    });
+    const named = note.folder_note == null ? undefined : folders.get(note.folder_note);
+    // The folder note of a folder with pages names it; of the site's root, or
+    // of a folder holding nothing else, it stays an ordinary note.
+    if (named && named !== root && (named.folders.length > 0 || hasOtherNotes(notes, named.path, note.path))) {
+      named.note = note.path;
+      named.name = note.title ?? named.name;
+      continue;
+    }
+    folder(parentOf(note.path)).notes.push({ name: note.title ?? noteTitle(note.path), path: note.path });
   }
   for (const each of folders.values()) {
     each.folders.sort(byName);
@@ -59,7 +75,12 @@ export function buildTree(notes: readonly NoteIdentity[], siteRoot = ""): TreeFo
   return root;
 }
 
-/** A note's name as shown: its file name without the `.md` extension. */
+function hasOtherNotes(notes: readonly NoteIdentity[], folder: string, except: string): boolean {
+  const prefix = folder === "" ? "" : `${folder}/`;
+  return notes.some((note) => note.path !== except && note.path.startsWith(prefix));
+}
+
+/** A note's name from its path: the file name without the `.md` extension. */
 export function noteTitle(path: string): string {
   const name = path.slice(path.lastIndexOf("/") + 1);
   return name.replace(/\.md$/i, "");
@@ -69,4 +90,9 @@ export function noteTitle(path: string): string {
 export function ancestors(path: string): string[] {
   const parts = path.split("/").slice(0, -1);
   return parts.map((_, index) => parts.slice(0, index + 1).join("/"));
+}
+
+/** A folder's path and its ancestors' (`a`, `a/b` for `a/b`). */
+export function folderAndAncestors(path: string): string[] {
+  return path === "" ? [] : [...ancestors(path), path];
 }
