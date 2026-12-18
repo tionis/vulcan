@@ -204,8 +204,11 @@ that; an ask nobody answers by its `deadline` (default 7 days, at most 30) expir
 ever decided for a person; an Allow lapses after 15 minutes if the asker has not recorded what it
 did (`ask_outcome`); an asker never answers its own ask. A permission ask is answered only by its
 person, in the web app or Telegram, and other readers of the thread see only that it exists.
-Asks of a revoked connection, and those the Claude Code channel made for a session that ended,
-are withdrawn by the hub. A post with `expects_reply` to a person or role still works and
+Inside those 5 seconds the answer is visible only to who gave it: the asker still sees the ask
+pending and may neither record an outcome nor withdraw it. Asks of a revoked connection are
+withdrawn by the hub, and those the Claude Code channel made for a session that stopped polling
+by the daemon that hosts the hub. A permission ask is forwarded only where it is answered, and an
+ask is never forwarded back to someone it has been with. A post with `expects_reply` to a person or role still works and
 becomes a question (a decision when it has choices); open questions from before are turned into
 asks once.
 

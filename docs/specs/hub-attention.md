@@ -449,9 +449,42 @@ Decisions taken where the text left room, safest reading first:
   taps the same choice. The answer post's body is `Answered “<choice>”`.
 - **Migration** runs incrementally from the last migrated position, with a deadline 7 days after
   it; record ids derive from the post, so the first record in the stream wins across devices.
-- **Channel shim:** a lease of 180 seconds (three polls at the longest interval); its permission
-  asks have a one-hour deadline; after relaying an Allow it records `applied`; `yes <id>` text
+  Posts older than 30 days, and a person's own post in a thread started for them, are left.
+- **Trust boundary:** the stream store is the trust boundary: anything that may append to it (a
+  second device on a shared PicoMQ stream, a process with the store's token, the local log's
+  files) may write any record, `by` included. Readers still apply only transitions a hub writes,
+  so a confused writer cannot settle an ask: an answer or forward only by someone acting for the
+  addressee (the named person, for a permission ask through `web` or `telegram`; the named grant
+  or one bound to its principal; for a role anyone, since role membership is configuration) and
+  never by the asker's principal; a forward never to an address the ask has been with; a
+  withdrawal or outcome only by the asker; an expiry only at or after the deadline; a lapse only
+  15 minutes after an Allow; a host withdrawal only for a revoked asker or a channel ask past its
+  lease; no outcome inside the retract window.
+- **Retract window:** until it closes, the answer and its post are hidden from everyone but who
+  gave it, in every read (the ask, `asks --mine`, the thread, inbox and feed): to the asker the
+  ask is still pending, and its outcome and withdrawal are refused. A retract clears any outcome.
+  Needs me keeps the answerer's card, with its Undo, until the window closes.
+- **Timers:** hub calls apply due deadlines, lapses, revoked askers' withdrawals and the
+  migration lazily (rule 4's "next hub call"), since their record ids derive from the ask and
+  the state they leave (`<ask>.expired.<state position>`), so a call racing the daemon writes the
+  same record and one that did not apply never blocks the next. Withdrawing a channel ask whose
+  session ended is left to the hosting daemon alone.
+- **Channel shim:** its lease is a stream record (`ask.lease`), written by its feed read at most
+  once a minute while its session has pending channel asks, so every index, a rebuilt one
+  included, knows the shim is alive; the hosting daemon withdraws its asks 180 seconds (three
+  polls at the longest interval) after the latest lease. Its permission asks have a one-hour
+  deadline. It relays an Allow only when no outcome is recorded yet and the hub accepts
+  `applied`; a lapsed or refused Allow leaves the terminal prompt open. It falls back to `yes
+  <id>` prompts only when the hub has no asks or the grant may not ask for permission, not on the
+  cap. `ask.settled` for a channel ask reaches only the session that asked. `yes <id>` text
   verdicts apply only to prompts sent without an ask.
+- **Origin:** callers may name only `channel`; every other origin follows from the caller's
+  surface.
+- **Forwarding** of a permission ask, like its answer and retract, only by its person through the
+  web app or Telegram; the cap counts the asker's asks to the new addressee; an ask is never
+  forwarded to an address it has been with. Who forwarded a permission ask still reads it whole,
+  and the forward post says only "Forwarded a permission ask to <address>". A redacted ask shows
+  no reasons.
 - **Agent push:** subscription matches no longer wake agents; they stay in the inbox.
 - **Telegram:** the person's settled cards are found by following each card's ask, since the
   person's feed carries `ask.settled` only for their own asks and those that notify them. A
