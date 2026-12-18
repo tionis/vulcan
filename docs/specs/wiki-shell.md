@@ -386,9 +386,25 @@ skill and the static-sites guide are rewritten with the slice that changes the C
    live events carry pages, readable notes outside the site, and page-set changes;
    `properties.hide` is display only; `active_attachments` (§2.5) is parsed with the other
    unused keys.
-3. **Layout on today's API:** grid, explorer, outline from existing headings, title rule, table
-   boxes, article header contract, frames, phone switch. Playwright from here on (screenshots at
-   390/900/1400 px, light and dark, axe).
+3. **Layout on today's API** (implemented 2026-12-18): grid, explorer, outline from existing
+   headings, title rule, table boxes, article header contract, frames, phone switch. Playwright
+   from here on (screenshots at 390/900/1400 px, light and dark, axe). As built: the title rule
+   is `vulcan_core::note_title` (blank values count as absent; a `title` from the frontmatter
+   counts when the index types it as text, a link or a date, and `note` reads its title from
+   the index too, so page and explorer agree), and `h1_is_title` says the first H1 equals the
+   title wherever it is, the app hiding it only when it starts the article and making any
+   other article H1 an H2 under the title block's; `notes` also carries `folder_note`; a
+   folder note alone in its folder stays an ordinary explorer row, and the site's root folder
+   page stands in for a missing home; `enhance()` also marks up Obsidian callouts (`[!type]±`
+   at the start of a quote, and GFM alert classes), since the renderer has no callout markup
+   yet, and heading anchors are mouse affordances hidden from assistive technology (the outline
+   is the keyboard's way to a section); a link into a folded callout opens it; the explorer
+   shows 100 children of a folder at a time with a "show more" row; the drawer takes focus to
+   the page's row and makes the page behind it inert; a focused title is not announced again;
+   the system font stack, no self-hosted font yet;
+   Obsidian variable aliases wait for slice 7. Sign-in for tests by a minted web session (§10
+   item 8) is not built: the tests use a loopback listener without a token, which admits local
+   callers as a connection to its vault.
 4. **Search palette** on the existing parser and FTS5 API (can run alongside 3).
 5. **Document tree and emitter** in the parser, indexer rows derived from it, behind the existing
    APIs; golden suite; the resolver oracle; a categorised differential run over Eric's vaults

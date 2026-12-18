@@ -175,13 +175,40 @@ screen.
 
 **Milestone 1 (read and hub):**
 
-- **Shell:** vault switcher (on a remote serving several), site switcher next to it (when the
-  vault defines a site besides `all`), folder tree, search box with
-  instant results, the hub's unread count, sign-in state, light and dark themes following the
-  system, keyboard navigation (`/` search, `g` then a letter to jump).
-- **Note:** rendered note (callouts, embeds, math, Mermaid, code highlighting, Dataview and
-  Bases results as the renderer produces them), properties panel, outline, backlinks and
-  outgoing links, local graph, hover previews of links, the note's recent history.
+- **Shell** ([wiki-shell.md](wiki-shell.md) §5.2, slice 3): a three-region grid of explorer,
+  article and a side column (outline, backlinks, links, local graph, history); from 1200 px the
+  three sit side by side, from 800 px the side column moves under the article, and below 800 px
+  the explorer is a drawer opened from the header and the header shows a **Wiki · Hub** switch.
+  Frames: notes use `note`; folder, tag, property and search pages `listing`; graph and hub
+  `full` (no explorer). Vault switcher (on a remote serving several), site switcher next to it
+  (when the vault defines a site besides `all`), search box, the hub's unread count, sign-in
+  state, and a theme toggle (auto, light, dark) over semantic colour tokens applied before the
+  first paint by the external blocking script `theme.js` (the CSP allows no inline script);
+  the system font stack; a skip link, focus moved to the new page's title after client
+  navigation (the route announcer speaks only when focus lands elsewhere), scroll restored on
+  back, forward and reload, reduced motion respected, a
+  print stylesheet; `/` focuses search; every string from one English table (`lib/strings.ts`),
+  dates through `Intl`.
+- **Explorer:** an ARIA tree of the site's pages (one row in the tab order; arrow keys, Home,
+  End, `*` and type-ahead), naturally sorted by title, folders named by their folder note and
+  opening their folder page, open folders remembered per vault and site (folders that are gone
+  forgotten), the current page's folders opened when the page changes; a folder shows 100
+  children at a time and a "show more" row. On phones the drawer takes focus to the page's row,
+  the page behind it is inert, and rows and chevrons are at least 32 px touch targets.
+- **Note:** breadcrumbs to folder pages; the title block of the article header contract
+  (wiki-shell.md §4): the title (`title` property, else first H1, else file name) once, a
+  leading H1 equal to it left out, tags as pills, the date of the last commit, properties folded
+  away (the site's `properties` show and hide apply); the rendered note (callouts, embeds,
+  math, Mermaid, code highlighting, Dataview and Bases results as the renderer produces them)
+  enhanced in the browser by one idempotent `enhance(root)` with cleanup: tables in focusable,
+  labelled scroll boxes, copy buttons on code, heading anchor links, Obsidian callouts marked up
+  and foldable when they say `-` or `+` (a link to a heading inside a folded one opens it);
+  links within the note point at the page; article H1s under the title block become H2s;
+  unresolved links styled; an outline from the renderer's headings with scroll spy; backlinks and outgoing links, local graph, hover
+  previews of links, the note's recent history.
+- **Folder pages** (`/app/<vault>/f/<folder>`): the folder note's body, when the folder has one
+  among the site's pages, then its folders and pages; the site's root folder page stands in for
+  a site without a home note. A missing note, folder or address shows a 404 page.
 - **Search:** full-text and, where configured, hybrid search, with snippets and filters (path,
   tag, property).
 - **Graph:** the global graph, filterable, clicking through to notes.
@@ -238,13 +265,24 @@ names `site=all`) while the explorer stays on the site. Universes and pages are 
 profile, site and store clock by a listener for every vault it serves (never for a profile with
 a policy hook), else computed per request.
 
-- `GET app/api/<vault>/notes`: the site's readable pages' paths, filenames and aliases, with
+- `GET app/api/<vault>/notes`: the site's readable pages' paths, filenames, aliases, `title`
+  and `h1_is_title` (as for `note`) and `folder_note` (the folder the note is the folder note of
+  by the vault's `folder_notes` convention, else `null`), with
   `site: {name, title, root, home, properties}`; the folder tree (starting at the site's root,
   labels without it) and link completion are built from it in the browser.
-- `GET app/api/<vault>/note?path=`: rendered HTML, properties, outline, links, backlinks, the
-  content hash, file facts. Links in the HTML point at app routes (`/app/<vault>/n/<path>`,
+- `GET app/api/<vault>/note?path=`: rendered HTML, `title` (the `title` property when the
+  index types it as text, a link or a date, else the first level-one heading, else the file
+  name, read from the index as `notes` reads it), `h1_is_title` (whether the first H1 says the
+  title), `headings` (`[{level, text, id}]`, the renderer's, with the ids of the HTML),
+  properties, outline, links, backlinks, the content hash, file facts. Links in the HTML point at app routes (`/app/<vault>/n/<path>`,
   `/app/<vault>/tags/<tag>`, attachments at `app/api/<vault>/files/<path>`); links to notes the
   profile cannot read stay unresolved.
+- `GET app/api/<vault>/folder?path=`: a folder page of the site: `{path, site, title, note,
+  folders: [{path, name, title, note, count}], notes: [{path, title}]}`. `path` empty is the
+  site's root; paths compare NFC-normalised, as site roots do. `note` is the folder note's `note` answer when the folder note (per
+  `folder_notes`) is one of the site's pages the reader may read, else `null`; a folder's own
+  note and a child folder's note placed beside it are not listed again. A folder outside the
+  site's root or holding no such page is 404, like a missing one.
 - `GET app/api/<vault>/preview?path=&heading=`: a short rendered excerpt for hover previews:
   `{path, heading, html, truncated}`, whole blocks of the note (or of the section a heading's
   text or a link fragment such as `later-on` or `^block` names) up to about 600 characters,
@@ -296,6 +334,15 @@ into the app, and sign-in, sign-out and the JSON API stay under `<endpoint>/hub/
 - **Rust:** the API and live stream through the HTTP driver with a signed-in person, including
   read-path filtering of every endpoint and of `vault.changed`; the embedded-assets fallback.
 - **Web:** Vitest for stores and the live-event cache; component tests for the views.
-- **End to end:** Playwright against a daemon over a fixture vault: sign in through a test
-  IndieAuth issuer, open a note, edit the file on disk and see the page change, post from an
-  agent token and see it arrive. Runs in CI; not part of `cargo test`.
+- **End to end:** Playwright (`web/e2e/`, `npm run e2e`) against `vulcan mcp --transport http`
+  on a loopback port over the fixture vault `web/e2e/fixtures/` (`e2e/serve.mjs` copies and
+  scans it; `VULCAN_BIN` names the binary, which must embed a fresh `web/dist`). A loopback
+  listener without a token admits local callers as a connection to its vault, so the tests read
+  the app without a sign-in path of their own. They cover the shell's layout, explorer (closing
+  the current page's folder, paging a generated 250-note folder), header, outline,
+  enhancements, folder pages, skip link, scroll restoration, phone switch and drawer focus, and
+  404 page, run axe (WCAG 2.1 A and AA; also with the drawer open, on the 404 page and with a
+  callout expanded) and take screenshots at 390, 900 and 1400 px in light and dark, and fail on any console error
+  (a CSP violation included). Planned: sign-in through a web session minted over the daemon's
+  local control socket (wiki-shell.md §10 item 8), editing a file on disk and seeing the page
+  change, posting from an agent token. Runs in CI without retries; not part of `cargo test`.
