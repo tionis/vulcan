@@ -98,6 +98,7 @@ pub mod note;
 pub mod note_lookup;
 pub mod note_session;
 pub mod note_store;
+pub mod note_titles;
 pub mod numerals;
 #[cfg(feature = "oauth")]
 pub mod oauth;
@@ -299,6 +300,7 @@ pub use note::{
     NoteOutlineSection, NoteOutlineSelection, NoteReadOptions, NoteReadSelection, NoteSelectedLine,
     NoteSelectionError,
 };
+pub use note_titles::{indexed_note_titles, note_title, NoteTitle};
 #[cfg(feature = "oauth")]
 pub use oauth::{
     discover_indieauth_endpoints, exchange_indieauth_code, fetch_client_id_metadata,
