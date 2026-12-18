@@ -122,17 +122,76 @@ export interface NotePreview {
   truncated: boolean;
 }
 
-export interface SearchHit {
-  document_path: string;
+/** One matching section of a note in search results. */
+export interface SearchSection {
+  heading_path: string[];
   section_id?: string;
-  heading_path?: string[];
-  matched_line?: number;
-  snippet?: string;
+  line?: number;
+  snippet: string;
+  /** Matches in `snippet`, as `[start, end)` UTF-16 offsets. */
+  highlights: [number, number][];
 }
 
-export interface SearchPage {
-  hits: SearchHit[];
-  page: { has_more: boolean; next_cursor?: string | null };
+/** A note in search results, with up to three of its matching sections. */
+export interface SearchNote {
+  path: string;
+  title: string;
+  /** What ranked it: its title or an alias, a heading, or the body. */
+  matched: "title" | "heading" | "body";
+  sections: SearchSection[];
+  more_sections: number;
+}
+
+/** A page of search results, grouped by note. */
+export interface SearchResults {
+  query: string;
+  site?: string;
+  notes: SearchNote[];
+  total: number;
+  /** Whether the server stopped looking, so more notes may match. */
+  capped: boolean;
+  offset: number;
+  has_more: boolean;
+  warnings?: string[];
+}
+
+/** One operator the search backend supports, for hints and completion. */
+export interface SearchOperator {
+  name: string;
+  insert: string;
+  example: string;
+  description: string;
+  kind: "text" | "filter" | "scope" | "case" | "syntax";
+  completes?: "tag" | "folder" | "property" | "property_value" | "file";
+}
+
+export interface SearchCapabilities {
+  backend: string;
+  syntax: string;
+  operators: SearchOperator[];
+  sections_per_note: number;
+}
+
+export interface TitleIndex {
+  site: string;
+  entries: { path: string; title: string; aliases: string[]; headings: string[] }[];
+}
+
+export interface Completions {
+  kind: string;
+  items: { value: string; count: number }[];
+}
+
+/** A query the server could not parse: why, where, and what to try. */
+export class QueryError extends Error {
+  constructor(
+    message: string,
+    readonly suggestions: string[],
+    readonly start: number | null,
+    readonly end: number | null,
+  ) {
+    super(message);
+  }
 }
 
 export interface TagCount {
@@ -237,7 +296,14 @@ async function get<T>(route: string, params?: Record<string, string>): Promise<T
   });
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
-    const error = (body as { error?: { code?: string; message?: string } } | null)?.error;
+    const error = (
+      body as {
+        error?: { code?: string; message?: string; suggestions?: string[]; start?: number | null; end?: number | null };
+      } | null
+    )?.error;
+    if (error?.code === "invalid_query") {
+      throw new QueryError(error.message ?? "invalid query", error.suggestions ?? [], error.start ?? null, error.end ?? null);
+    }
     throw new ApiError(
       response.status,
       error?.code ?? "failed",
@@ -276,10 +342,19 @@ export const api = {
         ...(depth ? { depth: String(depth) } : {}),
       }),
     ),
-  search: (vault: string, site: string, query: string, cursor?: string) =>
-    get<SearchPage>(
+  search: (vault: string, site: string, query: string, offset = 0, limit = 20) =>
+    get<SearchResults>(
       `${segment(vault)}/search`,
-      scoped(site, { q: query, limit: "30", ...(cursor ? { cursor } : {}) }),
+      scoped(site, { q: query, limit: String(limit), ...(offset ? { offset: String(offset) } : {}) }),
+    ),
+  searchCapabilities: (vault: string, site: string) =>
+    get<SearchCapabilities>(`${segment(vault)}/search/capabilities`, scoped(site)),
+  searchTitles: (vault: string, site: string) =>
+    get<TitleIndex>(`${segment(vault)}/search/titles`, scoped(site)),
+  complete: (vault: string, site: string, kind: string, prefix: string, key?: string) =>
+    get<Completions>(
+      `${segment(vault)}/search/complete`,
+      scoped(site, { kind, prefix, ...(key ? { key } : {}) }),
     ),
   tags: (vault: string, site: string) =>
     get<{ tags: TagCount[] }>(`${segment(vault)}/tags`, scoped(site)).then((body) => body.tags),

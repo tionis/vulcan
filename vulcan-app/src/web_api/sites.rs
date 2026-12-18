@@ -171,6 +171,12 @@ impl<'a> SiteReader<'a> {
         }
     }
 
+    /// The host's cache, when it keeps one.
+    #[must_use]
+    pub fn cache(&self) -> Option<&'a SiteCache> {
+        self.cache
+    }
+
     /// The site as the app shows it, with its home among `notes` (the
     /// notes it may open on).
     #[must_use]
@@ -272,6 +278,15 @@ pub struct SiteCache {
     sessions: Mutex<HashMap<PathBuf, Arc<NoteStoreSession>>>,
     universes: Mutex<HashMap<UniverseKey, Retained>>,
     pages: Mutex<HashMap<PagesKey, Retained>>,
+    titles: Mutex<HashMap<PagesKey, RetainedValue>>,
+}
+
+/// A JSON answer computed at one store clock for one profile and site.
+struct RetainedValue {
+    state: (String, i64),
+    profile: ResolvedPermissionProfile,
+    site: SiteDefinition,
+    value: Arc<Value>,
 }
 
 impl SiteCache {
@@ -354,6 +369,64 @@ impl SiteCache {
             Some(Arc::clone(&pages)),
         );
         Ok(pages)
+    }
+
+    /// `site`'s title index for the reader, from the cache while it holds
+    /// (per vault, site, profile and store clock), else built by `build`.
+    ///
+    /// # Errors
+    ///
+    /// When `build` fails.
+    pub fn titles<E>(
+        &self,
+        paths: &VaultPaths,
+        site: &ResolvedSite,
+        guard: &ProfilePermissionGuard,
+        build: impl FnOnce() -> Result<Arc<Value>, E>,
+    ) -> Result<Arc<Value>, E> {
+        let state = match self.state(paths) {
+            Some(state) if !guard.has_policy_hook() => state,
+            _ => return build(),
+        };
+        let key = (
+            paths.vault_root().to_path_buf(),
+            site.name.clone(),
+            guard.selection().name.clone(),
+        );
+        {
+            let slots = self.titles.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(retained) = slots.get(&key).filter(|retained| {
+                retained.state == state
+                    && &retained.profile == guard.selection()
+                    && retained.site == site.definition
+            }) {
+                return Ok(Arc::clone(&retained.value));
+            }
+        }
+        let value = build()?;
+        let mut slots = self.titles.lock().unwrap_or_else(PoisonError::into_inner);
+        if slots.len() >= SITE_CACHE_CAPACITY && !slots.contains_key(&key) {
+            slots.clear();
+        }
+        slots.insert(
+            key,
+            RetainedValue {
+                state,
+                profile: guard.selection().clone(),
+                site: site.definition.clone(),
+                value: Arc::clone(&value),
+            },
+        );
+        Ok(value)
+    }
+
+    /// How many title indexes are kept (tests).
+    #[must_use]
+    pub fn titles_len(&self) -> usize {
+        self.titles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
     }
 
     /// How many page sets are kept (tests).

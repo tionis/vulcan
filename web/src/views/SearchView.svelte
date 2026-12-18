@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, type SearchHit } from "../lib/api";
+  import { api, type SearchNote } from "../lib/api";
   import { go, href } from "../lib/router.svelte";
   import { vault } from "../lib/store.svelte";
   import { noteTitle } from "../lib/tree";
@@ -7,8 +7,8 @@
   let { vaultId, query }: { vaultId: string; query: string } = $props();
 
   let text = $state("");
-  let hits = $state<SearchHit[]>([]);
-  let cursor = $state<string | null>(null);
+  let hits = $state<SearchNote[]>([]);
+  let offset = $state<number | null>(null);
   let searching = $state(false);
   let error = $state<string | null>(null);
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -19,7 +19,7 @@
     const key = `${vault.site.name}\n${target}`;
     if (!more) {
       asked = key;
-      cursor = null;
+      offset = null;
       if (target.trim() === "") {
         hits = [];
         return;
@@ -31,11 +31,11 @@
         vaultId,
         vault.site.name,
         target,
-        more ? (cursor ?? undefined) : undefined,
+        more ? (offset ?? 0) : 0,
       );
       if (key !== asked) return;
-      hits = more ? [...hits, ...page.hits] : page.hits;
-      cursor = page.page.has_more ? (page.page.next_cursor ?? null) : null;
+      hits = more ? [...hits, ...page.notes] : page.notes;
+      offset = page.has_more ? page.offset + page.notes.length : null;
       error = null;
     } catch (caught) {
       if (key === asked) error = caught instanceof Error ? caught.message : String(caught);
@@ -70,18 +70,20 @@
     <p class="muted">Nothing matches <strong>{query}</strong>.</p>
   {/if}
   <ol class="hits">
-    {#each hits as hit, index (`${hit.document_path}#${hit.section_id ?? index}`)}
+    {#each hits as hit (hit.path)}
       <li>
-        <a href={href({ view: "note", vault: vaultId, path: hit.document_path })}>{noteTitle(hit.document_path)}</a>
-        {#if hit.heading_path && hit.heading_path.length > 0}
-          <span class="muted"> › {hit.heading_path.join(" › ")}</span>
-        {/if}
-        <div class="path muted">{hit.document_path}</div>
-        {#if hit.snippet}<p class="snippet">{hit.snippet}</p>{/if}
+        <a href={href({ view: "note", vault: vaultId, path: hit.path })}>{hit.title || noteTitle(hit.path)}</a>
+        <div class="path muted">{hit.path}</div>
+        {#each hit.sections as section, index (index)}
+          {#if section.heading_path.length > 0}
+            <div class="muted">{section.heading_path.join(" › ")}</div>
+          {/if}
+          {#if section.snippet}<p class="snippet">{section.snippet}</p>{/if}
+        {/each}
       </li>
     {/each}
   </ol>
-  {#if cursor}
+  {#if offset !== null}
     <button type="button" class="more" disabled={searching} onclick={() => run(asked, true)}>More results</button>
   {/if}
 </div>

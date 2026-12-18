@@ -1,7 +1,9 @@
-//! Full-text search over the index: the query grammar in [`parse`] and
-//! note filters evaluated to note sets in `filters`.
+//! Full-text search over the index: the query grammar in [`parse`], note
+//! filters evaluated to note sets in `filters`, and results grouped by note
+//! in [`grouped`].
 
 mod filters;
+pub mod grouped;
 pub mod parse;
 
 use crate::permissions::PermissionFilter;

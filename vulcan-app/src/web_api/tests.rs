@@ -145,7 +145,7 @@ fn search_tags_and_their_notes() {
     assert_eq!(hits.status, 200, "{}", hits.body);
     assert!(hits.body.to_string().contains("Projects/Alpha.md"));
     assert_eq!(
-        get(&paths, "unrestricted", "search", "q=").body["hits"],
+        get(&paths, "unrestricted", "search", "q=").body["notes"],
         serde_json::json!([])
     );
     assert_eq!(

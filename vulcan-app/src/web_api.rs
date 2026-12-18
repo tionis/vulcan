@@ -14,9 +14,7 @@ use vulcan_core::{
     ProfilePermissionGuard, VaultHtmlRenderer, VaultPaths,
 };
 
-use crate::mcp_protocol::{
-    McpMethodError, McpNoteGetArgs, McpNoteInfoArgs, McpNoteOutlineArgs, McpSearchArgs,
-};
+use crate::mcp_protocol::{McpMethodError, McpNoteGetArgs, McpNoteInfoArgs, McpNoteOutlineArgs};
 use crate::mcp_read_tools;
 use crate::routed::render::RetainedRenders;
 use sites::{SiteFailure, SiteReader};
@@ -194,7 +192,10 @@ impl Reader<'_> {
             "note" => note(self, required("path")?)?,
             "folder" => folder(self, query.get("path").unwrap_or_default())?,
             "preview" => preview(self, required("path")?, query.get("heading"))?,
-            "search" => search(self, query)?,
+            "search" => search::search(self, query)?,
+            "search/capabilities" => search::capabilities(),
+            "search/complete" => search::complete(self, query)?,
+            "search/titles" => search::titles(self)?,
             "graph" => graph(self, query)?,
             "properties" => properties(paths, self.site.listing()?.as_ref(), query.get("key"))?,
             "history" => history(paths, guard, required("path")?, query)?,
@@ -675,34 +676,6 @@ fn link_targets(
     })
 }
 
-/// Full-text search over the site's pages: the site is a note-set filter
-/// after the query is parsed, never the query's own `path:`.
-fn search(reader: &Reader<'_>, query: &Query) -> Result<Value, Refusal> {
-    let (paths, guard) = (reader.paths, reader.guard);
-    let Some(text) = query.get("q").filter(|text| !text.trim().is_empty()) else {
-        return Ok(json!({ "hits": [], "page": { "has_more": false } }));
-    };
-    let mut args = json!({ "query": text, "context_size": 1 });
-    for key in ["mode", "tag", "path_prefix", "cursor"] {
-        if let Some(value) = query.get(key) {
-            args[key] = json!(value);
-        }
-    }
-    if let Some(limit) = query.get("limit") {
-        let limit = limit.parse::<usize>().map_err(|_| {
-            McpMethodError::invalid_argument("`limit` is a number", Some("limit".to_string()))
-        })?;
-        args["limit"] = json!(limit);
-    }
-    let pages = reader.site.pages()?;
-    Ok(mcp_read_tools::search_scoped(
-        paths,
-        guard,
-        arguments::<McpSearchArgs>(args)?,
-        pages.as_deref(),
-    )?)
-}
-
 /// The properties of the site's pages the profile may read (`filter`):
 /// every key with the number of notes using it, or, given `key`, that
 /// key's values with the notes holding each.
@@ -1028,9 +1001,12 @@ impl Query {
 }
 
 pub mod live;
+mod search;
 pub mod sites;
 pub mod universe;
 
+#[cfg(test)]
+mod search_tests;
 #[cfg(test)]
 mod shell_tests;
 #[cfg(test)]

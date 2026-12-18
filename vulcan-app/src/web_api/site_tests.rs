@@ -150,7 +150,7 @@ fn search_is_scoped_to_the_pages_whatever_the_query_says() {
     let hits = |query: &str| {
         let response = get(&paths, "search", query);
         assert_eq!(response.status, 200, "{}", response.body);
-        paths_in(&response.body["hits"], "document_path")
+        paths_in(&response.body["notes"], "path")
     };
     assert_eq!(hits("q=lantern"), ["wiki/Guides/Guide.md", "wiki/Home.md"]);
     // The site is a note-set filter, not the user's `path:`.

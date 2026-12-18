@@ -134,6 +134,33 @@ fn titles_from(
         .collect())
 }
 
+/// Every indexed note's headings, in document order, by note path.
+///
+/// # Errors
+///
+/// When the index is missing or cannot be read.
+pub fn indexed_note_headings(
+    paths: &VaultPaths,
+) -> Result<HashMap<String, Vec<String>>, GraphQueryError> {
+    if !paths.cache_db().exists() {
+        return Err(GraphQueryError::CacheMissing);
+    }
+    let connection = crate::open_cache_connection(paths)?;
+    let mut statement = connection.prepare(
+        "SELECT documents.path, headings.text FROM headings
+         JOIN documents ON documents.id = headings.document_id
+         ORDER BY documents.path, headings.byte_offset",
+    )?;
+    let mut headings = HashMap::<String, Vec<String>>::new();
+    for row in statement.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })? {
+        let (path, text) = row?;
+        headings.entry(path).or_default().push(text);
+    }
+    Ok(headings)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
