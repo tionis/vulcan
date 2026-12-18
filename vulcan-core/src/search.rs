@@ -1,14 +1,20 @@
+//! Full-text search over the index: the query grammar in [`parse`] and
+//! note filters evaluated to note sets in `filters`.
+
+mod filters;
+pub mod parse;
+
 use crate::permissions::PermissionFilter;
-use crate::properties::{
-    note_paths_matching_filters, property_equals_source, property_expression_source,
-};
 #[cfg(feature = "vectors")]
 use crate::vector::query_hybrid_candidates;
 use crate::{
     load_vault_config, parse_document, CacheDatabase, CacheError, NoteLineSpan, PropertyError,
     VaultPaths,
 };
-use regex::Regex;
+pub use parse::{
+    parse_search_query, ParsedSearch, SearchAst, SearchOperator, SearchParseError, SEARCH_OPERATORS,
+};
+use parse::{NoteFilter, SearchExpr, SearchScope, SearchTerm, TermField};
 use rusqlite::{params_from_iter, types::Value as SqlValue, Connection};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "vectors")]
@@ -23,6 +29,8 @@ pub enum SearchError {
     CacheMissing,
     Cache(CacheError),
     InvalidQuery(String),
+    /// The query does not parse; the error carries suggestions.
+    Parse(SearchParseError),
     Json(serde_json::Error),
     Property(PropertyError),
     Sqlite(rusqlite::Error),
@@ -38,6 +46,15 @@ impl Display for SearchError {
             }
             Self::Cache(error) => write!(formatter, "{error}"),
             Self::InvalidQuery(error) => write!(formatter, "{error}"),
+            Self::Parse(error) if error.suggestions.is_empty() => {
+                write!(formatter, "{}", error.message)
+            }
+            Self::Parse(error) => write!(
+                formatter,
+                "{} (try: {})",
+                error.message,
+                error.suggestions.join("; ")
+            ),
             Self::Json(error) => write!(formatter, "{error}"),
             Self::Property(error) => write!(formatter, "{error}"),
             Self::Sqlite(error) => write!(formatter, "{error}"),
@@ -56,6 +73,7 @@ impl Error for SearchError {
             Self::Sqlite(error) => Some(error),
             #[cfg(feature = "vectors")]
             Self::Vector(error) => Some(error),
+            Self::Parse(error) => Some(error),
             Self::CacheMissing | Self::InvalidQuery(_) => None,
         }
     }
@@ -252,101 +270,83 @@ pub struct SearchHit {
 struct PreparedSearchQuery {
     effective_query: String,
     semantic_text: String,
+    /// The `tag`, `path_prefix` and `has_property` options (not the
+    /// query's own operators, which are expression nodes).
     tag: Option<String>,
     path_prefix: Option<String>,
     has_property: Option<String>,
+    /// What reports show for those: the options, else the query's first
+    /// top-level filter of each kind.
+    report_tag: Option<String>,
+    report_path_prefix: Option<String>,
+    report_has_property: Option<String>,
+    /// `--where` filters and the query's top-level bracket filters, as
+    /// written, for reports.
     filters: Vec<String>,
-    /// `--where` and bracket filters, as note filter strings.
+    /// `--where` filters, as note filter strings.
     note_filters: Vec<String>,
-    /// Readable notes matching `note_filters` (and the read scope); `None`
-    /// when there are no note filters.
+    /// Readable notes the note filters, the query's top-level filters and
+    /// the caller's scope admit; `None` when nothing narrows.
     filter_paths: Option<HashSet<String>>,
     sort: SearchSort,
     match_case: Option<bool>,
-    file_terms: Vec<String>,
-    content_terms: Vec<SearchTerm>,
-    match_case_terms: Vec<String>,
-    ignore_case_terms: Vec<String>,
-    task_terms: Vec<String>,
-    task_todo_terms: Vec<String>,
-    task_done_terms: Vec<String>,
     raw_query: bool,
     fuzzy_requested: bool,
     fuzzy_fallback_used: bool,
     fuzzy_expansions: Vec<SearchFuzzyExpansion>,
-    expression: Option<SearchExpr>,
+    /// The text the index ranks; `None` for a raw or filter-only query.
+    text: Option<SearchExpr>,
+    /// The query's top-level conjuncts that are note filters alone.
+    filter_conjuncts: Vec<SearchExpr>,
+    /// The note sets of filters inside `text` (in `OR` or `-( )`), by
+    /// their summary.
+    filter_sets: HashMap<String, HashSet<String>>,
+    /// Text that parsed but looks like a mistake.
+    warnings: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
-enum SearchExpr {
-    Term(SearchTerm),
-    BracketFilter(String),
-    Regex(SearchRegexTerm),
-    Scoped {
-        scope: SearchScope,
-        expression: Box<SearchExpr>,
-    },
-    And(Vec<SearchExpr>),
-    Or(Vec<SearchExpr>),
-    Not(Box<SearchExpr>),
-}
+impl PreparedSearchQuery {
+    /// The query's options, before its text is parsed.
+    fn blank(query: &SearchQuery) -> Self {
+        Self {
+            effective_query: String::new(),
+            semantic_text: String::new(),
+            tag: query.tag.clone(),
+            path_prefix: query.path_prefix.clone(),
+            has_property: query.has_property.clone(),
+            report_tag: query.tag.clone(),
+            report_path_prefix: query.path_prefix.clone(),
+            report_has_property: query.has_property.clone(),
+            filters: query.filters.clone(),
+            note_filters: query.filters.clone(),
+            filter_paths: None,
+            sort: query.sort.unwrap_or_default(),
+            match_case: query.match_case,
+            raw_query: query.raw_query,
+            fuzzy_requested: query.fuzzy,
+            fuzzy_fallback_used: false,
+            fuzzy_expansions: Vec::new(),
+            text: None,
+            filter_conjuncts: Vec::new(),
+            filter_sets: HashMap::new(),
+            warnings: Vec::new(),
+        }
+    }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SearchScope {
-    Line,
-    Block,
-    Section,
-}
+    /// Whether the query is note filters alone: one hit per note.
+    fn filter_only(&self) -> bool {
+        !self.raw_query && self.text.is_none()
+    }
 
-#[derive(Debug, Clone)]
-struct SearchTerm {
-    text: String,
-    quoted: bool,
-    case_override: Option<bool>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SearchRegexTarget {
-    Content,
-    Path,
-}
-
-#[derive(Debug, Clone)]
-struct SearchRegexTerm {
-    pattern: String,
-    target: SearchRegexTarget,
-    regex: Regex,
-}
-
-#[derive(Debug, Clone)]
-enum LexedToken {
-    Term(SearchTerm),
-    BracketFilter(String),
-    Regex {
-        pattern: String,
-        target: SearchRegexTarget,
-    },
-    Negation,
-    OpenParen,
-    CloseParen,
-}
-
-#[derive(Debug, Default)]
-struct InlineFilterState {
-    tag: Option<String>,
-    path_prefix: Option<String>,
-    has_property: Option<String>,
-    filters: Vec<String>,
-    filter_expressions: Vec<String>,
-    invalid_filter: Option<String>,
-    file_terms: Vec<String>,
-    content_terms: Vec<SearchTerm>,
-    match_case_terms: Vec<String>,
-    ignore_case_terms: Vec<String>,
-    task_terms: Vec<String>,
-    task_todo_terms: Vec<String>,
-    task_done_terms: Vec<String>,
-    positive_terms: usize,
+    /// Whether candidates the index finds must be checked again: anything
+    /// FTS5 cannot express exactly.
+    fn needs_post_filter(&self) -> bool {
+        self.match_case == Some(true)
+            || self
+                .text
+                .as_ref()
+                .is_some_and(|text| !expression_is_exact(text))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -383,13 +383,7 @@ pub fn search_vault_scoped(
     let database = open_existing_cache(paths)?;
     let connection = database.connection();
     let mut prepared = prepare_search_query(query)?;
-    if !prepared.note_filters.is_empty() {
-        prepared.filter_paths = Some(note_paths_matching_filters(
-            paths,
-            &prepared.note_filters,
-            filter,
-        )?);
-    }
+    filters::resolve(paths, connection, query, &mut prepared, filter)?;
     if let Some(scope) = scope {
         prepared.filter_paths = Some(match prepared.filter_paths.take() {
             Some(matching) => matching
@@ -410,7 +404,7 @@ pub fn search_vault_scoped(
     }
     annotate_hit_note_structure(paths, connection, &mut hits)?;
     let suggestions = if query.explain && hits.is_empty() {
-        no_result_suggestions(&query.text, &prepared)
+        no_result_suggestions(&prepared)
     } else {
         Vec::new()
     };
@@ -418,9 +412,9 @@ pub fn search_vault_scoped(
     Ok(SearchReport {
         query: query.text.clone(),
         mode: query.mode,
-        tag: prepared.tag.clone(),
-        path_prefix: prepared.path_prefix.clone(),
-        has_property: prepared.has_property.clone(),
+        tag: prepared.report_tag.clone(),
+        path_prefix: prepared.report_path_prefix.clone(),
+        has_property: prepared.report_has_property.clone(),
         filters: prepared.filters.clone(),
         plan: query.explain.then(|| prepared.plan(&suggestions)),
         hits,
@@ -536,31 +530,16 @@ fn keyword_search_hits(
     filter: Option<&PermissionFilter>,
 ) -> Result<Vec<SearchHit>, SearchError> {
     let sort = prepared.sort;
-    let has_section_scope = prepared
-        .expression
-        .as_ref()
-        .is_some_and(expression_contains_section_scope);
-    let has_regex = prepared
-        .expression
-        .as_ref()
-        .is_some_and(expression_contains_regex);
-    let full_scan_for_regex = prepared.expression.as_ref().is_some_and(|expression| {
-        expression_contains_regex(expression) && expression_contains_or(expression)
-    });
-    let candidate_query = section_candidate_query(prepared)
-        .filter(|_| has_section_scope)
-        .unwrap_or_else(|| prepared.effective_query.clone());
+    let post_filter = prepared.needs_post_filter();
+    let candidate_query = prepared.effective_query.clone();
     let limit = limit_override
         .or(query.limit)
         .map_or(i64::MAX, |value| i64::try_from(value).unwrap_or(i64::MAX));
-    let candidate_limit = if has_section_scope || has_regex || full_scan_for_regex {
-        i64::MAX
-    } else {
-        limit
-    };
+    // Candidates a later check may reject cannot be cut at the limit.
+    let candidate_limit = if post_filter { i64::MAX } else { limit };
     let permission_sql =
         filter.map_or_default(|filter| filter.document_scope_sql("_permission_documents"));
-    let use_fts = !full_scan_for_regex && !candidate_query.trim().is_empty();
+    let use_fts = !candidate_query.trim().is_empty();
     let mut sql = permission_sql.cte.clone();
     if use_fts {
         let _ = write!(
@@ -599,6 +578,15 @@ fn keyword_search_hits(
             JOIN documents ON documents.id = search_chunk_content.document_id
             WHERE 1 = 1",
         );
+        if prepared.filter_only() {
+            // Filters alone select notes: one hit each, its first section.
+            sql.push_str(
+                " AND search_chunk_content.id = (
+                    SELECT MIN(first.id) FROM search_chunk_content AS first
+                    WHERE first.document_id = documents.id
+                )",
+            );
+        }
     }
 
     // A broad term can match most notes. With nothing but the match to
@@ -613,7 +601,6 @@ fn keyword_search_hits(
         && prepared.path_prefix.is_none()
         && prepared.tag.is_none()
         && prepared.has_property.is_none()
-        && prepared.file_terms.is_empty()
         && prepared.filter_paths.is_none();
     let fts_query = candidate_query.clone();
     let mut params = permission_sql
@@ -650,10 +637,6 @@ fn keyword_search_hits(
         );
         params.push(SqlValue::Text(has_property.to_string()));
     }
-    for term in &prepared.file_terms {
-        sql.push_str(" AND documents.filename LIKE ?");
-        params.push(SqlValue::Text(format!("%{term}%")));
-    }
     // Note filters select documents before ranking and limits apply.
     if let Some(filter_paths) = prepared.filter_paths.as_ref() {
         sql.push_str(" AND documents.path IN (SELECT value FROM json_each(?))");
@@ -669,10 +652,18 @@ fn keyword_search_hits(
     } else {
         None
     };
+    let mut filter_batch = |candidates: &mut Vec<SearchCandidate>| {
+        filter_search_candidates(
+            connection,
+            candidates,
+            prepared,
+            post_filter,
+            use_fts,
+            &mut section_contexts,
+        )
+    };
     let mut hits = if let Some(rows) = ranked {
-        collect_filtered_batches(rows.into_iter(), limit_rows, |candidates| {
-            filter_search_candidates(connection, candidates, prepared, &mut section_contexts)
-        })?
+        collect_filtered_batches(rows.into_iter(), limit_rows, &mut filter_batch)?
     } else {
         sql.push_str(&permission_sql.clause);
         sql.push_str(order_clause);
@@ -680,9 +671,7 @@ fn keyword_search_hits(
         params.push(SqlValue::Integer(candidate_limit));
         let mut statement = connection.prepare(&sql)?;
         let rows = statement.query_map(params_from_iter(params.iter()), search_candidate_row)?;
-        collect_filtered_batches(rows, limit_rows, |candidates| {
-            filter_search_candidates(connection, candidates, prepared, &mut section_contexts)
-        })?
+        collect_filtered_batches(rows, limit_rows, &mut filter_batch)?
     };
 
     if query.explain {
@@ -973,87 +962,39 @@ fn filter_search_candidates(
     connection: &Connection,
     candidates: &mut Vec<SearchCandidate>,
     prepared: &PreparedSearchQuery,
+    post_filter: bool,
+    used_index: bool,
     section_contexts: &mut SectionContextCache,
 ) -> Result<(), SearchError> {
     let default_case_sensitive = prepared.match_case.unwrap_or(false);
-    apply_content_filters(candidates, &prepared.content_terms, default_case_sensitive);
-    apply_scope_filters(
-        connection,
-        candidates,
-        prepared.expression.as_ref(),
-        default_case_sensitive,
-        section_contexts,
-    )?;
-    apply_task_filters(
-        candidates,
-        &prepared.task_terms,
-        &prepared.task_todo_terms,
-        &prepared.task_done_terms,
-        default_case_sensitive,
-    );
-    apply_case_filters(
-        candidates,
-        prepared.expression.as_ref(),
-        default_case_sensitive,
-    );
-    annotate_matched_lines(candidates, prepared, default_case_sensitive);
-    Ok(())
-}
-
-fn apply_content_filters(
-    candidates: &mut Vec<SearchCandidate>,
-    terms: &[SearchTerm],
-    default_case_sensitive: bool,
-) {
-    if terms.is_empty() {
-        return;
-    }
-
-    candidates.retain(|candidate| {
-        terms.iter().all(|term| {
-            text_contains_term(
-                &candidate.content,
-                &term.text,
-                term_case_sensitive(term, default_case_sensitive),
-            )
-        })
-    });
-}
-
-fn apply_scope_filters(
-    connection: &Connection,
-    candidates: &mut Vec<SearchCandidate>,
-    expression: Option<&SearchExpr>,
-    default_case_sensitive: bool,
-    section_contexts: &mut SectionContextCache,
-) -> Result<(), SearchError> {
-    let Some(expression) =
-        expression.filter(|expression| expression_requires_post_filter(expression))
-    else {
-        return Ok(());
-    };
-
-    if expression_contains_section_scope(expression) {
-        // Evaluate one document at a time, including oversized (uncached)
-        // contexts. Only candidate indexes, not document bodies, span the batch.
-        let mut documents = HashMap::<&str, Vec<usize>>::new();
-        for (index, candidate) in candidates.iter().enumerate() {
-            documents
-                .entry(&candidate.hit.document_path)
-                .or_default()
-                .push(index);
-        }
-        let mut keep = vec![false; candidates.len()];
-        for (path, indexes) in documents {
-            let sections = section_contexts.get(connection, path)?;
-            for index in indexes {
-                keep[index] = candidate_matches_scope_filters(
-                    expression,
-                    &candidates[index],
-                    Some(&sections),
-                    default_case_sensitive,
-                );
+    if let (true, Some(text)) = (post_filter, prepared.text.as_ref()) {
+        let check = CandidateCheck {
+            prepared,
+            default_case_sensitive,
+            used_index,
+        };
+        // Section text is loaded once per note in the batch, oversized
+        // (uncached) notes included.
+        let mut batch_sections = HashMap::<&str, std::rc::Rc<Vec<String>>>::new();
+        if expression_contains_section_scope(text) {
+            for candidate in candidates.iter() {
+                let path = candidate.hit.document_path.as_str();
+                if !batch_sections.contains_key(path) {
+                    batch_sections.insert(path, section_contexts.get(connection, path)?);
+                }
             }
+        }
+        let mut keep = Vec::with_capacity(candidates.len());
+        for candidate in candidates.iter() {
+            let sections = batch_sections.get(candidate.hit.document_path.as_str());
+            let haystack = CandidateText::new(candidate);
+            keep.push(check.matches(
+                text,
+                candidate,
+                &haystack,
+                sections.as_ref().map(|sections| sections.as_slice()),
+                true,
+            ));
         }
         let mut index = 0;
         candidates.retain(|_| {
@@ -1061,61 +1002,118 @@ fn apply_scope_filters(
             index += 1;
             retain
         });
-    } else {
-        candidates.retain(|candidate| {
-            candidate_matches_scope_filters(expression, candidate, None, default_case_sensitive)
+    }
+    for candidate in candidates.iter_mut() {
+        candidate.hit.matched_line = prepared.text.as_ref().and_then(|text| {
+            matched_line_for_expression(text, &candidate.content, default_case_sensitive)
         });
     }
     Ok(())
 }
 
-fn expression_contains_scope(expression: &SearchExpr) -> bool {
-    match expression {
-        SearchExpr::Scoped { .. } => true,
-        SearchExpr::BracketFilter(_) | SearchExpr::Regex(_) | SearchExpr::Term(_) => false,
-        SearchExpr::And(children) | SearchExpr::Or(children) => {
-            children.iter().any(expression_contains_scope)
+/// A candidate's text, lowercased once for case-insensitive checks.
+struct CandidateText {
+    /// Body, title, aliases and headings.
+    all: String,
+    all_lower: String,
+    content_lower: String,
+}
+
+impl CandidateText {
+    fn new(candidate: &SearchCandidate) -> Self {
+        let all = format!(
+            "{}\n{}\n{}\n{}",
+            candidate.content, candidate.document_title, candidate.aliases, candidate.headings
+        );
+        Self {
+            all_lower: all.to_lowercase(),
+            content_lower: candidate.content.to_lowercase(),
+            all,
         }
-        SearchExpr::Not(child) => expression_contains_scope(child),
     }
 }
 
-fn expression_contains_regex(expression: &SearchExpr) -> bool {
-    match expression {
-        SearchExpr::Regex(_) => true,
-        SearchExpr::Term(_) | SearchExpr::BracketFilter(_) => false,
-        SearchExpr::Scoped { expression, .. } => expression_contains_regex(expression),
-        SearchExpr::And(children) | SearchExpr::Or(children) => {
-            children.iter().any(expression_contains_regex)
+/// Evaluates a query's text over one candidate section.
+struct CandidateCheck<'a> {
+    prepared: &'a PreparedSearchQuery,
+    default_case_sensitive: bool,
+    /// Whether the index chose the candidates (so a term every match must
+    /// contain is already known to be there).
+    used_index: bool,
+}
+
+impl CandidateCheck<'_> {
+    /// `required` holds while every ancestor is an `AND`: such a plain
+    /// term was part of the index query.
+    fn matches(
+        &self,
+        expression: &SearchExpr,
+        candidate: &SearchCandidate,
+        text: &CandidateText,
+        sections: Option<&[String]>,
+        required: bool,
+    ) -> bool {
+        match expression {
+            SearchExpr::Term(term) => self.term_matches(term, candidate, text, required),
+            SearchExpr::Regex(regex) => regex.regex.is_match(&candidate.content),
+            SearchExpr::Filter(filter) => self
+                .prepared
+                .filter_sets
+                .get(&parse::display_filter(filter))
+                .is_some_and(|notes| notes.contains(&candidate.hit.document_path)),
+            SearchExpr::Scoped {
+                scope: SearchScope::Section,
+                expression,
+            } => sections.is_some_and(|sections| {
+                sections.iter().any(|section| {
+                    text_expression_matches(expression, section, self.default_case_sensitive)
+                })
+            }),
+            SearchExpr::Scoped { scope, expression } => scoped_expression_matches(
+                *scope,
+                expression,
+                &candidate.content,
+                self.default_case_sensitive,
+            ),
+            SearchExpr::And(children) => children
+                .iter()
+                .all(|child| self.matches(child, candidate, text, sections, required)),
+            SearchExpr::Or(children) => children
+                .iter()
+                .any(|child| self.matches(child, candidate, text, sections, false)),
+            SearchExpr::Not(child) => !self.matches(child, candidate, text, sections, false),
         }
-        SearchExpr::Not(child) => expression_contains_regex(child),
     }
-}
 
-fn expression_contains_or(expression: &SearchExpr) -> bool {
-    match expression {
-        SearchExpr::Or(_) => true,
-        SearchExpr::Term(_) | SearchExpr::BracketFilter(_) | SearchExpr::Regex(_) => false,
-        SearchExpr::Scoped { expression, .. } => expression_contains_or(expression),
-        SearchExpr::And(children) => children.iter().any(expression_contains_or),
-        SearchExpr::Not(child) => expression_contains_or(child),
-    }
-}
-
-fn expression_contains_case_override(expression: &SearchExpr) -> bool {
-    match expression {
-        SearchExpr::Term(term) => term.case_override.is_some(),
-        SearchExpr::BracketFilter(_) | SearchExpr::Regex(_) => false,
-        SearchExpr::Scoped { expression, .. } => expression_contains_case_override(expression),
-        SearchExpr::And(children) | SearchExpr::Or(children) => {
-            children.iter().any(expression_contains_case_override)
+    fn term_matches(
+        &self,
+        term: &SearchTerm,
+        candidate: &SearchCandidate,
+        text: &CandidateText,
+        required: bool,
+    ) -> bool {
+        let case_sensitive = term_case_sensitive(term, self.default_case_sensitive);
+        match (term.field, case_sensitive) {
+            (TermField::Content, true) => candidate.content.contains(&term.text),
+            (TermField::Content, false) => text.content_lower.contains(&term.text.to_lowercase()),
+            (TermField::Any, true) => text.all.contains(&term.text),
+            (TermField::Any, false) if required && self.used_index => true,
+            (TermField::Any, false) => text.all_lower.contains(&term.text.to_lowercase()),
         }
-        SearchExpr::Not(child) => expression_contains_case_override(child),
     }
 }
 
-fn expression_requires_post_filter(expression: &SearchExpr) -> bool {
-    expression_contains_scope(expression) || expression_contains_regex(expression)
+/// Whether FTS5 finds exactly what `expression` means: plain terms and
+/// phrases under `AND`, `OR` and `NOT`, case-insensitive.
+fn expression_is_exact(expression: &SearchExpr) -> bool {
+    match expression {
+        SearchExpr::Term(term) => term.field == TermField::Any && term.case_override.is_none(),
+        SearchExpr::Regex(_) | SearchExpr::Filter(_) | SearchExpr::Scoped { .. } => false,
+        SearchExpr::Not(child) => expression_is_exact(child),
+        SearchExpr::And(children) | SearchExpr::Or(children) => {
+            children.iter().all(expression_is_exact)
+        }
+    }
 }
 
 fn expression_contains_section_scope(expression: &SearchExpr) -> bool {
@@ -1124,12 +1122,13 @@ fn expression_contains_section_scope(expression: &SearchExpr) -> bool {
             scope: SearchScope::Section,
             ..
         } => true,
-        SearchExpr::Scoped { expression, .. } => expression_contains_section_scope(expression),
-        SearchExpr::BracketFilter(_) | SearchExpr::Regex(_) | SearchExpr::Term(_) => false,
+        SearchExpr::Scoped { expression, .. } | SearchExpr::Not(expression) => {
+            expression_contains_section_scope(expression)
+        }
+        SearchExpr::Filter(_) | SearchExpr::Regex(_) | SearchExpr::Term(_) => false,
         SearchExpr::And(children) | SearchExpr::Or(children) => {
             children.iter().any(expression_contains_section_scope)
         }
-        SearchExpr::Not(child) => expression_contains_section_scope(child),
     }
 }
 
@@ -1145,67 +1144,39 @@ fn text_contains_term(text: &str, term: &str, case_sensitive: bool) -> bool {
     }
 }
 
-fn candidate_matches_scope_filters(
-    expression: &SearchExpr,
-    candidate: &SearchCandidate,
-    sections: Option<&[String]>,
-    default_case_sensitive: bool,
-) -> bool {
-    match expression {
-        SearchExpr::Term(_) | SearchExpr::BracketFilter(_) => true,
-        SearchExpr::Regex(regex) => regex_matches_candidate(regex, candidate),
-        SearchExpr::Scoped { scope, expression } => {
-            if *scope == SearchScope::Section {
-                sections.is_some_and(|sections| {
-                    sections.iter().any(|section| {
-                        text_expression_matches(expression, section, default_case_sensitive)
-                    })
-                })
-            } else {
-                scoped_expression_matches(
-                    *scope,
-                    expression,
-                    &candidate.content,
-                    default_case_sensitive,
-                )
-            }
-        }
-        SearchExpr::And(children) => children.iter().all(|child| {
-            candidate_matches_scope_filters(child, candidate, sections, default_case_sensitive)
-        }),
-        SearchExpr::Or(children) => children.iter().any(|child| {
-            candidate_matches_scope_filters(child, candidate, sections, default_case_sensitive)
-        }),
-        SearchExpr::Not(child) => {
-            !candidate_matches_scope_filters(child, candidate, sections, default_case_sensitive)
-        }
-    }
-}
-
-fn regex_matches_candidate(regex: &SearchRegexTerm, candidate: &SearchCandidate) -> bool {
-    match regex.target {
-        SearchRegexTarget::Content => regex.regex.is_match(&candidate.content),
-        SearchRegexTarget::Path => regex.regex.is_match(&candidate.hit.document_path),
-    }
-}
-
 fn scoped_expression_matches(
     scope: SearchScope,
     expression: &SearchExpr,
     content: &str,
     default_case_sensitive: bool,
 ) -> bool {
-    split_scope_segments(scope, content)
+    scope_segments(scope, content)
         .into_iter()
         .filter(|segment| !segment.trim().is_empty())
         .any(|segment| text_expression_matches(expression, segment, default_case_sensitive))
 }
 
-fn split_scope_segments(scope: SearchScope, content: &str) -> Vec<&str> {
+/// The pieces of a section's text a scope matches within: lines, blank-line
+/// separated blocks, or the text of task lines in the state asked for.
+fn scope_segments(scope: SearchScope, content: &str) -> Vec<&str> {
     match scope {
         SearchScope::Line => content.lines().collect(),
         SearchScope::Block => content.split("\n\n").collect(),
         SearchScope::Section => vec![content],
+        SearchScope::Task | SearchScope::TaskTodo | SearchScope::TaskDone => content
+            .lines()
+            .filter_map(parse_task_line)
+            .filter(|task| task_in_scope(scope, task))
+            .map(|task| task.text)
+            .collect(),
+    }
+}
+
+fn task_in_scope(scope: SearchScope, task: &TaskLine<'_>) -> bool {
+    match scope {
+        SearchScope::TaskTodo => !task.done,
+        SearchScope::TaskDone => task.done,
+        _ => true,
     }
 }
 
@@ -1322,11 +1293,8 @@ fn text_expression_matches(
             &term.text,
             term_case_sensitive(term, default_case_sensitive),
         ),
-        SearchExpr::BracketFilter(_) => true,
-        SearchExpr::Regex(regex) => match regex.target {
-            SearchRegexTarget::Content => regex.regex.is_match(text),
-            SearchRegexTarget::Path => false,
-        },
+        SearchExpr::Filter(_) => true,
+        SearchExpr::Regex(regex) => regex.regex.is_match(text),
         SearchExpr::Scoped { scope, expression } => {
             scoped_expression_matches(*scope, expression, text, default_case_sensitive)
         }
@@ -1338,93 +1306,6 @@ fn text_expression_matches(
             .any(|child| text_expression_matches(child, text, default_case_sensitive)),
         SearchExpr::Not(child) => !text_expression_matches(child, text, default_case_sensitive),
     }
-}
-
-fn apply_case_filters(
-    candidates: &mut Vec<SearchCandidate>,
-    expression: Option<&SearchExpr>,
-    default_case_sensitive: bool,
-) {
-    let Some(expression) = expression else {
-        return;
-    };
-    if !default_case_sensitive && !expression_contains_case_override(expression) {
-        return;
-    }
-
-    candidates.retain(|candidate| {
-        let haystack = format!(
-            "{}\n{}\n{}\n{}",
-            candidate.content, candidate.document_title, candidate.aliases, candidate.headings
-        );
-        text_expression_matches(expression, &haystack, default_case_sensitive)
-    });
-}
-
-fn apply_task_filters(
-    candidates: &mut Vec<SearchCandidate>,
-    task_terms: &[String],
-    task_todo_terms: &[String],
-    task_done_terms: &[String],
-    default_case_sensitive: bool,
-) {
-    if task_terms.is_empty() && task_todo_terms.is_empty() && task_done_terms.is_empty() {
-        return;
-    }
-
-    candidates.retain(|candidate| {
-        let task_lines = candidate
-            .content
-            .lines()
-            .filter_map(parse_task_line)
-            .collect::<Vec<_>>();
-
-        matches_task_terms(
-            &task_lines,
-            task_terms,
-            TaskMatch::Any,
-            default_case_sensitive,
-        ) && matches_task_terms(
-            &task_lines,
-            task_todo_terms,
-            TaskMatch::Todo,
-            default_case_sensitive,
-        ) && matches_task_terms(
-            &task_lines,
-            task_done_terms,
-            TaskMatch::Done,
-            default_case_sensitive,
-        )
-    });
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TaskMatch {
-    Any,
-    Todo,
-    Done,
-}
-
-fn matches_task_terms(
-    task_lines: &[TaskLine<'_>],
-    terms: &[String],
-    mode: TaskMatch,
-    case_sensitive: bool,
-) -> bool {
-    if terms.is_empty() {
-        return true;
-    }
-
-    terms.iter().all(|term| {
-        task_lines
-            .iter()
-            .filter(|line| match mode {
-                TaskMatch::Any => true,
-                TaskMatch::Todo => !line.done,
-                TaskMatch::Done => line.done,
-            })
-            .any(|line| text_contains_term(line.text, term, case_sensitive))
-    })
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1458,47 +1339,6 @@ fn parse_task_line(line: &str) -> Option<TaskLine<'_>> {
     None
 }
 
-fn annotate_matched_lines(
-    candidates: &mut [SearchCandidate],
-    prepared: &PreparedSearchQuery,
-    default_case_sensitive: bool,
-) {
-    for candidate in candidates {
-        candidate.hit.matched_line =
-            matched_line_for_candidate(candidate, prepared, default_case_sensitive);
-    }
-}
-
-fn matched_line_for_candidate(
-    candidate: &SearchCandidate,
-    prepared: &PreparedSearchQuery,
-    default_case_sensitive: bool,
-) -> Option<usize> {
-    if let Some(expression) = prepared.expression.as_ref() {
-        if let Some(line) =
-            matched_line_for_expression(expression, &candidate.content, default_case_sensitive)
-        {
-            return Some(line);
-        }
-    }
-
-    if let Some(line) = first_matching_line_for_terms(
-        &candidate.content,
-        &prepared.content_terms,
-        default_case_sensitive,
-    ) {
-        return Some(line);
-    }
-
-    first_matching_task_line(
-        &candidate.content,
-        &prepared.task_terms,
-        &prepared.task_todo_terms,
-        &prepared.task_done_terms,
-        default_case_sensitive,
-    )
-}
-
 fn matched_line_for_expression(
     expression: &SearchExpr,
     content: &str,
@@ -1510,6 +1350,15 @@ fn matched_line_for_expression(
             expression,
         } => content.lines().enumerate().find_map(|(index, line)| {
             text_expression_matches(expression, line, default_case_sensitive).then_some(index + 1)
+        }),
+        SearchExpr::Scoped {
+            scope: scope @ (SearchScope::Task | SearchScope::TaskTodo | SearchScope::TaskDone),
+            expression,
+        } => content.lines().enumerate().find_map(|(index, line)| {
+            let task = parse_task_line(line)?;
+            (task_in_scope(*scope, &task)
+                && text_expression_matches(expression, task.text, default_case_sensitive))
+            .then_some(index + 1)
         }),
         SearchExpr::Scoped {
             scope: SearchScope::Block,
@@ -1556,12 +1405,7 @@ fn line_matches_positive_expression_part(
             &term.text,
             term_case_sensitive(term, default_case_sensitive),
         ),
-        SearchExpr::BracketFilter(_)
-        | SearchExpr::Regex(SearchRegexTerm {
-            target: SearchRegexTarget::Path,
-            ..
-        })
-        | SearchExpr::Not(_) => false,
+        SearchExpr::Filter(_) | SearchExpr::Not(_) => false,
         SearchExpr::Regex(regex) => regex.regex.is_match(line),
         SearchExpr::Scoped { expression, .. } => {
             line_matches_positive_expression_part(expression, line, default_case_sensitive)
@@ -1571,54 +1415,6 @@ fn line_matches_positive_expression_part(
         }),
     }
 }
-
-fn first_matching_line_for_terms(
-    content: &str,
-    terms: &[SearchTerm],
-    default_case_sensitive: bool,
-) -> Option<usize> {
-    content.lines().enumerate().find_map(|(index, line)| {
-        terms
-            .iter()
-            .any(|term| {
-                text_contains_term(
-                    line,
-                    &term.text,
-                    term_case_sensitive(term, default_case_sensitive),
-                )
-            })
-            .then_some(index + 1)
-    })
-}
-
-fn first_matching_task_line(
-    content: &str,
-    task_terms: &[String],
-    task_todo_terms: &[String],
-    task_done_terms: &[String],
-    default_case_sensitive: bool,
-) -> Option<usize> {
-    if task_terms.is_empty() && task_todo_terms.is_empty() && task_done_terms.is_empty() {
-        return None;
-    }
-
-    content.lines().enumerate().find_map(|(index, line)| {
-        let task_line = parse_task_line(line)?;
-        let matches_any = task_terms
-            .iter()
-            .any(|term| text_contains_term(task_line.text, term, default_case_sensitive));
-        let matches_todo = !task_line.done
-            && task_todo_terms
-                .iter()
-                .any(|term| text_contains_term(task_line.text, term, default_case_sensitive));
-        let matches_done = task_line.done
-            && task_done_terms
-                .iter()
-                .any(|term| text_contains_term(task_line.text, term, default_case_sensitive));
-        (matches_any || matches_todo || matches_done).then_some(index + 1)
-    })
-}
-
 #[cfg(feature = "vectors")]
 fn hybrid_search_hits(
     paths: &VaultPaths,
@@ -2082,787 +1878,161 @@ fn matching_note_paths(
 
 fn prepare_search_query(query: &SearchQuery) -> Result<PreparedSearchQuery, SearchError> {
     let trimmed = query.text.trim();
-    if trimmed.is_empty() {
-        return Err(SearchError::InvalidQuery(
-            "search query must not be empty".to_string(),
-        ));
-    }
+    let mut prepared = PreparedSearchQuery::blank(query);
     if query.raw_query {
+        if trimmed.is_empty() {
+            return Err(SearchError::InvalidQuery(
+                "search query must not be empty".to_string(),
+            ));
+        }
         if query.match_case == Some(true) {
             return Err(SearchError::InvalidQuery(
                 "global match-case is not supported with --raw-query".to_string(),
             ));
         }
-        return Ok(PreparedSearchQuery {
-            effective_query: trimmed.to_string(),
-            semantic_text: trimmed.to_string(),
-            tag: query.tag.clone(),
-            path_prefix: query.path_prefix.clone(),
-            has_property: query.has_property.clone(),
-            filters: query.filters.clone(),
-            note_filters: query.filters.clone(),
-            filter_paths: None,
-            sort: query.sort.unwrap_or_default(),
-            match_case: query.match_case,
-            file_terms: Vec::new(),
-            content_terms: Vec::new(),
-            match_case_terms: Vec::new(),
-            ignore_case_terms: Vec::new(),
-            task_terms: Vec::new(),
-            task_todo_terms: Vec::new(),
-            task_done_terms: Vec::new(),
-            raw_query: true,
-            fuzzy_requested: query.fuzzy,
-            fuzzy_fallback_used: false,
-            fuzzy_expansions: Vec::new(),
-            expression: None,
-        });
+        prepared.effective_query = trimmed.to_string();
+        prepared.semantic_text = trimmed.to_string();
+        return Ok(prepared);
     }
 
-    let tokens = lex_search_query(trimmed);
-    let expression = parse_search_expression(&tokens)?;
-    let mut note_filters = query.filters.clone();
-    let mut filter_state = InlineFilterState::default();
-    let filtered_expression = extract_inline_filters(expression, &mut filter_state, false);
-    if let Some(error) = filter_state.invalid_filter.take() {
-        return Err(SearchError::InvalidQuery(error));
-    }
-
-    if filter_state.positive_terms == 0 {
-        return Err(SearchError::InvalidQuery(
-            "search query must contain at least one term or quoted phrase".to_string(),
-        ));
-    }
-
-    let expression = filtered_expression;
-    let base_query = expression
-        .as_ref()
-        .and_then(|expr| compose_optional_fts_query(expr, &HashMap::new()));
-    let content_query = render_content_filters(&filter_state.content_terms);
-    let effective_query = combine_fts_clauses(base_query.as_deref(), content_query.as_deref());
-    let mut semantic_parts = expression
-        .as_ref()
-        .map_or_else(Vec::new, collect_semantic_terms_vec);
-    semantic_parts.extend(
-        filter_state
-            .content_terms
-            .iter()
-            .map(|term| term.text.clone()),
-    );
-    let semantic_text = semantic_parts.join(" ");
-    let mut filters = query.filters.clone();
-    filters.extend(filter_state.filters);
-    note_filters.extend(filter_state.filter_expressions);
-
-    Ok(PreparedSearchQuery {
-        effective_query,
-        semantic_text,
-        tag: query.tag.clone().or(filter_state.tag),
-        path_prefix: query.path_prefix.clone().or(filter_state.path_prefix),
-        has_property: query.has_property.clone().or(filter_state.has_property),
-        filters,
-        note_filters,
-        filter_paths: None,
-        sort: query.sort.unwrap_or_default(),
-        match_case: query.match_case,
-        file_terms: filter_state.file_terms,
-        content_terms: filter_state.content_terms,
-        match_case_terms: filter_state.match_case_terms,
-        ignore_case_terms: filter_state.ignore_case_terms,
-        task_terms: filter_state.task_terms,
-        task_todo_terms: filter_state.task_todo_terms,
-        task_done_terms: filter_state.task_done_terms,
-        raw_query: false,
-        fuzzy_requested: query.fuzzy,
-        fuzzy_fallback_used: false,
-        fuzzy_expansions: Vec::new(),
-        expression,
-    })
-}
-
-fn lex_search_query(text: &str) -> Vec<LexedToken> {
-    let characters = text.chars().collect::<Vec<_>>();
-    let mut tokens = Vec::new();
-    let mut index = 0_usize;
-
-    while index < characters.len() {
-        while index < characters.len() && characters[index].is_whitespace() {
-            index += 1;
-        }
-        if index >= characters.len() {
-            break;
-        }
-
-        match characters[index] {
-            '(' => {
-                tokens.push(LexedToken::OpenParen);
-                index += 1;
-                continue;
+    let parsed = parse::parse_query(trimmed).map_err(SearchError::Parse)?;
+    let split = parse::split_query(parsed.expression);
+    prepared.warnings = parsed.warnings;
+    for conjunct in &split.filters {
+        let SearchExpr::Filter(filter) = conjunct else {
+            continue;
+        };
+        match filter {
+            NoteFilter::Tag(tag) => {
+                prepared.report_tag.get_or_insert_with(|| tag.clone());
             }
-            ')' => {
-                tokens.push(LexedToken::CloseParen);
-                index += 1;
-                continue;
+            NoteFilter::Path(path) => {
+                prepared
+                    .report_path_prefix
+                    .get_or_insert_with(|| path.clone());
             }
-            '-' if index + 1 < characters.len() && !characters[index + 1].is_whitespace() => {
-                tokens.push(LexedToken::Negation);
-                index += 1;
-                continue;
+            NoteFilter::Has(key) => {
+                prepared
+                    .report_has_property
+                    .get_or_insert_with(|| key.clone());
             }
+            NoteFilter::Property { raw, .. } => prepared.filters.push(format!("[{raw}]")),
             _ => {}
         }
-
-        if characters[index] == '"' {
-            index += 1;
-            let start = index;
-            while index < characters.len() && characters[index] != '"' {
-                index += 1;
-            }
-            let text = characters[start..index].iter().collect::<String>();
-            if index < characters.len() && characters[index] == '"' {
-                index += 1;
-            }
-            tokens.push(LexedToken::Term(SearchTerm {
-                text,
-                quoted: true,
-                case_override: None,
-            }));
-            continue;
-        }
-
-        if let Some((token, next_index)) = lex_prefixed_regex_token(&characters, index) {
-            tokens.push(token);
-            index = next_index;
-            continue;
-        }
-
-        if characters[index] == '[' {
-            index += 1;
-            let start = index;
-            while index < characters.len() && characters[index] != ']' {
-                index += 1;
-            }
-            let filter = characters[start..index].iter().collect::<String>();
-            if index < characters.len() && characters[index] == ']' {
-                index += 1;
-            }
-            tokens.push(LexedToken::BracketFilter(filter));
-            continue;
-        }
-
-        if characters[index] == '/' {
-            let (pattern, next_index) = read_regex_pattern(&characters, index + 1);
-            tokens.push(LexedToken::Regex {
-                pattern,
-                target: SearchRegexTarget::Content,
-            });
-            index = next_index;
-            continue;
-        }
-
-        let start = index;
-        while index < characters.len()
-            && !characters[index].is_whitespace()
-            && !matches!(characters[index], '(' | ')' | '[' | ']' | '/')
-        {
-            index += 1;
-        }
-        let text = characters[start..index].iter().collect::<String>();
-        tokens.push(LexedToken::Term(SearchTerm {
-            text,
-            quoted: false,
-            case_override: None,
-        }));
     }
-
-    tokens
-}
-
-fn lex_prefixed_regex_token(characters: &[char], index: usize) -> Option<(LexedToken, usize)> {
-    for (prefix, target) in [
-        ("path:/", SearchRegexTarget::Path),
-        ("content:/", SearchRegexTarget::Content),
-    ] {
-        let prefix_chars = prefix.chars().collect::<Vec<_>>();
-        if characters
-            .get(index..index + prefix_chars.len())
-            .is_some_and(|slice| slice == prefix_chars.as_slice())
-        {
-            let (pattern, next_index) = read_regex_pattern(characters, index + prefix_chars.len());
-            return Some((LexedToken::Regex { pattern, target }, next_index));
-        }
-    }
-
-    None
-}
-
-fn read_regex_pattern(characters: &[char], start: usize) -> (String, usize) {
-    let mut pattern = String::new();
-    let mut escaped = false;
-    let mut index = start;
-
-    while index < characters.len() {
-        let character = characters[index];
-        if character == '/' && !escaped {
-            return (pattern, index + 1);
-        }
-        escaped = character == '\\' && !escaped;
-        pattern.push(character);
-        index += 1;
-    }
-
-    (pattern, index)
-}
-
-fn inline_filter_value<'a>(token: &'a str, key: &str) -> Option<&'a str> {
-    let (prefix, value) = token.split_once(':')?;
-    if prefix.eq_ignore_ascii_case(key) && !value.trim().is_empty() {
-        Some(value.trim())
-    } else {
-        None
-    }
-}
-
-/// A bracket property filter as a note filter expression: `[key]` is
-/// `key != null` and `[key:a|b]` is `key == a || key == b`.
-fn bracket_filter_expression(raw: &str) -> Result<String, SearchError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(SearchError::InvalidQuery(
-            "empty bracket property filter".to_string(),
-        ));
-    }
-
-    let Some((key, raw_value)) = trimmed.split_once(':') else {
-        return Ok(format!("{} != null", property_expression_source(trimmed)));
-    };
-    let key = key.trim();
-    if key.is_empty() {
-        return Err(SearchError::InvalidQuery(format!(
-            "invalid bracket property filter: [{raw}]"
-        )));
-    }
-
-    let values = split_bracket_filter_values(raw_value.trim());
-    if values.is_empty() {
-        return Err(SearchError::InvalidQuery(format!(
-            "invalid bracket property filter: [{raw}]"
-        )));
-    }
-    Ok(values
-        .iter()
-        .map(|value| format!("({})", property_equals_source(key, value)))
-        .collect::<Vec<_>>()
-        .join(" || "))
-}
-
-fn split_bracket_filter_values(text: &str) -> Vec<String> {
-    let characters = text.chars().collect::<Vec<_>>();
-    let mut values = Vec::new();
-    let mut current = String::new();
-    let mut quote = None::<char>;
-    let mut index = 0_usize;
-
-    while index < characters.len() {
-        let character = characters[index];
-        if matches!(character, '"' | '\'') {
-            if quote == Some(character) {
-                quote = None;
-            } else if quote.is_none() {
-                quote = Some(character);
-            }
-            current.push(character);
-            index += 1;
-            continue;
-        }
-
-        if quote.is_none()
-            && index + 3 < characters.len()
-            && characters[index..index + 4]
-                .iter()
-                .collect::<String>()
-                .eq_ignore_ascii_case(" OR ")
-        {
-            let value = current.trim();
-            if !value.is_empty() {
-                values.push(value.to_string());
-            }
-            current.clear();
-            index += 4;
-            continue;
-        }
-
-        current.push(character);
-        index += 1;
-    }
-
-    let value = current.trim();
-    if !value.is_empty() {
-        values.push(value.to_string());
-    }
-    values
+    prepared.filter_conjuncts = split.filters;
+    prepared.text = split.text;
+    prepared.effective_query = prepared
+        .text
+        .as_ref()
+        .and_then(|text| render_candidate_query(text, &HashMap::new()))
+        .unwrap_or_default();
+    prepared.semantic_text = prepared
+        .text
+        .as_ref()
+        .map_or_else(Vec::new, collect_semantic_terms_vec)
+        .join(" ");
+    Ok(prepared)
 }
 
 fn quote_fts_term(term: &str) -> String {
     format!("\"{}\"", term.replace('"', "\"\""))
 }
 
-fn parse_search_expression(tokens: &[LexedToken]) -> Result<SearchExpr, SearchError> {
-    let mut index = 0_usize;
-    let expression = parse_or_expression(tokens, &mut index)?;
-    if index != tokens.len() {
-        return Err(SearchError::InvalidQuery(
-            "unexpected token after end of search expression".to_string(),
-        ));
-    }
-    Ok(expression)
+/// The FTS5 query that finds the candidates of `expression`, or `None`
+/// when the index cannot narrow them. Exact for plain terms; filters,
+/// regexes and scopes read as "anything" and are checked per candidate,
+/// so the query may find more than matches, never less.
+fn render_candidate_query(
+    expression: &SearchExpr,
+    fuzzy_map: &HashMap<String, Vec<String>>,
+) -> Option<String> {
+    render_candidate_node(expression, fuzzy_map, 0)
 }
 
-fn parse_or_expression(
-    tokens: &[LexedToken],
-    index: &mut usize,
-) -> Result<SearchExpr, SearchError> {
-    let mut branches = vec![parse_and_expression(tokens, index)?];
-
-    while *index < tokens.len() && is_or_token(&tokens[*index]) {
-        *index += 1;
-        branches.push(parse_and_expression(tokens, index)?);
-    }
-
-    Ok(collapse_expression(branches, SearchExpr::Or))
-}
-
-fn parse_and_expression(
-    tokens: &[LexedToken],
-    index: &mut usize,
-) -> Result<SearchExpr, SearchError> {
-    let mut factors = Vec::new();
-
-    while *index < tokens.len() {
-        if matches!(tokens[*index], LexedToken::CloseParen) || is_or_token(&tokens[*index]) {
-            break;
+fn render_candidate_node(
+    expression: &SearchExpr,
+    fuzzy_map: &HashMap<String, Vec<String>>,
+    parent_precedence: u8,
+) -> Option<String> {
+    let (rendered, precedence) = match expression {
+        SearchExpr::Term(term) => (render_fts_term(term, fuzzy_map), 4),
+        // FTS5 has no unary NOT: exclusions join an AND below.
+        SearchExpr::Regex(_) | SearchExpr::Filter(_) | SearchExpr::Not(_) => return None,
+        SearchExpr::Scoped {
+            scope: SearchScope::Section,
+            expression,
+        } => (render_section_scope_terms(expression, fuzzy_map)?, 4),
+        SearchExpr::Scoped { expression, .. } => {
+            return render_candidate_node(expression, fuzzy_map, parent_precedence);
         }
-        factors.push(parse_unary_expression(tokens, index)?);
-    }
-
-    if factors.is_empty() {
-        return Err(SearchError::InvalidQuery(
-            "expected a search term or group".to_string(),
-        ));
-    }
-
-    Ok(collapse_expression(factors, SearchExpr::And))
-}
-
-fn parse_unary_expression(
-    tokens: &[LexedToken],
-    index: &mut usize,
-) -> Result<SearchExpr, SearchError> {
-    let mut negated = false;
-    while *index < tokens.len() && matches!(tokens[*index], LexedToken::Negation) {
-        negated = !negated;
-        *index += 1;
-    }
-
-    let expression = parse_primary_expression(tokens, index)?;
-    if negated {
-        Ok(SearchExpr::Not(Box::new(expression)))
+        SearchExpr::And(children) => {
+            let positive = children
+                .iter()
+                .filter(|child| !matches!(child, SearchExpr::Not(_)))
+                .filter_map(|child| render_candidate_node(child, fuzzy_map, 2))
+                .collect::<Vec<_>>();
+            if positive.is_empty() {
+                return None;
+            }
+            let mut rendered = positive.join(" AND ");
+            // Only an exclusion FTS5 states exactly may narrow: excluding
+            // a wider set would lose matches.
+            for child in children {
+                if let SearchExpr::Not(inner) = child {
+                    if expression_is_exact(inner) {
+                        if let Some(inner) = render_candidate_node(inner, fuzzy_map, 3) {
+                            rendered.push_str(" NOT ");
+                            rendered.push_str(&inner);
+                        }
+                    }
+                }
+            }
+            (rendered, 2)
+        }
+        SearchExpr::Or(children) => (
+            children
+                .iter()
+                .map(|child| render_candidate_node(child, fuzzy_map, 1))
+                .collect::<Option<Vec<_>>>()?
+                .join(" OR "),
+            1,
+        ),
+    };
+    Some(if precedence < parent_precedence {
+        format!("({rendered})")
     } else {
-        Ok(expression)
-    }
-}
-
-fn parse_primary_expression(
-    tokens: &[LexedToken],
-    index: &mut usize,
-) -> Result<SearchExpr, SearchError> {
-    let token = tokens
-        .get(*index)
-        .ok_or_else(|| SearchError::InvalidQuery("expected a search term or group".to_string()))?;
-
-    match token {
-        LexedToken::Term(term) => {
-            if let Some((scope, inline_term)) = scoped_operator_from_term(term) {
-                *index += 1;
-                let expression = inline_term.map_or_else(
-                    || parse_primary_expression(tokens, index),
-                    |term| Ok(SearchExpr::Term(term)),
-                )?;
-                return Ok(SearchExpr::Scoped {
-                    scope,
-                    expression: Box::new(expression),
-                });
-            }
-            *index += 1;
-            Ok(SearchExpr::Term(term.clone()))
-        }
-        LexedToken::BracketFilter(filter) => {
-            *index += 1;
-            Ok(SearchExpr::BracketFilter(filter.clone()))
-        }
-        LexedToken::Regex { pattern, target } => {
-            *index += 1;
-            Ok(SearchExpr::Regex(compile_search_regex(pattern, *target)?))
-        }
-        LexedToken::OpenParen => {
-            *index += 1;
-            let expression = parse_or_expression(tokens, index)?;
-            if !matches!(tokens.get(*index), Some(LexedToken::CloseParen)) {
-                return Err(SearchError::InvalidQuery(
-                    "missing closing ')' in search query".to_string(),
-                ));
-            }
-            *index += 1;
-            Ok(expression)
-        }
-        LexedToken::CloseParen => Err(SearchError::InvalidQuery(
-            "unexpected ')' in search query".to_string(),
-        )),
-        LexedToken::Negation => Err(SearchError::InvalidQuery(
-            "dangling negation in search query".to_string(),
-        )),
-    }
-}
-
-fn compile_search_regex(
-    pattern: &str,
-    target: SearchRegexTarget,
-) -> Result<SearchRegexTerm, SearchError> {
-    Ok(SearchRegexTerm {
-        pattern: pattern.to_string(),
-        target,
-        regex: Regex::new(pattern).map_err(|error| {
-            SearchError::InvalidQuery(format!("invalid regex /{pattern}/: {error}"))
-        })?,
+        rendered
     })
 }
 
-fn collapse_expression(
-    mut expressions: Vec<SearchExpr>,
-    make_group: impl FnOnce(Vec<SearchExpr>) -> SearchExpr,
-) -> SearchExpr {
-    if expressions.len() == 1 {
-        expressions.remove(0)
-    } else {
-        make_group(expressions)
-    }
-}
-
-fn scoped_operator_from_term(term: &SearchTerm) -> Option<(SearchScope, Option<SearchTerm>)> {
-    if term.quoted {
-        return None;
-    }
-
-    let (prefix, value) = term.text.split_once(':')?;
-    let scope = if prefix.eq_ignore_ascii_case("line") {
-        SearchScope::Line
-    } else if prefix.eq_ignore_ascii_case("block") {
-        SearchScope::Block
-    } else if prefix.eq_ignore_ascii_case("section") {
-        SearchScope::Section
-    } else {
-        return None;
-    };
-
-    let inline_term = (!value.trim().is_empty()).then(|| SearchTerm {
-        text: value.trim().to_string(),
-        quoted: false,
-        case_override: None,
-    });
-    Some((scope, inline_term))
-}
-
-fn is_or_token(token: &LexedToken) -> bool {
-    matches!(
-        token,
-        LexedToken::Term(SearchTerm {
-            text,
-            quoted: false,
-            ..
-        }) if text.eq_ignore_ascii_case("or")
-    )
-}
-
-#[allow(clippy::too_many_lines)]
-fn extract_inline_filters(
-    expression: SearchExpr,
-    state: &mut InlineFilterState,
-    negated: bool,
-) -> Option<SearchExpr> {
-    match expression {
-        SearchExpr::Term(term) => {
-            if !negated && !term.quoted {
-                if let Some(value) = inline_filter_value(&term.text, "tag") {
-                    state.tag = Some(value.to_string());
-                    return None;
-                }
-                if let Some(value) = inline_filter_value(&term.text, "path") {
-                    state.path_prefix = Some(value.to_string());
-                    return None;
-                }
-                if let Some(value) = inline_filter_value(&term.text, "has")
-                    .or_else(|| inline_filter_value(&term.text, "property"))
-                {
-                    state.has_property = Some(value.to_string());
-                    return None;
-                }
-                if let Some(value) = inline_filter_value(&term.text, "file") {
-                    state.file_terms.push(value.to_string());
-                    state.positive_terms += 1;
-                    return None;
-                }
-                if let Some(value) = inline_filter_value(&term.text, "content") {
-                    state.content_terms.push(SearchTerm {
-                        text: value.to_string(),
-                        quoted: false,
-                        case_override: None,
-                    });
-                    state.positive_terms += 1;
-                    return None;
-                }
-                if let Some(value) = inline_filter_value(&term.text, "match-case") {
-                    state.match_case_terms.push(value.to_string());
-                    state.positive_terms += 1;
-                    return Some(SearchExpr::Term(SearchTerm {
-                        text: value.to_string(),
-                        quoted: false,
-                        case_override: Some(true),
-                    }));
-                }
-                if let Some(value) = inline_filter_value(&term.text, "ignore-case") {
-                    state.ignore_case_terms.push(value.to_string());
-                    state.positive_terms += 1;
-                    return Some(SearchExpr::Term(SearchTerm {
-                        text: value.to_string(),
-                        quoted: false,
-                        case_override: Some(false),
-                    }));
-                }
-                if let Some(value) = inline_filter_value(&term.text, "task") {
-                    state.task_terms.push(value.to_string());
-                    state.positive_terms += 1;
-                    return Some(SearchExpr::Term(SearchTerm {
-                        text: value.to_string(),
-                        quoted: false,
-                        case_override: None,
-                    }));
-                }
-                if let Some(value) = inline_filter_value(&term.text, "task-todo") {
-                    state.task_todo_terms.push(value.to_string());
-                    state.positive_terms += 1;
-                    return Some(SearchExpr::Term(SearchTerm {
-                        text: value.to_string(),
-                        quoted: false,
-                        case_override: None,
-                    }));
-                }
-                if let Some(value) = inline_filter_value(&term.text, "task-done") {
-                    state.task_done_terms.push(value.to_string());
-                    state.positive_terms += 1;
-                    return Some(SearchExpr::Term(SearchTerm {
-                        text: value.to_string(),
-                        quoted: false,
-                        case_override: None,
-                    }));
-                }
-            }
-            if !negated {
-                state.positive_terms += 1;
-            }
-            Some(SearchExpr::Term(term))
-        }
-        SearchExpr::BracketFilter(filter) => {
-            if negated {
-                state.invalid_filter = Some(format!(
-                    "negated bracket filters are not supported: -[{filter}]"
-                ));
-                return None;
-            }
-
-            match bracket_filter_expression(&filter) {
-                Ok(filter_expression) => {
-                    state.filters.push(format!("[{filter}]"));
-                    state.filter_expressions.push(filter_expression);
-                    state.positive_terms += 1;
-                }
-                Err(error) => {
-                    state.invalid_filter = Some(error.to_string());
-                }
-            }
-            None
-        }
-        SearchExpr::Regex(regex) => {
-            if !negated {
-                state.positive_terms += 1;
-            }
-            Some(SearchExpr::Regex(regex))
-        }
-        SearchExpr::Scoped { scope, expression } => {
-            extract_inline_filters(*expression, state, negated).map(|expression| {
-                SearchExpr::Scoped {
-                    scope,
-                    expression: Box::new(expression),
-                }
-            })
-        }
-        SearchExpr::And(children) => {
-            collapse_rewritten_group(children, state, negated, SearchExpr::And)
-        }
-        SearchExpr::Or(children) => {
-            collapse_rewritten_group(children, state, negated, SearchExpr::Or)
-        }
-        SearchExpr::Not(child) => extract_inline_filters(*child, state, !negated)
-            .map(|rewritten| SearchExpr::Not(Box::new(rewritten))),
-    }
-}
-
-fn collapse_rewritten_group(
-    children: Vec<SearchExpr>,
-    state: &mut InlineFilterState,
-    negated: bool,
-    make_group: impl FnOnce(Vec<SearchExpr>) -> SearchExpr,
-) -> Option<SearchExpr> {
-    let rewritten = children
-        .into_iter()
-        .filter_map(|child| extract_inline_filters(child, state, negated))
-        .collect::<Vec<_>>();
-
-    match rewritten.len() {
-        0 => None,
-        1 => rewritten.into_iter().next(),
-        _ => Some(make_group(rewritten)),
-    }
-}
-
-fn render_fts_expression(
-    expression: &SearchExpr,
-    fuzzy_map: &HashMap<String, Vec<String>>,
-    parent_precedence: u8,
-) -> String {
-    let (rendered, precedence) = match expression {
-        SearchExpr::Term(term) => (render_fts_term(term, fuzzy_map), 4),
-        SearchExpr::BracketFilter(_) | SearchExpr::Regex(_) => (String::new(), 4),
-        SearchExpr::Scoped { expression, .. } => (
-            render_fts_expression(expression, fuzzy_map, parent_precedence),
-            4,
-        ),
-        SearchExpr::Not(child) => (
-            format!("NOT {}", render_fts_expression(child, fuzzy_map, 3)),
-            3,
-        ),
-        SearchExpr::And(children) => (render_fts_and_children(children, fuzzy_map), 2),
-        SearchExpr::Or(children) => (
-            children
-                .iter()
-                .map(|child| render_fts_expression(child, fuzzy_map, 1))
-                .collect::<Vec<_>>()
-                .join(" OR "),
-            1,
-        ),
-    };
-
-    if precedence < parent_precedence {
-        format!("({rendered})")
-    } else {
-        rendered
-    }
-}
-
-fn section_candidate_query(prepared: &PreparedSearchQuery) -> Option<String> {
-    let expression = prepared.expression.as_ref()?;
-    let fuzzy_map = fuzzy_expansion_map(&prepared.fuzzy_expansions);
-    let base_query = render_candidate_fts_expression(expression, &fuzzy_map, 0);
-    let content_query = render_content_filters(&prepared.content_terms);
-    Some(combine_fts_clauses(
-        (!base_query.trim().is_empty()).then_some(base_query.as_str()),
-        content_query.as_deref(),
-    ))
-}
-
-fn render_candidate_fts_expression(
-    expression: &SearchExpr,
-    fuzzy_map: &HashMap<String, Vec<String>>,
-    parent_precedence: u8,
-) -> String {
-    let (rendered, precedence) = match expression {
-        SearchExpr::Term(term) => (render_fts_term(term, fuzzy_map), 4),
-        SearchExpr::BracketFilter(_) | SearchExpr::Regex(_) => (String::new(), 4),
-        SearchExpr::Scoped { scope, expression } => {
-            if *scope == SearchScope::Section {
-                (render_section_scope_terms(expression, fuzzy_map), 4)
-            } else {
-                (
-                    render_candidate_fts_expression(expression, fuzzy_map, parent_precedence),
-                    4,
-                )
-            }
-        }
-        SearchExpr::Not(child) => (
-            format!(
-                "NOT {}",
-                render_candidate_fts_expression(child, fuzzy_map, 3)
-            ),
-            3,
-        ),
-        SearchExpr::And(children) => (
-            children
-                .iter()
-                .enumerate()
-                .map(|(index, child)| {
-                    let piece = render_candidate_fts_expression(child, fuzzy_map, 2);
-                    if index > 0 && !matches!(child, SearchExpr::Not(_)) {
-                        format!("AND {piece}")
-                    } else {
-                        piece
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" "),
-            2,
-        ),
-        SearchExpr::Or(children) => (
-            children
-                .iter()
-                .map(|child| render_candidate_fts_expression(child, fuzzy_map, 1))
-                .collect::<Vec<_>>()
-                .join(" OR "),
-            1,
-        ),
-    };
-
-    if rendered.trim().is_empty() {
-        return rendered;
-    }
-
-    if precedence < parent_precedence {
-        format!("({rendered})")
-    } else {
-        rendered
-    }
-}
-
+/// A section scope's terms may lie in different chunks of the section:
+/// any of them finds a candidate.
 fn render_section_scope_terms(
     expression: &SearchExpr,
     fuzzy_map: &HashMap<String, Vec<String>>,
-) -> String {
+) -> Option<String> {
     let mut terms = Vec::new();
     collect_positive_search_terms(expression, false, &mut terms);
     match terms.len() {
-        0 => String::new(),
-        1 => render_fts_term(&terms[0], fuzzy_map),
-        _ => format!(
+        0 => None,
+        1 => Some(render_fts_term(&terms[0], fuzzy_map)),
+        _ => Some(format!(
             "({})",
             terms
                 .iter()
                 .map(|term| render_fts_term(term, fuzzy_map))
                 .collect::<Vec<_>>()
                 .join(" OR ")
-        ),
+        )),
     }
 }
 
 fn render_fts_term(term: &SearchTerm, fuzzy_map: &HashMap<String, Vec<String>>) -> String {
     let base = quote_fts_term(&term.text);
+    if term.field == TermField::Content {
+        return format!("{{content}} : {base}");
+    }
     if term.quoted {
         return base;
     }
@@ -2882,78 +2052,10 @@ fn render_fts_term(term: &SearchTerm, fuzzy_map: &HashMap<String, Vec<String>>) 
     format!("({})", variants.join(" OR "))
 }
 
-fn render_content_filters(terms: &[SearchTerm]) -> Option<String> {
-    if terms.is_empty() {
-        return None;
-    }
-    Some(
-        terms
-            .iter()
-            .map(|term| format!("{{content}} : {}", quote_fts_term(&term.text)))
-            .collect::<Vec<_>>()
-            .join(" AND "),
-    )
-}
-
-fn combine_fts_clauses(base_query: Option<&str>, extra_query: Option<&str>) -> String {
-    let mut clauses = Vec::new();
-    if let Some(base_query) = base_query.filter(|value| !value.trim().is_empty()) {
-        clauses.push(base_query.to_string());
-    }
-    if let Some(extra_query) = extra_query.filter(|value| !value.trim().is_empty()) {
-        clauses.push(extra_query.to_string());
-    }
-
-    match clauses.len() {
-        0 => String::new(),
-        1 => clauses.remove(0),
-        _ => clauses
-            .into_iter()
-            .map(|clause| format!("({clause})"))
-            .collect::<Vec<_>>()
-            .join(" AND "),
-    }
-}
-
-fn render_fts_and_children(
-    children: &[SearchExpr],
-    fuzzy_map: &HashMap<String, Vec<String>>,
-) -> String {
-    let mut rendered = String::new();
-
-    for (index, child) in children.iter().enumerate() {
-        let piece = render_fts_expression(child, fuzzy_map, 2);
-        if index > 0 {
-            if matches!(child, SearchExpr::Not(_)) {
-                rendered.push(' ');
-            } else {
-                rendered.push_str(" AND ");
-            }
-        }
-        rendered.push_str(&piece);
-    }
-
-    rendered
-}
-
 fn collect_semantic_terms_vec(expression: &SearchExpr) -> Vec<String> {
     let mut terms = Vec::new();
-    collect_semantic_terms(expression, false, &mut terms);
-    terms
-}
-
-fn collect_semantic_terms(expression: &SearchExpr, negated: bool, terms: &mut Vec<String>) {
-    match expression {
-        SearchExpr::Term(term) if !negated => terms.push(term.text.clone()),
-        SearchExpr::Term(_) | SearchExpr::BracketFilter(_) | SearchExpr::Regex(_) => {}
-        SearchExpr::Scoped { expression, .. } => collect_semantic_terms(expression, negated, terms),
-        SearchExpr::And(children) | SearchExpr::Or(children) => {
-            for child in children {
-                collect_semantic_terms(child, negated, terms);
-            }
-        }
-        SearchExpr::Not(child) => collect_semantic_terms(child, !negated, terms),
-    }
+    collect_positive_search_terms(expression, false, &mut terms);
+    terms.into_iter().map(|term| term.text).collect()
 }
 
 fn collect_positive_search_terms(
@@ -2963,7 +2065,7 @@ fn collect_positive_search_terms(
 ) {
     match expression {
         SearchExpr::Term(term) if !negated => terms.push(term.clone()),
-        SearchExpr::Term(_) | SearchExpr::BracketFilter(_) | SearchExpr::Regex(_) => {}
+        SearchExpr::Term(_) | SearchExpr::Filter(_) | SearchExpr::Regex(_) => {}
         SearchExpr::Scoped { expression, .. } => {
             collect_positive_search_terms(expression, negated, terms);
         }
@@ -2988,24 +2090,23 @@ fn append_expression_lines(expression: &SearchExpr, indent: usize, lines: &mut V
         SearchExpr::Term(term) => {
             lines.push(format!("{prefix}TERM {}", display_search_term(term)));
         }
-        SearchExpr::BracketFilter(filter) => {
-            lines.push(format!("{prefix}FILTER [{filter}]"));
+        SearchExpr::Filter(filter) => {
+            lines.push(format!("{prefix}{}", explain_filter(filter)));
         }
         SearchExpr::Regex(regex) => {
-            lines.push(format!("{prefix}{}", display_search_regex(regex)));
+            lines.push(format!("{prefix}REGEX /{}/", regex.pattern));
         }
         SearchExpr::Scoped { scope, expression } => {
             lines.push(format!("{prefix}{}", display_search_scope(*scope)));
             append_expression_lines(expression, indent + 1, lines);
         }
-        SearchExpr::And(children) => {
-            lines.push(format!("{prefix}AND"));
-            for child in children {
-                append_expression_lines(child, indent + 1, lines);
-            }
-        }
-        SearchExpr::Or(children) => {
-            lines.push(format!("{prefix}OR"));
+        SearchExpr::And(children) | SearchExpr::Or(children) => {
+            let name = if matches!(expression, SearchExpr::And(_)) {
+                "AND"
+            } else {
+                "OR"
+            };
+            lines.push(format!("{prefix}{name}"));
             for child in children {
                 append_expression_lines(child, indent + 1, lines);
             }
@@ -3014,6 +2115,51 @@ fn append_expression_lines(expression: &SearchExpr, indent: usize, lines: &mut V
             lines.push(format!("{prefix}NOT"));
             append_expression_lines(child, indent + 1, lines);
         }
+    }
+}
+
+fn explain_filter(filter: &NoteFilter) -> String {
+    match filter {
+        NoteFilter::Property { raw, .. } => format!("WHERE [{raw}]"),
+        other => format!("FILTER {}", parse::display_filter(other)),
+    }
+}
+
+/// The one-line plan entries earlier versions printed for operators
+/// (`FILTER content:x`, `FILTER task:write`), kept for readers of plans.
+fn operator_plan_lines(expression: &SearchExpr, lines: &mut Vec<String>) {
+    match expression {
+        SearchExpr::Term(term) => {
+            if term.field == TermField::Content {
+                lines.push(format!("FILTER content:{}", display_search_term(term)));
+            }
+            match term.case_override {
+                Some(true) => lines.push(format!("FILTER match-case:{}", term.text)),
+                Some(false) => lines.push(format!("FILTER ignore-case:{}", term.text)),
+                None => {}
+            }
+        }
+        SearchExpr::Scoped { scope, expression } => {
+            if let (
+                SearchScope::Task | SearchScope::TaskTodo | SearchScope::TaskDone,
+                SearchExpr::Term(term),
+            ) = (scope, expression.as_ref())
+            {
+                lines.push(format!(
+                    "FILTER {}:{}",
+                    display_search_scope(*scope).to_lowercase(),
+                    term.text
+                ));
+            }
+            operator_plan_lines(expression, lines);
+        }
+        SearchExpr::And(children) | SearchExpr::Or(children) => {
+            for child in children {
+                operator_plan_lines(child, lines);
+            }
+        }
+        SearchExpr::Not(child) => operator_plan_lines(child, lines),
+        SearchExpr::Filter(_) | SearchExpr::Regex(_) => {}
     }
 }
 
@@ -3030,13 +2176,9 @@ fn display_search_scope(scope: SearchScope) -> &'static str {
         SearchScope::Line => "LINE",
         SearchScope::Block => "BLOCK",
         SearchScope::Section => "SECTION",
-    }
-}
-
-fn display_search_regex(regex: &SearchRegexTerm) -> String {
-    match regex.target {
-        SearchRegexTarget::Content => format!("REGEX /{}/", regex.pattern),
-        SearchRegexTarget::Path => format!("FILTER path:/{}/", regex.pattern),
+        SearchScope::Task => "TASK",
+        SearchScope::TaskTodo => "TASK-TODO",
+        SearchScope::TaskDone => "TASK-DONE",
     }
 }
 
@@ -3052,16 +2194,27 @@ fn display_search_sort(sort: SearchSort) -> &'static str {
     }
 }
 
-fn no_result_suggestions(raw_query: &str, prepared: &PreparedSearchQuery) -> Vec<String> {
-    let mut suggestions = unknown_operator_suggestions(raw_query);
-    if !prepared.task_terms.is_empty() {
-        suggestions.push("SUGGESTION no tasks found in matched files for `task:`".to_string());
+fn no_result_suggestions(prepared: &PreparedSearchQuery) -> Vec<String> {
+    let mut suggestions = prepared
+        .warnings
+        .iter()
+        .map(|warning| format!("SUGGESTION {warning}"))
+        .collect::<Vec<_>>();
+    let mut scopes = Vec::new();
+    if let Some(text) = prepared.text.as_ref() {
+        collect_task_scopes(text, &mut scopes);
     }
-    if !prepared.task_todo_terms.is_empty() {
-        suggestions.push("SUGGESTION no tasks found in matched files for `task-todo:`".to_string());
-    }
-    if !prepared.task_done_terms.is_empty() {
-        suggestions.push("SUGGESTION no tasks found in matched files for `task-done:`".to_string());
+    for scope in [
+        SearchScope::Task,
+        SearchScope::TaskTodo,
+        SearchScope::TaskDone,
+    ] {
+        if scopes.contains(&scope) {
+            suggestions.push(format!(
+                "SUGGESTION no tasks found in matched files for `{}:`",
+                display_search_scope(scope).to_lowercase()
+            ));
+        }
     }
     if prepared.match_case == Some(true) {
         suggestions.push(
@@ -3072,61 +2225,25 @@ fn no_result_suggestions(raw_query: &str, prepared: &PreparedSearchQuery) -> Vec
     suggestions
 }
 
-fn unknown_operator_suggestions(raw_query: &str) -> Vec<String> {
-    let known = [
-        "tag",
-        "path",
-        "has",
-        "property",
-        "file",
-        "content",
-        "match-case",
-        "ignore-case",
-        "task",
-        "task-todo",
-        "task-done",
-        "line",
-        "block",
-        "section",
-    ];
-    let mut suggestions = Vec::new();
-    let mut seen = HashSet::new();
-
-    for token in raw_query
-        .split(|character: char| character.is_whitespace() || matches!(character, '(' | ')'))
-        .filter(|token| !token.is_empty())
-    {
-        let normalized = token.trim_start_matches('-');
-        let Some((prefix, _)) = normalized.split_once(':') else {
-            continue;
-        };
-        if prefix.is_empty()
-            || known
-                .iter()
-                .any(|candidate| candidate.eq_ignore_ascii_case(prefix))
-        {
-            continue;
+fn collect_task_scopes(expression: &SearchExpr, scopes: &mut Vec<SearchScope>) {
+    match expression {
+        SearchExpr::Scoped { scope, expression } => {
+            if matches!(
+                scope,
+                SearchScope::Task | SearchScope::TaskTodo | SearchScope::TaskDone
+            ) {
+                scopes.push(*scope);
+            }
+            collect_task_scopes(expression, scopes);
         }
-
-        let lower_prefix = prefix.to_lowercase();
-        let suggestion = known
-            .iter()
-            .filter_map(|candidate| {
-                let distance = levenshtein(&lower_prefix, candidate);
-                (distance <= 2).then_some((distance, *candidate))
-            })
-            .min_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(right.1)))
-            .map(|(_, candidate)| candidate);
-
-        if let Some(candidate) = suggestion {
-            let message = format!("SUGGESTION did you mean `{candidate}:` instead of `{prefix}:`?");
-            if seen.insert(message.clone()) {
-                suggestions.push(message);
+        SearchExpr::And(children) | SearchExpr::Or(children) => {
+            for child in children {
+                collect_task_scopes(child, scopes);
             }
         }
+        SearchExpr::Not(child) => collect_task_scopes(child, scopes),
+        SearchExpr::Term(_) | SearchExpr::Regex(_) | SearchExpr::Filter(_) => {}
     }
-
-    suggestions
 }
 
 fn fuzzy_expansion_map(expansions: &[SearchFuzzyExpansion]) -> HashMap<String, Vec<String>> {
@@ -3141,18 +2258,6 @@ fn fuzzy_expansion_map(expansions: &[SearchFuzzyExpansion]) -> HashMap<String, V
         .collect::<HashMap<_, _>>()
 }
 
-fn compose_optional_fts_query(
-    expression: &SearchExpr,
-    fuzzy_map: &HashMap<String, Vec<String>>,
-) -> Option<String> {
-    let rendered = render_fts_expression(expression, fuzzy_map, 0);
-    if rendered.trim().is_empty() {
-        return None;
-    }
-
-    Some(rendered)
-}
-
 fn fuzzy_expansions(
     connection: &Connection,
     prepared: &PreparedSearchQuery,
@@ -3160,7 +2265,7 @@ fn fuzzy_expansions(
     let vocabulary = load_search_vocabulary(connection)?;
     let mut expansions = Vec::new();
     let mut seen = HashSet::new();
-    if let Some(expression) = prepared.expression.as_ref() {
+    if let Some(expression) = prepared.text.as_ref() {
         collect_fuzzy_expansions(expression, &mut seen, &mut expansions, &vocabulary, false);
     }
 
@@ -3190,7 +2295,7 @@ fn collect_fuzzy_expansions(
                 });
             }
         }
-        SearchExpr::Term(_) | SearchExpr::BracketFilter(_) | SearchExpr::Regex(_) => {}
+        SearchExpr::Term(_) | SearchExpr::Filter(_) | SearchExpr::Regex(_) => {}
         SearchExpr::Scoped { expression, .. } => {
             collect_fuzzy_expansions(expression, seen, expansions, vocabulary, negated);
         }
@@ -3314,31 +2419,30 @@ fn levenshtein(left: &str, right: &str) -> usize {
 
 impl PreparedSearchQuery {
     fn apply_fuzzy_expansions(&mut self, expansions: Vec<SearchFuzzyExpansion>) {
-        let fuzzy_map = expansions
-            .iter()
-            .map(|expansion| {
-                (
-                    normalize_term(&expansion.term)
-                        .unwrap_or_else(|| expansion.term.to_lowercase()),
-                    expansion.candidates.clone(),
-                )
-            })
-            .collect::<HashMap<_, _>>();
-        let base_query = self
-            .expression
+        let fuzzy_map = fuzzy_expansion_map(&expansions);
+        self.effective_query = self
+            .text
             .as_ref()
-            .and_then(|expression| compose_optional_fts_query(expression, &fuzzy_map));
-        let content_query = render_content_filters(&self.content_terms);
-        self.effective_query = combine_fts_clauses(base_query.as_deref(), content_query.as_deref());
+            .and_then(|text| render_candidate_query(text, &fuzzy_map))
+            .unwrap_or_default();
         self.fuzzy_fallback_used = true;
         self.fuzzy_expansions = expansions;
     }
 
     fn plan(&self, suggestions: &[String]) -> SearchPlan {
-        let mut parsed_query_explanation = self.expression.as_ref().map_or_else(
-            || vec![format!("RAW FTS5: {}", self.effective_query)],
-            explain_search_expression,
-        );
+        let mut parsed_query_explanation = if self.raw_query {
+            vec![format!("RAW FTS5: {}", self.effective_query)]
+        } else {
+            self.text
+                .as_ref()
+                .map_or_else(Vec::new, explain_search_expression)
+        };
+        for conjunct in &self.filter_conjuncts {
+            parsed_query_explanation.push(match conjunct {
+                SearchExpr::Filter(filter) => explain_filter(filter),
+                other => format!("FILTER {}", parse::summary(other)),
+            });
+        }
         if let Some(tag) = self.tag.as_deref() {
             parsed_query_explanation.push(format!("FILTER tag:{tag}"));
         }
@@ -3348,57 +2452,28 @@ impl PreparedSearchQuery {
         if let Some(has_property) = self.has_property.as_deref() {
             parsed_query_explanation.push(format!("FILTER has:{has_property}"));
         }
-        parsed_query_explanation.extend(
-            self.file_terms
-                .iter()
-                .map(|term| format!("FILTER file:{term}")),
-        );
-        parsed_query_explanation.extend(
-            self.content_terms
-                .iter()
-                .map(|term| format!("FILTER content:{}", display_search_term(term))),
-        );
-        parsed_query_explanation.extend(
-            self.match_case_terms
-                .iter()
-                .map(|term| format!("FILTER match-case:{term}")),
-        );
-        parsed_query_explanation.extend(
-            self.ignore_case_terms
-                .iter()
-                .map(|term| format!("FILTER ignore-case:{term}")),
-        );
-        parsed_query_explanation.extend(
-            self.task_terms
-                .iter()
-                .map(|term| format!("FILTER task:{term}")),
-        );
-        parsed_query_explanation.extend(
-            self.task_todo_terms
-                .iter()
-                .map(|term| format!("FILTER task-todo:{term}")),
-        );
-        parsed_query_explanation.extend(
-            self.task_done_terms
-                .iter()
-                .map(|term| format!("FILTER task-done:{term}")),
-        );
+        if let Some(text) = self.text.as_ref() {
+            operator_plan_lines(text, &mut parsed_query_explanation);
+        }
         if self.match_case == Some(true) {
             parsed_query_explanation.push("FILTER match-case:*".to_string());
         } else if self.match_case == Some(false) {
             parsed_query_explanation.push("FILTER ignore-case:*".to_string());
         }
-        parsed_query_explanation
-            .extend(self.filters.iter().map(|filter| format!("WHERE {filter}")));
+        parsed_query_explanation.extend(
+            self.note_filters
+                .iter()
+                .map(|filter| format!("WHERE {filter}")),
+        );
         parsed_query_explanation.push(format!("SORT {}", display_search_sort(self.sort)));
         parsed_query_explanation.extend_from_slice(suggestions);
 
         SearchPlan {
             effective_query: self.effective_query.clone(),
             semantic_text: self.semantic_text.clone(),
-            tag: self.tag.clone(),
-            path_prefix: self.path_prefix.clone(),
-            has_property: self.has_property.clone(),
+            tag: self.report_tag.clone(),
+            path_prefix: self.report_path_prefix.clone(),
+            has_property: self.report_has_property.clone(),
             property_filters: self.filters.clone(),
             raw_query: self.raw_query,
             fuzzy_requested: self.fuzzy_requested,
@@ -3410,1546 +2485,6 @@ impl PreparedSearchQuery {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::permissions::{PathPermission, ResourceSpecifier};
-    use crate::{scan_vault, CacheDatabase, ScanMode};
-    use std::fs;
-    use std::path::Path;
-    use tempfile::TempDir;
-
-    fn section_context_fixture() -> Connection {
-        let connection = Connection::open_in_memory().unwrap();
-        connection
-            .execute_batch(
-                "
-            CREATE TABLE documents (id INTEGER PRIMARY KEY, path TEXT);
-            CREATE TABLE chunks (id INTEGER PRIMARY KEY, heading_path TEXT, sequence_index INTEGER);
-            CREATE TABLE search_chunk_content (chunk_id INTEGER, document_id INTEGER, content TEXT);
-            INSERT INTO documents VALUES (1, 'Large.md'), (2, 'Other.md');
-        ",
-            )
-            .unwrap();
-        for index in 0..1024 {
-            connection
-                .execute(
-                    "INSERT INTO chunks VALUES (?1, ?2, ?1)",
-                    rusqlite::params![index, format!("[\"Heading {}\"]", index % 512)],
-                )
-                .unwrap();
-            connection
-                .execute(
-                    "INSERT INTO search_chunk_content VALUES (?1, 1, ?2)",
-                    rusqlite::params![
-                        index,
-                        format!(
-                            "{} {}",
-                            if index < 512 { "alpha" } else { "beta" },
-                            index % 512
-                        )
-                    ],
-                )
-                .unwrap();
-        }
-        connection.execute("INSERT INTO search_chunk_content SELECT chunk_id, 2, content FROM search_chunk_content WHERE document_id = 1", []).unwrap();
-        connection
-    }
-
-    #[test]
-    fn section_context_reuse_bounds_bytes_and_preserves_repeated_heading_order() {
-        let connection = section_context_fixture();
-        let mut cache = SectionContextCache::new(SECTION_CONTEXT_CACHE_BYTES);
-        let start = std::time::Instant::now();
-        for _ in 0..8 {
-            let sections = cache.get(&connection, "Large.md").unwrap();
-            assert_eq!(sections.len(), 512);
-            for (index, section) in sections.iter().enumerate() {
-                assert_eq!(section, &format!("alpha {index}\n\nbeta {index}"));
-            }
-        }
-        assert_eq!(cache.loads, 1);
-        assert!(cache.peak_bytes <= cache.budget);
-        let charge = cache.bytes;
-        let mut bounded = SectionContextCache::new(charge);
-        for path in ["Large.md", "Other.md", "Large.md"] {
-            assert_eq!(bounded.get(&connection, path).unwrap().len(), 512);
-            assert!(bounded.bytes <= charge);
-            assert_eq!(bounded.entries.len(), 1);
-        }
-        assert_eq!(bounded.loads, 3); // Evicted contexts reload correctly.
-        let mut oversized = SectionContextCache::new(charge - 1);
-        assert_eq!(oversized.get(&connection, "Large.md").unwrap().len(), 512);
-        assert_eq!(oversized.bytes, 0);
-        assert!(oversized.entries.is_empty());
-        eprintln!("section fixture: 1024 chunks, 512 headings, 8 batches; loads 8 -> {}; retained charge {charge} bytes; elapsed {:?}", cache.loads, start.elapsed());
-    }
-
-    #[test]
-    fn section_context_reuse_survives_rejected_batches_and_zero_limit() {
-        let connection = section_context_fixture();
-        let prepared = prepare_search_query(&SearchQuery {
-            text: "section:(alpha beta) /accept/".into(),
-            ..Default::default()
-        })
-        .unwrap();
-        let run = |budget, limit| {
-            let mut cache = SectionContextCache::new(budget);
-            let rows = (0..1024).map(|index| {
-                Ok(SearchCandidate {
-                    hit: SearchHit {
-                        document_path: "Large.md".into(),
-                        chunk_id: index.to_string(),
-                        heading_path: vec![],
-                        snippet: String::new(),
-                        matched_line: None,
-                        section_id: None,
-                        line_spans: vec![],
-                        rank: f64::from(index),
-                        explain: None,
-                    },
-                    content: if index < 900 { "reject" } else { "accept" }.into(),
-                    document_title: String::new(),
-                    aliases: String::new(),
-                    headings: String::new(),
-                })
-            });
-            let hits = collect_filtered_batches(rows, limit, |candidates| {
-                filter_search_candidates(&connection, candidates, &prepared, &mut cache)
-            })
-            .unwrap();
-            (hits, cache)
-        };
-        let (baseline, uncached) = run(0, usize::MAX);
-        let (all, cached) = run(SECTION_CONTEXT_CACHE_BYTES, usize::MAX);
-        assert_eq!(all, baseline);
-        assert_eq!(all.len(), 124);
-        assert_eq!(uncached.loads, 8);
-        assert_eq!(cached.loads, 1);
-        let (limited, cache) = run(SECTION_CONTEXT_CACHE_BYTES, 3);
-        assert_eq!(limited, all[..3]);
-        assert_eq!(cache.loads, 1);
-        let (zero, cache) = run(SECTION_CONTEXT_CACHE_BYTES, 0);
-        assert!(zero.is_empty());
-        assert_eq!(cache.loads, 0);
-    }
-
-    #[test]
-    fn candidate_stream_is_bounded_and_continues_after_rejected_batches() {
-        let read = std::cell::Cell::new(0);
-        let rows = (0..10_000).map(|index| {
-            read.set(read.get() + 1);
-            Ok(SearchCandidate {
-                hit: SearchHit {
-                    document_path: format!("{index}.md"),
-                    chunk_id: index.to_string(),
-                    heading_path: vec![],
-                    snippet: String::new(),
-                    matched_line: None,
-                    section_id: None,
-                    line_spans: vec![],
-                    rank: 0.0,
-                    explain: None,
-                },
-                content: index.to_string(),
-                document_title: String::new(),
-                aliases: String::new(),
-                headings: String::new(),
-            })
-        });
-        let hits = collect_filtered_batches(rows, 3, |batch| {
-            assert!(batch.len() <= SEARCH_CANDIDATE_BATCH_SIZE);
-            batch.retain(|candidate| {
-                candidate.content.parse::<usize>().unwrap() >= 2 * SEARCH_CANDIDATE_BATCH_SIZE
-            });
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(hits.len(), 3);
-        assert_eq!(
-            hits[0].document_path,
-            format!("{}.md", 2 * SEARCH_CANDIDATE_BATCH_SIZE)
-        );
-        assert_eq!(read.get(), 3 * SEARCH_CANDIDATE_BATCH_SIZE);
-        assert!(collect_filtered_batches(
-            std::iter::once(Err(rusqlite::Error::InvalidQuery)),
-            0,
-            |_| unreachable!()
-        )
-        .unwrap()
-        .is_empty());
-    }
-
-    #[test]
-    fn batched_regex_and_section_limits_preserve_sorted_results() {
-        let temporary = TempDir::new().unwrap();
-        let paths = VaultPaths::new(temporary.path());
-        fs::create_dir_all(paths.vulcan_dir()).unwrap();
-        for index in 0..300 {
-            let text = if index < 260 {
-                "# Heading\nalpha only\n"
-            } else {
-                "# Heading\nalpha beta\n"
-            };
-            fs::write(temporary.path().join(format!("{index:03}.md")), text).unwrap();
-        }
-        scan_vault(&paths, ScanMode::Full).unwrap();
-        for text in ["/beta/", "section:(alpha beta)", "alpha OR /beta/"] {
-            for sort in [
-                SearchSort::PathAsc,
-                SearchSort::PathDesc,
-                SearchSort::Relevance,
-            ] {
-                let mut query = SearchQuery {
-                    text: text.into(),
-                    sort: Some(sort),
-                    limit: None,
-                    explain: true,
-                    ..Default::default()
-                };
-                let all = search_vault(&paths, &query).unwrap();
-                assert!(all.hits.len() >= 3);
-                query.limit = Some(3);
-                let limited = search_vault(&paths, &query).unwrap();
-                assert_eq!(limited.hits, all.hits[..3], "{text} {sort:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn score_first_ranking_returns_exactly_what_the_full_query_ranks() {
-        let temp_dir = TempDir::new().expect("temp dir should be created");
-        let vault_root = temp_dir.path().join("vault");
-        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
-        // Identical notes tie on score, so their order is the path order
-        // (bytes: upper case before lower, folders interleaved); notes that
-        // repeat a term score apart; headed notes have several chunks.
-        let mut notes = Vec::new();
-        for index in 0..24 {
-            let folder = ["", "b/", "B/", "a/z/"][index % 4];
-            notes.push((
-                format!("{folder}tie-{:02}.md", 23 - index),
-                "alpha shared words\n".to_string(),
-            ));
-        }
-        for repeat in 1..=8 {
-            notes.push((
-                format!("Score {repeat}.md"),
-                format!("{}shared\n", "alpha ".repeat(repeat)),
-            ));
-        }
-        for index in 0..6 {
-            notes.push((
-                format!("headed/h{index}.md"),
-                "# One\nalpha shared\n\n# Two\nalpha shared\n\n# Three\nbeta only\n".to_string(),
-            ));
-        }
-        for (path, text) in &notes {
-            let path = vault_root.join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
-        }
-        let paths = VaultPaths::new(&vault_root);
-        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
-
-        let search = |text: &str, limit: Option<usize>, explain: bool| {
-            search_vault(
-                &paths,
-                &SearchQuery {
-                    text: text.to_string(),
-                    limit,
-                    explain,
-                    ..SearchQuery::default()
-                },
-            )
-            .expect("search should succeed")
-        };
-        let set = |disabled: bool, tie_join_max: Option<usize>| {
-            TOP_RANKED_TEST.with(|test| {
-                test.disabled.set(disabled);
-                test.tie_join_max.set(tie_join_max);
-            });
-        };
-        let mut compared = 0;
-        for text in [
-            "alpha",
-            "shared",
-            "alpha shared",
-            "alpha OR beta",
-            "words",
-            "absent",
-        ] {
-            for limit in [
-                Some(0),
-                Some(1),
-                Some(3),
-                Some(7),
-                Some(20),
-                Some(45),
-                Some(500),
-            ] {
-                for explain in [false, true] {
-                    set(true, None);
-                    let expected = search(text, limit, explain);
-                    // Joining the tie group whole, then walking notes in path order.
-                    for tie_join_max in [None, Some(0)] {
-                        set(false, tie_join_max);
-                        let actual = search(text, limit, explain);
-                        assert_eq!(
-                            actual, expected,
-                            "{text:?} limit {limit:?} explain {explain} tie join {tie_join_max:?}"
-                        );
-                        compared += 1;
-                    }
-                }
-            }
-        }
-        set(false, None);
-        assert_eq!(compared, 6 * 7 * 2 * 2);
-        assert!(
-            TOP_RANKED_TEST.with(|test| test.used.get()) > 100,
-            "the score-first ranking ran"
-        );
-    }
-
-    #[test]
-    fn search_returns_ranked_chunk_hits_with_snippets() {
-        let temp_dir = TempDir::new().expect("temp dir should be created");
-        let vault_root = temp_dir.path().join("vault");
-        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
-        copy_fixture_vault("basic", &vault_root);
-        let paths = VaultPaths::new(&vault_root);
-
-        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
-        let report = search_vault(
-            &paths,
-            &SearchQuery {
-                text: "dashboard".to_string(),
-                ..SearchQuery::default()
-            },
-        )
-        .expect("search should succeed");
-
-        assert_eq!(report.hits.len(), 1);
-        assert_eq!(report.hits[0].document_path, "Home.md");
-        assert!(report.hits[0].snippet.contains("[dashboard]"));
-    }
-
-    #[test]
-    fn search_hits_include_note_sections_and_line_spans() {
-        let temp_dir = TempDir::new().expect("temp dir should be created");
-        let vault_root = temp_dir.path().join("vault");
-        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
-        copy_fixture_vault("basic", &vault_root);
-        let paths = VaultPaths::new(&vault_root);
-
-        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
-        let report = search_vault(
-            &paths,
-            &SearchQuery {
-                text: "references".to_string(),
-                ..SearchQuery::default()
-            },
-        )
-        .expect("search should succeed");
-
-        assert_eq!(report.hits.len(), 1);
-        let hit = &report.hits[0];
-        assert_eq!(hit.document_path, "Projects/Alpha.md");
-        assert_eq!(hit.section_id.as_deref(), Some("alpha/status@12"));
-        assert_eq!(hit.line_spans.len(), 1);
-        assert!(hit.line_spans[0].start_line <= 14);
-        assert!(hit.line_spans[0].end_line >= 14);
-    }
-
-    #[test]
-    fn search_matches_aliases_and_filters_by_tag_and_path_prefix() {
-        let temp_dir = TempDir::new().expect("temp dir should be created");
-        let vault_root = temp_dir.path().join("vault");
-        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
-        copy_fixture_vault("basic", &vault_root);
-        let paths = VaultPaths::new(&vault_root);
-
-        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
-
-        let alias_report = search_vault(
-            &paths,
-            &SearchQuery {
-                text: "Robert".to_string(),
-                ..SearchQuery::default()
-            },
-        )
-        .expect("alias search should succeed");
-        assert_eq!(
-            alias_report
-                .hits
-                .iter()
-                .map(|hit| hit.document_path.clone())
-                .collect::<Vec<_>>(),
-            vec!["People/Bob.md".to_string()]
-        );
-
-        let tag_report = search_vault(
-            &paths,
-            &SearchQuery {
-                text: "Owned".to_string(),
-                tag: Some("project".to_string()),
-                ..SearchQuery::default()
-            },
-        )
-        .expect("tag-filtered search should succeed");
-        assert_eq!(
-            tag_report
-                .hits
-                .iter()
-                .map(|hit| hit.document_path.clone())
-                .collect::<Vec<_>>(),
-            vec!["Projects/Alpha.md".to_string()]
-        );
-
-        let path_report = search_vault(
-            &paths,
-            &SearchQuery {
-                text: "Bob".to_string(),
-                path_prefix: Some("People/".to_string()),
-                ..SearchQuery::default()
-            },
-        )
-        .expect("path-filtered search should succeed");
-        assert_eq!(
-            path_report
-                .hits
-                .iter()
-                .map(|hit| hit.document_path.clone())
-                .collect::<Vec<_>>(),
-            vec!["People/Bob.md".to_string()]
-        );
-    }
-
-    #[test]
-    fn search_matches_extracted_attachment_text() {
-        let temp_dir = TempDir::new().expect("temp dir should be created");
-        let vault_root = temp_dir.path().join("vault");
-        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
-        copy_fixture_vault("attachments", &vault_root);
-        write_attachment_sidecar(
-            &vault_root,
-            "assets/guide.pdf.txt",
-            "dashboard manual reference",
-        );
-        write_attachment_sidecar(&vault_root, "assets/logo.png.txt", "dashboard logo");
-        write_attachment_extraction_config(&vault_root);
-        let paths = VaultPaths::new(&vault_root);
-
-        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
-        let report = search_vault(
-            &paths,
-            &SearchQuery {
-                text: "manual".to_string(),
-                ..SearchQuery::default()
-            },
-        )
-        .expect("search should succeed");
-
-        assert!(report
-            .hits
-            .iter()
-            .any(|hit| hit.document_path == "assets/guide.pdf"));
-    }
-
-    #[test]
-    fn search_filters_by_property_presence_and_where_clauses() {
-        let temp_dir = TempDir::new().expect("temp dir should be created");
-        let vault_root = temp_dir.path().join("vault");
-        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
-        copy_fixture_vault("mixed-properties", &vault_root);
-        let paths = VaultPaths::new(&vault_root);
-
-        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
-
-        let report = search_vault(
-            &paths,
-            &SearchQuery {
-                text: "release".to_string(),
-                has_property: Some("empty_text".to_string()),
-                filters: vec!["reviewed = true".to_string()],
-                ..SearchQuery::default()
-            },
-        )
-        .expect("property-filtered search should succeed");
-        assert_eq!(
-            report
-                .hits
-                .iter()
-                .map(|hit| hit.document_path.clone())
-                .collect::<Vec<_>>(),
-            vec!["Done.md".to_string()]
-        );
-    }
-
-    #[test]
-    fn search_excludes_dataview_query_metadata_but_keeps_inline_field_values() {
-        let temp_dir = TempDir::new().expect("temp dir should be created");
-        let vault_root = temp_dir.path().join("vault");
-        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
-        fs::create_dir_all(&vault_root).expect("vault root should exist");
-        fs::write(
-            vault_root.join("Search.md"),
-            concat!(
-                "topic:: crimsonnectar\n\n",
-                "`= choice(true, \"expressiontoken\", null)`\n\n",
-                "```dataview\n",
-                "TABLE dqlsentinel\n",
-                "FROM #project\n",
-                "```\n\n",
-                "```dataviewjs\n",
-                "dv.table([\"jssentinel\"], [[this.topic]])\n",
-                "```\n",
-            ),
-        )
-        .expect("note should be written");
-        let paths = VaultPaths::new(&vault_root);
-
-        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
-
-        let inline_value_report = search_vault(
-            &paths,
-            &SearchQuery {
-                text: "crimsonnectar".to_string(),
-                ..SearchQuery::default()
-            },
-        )
-        .expect("inline field value search should succeed");
-        assert_eq!(
-            inline_value_report
-                .hits
-                .iter()
-                .map(|hit| hit.document_path.clone())
-                .collect::<Vec<_>>(),
-            vec!["Search.md".to_string()]
-        );
-
-        for hidden_term in ["expressiontoken", "dqlsentinel", "jssentinel"] {
-            let report = search_vault(
-                &paths,
-                &SearchQuery {
-                    text: hidden_term.to_string(),
-                    ..SearchQuery::default()
-                },
-            )
-            .expect("metadata-only term search should succeed");
-            assert!(
-                report.hits.is_empty(),
-                "{hidden_term} should stay out of FTS-indexed note content"
-            );
-        }
-    }
-
-    #[test]
-    fn static_search_index_export_includes_chunk_content_and_headings() {
-        let temp_dir = TempDir::new().expect("temp dir should be created");
-        let vault_root = temp_dir.path().join("vault");
-        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
-        copy_fixture_vault("basic", &vault_root);
-        let paths = VaultPaths::new(&vault_root);
-
-        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
-        let report = export_static_search_index(&paths).expect("export should succeed");
-
-        assert_eq!(report.version, 1);
-        assert_eq!(report.documents, 3);
-        assert_eq!(report.chunks, report.entries.len());
-        assert!(report.entries.iter().any(|entry| {
-            entry.document_path == "Home.md"
-                && entry.heading_path == vec!["Home".to_string()]
-                && entry.content.contains("dashboard")
-        }));
-    }
-
-    #[test]
-    fn static_search_index_export_omits_denied_documents_and_content() {
-        let temp_dir = TempDir::new().expect("temp dir should be created");
-        let vault_root = temp_dir.path().join("vault");
-        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
-        std::fs::create_dir_all(vault_root.join("Public")).expect("public directory");
-        std::fs::create_dir_all(vault_root.join("Private")).expect("private directory");
-        fs::write(
-            vault_root.join("Public/Home.md"),
-            "# Public\n\nVisible publication content.\n",
-        )
-        .expect("public note");
-        fs::write(
-            vault_root.join("Private/Secret.md"),
-            "# Private\n\nClassified search sentinel.\n",
-        )
-        .expect("private note");
-        let paths = VaultPaths::new(&vault_root);
-        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
-        let filter = PermissionFilter::new(PathPermission {
-            allow: vec![ResourceSpecifier::Folder("Public/**".to_string())],
-            deny: Vec::new(),
-        });
-
-        let report = export_static_search_index_with_filter(&paths, Some(&filter))
-            .expect("filtered export should succeed");
-
-        assert_eq!(report.documents, 1);
-        assert!(report
-            .entries
-            .iter()
-            .all(|entry| entry.document_path == "Public/Home.md"));
-        assert!(!serde_json::to_string(&report)
-            .expect("report should serialize")
-            .contains("Classified search sentinel"));
-    }
-
-    #[test]
-    fn search_parses_inline_filters_and_explain_plan() {
-        let temp_dir = TempDir::new().expect("temp dir should be created");
-        let vault_root = temp_dir.path().join("vault");
-        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
-        copy_fixture_vault("basic", &vault_root);
-        let paths = VaultPaths::new(&vault_root);
-
-        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
-
-        let report = search_vault(
-            &paths,
-            &SearchQuery {
-                text: "tag:project \"Owned by\" -Robert".to_string(),
-                explain: true,
-                ..SearchQuery::default()
-            },
-        )
-        .expect("search should succeed");
-
-        assert_eq!(report.tag.as_deref(), Some("project"));
-        assert_eq!(report.hits[0].document_path, "Projects/Alpha.md");
-        let plan = report.plan.expect("plan should be populated");
-        assert_eq!(plan.effective_query, "\"Owned by\" NOT \"Robert\"");
-        assert!(plan
-            .parsed_query_explanation
-            .iter()
-            .any(|line| line == "AND"));
-        assert!(plan
-            .parsed_query_explanation
-            .iter()
-            .any(|line| line == "FILTER tag:project"));
-        assert!(!report.hits[0]
-            .explain
-            .as_ref()
-            .expect("hit explain should be populated")
-            .strategy
-            .is_empty());
-    }
-
-    #[test]
-    fn search_parenthesized_grouping_preserves_or_scope() {
-        let temp_dir = TempDir::new().expect("temp dir should be created");
-        let vault_root = temp_dir.path().join("vault");
-        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
-        fs::create_dir_all(&vault_root).expect("vault root should exist");
-        fs::write(vault_root.join("Alpha.md"), "alpha project").expect("note should write");
-        fs::write(vault_root.join("Beta.md"), "beta project").expect("note should write");
-        fs::write(vault_root.join("Gamma.md"), "alpha only").expect("note should write");
-        let paths = VaultPaths::new(&vault_root);
-
-        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
-        let report = search_vault(
-            &paths,
-            &SearchQuery {
-                text: "(alpha or beta) project".to_string(),
-                explain: true,
-                ..SearchQuery::default()
-            },
-        )
-        .expect("search should succeed");
-
-        let mut hit_paths = report
-            .hits
-            .iter()
-            .map(|hit| hit.document_path.clone())
-            .collect::<Vec<_>>();
-        hit_paths.sort();
-        assert_eq!(
-            hit_paths,
-            vec!["Alpha.md".to_string(), "Beta.md".to_string()]
-        );
-        assert_eq!(
-            report.plan.expect("plan should exist").effective_query,
-            "(\"alpha\" OR \"beta\") AND \"project\""
-        );
-    }
-
-    #[test]
-    fn search_grouped_negation_requires_all_terms_in_negated_group() {
-        let temp_dir = TempDir::new().expect("temp dir should be created");
-        let vault_root = temp_dir.path().join("vault");
-        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
-        fs::create_dir_all(&vault_root).expect("vault root should exist");
-        fs::write(vault_root.join("Both.md"), "alpha work meetup").expect("note should write");
-        fs::write(vault_root.join("Work.md"), "alpha work").expect("note should write");
-        fs::write(vault_root.join("Meetup.md"), "alpha meetup").expect("note should write");
-        fs::write(vault_root.join("Other.md"), "alpha unrelated").expect("note should write");
-        let paths = VaultPaths::new(&vault_root);
-
-        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
-        let report = search_vault(
-            &paths,
-            &SearchQuery {
-                text: "alpha -(work meetup)".to_string(),
-                explain: true,
-                ..SearchQuery::default()
-            },
-        )
-        .expect("search should succeed");
-
-        let mut hit_paths = report
-            .hits
-            .iter()
-            .map(|hit| hit.document_path.clone())
-            .collect::<Vec<_>>();
-        hit_paths.sort();
-        assert_eq!(
-            hit_paths,
-            vec![
-                "Meetup.md".to_string(),
-                "Other.md".to_string(),
-                "Work.md".to_string(),
-            ]
-        );
-        assert_eq!(
-            report.plan.expect("plan should exist").effective_query,
-            "\"alpha\" NOT (\"work\" AND \"meetup\")"
-        );
-    }
-
-    #[test]
-    fn search_file_operator_matches_filename_without_fts_terms() {
-        let temp_dir = TempDir::new().expect("temp dir should be created");
-        let vault_root = temp_dir.path().join("vault");
-        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
-        fs::create_dir_all(&vault_root).expect("vault root should exist");
-        fs::write(vault_root.join("Alpha.md"), "project").expect("note should write");
-        fs::write(vault_root.join("Beta.md"), "project").expect("note should write");
-        let paths = VaultPaths::new(&vault_root);
-
-        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
-        let report = search_vault(
-            &paths,
-            &SearchQuery {
-                text: "file:Beta".to_string(),
-                explain: true,
-                ..SearchQuery::default()
-            },
-        )
-        .expect("search should succeed");
-
-        assert_eq!(
-            report
-                .hits
-                .iter()
-                .map(|hit| hit.document_path.clone())
-                .collect::<Vec<_>>(),
-            vec!["Beta.md".to_string()]
-        );
-        assert!(report
-            .plan
-            .expect("plan should exist")
-            .parsed_query_explanation
-            .iter()
-            .any(|line| line == "FILTER file:Beta"));
-    }
-
-    #[test]
-    fn search_content_operator_ignores_title_only_matches() {
-        let temp_dir = TempDir::new().expect("temp dir should be created");
-        let vault_root = temp_dir.path().join("vault");
-        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
-        fs::create_dir_all(&vault_root).expect("vault root should exist");
-        fs::write(
-            vault_root.join("AliasOnly.md"),
-            "---\naliases:\n  - ReleaseAlias\n---\n\n# Notes\nNothing else here.",
-        )
-        .expect("note should write");
-        fs::write(
-            vault_root.join("BodyOnly.md"),
-            "# Notes\nReleaseAlias checklist",
-        )
-        .expect("note should write");
-        let paths = VaultPaths::new(&vault_root);
-
-        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
-        let report = search_vault(
-            &paths,
-            &SearchQuery {
-                text: "content:ReleaseAlias".to_string(),
-                explain: true,
-                ..SearchQuery::default()
-            },
-        )
-        .expect("search should succeed");
-
-        assert_eq!(
-            report
-                .hits
-                .iter()
-                .map(|hit| hit.document_path.clone())
-                .collect::<Vec<_>>(),
-            vec!["BodyOnly.md".to_string()]
-        );
-        assert!(report
-            .plan
-            .expect("plan should exist")
-            .parsed_query_explanation
-            .iter()
-            .any(|line| line == "FILTER content:ReleaseAlias"));
-    }
-
-    #[test]
-    fn search_match_case_operator_filters_case_sensitive_hits() {
-        let temp_dir = TempDir::new().expect("temp dir should be created");
-        let vault_root = temp_dir.path().join("vault");
-        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
-        fs::create_dir_all(&vault_root).expect("vault root should exist");
-        fs::write(vault_root.join("Upper.md"), "Bob builds dashboards.")
-            .expect("note should write");
-        fs::write(vault_root.join("Lower.md"), "bob builds dashboards.")
-            .expect("note should write");
-        let paths = VaultPaths::new(&vault_root);
-
-        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
-        let report = search_vault(
-            &paths,
-            &SearchQuery {
-                text: "match-case:Bob".to_string(),
-                explain: true,
-                ..SearchQuery::default()
-            },
-        )
-        .expect("search should succeed");
-
-        assert_eq!(
-            report
-                .hits
-                .iter()
-                .map(|hit| hit.document_path.clone())
-                .collect::<Vec<_>>(),
-            vec!["Upper.md".to_string()]
-        );
-        assert_eq!(report.hits[0].matched_line, Some(1));
-        assert!(report
-            .plan
-            .expect("plan should exist")
-            .parsed_query_explanation
-            .iter()
-            .any(|line| line == "FILTER match-case:Bob"));
-    }
-
-    #[test]
-    fn search_global_match_case_and_ignore_case_override_work() {
-        let temp_dir = TempDir::new().expect("temp dir should be created");
-        let vault_root = temp_dir.path().join("vault");
-        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
-        fs::create_dir_all(&vault_root).expect("vault root should exist");
-        fs::write(vault_root.join("Upper.md"), "Bob builds dashboards.")
-            .expect("note should write");
-        fs::write(vault_root.join("Lower.md"), "bob builds dashboards.")
-            .expect("note should write");
-        let paths = VaultPaths::new(&vault_root);
-
-        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
-
-        let strict_report = search_vault(
-            &paths,
-            &SearchQuery {
-                text: "Bob".to_string(),
-                match_case: Some(true),
-                explain: true,
-                ..SearchQuery::default()
-            },
-        )
-        .expect("global match-case search should succeed");
-        assert_eq!(
-            strict_report
-                .hits
-                .iter()
-                .map(|hit| hit.document_path.clone())
-                .collect::<Vec<_>>(),
-            vec!["Upper.md".to_string()]
-        );
-        assert!(strict_report
-            .plan
-            .expect("plan should exist")
-            .parsed_query_explanation
-            .iter()
-            .any(|line| line == "FILTER match-case:*"));
-
-        let override_report = search_vault(
-            &paths,
-            &SearchQuery {
-                text: "ignore-case:Bob".to_string(),
-                match_case: Some(true),
-                explain: true,
-                ..SearchQuery::default()
-            },
-        )
-        .expect("ignore-case override search should succeed");
-        assert_eq!(
-            override_report
-                .hits
-                .iter()
-                .map(|hit| hit.document_path.clone())
-                .collect::<Vec<_>>(),
-            vec!["Lower.md".to_string(), "Upper.md".to_string()]
-        );
-        assert!(override_report
-            .plan
-            .expect("plan should exist")
-            .parsed_query_explanation
-            .iter()
-            .any(|line| line == "FILTER ignore-case:Bob"));
-    }
-
-    #[test]
-    fn search_line_operator_requires_terms_on_same_line() {
-        let temp_dir = TempDir::new().expect("temp dir should be created");
-        let vault_root = temp_dir.path().join("vault");
-        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
-        fs::create_dir_all(&vault_root).expect("vault root should exist");
-        fs::write(vault_root.join("SameLine.md"), "mix flour\noven ready")
-            .expect("note should write");
-        fs::write(vault_root.join("SplitLine.md"), "mix\nflour").expect("note should write");
-        let paths = VaultPaths::new(&vault_root);
-
-        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
-        let report = search_vault(
-            &paths,
-            &SearchQuery {
-                text: "line:(mix flour)".to_string(),
-                explain: true,
-                ..SearchQuery::default()
-            },
-        )
-        .expect("search should succeed");
-
-        assert_eq!(
-            report
-                .hits
-                .iter()
-                .map(|hit| hit.document_path.clone())
-                .collect::<Vec<_>>(),
-            vec!["SameLine.md".to_string()]
-        );
-        assert_eq!(report.hits[0].matched_line, Some(1));
-        assert!(report
-            .plan
-            .expect("plan should exist")
-            .parsed_query_explanation
-            .iter()
-            .any(|line| line == "LINE"));
-    }
-
-    #[test]
-    fn search_explain_adds_no_result_suggestions() {
-        let temp_dir = TempDir::new().expect("temp dir should be created");
-        let vault_root = temp_dir.path().join("vault");
-        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
-        fs::create_dir_all(&vault_root).expect("vault root should exist");
-        fs::write(vault_root.join("Release.md"), "release notes only").expect("note should write");
-        let paths = VaultPaths::new(&vault_root);
-
-        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
-        let report = search_vault(
-            &paths,
-            &SearchQuery {
-                text: "contents:release task-todo:ship".to_string(),
-                explain: true,
-                ..SearchQuery::default()
-            },
-        )
-        .expect("search should succeed");
-
-        assert!(report.hits.is_empty());
-        let explanation = &report
-            .plan
-            .expect("plan should exist")
-            .parsed_query_explanation;
-        assert!(explanation
-            .iter()
-            .any(|line| line == "SUGGESTION did you mean `content:` instead of `contents:`?"));
-        assert!(explanation
-            .iter()
-            .any(|line| line == "SUGGESTION no tasks found in matched files for `task-todo:`"));
-    }
-
-    #[test]
-    fn search_rejects_global_match_case_with_raw_query() {
-        let error = prepare_search_query(&SearchQuery {
-            text: "Bob".to_string(),
-            raw_query: true,
-            match_case: Some(true),
-            ..SearchQuery::default()
-        })
-        .expect_err("raw query with global match-case should fail");
-
-        assert_eq!(
-            error.to_string(),
-            "global match-case is not supported with --raw-query"
-        );
-    }
-
-    #[test]
-    fn search_block_operator_requires_terms_in_same_block() {
-        let temp_dir = TempDir::new().expect("temp dir should be created");
-        let vault_root = temp_dir.path().join("vault");
-        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
-        fs::create_dir_all(&vault_root).expect("vault root should exist");
-        fs::write(
-            vault_root.join("SameBlock.md"),
-            "mix flour\nstir well\n\nserve",
-        )
-        .expect("note should write");
-        fs::write(vault_root.join("SplitBlock.md"), "mix\n\nflour").expect("note should write");
-        let paths = VaultPaths::new(&vault_root);
-
-        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
-        let report = search_vault(
-            &paths,
-            &SearchQuery {
-                text: "block:(mix flour)".to_string(),
-                explain: true,
-                ..SearchQuery::default()
-            },
-        )
-        .expect("search should succeed");
-
-        assert_eq!(
-            report
-                .hits
-                .iter()
-                .map(|hit| hit.document_path.clone())
-                .collect::<Vec<_>>(),
-            vec!["SameBlock.md".to_string()]
-        );
-        assert!(report
-            .plan
-            .expect("plan should exist")
-            .parsed_query_explanation
-            .iter()
-            .any(|line| line == "BLOCK"));
-    }
-
-    #[test]
-    fn search_section_operator_matches_across_chunks_in_same_heading() {
-        let temp_dir = TempDir::new().expect("temp dir should be created");
-        let vault_root = temp_dir.path().join("vault");
-        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
-        fs::create_dir_all(&vault_root).expect("vault root should exist");
-        fs::write(
-            vault_root.join("SameSection.md"),
-            "# Plan\n\ndog checklist\n\ncat summary",
-        )
-        .expect("note should write");
-        fs::write(
-            vault_root.join("SplitSection.md"),
-            "# Dogs\n\ndog checklist\n\n# Cats\n\ncat summary",
-        )
-        .expect("note should write");
-        let paths = VaultPaths::new(&vault_root);
-
-        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
-        let report = search_vault(
-            &paths,
-            &SearchQuery {
-                text: "section:(dog cat)".to_string(),
-                explain: true,
-                ..SearchQuery::default()
-            },
-        )
-        .expect("search should succeed");
-
-        let mut hit_paths = report
-            .hits
-            .iter()
-            .map(|hit| hit.document_path.clone())
-            .collect::<Vec<_>>();
-        hit_paths.sort();
-        hit_paths.dedup();
-        assert_eq!(hit_paths, vec!["SameSection.md".to_string()]);
-        assert!(report
-            .plan
-            .expect("plan should exist")
-            .parsed_query_explanation
-            .iter()
-            .any(|line| line == "SECTION"));
-    }
-
-    #[test]
-    fn search_task_operators_filter_by_task_state() {
-        let temp_dir = TempDir::new().expect("temp dir should be created");
-        let vault_root = temp_dir.path().join("vault");
-        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
-        fs::create_dir_all(&vault_root).expect("vault root should exist");
-        fs::write(
-            vault_root.join("Tasks.md"),
-            "- [ ] write docs\n- [x] ship release\nplain write docs note",
-        )
-        .expect("note should write");
-        fs::write(vault_root.join("Body.md"), "write docs outside of tasks")
-            .expect("note should write");
-        let paths = VaultPaths::new(&vault_root);
-
-        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
-
-        let any_report = search_vault(
-            &paths,
-            &SearchQuery {
-                text: "task:write".to_string(),
-                explain: true,
-                ..SearchQuery::default()
-            },
-        )
-        .expect("task search should succeed");
-        assert_eq!(
-            any_report
-                .hits
-                .iter()
-                .map(|hit| hit.document_path.clone())
-                .collect::<Vec<_>>(),
-            vec!["Tasks.md".to_string()]
-        );
-        assert!(any_report
-            .plan
-            .expect("plan should exist")
-            .parsed_query_explanation
-            .iter()
-            .any(|line| line == "FILTER task:write"));
-
-        let todo_report = search_vault(
-            &paths,
-            &SearchQuery {
-                text: "task-todo:write".to_string(),
-                explain: true,
-                ..SearchQuery::default()
-            },
-        )
-        .expect("task-todo search should succeed");
-        assert_eq!(
-            todo_report
-                .hits
-                .iter()
-                .map(|hit| hit.document_path.clone())
-                .collect::<Vec<_>>(),
-            vec!["Tasks.md".to_string()]
-        );
-        assert!(todo_report
-            .plan
-            .expect("plan should exist")
-            .parsed_query_explanation
-            .iter()
-            .any(|line| line == "FILTER task-todo:write"));
-
-        let done_report = search_vault(
-            &paths,
-            &SearchQuery {
-                text: "task-done:ship".to_string(),
-                explain: true,
-                ..SearchQuery::default()
-            },
-        )
-        .expect("task-done search should succeed");
-        assert_eq!(
-            done_report
-                .hits
-                .iter()
-                .map(|hit| hit.document_path.clone())
-                .collect::<Vec<_>>(),
-            vec!["Tasks.md".to_string()]
-        );
-        assert!(done_report
-            .plan
-            .expect("plan should exist")
-            .parsed_query_explanation
-            .iter()
-            .any(|line| line == "FILTER task-done:ship"));
-    }
-
-    #[test]
-    fn search_bracket_property_filters_match_existing_filter_paths() {
-        let temp_dir = TempDir::new().expect("temp dir should be created");
-        let vault_root = temp_dir.path().join("vault");
-        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
-        copy_fixture_vault("mixed-properties", &vault_root);
-        copy_fixture_vault("basic", &vault_root.join("basic"));
-
-        let mixed_paths = VaultPaths::new(&vault_root);
-        scan_vault(&mixed_paths, ScanMode::Full).expect("scan should succeed");
-
-        let search_paths = |text: &str, filters: &[&str]| {
-            search_vault(
-                &mixed_paths,
-                &SearchQuery {
-                    text: text.to_string(),
-                    filters: filters.iter().map(|filter| (*filter).to_string()).collect(),
-                    ..SearchQuery::default()
-                },
-            )
-            .expect("search should succeed")
-            .hits
-            .into_iter()
-            .map(|hit| hit.document_path)
-            .collect::<Vec<_>>()
-        };
-        let explained_search = |text: &str| {
-            search_vault(
-                &mixed_paths,
-                &SearchQuery {
-                    text: text.to_string(),
-                    explain: true,
-                    ..SearchQuery::default()
-                },
-            )
-            .expect("explained search should succeed")
-        };
-
-        assert_eq!(
-            search_paths("release [status:done]", &[]),
-            search_paths("release", &["status = done"])
-        );
-        assert_eq!(
-            search_paths("release [notes:null]", &[]),
-            search_paths("release", &["notes = null"])
-        );
-
-        let bracket_exists = explained_search("[aliases]");
-        let mut bracket_exists_paths = bracket_exists
-            .hits
-            .iter()
-            .map(|hit| hit.document_path.clone())
-            .collect::<Vec<_>>();
-        bracket_exists_paths.sort();
-        assert_eq!(
-            bracket_exists_paths,
-            vec![
-                "basic/Home.md".to_string(),
-                "basic/People/Bob.md".to_string(),
-            ]
-        );
-        assert!(bracket_exists
-            .plan
-            .expect("plan should exist")
-            .parsed_query_explanation
-            .iter()
-            .any(|line| line == "WHERE [aliases]"));
-
-        let mut bracket_or_paths = search_paths("[status:done OR backlog]", &[]);
-        bracket_or_paths.sort();
-        assert_eq!(
-            bracket_or_paths,
-            vec!["Backlog.md".to_string(), "Done.md".to_string()]
-        );
-    }
-
-    #[test]
-    fn search_filters_mean_their_expressions_and_precede_limits() {
-        let temp_dir = TempDir::new().expect("temp dir should be created");
-        let vault_root = temp_dir.path().join("vault");
-        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
-        for (path, contents) in [
-            // The densest match ranks first but is filtered out.
-            (
-                "Done.md",
-                "---\nstatus: done\n---\nrelease release release release\n",
-            ),
-            (
-                "Open.md",
-                "---\nstatus: open\ndue date: soon\n---\nrelease notes\n",
-            ),
-            ("None.md", "release plan\n"),
-        ] {
-            std::fs::write(vault_root.join(path), contents).expect("note should be written");
-        }
-        let paths = VaultPaths::new(&vault_root);
-        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
-        let search = |text: &str, filters: &[&str], limit: Option<usize>| {
-            let mut found = search_vault(
-                &paths,
-                &SearchQuery {
-                    text: text.to_string(),
-                    filters: filters.iter().map(|filter| (*filter).to_string()).collect(),
-                    limit,
-                    ..SearchQuery::default()
-                },
-            )
-            .expect("search should succeed")
-            .hits
-            .into_iter()
-            .map(|hit| hit.document_path)
-            .collect::<Vec<_>>();
-            found.sort();
-            found.dedup();
-            found
-        };
-        // A missing status is null, so `!=` keeps notes without one.
-        assert_eq!(
-            search("release", &["status != done"], None),
-            ["None.md", "Open.md"]
-        );
-        // Limits apply to filtered hits, not to the ranked candidates.
-        assert_eq!(search("release", &["status != done"], Some(1)).len(), 1);
-        assert_eq!(search("release", &["status = done"], Some(1)), ["Done.md"]);
-        // Bracket filters accept any key spelling.
-        assert_eq!(search("release [due date]", &[], None), ["Open.md"]);
-        assert_eq!(search("release [due date:soon]", &[], None), ["Open.md"]);
-        assert_eq!(
-            search("release", &["status = \"open\" || status = null"], None),
-            ["None.md", "Open.md"]
-        );
-    }
-
-    #[test]
-    fn search_inline_regex_filters_content_and_paths() {
-        let temp_dir = TempDir::new().expect("temp dir should be created");
-        let vault_root = temp_dir.path().join("vault");
-        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
-        fs::create_dir_all(vault_root.join("Journal")).expect("journal dir should exist");
-        fs::write(vault_root.join("Notes.md"), "Meeting on 2026-03-26.")
-            .expect("note should write");
-        fs::write(
-            vault_root.join("Journal/2026-03-26.md"),
-            "Daily notes without a date in body.",
-        )
-        .expect("note should write");
-        fs::write(vault_root.join("Other.md"), "Nothing relevant here.")
-            .expect("note should write");
-        let paths = VaultPaths::new(&vault_root);
-
-        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
-
-        let content_report = search_vault(
-            &paths,
-            &SearchQuery {
-                text: "/\\d{4}-\\d{2}-\\d{2}/".to_string(),
-                explain: true,
-                ..SearchQuery::default()
-            },
-        )
-        .expect("regex content search should succeed");
-        assert_eq!(
-            content_report
-                .hits
-                .iter()
-                .map(|hit| hit.document_path.clone())
-                .collect::<Vec<_>>(),
-            vec!["Notes.md".to_string()]
-        );
-        assert!(content_report
-            .plan
-            .expect("plan should exist")
-            .parsed_query_explanation
-            .iter()
-            .any(|line| line == "REGEX /\\d{4}-\\d{2}-\\d{2}/"));
-
-        let path_report = search_vault(
-            &paths,
-            &SearchQuery {
-                text: "path:/2026-03-\\d{2}/".to_string(),
-                explain: true,
-                ..SearchQuery::default()
-            },
-        )
-        .expect("regex path search should succeed");
-        assert_eq!(
-            path_report
-                .hits
-                .iter()
-                .map(|hit| hit.document_path.clone())
-                .collect::<Vec<_>>(),
-            vec!["Journal/2026-03-26.md".to_string()]
-        );
-        assert!(path_report
-            .plan
-            .expect("plan should exist")
-            .parsed_query_explanation
-            .iter()
-            .any(|line| line == "FILTER path:/2026-03-\\d{2}/"));
-    }
-
-    #[test]
-    fn search_fuzzy_fallback_matches_nearby_terms() {
-        let temp_dir = TempDir::new().expect("temp dir should be created");
-        let vault_root = temp_dir.path().join("vault");
-        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
-        copy_fixture_vault("basic", &vault_root);
-        let paths = VaultPaths::new(&vault_root);
-
-        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
-        let report = search_vault(
-            &paths,
-            &SearchQuery {
-                text: "dashbord".to_string(),
-                fuzzy: true,
-                explain: true,
-                ..SearchQuery::default()
-            },
-        )
-        .expect("fuzzy search should succeed");
-
-        assert_eq!(
-            report
-                .hits
-                .iter()
-                .map(|hit| hit.document_path.clone())
-                .collect::<Vec<_>>(),
-            vec!["Home.md".to_string()]
-        );
-        let plan = report.plan.expect("plan should be present");
-        assert!(plan.fuzzy_fallback_used);
-        assert!(plan
-            .fuzzy_expansions
-            .iter()
-            .any(|expansion| expansion.term == "dashbord"));
-    }
-
-    #[test]
-    fn search_sort_orders_results_and_explain_plan() {
-        let temp_dir = TempDir::new().expect("temp dir should be created");
-        let vault_root = temp_dir.path().join("vault");
-        std::fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir should be created");
-        fs::create_dir_all(&vault_root).expect("vault root should exist");
-        fs::write(vault_root.join("Alpha.md"), "# Alpha\n\ndashboard").expect("note should write");
-        fs::write(vault_root.join("Beta.md"), "# Beta\n\ndashboard").expect("note should write");
-        fs::write(vault_root.join("Gamma.md"), "# Gamma\n\ndashboard").expect("note should write");
-        let paths = VaultPaths::new(&vault_root);
-
-        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
-        let database = CacheDatabase::open(&paths).expect("database should open");
-        let set_mtime = |path: &str, mtime: i64| {
-            database
-                .connection()
-                .execute(
-                    "UPDATE documents SET file_mtime = ? WHERE path = ?",
-                    rusqlite::params![mtime, path],
-                )
-                .expect("document mtime should update");
-        };
-        let hit_paths = |report: &SearchReport| {
-            report
-                .hits
-                .iter()
-                .map(|hit| hit.document_path.clone())
-                .collect::<Vec<_>>()
-        };
-        set_mtime("Alpha.md", 300);
-        set_mtime("Beta.md", 100);
-        set_mtime("Gamma.md", 200);
-
-        let sorted_search = |sort| {
-            search_vault(
-                &paths,
-                &SearchQuery {
-                    text: "dashboard".to_string(),
-                    sort: Some(sort),
-                    explain: true,
-                    ..SearchQuery::default()
-                },
-            )
-            .expect("sorted search should succeed")
-        };
-
-        let path_desc = sorted_search(SearchSort::PathDesc);
-        assert_eq!(
-            hit_paths(&path_desc),
-            vec![
-                "Gamma.md".to_string(),
-                "Beta.md".to_string(),
-                "Alpha.md".to_string(),
-            ]
-        );
-        assert!(path_desc
-            .plan
-            .expect("path-desc plan should exist")
-            .parsed_query_explanation
-            .iter()
-            .any(|line| line == "SORT path-desc"));
-
-        let modified_newest = sorted_search(SearchSort::ModifiedNewest);
-        assert_eq!(
-            hit_paths(&modified_newest),
-            vec![
-                "Alpha.md".to_string(),
-                "Gamma.md".to_string(),
-                "Beta.md".to_string(),
-            ]
-        );
-        assert!(modified_newest
-            .plan
-            .expect("modified plan should exist")
-            .parsed_query_explanation
-            .iter()
-            .any(|line| line == "SORT modified-newest"));
-
-        let created_oldest = search_vault(
-            &paths,
-            &SearchQuery {
-                text: "dashboard".to_string(),
-                sort: Some(SearchSort::CreatedOldest),
-                ..SearchQuery::default()
-            },
-        )
-        .expect("created-oldest search should succeed");
-        assert_eq!(
-            hit_paths(&created_oldest),
-            vec![
-                "Beta.md".to_string(),
-                "Gamma.md".to_string(),
-                "Alpha.md".to_string(),
-            ]
-        );
-    }
-
-    fn copy_fixture_vault(name: &str, destination: &Path) {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../tests/fixtures/vaults")
-            .join(name);
-
-        copy_dir_recursive(&source, destination);
-        fs::create_dir_all(destination.join(".vulcan")).expect(".vulcan dir should be created");
-    }
-
-    fn write_attachment_extraction_config(vault_root: &Path) {
-        fs::create_dir_all(vault_root.join(".vulcan")).expect("config dir should exist");
-        fs::write(
-            vault_root.join(".vulcan/config.local.toml"),
-            "[extraction]\ncommand = \"sh\"\nargs = [\"-c\", \"cat \\\"$1.txt\\\"\", \"sh\", \"{path}\"]\nextensions = [\"pdf\", \"png\"]\nmax_output_bytes = 4096\n",
-        )
-        .expect("config should write");
-    }
-
-    fn write_attachment_sidecar(vault_root: &Path, relative_path: &str, contents: &str) {
-        let path = vault_root.join(relative_path);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("sidecar parent should exist");
-        }
-        fs::write(path, contents).expect("sidecar should write");
-    }
-
-    fn copy_dir_recursive(source: &Path, destination: &Path) {
-        fs::create_dir_all(destination).expect("destination directory should be created");
-
-        for entry in fs::read_dir(source).expect("source directory should be readable") {
-            let entry = entry.expect("directory entry should be readable");
-            let file_type = entry.file_type().expect("file type should be readable");
-            let target = destination.join(entry.file_name());
-
-            if file_type.is_dir() {
-                copy_dir_recursive(&entry.path(), &target);
-            } else if file_type.is_file() {
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent).expect("parent directory should exist");
-                }
-                fs::copy(entry.path(), target).expect("file should be copied");
-            }
-        }
-    }
-}
+mod conformance_tests;
+#[cfg(test)]
+mod tests;

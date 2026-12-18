@@ -1,0 +1,514 @@
+{
+  "description": "Search conformance corpus (docs/specs/wiki-shell.md §6): each query's expression as a compact S-expression, the operators it uses, and the notes it finds on the fixture vault (one or more hits each). Errors name a message and a suggestion. `cargo test` runs all of it; Vitest checks the web tokenizer's operators against `operators`.",
+  "vault": "search-conformance",
+  "cases": [
+    {
+      "query": "sync",
+      "ast": "(term \"sync\")",
+      "operators": [
+        "term"
+      ],
+      "notes": [
+        "wiki/Architecture/Overview.md",
+        "wiki/Home.md"
+      ]
+    },
+    {
+      "query": "\"sync engine\"",
+      "ast": "(phrase \"sync engine\")",
+      "operators": [
+        "phrase"
+      ],
+      "notes": [
+        "wiki/Architecture/Overview.md",
+        "wiki/Home.md"
+      ]
+    },
+    {
+      "query": "sync OR flour",
+      "ast": "(or (term \"sync\") (term \"flour\"))",
+      "operators": [
+        "or",
+        "term"
+      ],
+      "notes": [
+        "archive/Old Notes.md",
+        "journal/2026-03-26.md",
+        "wiki/Architecture/Overview.md",
+        "wiki/Home.md"
+      ]
+    },
+    {
+      "query": "mix flour",
+      "ast": "(and (term \"mix\") (term \"flour\"))",
+      "operators": [
+        "term"
+      ],
+      "notes": [
+        "archive/Old Notes.md",
+        "journal/2026-03-26.md"
+      ]
+    },
+    {
+      "query": "dog cat",
+      "ast": "(and (term \"dog\") (term \"cat\"))",
+      "operators": [
+        "term"
+      ],
+      "notes": [],
+      "note": "terms meet within one section, not anywhere in the note as in Obsidian (a documented gap)"
+    },
+    {
+      "query": "Arch",
+      "ast": "(term \"Arch\")",
+      "operators": [
+        "term"
+      ],
+      "notes": [
+        "wiki/Architecture/Overview.md"
+      ],
+      "note": "matches the alias"
+    },
+    {
+      "query": "path:wiki/Arch",
+      "ast": "(path \"wiki/Arch\")",
+      "operators": [
+        "path"
+      ],
+      "notes": [
+        "wiki/Architecture/Overview.md",
+        "wiki/Architecture/Search Design.md"
+      ],
+      "note": "a filter alone; slashes in values"
+    },
+    {
+      "query": "path:arch",
+      "ast": "(path \"arch\")",
+      "operators": [
+        "path"
+      ],
+      "notes": [
+        "archive/Old Notes.md",
+        "wiki/Architecture/Overview.md",
+        "wiki/Architecture/Search Design.md"
+      ],
+      "note": "a case-insensitive substring of the vault path, as in Obsidian"
+    },
+    {
+      "query": "path:\"My Folder\"",
+      "ast": "(path \"My Folder\")",
+      "operators": [
+        "path"
+      ],
+      "notes": [
+        "My Folder/Note with spaces.md"
+      ]
+    },
+    {
+      "query": "-path:wiki",
+      "ast": "(not (path \"wiki\"))",
+      "operators": [
+        "exclude",
+        "path"
+      ],
+      "notes": [
+        "My Folder/Note with spaces.md",
+        "archive/Old Notes.md",
+        "journal/2026-03-26.md",
+        "scripts/README.md"
+      ]
+    },
+    {
+      "query": "path:(journal OR scripts)",
+      "ast": "(or (path \"journal\") (path \"scripts\"))",
+      "operators": [
+        "or",
+        "path"
+      ],
+      "notes": [
+        "journal/2026-03-26.md",
+        "scripts/README.md"
+      ]
+    },
+    {
+      "query": "path:/\\d{4}/",
+      "ast": "(path-regex \"\\\\d{4}\")",
+      "operators": [
+        "path"
+      ],
+      "notes": [
+        "journal/2026-03-26.md"
+      ]
+    },
+    {
+      "query": "file:README",
+      "ast": "(file \"README\")",
+      "operators": [
+        "file"
+      ],
+      "notes": [
+        "scripts/README.md"
+      ]
+    },
+    {
+      "query": "file:\"with spaces\"",
+      "ast": "(file \"with spaces\")",
+      "operators": [
+        "file"
+      ],
+      "notes": [
+        "My Folder/Note with spaces.md"
+      ]
+    },
+    {
+      "query": "tag:project",
+      "ast": "(tag \"project\")",
+      "operators": [
+        "tag"
+      ],
+      "notes": [
+        "archive/Old Notes.md",
+        "wiki/Architecture/Overview.md"
+      ],
+      "note": "nested tags match"
+    },
+    {
+      "query": "tag:#project/alpha",
+      "ast": "(tag \"project/alpha\")",
+      "operators": [
+        "tag"
+      ],
+      "notes": [
+        "wiki/Architecture/Overview.md"
+      ]
+    },
+    {
+      "query": "tag:project tag:draft",
+      "ast": "(and (tag \"project\") (tag \"draft\"))",
+      "operators": [
+        "tag"
+      ],
+      "notes": [
+        "archive/Old Notes.md"
+      ],
+      "note": "two tag filters AND together"
+    },
+    {
+      "query": "tag:project -tag:draft",
+      "ast": "(and (tag \"project\") (not (tag \"draft\")))",
+      "operators": [
+        "exclude",
+        "tag"
+      ],
+      "notes": [
+        "wiki/Architecture/Overview.md"
+      ]
+    },
+    {
+      "query": "(tag:search OR tag:home)",
+      "ast": "(or (tag \"search\") (tag \"home\"))",
+      "operators": [
+        "or",
+        "tag"
+      ],
+      "notes": [
+        "wiki/Architecture/Search Design.md",
+        "wiki/Home.md"
+      ]
+    },
+    {
+      "query": "[status]",
+      "ast": "(property \"status\")",
+      "operators": [
+        "property"
+      ],
+      "notes": [
+        "archive/Old Notes.md",
+        "wiki/Architecture/Overview.md",
+        "wiki/Architecture/Search Design.md"
+      ]
+    },
+    {
+      "query": "[status:done]",
+      "ast": "(property \"status:done\")",
+      "operators": [
+        "property-value"
+      ],
+      "notes": [
+        "wiki/Architecture/Overview.md"
+      ]
+    },
+    {
+      "query": "[status:done OR backlog]",
+      "ast": "(property \"status:done OR backlog\")",
+      "operators": [
+        "property-value"
+      ],
+      "notes": [
+        "archive/Old Notes.md",
+        "wiki/Architecture/Overview.md"
+      ]
+    },
+    {
+      "query": "-[status]",
+      "ast": "(not (property \"status\"))",
+      "operators": [
+        "exclude",
+        "property"
+      ],
+      "notes": [
+        "My Folder/Note with spaces.md",
+        "journal/2026-03-26.md",
+        "scripts/README.md",
+        "wiki/Home.md"
+      ]
+    },
+    {
+      "query": "release -path:archive",
+      "ast": "(and (term \"release\") (not (path \"archive\")))",
+      "operators": [
+        "exclude",
+        "path",
+        "term"
+      ],
+      "notes": [
+        "journal/2026-03-26.md",
+        "wiki/Architecture/Overview.md"
+      ]
+    },
+    {
+      "query": "release tag:project",
+      "ast": "(and (term \"release\") (tag \"project\"))",
+      "operators": [
+        "tag",
+        "term"
+      ],
+      "notes": [
+        "wiki/Architecture/Overview.md"
+      ]
+    },
+    {
+      "query": "sync OR tag:search",
+      "ast": "(or (term \"sync\") (tag \"search\"))",
+      "operators": [
+        "or",
+        "tag",
+        "term"
+      ],
+      "notes": [
+        "wiki/Architecture/Overview.md",
+        "wiki/Architecture/Search Design.md",
+        "wiki/Home.md"
+      ],
+      "note": "a filter inside OR"
+    },
+    {
+      "query": "-sync",
+      "ast": "(not (term \"sync\"))",
+      "operators": [
+        "exclude",
+        "term"
+      ],
+      "notes": [
+        "My Folder/Note with spaces.md",
+        "archive/Old Notes.md",
+        "journal/2026-03-26.md",
+        "scripts/README.md",
+        "wiki/Architecture/Search Design.md"
+      ],
+      "note": "exclusions alone apply to whole notes"
+    },
+    {
+      "query": "content:Arch",
+      "ast": "(content (term \"Arch\"))",
+      "operators": [
+        "content",
+        "term"
+      ],
+      "notes": [],
+      "note": "the alias is not body text"
+    },
+    {
+      "query": "match-case:API",
+      "ast": "(match-case (term \"API\"))",
+      "operators": [
+        "match-case",
+        "term"
+      ],
+      "notes": [
+        "scripts/README.md",
+        "wiki/Architecture/Search Design.md"
+      ]
+    },
+    {
+      "query": "match-case:api",
+      "ast": "(match-case (term \"api\"))",
+      "operators": [
+        "match-case",
+        "term"
+      ],
+      "notes": []
+    },
+    {
+      "query": "ignore-case:api",
+      "ast": "(ignore-case (term \"api\"))",
+      "operators": [
+        "ignore-case",
+        "term"
+      ],
+      "notes": [
+        "scripts/README.md",
+        "wiki/Architecture/Search Design.md"
+      ]
+    },
+    {
+      "query": "line:(mix flour)",
+      "ast": "(line (and (term \"mix\") (term \"flour\")))",
+      "operators": [
+        "line",
+        "term"
+      ],
+      "notes": [
+        "journal/2026-03-26.md"
+      ]
+    },
+    {
+      "query": "section:(cat lives)",
+      "ast": "(section (and (term \"cat\") (term \"lives\")))",
+      "operators": [
+        "section",
+        "term"
+      ],
+      "notes": [
+        "My Folder/Note with spaces.md"
+      ]
+    },
+    {
+      "query": "section:(dog cat)",
+      "ast": "(section (and (term \"dog\") (term \"cat\")))",
+      "operators": [
+        "section",
+        "term"
+      ],
+      "notes": []
+    },
+    {
+      "query": "task:write",
+      "ast": "(task (term \"write\"))",
+      "operators": [
+        "task",
+        "term"
+      ],
+      "notes": [
+        "wiki/Architecture/Overview.md"
+      ]
+    },
+    {
+      "query": "task-todo:ship",
+      "ast": "(task-todo (term \"ship\"))",
+      "operators": [
+        "task-todo",
+        "term"
+      ],
+      "notes": []
+    },
+    {
+      "query": "task-done:ship",
+      "ast": "(task-done (term \"ship\"))",
+      "operators": [
+        "task-done",
+        "term"
+      ],
+      "notes": [
+        "wiki/Architecture/Overview.md"
+      ]
+    },
+    {
+      "query": "/\\d{4}-\\d{2}-\\d{2}/",
+      "ast": "(regex \"\\\\d{4}-\\\\d{2}-\\\\d{2}\")",
+      "operators": [
+        "regex"
+      ],
+      "notes": [
+        "journal/2026-03-26.md"
+      ]
+    },
+    {
+      "query": "paht:wiki",
+      "ast": "(term \"paht:wiki\")",
+      "operators": [
+        "term"
+      ],
+      "notes": [],
+      "note": "an unknown operator is text, with a warning"
+    },
+    {
+      "query": "(sync",
+      "error": "missing closing `)`",
+      "suggestion": "add a closing `)`",
+      "operators": [
+        "term"
+      ]
+    },
+    {
+      "query": "sync)",
+      "error": "unexpected `)`",
+      "suggestion": "remove the `)`",
+      "operators": [
+        "term"
+      ]
+    },
+    {
+      "query": "tag:",
+      "error": "`tag:` needs a value",
+      "suggestion": "tag:#project",
+      "operators": [
+        "tag"
+      ]
+    },
+    {
+      "query": "line:(foo tag:x)",
+      "error": "takes text, not the filter `tag:x`",
+      "suggestion": "outside the `line:` group",
+      "operators": [
+        "line",
+        "tag",
+        "term"
+      ]
+    },
+    {
+      "query": "/(/",
+      "error": "invalid regex",
+      "suggestion": "escape special characters",
+      "operators": [
+        "regex"
+      ]
+    },
+    {
+      "query": "[]",
+      "error": "empty property filter",
+      "suggestion": "name a property",
+      "operators": [
+        "property"
+      ]
+    },
+    {
+      "query": "sync -",
+      "error": "dangling `-`",
+      "suggestion": "right after `-`",
+      "operators": [
+        "exclude",
+        "term"
+      ]
+    },
+    {
+      "query": "OR sync",
+      "error": "expected a search term",
+      "suggestion": "`OR` needs a term",
+      "operators": [
+        "or",
+        "term"
+      ]
+    }
+  ]
+}
