@@ -26,6 +26,7 @@
   --danger: #b5362a;
   --warn-bg: #fff6dd;
   --warn-line: #e5cd84;
+  --mark: #fde68a;
   --code-bg: #f2f2ee;
   --shadow: 0 4px 18px rgb(0 0 0 / 0.08);
   /* Older names the hub views use. */
@@ -69,6 +70,7 @@
   --danger: #ef6b5b;
   --warn-bg: #3a3320;
   --warn-line: #6b5c2a;
+  --mark: #5c4a12;
   --code-bg: #242422;
   --shadow: 0 6px 24px rgb(0 0 0 / 0.45);
   color-scheme: dark;
@@ -93,6 +95,8 @@
     --danger: #ef6b5b;
     --warn-bg: #3a3320;
     --warn-line: #6b5c2a;
+    --mark: #5c4a12;
+  --mark: #5c4a12;
     --code-bg: #242422;
     --shadow: 0 6px 24px rgb(0 0 0 / 0.45);
     color-scheme: dark;

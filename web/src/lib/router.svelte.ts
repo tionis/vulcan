@@ -39,10 +39,23 @@ function push(target: URL, replace: boolean): void {
 
 /**
  * Shows `route` in `site` (the current one unless given), adding a history
- * entry unless `replace`.
+ * entry unless `replace`, at the heading `fragment` names if given.
  */
-export function go(route: Route, replace = false, site: string | null = router.site): void {
-  push(new URL(routePath(route, site), base), replace);
+export function go(
+  route: Route,
+  replace = false,
+  site: string | null = router.site,
+  fragment: string | null = null,
+): void {
+  const target = new URL(routePath(route, site), base);
+  if (fragment) target.hash = fragment;
+  // A heading of the page shown: no new page, only the scroll.
+  if (fragment && target.pathname === location.pathname && target.search === location.search) {
+    history.pushState(null, "", target);
+    followFragment(target.hash);
+    return;
+  }
+  push(target, replace);
 }
 
 /** The vault the address shows, if any. */

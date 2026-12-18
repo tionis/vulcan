@@ -19,14 +19,16 @@
   import GraphView from "./views/GraphView.svelte";
   import PropertiesView from "./views/PropertiesView.svelte";
   import HubView from "./views/HubView.svelte";
+  import SearchPalette from "./components/SearchPalette.svelte";
+  import { rememberPage } from "./lib/palette";
 
   let theme = $state<Theme>(storedTheme());
   let menu = $state(false);
   let menuButton = $state<HTMLButtonElement | null>(null);
   let drawer = $state<HTMLElement | null>(null);
   let main = $state<HTMLElement | null>(null);
-  let searchBox = $state<HTMLInputElement | null>(null);
-  let headerQuery = $state("");
+  let searchButton = $state<HTMLButtonElement | null>(null);
+  let palette = $state(false);
 
   onMount(() => {
     applyTheme(theme);
@@ -151,12 +153,18 @@
     if (restore) menuButton?.focus();
   }
 
-  function search(event: SubmitEvent): void {
-    event.preventDefault();
-    if (vaultId === null) return;
-    go({ view: "search", vault: vaultId, query: headerQuery });
-    headerQuery = "";
-    searchBox?.blur();
+  function openPalette(): void {
+    if (route.view === "hub") return;
+    menu = false;
+    palette = true;
+  }
+
+  function closePalette(): void {
+    palette = false;
+    void tick().then(() => {
+      // Back to the button unless the palette opened a page, which takes focus.
+      if (document.activeElement === document.body) searchButton?.focus();
+    });
   }
 
   function keys(event: KeyboardEvent): void {
@@ -167,13 +175,25 @@
     const target = event.target as HTMLElement | null;
     const typing =
       target?.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target?.tagName ?? "");
-    if (event.key === "/" && !typing && !event.metaKey && !event.ctrlKey) {
+    if (event.key.toLowerCase() === "k" && (event.metaKey || event.ctrlKey) && !event.altKey) {
       event.preventDefault();
-      searchBox?.focus();
-    } else if (event.key === "Escape" && typing) {
+      if (palette) closePalette();
+      else openPalette();
+    } else if (event.key === "/" && !typing && !event.metaKey && !event.ctrlKey && !palette) {
+      event.preventDefault();
+      openPalette();
+    } else if (event.key === "Escape" && typing && !palette) {
       target?.blur();
     }
   }
+
+  // The pages read, newest first, for the palette.
+  $effect(() => {
+    const path = route.view === "note" ? route.path : route.view === "home" ? homePath : null;
+    if (!path || vaultId === null) return;
+    const known = vault.notes?.find((each) => each.path === path);
+    if (known) rememberPage(vaultId, { path, title: known.title ?? known.filename.replace(/\.md$/, "") });
+  });
 
   function switchVault(event: Event): void {
     go({ view: "home", vault: (event.currentTarget as HTMLSelectElement).value }, false, null);
@@ -269,15 +289,20 @@
       {/if}
       <a class="brand" href={href({ view: "home", vault: vaultId })}>{t("app.name")}</a>
       <div class="scope">{@render scope("top")}</div>
-      <form class="search" role="search" onsubmit={search}>
-        <input
-          type="search"
-          placeholder={t("search.placeholder")}
-          aria-label={t("search.label")}
-          bind:this={searchBox}
-          bind:value={headerQuery}
-        />
-      </form>
+      {#if !inHub}
+        <button
+          type="button"
+          class="search"
+          aria-haspopup="dialog"
+          aria-keyshortcuts="Control+K Meta+K /"
+          bind:this={searchButton}
+          onclick={openPalette}
+        >
+          <span aria-hidden="true">⌕</span>
+          <span class="label">{t("search.open")}</span>
+          <kbd aria-hidden="true">{t("search.shortcut")}</kbd>
+        </button>
+      {/if}
       <nav class="links" aria-label={t("nav.main")}>
         <a href={href({ view: "graph", vault: vaultId })} aria-current={route.view === "graph" ? "page" : undefined}>{t("nav.graph")}</a>
         <a href={href({ view: "tags", vault: vaultId, tag: null })} aria-current={route.view === "tags" ? "page" : undefined}>{t("nav.tags")}</a>
@@ -366,6 +391,9 @@
     </main>
   </div>
   <div id="route-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+  {#if palette}
+    <SearchPalette {vaultId} onclose={closePalette} />
+  {/if}
 {/if}
 
 <style>
@@ -442,15 +470,26 @@
     flex: 1;
     max-width: 420px;
     min-width: 0;
-  }
-  .search input {
-    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
     padding: 6px 10px;
     border: 1px solid var(--line);
     border-radius: 6px;
     background: var(--bg-raised);
-    color: var(--fg);
+    color: var(--muted);
     font: inherit;
+    text-align: left;
+    cursor: text;
+  }
+  .search .label {
+    flex: 1;
+  }
+  .search kbd {
+    font-size: 0.75rem;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    padding: 0 4px;
   }
   .links {
     display: flex;
@@ -573,7 +612,8 @@
       display: inline-block;
     }
     .scope,
-    .links {
+    .links,
+    .search kbd {
       display: none;
     }
     .sync {
