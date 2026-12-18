@@ -1,3 +1,11 @@
+<script lang="ts" module>
+  import type { TitleIndex as Titles } from "../lib/api";
+
+  /** Title indexes by vault and site, kept across opens; refreshed when older. */
+  const titleCache = new Map<string, { fetched: number; value: Titles }>();
+  const TITLES_FRESH_MS = 30_000;
+</script>
+
 <script lang="ts">
   // The search palette (docs/specs/wiki-shell.md §6): a combobox over one
   // listbox. Empty, it offers the operators and recent pages; plain words
@@ -26,9 +34,19 @@
     type RecentPage,
     type TitleMatch,
   } from "../lib/palette";
-  import { applyCompletion, completionAt, isQueryMode, type Completion } from "../lib/searchquery";
+  import { applyCompletion, completionAt, isQueryMode, prefixLast, type Completion } from "../lib/searchquery";
 
-  let { vaultId, onclose }: { vaultId: string; onclose: () => void } = $props();
+  let {
+    vaultId,
+    recentScope,
+    onclose,
+  }: {
+    vaultId: string;
+    /** Where recent pages are kept (`recentKey`). */
+    recentScope: string;
+    /** Closes the palette; `navigated` when it opened a page. */
+    onclose: (navigated?: boolean) => void;
+  } = $props();
 
   type Item =
     | { kind: "hint"; operator: SearchOperator }
@@ -115,7 +133,9 @@
   });
 
   onMount(() => {
-    recent = recentPages(vaultId);
+    // Only pages the reader can still read in this site.
+    const readable = vault.notes ? new Set(vault.notes.map((note) => note.path)) : null;
+    recent = recentPages(recentScope).filter((page) => readable === null || readable.has(page.path));
     const media = window.matchMedia("(min-width: 900px)");
     wide = media.matches;
     const changed = () => (wide = media.matches);
@@ -124,11 +144,17 @@
     return () => media.removeEventListener("change", changed);
   });
 
-  // Capabilities and the title index load once per site the palette opens in.
+  // Capabilities load per open; the title index is kept across opens and
+  // refreshed in the background once it is older than half a minute.
   $effect(() => {
     const scope = site;
     void api.searchCapabilities(vaultId, scope).then((value) => (capabilities = value), () => {});
+    const key = `${vaultId}\n${scope}`;
+    const kept = titleCache.get(key);
+    if (kept) titles = kept.value;
+    if (kept && Date.now() - kept.fetched < TITLES_FRESH_MS) return;
     void api.searchTitles(vaultId, scope).then((value) => {
+      titleCache.set(key, { fetched: Date.now(), value });
       if (scope === vault.site.name) titles = value;
     }, () => {});
   });
@@ -146,7 +172,8 @@
     const timer = setTimeout(async () => {
       searching = true;
       try {
-        const page = await api.search(vaultId, scope, asked, 0, 8);
+        // The word being typed matches as a prefix, so results come early.
+        const page = await api.search(vaultId, scope, prefixLast(asked), 0, 8);
         if (asked !== query) return;
         results = { query: asked, notes: page.notes, total: page.total, capped: page.capped };
         warnings = page.warnings ?? [];
@@ -252,19 +279,21 @@
         accept(item);
         return;
       case "all":
-        onclose();
+        onclose(true);
         go({ view: "search", vault: vaultId, query });
         return;
       default: {
         const opened = target(item);
         if (!opened) return;
-        onclose();
+        onclose(true);
         go({ view: "note", vault: vaultId, path: opened.path }, false, undefined, opened.heading ? slugifyFragment(opened.heading) : null);
       }
     }
   }
 
   function keydown(event: KeyboardEvent): void {
+    // Keys that commit or move within an input method's composition are its own.
+    if (event.isComposing || event.keyCode === 229) return;
     const count = items.length;
     if (event.key === "ArrowDown" && count > 0) {
       event.preventDefault();
@@ -312,7 +341,7 @@
 {/snippet}
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="backdrop" onclick={onclose}></div>
+<div class="backdrop" onclick={() => onclose()}></div>
 <div class="palette" class:wide role="dialog" aria-modal="true" aria-label={t("search.label")}>
   <div class="bar">
     <input
@@ -337,7 +366,7 @@
       onkeyup={moved}
       onclick={moved}
     />
-    <button type="button" class="close" onclick={onclose}>Esc<span class="sr-only"> ({t("search.close")})</span></button>
+    <button type="button" class="close" onclick={() => onclose()}>Esc<span class="sr-only"> ({t("search.close")})</span></button>
   </div>
   <div class="chips" role="toolbar" aria-label={t("search.hints")}>
     {#each CHIPS as chip (chip)}

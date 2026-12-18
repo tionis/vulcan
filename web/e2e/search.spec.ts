@@ -119,6 +119,54 @@ test.describe("search palette on a desktop", () => {
   });
 });
 
+test.describe("palette focus and keys", () => {
+  test.beforeEach(async ({ page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+  });
+
+  test("keeps focus inside while open and returns it to where it was", async ({ page }) => {
+    await openHome(page);
+    const crumb = page.getByRole("navigation", { name: "On this page" }).getByRole("link").first();
+    await crumb.focus();
+    await page.keyboard.press("Control+k");
+    await expect(combobox(page)).toBeFocused();
+    await expect(page.locator(".shell")).toHaveAttribute("inert", "");
+    for (const key of ["Tab", "Tab", "Shift+Tab", "Shift+Tab", "Shift+Tab"]) {
+      await page.keyboard.press(key);
+      const inShell = await page.evaluate(() => document.activeElement?.closest(".shell") !== null);
+      expect(inShell, `focus left the palette after ${key}`).toBe(false);
+    }
+    await combobox(page).focus();
+    await page.keyboard.press("Escape");
+    await expect(palette(page)).toHaveCount(0);
+    await expect(crumb).toBeFocused();
+    await expect(page.locator(".shell")).not.toHaveAttribute("inert", "");
+  });
+
+  test("leaves Enter and the arrows to an input method while it composes", async ({ page }) => {
+    await openHome(page);
+    await page.keyboard.press("Control+k");
+    await combobox(page).fill("glos");
+    await expect(palette(page).getByRole("group", { name: "Pages" }).getByRole("option").first()).toContainText("Glossary");
+    for (const key of ["ArrowDown", "Enter"]) {
+      await combobox(page).dispatchEvent("keydown", { key, isComposing: true, keyCode: 229, bubbles: true });
+    }
+    await expect(palette(page)).toBeVisible();
+    await expect(combobox(page)).toHaveAttribute("aria-activedescendant", "palette-option-0");
+    await expect(page.locator("main h1.title")).toHaveText("Home");
+  });
+
+  test("types / into a text field instead of opening the palette", async ({ page }) => {
+    await page.goto(`${VAULT}/search?q=terms`);
+    const field = page.getByRole("searchbox", { name: "Search the vault" });
+    await field.focus();
+    await page.keyboard.press("End");
+    await page.keyboard.type("/x");
+    await expect(field).toHaveValue("terms/x");
+    await expect(palette(page)).toHaveCount(0);
+  });
+});
+
 test.describe("results page", () => {
   test("lists notes with their sections, highlighted, and is accessible", async ({ page }) => {
     await page.goto(`${VAULT}/search?q=terms`);

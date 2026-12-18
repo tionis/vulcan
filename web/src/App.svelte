@@ -20,7 +20,7 @@
   import PropertiesView from "./views/PropertiesView.svelte";
   import HubView from "./views/HubView.svelte";
   import SearchPalette from "./components/SearchPalette.svelte";
-  import { rememberPage } from "./lib/palette";
+  import { recentKey, rememberPage } from "./lib/palette";
 
   let theme = $state<Theme>(storedTheme());
   let menu = $state(false);
@@ -153,17 +153,25 @@
     if (restore) menuButton?.focus();
   }
 
+  // What had focus before the palette opened, to return to.
+  let beforePalette: HTMLElement | null = null;
+
   function openPalette(): void {
-    if (route.view === "hub") return;
+    beforePalette = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     menu = false;
     palette = true;
   }
 
-  function closePalette(): void {
+  /** Closes the palette; `navigated` when it opened a page, which takes focus. */
+  function closePalette(navigated = false): void {
     palette = false;
+    const back = beforePalette;
+    beforePalette = null;
+    if (navigated) return;
+    // The shell is inert until the palette is gone.
     void tick().then(() => {
-      // Back to the button unless the palette opened a page, which takes focus.
-      if (document.activeElement === document.body) searchButton?.focus();
+      if (back?.isConnected && back !== document.body) back.focus();
+      else searchButton?.focus();
     });
   }
 
@@ -175,11 +183,12 @@
     const target = event.target as HTMLElement | null;
     const typing =
       target?.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target?.tagName ?? "");
-    if (event.key.toLowerCase() === "k" && (event.metaKey || event.ctrlKey) && !event.altKey) {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key.toLowerCase() === "k" && (event.metaKey || event.ctrlKey) && !event.altKey && !inHub) {
       event.preventDefault();
       if (palette) closePalette();
       else openPalette();
-    } else if (event.key === "/" && !typing && !event.metaKey && !event.ctrlKey && !palette) {
+    } else if (event.key === "/" && !typing && !event.metaKey && !event.ctrlKey && !palette && !inHub) {
       event.preventDefault();
       openPalette();
     } else if (event.key === "Escape" && typing && !palette) {
@@ -187,12 +196,15 @@
     }
   }
 
+  // Recent pages are kept per vault, site and signed-in reader.
+  const recentScope = $derived(recentKey(vaultId ?? "", vault.site.name, session.me?.subject ?? null));
+
   // The pages read, newest first, for the palette.
   $effect(() => {
     const path = route.view === "note" ? route.path : route.view === "home" ? homePath : null;
     if (!path || vaultId === null) return;
     const known = vault.notes?.find((each) => each.path === path);
-    if (known) rememberPage(vaultId, { path, title: known.title ?? known.filename.replace(/\.md$/, "") });
+    if (known) rememberPage(recentScope, { path, title: known.title ?? known.filename.replace(/\.md$/, "") });
   });
 
   function switchVault(event: Event): void {
@@ -273,8 +285,8 @@
     {/if}
   </main>
 {:else}
-  <a class="skip-link" href={skipHref} onclick={skip}>{t("skip.content")}</a>
-  <div class="shell frame-{frame}" class:drawer-open={menu}>
+  <a class="skip-link" href={skipHref} onclick={skip} inert={palette}>{t("skip.content")}</a>
+  <div class="shell frame-{frame}" class:drawer-open={menu} inert={palette}>
     <header class="topbar no-print">
       {#if frame !== "full"}
         <button
@@ -392,7 +404,7 @@
   </div>
   <div id="route-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
   {#if palette}
-    <SearchPalette {vaultId} onclose={closePalette} />
+    <SearchPalette {vaultId} recentScope={recentScope} onclose={closePalette} />
   {/if}
 {/if}
 

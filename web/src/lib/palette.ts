@@ -25,10 +25,15 @@ function score(name: string, text: string): { rank: number; at: number } | null 
   const lower = name.toLowerCase();
   const at = lower.indexOf(text);
   if (at < 0) return null;
+  // Lowercasing changed the length (`İ`): offsets would not fit the name.
+  if (lower.length !== name.length) return { rank: 3, at: -1 };
   if (at === 0) return { rank: lower.length === text.length ? 0 : 1, at };
   // The start of a word ranks above the middle of one.
   return { rank: /[\s\-_/.(]/.test(lower[at - 1] ?? " ") ? 2 : 3, at };
 }
+
+/** The highlight at `at` of `length`; none for an unknown offset. */
+const span = (at: number, length: number): [number, number] => (at < 0 ? [0, 0] : [at, at + length]);
 
 /**
  * Pages whose title, alias or heading contains `text`, best first: title
@@ -43,7 +48,7 @@ export function matchTitles(entries: TitleEntry[], text: string, limit = 8): Tit
     const title = score(entry.title, needle);
     if (title) {
       found.push({
-        match: { path: entry.path, title: entry.title, matched: "title", highlight: [title.at, title.at + needle.length] },
+        match: { path: entry.path, title: entry.title, matched: "title", highlight: span(title.at, needle.length) },
         order: [0, title.rank, entry.title.length],
       });
       continue;
@@ -51,7 +56,7 @@ export function matchTitles(entries: TitleEntry[], text: string, limit = 8): Tit
     const alias = entry.aliases.map((name) => ({ name, hit: score(name, needle) })).find((each) => each.hit);
     if (alias?.hit) {
       found.push({
-        match: { path: entry.path, title: entry.title, matched: "alias", label: alias.name, highlight: [alias.hit.at, alias.hit.at + needle.length] },
+        match: { path: entry.path, title: entry.title, matched: "alias", label: alias.name, highlight: span(alias.hit.at, needle.length) },
         order: [1, alias.hit.rank, alias.name.length],
       });
       continue;
@@ -59,7 +64,7 @@ export function matchTitles(entries: TitleEntry[], text: string, limit = 8): Tit
     const heading = entry.headings.map((name) => ({ name, hit: score(name, needle) })).find((each) => each.hit);
     if (heading?.hit) {
       found.push({
-        match: { path: entry.path, title: entry.title, matched: "heading", label: heading.name, highlight: [heading.hit.at, heading.hit.at + needle.length] },
+        match: { path: entry.path, title: entry.title, matched: "heading", label: heading.name, highlight: span(heading.hit.at, needle.length) },
         order: [2, heading.hit.rank, heading.name.length],
       });
     }
@@ -103,12 +108,18 @@ export interface RecentPage {
 }
 
 const RECENT_LIMIT = 8;
-const recentKey = (vault: string) => `vulcan.recent.${vault}`;
 
-/** The pages last opened in `vault`, newest first. */
-export function recentPages(vault: string, storage: Storage = localStorage): RecentPage[] {
+/**
+ * Where recent pages are kept: per vault, site and signed-in reader, so
+ * they never cross sites or survive into another reader's session.
+ */
+export const recentKey = (vault: string, site: string, subject: string | null): string =>
+  `vulcan.recent.${JSON.stringify([vault, site, subject ?? ""])}`;
+
+/** The pages last opened under `scope` (see {@link recentKey}), newest first. */
+export function recentPages(scope: string, storage: Storage = localStorage): RecentPage[] {
   try {
-    const parsed: unknown = JSON.parse(storage.getItem(recentKey(vault)) ?? "[]");
+    const parsed: unknown = JSON.parse(storage.getItem(scope) ?? "[]");
     if (!Array.isArray(parsed)) return [];
     return parsed.filter(
       (each): each is RecentPage =>
@@ -119,11 +130,11 @@ export function recentPages(vault: string, storage: Storage = localStorage): Rec
   }
 }
 
-/** Puts `page` first among `vault`'s recent pages. */
-export function rememberPage(vault: string, page: RecentPage, storage: Storage = localStorage): void {
-  const pages = [page, ...recentPages(vault, storage).filter((each) => each.path !== page.path)].slice(0, RECENT_LIMIT);
+/** Puts `page` first among the recent pages under `scope`. */
+export function rememberPage(scope: string, page: RecentPage, storage: Storage = localStorage): void {
+  const pages = [page, ...recentPages(scope, storage).filter((each) => each.path !== page.path)].slice(0, RECENT_LIMIT);
   try {
-    storage.setItem(recentKey(vault), JSON.stringify(pages));
+    storage.setItem(scope, JSON.stringify(pages));
   } catch {
     // Storage full or blocked: recent pages are a convenience.
   }
