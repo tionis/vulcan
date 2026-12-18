@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildTree } from "./tree";
-import { folderId, treeKey, visibleRows } from "./treenav";
+import { folderId, folderPaths, moreId, TREE_PAGE, treeKey, visibleRows } from "./treenav";
 
 const note = (path: string, extra: Record<string, unknown> = {}) => ({
   path,
@@ -25,6 +25,39 @@ describe("visible rows", () => {
     ]);
     expect(rows[0]).toMatchObject({ folder: true, expanded: true, position: 1, siblings: 3 });
     expect(rows[5]).toMatchObject({ folder: false, position: 3, siblings: 3 });
+  });
+});
+
+describe("paged rows", () => {
+  const big = buildTree(
+    Array.from({ length: TREE_PAGE * 2 + 5 }, (_, index) => note(`big/n${index}.md`)),
+  );
+
+  it("shows a page of a large folder and a row for the rest", () => {
+    const rows = visibleRows(big, new Set(["big"]));
+    expect(rows).toHaveLength(TREE_PAGE + 2);
+    const more = rows[rows.length - 1]!;
+    expect(more).toMatchObject({ id: moreId("big"), path: "big", more: TREE_PAGE + 5, level: 2 });
+    expect(rows[1]).toMatchObject({ position: 1, siblings: TREE_PAGE + 1 });
+  });
+
+  it("shows more when asked, and always the page shown", () => {
+    expect(visibleRows(big, new Set(["big"]), new Map([["big", TREE_PAGE * 3]]))).toHaveLength(
+      TREE_PAGE * 2 + 6,
+    );
+    const kept = visibleRows(big, new Set(["big"]), new Map(), `big/n${TREE_PAGE + 50}.md`);
+    expect(kept[kept.length - 2]!.id).toBe(`big/n${TREE_PAGE + 50}.md`);
+    expect(kept[kept.length - 1]!.more).toBe(TREE_PAGE - 46);
+    // The folder that holds the page shown stays among its parent's rows.
+    const nested = buildTree([
+      ...Array.from({ length: TREE_PAGE + 3 }, (_, index) => note(`f${index}/x.md`)),
+    ]);
+    const deep = visibleRows(nested, new Set(), new Map(), `f${TREE_PAGE + 1}/x.md`);
+    expect(deep.some((row) => row.id === folderId(`f${TREE_PAGE + 1}`))).toBe(true);
+  });
+
+  it("lists every folder path", () => {
+    expect([...folderPaths(tree)].sort()).toEqual(["a", "a/b", "d"]);
   });
 });
 

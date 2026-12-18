@@ -3,10 +3,17 @@
   // (docs/specs/wiki-shell.md §5.2). One row is in the tab order; arrow
   // keys move between rows and open or close folders, Enter follows the
   // row's link. Folders open on a folder page, named by their folder note.
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import { href } from "../lib/router.svelte";
   import { folderAndAncestors, ancestors, type TreeFolder } from "../lib/tree";
-  import { folderId, treeKey, visibleRows, type TreeRow } from "../lib/treenav";
+  import {
+    folderId,
+    folderPaths,
+    TREE_PAGE,
+    treeKey,
+    visibleRows,
+    type TreeRow,
+  } from "../lib/treenav";
   import { t } from "../lib/strings";
 
   let {
@@ -24,9 +31,17 @@
 
   const storageKey = $derived(`vulcan.explorer.${vault}.${site}`);
   let open = $state(new Set<string>());
+  /** How many children a folder shows, when more than a page was asked for. */
+  let limits = $state(new Map<string, number>());
   let focused = $state<string | null>(null);
   let list = $state<HTMLUListElement | null>(null);
   let loadedKey = "";
+
+  /** `folders` without those the tree no longer has, nor the site root and above. */
+  function existing(folders: Iterable<string>): Set<string> {
+    const known = folderPaths(untrack(() => tree));
+    return new Set([...folders].filter((folder) => known.has(folder)));
+  }
 
   // Open folders are remembered per vault and site.
   $effect(() => {
@@ -35,7 +50,7 @@
     loadedKey = key;
     try {
       const saved: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
-      open = new Set(Array.isArray(saved) ? saved.filter((each) => typeof each === "string") : []);
+      open = existing(Array.isArray(saved) ? saved.filter((each) => typeof each === "string") : []);
     } catch {
       open = new Set();
     }
@@ -50,18 +65,34 @@
     }
   }
 
-  // The folders around the page shown open, so its row is visible.
+  // Folders that are gone are forgotten when the tree changes.
   $effect(() => {
-    if (current === null) return;
-    const folders = current.endsWith("/") ? ancestors(current.slice(0, -1) + "/x") : ancestors(current);
-    const missing = folders.filter((folder) => folder !== tree.path && !open.has(folder));
-    if (missing.length > 0) remember(new Set([...open, ...missing]));
+    void tree;
+    untrack(() => {
+      const kept = existing(open);
+      if (kept.size !== open.size) remember(kept);
+    });
   });
 
-  const rows = $derived(visibleRows(tree, open));
+  // The folders around the page shown open when the page (or the vault or
+  // site) changes, so its row is visible; closing one afterwards sticks.
+  $effect(() => {
+    void storageKey;
+    if (current === null) return;
+    const folders = current.endsWith("/") ? ancestors(current.slice(0, -1) + "/x") : ancestors(current);
+    untrack(() => {
+      const known = folderPaths(tree);
+      const missing = folders.filter((folder) => known.has(folder) && !open.has(folder));
+      if (missing.length > 0) remember(new Set([...open, ...missing]));
+    });
+  });
+
+  const rows = $derived(visibleRows(tree, open, limits, current));
+  const byId = $derived(new Map(rows.map((row, index) => [row.id, index])));
+  // Looked up, not searched: a key press costs the same in a folder of thousands.
   const tabbable = $derived(
-    rows.find((row) => row.id === focused)?.id ??
-      rows.find((row) => row.id === current)?.id ??
+    (focused !== null && byId.has(focused) ? focused : null) ??
+      (current !== null && byId.has(current) ? current : null) ??
       rows[0]?.id ??
       null,
   );
@@ -88,7 +119,7 @@
 
   function keydown(event: KeyboardEvent, row: TreeRow): void {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
-    const action = treeKey(rows, row.id, event.key);
+    const action = treeKey(rows, row.id, event.key, byId.get(row.id));
     switch (action.kind) {
       case "none":
         return;
@@ -109,6 +140,17 @@
         break;
     }
     event.preventDefault();
+  }
+
+  /** Shows the next page of a folder's children, focus on the first of them. */
+  function showMore(row: TreeRow): void {
+    const index = byId.get(row.id) ?? 0;
+    const shown = (row.position ?? 1) - 1;
+    limits = new Map(limits).set(row.path, Math.max(shown, 0) + TREE_PAGE);
+    void tick().then(() => {
+      const next = rows[index];
+      if (next) void focusRow(next.id);
+    });
   }
 
   function rowHref(row: TreeRow): string {
@@ -137,39 +179,60 @@
   <ul class="tree" role="tree" aria-label={t("explorer.label")} bind:this={list}>
     {#each rows as row (row.id)}
       <li role="none">
-        <a
-          role="treeitem"
-          class="row"
-          class:folder={row.folder}
-          class:current={row.id === current}
-          href={rowHref(row)}
-          data-row={row.id}
-          tabindex={row.id === tabbable ? 0 : -1}
-          aria-level={row.level}
-          aria-setsize={row.siblings}
-          aria-posinset={row.position}
-          aria-expanded={row.folder ? row.expanded : undefined}
-          aria-current={row.id === current ? "page" : undefined}
-          aria-selected={row.id === current}
-          style:--level={row.level - 1}
-          onkeydown={(event) => keydown(event, row)}
-          onclick={() => clicked(row)}
-          onfocus={() => (focused = row.id)}
-        >
-          {#if row.folder}
-            <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-            <span
-              class="chevron"
-              class:expanded={row.expanded}
-              aria-hidden="true"
-              title={t("explorer.toggle", { name: row.label })}
-              onclick={(event) => chevron(event, row)}>›</span
-            >
-          {:else}
+        {#if row.more !== undefined}
+          <button
+            type="button"
+            role="treeitem"
+            class="row more"
+            data-row={row.id}
+            tabindex={row.id === tabbable ? 0 : -1}
+            aria-level={row.level}
+            aria-setsize={row.siblings}
+            aria-posinset={row.position}
+            aria-selected="false"
+            style:--level={row.level - 1}
+            onkeydown={(event) => keydown(event, row)}
+            onclick={() => showMore(row)}
+            onfocus={() => (focused = row.id)}
+          >
             <span class="chevron spacer" aria-hidden="true"></span>
-          {/if}
-          <span class="label">{row.label}</span>
-        </a>
+            <span class="label">{t("explorer.more", { count: Math.min(row.more, TREE_PAGE), total: row.more })}</span>
+          </button>
+        {:else}
+          <a
+            role="treeitem"
+            class="row"
+            class:folder={row.folder}
+            class:current={row.id === current}
+            href={rowHref(row)}
+            data-row={row.id}
+            tabindex={row.id === tabbable ? 0 : -1}
+            aria-level={row.level}
+            aria-setsize={row.siblings}
+            aria-posinset={row.position}
+            aria-expanded={row.folder ? row.expanded : undefined}
+            aria-current={row.id === current ? "page" : undefined}
+            aria-selected={row.id === current}
+            style:--level={row.level - 1}
+            onkeydown={(event) => keydown(event, row)}
+            onclick={() => clicked(row)}
+            onfocus={() => (focused = row.id)}
+          >
+            {#if row.folder}
+              <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+              <span
+                class="chevron"
+                class:expanded={row.expanded}
+                aria-hidden="true"
+                title={t("explorer.toggle", { name: row.label })}
+                onclick={(event) => chevron(event, row)}>›</span
+              >
+            {:else}
+              <span class="chevron spacer" aria-hidden="true"></span>
+            {/if}
+            <span class="label">{row.label}</span>
+          </a>
+        {/if}
       </li>
     {/each}
   </ul>
@@ -194,6 +257,17 @@
   }
   .row:hover {
     background: var(--hover);
+  }
+  button.row {
+    width: 100%;
+    border: 0;
+    background: none;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+  .row.more {
+    color: var(--link);
   }
   .row.folder {
     font-weight: 560;
@@ -233,5 +307,17 @@
   }
   .empty {
     padding: 0 8px;
+  }
+  /* Touch: rows and the chevron are at least 32 px tall, the chevron as wide. */
+  @media (max-width: 799px), (pointer: coarse) {
+    .row {
+      min-height: 36px;
+    }
+    .chevron {
+      width: 32px;
+      height: 32px;
+      align-items: center;
+      margin-left: -6px;
+    }
   }
 </style>

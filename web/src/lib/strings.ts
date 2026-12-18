@@ -33,6 +33,7 @@ const en = {
   "explorer.label": "Notes",
   "explorer.empty": "No notes you can read.",
   "explorer.toggle": "Show or hide {name}",
+  "explorer.more": "Show {count} more (of {total})",
   "crumbs.label": "Breadcrumbs",
   "note.notFound": "Not found",
   "note.notFoundText": "There is no note {path} you can read in this vault.",

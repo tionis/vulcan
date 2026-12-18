@@ -4,8 +4,9 @@
 import type { TreeFolder } from "./tree";
 
 export interface TreeRow {
-  /** A note's path, or a folder's path with a trailing `/`. */
+  /** A note's path, a folder's path with a trailing `/`, or a "more" row's id. */
   id: string;
+  /** The note's or folder's path; for a "more" row, the folder it pages. */
   path: string;
   label: string;
   folder: boolean;
@@ -18,49 +19,105 @@ export interface TreeRow {
   /** Its position among its siblings, from 1, and their number. */
   position: number;
   siblings: number;
+  /** On a "show more" row: how many children of `path` it stands for. */
+  more?: number;
 }
 
 /** The id of a folder row. */
 export const folderId = (path: string): string => `${path}/`;
 
-/** The rows a reader sees: every folder and note under an open folder, in order. */
-export function visibleRows(tree: TreeFolder, open: ReadonlySet<string>): TreeRow[] {
+/** The id of the "show more" row that ends a folder's children. */
+export const moreId = (path: string): string => `${path}/\u0000more`;
+
+/** How many children a folder shows before a "show more" row, and how many more each asks for. */
+export const TREE_PAGE = 100;
+
+/**
+ * The rows a reader sees: every folder and note under an open folder, in
+ * order. A folder shows its first `limits.get(path) ?? TREE_PAGE` children
+ * and a "show more" row for the rest, so a folder of thousands stays cheap;
+ * the row `keep` (the page shown) is always among those shown.
+ */
+export function visibleRows(
+  tree: TreeFolder,
+  open: ReadonlySet<string>,
+  limits: ReadonlyMap<string, number> = new Map(),
+  keep: string | null = null,
+): TreeRow[] {
   const rows: TreeRow[] = [];
   const walk = (folder: TreeFolder, level: number, parent: string | null): void => {
-    const siblings = folder.folders.length + folder.notes.length;
-    let position = 0;
-    for (const child of folder.folders) {
-      const expanded = open.has(child.path);
-      const id = folderId(child.path);
-      rows.push({
-        id,
-        path: child.path,
-        label: child.name,
-        folder: true,
-        expanded,
-        level,
-        parent,
-        position: ++position,
-        siblings,
-      });
-      if (expanded) walk(child, level + 1, id);
+    const children = [
+      ...folder.folders.map((child) => ({ id: folderId(child.path), child, note: null })),
+      ...folder.notes.map((note) => ({ id: note.path, child: null, note })),
+    ];
+    let limit = limits.get(folder.path) ?? TREE_PAGE;
+    if (keep !== null && children.length > limit) {
+      const index = children.findIndex((each) => each.id === keep || keep.startsWith(each.id));
+      if (index >= limit) limit = index + 1;
     }
-    for (const note of folder.notes) {
+    const shown = children.slice(0, limit);
+    const hidden = children.length - shown.length;
+    const siblings = shown.length + (hidden > 0 ? 1 : 0);
+    let position = 0;
+    for (const { id, child, note } of shown) {
+      if (child) {
+        const expanded = open.has(child.path);
+        rows.push({
+          id,
+          path: child.path,
+          label: child.name,
+          folder: true,
+          expanded,
+          level,
+          parent,
+          position: ++position,
+          siblings,
+        });
+        if (expanded) walk(child, level + 1, id);
+      } else if (note) {
+        rows.push({
+          id,
+          path: note.path,
+          label: note.name,
+          folder: false,
+          expanded: false,
+          level,
+          parent,
+          position: ++position,
+          siblings,
+        });
+      }
+    }
+    if (hidden > 0) {
       rows.push({
-        id: note.path,
-        path: note.path,
-        label: note.name,
+        id: moreId(folder.path),
+        path: folder.path,
+        label: "",
         folder: false,
         expanded: false,
         level,
         parent,
         position: ++position,
         siblings,
+        more: hidden,
       });
     }
   };
   walk(tree, 1, null);
   return rows;
+}
+
+/** Every folder path in `tree`, for forgetting remembered folders that are gone. */
+export function folderPaths(tree: TreeFolder): Set<string> {
+  const paths = new Set<string>();
+  const walk = (folder: TreeFolder): void => {
+    for (const child of folder.folders) {
+      paths.add(child.path);
+      walk(child);
+    }
+  };
+  walk(tree);
+  return paths;
 }
 
 export type TreeAction =
@@ -77,8 +134,13 @@ export type TreeAction =
  * printable character moves to the next row starting with it. Enter is the
  * link's own.
  */
-export function treeKey(rows: readonly TreeRow[], current: string, key: string): TreeAction {
-  const index = rows.findIndex((row) => row.id === current);
+export function treeKey(
+  rows: readonly TreeRow[],
+  current: string,
+  key: string,
+  at: number = rows.findIndex((row) => row.id === current),
+): TreeAction {
+  const index = rows[at]?.id === current ? at : rows.findIndex((row) => row.id === current);
   const row = rows[index];
   if (row === undefined) return rows[0] ? { kind: "focus", id: rows[0].id } : { kind: "none" };
   const focus = (target: TreeRow | undefined): TreeAction =>
