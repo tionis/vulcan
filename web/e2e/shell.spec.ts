@@ -19,6 +19,14 @@ function watchConsole(page: Page): string[] {
   return problems;
 }
 
+/** The WCAG 2.1 A and AA problems axe finds on the page as it is now. */
+async function axe(page: Page): Promise<string[]> {
+  const results = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+    .analyze();
+  return results.violations.map((each) => `${each.id}: ${each.help}`);
+}
+
 async function openHome(page: Page): Promise<void> {
   await page.goto(`${VAULT}/`);
   await expect(page.locator("main h1.title")).toHaveText("Home");
@@ -50,6 +58,7 @@ test.describe("note frame", () => {
     await expect(folded.locator(".callout-content")).toBeHidden();
     await fold.click();
     await expect(folded.locator(".callout-content")).toBeVisible();
+    expect(await axe(page)).toEqual([]);
     await expect(page.locator('.callout[data-callout="note"] .callout-fold')).toHaveCount(0);
     await expect(page.locator("article a.is-unresolved")).toHaveText("Nowhere at all");
   });
@@ -70,6 +79,28 @@ test.describe("note frame", () => {
       "aria-current",
       "location",
     );
+  });
+
+  test("a link to a heading in a folded callout opens it", async ({ page }) => {
+    await page.setViewportSize({ width: 1400, height: 700 });
+    await page.goto(`${VAULT}/n/wiki/Reference/Glossary.md`);
+    await expect(page.locator("main h1.title")).toHaveText("Glossary");
+    const hidden = page.locator("article h3", { hasText: "Hidden term" });
+    await expect(hidden).toBeHidden();
+    await page.locator("article").getByRole("link", { name: "the hidden term" }).click();
+    await expect(hidden).toBeVisible();
+    await expect(hidden).toBeInViewport();
+    await expect(page.locator('.callout[data-callout="example"] .callout-fold')).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+  });
+
+  test("a note's own H1 under a different title becomes a section heading", async ({ page }) => {
+    await page.goto(`${VAULT}/n/wiki/Reference/Glossary.md`);
+    await expect(page.locator("main h1.title")).toHaveText("Glossary");
+    await expect(page.locator("main h1")).toHaveCount(1);
+    await expect(page.locator("article h2#terms")).toContainText("Terms");
   });
 
   test("breadcrumbs lead to folder pages", async ({ page }) => {
@@ -109,6 +140,54 @@ test.describe("explorer", () => {
     );
   });
 
+  test("closes the folder that holds the page shown", async ({ page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await page.goto(`${VAULT}/n/wiki/Guides/Setup%2010.md`);
+    await expect(page.locator("main h1.title")).toHaveText("Setup 10");
+    const tree = page.getByRole("tree", { name: "Notes" });
+    const guides = tree.getByRole("treeitem", { name: "All the guides" });
+    await expect(guides).toHaveAttribute("aria-expanded", "true");
+    await guides.locator(".chevron").click();
+    await expect(guides).toHaveAttribute("aria-expanded", "false");
+    await expect(page).toHaveURL(/Setup%2010\.md$/);
+    await guides.focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(guides).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("ArrowLeft");
+    await expect(guides).toHaveAttribute("aria-expanded", "false");
+
+    // On the folder's own page, too.
+    await page.goto(`${VAULT}/f/wiki/Guides`);
+    await expect(guides).toHaveAttribute("aria-expanded", "true");
+    await guides.focus();
+    await page.keyboard.press("ArrowLeft");
+    await expect(guides).toHaveAttribute("aria-expanded", "false");
+  });
+
+  test("pages a large folder and keeps the keyboard quick", async ({ page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await openHome(page);
+    const tree = page.getByRole("tree", { name: "Notes" });
+    const archive = tree.getByRole("treeitem", { name: "Archive" });
+    await archive.focus();
+    await page.keyboard.press("ArrowRight");
+    const entries = tree.locator('[role="treeitem"][aria-level="2"]');
+    await expect(entries).toHaveCount(101);
+    const more = tree.getByRole("treeitem", { name: "Show 100 more (of 150)" });
+    await more.focus();
+    await page.keyboard.press("Enter");
+    await expect(entries).toHaveCount(201);
+    await expect(tree.getByRole("treeitem", { name: "Entry 101", exact: true })).toBeFocused();
+    await tree.getByRole("treeitem", { name: "Show 50 more (of 50)" }).click();
+    await expect(entries).toHaveCount(250);
+    // The page shown is always among the rows, however deep in the folder.
+    await page.goto(`${VAULT}/n/wiki/Archive/Entry%20240.md`);
+    await expect(tree.getByRole("treeitem", { name: "Entry 240", exact: true })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+  });
+
   test("opens folder pages that list what the folder holds", async ({ page }) => {
     await page.setViewportSize({ width: 1400, height: 900 });
     await page.goto(`${VAULT}/f/wiki/Guides`);
@@ -126,6 +205,7 @@ test.describe("pages that are not there", () => {
   test("a missing note and a missing address show the 404 page", async ({ page }) => {
     await page.goto(`${VAULT}/n/Nope.md`);
     await expect(page.locator("main h1")).toHaveText("Not found");
+    expect(await axe(page)).toEqual([]);
     await page.goto(`${VAULT}/bogus/route`);
     await expect(page.locator("main h1")).toHaveText("Page not found");
     await page.goto(`${VAULT}/f/wiki/Nowhere`);
@@ -144,20 +224,49 @@ test.describe("navigation", () => {
     await page.getByRole("link", { name: "Getting started" }).first().click();
     await expect(page.locator("main h1.title")).toHaveText("Getting started");
     await expect(page.locator("main h1.title")).toBeFocused();
-    await expect(page.locator("#route-announcer")).toHaveText("Getting started · Field Guide");
+    // The focused title says it: the announcer does not repeat it.
+    await expect(page.locator("#route-announcer")).toHaveText("");
+    await expect(page).toHaveTitle("Getting started · Field Guide");
+  });
+
+  test("the skip link stays on the page after a client navigation", async ({ page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await openHome(page);
+    await page.locator("article").getByRole("link", { name: "Glossary" }).click();
+    await expect(page.locator("main h1.title")).toHaveText("Glossary");
+    await page.getByRole("link", { name: "Skip to content" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("main#main")).toBeFocused();
+    await expect(page).toHaveURL(/Glossary\.md$/);
+    await expect(page.locator("main h1.title")).toHaveText("Glossary");
   });
 
   test("going back restores where the page was scrolled", async ({ page }) => {
     await page.setViewportSize({ width: 900, height: 400 });
     await openHome(page);
     await page.evaluate(() => window.scrollTo(0, 500));
-    await page.waitForTimeout(300);
+    // The position is kept once scrolling settles.
+    await expect
+      .poll(() => page.evaluate(() => (history.state as { scrollY?: number } | null)?.scrollY))
+      .toBe(500);
     await page.locator("article").getByRole("link", { name: "Glossary" }).click();
     await expect(page.locator("main h1.title")).toHaveText("Glossary");
     expect(await page.evaluate(() => window.scrollY)).toBe(0);
     await page.goBack();
     await expect(page.locator("main h1.title")).toHaveText("Home");
     await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBeGreaterThan(400);
+  });
+
+  test("a reload comes back to where the page was scrolled", async ({ page }) => {
+    await page.setViewportSize({ width: 900, height: 400 });
+    await openHome(page);
+    await page.evaluate(() => window.scrollTo(0, 500));
+    await expect
+      .poll(() => page.evaluate(() => (history.state as { scrollY?: number } | null)?.scrollY))
+      .toBe(500);
+    await page.reload();
+    await expect(page.locator("main h1.title")).toHaveText("Home");
+    await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBe(500);
   });
 });
 
@@ -171,12 +280,31 @@ test.describe("phone", () => {
     const menu = page.getByRole("button", { name: "Open folders and pages" });
     await menu.click();
     await expect(page.getByRole("tree", { name: "Notes" })).toBeVisible();
+    expect(await axe(page)).toEqual([]);
     await page.keyboard.press("Escape");
     await expect(page.getByRole("tree", { name: "Notes" })).toBeHidden();
     await expect(menu).toBeFocused();
     await switcher.getByRole("link", { name: "Hub" }).click();
     await expect(page).toHaveURL(/\/hub\/inbox$/);
     await expect(switcher.getByRole("link", { name: "Hub" })).toHaveAttribute("aria-current", "page");
+  });
+});
+
+test.describe("drawer", () => {
+  test("takes focus to the page's row and leaves the page behind inert", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.goto(`${VAULT}/n/wiki/Guides/Setup%2010.md`);
+    await expect(page.locator("main h1.title")).toHaveText("Setup 10");
+    await page.getByRole("button", { name: "Open folders and pages" }).click();
+    const row = page.getByRole("treeitem", { name: "Setup 10" });
+    await expect(row).toBeFocused();
+    await expect(page.locator("main#main")).toHaveAttribute("inert", "");
+    const box = await row.boundingBox();
+    expect(box?.height ?? 0).toBeGreaterThanOrEqual(32);
+    const chevron = await page.getByRole("treeitem", { name: "All the guides" }).locator(".chevron").boundingBox();
+    expect(Math.min(chevron?.width ?? 0, chevron?.height ?? 0)).toBeGreaterThanOrEqual(32);
+    await page.keyboard.press("Escape");
+    await expect(page.locator("main#main")).not.toHaveAttribute("inert", "");
   });
 });
 
@@ -196,10 +324,7 @@ for (const scheme of SCHEMES) {
           path: `test-results/screenshots/${name}-${width}-${scheme}.png`,
           fullPage: true,
         });
-        const results = await new AxeBuilder({ page })
-          .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
-          .analyze();
-        expect(results.violations.map((each) => `${each.id}: ${each.help}`)).toEqual([]);
+        expect(await axe(page)).toEqual([]);
       }
       expect(problems).toEqual([]);
     });

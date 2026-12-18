@@ -4,7 +4,7 @@
 // as a connection to its vault, which is how the tests read the app; no
 // sign-in path is opened for them (docs/specs/wiki-shell.md §10 item 8).
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, mkdirSync, rmSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -18,6 +18,11 @@ rmSync(run, { recursive: true, force: true });
 cpSync(join(here, "fixtures", "vault"), vault, { recursive: true });
 mkdirSync(join(vault, ".vulcan"), { recursive: true });
 copyFileSync(join(here, "fixtures", "config.toml"), join(vault, ".vulcan", "config.toml"));
+// A folder larger than the explorer shows at once.
+mkdirSync(join(vault, "wiki", "Archive"), { recursive: true });
+for (let index = 1; index <= 250; index++) {
+  writeFileSync(join(vault, "wiki", "Archive", `Entry ${index}.md`), `# Entry ${index}\n\nArchived.\n`);
+}
 
 const scan = spawnSync(binary, ["--root", vault, "scan"], { stdio: "inherit" });
 if (scan.status !== 0) {
