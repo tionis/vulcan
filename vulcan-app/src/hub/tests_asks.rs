@@ -1504,3 +1504,201 @@ fn the_migration_skips_a_person_s_own_questions_and_old_ones() {
         .count();
     assert_eq!(attached, 0);
 }
+
+/// Every read that returns posts or asks, as JSON, for `caller` at `at`.
+/// A new read must be added here: the test below fails until it is.
+fn every_read(
+    hub: &Hub,
+    caller: &HubCaller,
+    thread: &str,
+    post: &str,
+    ask: &str,
+    at: jiff::Timestamp,
+) -> Vec<(&'static str, serde_json::Value)> {
+    let json = |value: Result<serde_json::Value, serde_json::Error>| value.unwrap();
+    vec![
+        (
+            "thread",
+            json(serde_json::to_value(
+                hub.thread(caller, thread, None, 50, at).unwrap(),
+            )),
+        ),
+        (
+            "post_thread",
+            json(serde_json::to_value(
+                hub.post_thread(caller, post, at).unwrap(),
+            )),
+        ),
+        (
+            "thread_tail",
+            json(serde_json::to_value(
+                hub.thread_tail(caller, thread, 50, at).unwrap(),
+            )),
+        ),
+        (
+            "inbox",
+            json(serde_json::to_value(
+                hub.inbox(caller, None, 50, at).unwrap(),
+            )),
+        ),
+        (
+            "inbox_threads",
+            json(serde_json::to_value(
+                hub.inbox_threads(caller, 50, at).unwrap(),
+            )),
+        ),
+        (
+            "feed",
+            json(serde_json::to_value(hub.feed(caller, 0, 50, at).unwrap())),
+        ),
+        (
+            "asks",
+            json(serde_json::to_value(
+                hub.asks(caller, AskFilter::Mine, at).unwrap(),
+            )),
+        ),
+        (
+            "ask_detail",
+            json(serde_json::to_value(
+                hub.ask_detail(caller, ask, at).unwrap(),
+            )),
+        ),
+        (
+            "scheduled_posts",
+            json(serde_json::to_value(
+                hub.scheduled_posts(caller, at).unwrap(),
+            )),
+        ),
+    ]
+}
+
+/// The Hub's public reads, found in its source by the type they return.
+#[test]
+fn every_read_of_posts_and_asks_is_covered_by_the_presentation_test() {
+    const READ_TYPES: &[&str] = &[
+        "ThreadPage",
+        "ThreadTail",
+        "InboxPage",
+        "InboxThreads",
+        "FeedPage",
+        "AskList",
+        "AskView",
+        "ScheduledList",
+    ];
+    // Writes that return the caller's own post or ask, presented there.
+    const OWN_RESULTS: &[&str] = &[
+        "answer_ask",
+        "retract_answer",
+        "withdraw_ask",
+        "record_outcome",
+        "forward_ask",
+    ];
+    const COVERED: &[&str] = &[
+        "thread",
+        "post_thread",
+        "thread_tail",
+        "inbox",
+        "inbox_threads",
+        "feed",
+        "asks",
+        "ask_detail",
+        "scheduled_posts",
+    ];
+    let sources = [
+        include_str!("mod.rs"),
+        include_str!("views.rs"),
+        include_str!("feed.rs"),
+        include_str!("asks.rs"),
+        include_str!("scheduled.rs"),
+        include_str!("subscriptions.rs"),
+        include_str!("webhooks.rs"),
+        include_str!("reminders.rs"),
+    ];
+    let mut found = Vec::new();
+    for source in sources {
+        for chunk in source.split("    pub fn ").skip(1) {
+            let name: String = chunk
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            let signature = &chunk[..chunk.find('{').unwrap_or(chunk.len())];
+            let returns = signature
+                .split("-> Result<")
+                .nth(1)
+                .map(|rest| rest.split([',', '>']).next().unwrap_or("").trim());
+            if returns.is_some_and(|ty| READ_TYPES.contains(&ty)) {
+                found.push(name);
+            }
+        }
+    }
+    for name in &found {
+        assert!(
+            COVERED.contains(&name.as_str()) || OWN_RESULTS.contains(&name.as_str()),
+            "`Hub::{name}` reads posts or asks: add it to `every_read` and COVERED"
+        );
+    }
+    for name in COVERED {
+        assert!(found.iter().any(|found| found == name), "{name} not found");
+    }
+}
+
+/// No read gives the asker an answer inside its retract window, or a
+/// topic reader a permission ask's body, scope or answer.
+#[test]
+fn no_read_shows_what_presentation_hides() {
+    let mut config = config();
+    config
+        .humans
+        .insert("anna".to_string(), HubHumanConfig::default());
+    let fixture = fixture(config);
+    let hub = &fixture.hub;
+    let agent = asker("01AGENT");
+    let thread = hub
+        .post(&agent, &post("topic:coordination", "Pushing"), now())
+        .unwrap()
+        .thread
+        .id;
+    let mut request = permission("human:eric");
+    request.thread = Some(thread.clone());
+    let asked = hub.ask(&agent, &request, now()).unwrap();
+    let answered = hub
+        .answer_ask(&web(), &asked.ask.id, &choose("Allow"), seconds(1))
+        .unwrap();
+    let answer_post = answered.post.unwrap().id;
+
+    for (read, value) in every_read(
+        hub,
+        &agent,
+        &thread,
+        &answer_post,
+        &asked.ask.id,
+        seconds(2),
+    ) {
+        let text = value.to_string();
+        assert!(
+            !text.contains("Answered") && !text.contains("\"choice\":\"Allow\""),
+            "{read} shows the asker an answer inside its window: {text}"
+        );
+    }
+    let anna = HubCaller::human_via("anna", "web");
+    for (read, value) in every_read(
+        hub,
+        &anna,
+        &thread,
+        &answer_post,
+        &asked.ask.id,
+        seconds(20),
+    ) {
+        let text = value.to_string();
+        for secret in [
+            "git push origin main",
+            "Push to main",
+            "\"choice\":\"Allow\"",
+        ] {
+            assert!(
+                !text.contains(secret),
+                "{read} shows a topic reader `{secret}`: {text}"
+            );
+        }
+    }
+}

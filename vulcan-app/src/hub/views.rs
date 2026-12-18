@@ -176,7 +176,11 @@ impl Hub {
             let last = post_at(&connection, last_seq)?;
             let question = match question_seq {
                 Some(seq) if !answered_since(&connection, caller, &thread_id, seq)? => {
-                    Some(post_at(&connection, seq)?)
+                    // Shown as every read shows a post: redacted where it
+                    // carries a permission ask the caller may not read.
+                    let mut posts = vec![post_at(&connection, seq)?];
+                    self.present(&connection, caller, &mut posts, now)?;
+                    posts.pop()
                 }
                 _ => None,
             };
@@ -229,9 +233,12 @@ impl Hub {
             )
             .map_err(sql)?;
         let earlier = total.saturating_sub(posts.len() as u64);
+        // Redacted and held back as `thread` shows them.
+        let mut posts: Vec<PostView> = posts.into_iter().map(PostView::from).collect();
+        self.present(&connection, caller, &mut posts, now)?;
         Ok(ThreadTail {
             thread: super::thread_view(thread),
-            posts: posts.into_iter().map(PostView::from).collect(),
+            posts,
             earlier,
         })
     }
