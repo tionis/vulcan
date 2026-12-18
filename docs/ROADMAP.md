@@ -6955,7 +6955,7 @@ defaults on asks except permissions; Telegram notification-first; adversarial re
 - [x] GitHub tables and strikethrough enabled in the parser (2026-12-17)
 - [x] Shell slice 1: renderer fixes (index link resolution, frontmatter corruption, `[[#heading]]` as tag, comment leaks, unguarded site renderer)
 - [x] Shell slice 2: sites as navigation scope in the live app
-- [ ] Shell slice 3: layout on today's API, Playwright
+- [x] Shell slice 3: layout on today's API, Playwright
 - [ ] Shell slice 4: search parser repair and palette
 - [ ] Shell slice 5: document tree and emitter
 - [ ] Shell slice 6: page data contract, audience-keyed cache, deletion-equivalence tests
