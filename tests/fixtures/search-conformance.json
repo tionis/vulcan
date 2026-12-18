@@ -48,6 +48,15 @@
       "note": "only uppercase OR is the operator, as in Obsidian"
     },
     {
+      "query": "e*",
+      "ast": "(term \"e\")",
+      "operators": [
+        "term"
+      ],
+      "notes": [],
+      "note": "a prefix needs two characters; one letter is searched as a word, with a warning"
+    },
+    {
       "query": "engi*",
       "ast": "(prefix \"engi\")",
       "operators": [

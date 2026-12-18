@@ -10,7 +10,7 @@ parentheses.
 | `sync engine` | sections containing both words |
 | `"release notes"` | the exact phrase |
 | `alpha OR beta` | either word (only uppercase `OR`; `or` is a word) |
-| `engi*` | words starting with the text |
+| `engi*` | words starting with the text (two characters or more before `*`; `a*` is the word `a`, with a warning) |
 | `-draft` | leaves out notes containing the word anywhere; alone, notes without it |
 | `(alpha OR beta) release` | groups terms and filters |
 | `/\d{4}-\d{2}/` | a regular expression over the body (it ends at a `/` before a space, `)` or the end, so `/usr/bin` is text) |
@@ -79,7 +79,8 @@ The grammar rewrite (December 2026) changed these results of `vulcan search` and
 - An inline `path:` and the `--path-prefix` option both apply (they are ANDed; the option used
   to win).
 - `-word` beside other words excludes notes, not sections (see above).
-- Only uppercase `OR` is the operator; lowercase `or` is searched as a word.
+- Only uppercase `OR` is the operator; lowercase `or` is searched as a word, and between two
+  terms it brings the warning "`or` is searched as a word; use `OR`".
 - A leading `/` without a closing `/` before a space or the end is text, not a regex.
 
 ## The web app

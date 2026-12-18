@@ -470,6 +470,7 @@ pub(crate) fn parse_query(text: &str) -> Result<ParsedQuery, SearchParseError> {
         index: 0,
         length: trimmed.chars().count(),
         depth: 0,
+        warnings: Vec::new(),
     };
     let expression = parser.parse_or()?;
     if let Some(token) = parser.tokens.get(parser.index) {
@@ -480,6 +481,8 @@ pub(crate) fn parse_query(text: &str) -> Result<ParsedQuery, SearchParseError> {
             .suggest("add a matching `(` before it"));
     }
     let mut warnings = lexed.warnings;
+    warnings.extend(lowercase_or_warning(&lexed.tokens));
+    warnings.append(&mut parser.warnings);
     warnings.extend(unknown_operator_warnings(trimmed));
     Ok(ParsedQuery {
         expression,
@@ -744,6 +747,7 @@ struct Parser<'a> {
     length: usize,
     /// How many groups enclose the token being parsed.
     depth: usize,
+    warnings: Vec<String>,
 }
 
 impl Parser<'_> {
@@ -829,16 +833,21 @@ impl Parser<'_> {
         self.index += 1;
         match token.kind {
             TokenKind::Word { text, quoted } => {
-                // `rel*` is a prefix; a lone `*` is text.
-                let prefix = !quoted && text.chars().count() > 1 && text.ends_with('*');
-                let text = if prefix {
-                    text.trim_end_matches('*').to_string()
-                } else {
-                    text
-                };
+                // `rel*` is a prefix of two or more characters: one letter
+                // would expand to most of the index, so `a*` is the word
+                // `a`. A lone `*` is text.
+                let stem = text.trim_end_matches('*');
+                let starred = !quoted && !stem.is_empty() && stem.len() < text.len();
+                let prefix = starred && stem.chars().count() >= 2;
+                if starred && !prefix {
+                    self.warnings.push(format!(
+                        "`{text}` is searched as the word `{stem}`; a prefix needs two characters before `*`"
+                    ));
+                }
+                let text = if starred { stem.to_string() } else { text };
                 Ok(SearchExpr::Term(SearchTerm {
                     quoted,
-                    prefix: prefix && !text.is_empty(),
+                    prefix,
                     ..SearchTerm::plain(text)
                 }))
             }
@@ -1134,6 +1143,27 @@ fn compile_regex(pattern: &str) -> Result<SearchRegexTerm, SearchParseError> {
                 .suggest("escape special characters such as `(`, `[` or `/` with `\\`")
                 .suggest("or search for a \"quoted phrase\" instead")
         })
+}
+
+/// A warning when lowercase `or` sits between two terms: only `OR` is the
+/// operator, so `cats or dogs` asks for all three words.
+fn lowercase_or_warning(tokens: &[Token]) -> Option<String> {
+    let ends_term = |token: &Token| {
+        matches!(
+            token.kind,
+            TokenKind::Word { .. } | TokenKind::Bracket(_) | TokenKind::Regex(_) | TokenKind::Close
+        )
+    };
+    let starts_term = |token: &Token| !matches!(token.kind, TokenKind::Close);
+    tokens
+        .windows(3)
+        .any(|window| {
+            matches!(&window[1].kind, TokenKind::Word { text, quoted: false }
+                if text.eq_ignore_ascii_case("or") && text != "OR")
+                && ends_term(&window[0])
+                && starts_term(&window[2])
+        })
+        .then(|| "`or` is searched as a word; use `OR`".to_string())
 }
 
 /// Suggestions for `prefix:` words whose prefix is close to an operator.
@@ -1590,6 +1620,50 @@ mod tests {
             parsed.warnings,
             ["did you mean `path:` instead of `paht:`?"]
         );
+    }
+
+    #[test]
+    fn lowercase_or_between_terms_warns() {
+        let warning = "`or` is searched as a word; use `OR`";
+        let parsed = parse_search_query("cats or dogs").unwrap();
+        assert_eq!(
+            parsed.summary,
+            "(and (term \"cats\") (term \"or\") (term \"dogs\"))"
+        );
+        assert_eq!(parsed.warnings, [warning]);
+        assert_eq!(
+            parse_search_query("(cats) Or tag:x").unwrap().warnings,
+            [warning]
+        );
+        for quiet in [
+            "cats OR dogs",
+            "or",
+            "cats or",
+            "or dogs",
+            "cats \"or\" dogs",
+            "(cats or)",
+        ] {
+            assert!(
+                parse_search_query(quiet).unwrap().warnings.is_empty(),
+                "{quiet}"
+            );
+        }
+    }
+
+    #[test]
+    fn prefixes_need_two_characters() {
+        let parsed = parse_search_query("a*").unwrap();
+        assert_eq!(parsed.summary, "(term \"a\")");
+        assert_eq!(
+            parsed.warnings,
+            ["`a*` is searched as the word `a`; a prefix needs two characters before `*`"]
+        );
+        let parsed = parse_search_query("ab*").unwrap();
+        assert_eq!(parsed.summary, "(prefix \"ab\")");
+        assert!(parsed.warnings.is_empty());
+        assert_eq!(parse_search_query("-é*").unwrap().warnings.len(), 1);
+        assert_eq!(parse_search_query("*").unwrap().summary, "(term \"*\")");
+        assert!(parse_search_query("\"a*\"").unwrap().warnings.is_empty());
     }
 
     #[test]
