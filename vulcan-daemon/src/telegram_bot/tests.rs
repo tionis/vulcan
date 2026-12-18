@@ -1816,7 +1816,7 @@ fn choice_buttons_answer_after_an_undo_window() {
     assert_eq!(edits[3]["text"], "✅ Answered “Wait a day”.");
     let posts = posts();
     assert_eq!(posts.len(), 2);
-    assert_eq!(posts[1].body, "Chose “Wait a day”");
+    assert_eq!(posts[1].body, "Answered “Wait a day”");
     assert_eq!(posts[1].sender.human.as_deref(), Some("eric"));
 
     stop.cancel();

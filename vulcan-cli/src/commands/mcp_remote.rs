@@ -424,6 +424,34 @@ fn handle_remote(
     }
 }
 
+fn revoke_connection(
+    cli: &Cli,
+    context: &DaemonProcessContext,
+    store: &McpAuthorizationStore,
+    id: &str,
+    dry_run: bool,
+) -> Result<(), CliError> {
+    let id = parse_ulid(id, "connection")?;
+    let report = store
+        .revoke_grant(id, unix_timestamp()?, dry_run)
+        .map_err(CliError::operation)?;
+    if !dry_run {
+        // Its pending asks are withdrawn ("asker revoked"); the
+        // daemon also catches revocations made elsewhere.
+        note_revoked_in_hub(context, &report);
+    }
+    if cli.output == OutputFormat::Json {
+        print_json(&serde_json::json!({"dry_run": dry_run, "connection": report}))
+    } else {
+        println!(
+            "{} connection {}",
+            if dry_run { "Would revoke" } else { "Revoked" },
+            report.id
+        );
+        Ok(())
+    }
+}
+
 fn handle_connections(
     cli: &Cli,
     context: &DaemonProcessContext,
@@ -460,21 +488,17 @@ fn handle_connections(
             Ok(())
         }
         McpConnectionsCommand::Show { id } => show_connection(cli, &store, id),
+        McpConnectionsCommand::Rebind {
+            id,
+            to,
+            revoke_old,
+            dry_run,
+        } => rebind_connection(cli, context, &store, id, to, *revoke_old, *dry_run),
+        McpConnectionsCommand::Unbind { id, dry_run } => {
+            unbind_connection(cli, context, &store, id, *dry_run)
+        }
         McpConnectionsCommand::Revoke { id, dry_run } => {
-            let id = parse_ulid(id, "connection")?;
-            let report = store
-                .revoke_grant(id, unix_timestamp()?, *dry_run)
-                .map_err(CliError::operation)?;
-            if cli.output == OutputFormat::Json {
-                print_json(&serde_json::json!({"dry_run": dry_run, "connection": report}))
-            } else {
-                println!(
-                    "{} connection {}",
-                    if *dry_run { "Would revoke" } else { "Revoked" },
-                    report.id
-                );
-                Ok(())
-            }
+            revoke_connection(cli, context, &store, id, *dry_run)
         }
         McpConnectionsCommand::Sessions { remote } => {
             list_web_sessions(cli, &store, remote.as_ref())
@@ -729,6 +753,143 @@ fn rename_connection(
             if dry_run { "Would unname" } else { "Unnamed" },
             report.id
         ),
+    }
+    Ok(())
+}
+
+/// The hub of the wiki a connection belongs to, if it has one here.
+fn connection_hub(
+    context: &DaemonProcessContext,
+    report: &ConnectionGrantReport,
+) -> Result<vulcan_app::hub::Hub, CliError> {
+    let registration = context
+        .registry
+        .show(&report.wiki_id)
+        .map_err(CliError::operation)?;
+    let paths = VaultPaths::new(&registration.registration.path);
+    let config = vulcan_core::load_vault_config(&paths).config.hub;
+    if config.remote.is_some() {
+        return Err(CliError::operation(format!(
+            "the hub of wiki `{}` is on another device; rebind there",
+            report.wiki_id
+        )));
+    }
+    vulcan_app::hub::Hub::open(&paths, &config)
+        .map_err(|error| CliError::operation(format!("agent hub: {error}")))
+}
+
+fn note_revoked_in_hub(context: &DaemonProcessContext, report: &ConnectionGrantReport) {
+    if let Ok(hub) = connection_hub(context, report) {
+        if let Err(error) = hub.note_grant_revoked(&report.id.to_string(), jiff::Timestamp::now()) {
+            eprintln!("warning: could not tell the agent hub about the revocation: {error}");
+        }
+    }
+}
+
+fn rebind_connection(
+    cli: &Cli,
+    context: &DaemonProcessContext,
+    store: &McpAuthorizationStore,
+    id: &str,
+    to: &str,
+    revoke_old: bool,
+    dry_run: bool,
+) -> Result<(), CliError> {
+    let id = parse_ulid(id, "connection")?;
+    let old = parse_ulid(to.strip_prefix("grant:").unwrap_or(to), "connection")?;
+    if id == old {
+        return Err(CliError::operation("a connection cannot take over itself"));
+    }
+    let new_report = store.show_grant(id).map_err(CliError::operation)?;
+    let old_report = store.show_grant(old).map_err(CliError::operation)?;
+    if new_report.wiki_id != old_report.wiki_id {
+        return Err(CliError::operation(format!(
+            "connection {id} is for wiki `{}` and {old} for `{}`; only connections of one wiki share a principal",
+            new_report.wiki_id, old_report.wiki_id
+        )));
+    }
+    if new_report.revoked_at.is_some() {
+        return Err(CliError::operation(format!("connection {id} is revoked")));
+    }
+    if old_report.revoked_at.is_none() && !revoke_old {
+        return Err(CliError::operation(format!(
+            "connection {old} is still active: revoke it first, or pass --revoke-old"
+        )));
+    }
+    let hub = connection_hub(context, &new_report)?;
+    let now = jiff::Timestamp::now();
+    let principal = hub
+        .principal(&old.to_string(), now)
+        .map_err(|error| CliError::operation(format!("agent hub: {error}")))?;
+    if !dry_run {
+        if old_report.revoked_at.is_none() {
+            let revoked = store
+                .revoke_grant(old, unix_timestamp()?, false)
+                .map_err(CliError::operation)?;
+            note_revoked_in_hub(context, &revoked);
+        }
+        let by = vulcan_app::hub::fixed_grant_name("cli");
+        hub.bind_principal(&id.to_string(), &old.to_string(), &by, now)
+            .map_err(|error| CliError::operation(format!("agent hub: {error}")))?;
+    }
+    if cli.output == OutputFormat::Json {
+        return print_json(&serde_json::json!({
+            "dry_run": dry_run,
+            "connection": id.to_string(),
+            "principal": principal,
+            "revoked": (old_report.revoked_at.is_none()).then(|| old.to_string()),
+        }));
+    }
+    println!(
+        "{} connection {id} as {principal}{}",
+        if dry_run { "Would bind" } else { "Bound" },
+        if old_report.revoked_at.is_none() {
+            format!(", revoking {old}")
+        } else {
+            String::new()
+        }
+    );
+    Ok(())
+}
+
+fn unbind_connection(
+    cli: &Cli,
+    context: &DaemonProcessContext,
+    store: &McpAuthorizationStore,
+    id: &str,
+    dry_run: bool,
+) -> Result<(), CliError> {
+    let id = parse_ulid(id, "connection")?;
+    let report = store.show_grant(id).map_err(CliError::operation)?;
+    let hub = connection_hub(context, &report)?;
+    let now = jiff::Timestamp::now();
+    let principal = hub
+        .principal(&id.to_string(), now)
+        .map_err(|error| CliError::operation(format!("agent hub: {error}")))?;
+    let bound = principal != format!("grant:{id}");
+    if bound && !dry_run {
+        hub.unbind_principal(
+            &id.to_string(),
+            &vulcan_app::hub::fixed_grant_name("cli"),
+            now,
+        )
+        .map_err(|error| CliError::operation(format!("agent hub: {error}")))?;
+    }
+    if cli.output == OutputFormat::Json {
+        return print_json(&serde_json::json!({
+            "dry_run": dry_run,
+            "connection": id.to_string(),
+            "was": principal,
+            "changed": bound,
+        }));
+    }
+    if bound {
+        println!(
+            "{} connection {id} from {principal}",
+            if dry_run { "Would unbind" } else { "Unbound" }
+        );
+    } else {
+        println!("Connection {id} is its own principal already.");
     }
     Ok(())
 }

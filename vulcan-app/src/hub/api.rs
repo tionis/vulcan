@@ -206,6 +206,22 @@ pub fn handle_hub_api(
                 now,
             )
             .map(|page| to_value(&page)),
+        (_, ask_path)
+            if ask_path == "capabilities"
+                || ask_path == "ask"
+                || ask_path == "asks"
+                || ask_path.starts_with("asks/") =>
+        {
+            return asks_api(
+                &hub,
+                caller,
+                request.method,
+                ask_path,
+                request.body,
+                &query,
+                now,
+            );
+        }
         ("POST", "blobs") => return upload(&hub, caller, request, &query, now),
         ("GET", blob) if blob.starts_with("blobs/") => {
             return match hub.blob(caller, &blob["blobs/".len()..]) {
@@ -236,6 +252,131 @@ pub fn handle_hub_api(
         Ok(body) => HubApiResponse::ok(body),
         Err(error) => HubApiResponse::from_hub(&error),
     }
+}
+
+/// `GET capabilities`, `POST ask`, `GET asks` (`?filter=mine`),
+/// `GET asks/<id>` and `POST asks/<id>/answer|retract|withdraw|forward|outcome`
+/// (`docs/specs/hub-attention.md` §9.2).
+fn asks_api(
+    hub: &Hub,
+    caller: &HubCaller,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    query: &Query,
+    now: jiff::Timestamp,
+) -> HubApiResponse {
+    let result = match (method, path) {
+        ("GET", "capabilities") => Ok(to_value(&hub.capabilities())),
+        ("POST", "ask") => match parse::<super::AskRequest>(body) {
+            Ok(request) => hub
+                .ask(caller, &request, now)
+                .map(|outcome| to_value(&outcome)),
+            Err(response) => return response,
+        },
+        ("GET", "asks") => {
+            let filter = match query.get("filter") {
+                None | Some("needs_me") => super::AskFilter::NeedsMe,
+                Some("mine") => super::AskFilter::Mine,
+                Some(other) => {
+                    return HubApiResponse::error(
+                        400,
+                        "invalid_argument",
+                        format!("unknown filter `{other}`: use needs_me or mine"),
+                    )
+                }
+            };
+            hub.asks(caller, filter, now).map(|list| to_value(&list))
+        }
+        ("GET", ask) if ask.starts_with("asks/") && !ask["asks/".len()..].contains('/') => hub
+            .ask_detail(caller, &ask["asks/".len()..], now)
+            .map(|view| to_value(&view)),
+        ("POST", action) if action.starts_with("asks/") => {
+            let Some((id, verb)) = action["asks/".len()..].split_once('/') else {
+                return HubApiResponse::error(405, "method_not_allowed", "method not allowed");
+            };
+            match ask_action(hub, caller, id, verb, body, now) {
+                Ok(result) => result,
+                Err(response) => return response,
+            }
+        }
+        ("GET" | "POST", _) if path.starts_with("asks/") || path == "asks" => {
+            return HubApiResponse::error(404, "not_found", format!("no hub API `{path}`"))
+        }
+        _ => return HubApiResponse::error(405, "method_not_allowed", "method not allowed"),
+    };
+    match result {
+        Ok(body) => HubApiResponse::ok(body),
+        Err(error) => HubApiResponse::from_hub(&error),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct AskActionBody {
+    choice: Option<String>,
+    text: Option<String>,
+    reason: Option<String>,
+    to: Option<String>,
+    outcome: Option<String>,
+}
+
+fn ask_action(
+    hub: &Hub,
+    caller: &HubCaller,
+    id: &str,
+    verb: &str,
+    body: &[u8],
+    now: jiff::Timestamp,
+) -> Result<Result<Value, HubError>, HubApiResponse> {
+    let body: AskActionBody = if body.iter().all(u8::is_ascii_whitespace) {
+        AskActionBody::default()
+    } else {
+        parse(body)?
+    };
+    Ok(match verb {
+        "answer" => hub
+            .answer_ask(
+                caller,
+                id,
+                &super::AnswerInput {
+                    choice: body.choice,
+                    text: body.text,
+                },
+                now,
+            )
+            .map(|outcome| to_value(&outcome)),
+        "retract" => hub
+            .retract_answer(caller, id, now)
+            .map(|view| json!({ "ask": view })),
+        "withdraw" => hub
+            .withdraw_ask(caller, id, body.reason.as_deref(), now)
+            .map(|view| json!({ "ask": view })),
+        "outcome" => match body.outcome {
+            Some(outcome) => hub
+                .record_outcome(caller, id, &outcome, body.reason.as_deref(), now)
+                .map(|view| json!({ "ask": view })),
+            None => Err(HubError::argument("outcome", "give `outcome`")),
+        },
+        "forward" => match body
+            .to
+            .as_deref()
+            .map(str::parse::<super::address::Address>)
+        {
+            Some(Ok(to)) => hub
+                .forward_ask(caller, id, &to, now)
+                .map(|outcome| to_value(&outcome)),
+            Some(Err(error)) => Err(HubError::argument("to", error)),
+            None => Err(HubError::argument("to", "give `to`")),
+        },
+        other => {
+            return Err(HubApiResponse::error(
+                404,
+                "not_found",
+                format!("no ask action `{other}`"),
+            ))
+        }
+    })
 }
 
 fn upload(
@@ -403,6 +544,9 @@ impl PostBody {
             attachments: self.attachments,
             choices: self.choices,
             answer: None,
+            ask: None,
+            ask_answer: None,
+            extra_participants: Vec::new(),
             idempotency_key: self.idempotency_key,
             not_before: self.not_before,
         })
@@ -476,6 +620,90 @@ mod tests {
                 content_type: Some("application/json"),
             },
         )
+    }
+
+    #[test]
+    fn asks_are_made_listed_answered_and_taken_back_through_the_api() {
+        let (_temporary, paths) =
+            vault("[hub]\nenabled = true\n\n[hub.humans.eric]\n\n[hub.humans.anna]\n");
+        let capabilities = call(&paths, "GET", "capabilities", "", "");
+        assert_eq!(capabilities.status, 200);
+        assert_eq!(capabilities.body["asks"], true);
+        assert_eq!(capabilities.body["format"], 2);
+
+        // Anna asks Eric (people may ask too).
+        let anna = HubCaller::human_via("anna", "web");
+        let asked = handle_hub_api(
+            &paths,
+            &anna,
+            None,
+            &HubApiRequest {
+                method: "POST",
+                path: "ask",
+                query: "",
+                body: br#"{"to":"human:eric","type":"decision","title":"Lunch","body":"Where?","choices":["Pizza","Sushi"]}"#,
+                content_type: Some("application/json"),
+            },
+        );
+        assert_eq!(asked.status, 200, "{}", asked.body);
+        let id = asked.body["ask"]["id"].as_str().unwrap().to_string();
+        let listed = call(&paths, "GET", "asks", "", "");
+        assert_eq!(listed.body["asks"][0]["id"], id.as_str());
+        assert_eq!(
+            listed.body["asks"][0]["buttons"],
+            serde_json::json!(["Pizza", "Sushi"])
+        );
+
+        let answered = call(
+            &paths,
+            "POST",
+            &format!("asks/{id}/answer"),
+            "",
+            r#"{"choice":"sushi"}"#,
+        );
+        assert_eq!(answered.status, 200, "{}", answered.body);
+        assert_eq!(answered.body["ask"]["answer"]["choice"], "Sushi");
+        let again = call(
+            &paths,
+            "POST",
+            &format!("asks/{id}/answer"),
+            "",
+            r#"{"choice":"Pizza"}"#,
+        );
+        assert_eq!(again.status, 409, "{}", again.body);
+        let back = call(&paths, "POST", &format!("asks/{id}/retract"), "", "");
+        assert_eq!(back.status, 200, "{}", back.body);
+        assert_eq!(back.body["ask"]["state"], "pending");
+        let shown = call(&paths, "GET", &format!("asks/{id}"), "", "");
+        assert_eq!(shown.body["state"], "pending");
+        assert_eq!(
+            call(&paths, "POST", &format!("asks/{id}/nope"), "", "").status,
+            404
+        );
+        assert_eq!(call(&paths, "GET", "asks", "filter=odd", "").status, 400);
+        assert_eq!(call(&paths, "DELETE", "asks", "", "").status, 405);
+        let forwarded = call(
+            &paths,
+            "POST",
+            &format!("asks/{id}/forward"),
+            "",
+            r#"{"to":"human:anna"}"#,
+        );
+        // Anna asked it: it never goes back to its asker.
+        assert_eq!(forwarded.status, 400, "{}", forwarded.body);
+        let mine = handle_hub_api(
+            &paths,
+            &anna,
+            None,
+            &HubApiRequest {
+                method: "GET",
+                path: "asks",
+                query: "filter=mine",
+                body: b"",
+                content_type: None,
+            },
+        );
+        assert_eq!(mine.body["asks"][0]["id"], id.as_str());
     }
 
     #[test]

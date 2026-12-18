@@ -16,7 +16,7 @@ use super::record::{
 use super::store::HubStreamStore;
 use super::HubError;
 
-pub(crate) const SCHEMA_VERSION: i64 = 8;
+pub(crate) const SCHEMA_VERSION: i64 = 9;
 const CATCH_UP_BATCH: usize = 500;
 /// A session's read position is forgotten after this long without a move.
 pub const SESSION_POSITION_RETENTION: jiff::SignedDuration =
@@ -64,6 +64,8 @@ CREATE TABLE IF NOT EXISTS posts (
     choices TEXT NOT NULL DEFAULT '[]',
     answer_post TEXT,
     answer_choice TEXT,
+    ask_answer TEXT,
+    answer_retracted INTEGER NOT NULL DEFAULT 0,
     reaches_human INTEGER NOT NULL,
     time TEXT NOT NULL
 );
@@ -153,6 +155,10 @@ const TABLES: &[&str] = &[
     "webhooks",
     "scheduled",
     "event_matches",
+    "asks",
+    "ask_transitions",
+    "principals",
+    "leases",
 ];
 
 /// A post as the index holds it.
@@ -172,6 +178,8 @@ pub struct IndexedPost {
     pub attachments: Vec<super::blobs::BlobDescriptor>,
     pub choices: Vec<String>,
     pub answer: Option<super::record::ChoiceAnswer>,
+    pub ask_answer: Option<super::asks::AskAnswerRef>,
+    pub answer_retracted: bool,
     pub time: String,
 }
 
@@ -232,6 +240,9 @@ impl HubIndex {
             drop_tables(&connection)?;
         }
         connection.execute_batch(SCHEMA).map_err(sql)?;
+        connection
+            .execute_batch(super::asks::ASK_SCHEMA)
+            .map_err(sql)?;
         Ok(connection)
     }
 
@@ -322,6 +333,13 @@ pub(crate) fn stream_format(connection: &Connection) -> Result<u32, HubError> {
         .unwrap_or(0))
 }
 
+/// The highest `min_reader` a `hub.format` record announced, or 0.
+pub(crate) fn stream_min_reader(connection: &Connection) -> Result<u32, HubError> {
+    Ok(meta(connection, "min_reader")?
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0))
+}
+
 /// Whether this version's format is announced by a record the store still
 /// holds: none was folded yet, or trimming passed the last one
 /// (`first_retained` is the store's first sequence). A writer re-announces
@@ -393,7 +411,10 @@ pub(crate) fn due_scheduled(
 /// table whose shape is out of date.
 fn clear(connection: &Connection) -> Result<(), HubError> {
     drop_tables(connection)?;
-    connection.execute_batch(SCHEMA).map_err(sql)
+    connection.execute_batch(SCHEMA).map_err(sql)?;
+    connection
+        .execute_batch(super::asks::ASK_SCHEMA)
+        .map_err(sql)
 }
 
 fn drop_tables(connection: &Connection) -> Result<(), HubError> {
@@ -405,7 +426,7 @@ fn drop_tables(connection: &Connection) -> Result<(), HubError> {
     Ok(())
 }
 
-fn meta(connection: &Connection, key: &str) -> Result<Option<String>, HubError> {
+pub(crate) fn meta(connection: &Connection, key: &str) -> Result<Option<String>, HubError> {
     connection
         .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
             row.get(0)
@@ -414,7 +435,7 @@ fn meta(connection: &Connection, key: &str) -> Result<Option<String>, HubError> 
         .map_err(sql)
 }
 
-fn set_meta(connection: &Connection, key: &str, value: &str) -> Result<(), HubError> {
+pub(crate) fn set_meta(connection: &Connection, key: &str, value: &str) -> Result<(), HubError> {
     connection
         .execute(
             "INSERT INTO meta (key, value) VALUES (?1, ?2)
@@ -474,22 +495,7 @@ fn fold(transaction: &Transaction<'_>, sequence: u64, record: &HubRecord) -> Res
             Ok(())
         }
         Some(HubEvent::GrantRevoked(revoked)) => {
-            transaction
-                .execute(
-                    "UPDATE grant_names SET revoked = 1 WHERE grant_key = ?1",
-                    [&revoked.grant_key],
-                )
-                .map_err(sql)?;
-            transaction
-                .execute(
-                    "DELETE FROM positions WHERE reader = ?1 OR reader LIKE ?2",
-                    params![
-                        format!("grant:{}", revoked.grant_key),
-                        format!("session:%/{}", revoked.grant_key)
-                    ],
-                )
-                .map_err(sql)?;
-            Ok(())
+            fold_grant_revoked(transaction, &revoked.grant_key)
         }
         Some(HubEvent::SubscriptionSet(subscription)) => {
             fold_subscription(transaction, sequence, record, &subscription)
@@ -539,9 +545,41 @@ fn fold(transaction: &Transaction<'_>, sequence: u64, record: &HubRecord) -> Res
                 .map_err(sql)?;
             Ok(())
         }
+        Some(HubEvent::PrincipalBound(bound)) => {
+            super::asks::fold_principal(transaction, &bound.grant_key, Some(&bound.principal))
+        }
+        Some(HubEvent::PrincipalUnbound(unbound)) => {
+            super::asks::fold_principal(transaction, &unbound.grant_key, None)
+        }
+        Some(HubEvent::AskTransition(data)) => {
+            super::asks::fold_transition(transaction, sequence, record, &data)
+        }
+        Some(HubEvent::AskAttached(attached)) => {
+            super::asks::fold_attached(transaction, sequence, &record.time, &attached)
+        }
         // Folded by `note_format` before this match.
         Some(HubEvent::Format(_)) | None => Ok(()),
     }
+}
+
+/// Marks a grant revoked and drops its read positions.
+fn fold_grant_revoked(transaction: &Transaction<'_>, grant_key: &str) -> Result<(), HubError> {
+    transaction
+        .execute(
+            "UPDATE grant_names SET revoked = 1 WHERE grant_key = ?1",
+            [grant_key],
+        )
+        .map_err(sql)?;
+    transaction
+        .execute(
+            "DELETE FROM positions WHERE reader = ?1 OR reader LIKE ?2",
+            params![
+                format!("grant:{grant_key}"),
+                format!("session:%/{grant_key}")
+            ],
+        )
+        .map_err(sql)?;
+    Ok(())
 }
 
 /// Keeps the highest format and `min_reader` any `hub.format` announced.
@@ -814,6 +852,12 @@ fn fold_post(
     if cancelled {
         return Ok(());
     }
+    // An answer whose `ask.answered` lost to an earlier one is not a post.
+    if let Some(answer) = &post.ask_answer {
+        if !super::asks::transition_applied(transaction, &answer.transition)? {
+            return Ok(());
+        }
+    }
     if let Some(start) = &post.start {
         transaction
             .execute(
@@ -855,6 +899,29 @@ fn fold_post(
             )
             .map_err(sql)?;
     }
+    insert_post(transaction, sequence, record, post)?;
+    if let Some(spec) = &post.ask {
+        super::asks::fold_ask(transaction, sequence, &record.id, &record.time, post, spec)?;
+    }
+    if let (Some(key), Some(digest)) = (&post.idempotency_key, &post.request_digest) {
+        transaction
+            .execute(
+                "INSERT OR IGNORE INTO idempotency (sender_key, key, post_id, digest)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![post.sender.grant_key, key, record.id, digest],
+            )
+            .map_err(sql)?;
+    }
+    Ok(())
+}
+
+/// Inserts the row of a post [`fold_post`] accepted.
+fn insert_post(
+    transaction: &Transaction<'_>,
+    sequence: u64,
+    record: &HubRecord,
+    post: &PostData,
+) -> Result<(), HubError> {
     let sender_json = serde_json::to_string(&post.sender)
         .map_err(|error| HubError::Internal(error.to_string()))?;
     let refs =
@@ -863,14 +930,20 @@ fn fold_post(
         .map_err(|error| HubError::Internal(error.to_string()))?;
     let choices = serde_json::to_string(&post.choices)
         .map_err(|error| HubError::Internal(error.to_string()))?;
+    let ask_answer = post
+        .ask_answer
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|error| HubError::Internal(error.to_string()))?;
     transaction
         .execute(
             "INSERT OR IGNORE INTO posts
                 (seq, id, thread, sender_key, sender_session, sender_human, sender_json, kind,
                  body, expects_reply, priority, reply_to, resolve, refs, attachments,
-                 reaches_human, time, choices, answer_post, answer_choice)
+                 reaches_human, time, choices, answer_post, answer_choice, ask_answer)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                     ?18, ?19, ?20)",
+                     ?18, ?19, ?20, ?21)",
             params![
                 sequence,
                 record.id,
@@ -891,19 +964,11 @@ fn fold_post(
                 record.time,
                 choices,
                 post.answer.as_ref().map(|answer| answer.post.as_str()),
-                post.answer.as_ref().map(|answer| answer.choice.as_str())
+                post.answer.as_ref().map(|answer| answer.choice.as_str()),
+                ask_answer
             ],
         )
         .map_err(sql)?;
-    if let (Some(key), Some(digest)) = (&post.idempotency_key, &post.request_digest) {
-        transaction
-            .execute(
-                "INSERT OR IGNORE INTO idempotency (sender_key, key, post_id, digest)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![post.sender.grant_key, key, record.id, digest],
-            )
-            .map_err(sql)?;
-    }
     Ok(())
 }
 
@@ -935,6 +1000,10 @@ pub(super) fn post_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Indexed
             (Some(post), Some(choice)) => Some(super::record::ChoiceAnswer { post, choice }),
             _ => None,
         },
+        ask_answer: row
+            .get::<_, Option<String>>("ask_answer")?
+            .and_then(|answer| serde_json::from_str(&answer).ok()),
+        answer_retracted: row.get("answer_retracted")?,
         time: row.get("time")?,
     })
 }

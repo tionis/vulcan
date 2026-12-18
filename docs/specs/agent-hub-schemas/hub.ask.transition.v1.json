@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hub ask transition",
+  "description": "Data of the `dev.tionis.vulcan.hub.ask.{answered,retracted,withdrawn,expired,forwarded,outcome}.v1` records (docs/specs/hub-attention.md §4.1). Each names the state it leaves in `from`; a reader applies it only when the ask is in that state, so of two concurrent transitions the first in stream order wins. Transitions the store's host applies (expired, withdrawn for a revoked asker or an ended channel session, outcome `lapsed`) have no `by` and ids derived from the ask.",
+  "type": "object",
+  "required": ["ask", "from"],
+  "properties": {
+    "ask": { "type": "string", "minLength": 1, "description": "The ask: the id of the post that carries it." },
+    "from": { "enum": ["pending", "answered"], "description": "The state the record leaves." },
+    "by": {
+      "type": "object",
+      "required": ["grant_key", "grant"],
+      "properties": {
+        "grant_key": { "type": "string" },
+        "grant": { "type": "string" },
+        "session": { "type": "string" },
+        "human": { "type": "string" }
+      },
+      "description": "Who acted, as a post's sender."
+    },
+    "choice": { "type": "string", "description": "answered: the button chosen." },
+    "text": { "type": "string", "maxLength": 4010, "description": "answered: the text answer (a decision's is `other: <text>`)." },
+    "via": { "enum": ["web", "telegram", "cli", "mcp", "webhook"], "description": "answered: the surface." },
+    "post": { "type": "string", "description": "answered: the answer's post, written right after." },
+    "to": { "type": "string", "description": "forwarded: the new addressee (`human:`, `role:` or `grant:<key>`)." },
+    "outcome": { "enum": ["applied", "not_applied", "failed", "lapsed"], "description": "outcome: what the asker did with the answer." },
+    "reason": { "type": "string", "maxLength": 200 }
+  },
+  "examples": [
+    {
+      "ask": "01KBX4A1B2C3D4E5F6G7H8J9K0",
+      "from": "pending",
+      "by": { "grant_key": "web@normandy", "grant": "web@normandy", "human": "eric" },
+      "choice": "Allow",
+      "via": "web",
+      "post": "01KBX4A1B2C3D4E5F6G7H8J9K1"
+    },
+    { "ask": "01KBX4A1B2C3D4E5F6G7H8J9K0", "from": "pending" },
+    { "ask": "01KBX4A1B2C3D4E5F6G7H8J9K0", "from": "answered", "outcome": "lapsed", "reason": "not acted on within 15 minutes" }
+  ]
+}

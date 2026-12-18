@@ -286,6 +286,74 @@ impl RemoteHub {
         )
     }
 
+    /// What the remote hub supports; `None` from one that predates
+    /// `GET capabilities` (and so has no asks).
+    pub fn capabilities(&self) -> Result<Option<super::HubCapabilities>, HubError> {
+        match self.get("capabilities", &[], None) {
+            Ok(capabilities) => Ok(Some(capabilities)),
+            Err(HubError::NotFound(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Asks something of a person, role or grant.
+    pub fn ask(
+        &self,
+        session: Option<&str>,
+        request: &super::AskRequest,
+    ) -> Result<super::AskOutcome, HubError> {
+        let body =
+            serde_json::to_value(request).map_err(|error| HubError::Internal(error.to_string()))?;
+        self.send("POST", "ask", &[], session, Body::Json(body))
+    }
+
+    /// Asks waiting for the caller (`mine = false`) or the caller's own.
+    pub fn asks(&self, session: Option<&str>, mine: bool) -> Result<super::AskList, HubError> {
+        let filter = if mine { "mine" } else { "needs_me" };
+        self.get("asks", &[("filter", filter.to_string())], session)
+    }
+
+    /// One ask.
+    pub fn ask_detail(&self, session: Option<&str>, id: &str) -> Result<super::AskView, HubError> {
+        self.get(&format!("asks/{}", escape(id)), &[], session)
+    }
+
+    /// Answers an ask.
+    pub fn answer_ask(
+        &self,
+        session: Option<&str>,
+        id: &str,
+        answer: &super::AnswerInput,
+    ) -> Result<super::AskOutcome, HubError> {
+        let body =
+            serde_json::to_value(answer).map_err(|error| HubError::Internal(error.to_string()))?;
+        self.send(
+            "POST",
+            &format!("asks/{}/answer", escape(id)),
+            &[],
+            session,
+            Body::Json(body),
+        )
+    }
+
+    /// `retract`, `withdraw`, `forward` or `outcome` on an ask; `body` holds
+    /// `reason`, `to` or `outcome`.
+    pub fn ask_action(
+        &self,
+        session: Option<&str>,
+        id: &str,
+        action: &str,
+        body: Value,
+    ) -> Result<Value, HubError> {
+        self.send(
+            "POST",
+            &format!("asks/{}/{action}", escape(id)),
+            &[],
+            session,
+            Body::Json(body),
+        )
+    }
+
     /// What `request` would do, without posting.
     pub fn check_post(
         &self,
@@ -468,6 +536,10 @@ impl RemoteHub {
             "this build cannot reach a remote hub".to_string(),
         ))
     }
+}
+
+fn escape(segment: &str) -> String {
+    url::form_urlencoded::byte_serialize(segment.as_bytes()).collect()
 }
 
 /// The bearer token in `variable`.

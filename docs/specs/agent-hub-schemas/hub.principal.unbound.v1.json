@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hub principal unbound",
+  "description": "Data of a `dev.tionis.vulcan.hub.principal.unbound.v1` record (docs/specs/hub-attention.md §3.1): the grant is its own principal again. Written by `vulcan mcp connections unbind`.",
+  "type": "object",
+  "required": ["grant_key"],
+  "properties": {
+    "grant_key": { "type": "string", "minLength": 1 },
+    "by": { "type": "string" }
+  },
+  "examples": [
+    { "grant_key": "01KBX4A1B2C3D4E5F6G7H8J9K0", "by": "cli@normandy" }
+  ]
+}

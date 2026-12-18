@@ -6381,18 +6381,96 @@ pub enum HubCommand {
         #[command(flatten)]
         target: HubRemoteArgs,
     },
-    #[command(about = "Answer a question with one of the choices it offers, as a person")]
+    #[command(
+        about = "Answer an ask: `<ask> <answer>`, a button label or a text (or `<thread> <post> <choice>` as before)"
+    )]
     Answer {
         #[command(flatten)]
         actor: HubActorArgs,
         #[command(flatten)]
         target: HubRemoteArgs,
-        #[arg(help = "The question's thread")]
-        thread: String,
-        #[arg(help = "The question's post id")]
-        post: String,
-        #[arg(help = "The choice, as the question offers it")]
-        choice: String,
+        #[arg(
+            long,
+            conflicts_with = "retract",
+            help = "Answer with this text (a question's answer, or `other:` for a decision)"
+        )]
+        text: Option<String>,
+        #[arg(long, help = "Take your answer back (within 5 seconds)")]
+        retract: bool,
+        #[arg(
+            required = true,
+            num_args = 1..=3,
+            value_name = "ASK [ANSWER]",
+            help = "The ask's id and the answer; or the legacy thread, post and choice"
+        )]
+        args: Vec<String>,
+    },
+    #[command(about = "Ask a person, role or grant something and wait for the answer")]
+    Ask {
+        #[command(flatten)]
+        actor: HubActorArgs,
+        #[command(flatten)]
+        target: HubRemoteArgs,
+        #[arg(help = "`human:<name>`, `@<role>` or `grant:<name>`")]
+        to: String,
+        #[arg(long = "type", value_name = "TYPE", value_parser = ["permission", "decision", "question", "review", "ack"], help = "What kind of answer you need")]
+        kind: String,
+        #[arg(long, help = "One line: what you need")]
+        title: String,
+        #[arg(
+            long = "choice",
+            value_name = "LABEL",
+            help = "A decision's choice (repeatable, 2–4)"
+        )]
+        choices: Vec<String>,
+        #[arg(long, help = "A permission ask's action")]
+        action: Option<String>,
+        #[arg(
+            long = "scope-target",
+            requires = "action",
+            help = "What the action applies to"
+        )]
+        scope_target: Option<String>,
+        #[arg(long, requires = "action", help = "What the action costs")]
+        cost: Option<String>,
+        #[arg(
+            long,
+            value_name = "TIME|DURATION",
+            help = "RFC 3339 time or a duration such as 2h (default 7 days, at most 30)"
+        )]
+        deadline: Option<String>,
+        #[arg(long, help = "Another address woken when the ask settles")]
+        notify: Option<String>,
+        #[arg(long, help = "Ask in this thread instead of starting a direct one")]
+        thread: Option<String>,
+        #[arg(long, value_parser = ["normal", "high", "urgent"], help = "Urgency")]
+        priority: Option<String>,
+        #[arg(
+            long,
+            help = "Repeating an ask with the same key and arguments returns the first ask"
+        )]
+        idempotency_key: Option<String>,
+        #[arg(
+            long,
+            conflicts_with = "body",
+            help = "Read the body from this file (`-` for standard input)"
+        )]
+        file: Option<PathBuf>,
+        #[arg(help = "Markdown body (default: the title)")]
+        body: Option<String>,
+    },
+    #[command(
+        about = "List asks waiting for you, or your own; show, withdraw, forward or close one"
+    )]
+    Asks {
+        #[command(flatten)]
+        actor: HubActorArgs,
+        #[command(flatten)]
+        target: HubRemoteArgs,
+        #[arg(long, help = "List your own asks instead of those waiting for you")]
+        mine: bool,
+        #[command(subcommand)]
+        action: Option<HubAskAction>,
     },
     #[command(about = "List what you may post to: roles, topics and people")]
     Addresses {
@@ -6657,6 +6735,38 @@ pub enum HubCommand {
 
 /// Where a hub command goes: this device's hub, or with `--remote` (or
 /// `[hub.remote]` in `config.local.toml`) a hub on a Vulcan MCP listener.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum HubAskAction {
+    #[command(about = "Show one ask")]
+    Show {
+        #[arg(help = "The ask's id")]
+        ask: String,
+    },
+    #[command(about = "Withdraw your pending ask (or record that you did not act on its answer)")]
+    Withdraw {
+        #[arg(help = "The ask's id")]
+        ask: String,
+        #[arg(long, help = "Why")]
+        reason: Option<String>,
+    },
+    #[command(about = "Forward an ask addressed to you to another address")]
+    Forward {
+        #[arg(help = "The ask's id")]
+        ask: String,
+        #[arg(help = "The new addressee")]
+        to: String,
+    },
+    #[command(about = "Record what you did with the answer to your ask")]
+    Outcome {
+        #[arg(help = "The ask's id")]
+        ask: String,
+        #[arg(value_parser = ["applied", "not_applied", "failed"], help = "What became of it")]
+        outcome: String,
+        #[arg(long, help = "Why")]
+        reason: Option<String>,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Args)]
 pub struct HubRemoteArgs {
     #[arg(
@@ -7227,6 +7337,27 @@ pub enum McpConnectionsCommand {
         #[arg(long, conflicts_with = "name", help = "Remove the connection's name")]
         clear: bool,
         #[arg(long, help = "Validate and report without renaming the connection")]
+        dry_run: bool,
+    },
+    #[command(
+        about = "Let a connection act as an earlier one in the agent hub",
+        long_about = "Bind a connection to the principal of an earlier connection of the same wiki, so it answers that connection's asks and reads its direct threads (a client that registered again, a device renamed). The earlier connection must be revoked, or revoked by this command with --revoke-old. Recorded in the vault's hub as `principal.bound`; `unbind` reverses it."
+    )]
+    Rebind {
+        #[arg(help = "Stable ID of the connection that takes over")]
+        id: String,
+        #[arg(long, help = "Stable ID of the earlier connection (or `grant:<id>`)")]
+        to: String,
+        #[arg(long, help = "Revoke the earlier connection in the same step")]
+        revoke_old: bool,
+        #[arg(long, help = "Validate and report without changing anything")]
+        dry_run: bool,
+    },
+    #[command(about = "Make a rebound connection its own principal in the agent hub again")]
+    Unbind {
+        #[arg(help = "Stable connection grant ID")]
+        id: String,
+        #[arg(long, help = "Validate and report without changing anything")]
         dry_run: bool,
     },
 }

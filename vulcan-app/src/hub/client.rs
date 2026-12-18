@@ -2,10 +2,14 @@
 //! local MCP server use [`HubClient`] so that `[hub.remote]` (or
 //! `--remote`) changes where a call goes and nothing else.
 
+use serde_json::{json, Value};
+
+use super::address::Address;
 use super::{
-    AddressView, BlobDescriptor, Hub, HubCaller, HubError, HubSummary, InboxPage, InboxThreads,
-    PostOutcome, PostPlan, PostRequest, RemoteHub, RoleView, SubscribeRequest, SubscriptionList,
-    ThreadList, ThreadPage, ThreadStateFilter, ThreadTail, TopicView,
+    AddressView, AnswerInput, AskFilter, AskList, AskOutcome, AskRequest, AskView, BlobDescriptor,
+    Hub, HubCaller, HubError, HubSummary, InboxPage, InboxThreads, PostOutcome, PostPlan,
+    PostRequest, RemoteHub, RoleView, SubscribeRequest, SubscriptionList, ThreadList, ThreadPage,
+    ThreadStateFilter, ThreadTail, TopicView,
 };
 
 /// A hub and who calls it.
@@ -21,6 +25,109 @@ pub enum HubClient {
 }
 
 impl HubClient {
+    /// Asks something of a person, role or grant.
+    pub fn ask(&self, request: &AskRequest) -> Result<AskOutcome, HubError> {
+        match self {
+            Self::Local { hub, caller } => hub.ask(caller, request, jiff::Timestamp::now()),
+            Self::Remote { hub, session } => hub.ask(session.as_deref(), request),
+        }
+    }
+
+    /// Asks waiting for the caller, or (`mine`) the caller's own.
+    pub fn asks(&self, mine: bool) -> Result<AskList, HubError> {
+        match self {
+            Self::Local { hub, caller } => hub.asks(
+                caller,
+                if mine {
+                    AskFilter::Mine
+                } else {
+                    AskFilter::NeedsMe
+                },
+                jiff::Timestamp::now(),
+            ),
+            Self::Remote { hub, session } => hub.asks(session.as_deref(), mine),
+        }
+    }
+
+    pub fn ask_detail(&self, id: &str) -> Result<AskView, HubError> {
+        match self {
+            Self::Local { hub, caller } => hub.ask_detail(caller, id, jiff::Timestamp::now()),
+            Self::Remote { hub, session } => hub.ask_detail(session.as_deref(), id),
+        }
+    }
+
+    pub fn answer_ask(&self, id: &str, answer: &AnswerInput) -> Result<AskOutcome, HubError> {
+        match self {
+            Self::Local { hub, caller } => {
+                hub.answer_ask(caller, id, answer, jiff::Timestamp::now())
+            }
+            Self::Remote { hub, session } => hub.answer_ask(session.as_deref(), id, answer),
+        }
+    }
+
+    /// Takes the caller's answer back within its 5 seconds.
+    pub fn retract_answer(&self, id: &str) -> Result<AskView, HubError> {
+        match self {
+            Self::Local { hub, caller } => hub.retract_answer(caller, id, jiff::Timestamp::now()),
+            Self::Remote { hub, session } => {
+                ask_of(hub.ask_action(session.as_deref(), id, "retract", json!({}))?)
+            }
+        }
+    }
+
+    /// Withdraws the caller's ask (or records `not_applied` on an answered
+    /// one).
+    pub fn withdraw_ask(&self, id: &str, reason: Option<&str>) -> Result<AskView, HubError> {
+        match self {
+            Self::Local { hub, caller } => {
+                hub.withdraw_ask(caller, id, reason, jiff::Timestamp::now())
+            }
+            Self::Remote { hub, session } => ask_of(hub.ask_action(
+                session.as_deref(),
+                id,
+                "withdraw",
+                json!({ "reason": reason }),
+            )?),
+        }
+    }
+
+    /// Records what the caller did with an answer.
+    pub fn record_outcome(
+        &self,
+        id: &str,
+        outcome: &str,
+        reason: Option<&str>,
+    ) -> Result<AskView, HubError> {
+        match self {
+            Self::Local { hub, caller } => {
+                hub.record_outcome(caller, id, outcome, reason, jiff::Timestamp::now())
+            }
+            Self::Remote { hub, session } => ask_of(hub.ask_action(
+                session.as_deref(),
+                id,
+                "outcome",
+                json!({ "outcome": outcome, "reason": reason }),
+            )?),
+        }
+    }
+
+    /// Forwards an ask to another address.
+    pub fn forward_ask(&self, id: &str, to: &Address) -> Result<AskOutcome, HubError> {
+        match self {
+            Self::Local { hub, caller } => hub.forward_ask(caller, id, to, jiff::Timestamp::now()),
+            Self::Remote { hub, session } => {
+                let value = hub.ask_action(
+                    session.as_deref(),
+                    id,
+                    "forward",
+                    json!({ "to": to.to_string() }),
+                )?;
+                serde_json::from_value(value)
+                    .map_err(|error| HubError::Internal(format!("remote hub: {error}")))
+            }
+        }
+    }
+
     /// Whether calls go to a remote hub.
     #[must_use]
     pub fn is_remote(&self) -> bool {
@@ -193,4 +300,10 @@ impl HubClient {
             }
         }
     }
+}
+
+/// The ask of an API answer `{"ask": …}`.
+fn ask_of(mut value: Value) -> Result<AskView, HubError> {
+    serde_json::from_value(value["ask"].take())
+        .map_err(|error| HubError::Internal(format!("remote hub: {error}")))
 }

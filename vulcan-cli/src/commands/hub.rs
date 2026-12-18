@@ -209,7 +209,9 @@ pub(crate) fn handle_hub_command(
             Ok(())
         }
         HubCommand::Post { .. } => run_post(cli, paths, &config, command),
-        HubCommand::Answer { .. } => run_answer(cli, paths, &config, command),
+        HubCommand::Answer { .. } | HubCommand::Ask { .. } | HubCommand::Asks { .. } => {
+            crate::commands::hub_asks::run(cli, paths, &config, command)
+        }
         HubCommand::Scheduled { .. } => run_scheduled(cli, paths, &config, command),
         HubCommand::Thread {
             actor,
@@ -412,35 +414,6 @@ fn run_subscribe(
     Ok(())
 }
 
-/// `vulcan hub answer`.
-fn run_answer(
-    cli: &Cli,
-    paths: &VaultPaths,
-    config: &vulcan_core::HubConfig,
-    command: &HubCommand,
-) -> Result<(), CliError> {
-    let HubCommand::Answer {
-        actor,
-        target,
-        thread,
-        post,
-        choice,
-    } = command
-    else {
-        unreachable!("run_answer serves `hub answer`")
-    };
-    let client = hub_client(cli, paths, config, actor, target)?;
-    let outcome = client.answer(thread, post, choice).map_err(hub_error)?;
-    if cli.output == OutputFormat::Json {
-        return print_json(&outcome);
-    }
-    println!(
-        "{} in “{}” ({})",
-        outcome.post.body, outcome.thread.title, outcome.post.id
-    );
-    Ok(())
-}
-
 /// `vulcan hub post`.
 fn run_post(
     cli: &Cli,
@@ -512,9 +485,9 @@ fn run_post(
         refs: refs.clone(),
         attachments,
         choices: choices.clone(),
-        answer: None,
         idempotency_key: idempotency_key.clone(),
         not_before: not_before.clone(),
+        ..PostRequest::default()
     };
     if *dry_run {
         let plan = client.check_post(&request).map_err(hub_error)?;
@@ -723,7 +696,7 @@ pub(crate) fn caller(
     })
 }
 
-fn read_body(file: &Path) -> Result<String, CliError> {
+pub(crate) fn read_body(file: &Path) -> Result<String, CliError> {
     if file == Path::new("-") {
         let mut body = String::new();
         std::io::stdin()
@@ -736,7 +709,7 @@ fn read_body(file: &Path) -> Result<String, CliError> {
     }
 }
 
-fn parse_priority(priority: &str) -> Priority {
+pub(crate) fn parse_priority(priority: &str) -> Priority {
     match priority {
         "low" => Priority::Low,
         "high" => Priority::High,

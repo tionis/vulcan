@@ -6,7 +6,7 @@
 //! inbox).
 
 use rusqlite::types::Value as SqlValue;
-use rusqlite::{params, params_from_iter, Connection};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -49,9 +49,12 @@ impl Hub {
     ) -> Result<FeedPage, HubError> {
         Self::require_read(caller)?;
         let connection = self.connection(now)?;
+        // Reading the feed is the channel shim's lease on its asks.
+        Self::note_lease(&connection, caller, now)?;
         let tail = self.store.bounds()?.next.saturating_sub(1);
         let limit = limit.clamp(1, MAX_PAGE);
-        let (filter, mut values) = self.inbox_filter(caller, after);
+        let hold = super::asks::answer_hold(&connection, now)?;
+        let (filter, mut values) = self.inbox_filter(caller, after, hold);
         values.push(SqlValue::Integer(
             i64::try_from(limit + 1).unwrap_or(i64::MAX),
         ));
@@ -62,7 +65,7 @@ impl Hub {
                  WHERE {filter} ORDER BY p.seq LIMIT ?"
             ))
             .map_err(sql)?;
-        let posts = statement
+        let mut posts = statement
             .query_map(params_from_iter(values.iter()), |row| {
                 Ok(InboxItem {
                     post: post_from_row(row)?.into(),
@@ -74,29 +77,16 @@ impl Hub {
             .map_err(sql)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(sql)?;
+        self.present_items(&connection, caller, &mut posts, now)?;
         let streak = self.config.limits.agent_only_streak;
-        // (position, event, held back by loop protection)
-        let mut candidates: Vec<(u64, FeedEvent, bool)> = Vec::new();
-        for item in posts {
-            let held = streak > 0
-                && agent_streak(&connection, &item.post.thread, item.post.position)?
-                    > u64::from(streak);
-            let position = item.post.position;
-            let for_you = item.topic.is_none()
-                || posted_before(&connection, caller, &item.post.thread, position)?;
-            let mut data = serde_json::to_value(&item)
-                .map_err(|error| HubError::Internal(error.to_string()))?;
-            data["for_you"] = Value::Bool(for_you);
-            candidates.push((
-                position,
-                FeedEvent {
-                    position,
-                    kind: "post.created".to_string(),
-                    data,
-                },
-                held,
-            ));
-        }
+        let wakes = if caller.human.is_none() {
+            Some(Self::agent_wakes(&connection, caller)?)
+        } else {
+            None
+        };
+        // (position, event, held back by loop protection or not a wake)
+        let mut candidates =
+            Self::post_candidates(&connection, caller, posts, wakes.as_ref(), streak)?;
         for event in Self::inbox_events(&connection, caller, after, Some(limit + 1))? {
             let position = event.position;
             let data = serde_json::to_value(&event)
@@ -106,6 +96,25 @@ impl Hub {
                 FeedEvent {
                     position,
                     kind: "subscription.matched".to_string(),
+                    data,
+                },
+                // Changes to subscribed paths no longer wake agents (§5.4);
+                // they stay in the inbox.
+                wakes.is_some(),
+            ));
+        }
+        for ask in self.settled_asks(&connection, caller, after, now)? {
+            let position = ask.state_position;
+            if hold.is_some_and(|hold| position >= hold) {
+                continue;
+            }
+            let data = serde_json::to_value(&ask)
+                .map_err(|error| HubError::Internal(error.to_string()))?;
+            candidates.push((
+                position,
+                FeedEvent {
+                    position,
+                    kind: "ask.settled".to_string(),
                     data,
                 },
                 false,
@@ -127,6 +136,82 @@ impl Hub {
             tail,
             has_more,
         })
+    }
+}
+
+/// What wakes an agent (§5.4): an ask to it, its grant or a role it holds;
+/// a post addressed to it (a direct thread); a post in a thread it started.
+struct AgentWakes {
+    keys: Vec<String>,
+}
+
+impl AgentWakes {
+    fn wakes(&self, connection: &Connection, item: &InboxItem) -> Result<bool, HubError> {
+        if let Some(ask) = &item.post.ask {
+            if ask.state == "pending" && ask.answerable {
+                return Ok(true);
+            }
+        }
+        if item.topic.is_none() {
+            return Ok(true);
+        }
+        let first: Option<String> = connection
+            .query_row(
+                "SELECT sender_key FROM posts WHERE thread = ?1 AND sender_human IS NULL
+                 ORDER BY seq LIMIT 1",
+                [&item.post.thread],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql)?;
+        Ok(first.is_some_and(|key| self.keys.contains(&key)))
+    }
+}
+
+impl Hub {
+    /// Feed candidates for posts: (position, event, skipped), skipped when
+    /// loop protection holds the post back or it does not wake the agent.
+    fn post_candidates(
+        connection: &Connection,
+        caller: &HubCaller,
+        posts: Vec<InboxItem>,
+        wakes: Option<&AgentWakes>,
+        streak: u32,
+    ) -> Result<Vec<(u64, FeedEvent, bool)>, HubError> {
+        let mut candidates = Vec::new();
+        for item in posts {
+            let narrowed = match wakes {
+                Some(wakes) => !wakes.wakes(connection, &item)?,
+                None => false,
+            };
+            let skipped = narrowed
+                || (streak > 0
+                    && agent_streak(connection, &item.post.thread, item.post.position)?
+                        > u64::from(streak));
+            let position = item.post.position;
+            let for_you = item.topic.is_none()
+                || posted_before(connection, caller, &item.post.thread, position)?;
+            let mut data = serde_json::to_value(&item)
+                .map_err(|error| HubError::Internal(error.to_string()))?;
+            data["for_you"] = Value::Bool(for_you);
+            candidates.push((
+                position,
+                FeedEvent {
+                    position,
+                    kind: "post.created".to_string(),
+                    data,
+                },
+                skipped,
+            ));
+        }
+        Ok(candidates)
+    }
+
+    fn agent_wakes(connection: &Connection, caller: &HubCaller) -> Result<AgentWakes, HubError> {
+        let principal = super::asks::caller_principal(connection, caller)?;
+        let mut keys = super::asks::principal_keys(connection, &principal)?;
+        keys.push(caller.grant_key.clone());
+        Ok(AgentWakes { keys })
     }
 }
 

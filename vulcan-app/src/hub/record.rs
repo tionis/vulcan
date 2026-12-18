@@ -26,10 +26,28 @@ pub const TYPE_STREAM_STARTED: &str = "dev.tionis.vulcan.hub.stream.started.v1";
 /// The stream's format: the oldest reader that may serve it
 /// (`docs/specs/hub-attention.md` §9.1).
 pub const TYPE_HUB_FORMAT: &str = "dev.tionis.vulcan.hub.format.v1";
+/// A grant bound to another principal by an operator
+/// (`docs/specs/hub-attention.md` §3.1).
+pub const TYPE_PRINCIPAL_BOUND: &str = "dev.tionis.vulcan.hub.principal.bound.v1";
+pub const TYPE_PRINCIPAL_UNBOUND: &str = "dev.tionis.vulcan.hub.principal.unbound.v1";
+/// Ask transitions (`docs/specs/hub-attention.md` §4.1). Each names the state
+/// it leaves; the fold applies it only when the ask is in that state.
+pub const TYPE_ASK_ANSWERED: &str = "dev.tionis.vulcan.hub.ask.answered.v1";
+pub const TYPE_ASK_RETRACTED: &str = "dev.tionis.vulcan.hub.ask.retracted.v1";
+pub const TYPE_ASK_WITHDRAWN: &str = "dev.tionis.vulcan.hub.ask.withdrawn.v1";
+pub const TYPE_ASK_EXPIRED: &str = "dev.tionis.vulcan.hub.ask.expired.v1";
+pub const TYPE_ASK_FORWARDED: &str = "dev.tionis.vulcan.hub.ask.forwarded.v1";
+pub const TYPE_ASK_OUTCOME: &str = "dev.tionis.vulcan.hub.ask.outcome.v1";
+/// The migration's ask for a post written before asks (§9.2).
+pub const TYPE_ASK_ATTACHED: &str = "dev.tionis.vulcan.hub.ask.attached.v1";
 /// The hub stream format this version writes and reads. A stream whose
 /// `hub.format` record names a higher `min_reader` is refused, not served
 /// with records skipped.
-pub const HUB_FORMAT: u32 = 1;
+pub const HUB_FORMAT: u32 = 2;
+/// The format a stream must announce as its `min_reader` before asks or
+/// principal bindings are written to it: a reader of format 1 would show
+/// asks as plain posts and skip their transitions.
+pub const ASKS_FORMAT: u32 = 2;
 
 /// One stored record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -123,6 +141,19 @@ impl HubRecord {
             TYPE_HUB_FORMAT => HubEvent::Format(
                 serde_json::from_value(self.data.clone()).map_err(|_| parse("format"))?,
             ),
+            TYPE_PRINCIPAL_BOUND => HubEvent::PrincipalBound(
+                serde_json::from_value(self.data.clone()).map_err(|_| parse("principal"))?,
+            ),
+            TYPE_PRINCIPAL_UNBOUND => HubEvent::PrincipalUnbound(
+                serde_json::from_value(self.data.clone()).map_err(|_| parse("principal"))?,
+            ),
+            TYPE_ASK_ANSWERED | TYPE_ASK_RETRACTED | TYPE_ASK_WITHDRAWN | TYPE_ASK_EXPIRED
+            | TYPE_ASK_FORWARDED | TYPE_ASK_OUTCOME => HubEvent::AskTransition(
+                serde_json::from_value(self.data.clone()).map_err(|_| parse("ask transition"))?,
+            ),
+            TYPE_ASK_ATTACHED => HubEvent::AskAttached(
+                serde_json::from_value(self.data.clone()).map_err(|_| parse("attached ask"))?,
+            ),
             _ => return Ok(None),
         }))
     }
@@ -148,6 +179,41 @@ pub enum HubEvent {
     PostScheduled(ScheduledPostData),
     PostCancelled(CancelledPostData),
     Format(HubFormatData),
+    PrincipalBound(PrincipalBoundData),
+    PrincipalUnbound(PrincipalUnboundData),
+    AskTransition(super::asks::AskTransitionData),
+    AskAttached(super::asks::AskAttachedData),
+}
+
+/// Whether a record needs readers of [`ASKS_FORMAT`]: asks, their
+/// transitions and answers, and principal bindings.
+#[must_use]
+pub fn needs_asks_format(record: &HubRecord) -> bool {
+    record.kind.starts_with("dev.tionis.vulcan.hub.ask.")
+        || record.kind.starts_with("dev.tionis.vulcan.hub.principal.")
+        || (record.kind == TYPE_POST_CREATED
+            && (record.data.get("ask").is_some() || record.data.get("ask_answer").is_some()))
+}
+
+/// Data of a [`TYPE_PRINCIPAL_BOUND`] record: from now on the grant acts as
+/// `principal` (`grant:<key>`, another grant's implicit principal) for asks,
+/// visibility and ownership.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrincipalBoundData {
+    pub grant_key: String,
+    pub principal: String,
+    /// Who bound it: always an operator on the device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+/// Data of a [`TYPE_PRINCIPAL_UNBOUND`] record: the grant is its own
+/// implicit principal again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrincipalUnboundData {
+    pub grant_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
 
 /// Data of a [`TYPE_HUB_FORMAT`] record: the stream's format and the
@@ -164,12 +230,14 @@ pub struct HubFormatData {
 }
 
 impl HubFormatData {
-    /// The record this version writes.
+    /// The record this version writes, asking readers of at least
+    /// `min_reader`: 1 until the stream holds asks, which need
+    /// [`ASKS_FORMAT`].
     #[must_use]
-    pub fn current() -> Self {
+    pub fn current(min_reader: u32) -> Self {
         Self {
             format: HUB_FORMAT,
-            min_reader: HUB_FORMAT,
+            min_reader: min_reader.clamp(1, HUB_FORMAT),
             writer: env!("CARGO_PKG_VERSION").to_string(),
         }
     }
@@ -270,9 +338,17 @@ pub struct PostData {
     /// Answers a question offers as buttons (at most four).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<String>,
-    /// The choice this post answers with, when it is a tap on one.
+    /// The choice this post answers with, when it is a tap on one
+    /// (before asks; such posts still render).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<ChoiceAnswer>,
+    /// The ask this post carries (`docs/specs/hub-attention.md` §4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<super::asks::AskSpec>,
+    /// The answer this post records: written with the `ask.answered`
+    /// record it names, and only shown when that record applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_answer: Option<super::asks::AskAnswerRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
     /// Digest of the arguments an idempotency key was used with.

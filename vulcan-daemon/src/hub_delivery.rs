@@ -104,13 +104,15 @@ pub fn hub_webhooks(sinks: &[DaemonWebhookNotificationConfig]) -> bool {
 }
 
 /// Whether the delivery worker has work: a webhook that delivers the hub,
-/// or a registered vault whose hub takes agent webhooks.
+/// or a registered vault whose hub this device hosts, whose ask deadlines
+/// and other timed transitions it applies (`docs/specs/hub-attention.md`
+/// §4.1 rule 4).
 #[must_use]
 pub fn hub_delivery_needed(config: &crate::registry::DaemonConfig) -> bool {
     hub_webhooks(&config.notifications.webhooks)
         || config.vaults.iter().any(|vault| {
             let hub = load_vault_config(&VaultPaths::new(&vault.path)).config.hub;
-            hub.enabled && (!hub.webhooks.allowed_hosts.is_empty() || hub.reminders.enabled)
+            hub.enabled && hub.remote.is_none()
         })
 }
 
@@ -200,6 +202,7 @@ pub fn run_hub_delivery(
                 if due {
                     reminders_checked.insert(vault.id.to_string(), Instant::now());
                     post_reminders(vault);
+                    apply_due_asks(vault, state_root);
                 }
             }
         }
@@ -261,6 +264,42 @@ fn deliver_vault(
     // Past what loop protection held back as well.
     state.positions.insert(key.to_string(), page.next);
     Ok(())
+}
+
+/// Applies what came due in `vault`'s hub when this device hosts its store:
+/// ask deadlines, lapsed Allows, ended channel sessions and asks of revoked
+/// askers. Hub calls on the device apply them too; the daemon makes them
+/// happen while nobody calls.
+fn apply_due_asks(vault: &WikiRegistration, state_root: &Path) {
+    let paths = VaultPaths::new(&vault.path);
+    let config = load_vault_config(&paths).config.hub;
+    if !config.enabled || config.remote.is_some() {
+        return;
+    }
+    let Ok(hub) = Hub::open(&paths, &config) else {
+        return;
+    };
+    let now = jiff::Timestamp::now();
+    // Connections revoked anywhere (the web app, declarative apply, token
+    // checks): the hub withdraws their pending asks.
+    let store = crate::mcp_state::McpAuthorizationStore::at(state_root);
+    if let Ok(grants) = store.list_grants(None) {
+        for grant in grants
+            .iter()
+            .filter(|grant| grant.wiki_id == vault.id && grant.revoked_at.is_some())
+        {
+            let key = grant.id.to_string();
+            if hub.grant_known_active(&key, now).unwrap_or(false) {
+                let _ = hub.note_grant_revoked(&key, now);
+            }
+        }
+    }
+    if let Err(error) = hub.apply_due(now) {
+        eprintln!(
+            "level=warning event=hub_timers_failed vault={} reason={error}",
+            vault.id
+        );
+    }
 }
 
 /// Posts the due reminders of `vault`'s tasks for agents.

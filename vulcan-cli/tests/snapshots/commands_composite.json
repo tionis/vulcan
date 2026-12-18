@@ -16100,7 +16100,7 @@
             "subcommands": []
           },
           {
-            "about": "Answer a question with one of the choices it offers, as a person",
+            "about": "Answer an ask: `<ask> <answer>`, a button label or a text (or `<thread> <post> <choice>` as before)",
             "name": "answer",
             "options": [
               {
@@ -16173,40 +16173,494 @@
                 ]
               },
               {
-                "help": "The question's thread",
-                "id": "thread",
+                "help": "Answer with this text (a question's answer, or `other:` for a decision)",
+                "id": "text",
+                "long": "text",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "TEXT"
+                ]
+              },
+              {
+                "help": "Take your answer back (within 5 seconds)",
+                "id": "retract",
+                "long": "retract",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "RETRACT"
+                ]
+              },
+              {
+                "help": "The ask's id and the answer; or the legacy thread, post and choice",
+                "id": "args",
                 "long": null,
                 "possible_values": [],
                 "required": true,
+                "short": null,
+                "value_names": [
+                  "ASK [ANSWER]"
+                ]
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "about": "Ask a person, role or grant something and wait for the answer",
+            "name": "ask",
+            "options": [
+              {
+                "help": "Act as this person, declared in `[hub.humans]`, instead of as `cli@<device>`",
+                "id": "as_human",
+                "long": "as-human",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "Act as this session of `cli@<device>`",
+                "id": "session",
+                "long": "session",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "LABEL"
+                ]
+              },
+              {
+                "help": "Use the hub on a Vulcan MCP listener: its endpoint URL (HTTPS, or HTTP to loopback). The listener stamps the sender from the token. Default: [hub.remote] in config.local.toml",
+                "id": "remote",
+                "long": "remote",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "URL"
+                ]
+              },
+              {
+                "help": "Environment variable holding the bearer token for --remote",
+                "id": "token_env",
+                "long": "token-env",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "VAR"
+                ]
+              },
+              {
+                "help": "Vault on a named --remote",
+                "id": "remote_vault",
+                "long": "remote-vault",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "Use this device's hub even when [hub.remote] is set",
+                "id": "local",
+                "long": "local",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "LOCAL"
+                ]
+              },
+              {
+                "help": "`human:<name>`, `@<role>` or `grant:<name>`",
+                "id": "to",
+                "long": null,
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "TO"
+                ]
+              },
+              {
+                "help": "What kind of answer you need",
+                "id": "kind",
+                "long": "type",
+                "possible_values": [
+                  "permission",
+                  "decision",
+                  "question",
+                  "review",
+                  "ack"
+                ],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "TYPE"
+                ]
+              },
+              {
+                "help": "One line: what you need",
+                "id": "title",
+                "long": "title",
+                "possible_values": [],
+                "required": true,
+                "short": null,
+                "value_names": [
+                  "TITLE"
+                ]
+              },
+              {
+                "help": "A decision's choice (repeatable, 2–4)",
+                "id": "choices",
+                "long": "choice",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "LABEL"
+                ]
+              },
+              {
+                "help": "A permission ask's action",
+                "id": "action",
+                "long": "action",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "ACTION"
+                ]
+              },
+              {
+                "help": "What the action applies to",
+                "id": "scope_target",
+                "long": "scope-target",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "SCOPE_TARGET"
+                ]
+              },
+              {
+                "help": "What the action costs",
+                "id": "cost",
+                "long": "cost",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "COST"
+                ]
+              },
+              {
+                "help": "RFC 3339 time or a duration such as 2h (default 7 days, at most 30)",
+                "id": "deadline",
+                "long": "deadline",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "TIME|DURATION"
+                ]
+              },
+              {
+                "help": "Another address woken when the ask settles",
+                "id": "notify",
+                "long": "notify",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NOTIFY"
+                ]
+              },
+              {
+                "help": "Ask in this thread instead of starting a direct one",
+                "id": "thread",
+                "long": "thread",
+                "possible_values": [],
+                "required": false,
                 "short": null,
                 "value_names": [
                   "THREAD"
                 ]
               },
               {
-                "help": "The question's post id",
-                "id": "post",
-                "long": null,
-                "possible_values": [],
-                "required": true,
+                "help": "Urgency",
+                "id": "priority",
+                "long": "priority",
+                "possible_values": [
+                  "normal",
+                  "high",
+                  "urgent"
+                ],
+                "required": false,
                 "short": null,
                 "value_names": [
-                  "POST"
+                  "PRIORITY"
                 ]
               },
               {
-                "help": "The choice, as the question offers it",
-                "id": "choice",
-                "long": null,
+                "help": "Repeating an ask with the same key and arguments returns the first ask",
+                "id": "idempotency_key",
+                "long": "idempotency-key",
                 "possible_values": [],
-                "required": true,
+                "required": false,
                 "short": null,
                 "value_names": [
-                  "CHOICE"
+                  "IDEMPOTENCY_KEY"
+                ]
+              },
+              {
+                "help": "Read the body from this file (`-` for standard input)",
+                "id": "file",
+                "long": "file",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "FILE"
+                ]
+              },
+              {
+                "help": "Markdown body (default: the title)",
+                "id": "body",
+                "long": null,
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "BODY"
                 ]
               }
             ],
             "subcommands": []
+          },
+          {
+            "about": "List asks waiting for you, or your own; show, withdraw, forward or close one",
+            "name": "asks",
+            "options": [
+              {
+                "help": "Act as this person, declared in `[hub.humans]`, instead of as `cli@<device>`",
+                "id": "as_human",
+                "long": "as-human",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "Act as this session of `cli@<device>`",
+                "id": "session",
+                "long": "session",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "LABEL"
+                ]
+              },
+              {
+                "help": "Use the hub on a Vulcan MCP listener: its endpoint URL (HTTPS, or HTTP to loopback). The listener stamps the sender from the token. Default: [hub.remote] in config.local.toml",
+                "id": "remote",
+                "long": "remote",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "URL"
+                ]
+              },
+              {
+                "help": "Environment variable holding the bearer token for --remote",
+                "id": "token_env",
+                "long": "token-env",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "VAR"
+                ]
+              },
+              {
+                "help": "Vault on a named --remote",
+                "id": "remote_vault",
+                "long": "remote-vault",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "NAME"
+                ]
+              },
+              {
+                "help": "Use this device's hub even when [hub.remote] is set",
+                "id": "local",
+                "long": "local",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "LOCAL"
+                ]
+              },
+              {
+                "help": "List your own asks instead of those waiting for you",
+                "id": "mine",
+                "long": "mine",
+                "possible_values": [
+                  "true",
+                  "false"
+                ],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "MINE"
+                ]
+              }
+            ],
+            "subcommands": [
+              {
+                "about": "Show one ask",
+                "name": "show",
+                "options": [
+                  {
+                    "help": "The ask's id",
+                    "id": "ask",
+                    "long": null,
+                    "possible_values": [],
+                    "required": true,
+                    "short": null,
+                    "value_names": [
+                      "ASK"
+                    ]
+                  }
+                ],
+                "subcommands": []
+              },
+              {
+                "about": "Withdraw your pending ask (or record that you did not act on its answer)",
+                "name": "withdraw",
+                "options": [
+                  {
+                    "help": "The ask's id",
+                    "id": "ask",
+                    "long": null,
+                    "possible_values": [],
+                    "required": true,
+                    "short": null,
+                    "value_names": [
+                      "ASK"
+                    ]
+                  },
+                  {
+                    "help": "Why",
+                    "id": "reason",
+                    "long": "reason",
+                    "possible_values": [],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "REASON"
+                    ]
+                  }
+                ],
+                "subcommands": []
+              },
+              {
+                "about": "Forward an ask addressed to you to another address",
+                "name": "forward",
+                "options": [
+                  {
+                    "help": "The ask's id",
+                    "id": "ask",
+                    "long": null,
+                    "possible_values": [],
+                    "required": true,
+                    "short": null,
+                    "value_names": [
+                      "ASK"
+                    ]
+                  },
+                  {
+                    "help": "The new addressee",
+                    "id": "to",
+                    "long": null,
+                    "possible_values": [],
+                    "required": true,
+                    "short": null,
+                    "value_names": [
+                      "TO"
+                    ]
+                  }
+                ],
+                "subcommands": []
+              },
+              {
+                "about": "Record what you did with the answer to your ask",
+                "name": "outcome",
+                "options": [
+                  {
+                    "help": "The ask's id",
+                    "id": "ask",
+                    "long": null,
+                    "possible_values": [],
+                    "required": true,
+                    "short": null,
+                    "value_names": [
+                      "ASK"
+                    ]
+                  },
+                  {
+                    "help": "What became of it",
+                    "id": "outcome",
+                    "long": null,
+                    "possible_values": [
+                      "applied",
+                      "not_applied",
+                      "failed"
+                    ],
+                    "required": true,
+                    "short": null,
+                    "value_names": [
+                      "OUTCOME"
+                    ]
+                  },
+                  {
+                    "help": "Why",
+                    "id": "reason",
+                    "long": "reason",
+                    "possible_values": [],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "REASON"
+                    ]
+                  }
+                ],
+                "subcommands": []
+              }
+            ]
           },
           {
             "about": "List what you may post to: roles, topics and people",
@@ -25345,6 +25799,95 @@
                   },
                   {
                     "help": "Validate and report without renaming the connection",
+                    "id": "dry_run",
+                    "long": "dry-run",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "DRY_RUN"
+                    ]
+                  }
+                ],
+                "subcommands": []
+              },
+              {
+                "about": "Let a connection act as an earlier one in the agent hub",
+                "name": "rebind",
+                "options": [
+                  {
+                    "help": "Stable ID of the connection that takes over",
+                    "id": "id",
+                    "long": null,
+                    "possible_values": [],
+                    "required": true,
+                    "short": null,
+                    "value_names": [
+                      "ID"
+                    ]
+                  },
+                  {
+                    "help": "Stable ID of the earlier connection (or `grant:<id>`)",
+                    "id": "to",
+                    "long": "to",
+                    "possible_values": [],
+                    "required": true,
+                    "short": null,
+                    "value_names": [
+                      "TO"
+                    ]
+                  },
+                  {
+                    "help": "Revoke the earlier connection in the same step",
+                    "id": "revoke_old",
+                    "long": "revoke-old",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "REVOKE_OLD"
+                    ]
+                  },
+                  {
+                    "help": "Validate and report without changing anything",
+                    "id": "dry_run",
+                    "long": "dry-run",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "DRY_RUN"
+                    ]
+                  }
+                ],
+                "subcommands": []
+              },
+              {
+                "about": "Make a rebound connection its own principal in the agent hub again",
+                "name": "unbind",
+                "options": [
+                  {
+                    "help": "Stable connection grant ID",
+                    "id": "id",
+                    "long": null,
+                    "possible_values": [],
+                    "required": true,
+                    "short": null,
+                    "value_names": [
+                      "ID"
+                    ]
+                  },
+                  {
+                    "help": "Validate and report without changing anything",
                     "id": "dry_run",
                     "long": "dry-run",
                     "possible_values": [

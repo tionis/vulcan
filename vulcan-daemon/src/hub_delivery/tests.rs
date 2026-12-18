@@ -478,3 +478,63 @@ fn statuses_of_webhooks_that_are_gone_are_dropped() {
     assert_eq!(state.doorbells.keys().collect::<Vec<_>>(), ["other/01KEPT"]);
     assert_eq!(doorbell_statuses(temporary.path()).len(), 1);
 }
+
+#[test]
+fn the_host_applies_ask_deadlines_while_nobody_calls() {
+    let temporary = tempfile::tempdir().unwrap();
+    let vault = temporary.path().join("vault");
+    std::fs::create_dir_all(vault.join(".vulcan")).unwrap();
+    std::fs::write(
+        vault.join(".vulcan/config.toml"),
+        "[hub]\nenabled = true\n\n[hub.humans.eric]\n",
+    )
+    .unwrap();
+    let registry = WikiRegistry::at(temporary.path().join("daemon.toml"));
+    let id = WikiId::parse("notes").unwrap();
+    registry
+        .add(
+            &AddWikiRequest {
+                source: None,
+                profile: None,
+                id: id.clone(),
+                path: vault.clone(),
+                groups: vec![],
+                git_dir: None,
+                permissions_profile: Some("unrestricted".to_string()),
+                sync_backend: Some("none".to_string()),
+                platform_profile: None,
+            },
+            false,
+        )
+        .unwrap();
+    assert!(hub_delivery_needed(&registry.poll().unwrap()));
+    let paths = VaultPaths::new(&vault);
+    let hub = Hub::open(&paths, &load_vault_config(&paths).config.hub).unwrap();
+    let asked_at = jiff::Timestamp::now()
+        .checked_sub(jiff::SignedDuration::from_mins(2))
+        .unwrap();
+    let asked = hub
+        .ask(
+            &HubCaller::human("anna"),
+            &vulcan_app::hub::AskRequest {
+                to: Some("human:eric".parse().unwrap()),
+                kind: Some(vulcan_app::hub::AskType::Question),
+                title: "Soon?".to_string(),
+                deadline: Some("1m".to_string()),
+                ..vulcan_app::hub::AskRequest::default()
+            },
+            asked_at,
+        )
+        .unwrap();
+    let expired = |hub: &Hub| {
+        hub.store()
+            .read(0, 100)
+            .unwrap()
+            .records
+            .iter()
+            .any(|(_, record)| record.id == format!("{}.expired", asked.ask.id))
+    };
+    assert!(!expired(&hub));
+    apply_due_asks(&registry.show(&id).unwrap().registration, temporary.path());
+    assert!(expired(&hub));
+}

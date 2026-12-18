@@ -9560,6 +9560,71 @@ fn service_tokens_are_created_once_and_managed_as_connections() {
     assert!(renewed.status.success(), "{renewed:?}");
     assert!(String::from_utf8_lossy(&renewed.stdout).contains("vst_"));
     assert!(String::from_utf8_lossy(&renewed.stderr).contains("not shown again"));
+
+    // A new connection takes over a revoked one's principal in the hub.
+    fs::create_dir_all(vault.join(".vulcan")).unwrap();
+    fs::write(vault.join(".vulcan/config.toml"), "[hub]\nenabled = true\n").unwrap();
+    let token_id = |name: &str| {
+        successful_process_json(&run(&[
+            "--output",
+            "json",
+            "mcp",
+            "connections",
+            "create-token",
+            name,
+            "--expires",
+            "7d",
+        ]))["connection"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let next = token_id("sprites-next");
+    let active = token_id("sprites-other");
+    let rebind = |to: &str, extra: &[&str]| {
+        let mut arguments = vec![
+            "--output",
+            "json",
+            "mcp",
+            "connections",
+            "rebind",
+            &next,
+            "--to",
+            to,
+        ];
+        arguments.extend_from_slice(extra);
+        run(&arguments)
+    };
+    let plan = successful_process_json(&rebind(&id, &["--dry-run"]));
+    assert_eq!(plan["dry_run"], true);
+    assert_eq!(plan["principal"], format!("grant:{id}"));
+    // An active connection is not taken over without --revoke-old.
+    let refused = rebind(&active, &[]);
+    assert!(!refused.status.success());
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(said.contains("still active"), "{said}");
+    assert!(rebind(&id, &[]).status.success());
+    let bound = successful_process_json(&rebind(&active, &["--revoke-old"]));
+    assert_eq!(bound["revoked"], active.as_str());
+    let shown = successful_process_json(&run(&[
+        "--output",
+        "json",
+        "mcp",
+        "connections",
+        "show",
+        &active,
+    ]));
+    assert!(shown["revoked_at"].is_number(), "{shown}");
+    assert!(run(&["mcp", "connections", "unbind", &next, "--dry-run"])
+        .status
+        .success());
+    assert!(run(&["mcp", "connections", "unbind", &next])
+        .status
+        .success());
 }
 
 #[test]
@@ -44813,6 +44878,13 @@ fn hub_cli_posts_reads_threads_and_acts_as_a_declared_human() {
     assert_eq!(answer["post"]["sender"]["human"], "eric");
     assert_eq!(answer["thread"]["state"], "resolved");
 
+    // The reply answers the question, which is an ask: the asker reads it
+    // once the 5 seconds to take it back have passed.
+    assert_eq!(
+        json(&["hub", "inbox"])["items"].as_array().map(Vec::len),
+        Some(0)
+    );
+    std::thread::sleep(std::time::Duration::from_millis(5_200));
     let mine = json(&["hub", "inbox"]);
     assert_eq!(mine["items"][0]["body"], "Yes.");
     let read = json(&["hub", "thread", &thread]);
@@ -44820,7 +44892,8 @@ fn hub_cli_posts_reads_threads_and_acts_as_a_declared_human() {
 
     let rebuilt = json(&["hub", "rebuild"]);
     assert_eq!(rebuilt["rebuilt"], true);
-    assert_eq!(json(&["hub", "inbox"])["unread"], 1);
+    // The answer, and the settled ask.
+    assert_eq!(json(&["hub", "inbox"])["unread"], 2);
 
     // A topic subscription brings a thread the owner is not part of.
     let subscribed = json(&[
@@ -44894,8 +44967,56 @@ fn hub_cli_posts_reads_threads_and_acts_as_a_declared_human() {
         offered["post"]["id"].as_str().unwrap(),
         "Wait",
     ]);
-    assert_eq!(chosen["post"]["body"], "Chose “Wait”");
-    assert_eq!(chosen["post"]["answer"]["choice"], "Wait");
+    // The question is an ask now; the old form answers it.
+    assert_eq!(chosen["post"]["body"], "Answered “Wait”");
+    assert_eq!(chosen["post"]["ask_answer"]["choice"], "Wait");
+
+    // Asks: made, listed for the person, answered, closed with an outcome.
+    let asked = json(&[
+        "hub",
+        "ask",
+        "@owner",
+        "--type",
+        "decision",
+        "--title",
+        "Which migration first?",
+        "--choice",
+        "Routes first",
+        "--choice",
+        "Tasks first",
+    ]);
+    let id = asked["ask"]["id"].as_str().unwrap().to_string();
+    assert_eq!(asked["ask"]["state"], "pending");
+    let waiting = json(&["hub", "asks", "--as-human", "eric"]);
+    assert!(waiting["asks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|ask| ask["id"] == id.as_str() && ask["answerable"] == true));
+    let answered = json(&["hub", "answer", "--as-human", "eric", &id, "tasks first"]);
+    assert_eq!(answered["ask"]["state"], "answered");
+    assert_eq!(answered["ask"]["answer"]["choice"], "Tasks first");
+    assert_eq!(answered["ask"]["answer"]["via"], "cli");
+    let again = Command::cargo_bin("vulcan")
+        .unwrap()
+        .env("VULCAN_DEVICE_NAME", "testbox")
+        .args(["--root", root.to_str().unwrap(), "--output", "json"])
+        .args(["hub", "answer", "--as-human", "eric", &id, "Routes first"])
+        .output()
+        .unwrap();
+    assert!(!again.status.success(), "the first answer wins");
+    let closed = json(&["hub", "asks", "outcome", &id, "applied"]);
+    assert_eq!(closed["ask"]["outcome"]["outcome"], "applied");
+    let mine = json(&["hub", "asks", "--mine"]);
+    assert!(mine["asks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|ask| ask["id"] == id.as_str() && ask["mine"] == true));
+    assert_eq!(
+        json(&["hub", "asks", "show", &id])["ask"]["state"],
+        "answered"
+    );
 }
 
 #[test]

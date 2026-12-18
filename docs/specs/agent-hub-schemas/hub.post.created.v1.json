@@ -142,6 +142,22 @@
       "type": "boolean",
       "default": false,
       "description": "Whether the post reaches a person directly or through a role."
+    },
+    "ask": {
+      "type": "object",
+      "required": ["to", "type", "title", "deadline"],
+      "description": "The ask this post carries (docs/specs/hub-attention.md §4), in the shape of `ask` in hub.ask.attached.v1.json. Written only to streams of format 2 or later."
+    },
+    "ask_answer": {
+      "type": "object",
+      "required": ["ask", "transition"],
+      "properties": {
+        "ask": { "type": "string" },
+        "choice": { "type": "string" },
+        "text": { "type": "string" },
+        "transition": { "type": "string" }
+      },
+      "description": "The answer this post records, written by the hub right after its `ask.answered` record; the post is shown only when that transition applied."
     }
   },
   "examples": [

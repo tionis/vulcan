@@ -73,6 +73,7 @@ pub struct PermissionGrant {
 
 /// The agent-hub part of a [`PermissionGrant`].
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // independent capability switches
 pub struct HubGrant {
     pub access: crate::config::HubAccess,
     /// Topics that may be read and posted in.
@@ -87,6 +88,24 @@ pub struct HubGrant {
     /// May offer `choices` on questions.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub choices: bool,
+    /// May ask. Grants recorded before asks lack the field and keep asking.
+    #[serde(
+        default = "hub_asks_default",
+        skip_serializing_if = "hub_asks_is_default"
+    )]
+    pub asks: bool,
+    /// May ask permission asks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask_permission: bool,
+}
+
+const fn hub_asks_default() -> bool {
+    true
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // shaped for `skip_serializing_if`
+const fn hub_asks_is_default(value: &bool) -> bool {
+    *value
 }
 
 impl HubGrant {
@@ -99,6 +118,10 @@ impl HubGrant {
             address: hub_scope(&rules.address),
             urgent: rules.urgent && rules.access == crate::config::HubAccess::Post,
             choices: rules.choices && rules.access == crate::config::HubAccess::Post,
+            asks: rules.asks && rules.access == crate::config::HubAccess::Post,
+            ask_permission: rules.ask_permission
+                && rules.asks
+                && rules.access == crate::config::HubAccess::Post,
         }
     }
 
@@ -111,6 +134,8 @@ impl HubGrant {
             address: self.address.intersect(&other.address),
             urgent: self.urgent && other.urgent,
             choices: self.choices && other.choices,
+            asks: self.asks && other.asks,
+            ask_permission: self.ask_permission && other.ask_permission,
         }
     }
 
@@ -121,7 +146,9 @@ impl HubGrant {
                 || (self.topics.is_subset_of(&active.topics)
                     && self.address.is_subset_of(&active.address)
                     && (!self.urgent || active.urgent)
-                    && (!self.choices || active.choices)))
+                    && (!self.choices || active.choices)
+                    && (!self.asks || active.asks)
+                    && (!self.ask_permission || active.ask_permission)))
     }
 }
 
@@ -2497,6 +2524,8 @@ mod tests {
             address: HubNameScopeConfig::Names(vec!["owner".to_string()]),
             urgent: false,
             choices: false,
+            asks: true,
+            ask_permission: false,
         }));
         assert!(narrow.is_subset_of(writer.hub.as_ref().unwrap()));
         assert!(narrow.topics.allows("coordination"));
@@ -2652,6 +2681,8 @@ mod tests {
             address: scope(&["owner", "dispatcher"]),
             urgent: true,
             choices: true,
+            asks: true,
+            ask_permission: true,
         };
         let narrow = super::HubGrant {
             access: crate::config::HubAccess::Read,
@@ -2659,6 +2690,8 @@ mod tests {
             address: scope(&["owner", "eric"]),
             urgent: false,
             choices: false,
+            asks: true,
+            ask_permission: false,
         };
         let both = wide.intersect(&narrow);
         assert!(!both.urgent && wide.intersect(&wide).urgent);

@@ -490,6 +490,7 @@ pub enum HubScopeKeyword {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[allow(clippy::struct_excessive_bools)] // independent capability switches
 pub struct HubPermissionRules {
     #[serde(default)]
     pub access: HubAccess,
@@ -503,6 +504,24 @@ pub struct HubPermissionRules {
     /// May offer `choices` on a question, which people answer with a tap.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub choices: bool,
+    /// May ask (`docs/specs/hub-attention.md` §4): on by default wherever
+    /// the profile may post, so profiles written before asks keep asking
+    /// questions; `asks = false` turns it off.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub asks: bool,
+    /// May ask permission asks, which ask a person to allow one stated
+    /// action. Only `unrestricted` and profiles that add it have it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask_permission: bool,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // shaped for `skip_serializing_if`
+const fn is_true(value: &bool) -> bool {
+    *value
 }
 
 fn all_names() -> HubNameScopeConfig {
@@ -537,11 +556,13 @@ impl HubPermissionConfig {
             address: all_names(),
             urgent: false,
             choices: false,
+            asks: true,
+            ask_permission: false,
         })
     }
 
-    /// [`Self::post_all`] with every capability (urgent posts, choices):
-    /// the `unrestricted` profile.
+    /// [`Self::post_all`] with every capability (urgent posts, choices,
+    /// permission asks): the `unrestricted` profile.
     #[must_use]
     pub fn everything() -> Self {
         Self::Rules(HubPermissionRules {
@@ -550,6 +571,8 @@ impl HubPermissionConfig {
             address: all_names(),
             urgent: true,
             choices: true,
+            asks: true,
+            ask_permission: true,
         })
     }
 
@@ -562,6 +585,8 @@ impl HubPermissionConfig {
                 address: no_names(),
                 urgent: false,
                 choices: false,
+                asks: true,
+                ask_permission: false,
             },
             Self::Rules(rules) => rules.clone(),
         }

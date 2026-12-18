@@ -65,7 +65,18 @@ fn hub_tools_are_listed_only_with_a_hub_and_hub_access() {
     let names = |profile: &PermissionProfile| hub_tool_names(&paths, profile);
     assert_eq!(
         names(&PermissionProfile::writer()),
-        ["inbox", "post", "thread", "subscribe", "upload"]
+        [
+            "inbox",
+            "post",
+            "thread",
+            "subscribe",
+            "upload",
+            "ask",
+            "answer",
+            "ask_withdraw",
+            "ask_forward",
+            "ask_outcome"
+        ]
     );
     assert_eq!(
         names(&PermissionProfile::readonly()),
@@ -491,4 +502,80 @@ fn uploaded_files_attach_to_posts() {
     assert!(both.is_err());
     // Reading is not enough to upload.
     assert!(!hub_tool_names(&paths, &PermissionProfile::readonly()).contains(&"upload".to_string()));
+}
+
+#[test]
+fn agents_ask_answer_and_withdraw_through_the_tools() {
+    let (_temporary, paths) = vault(HUB);
+    let writer = PermissionProfile::writer();
+    let alice = client("01ALICE", "claude-code@normandy");
+    let sprite = client("01SPRITE", "hub-sprite");
+    // The dispatcher has to be known by name before it can be addressed.
+    call_ok(&paths, &writer, &sprite, "inbox", json!({}));
+    let asked = call_ok(
+        &paths,
+        &writer,
+        &alice,
+        "ask",
+        json!({"to": "@dispatcher", "type": "question", "title": "Which port?", "body": "For the dev server."}),
+    );
+    assert_eq!(asked["ask"]["state"], "pending");
+    let id = asked["ask"]["id"].as_str().unwrap().to_string();
+    // Writers may not ask for permission.
+    let refused = call_hub_tool(
+        &paths,
+        &writer,
+        "writer",
+        &alice,
+        "ask",
+        &args(
+            &json!({"to": "human:eric", "type": "permission", "title": "Push",
+            "scope": {"action": "git push"}}),
+        ),
+    )
+    .unwrap();
+    assert!(refused.is_err());
+
+    let answered = call_ok(
+        &paths,
+        &writer,
+        &sprite,
+        "answer",
+        json!({"ask": id, "text": "8080"}),
+    );
+    assert_eq!(answered["ask"]["answer"]["text"], "8080");
+    let retracted = call_ok(
+        &paths,
+        &writer,
+        &sprite,
+        "answer",
+        json!({"ask": id, "retract": true}),
+    );
+    assert_eq!(retracted["ask"]["state"], "pending");
+    let withdrawn = call_ok(
+        &paths,
+        &writer,
+        &alice,
+        "ask_withdraw",
+        json!({"ask": id, "reason": "found it"}),
+    );
+    assert_eq!(withdrawn["ask"]["state"], "withdrawn");
+    // A self-answer is refused.
+    let own = call_ok(
+        &paths,
+        &writer,
+        &alice,
+        "ask",
+        json!({"to": "human:eric", "type": "ack", "title": "FYI"}),
+    );
+    assert!(call_hub_tool(
+        &paths,
+        &writer,
+        "writer",
+        &alice,
+        "answer",
+        &args(&json!({"ask": own["ask"]["id"], "choice": "Seen"})),
+    )
+    .unwrap()
+    .is_err());
 }

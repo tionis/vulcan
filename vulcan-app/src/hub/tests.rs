@@ -260,7 +260,9 @@ fn the_stream_records_its_format_and_newer_formats_are_refused() {
     };
     let written = formats(hub);
     assert_eq!(written.len(), 1, "{written:?}");
-    assert_eq!(written[0]["min_reader"], HUB_FORMAT);
+    assert_eq!(written[0]["format"], HUB_FORMAT);
+    // Posts need no newer reader; asks raise it (tests_asks.rs).
+    assert_eq!(written[0]["min_reader"], 1);
     assert_eq!(written[0]["writer"], env!("CARGO_PKG_VERSION"));
 
     // A stream written before the format record gets one on its next write.
@@ -512,11 +514,21 @@ fn questions_to_a_role_reach_the_human_and_answers_come_back() {
         .unwrap();
     assert_eq!(answer.post.sender.human.as_deref(), Some("eric"));
     assert!(answer.post.sender.display.starts_with("eric via cli@"));
-    let agent_inbox = hub.inbox(&agent_a, None, 10, now()).unwrap();
+    // The reply answers the question it carries; it may be taken back for
+    // five seconds, so it reaches the agent after that.
+    assert!(answer.post.ask_answer.is_some());
+    assert!(hub
+        .inbox(&agent_a, None, 10, now())
+        .unwrap()
+        .items
+        .is_empty());
+    let agent_inbox = hub.inbox(&agent_a, None, 10, later(1)).unwrap();
     assert_eq!(agent_inbox.items.len(), 1);
     assert_eq!(agent_inbox.items[0].post.body, "Yes, go.");
+    assert_eq!(agent_inbox.asks.len(), 1);
+    assert_eq!(agent_inbox.asks[0].state, "answered");
     // Eric's own answer is not unread for him.
-    assert_eq!(hub.unread(&eric, now()).unwrap(), 1);
+    assert_eq!(hub.unread(&eric, later(1)).unwrap(), 1);
 }
 
 #[test]
@@ -612,6 +624,8 @@ fn permissions_bound_reading_posting_topics_and_addresses() {
             address: HubNameScopeConfig::Names(Vec::new()),
             urgent: false,
             choices: false,
+            asks: true,
+            ask_permission: false,
         }),
     );
     assert_eq!(
@@ -1035,6 +1049,11 @@ fn records_match_their_published_schemas() {
         }
         jsonschema::draft202012::new(&schema).unwrap()
     }
+    let transition = || {
+        validator(include_str!(
+            "../../../docs/specs/agent-hub-schemas/hub.ask.transition.v1.json"
+        ))
+    };
     let schemas = [
         (
             crate::hub::record::TYPE_POST_CREATED,
@@ -1108,6 +1127,30 @@ fn records_match_their_published_schemas() {
                 "../../../docs/specs/agent-hub-schemas/hub.format.v1.json"
             )),
         ),
+        (
+            crate::hub::record::TYPE_PRINCIPAL_BOUND,
+            validator(include_str!(
+                "../../../docs/specs/agent-hub-schemas/hub.principal.bound.v1.json"
+            )),
+        ),
+        (
+            crate::hub::record::TYPE_PRINCIPAL_UNBOUND,
+            validator(include_str!(
+                "../../../docs/specs/agent-hub-schemas/hub.principal.unbound.v1.json"
+            )),
+        ),
+        (
+            crate::hub::record::TYPE_ASK_ATTACHED,
+            validator(include_str!(
+                "../../../docs/specs/agent-hub-schemas/hub.ask.attached.v1.json"
+            )),
+        ),
+        (crate::hub::record::TYPE_ASK_ANSWERED, transition()),
+        (crate::hub::record::TYPE_ASK_RETRACTED, transition()),
+        (crate::hub::record::TYPE_ASK_WITHDRAWN, transition()),
+        (crate::hub::record::TYPE_ASK_EXPIRED, transition()),
+        (crate::hub::record::TYPE_ASK_FORWARDED, transition()),
+        (crate::hub::record::TYPE_ASK_OUTCOME, transition()),
     ];
     let _ = validator(include_str!(
         "../../../docs/specs/agent-hub-schemas/hub.grant.revoked.v1.json"
@@ -1163,7 +1206,8 @@ fn records_match_their_published_schemas() {
         .unwrap();
     hub.cancel_scheduled(&writer("01N", "new@host"), &called_off.post.id, now())
         .unwrap();
-    let batch = hub.store().read(0, 100).unwrap();
+    write_asks(&fixture);
+    let batch = hub.store().read(0, 200).unwrap();
     let mut seen = std::collections::BTreeSet::new();
     for (_, record) in &batch.records {
         let (_, validator) = schemas
@@ -1190,7 +1234,7 @@ fn records_match_their_published_schemas() {
             }
         }
     }
-    assert_eq!(seen.len(), 12, "{seen:?}");
+    assert_eq!(seen.len(), 21, "{seen:?}");
 
     let logged = crate::request_log::RequestRecord {
         id: "01X".to_string(),
@@ -1212,6 +1256,59 @@ fn records_match_their_published_schemas() {
         paged: false,
     };
     assert!(request.is_valid(&serde_json::to_value(&logged).unwrap()));
+}
+
+/// Writes every ask and principal record kind (§3.1, §4.1, §9.2).
+fn write_asks(fixture: &Fixture) {
+    let hub = &fixture.hub;
+    let agent = writer("01ASK", "asker@host");
+    let eric = HubCaller::human_via("eric", "web");
+    let request = |title: &str| crate::hub::AskRequest {
+        to: Some("human:eric".parse().unwrap()),
+        kind: Some(crate::hub::AskType::Decision),
+        title: title.to_string(),
+        body: format!("{title} today?"),
+        choices: vec!["Now".to_string(), "Later".to_string()],
+        ..crate::hub::AskRequest::default()
+    };
+    let answered = hub.ask(&agent, &request("Ship"), now()).unwrap().ask.id;
+    let now_choice = crate::hub::AnswerInput {
+        choice: Some("Now".to_string()),
+        text: None,
+    };
+    hub.answer_ask(&eric, &answered, &now_choice, now())
+        .unwrap();
+    hub.retract_answer(&eric, &answered, now()).unwrap();
+    hub.answer_ask(&eric, &answered, &now_choice, now())
+        .unwrap();
+    hub.record_outcome(&agent, &answered, "applied", None, later(1))
+        .unwrap();
+    let withdrawn = hub.ask(&agent, &request("Tag"), later(1)).unwrap().ask.id;
+    hub.withdraw_ask(&agent, &withdrawn, Some("done"), later(1))
+        .unwrap();
+    let forwarded = hub.ask(&agent, &request("Merge"), later(1)).unwrap().ask.id;
+    hub.forward_ask(&eric, &forwarded, &"@owner".parse().unwrap(), later(1))
+        .unwrap();
+    let mut short = request("Deploy");
+    short.deadline = Some("1h".to_string());
+    let expiring = hub.ask(&agent, &short, later(1)).unwrap().ask.id;
+    hub.ask_detail(&agent, &expiring, later(120)).unwrap();
+    // A question written before asks, migrated.
+    let mut question = post("@owner", "Old question?");
+    question.expects_reply = true;
+    let PreparedPost::New { mut records, .. } =
+        hub.prepare_post(&agent, &question, later(120)).unwrap()
+    else {
+        unreachable!()
+    };
+    for record in &mut records {
+        record.data.as_object_mut().unwrap().remove("ask");
+    }
+    hub.store().append(&records).unwrap();
+    hub.inbox(&agent, None, 1, later(120)).unwrap();
+    hub.bind_principal("01ASK2", "01ASK", "eric", later(120))
+        .unwrap();
+    hub.unbind_principal("01ASK2", "eric", later(120)).unwrap();
 }
 
 fn subscribe(terms: impl FnOnce(&mut SubscribeRequest)) -> SubscribeRequest {
@@ -1486,18 +1583,26 @@ fn the_feed_carries_inbox_items_and_holds_back_agent_loops() {
         now(),
     )
     .unwrap();
+    // A topic thread Bob did not start only reaches his inbox: agents are
+    // woken by asks, direct posts and threads they started (§5.4).
+    let other = hub
+        .post(&alice, &post("topic:coordination", "Elsewhere"), now())
+        .unwrap();
+    assert!(hub.feed(&bob, 0, 20, now()).unwrap().events.is_empty());
+    assert_eq!(hub.unread(&bob, now()).unwrap(), 1);
     let started = hub
-        .post(&alice, &post("topic:coordination", "One"), now())
+        .post(&bob, &post("topic:coordination", "Zero"), now())
         .unwrap();
     let thread = started.thread.id.clone();
+    hub.post(&alice, &reply(&thread, "One"), now()).unwrap();
     hub.post(&bob, &reply(&thread, "Two"), now()).unwrap();
     hub.post(&alice, &reply(&thread, "Three"), now()).unwrap();
     hub.post(&bob, &reply(&thread, "Four"), now()).unwrap();
     hub.post(&alice, &reply(&thread, "Five"), now()).unwrap();
 
-    // Bob's feed: One (a run of 1) pushes; Three and Five end runs of 3
-    // and 5 agent posts, so they are held back but stay in the inbox.
-    let page = hub.feed(&bob, 0, 20, now()).unwrap();
+    // Bob's feed: One (a run of 2) pushes; Three and Five end runs of 4
+    // and 6 agent posts, so they are held back but stay in the inbox.
+    let page = hub.feed(&bob, other.post.position, 20, now()).unwrap();
     let bodies = |page: &FeedPage| -> Vec<String> {
         page.events
             .iter()
@@ -1506,10 +1611,10 @@ fn the_feed_carries_inbox_items_and_holds_back_agent_loops() {
     };
     assert_eq!(bodies(&page), ["One"]);
     assert_eq!(page.events[0].kind, "post.created");
-    // Bob had not posted in the topic thread yet: nothing is for him.
-    assert_eq!(page.events[0].data["for_you"], false);
+    // Bob started the thread: its posts are for him.
+    assert_eq!(page.events[0].data["for_you"], true);
     assert_eq!(page.next, page.tail);
-    assert_eq!(hub.unread(&bob, now()).unwrap(), 3);
+    assert_eq!(hub.unread(&bob, now()).unwrap(), 4);
 
     // A human post ends the run.
     hub.post(&HubCaller::human("eric"), &reply(&thread, "Stop"), now())
@@ -1517,13 +1622,12 @@ fn the_feed_carries_inbox_items_and_holds_back_agent_loops() {
     hub.post(&alice, &reply(&thread, "Six"), now()).unwrap();
     let page = hub.feed(&bob, page.next, 20, now()).unwrap();
     assert_eq!(bodies(&page), ["Stop", "Six"]);
-    // Bob has posted in it since, so its posts are for him now.
     assert!(page
         .events
         .iter()
         .all(|event| event.data["for_you"] == true));
     // The feed never moves the read position.
-    assert_eq!(hub.unread(&bob, now()).unwrap(), 5);
+    assert_eq!(hub.unread(&bob, now()).unwrap(), 6);
     // A direct thread always is.
     hub.post(&alice, &post("grant:bob", "Direct"), now())
         .unwrap();
@@ -1601,15 +1705,11 @@ fn people_answer_choices_once_and_only_on_the_open_latest_question() {
     let answered = hub
         .answer(&eric, &thread, &question, "Ship", now())
         .unwrap();
-    assert_eq!(answered.post.body, "Chose “Ship”");
+    assert_eq!(answered.post.body, "Answered “Ship”");
     assert_eq!(answered.post.reply_to.as_deref(), Some(question.as_str()));
-    assert_eq!(
-        answered.post.answer,
-        Some(ChoiceAnswer {
-            post: question.clone(),
-            choice: "Ship".to_string()
-        })
-    );
+    let recorded = answered.post.ask_answer.clone().unwrap();
+    assert_eq!(recorded.ask, question);
+    assert_eq!(recorded.choice.as_deref(), Some("Ship"));
     // Tapping again gives the first answer back; another choice is refused.
     let again = hub
         .answer(&eric, &thread, &question, "Ship", later(1))
@@ -1629,12 +1729,18 @@ fn people_answer_choices_once_and_only_on_the_open_latest_question() {
             later(1),
         )
         .unwrap_err();
-    assert!(late.to_string().contains("already answered"), "{late}");
+    assert!(
+        late.to_string().contains("Already answered") || late.code() == "not_found",
+        "{late}"
+    );
     // An answer is never mistaken for a verdict, and survives a rebuild.
     hub.rebuild(now()).unwrap();
     let page = hub.thread(&eric, &thread, None, 10, now()).unwrap();
     assert_eq!(page.posts[0].choices, ["Ship", "Wait a day"]);
-    assert_eq!(page.posts[1].answer.as_ref().unwrap().choice, "Ship");
+    assert_eq!(
+        page.posts[1].ask_answer.as_ref().unwrap().choice.as_deref(),
+        Some("Ship")
+    );
     // A post cannot claim to be an answer through the ordinary path.
     let forged = hub
         .post(
@@ -2381,6 +2487,8 @@ fn addresses_list_what_the_caller_may_post_to() {
             address: HubNameScopeConfig::Names(vec!["ana".to_string()]),
             urgent: false,
             choices: false,
+            asks: true,
+            ask_permission: false,
         })),
         ..HubCaller::human("eric")
     };
@@ -2442,3 +2550,6 @@ fn titles_are_one_line_without_bidirectional_overrides() {
         })
     ));
 }
+
+#[path = "tests_asks.rs"]
+mod ask_tests;

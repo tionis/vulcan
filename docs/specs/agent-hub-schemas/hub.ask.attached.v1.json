@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hub ask attached",
+  "description": "Data of a `dev.tionis.vulcan.hub.ask.attached.v1` record (docs/specs/hub-attention.md §9.2): the migration's ask for an open `expects_reply` post written before asks. The ask's id is the post's; the record's id is `<post>.ask`, so two devices migrating the same stream write it once as far as readers are concerned.",
+  "type": "object",
+  "required": ["post", "ask"],
+  "properties": {
+    "post": { "type": "string", "minLength": 1 },
+    "ask": { "$ref": "#/$defs/ask" }
+  },
+  "$defs": {
+    "ask": {
+      "type": "object",
+      "required": ["to", "type", "title", "deadline"],
+      "properties": {
+        "to": { "type": "string", "pattern": "^(human|role|grant):.+$" },
+        "type": { "enum": ["permission", "decision", "question", "review", "ack"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "choices": { "type": "array", "items": { "type": "string" }, "maxItems": 4 },
+        "scope": {
+          "type": "object",
+          "required": ["action"],
+          "properties": {
+            "action": { "type": "string", "maxLength": 500 },
+            "target": { "type": "string", "maxLength": 200 },
+            "cost": { "type": "string", "maxLength": 80 }
+          },
+          "additionalProperties": false
+        },
+        "deadline": { "type": "string", "format": "date-time" },
+        "notify": { "type": "string" },
+        "origin": { "enum": ["mcp", "cli", "channel", "web", "telegram"] },
+        "compat": { "type": "boolean" }
+      }
+    }
+  },
+  "examples": [
+    {
+      "post": "01KBX4A1B2C3D4E5F6G7H8J9K0",
+      "ask": {
+        "to": "human:eric",
+        "type": "question",
+        "title": "Ship it?",
+        "deadline": "2026-12-25T10:00:00Z",
+        "origin": "mcp",
+        "compat": true
+      }
+    }
+  ]
+}

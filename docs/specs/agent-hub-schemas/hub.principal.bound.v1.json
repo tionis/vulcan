@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hub principal bound",
+  "description": "Data of a `dev.tionis.vulcan.hub.principal.bound.v1` record (docs/specs/hub-attention.md §3.1): an operator bound a grant to another principal, so it acts as that principal for asks, answers and visibility. Written by `vulcan mcp connections rebind`; a later bound or unbound record for the same grant replaces it.",
+  "type": "object",
+  "required": ["grant_key", "principal"],
+  "properties": {
+    "grant_key": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The grant that is bound."
+    },
+    "principal": {
+      "type": "string",
+      "pattern": "^grant:.+$",
+      "description": "The principal it acts as: the implicit principal `grant:<key>` of the grant it was rebound to, resolved to its root."
+    },
+    "by": {
+      "type": "string",
+      "description": "Who bound it, for the record."
+    }
+  },
+  "examples": [
+    {
+      "grant_key": "01KBX4A1B2C3D4E5F6G7H8J9K0",
+      "principal": "grant:01KBX49ZZZZZZZZZZZZZZZZZZZ",
+      "by": "cli@normandy"
+    }
+  ]
+}

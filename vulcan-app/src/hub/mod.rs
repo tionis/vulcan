@@ -8,6 +8,7 @@
 
 pub mod address;
 pub mod api;
+pub mod asks;
 pub mod blobs;
 pub mod channel;
 pub mod client;
@@ -40,6 +41,10 @@ use vulcan_core::{HubAccess, HubConfig, HubGrant, HubStoreBackend, SourceScope, 
 
 pub use address::Address;
 pub use api::{handle_hub_api, is_operator, HubApiRequest, HubApiResponse};
+pub use asks::{
+    AnswerInput, AskAnswerRef, AskFilter, AskList, AskOrigin, AskOutcome, AskRequest, AskScope,
+    AskType, AskView, HubCapabilities,
+};
 pub use blobs::{BlobDescriptor, BlobStore, LocalBlobStore};
 pub use client::HubClient;
 pub use feed::{FeedEvent, FeedPage};
@@ -294,6 +299,8 @@ impl HubCaller {
                 },
                 urgent: true,
                 choices: true,
+                asks: true,
+                ask_permission: true,
             },
             read_paths: None,
         }
@@ -426,6 +433,16 @@ pub struct PostRequest {
     /// Set by [`Hub::answer`] only: the choice this post taps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub answer: Option<ChoiceAnswer>,
+    /// The ask this post carries ([`Hub::ask`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ask: Option<AskRequest>,
+    /// Set by the hub only: the answer this post records.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ask_answer: Option<AskAnswerRef>,
+    /// Set by the hub only: participants the post adds besides its sender
+    /// (a forward brings in the new addressee).
+    #[serde(skip)]
+    pub extra_participants: Vec<String>,
     pub idempotency_key: Option<String>,
     /// Deliver at this time (RFC 3339) or after this long (`2h`, `30m`)
     /// instead of now: the post is written now and reaches inboxes when
@@ -456,9 +473,18 @@ pub struct PostView {
     /// Answers the question offers as buttons.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<String>,
-    /// The choice this post answers with.
+    /// The choice this post answers with (posts written before asks).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<ChoiceAnswer>,
+    /// The ask this post carries, in its current state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Box<AskView>>,
+    /// The ask this post answers, and with what.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_answer: Option<AskAnswerRef>,
+    /// The answer was taken back within its 5 seconds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answer_retracted: bool,
     pub time: String,
 }
 
@@ -506,6 +532,9 @@ impl From<IndexedPost> for PostView {
             attachments: post.attachments,
             choices: post.choices,
             answer: post.answer,
+            ask: None,
+            ask_answer: post.ask_answer,
+            answer_retracted: post.answer_retracted,
             time: post.time,
         }
     }
@@ -551,6 +580,10 @@ pub struct InboxItem {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboxPage {
+    /// The caller's asks that settled (answered, expired, withdrawn), and
+    /// asks that notify them, listed first (§4.1 rule 9).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asks: Vec<AskView>,
     pub items: Vec<InboxItem>,
     /// The position read through before this page.
     pub position: u64,
@@ -666,6 +699,12 @@ impl Hub {
         &self.config
     }
 
+    /// The stream store, shared.
+    #[must_use]
+    pub fn store_arc(&self) -> Arc<dyn HubStreamStore> {
+        Arc::clone(&self.store)
+    }
+
     #[must_use]
     pub fn store(&self) -> &dyn HubStreamStore {
         self.store.as_ref()
@@ -684,7 +723,145 @@ impl Hub {
             self.index
                 .catch_up(&mut connection, self.store.as_ref(), now)?;
         }
+        // Ask transitions that came due (deadlines, lapsed Allows, ended
+        // channel sessions, revoked askers) and the one-time migration are
+        // applied here too: every hub on this device hosts its store, and
+        // their record ids make a second application a no-op.
+        let due = Self::due_ask_records(&connection, now)?;
+        let migrated_through: u64 = connection
+            .query_row("SELECT IFNULL(MAX(seq), 0) FROM posts", [], |row| {
+                row.get(0)
+            })
+            .map_err(index::sql)?;
+        if !due.is_empty() {
+            drop(connection);
+            if self.append(&due, now).is_err() {
+                // A store this device may not write leaves them to another.
+                let mut connection = self.index.connect()?;
+                self.index
+                    .catch_up(&mut connection, self.store.as_ref(), now)?;
+                return Ok(connection);
+            }
+            connection = self.index.connect()?;
+            self.index
+                .catch_up(&mut connection, self.store.as_ref(), now)?;
+        }
+        index::set_meta(
+            &connection,
+            "asks_migrated_seq",
+            &migrated_through.to_string(),
+        )?;
         Ok(connection)
+    }
+
+    /// Applies what is due: delayed posts, ask deadlines and the other
+    /// transitions the store's host applies; every hub call does this too.
+    pub fn apply_due(&self, now: jiff::Timestamp) -> Result<(), HubError> {
+        self.connection(now).map(drop)
+    }
+
+    /// What this hub supports (`GET /hub/capabilities`).
+    #[must_use]
+    pub fn capabilities(&self) -> HubCapabilities {
+        HubCapabilities::current()
+    }
+
+    /// Binds grant `grant_key` to the principal of grant `to` (§3.1):
+    /// operator-only, from `vulcan mcp connections rebind`.
+    pub fn bind_principal(
+        &self,
+        grant_key: &str,
+        to: &str,
+        by: &str,
+        now: jiff::Timestamp,
+    ) -> Result<String, HubError> {
+        if grant_key == to {
+            return Err(HubError::argument(
+                "to",
+                "a grant is its own principal already",
+            ));
+        }
+        let connection = self.connection(now)?;
+        let principal = asks::principal_of(&connection, to)?;
+        if principal == format!("grant:{grant_key}") {
+            return Err(HubError::argument(
+                "to",
+                "that grant acts for this one; unbind it first",
+            ));
+        }
+        drop(connection);
+        let record = HubRecord::new(
+            record::TYPE_PRINCIPAL_BOUND,
+            None,
+            &record::PrincipalBoundData {
+                grant_key: grant_key.to_string(),
+                principal: principal.clone(),
+                by: Some(by.to_string()),
+            },
+            now,
+        )?;
+        self.append(&[record], now)?;
+        Ok(principal)
+    }
+
+    /// Makes grant `grant_key` its own principal again.
+    pub fn unbind_principal(
+        &self,
+        grant_key: &str,
+        by: &str,
+        now: jiff::Timestamp,
+    ) -> Result<(), HubError> {
+        let record = HubRecord::new(
+            record::TYPE_PRINCIPAL_UNBOUND,
+            None,
+            &record::PrincipalUnboundData {
+                grant_key: grant_key.to_string(),
+                by: Some(by.to_string()),
+            },
+            now,
+        )?;
+        self.append(&[record], now)
+    }
+
+    /// Records that a grant was revoked, so its pending asks are withdrawn
+    /// ("asker revoked") and its read positions dropped.
+    pub fn note_grant_revoked(
+        &self,
+        grant_key: &str,
+        now: jiff::Timestamp,
+    ) -> Result<(), HubError> {
+        let record = HubRecord::new(
+            record::TYPE_GRANT_REVOKED,
+            None,
+            &record::GrantRevokedData {
+                grant_key: grant_key.to_string(),
+            },
+            now,
+        )?;
+        self.append(&[record], now)
+    }
+
+    /// Whether the hub knows grant `grant_key` and has not recorded its
+    /// revocation.
+    pub fn grant_known_active(
+        &self,
+        grant_key: &str,
+        now: jiff::Timestamp,
+    ) -> Result<bool, HubError> {
+        let connection = self.connection(now)?;
+        connection
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM grant_names WHERE grant_key = ?1 AND revoked = 0)",
+                [grant_key],
+                |row| row.get(0),
+            )
+            .map_err(index::sql)
+    }
+
+    /// The principal grant `grant_key` acts as.
+    pub fn principal(&self, grant_key: &str, now: jiff::Timestamp) -> Result<String, HubError> {
+        let connection = self.connection(now)?;
+        asks::principal_of(&connection, grant_key)
     }
 
     /// Releases delayed posts that are due; every hub call does this too.
@@ -798,6 +975,9 @@ impl Hub {
                 attachments: data.attachments,
                 choices: data.choices,
                 answer: data.answer,
+                ask: None,
+                ask_answer: None,
+                answer_retracted: false,
                 time: record.time.clone(),
             },
             thread,
@@ -875,8 +1055,20 @@ impl Hub {
         now: jiff::Timestamp,
     ) -> Result<PostOutcome, HubError> {
         if let Some(due) = not_before(request, now)? {
+            if request.ask.is_some() || request.expects_reply {
+                return Err(HubError::argument(
+                    "not_before",
+                    "an ask is asked now; give it a deadline instead",
+                ));
+            }
             return self.schedule_post(caller, request, due, now);
         }
+        let connection = self.connection(now)?;
+        if let Some(row) = self.reply_answer(&connection, caller, request)? {
+            drop(connection);
+            return self.post_reply_answer(caller, &row, request, now);
+        }
+        drop(connection);
         match self.prepare_post(caller, request, now)? {
             PreparedPost::Replay(outcome) => Ok(*outcome),
             PreparedPost::New {
@@ -889,14 +1081,66 @@ impl Hub {
                 let connection = self.connection(now)?;
                 let post = post_by_id(&connection, &post_id)?;
                 let thread = Self::thread_view(&connection, &thread_id)?;
+                let mut posts = vec![PostView::from(post)];
+                self.present(&connection, caller, &mut posts, now)?;
                 Ok(PostOutcome {
-                    post: post.into(),
+                    post: posts.remove(0),
                     thread,
                     replayed: false,
                     not_before: None,
                 })
             }
         }
+    }
+
+    /// [`Self::answer`] on a question that is an ask: answered as one, and
+    /// the same choice tapped again by the same person gives the first
+    /// answer back.
+    fn answer_choice_ask(
+        &self,
+        caller: &HubCaller,
+        human: &str,
+        row: &asks::AskRow,
+        choice: &str,
+        now: jiff::Timestamp,
+    ) -> Result<PostOutcome, HubError> {
+        // Tapping the same choice again gives the first answer back.
+        if let Some((input, by, _, _, Some(answer_post))) = &row.answer {
+            let same = input
+                .choice
+                .as_deref()
+                .is_some_and(|chosen| chosen.eq_ignore_ascii_case(choice.trim()))
+                && by.human.as_deref() == Some(human);
+            if same {
+                let connection = self.connection(now)?;
+                let post = post_by_id(&connection, answer_post)?;
+                return Ok(PostOutcome {
+                    thread: Self::thread_view(&connection, &post.thread)?,
+                    post: post.into(),
+                    replayed: true,
+                    not_before: None,
+                });
+            }
+        }
+        let outcome = self.answer_ask(
+            caller,
+            &row.id,
+            &AnswerInput {
+                choice: Some(choice.to_string()),
+                text: None,
+            },
+            now,
+        )?;
+        let post = outcome
+            .post
+            .ok_or_else(|| HubError::Internal("an answer without its post".to_string()))?;
+        let connection = self.connection(now)?;
+        Ok(PostOutcome {
+            thread: Self::thread_view(&connection, &post.thread)?,
+            post,
+            replayed: outcome.replayed,
+            not_before: None,
+        })
     }
 
     /// A person's tap on one of a question's `choices`: posted in its
@@ -919,6 +1163,13 @@ impl Hub {
         };
         let connection = self.connection(now)?;
         let thread = self.visible_thread(&connection, caller, thread_id)?;
+        // A question that is an ask is answered as one.
+        if let Some(row) =
+            asks::ask_by_id(&connection, post_id)?.filter(|row| row.thread == thread.id)
+        {
+            drop(connection);
+            return self.answer_choice_ask(caller, human, &row, choice, now);
+        }
         let question = post_by_id(&connection, post_id)
             .ok()
             .filter(|post| post.thread == thread.id)
@@ -1095,6 +1346,8 @@ impl Hub {
         }
 
         let mut participants = caller.own_participants();
+        let mut thread_to: Option<Address> = request.to.clone();
+        let mut thread_title: Option<String> = None;
         let (thread_id, start, reaches_human) = match (&request.to, &request.thread) {
             (Some(to), None) => {
                 let (participant, reaches_human, topic) =
@@ -1139,6 +1392,8 @@ impl Hub {
                     .participants
                     .iter()
                     .any(|address| address.starts_with("role:") || address.starts_with("human:"));
+                thread_to = thread.started_for.parse().ok();
+                thread_title = Some(thread.title.clone());
                 (thread.id, None, reaches_human)
             }
             _ => {
@@ -1167,6 +1422,18 @@ impl Hub {
             }
         }
 
+        let ask = self.post_ask(
+            &connection,
+            caller,
+            request,
+            thread_to.as_ref(),
+            start
+                .as_ref()
+                .map(|start| start.title.clone())
+                .or(thread_title),
+            now,
+        )?;
+        participants.extend(request.extra_participants.iter().cloned());
         let mut records = Vec::new();
         if caller.human.is_none() {
             if let Some(record) =
@@ -1196,6 +1463,8 @@ impl Hub {
                 .map(|choice| choice.trim().to_string())
                 .collect(),
             answer: request.answer.clone(),
+            ask,
+            ask_answer: request.ask_answer.clone(),
             idempotency_key: request.idempotency_key.clone(),
             request_digest: request.idempotency_key.as_ref().map(|_| digest.clone()),
             reaches_human,
@@ -1209,6 +1478,65 @@ impl Hub {
             thread_id,
             data: Box::new(data),
         })
+    }
+
+    /// The ask a post carries: the one it asks ([`Self::ask`]), or, for an
+    /// `expects_reply` post to a person or role, a question (a
+    /// decision when it offers choices) made from it without the `asks`
+    /// capability or the cap (§9.2).
+    fn post_ask(
+        &self,
+        connection: &Connection,
+        caller: &HubCaller,
+        request: &PostRequest,
+        thread_to: Option<&Address>,
+        title: Option<String>,
+        now: jiff::Timestamp,
+    ) -> Result<Option<asks::AskSpec>, HubError> {
+        if let Some(ask) = &request.ask {
+            return self
+                .resolve_ask(connection, caller, ask, thread_to, now)
+                .map(Some);
+        }
+        if !request.expects_reply || request.answer.is_some() {
+            return Ok(None);
+        }
+        let to = match thread_to {
+            Some(Address::Human(human)) if self.config.humans.contains_key(human) => {
+                format!("human:{human}")
+            }
+            Some(Address::Role(role)) if self.config.roles.contains_key(role) => {
+                format!("role:{role}")
+            }
+            _ => return Ok(None),
+        };
+        let choices: Vec<String> = request
+            .choices
+            .iter()
+            .map(|choice| choice.trim().to_string())
+            .collect();
+        let decision = choices.len() >= asks::MIN_ASK_CHOICES;
+        Ok(Some(asks::AskSpec {
+            to,
+            kind: if decision {
+                AskType::Decision
+            } else {
+                AskType::Question
+            },
+            title: truncate_chars(
+                &title.unwrap_or_else(|| title_from_body(&request.body)),
+                MAX_TITLE_CHARS,
+            ),
+            choices: if decision { choices } else { Vec::new() },
+            scope: None,
+            deadline: format_time(
+                now.checked_add(asks::DEFAULT_DEADLINE)
+                    .map_err(|error| HubError::Internal(error.to_string()))?,
+            ),
+            notify: None,
+            origin: AskOrigin::of(caller),
+            compat: true,
+        }))
     }
 
     /// Stores a file for posts to attach (the `upload` tool).
@@ -1308,7 +1636,8 @@ impl Hub {
         }
         let position = Self::position(&connection, caller)?;
         let limit = limit.clamp(1, MAX_PAGE);
-        let (filter, mut values) = self.inbox_filter(caller, position);
+        let hold = asks::answer_hold(&connection, now)?;
+        let (filter, mut values) = self.inbox_filter(caller, position, hold);
         let unread: u64 = connection
             .query_row(
                 &format!(
@@ -1341,13 +1670,19 @@ impl Hub {
             .collect::<Result<Vec<_>, _>>()
             .map_err(sql)?;
         let all_events = Self::inbox_events(&connection, caller, position, None)?;
-        let unread = unread + all_events.len() as u64;
+        let mut settled = self.settled_asks(&connection, caller, position, now)?;
+        settled.retain(|ask| hold.is_none_or(|hold| ask_position(ask) < hold));
+        let unread = unread + all_events.len() as u64 + settled.len() as u64;
         let mut events: Vec<InboxEvent> = all_events.into_iter().take(limit + 1).collect();
-        // The first `limit` of posts and events together, by position.
+        settled.truncate(limit + 1);
+        self.present_items(&connection, caller, &mut items, now)?;
+        // The first `limit` of posts, events and settled asks together, by
+        // position.
         let mut positions: Vec<u64> = items
             .iter()
             .map(|item| item.post.position)
             .chain(events.iter().map(|event| event.position))
+            .chain(settled.iter().map(ask_position))
             .collect();
         positions.sort_unstable();
         let has_more = positions.len() > limit;
@@ -1357,12 +1692,14 @@ impl Hub {
             .unwrap_or(position);
         items.retain(|item| item.post.position <= next_position);
         events.retain(|event| event.position <= next_position);
+        settled.retain(|ask| ask_position(ask) <= next_position);
         if events.len() + items.len() > limit {
             // Several subscriptions matched the last event: keep the page
             // whole rather than split one position.
             items.truncate(limit);
         }
         Ok(InboxPage {
+            asks: settled,
             items,
             position,
             next_position,
@@ -1379,7 +1716,8 @@ impl Hub {
         }
         let connection = self.connection(now)?;
         let position = Self::position(&connection, caller)?;
-        let (filter, values) = self.inbox_filter(caller, position);
+        let hold = asks::answer_hold(&connection, now)?;
+        let (filter, values) = self.inbox_filter(caller, position, hold);
         let posts: u64 = connection
             .query_row(
                 &format!(
@@ -1390,7 +1728,12 @@ impl Hub {
             )
             .map_err(sql)?;
         let events = Self::inbox_events(&connection, caller, position, None)?.len() as u64;
-        Ok(posts + events)
+        let settled = self
+            .settled_asks(&connection, caller, position, now)?
+            .iter()
+            .filter(|ask| hold.is_none_or(|hold| ask_position(ask) < hold))
+            .count() as u64;
+        Ok(posts + events + settled)
     }
 
     /// The thread holding post `post_id`, read as by [`Self::thread`]:
@@ -1467,9 +1810,11 @@ impl Hub {
         let next_after = has_more
             .then(|| posts.last().map(|post| post.seq))
             .flatten();
+        let mut posts: Vec<PostView> = posts.into_iter().map(PostView::from).collect();
+        self.present(&connection, caller, &mut posts, now)?;
         Ok(ThreadPage {
             thread: thread_view(thread),
-            posts: posts.into_iter().map(PostView::from).collect(),
+            posts,
             next_after,
             has_more,
         })
@@ -1564,8 +1909,20 @@ impl Hub {
         // When trimming passes the last format record, the next write
         // announces it again: an index rebuilt from what the store still
         // holds must learn the format too.
+        //
+        // Asks and principal bindings are written only to a stream whose
+        // format record asks readers of at least `ASKS_FORMAT`: an older
+        // reader then refuses the hub instead of showing asks as plain posts.
         let mut lead = Vec::new();
         let bounds = self.store.bounds()?;
+        let connection = self.index.connect()?;
+        let announced_min = index::stream_min_reader(&connection)?;
+        let needs = if records.iter().any(record::needs_asks_format) {
+            record::ASKS_FORMAT
+        } else {
+            1
+        };
+        let min_reader = announced_min.max(needs);
         if bounds.next == 0 {
             lead.push(HubRecord::new(
                 record::TYPE_STREAM_STARTED,
@@ -1575,15 +1932,15 @@ impl Hub {
             )?);
         }
         if lead.is_empty() {
-            let connection = self.index.connect()?;
-            if !index::format_announced(&connection, bounds.start)? {
+            if !index::format_announced(&connection, bounds.start)? || announced_min < needs {
                 // The index may lag the stream; a second format record from
                 // a race or a stale index is harmless.
-                lead.push(Self::format_record(now)?);
+                lead.push(Self::format_record(min_reader, now)?);
             }
         } else {
-            lead.push(Self::format_record(now)?);
+            lead.push(Self::format_record(min_reader, now)?);
         }
+        drop(connection);
         if lead.is_empty() {
             self.store.append(records)?;
         } else {
@@ -1595,11 +1952,11 @@ impl Hub {
             .catch_up(&mut connection, self.store.as_ref(), now)
     }
 
-    fn format_record(now: jiff::Timestamp) -> Result<HubRecord, HubError> {
+    fn format_record(min_reader: u32, now: jiff::Timestamp) -> Result<HubRecord, HubError> {
         HubRecord::new(
             record::TYPE_HUB_FORMAT,
             None,
-            &record::HubFormatData::current(),
+            &record::HubFormatData::current(min_reader),
             now,
         )
     }
@@ -1930,33 +2287,76 @@ impl Hub {
         if caller.human.is_none() {
             participant.push_str(" OR x.address LIKE ?");
             values.push(SqlValue::Text(format!("session:%/{}", caller.grant_key)));
+            participant.push_str(&Self::principal_condition(caller, &mut values));
         }
         participant.push_str("))");
         (format!("(({topics}) OR {participant})"), values)
     }
 
-    /// `(condition on p and t, values)`: unread inbox posts after `position`.
-    fn inbox_filter(&self, caller: &HubCaller, position: u64) -> (String, Vec<SqlValue>) {
+    /// ` OR <x.address is a grant acting as the caller's principal>`: an
+    /// operator's rebind (§3.1) lets a new grant see its old grant's threads.
+    fn principal_condition(caller: &HubCaller, values: &mut Vec<SqlValue>) -> String {
+        let principal =
+            "IFNULL((SELECT c.principal FROM principals c WHERE c.grant_key = ?), 'grant:' || ?)";
+        for _ in 0..2 {
+            values.push(SqlValue::Text(caller.grant_key.clone()));
+            values.push(SqlValue::Text(caller.grant_key.clone()));
+        }
+        format!(
+            " OR x.address = {principal} OR x.address IN (SELECT 'grant:' || b.grant_key FROM principals b WHERE b.principal = {principal})"
+        )
+    }
+
+    /// `(condition on p and t, values)`: unread inbox posts after `position`,
+    /// and before `hold`, the first answer still inside its retract window
+    /// (an answer that may be taken back wakes nobody yet). Answers taken
+    /// back are left out.
+    fn inbox_filter(
+        &self,
+        caller: &HubCaller,
+        position: u64,
+        hold: Option<u64>,
+    ) -> (String, Vec<SqlValue>) {
         let mut values = vec![SqlValue::Integer(
             i64::try_from(position).unwrap_or(i64::MAX),
         )];
-        let mut conditions = vec!["p.seq > ?".to_string()];
+        let mut conditions = vec![
+            "p.seq > ?".to_string(),
+            "p.answer_retracted = 0".to_string(),
+        ];
+        if let Some(hold) = hold {
+            conditions.push("p.seq < ?".to_string());
+            values.push(SqlValue::Integer(i64::try_from(hold).unwrap_or(i64::MAX)));
+        }
         if let Some(human) = &caller.human {
             conditions.push("IFNULL(p.sender_human, '') <> ?".to_string());
             values.push(SqlValue::Text(human.clone()));
         } else {
+            // Own posts: this session's, and those of other grants acting
+            // as the same principal (§3.1).
             conditions.push(
-                "NOT (p.sender_key = ? AND IFNULL(p.sender_session, '') = ? AND p.sender_human IS NULL)"
+                "NOT (p.sender_human IS NULL AND ((p.sender_key = ? AND IFNULL(p.sender_session, '') = ?)
+                    OR (p.sender_key <> ?
+                        AND IFNULL((SELECT b.principal FROM principals b WHERE b.grant_key = p.sender_key), 'grant:' || p.sender_key)
+                          = IFNULL((SELECT c.principal FROM principals c WHERE c.grant_key = ?), 'grant:' || ?))))"
                     .to_string(),
             );
             values.push(SqlValue::Text(caller.grant_key.clone()));
             values.push(SqlValue::Text(caller.session.clone().unwrap_or_default()));
+            for _ in 0..3 {
+                values.push(SqlValue::Text(caller.grant_key.clone()));
+            }
         }
         let addresses = self.inbox_addresses(caller);
         let marks = vec!["?"; addresses.len()].join(", ");
         values.extend(addresses.into_iter().map(SqlValue::Text));
+        let principal = if caller.human.is_none() {
+            Self::principal_condition(caller, &mut values)
+        } else {
+            String::new()
+        };
         let participant = format!(
-            "EXISTS (SELECT 1 FROM participants x WHERE x.thread = p.thread AND p.seq >= x.since AND x.address IN ({marks}))"
+            "EXISTS (SELECT 1 FROM participants x WHERE x.thread = p.thread AND p.seq >= x.since AND (x.address IN ({marks}){principal}))"
         );
         // Or a subscription brings the post, in a thread the caller may see.
         let owners = caller.owners();
@@ -2021,6 +2421,11 @@ impl Hub {
         thread.participants = participants(connection, thread_id)?;
         Ok(thread_view(thread))
     }
+}
+
+/// The stream position at which a settled ask reached its state.
+fn ask_position(ask: &AskView) -> u64 {
+    ask.state_position
 }
 
 fn thread_view(thread: IndexedThread) -> ThreadView {
@@ -2213,6 +2618,12 @@ fn validate_choices(request: &PostRequest) -> Result<(), HubError> {
 }
 
 fn validate_post(request: &PostRequest) -> Result<(), HubError> {
+    if request.ask.is_some() && (!request.choices.is_empty() || request.expects_reply) {
+        return Err(HubError::argument(
+            "choices",
+            "an ask carries its own choices; leave out `choices` and `expects_reply`",
+        ));
+    }
     validate_choices(request)?;
     if request.body.trim().is_empty() && request.resolve.is_none() {
         return Err(HubError::argument("body", "a post needs a body"));
