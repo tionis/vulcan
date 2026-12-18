@@ -11,17 +11,24 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
-    "test": "vitest run"
+    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings && tsc -p e2e/tsconfig.json",
+    "test": "vitest run",
+    "e2e": "playwright test"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.64.0",
     "@sveltejs/vite-plugin-svelte": "7.3.3",
     "@tsconfig/svelte": "5.0.9",
+    "@types/node": "26.6.12",
     "happy-dom": "21.0.4",
     "svelte": "5.61.1",
     "svelte-check": "4.8.1",
     "typescript": "6.0.3",
     "vite": "8.4.4",
     "vitest": "5.1.2"
+  },
+  "overrides": {
+    "playwright-core": "1.64.0"
   }
 }

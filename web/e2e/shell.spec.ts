@@ -1,0 +1,207 @@
+// The wiki shell end to end (docs/specs/wiki-shell.md §9 slice 3): layout,
+// explorer, article header, outline, enhancements, folder pages, the phone
+// switch, the 404 page, accessibility (axe) and screenshots at three widths
+// in light and dark. The listener runs over e2e/fixtures/vault (serve.mjs).
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Page } from "@playwright/test";
+
+const VAULT = "default";
+const WIDTHS = [390, 900, 1400] as const;
+const SCHEMES = ["light", "dark"] as const;
+
+/** Fails the test on any console error, Content-Security-Policy violations included. */
+function watchConsole(page: Page): string[] {
+  const problems: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "error") problems.push(message.text());
+  });
+  page.on("pageerror", (error) => problems.push(error.message));
+  return problems;
+}
+
+async function openHome(page: Page): Promise<void> {
+  await page.goto(`${VAULT}/`);
+  await expect(page.locator("main h1.title")).toHaveText("Home");
+}
+
+test.describe("note frame", () => {
+  test("shows the title once, folded properties and tags as pills", async ({ page }) => {
+    const problems = watchConsole(page);
+    await openHome(page);
+    await expect(page.locator("main h1:visible")).toHaveCount(1);
+    await expect(page.locator("article h1")).toBeHidden();
+    const properties = page.locator("details.properties");
+    await expect(properties).not.toHaveAttribute("open", "");
+    await properties.locator("summary").click();
+    await expect(properties.locator("dt")).toHaveText(["status"]);
+    await expect(page.locator(".title-block .pill")).toHaveText(["#start", "#guide"]);
+    await expect(page).toHaveTitle("Home · Field Guide");
+    expect(problems).toEqual([]);
+  });
+
+  test("enhances the article: table boxes, copy buttons, callouts, unresolved links", async ({ page }) => {
+    await openHome(page);
+    const box = page.getByRole("region", { name: "Table 1" });
+    await expect(box).toHaveAttribute("tabindex", "0");
+    await expect(page.locator("pre .copy-code")).toHaveCount(1);
+    const folded = page.locator('.callout[data-callout="tip"]');
+    const fold = folded.locator(".callout-fold");
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+    await expect(folded.locator(".callout-content")).toBeHidden();
+    await fold.click();
+    await expect(folded.locator(".callout-content")).toBeVisible();
+    await expect(page.locator('.callout[data-callout="note"] .callout-fold')).toHaveCount(0);
+    await expect(page.locator("article a.is-unresolved")).toHaveText("Nowhere at all");
+  });
+
+  test("outlines the headings and follows the reading position", async ({ page }) => {
+    await page.setViewportSize({ width: 1400, height: 700 });
+    await openHome(page);
+    const outline = page.getByRole("navigation", { name: "On this page" });
+    await expect(outline.getByRole("link")).toHaveText([
+      "What is here",
+      "Working with code",
+      "A deeper heading",
+      "Last words",
+    ]);
+    await outline.getByRole("link", { name: "Last words" }).click();
+    await expect(page).toHaveURL(/#last-words$/);
+    await expect(outline.getByRole("link", { name: "Last words" })).toHaveAttribute(
+      "aria-current",
+      "location",
+    );
+  });
+
+  test("breadcrumbs lead to folder pages", async ({ page }) => {
+    await page.goto(`${VAULT}/n/wiki/Guides/Setup%2010.md`);
+    const crumbs = page.getByRole("navigation", { name: "Breadcrumbs" });
+    await expect(crumbs.getByRole("link")).toHaveText(["Field Guide", "All the guides"]);
+    await crumbs.getByRole("link", { name: "All the guides" }).click();
+    await expect(page).toHaveURL(/\/f\/wiki\/Guides$/);
+    await expect(page.locator("main h1.title")).toHaveText("All the guides");
+  });
+});
+
+test.describe("explorer", () => {
+  test("is a tree with natural order, folder-note titles and arrow keys", async ({ page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await openHome(page);
+    const tree = page.getByRole("tree", { name: "Notes" });
+    const guides = tree.getByRole("treeitem", { name: "All the guides" });
+    await expect(guides).toHaveAttribute("aria-expanded", "false");
+    await guides.focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(guides).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("ArrowRight");
+    await expect(tree.getByRole("treeitem", { name: "Getting started" })).toBeFocused();
+    const items = tree.locator('[role="treeitem"][aria-level="2"]');
+    await expect(items).toHaveText(["Getting started", "Setup 9", "Setup 10"]);
+    await page.keyboard.press("ArrowLeft");
+    await expect(guides).toBeFocused();
+    await page.keyboard.press("ArrowLeft");
+    await expect(guides).toHaveAttribute("aria-expanded", "false");
+    // The open state is remembered.
+    await page.keyboard.press("ArrowRight");
+    await page.reload();
+    await expect(page.getByRole("treeitem", { name: "All the guides" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+  });
+
+  test("opens folder pages that list what the folder holds", async ({ page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await page.goto(`${VAULT}/f/wiki/Guides`);
+    await expect(page.locator("main h1.title")).toHaveText("All the guides");
+    await expect(page.locator("main article")).toContainText("Every guide, in reading order.");
+    await expect(page.locator(".pages a")).toHaveText(["Getting started", "Setup 9", "Setup 10"]);
+    await expect(page.getByRole("treeitem", { name: "All the guides" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+  });
+});
+
+test.describe("pages that are not there", () => {
+  test("a missing note and a missing address show the 404 page", async ({ page }) => {
+    await page.goto(`${VAULT}/n/Nope.md`);
+    await expect(page.locator("main h1")).toHaveText("Not found");
+    await page.goto(`${VAULT}/bogus/route`);
+    await expect(page.locator("main h1")).toHaveText("Page not found");
+    await page.goto(`${VAULT}/f/wiki/Nowhere`);
+    await expect(page.locator("main h1")).toHaveText("No such folder");
+  });
+});
+
+test.describe("navigation", () => {
+  test("a skip link, focus on the new page's title and an announcement", async ({ page }) => {
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await openHome(page);
+    await page.keyboard.press("Tab");
+    await expect(page.getByRole("link", { name: "Skip to content" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("main#main")).toBeFocused();
+    await page.getByRole("link", { name: "Getting started" }).first().click();
+    await expect(page.locator("main h1.title")).toHaveText("Getting started");
+    await expect(page.locator("main h1.title")).toBeFocused();
+    await expect(page.locator("#route-announcer")).toHaveText("Getting started · Field Guide");
+  });
+
+  test("going back restores where the page was scrolled", async ({ page }) => {
+    await page.setViewportSize({ width: 900, height: 400 });
+    await openHome(page);
+    await page.evaluate(() => window.scrollTo(0, 500));
+    await page.waitForTimeout(300);
+    await page.locator("article").getByRole("link", { name: "Glossary" }).click();
+    await expect(page.locator("main h1.title")).toHaveText("Glossary");
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    await page.goBack();
+    await expect(page.locator("main h1.title")).toHaveText("Home");
+    await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBeGreaterThan(400);
+  });
+});
+
+test.describe("phone", () => {
+  test("switches between wiki and hub and opens the explorer as a drawer", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await openHome(page);
+    const switcher = page.getByRole("navigation", { name: "Wiki or hub" });
+    await expect(switcher.getByRole("link", { name: "Wiki" })).toHaveAttribute("aria-current", "page");
+    await expect(page.getByRole("tree", { name: "Notes" })).toBeHidden();
+    const menu = page.getByRole("button", { name: "Open folders and pages" });
+    await menu.click();
+    await expect(page.getByRole("tree", { name: "Notes" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("tree", { name: "Notes" })).toBeHidden();
+    await expect(menu).toBeFocused();
+    await switcher.getByRole("link", { name: "Hub" }).click();
+    await expect(page).toHaveURL(/\/hub\/inbox$/);
+    await expect(switcher.getByRole("link", { name: "Hub" })).toHaveAttribute("aria-current", "page");
+  });
+});
+
+for (const scheme of SCHEMES) {
+  for (const width of WIDTHS) {
+    test(`is accessible and looks right at ${width} px, ${scheme}`, async ({ page }) => {
+      const problems = watchConsole(page);
+      await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+      await page.setViewportSize({ width, height: 900 });
+      for (const [name, path, title] of [
+        ["note", `${VAULT}/`, "Home"],
+        ["folder", `${VAULT}/f/wiki/Guides`, "All the guides"],
+      ] as const) {
+        await page.goto(path);
+        await expect(page.locator("main h1.title")).toHaveText(title);
+        await page.screenshot({
+          path: `test-results/screenshots/${name}-${width}-${scheme}.png`,
+          fullPage: true,
+        });
+        const results = await new AxeBuilder({ page })
+          .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+          .analyze();
+        expect(results.violations.map((each) => `${each.id}: ${each.help}`)).toEqual([]);
+      }
+      expect(problems).toEqual([]);
+    });
+  }
+}

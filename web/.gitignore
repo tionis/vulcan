@@ -1,3 +1,6 @@
 /node_modules
 /dist/*
 !/dist/.gitkeep
+/test-results
+/playwright-report
+/e2e/.run

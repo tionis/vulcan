@@ -1,0 +1,9 @@
+# Copied to the fixture vault's .vulcan/config.toml by e2e/serve.mjs
+# (.vulcan/ is ignored by Git).
+[sites]
+default = "wiki"
+
+[sites.wiki]
+root = "wiki"
+title = "Field Guide"
+properties = { hide = ["review"] }

@@ -124,6 +124,55 @@ jobs:
         working-directory: web
         run: npm run build
 
+  web-e2e:
+    name: web app end to end
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30
+        with:
+          toolchain: stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@42dc69e1aa15d09112580998cf2ef0119e2e91ae # v2
+        with:
+          key: e2e
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: web/.node-version
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      # The binary embeds web/dist, so the app is built first.
+      - name: Build the web app
+        working-directory: web
+        run: npm ci && npm run build
+
+      - name: Build vulcan
+        run: cargo build -p vulcan-cli
+
+      - name: Install Chromium for Playwright
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+
+      - name: End-to-end tests
+        working-directory: web
+        run: npm run e2e
+
+      - name: Keep screenshots and reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: web-e2e
+          path: |
+            web/test-results/
+            web/playwright-report/
+          if-no-files-found: ignore
+
   test:
     strategy:
       fail-fast: false
