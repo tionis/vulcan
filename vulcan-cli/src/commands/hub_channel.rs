@@ -60,7 +60,7 @@ pub(crate) fn run(cli: &Cli, paths: &VaultPaths, command: &HubCommand) -> Result
         |name| name.to_string_lossy().into_owned(),
     );
     serve(
-        LocalChannelSource { hub, caller, vault },
+        LocalChannelSource::new(hub, caller, vault),
         interval,
         relay_permissions.as_deref(),
     )

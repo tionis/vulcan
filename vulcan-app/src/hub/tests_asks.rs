@@ -935,34 +935,59 @@ impl Tap for AskRequest {
     }
 }
 
-#[test]
-fn the_channel_relays_approval_prompts_as_permission_asks_when_it_may() {
+/// A channel shim of grant `k-claude`, session `gandalf`, on the
+/// fixture's hub, with its clock in the test's hand.
+fn channel_shim(
+    fixture: &Fixture,
+) -> (
+    crate::hub::channel::ChannelServer<crate::hub::channel::LocalChannelSource>,
+    std::sync::Arc<std::sync::Mutex<jiff::Timestamp>>,
+) {
     use crate::hub::channel::{ChannelServer, LocalChannelSource};
 
-    let fixture = fixture(config());
     let mut caller = asker("k-claude");
     caller.session = Some("gandalf".to_string());
-    let source = LocalChannelSource {
-        hub: open_at(&fixture.directory, config()),
+    let clock = std::sync::Arc::new(std::sync::Mutex::new(now()));
+    let mut source = LocalChannelSource::new(
+        open_at(&fixture.directory, config()),
         caller,
-        vault: "grimoire".to_string(),
-    };
+        "grimoire".to_string(),
+    );
+    source.clock = Some(clock.clone());
     let mut server = ChannelServer::with_permission_relay(source, "eric");
     server.handle(&serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}));
     server.handle(&serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     assert!(server.poll().unwrap().is_empty());
+    (server, clock)
+}
+
+fn permission_request(
+    server: &mut crate::hub::channel::ChannelServer<crate::hub::channel::LocalChannelSource>,
+    id: &str,
+) {
     server.handle(&serde_json::json!({
         "jsonrpc": "2.0",
         "method": "notifications/claude/channel/permission_request",
-        "params": {"request_id": "qrstu", "tool_name": "Bash",
+        "params": {"request_id": id, "tool_name": "Bash",
             "description": "List files", "input_preview": "ls -la"},
     }));
+}
+
+fn methods(pushed: &[serde_json::Value]) -> Vec<String> {
+    pushed
+        .iter()
+        .map(|message| message["method"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn the_channel_relays_approval_prompts_as_permission_asks_when_it_may() {
+    let fixture = fixture(config());
+    let (mut server, clock) = channel_shim(&fixture);
+    permission_request(&mut server, "qrstu");
     assert!(server.take_problems().is_empty());
 
-    let needs = fixture
-        .hub
-        .asks(&web(), AskFilter::NeedsMe, jiff::Timestamp::now())
-        .unwrap();
+    let needs = fixture.hub.asks(&web(), AskFilter::NeedsMe, now()).unwrap();
     assert_eq!(needs.asks.len(), 1);
     let ask = &needs.asks[0];
     assert_eq!(ask.kind, AskType::Permission);
@@ -971,43 +996,97 @@ fn the_channel_relays_approval_prompts_as_permission_asks_when_it_may() {
     // A text "yes" does not answer a permission ask.
     fixture
         .hub
-        .post(
-            &web(),
-            &reply(&ask.thread, "yes qrstu"),
-            jiff::Timestamp::now(),
-        )
-        .unwrap();
-    let answered_at = jiff::Timestamp::now()
-        .checked_sub(jiff::SignedDuration::from_secs(10))
+        .post(&web(), &reply(&ask.thread, "yes qrstu"), seconds(1))
         .unwrap();
     fixture
         .hub
-        .answer_ask(&web(), &ask.id, &choose("Allow"), answered_at)
+        .answer_ask(&web(), &ask.id, &choose("Allow"), seconds(2))
         .unwrap();
 
+    // Inside the retract window nothing reaches Claude Code.
+    *clock.lock().unwrap() = seconds(4);
     let pushed = server.poll().unwrap();
-    let methods: Vec<_> = pushed
-        .iter()
-        .map(|message| message["method"].as_str().unwrap().to_string())
-        .collect();
     assert_eq!(
-        methods,
-        [
-            "notifications/claude/channel",
-            "notifications/claude/channel/permission"
-        ],
+        methods(&pushed),
+        ["notifications/claude/channel"],
+        "{pushed:?}"
+    );
+
+    *clock.lock().unwrap() = seconds(10);
+    let pushed = server.poll().unwrap();
+    assert_eq!(
+        methods(&pushed),
+        ["notifications/claude/channel/permission"],
         "{pushed:?}"
     );
     assert_eq!(
-        pushed[1]["params"],
+        pushed[0]["params"],
         serde_json::json!({"request_id": "qrstu", "behavior": "allow"})
     );
     // The shim recorded that it acted on the Allow, so it does not lapse.
     let view = fixture
         .hub
-        .ask_detail(&web(), &ask.id, jiff::Timestamp::now())
+        .ask_detail(&web(), &ask.id, seconds(11))
         .unwrap();
     assert_eq!(view.outcome.unwrap().outcome, "applied");
+}
+
+/// An Allow tapped while the laptop slept has lapsed when the shim polls
+/// again: Claude Code is not told to go ahead.
+#[test]
+fn the_channel_never_relays_a_lapsed_allow() {
+    let fixture = fixture(config());
+    let (mut server, clock) = channel_shim(&fixture);
+    permission_request(&mut server, "abcde");
+    let ask = fixture
+        .hub
+        .asks(&web(), AskFilter::NeedsMe, now())
+        .unwrap()
+        .asks[0]
+        .clone();
+    fixture
+        .hub
+        .answer_ask(&web(), &ask.id, &choose("Allow"), seconds(1))
+        .unwrap();
+    *clock.lock().unwrap() = later(20);
+    let pushed = server.poll().unwrap();
+    assert!(
+        !pushed
+            .iter()
+            .any(|message| message["params"]["behavior"] == "allow"),
+        "{pushed:?}"
+    );
+    let problems = server.take_problems();
+    assert!(
+        problems.iter().any(|problem| problem.contains("lapsed")),
+        "{problems:?}"
+    );
+    let view = fixture.hub.ask_detail(&web(), &ask.id, later(20)).unwrap();
+    assert_eq!(view.outcome.unwrap().outcome, "lapsed");
+}
+
+/// The cap on open asks is not a missing capability: the sixth prompt is
+/// reported, never sent as a `yes <id>` text the approver could answer.
+#[test]
+fn the_channel_reports_the_cap_instead_of_falling_back_to_text() {
+    let fixture = fixture(config());
+    let (mut server, _clock) = channel_shim(&fixture);
+    for id in ["aaaaa", "bbbbb", "ccccc", "ddddd", "eeeee", "fffff"] {
+        permission_request(&mut server, id);
+    }
+    let problems = server.take_problems();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("at most 5"), "{problems:?}");
+    let thread = fixture.hub.asks(&web(), AskFilter::NeedsMe, now()).unwrap();
+    assert_eq!(thread.asks.len(), 5);
+    let inbox = fixture.hub.inbox(&web(), None, 50, now()).unwrap();
+    assert!(
+        !inbox
+            .items
+            .iter()
+            .any(|item| item.post.body.contains("yes fffff")),
+        "{inbox:?}"
+    );
 }
 
 /// Undo protects against the asker too (§4.1 rule 3): inside the window

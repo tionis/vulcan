@@ -57,9 +57,17 @@ pub trait ChannelSource {
     }
 }
 
-/// Whether an ask error means "fall back to the text protocol".
+/// Whether an ask error means "fall back to the text protocol": the hub
+/// has no asks (an older host answers 404) or this grant may not ask for
+/// permission. Other refusals, such as the cap on open asks, are reported
+/// and the prompt is answered in the terminal.
 fn ask_unsupported(error: &HubError) -> bool {
-    matches!(error, HubError::PermissionDenied(_) | HubError::NotFound(_))
+    match error {
+        HubError::NotFound(_) => true,
+        // The capability refusals of `Hub::resolve_ask`.
+        HubError::PermissionDenied(message) => message.contains("may not ask"),
+        _ => false,
+    }
 }
 
 /// A vault's hub on this device.
@@ -67,6 +75,28 @@ pub struct LocalChannelSource {
     pub hub: Hub,
     pub caller: HubCaller,
     pub vault: String,
+    /// A fixed time instead of the clock (tests).
+    pub clock: Option<std::sync::Arc<std::sync::Mutex<jiff::Timestamp>>>,
+}
+
+impl LocalChannelSource {
+    /// A vault's hub followed as `caller`.
+    #[must_use]
+    pub fn new(hub: Hub, caller: HubCaller, vault: String) -> Self {
+        Self {
+            hub,
+            caller,
+            vault,
+            clock: None,
+        }
+    }
+
+    fn now(&self) -> jiff::Timestamp {
+        self.clock
+            .as_ref()
+            .and_then(|clock| clock.lock().ok().map(|time| *time))
+            .unwrap_or_else(jiff::Timestamp::now)
+    }
 }
 
 impl ChannelSource for LocalChannelSource {
@@ -80,14 +110,14 @@ impl ChannelSource for LocalChannelSource {
 
     fn feed(&self, after: u64, limit: usize) -> Result<FeedPage, String> {
         self.hub
-            .feed(&self.caller, after, limit, jiff::Timestamp::now())
+            .feed(&self.caller, after, limit, self.now())
             .map_err(|error: HubError| error.to_string())
     }
 
     fn post(&self, request: &PostRequest) -> Result<Value, String> {
         let outcome = self
             .hub
-            .post(&self.caller, request, jiff::Timestamp::now())
+            .post(&self.caller, request, self.now())
             .map_err(|error| error.to_string())?;
         serde_json::to_value(outcome).map_err(|error| error.to_string())
     }
@@ -97,7 +127,7 @@ impl ChannelSource for LocalChannelSource {
     }
 
     fn ask(&self, request: &AskRequest) -> Result<Option<AskOutcome>, String> {
-        match self.hub.ask(&self.caller, request, jiff::Timestamp::now()) {
+        match self.hub.ask(&self.caller, request, self.now()) {
             Ok(outcome) => Ok(Some(outcome)),
             Err(error) if ask_unsupported(&error) => Ok(None),
             Err(error) => Err(error.to_string()),
@@ -106,7 +136,7 @@ impl ChannelSource for LocalChannelSource {
 
     fn ask_outcome(&self, ask: &str, outcome: &str) -> Result<(), String> {
         self.hub
-            .record_outcome(&self.caller, ask, outcome, None, jiff::Timestamp::now())
+            .record_outcome(&self.caller, ask, outcome, None, self.now())
             .map(drop)
             .map_err(|error| error.to_string())
     }
@@ -549,15 +579,28 @@ impl<S: ChannelSource> ChannelServer<S> {
             // Expired or withdrawn: the terminal prompt stays.
             return Relayed::Swallow;
         }
-        let allow = data["answer"]["choice"].as_str() == Some("Allow");
-        if allow {
-            if let Err(error) = self.source.ask_outcome(id, "applied") {
-                self.problems.push(format!(
-                    "could not record that the Allow was applied: {error}"
-                ));
-            }
+        let allowed = data["answer"]["choice"].as_str() == Some("Allow");
+        if !allowed {
+            return Relayed::Verdict(permission_verdict(&pending.request_id, false));
         }
-        Relayed::Verdict(permission_verdict(&pending.request_id, allow))
+        // An Allow counts only while it is valid: none recorded yet (not
+        // lapsed, not withdrawn by the asker), and the hub accepts that it
+        // is applied now. Otherwise the terminal prompt stays.
+        if let Some(outcome) = data["outcome"]["outcome"].as_str() {
+            self.problems.push(format!(
+                "did not relay an Allow for `{}`: its outcome is already {outcome}; answer in the terminal",
+                pending.request_id
+            ));
+            return Relayed::Swallow;
+        }
+        if let Err(error) = self.source.ask_outcome(id, "applied") {
+            self.problems.push(format!(
+                "did not relay an Allow for `{}`: the hub refused it as applied ({error}); answer in the terminal",
+                pending.request_id
+            ));
+            return Relayed::Swallow;
+        }
+        Relayed::Verdict(permission_verdict(&pending.request_id, true))
     }
 }
 

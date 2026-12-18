@@ -1825,11 +1825,11 @@ fn the_channel_relays_approval_prompts_through_a_real_hub() {
     use super::channel::{ChannelServer, LocalChannelSource};
 
     let fixture = fixture(config());
-    let source = LocalChannelSource {
-        hub: open_at(&fixture.directory, config()),
-        caller: writer("k-claude", "claude-code@normandy"),
-        vault: "grimoire".to_string(),
-    };
+    let source = LocalChannelSource::new(
+        open_at(&fixture.directory, config()),
+        writer("k-claude", "claude-code@normandy"),
+        "grimoire".to_string(),
+    );
     let mut server = ChannelServer::with_permission_relay(source, "eric");
     server.handle(&serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}));
     server.handle(&serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
