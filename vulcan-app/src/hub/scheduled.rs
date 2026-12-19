@@ -127,7 +127,7 @@ impl Hub {
         }
     }
 
-    fn is_operator_caller(&self, caller: &HubCaller) -> bool {
+    pub(super) fn is_operator_caller(&self, caller: &HubCaller) -> bool {
         caller
             .human
             .as_deref()

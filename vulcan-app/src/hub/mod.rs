@@ -1908,7 +1908,7 @@ impl Hub {
     ) -> Result<ThreadPage, HubError> {
         Self::require_read(caller)?;
         let connection = self.connection(now)?;
-        let thread = self.visible_thread(&connection, caller, thread_id)?;
+        let thread = self.readable_thread(&connection, caller, thread_id)?;
         let limit = limit.clamp(1, MAX_PAGE);
         let mut statement = connection
             .prepare("SELECT * FROM posts WHERE thread = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3")
@@ -1970,7 +1970,7 @@ impl Hub {
             }
         }
         let connection = self.connection(now)?;
-        let (visible, mut values) = self.visibility_filter(caller);
+        let (visible, mut values) = self.readable_filter(caller);
         let mut conditions = vec![visible];
         if let Some(topic) = topic {
             conditions.push("t.topic = ?".to_string());
@@ -2450,6 +2450,20 @@ impl Hub {
         (format!("(({topics}) OR {participant})"), values)
     }
 
+    /// `(condition on t, values)`: threads the caller may list and read.
+    /// Besides the threads it may see, an operator reads every direct
+    /// thread (and every thread of a topic its profile reads), but only
+    /// reads them: posting, answering, subscribing and the inbox follow
+    /// [`Self::visibility_filter`].
+    fn readable_filter(&self, caller: &HubCaller) -> (String, Vec<SqlValue>) {
+        if self.is_operator_caller(caller) {
+            let mut values = Vec::new();
+            let topics = Self::topic_condition(caller, &mut values);
+            return (format!("(t.topic IS NULL OR {topics})"), values);
+        }
+        self.visibility_filter(caller)
+    }
+
     /// ` OR <x.address is a grant acting as the caller's principal>`: an
     /// operator's rebind (§3.1) lets a new grant see its old grant's threads.
     fn principal_condition(caller: &HubCaller, values: &mut Vec<SqlValue>) -> String {
@@ -2571,13 +2585,32 @@ impl Hub {
         caller: &HubCaller,
         thread_id: &str,
     ) -> Result<IndexedThread, HubError> {
+        let filter = self.visibility_filter(caller);
+        Self::thread_in(connection, filter, thread_id)
+    }
+
+    /// A thread the caller may read: [`Self::readable_filter`].
+    fn readable_thread(
+        &self,
+        connection: &Connection,
+        caller: &HubCaller,
+        thread_id: &str,
+    ) -> Result<IndexedThread, HubError> {
+        let filter = self.readable_filter(caller);
+        Self::thread_in(connection, filter, thread_id)
+    }
+
+    fn thread_in(
+        connection: &Connection,
+        (visible, mut values): (String, Vec<SqlValue>),
+        thread_id: &str,
+    ) -> Result<IndexedThread, HubError> {
         let not_found = || {
             HubError::argument(
                 "thread",
                 format!("no thread `{thread_id}` visible to this connection"),
             )
         };
-        let (visible, mut values) = self.visibility_filter(caller);
         values.push(SqlValue::Text(thread_id.to_string()));
         let mut thread = connection
             .query_row(

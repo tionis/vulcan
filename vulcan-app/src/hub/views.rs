@@ -237,7 +237,7 @@ impl Hub {
     ) -> Result<ThreadTail, HubError> {
         Self::require_read(caller)?;
         let connection = self.connection(now)?;
-        let thread = self.visible_thread(&connection, caller, thread_id)?;
+        let thread = self.readable_thread(&connection, caller, thread_id)?;
         let limit = limit.clamp(1, MAX_PAGE);
         let mut statement = connection
             .prepare("SELECT * FROM posts WHERE thread = ?1 ORDER BY seq DESC LIMIT ?2")

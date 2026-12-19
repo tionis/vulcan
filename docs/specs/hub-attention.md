@@ -72,7 +72,8 @@ Asks, visibility and ownership are keyed on a **principal**:
 
 ### 3.2 Visibility
 
-- Threads and posts: unchanged; address decides visibility (agent-hub §8).
+- Threads and posts: unchanged; address decides visibility (agent-hub §8), and operators have a
+  read-only view of every thread there.
 - An **ask** follows its carrying post's visibility, except that the body, scope and answer of a
   `permission` ask are visible only to the asker, the addressee and operators; other readers of
   the thread see "a permission ask to <addressee>, <state>".

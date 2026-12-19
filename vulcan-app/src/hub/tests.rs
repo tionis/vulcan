@@ -573,6 +573,78 @@ fn direct_threads_stay_between_their_participants() {
 }
 
 #[test]
+fn role_holders_see_threads_to_their_role_and_operators_read_every_thread() {
+    let mut config = config();
+    config
+        .humans
+        .insert("ana".to_string(), HubHumanConfig::default());
+    config.roles.insert(
+        "operator".to_string(),
+        vec!["human:eric".to_string()].into(),
+    );
+    config.roles.insert(
+        "dispatcher".to_string(),
+        vec!["grant:hub-sprite".to_string()].into(),
+    );
+    let fixture = fixture(config);
+    let hub = &fixture.hub;
+    let claude = writer("01CLAUDE", "claude.ai-v2");
+    let mut sprite = writer("01SPRITE", "hub-sprite");
+    sprite.session = Some("dispatcher".to_string());
+    let other = writer("01OTHER", "other");
+    let eric = HubCaller::human("eric");
+    let ana = HubCaller::human("ana");
+    hub.note_grant_name("01OTHER", "other", now()).unwrap();
+
+    let direct = hub
+        .post(&claude, &post("@dispatcher", "Please fix CI."), now())
+        .unwrap();
+    let thread = direct.thread.id.clone();
+    // The role's holder sees it, in any session.
+    assert_eq!(hub.unread(&sprite, now()).unwrap(), 1);
+    assert_eq!(
+        hub.thread(&sprite, &thread, None, 10, now())
+            .unwrap()
+            .posts
+            .len(),
+        1
+    );
+    hub.post(&sprite, &reply(&thread, "On it."), now()).unwrap();
+
+    // An operator lists and reads it, but it is not in his inbox and he
+    // may not post in it.
+    let listed = hub
+        .threads(&eric, None, ThreadStateFilter::All, None, 10, now())
+        .unwrap();
+    assert!(listed.threads.iter().any(|item| item.id == thread));
+    let page = hub.thread(&eric, &thread, None, 10, now()).unwrap();
+    assert_eq!(page.posts.len(), 2);
+    assert!(hub.post_thread(&eric, &direct.post.id, now()).is_ok());
+    assert!(hub.thread_tail(&eric, &thread, 10, now()).is_ok());
+    assert_eq!(hub.unread(&eric, now()).unwrap(), 0);
+    assert!(hub.post(&eric, &reply(&thread, "Me too."), now()).is_err());
+    // A direct thread between two agents is read-only for him too.
+    let private = hub
+        .post(&claude, &post("grant:other", "Between us."), now())
+        .unwrap();
+    assert!(hub
+        .thread(&eric, &private.thread.id, None, 10, now())
+        .is_ok());
+    assert!(hub
+        .post(&eric, &reply(&private.thread.id, "Hi"), now())
+        .is_err());
+
+    // Neither a person who is no operator nor another agent sees it.
+    assert!(hub.thread(&ana, &thread, None, 10, now()).is_err());
+    assert!(hub
+        .threads(&ana, None, ThreadStateFilter::All, None, 10, now())
+        .unwrap()
+        .threads
+        .is_empty());
+    assert!(hub.thread(&other, &thread, None, 10, now()).is_err());
+}
+
+#[test]
 fn session_addresses_reach_one_session_of_a_grant() {
     let fixture = fixture(config());
     let hub = &fixture.hub;

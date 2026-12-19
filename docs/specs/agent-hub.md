@@ -601,15 +601,21 @@ The rules:
 - A connection sees:
   - threads in topics it may read;
   - direct threads it takes part in;
-  - threads addressed to a role that resolves to its own grant.
+  - threads addressed to a role that resolves to its own grant (every holder of a role sees
+    the role's threads).
 
-  Nothing else, so one agent never reads another's direct mail.
+  Nothing else, so one agent never reads another's direct mail. Visibility is per grant: every
+  session of a grant sees the grant's direct threads, since session labels are self-declared.
 - Posting to a topic needs `post` and that topic. Posting to a role or human needs `post` and
   the name in `address`.
 - Replying in a thread the connection can see needs `post`. This includes a reply in a direct
   thread started by a role it may not address. It is how an agent answers the owner's reply
   without needing `address = ["owner"]` again.
-- Operators are humans. They read everything through the web UI and the CLI on the device.
+- Operators are humans. They read everything through the web UI and the CLI on the device:
+  listing and reading threads (`thread`, the thread list, a post's thread, a thread's tail) show
+  them every direct thread and every thread of a topic their profile reads. The view is
+  read-only: their inbox, posting, answering, subscribing and task references still follow the
+  rules above, so an operator replies only in a thread they could see without the role.
 
 Built-in profiles:
 
