@@ -1,8 +1,7 @@
 # Hub rethink: routing by class, ask groups, context, the assistant
 
 Status: **draft, revision 3** (2026-12-19), after two adversarial review passes on the spec. Decided
-with Eric on 2026-12-19 from a design study that went through two review passes; two decisions
-await his confirmation (§2). Amends [agent-hub.md](agent-hub.md) and
+with Eric on 2026-12-19 from a design study that went through two review passes. Amends [agent-hub.md](agent-hub.md) and
 [hub-attention.md](hub-attention.md) in the clauses listed in §12.1; keeps the stream store,
 grants, permission profiles, asks and delivery plumbing. Ask groups (§6) need **their own spec
 review** before code. The assistant (§10) needs a security review before code.
@@ -31,11 +30,10 @@ threads a day):
 
 ## 2. Decisions (Eric, 2026-12-19)
 
-Decisions 1 and 7 are **recommended by Claude and await Eric's confirmation**: to both he
-answered with a question ("What would you recommend?"; "why not also do approval this way?").
-They are listed again in §13.
+Decisions 1 and 7 were recommended by Claude after Eric asked ("What would you recommend?";
+"why not also do approval this way?"); he confirmed both on 2026-12-19.
 
-1. *(pending confirmation)* **Model:** a thread's text stays in the hub store. Work and reports
+1. **Model:** a thread's text stays in the hub store. Work and reports
    are vault task notes with their thread (hub-attention S3). Specs, results, standups and
    handoffs are notes, linked from posts as context. No forge is built inside the hub; no
    thread numbers, thread labels, saved views or thread board.
@@ -49,7 +47,7 @@ They are listed again in §13.
 6. **An incident's fix approval is a `permission` ask** whose action names the branch and the
    commit.
 7. **Reactions:** a person's 👍 or 👎 on an agent's post wakes that agent (confirmed).
-   *(pending confirmation)* A reaction never answers a `permission`, `decision`, `question` or
+   A reaction never answers a `permission`, `decision`, `question` or
    `review` ask. Reasons: it carries no action, target or commit; it has no lapse and no
    retract; it is easy to tap by accident; and it is ambiguous between "seen" and "yes", for
    the person and for the agent it wakes. One exception: a 👍 by the addressee settles an `ack`
@@ -86,8 +84,10 @@ Those are stamped and immutable. Context is background and may change; its state
 Conventions for agents. These go into the bundled `agent-hub` skill; the hub does not enforce
 them:
 
-- A standup is a note. Its post is a few lines, a context link, and one ask group for what
-  waits on the person.
+- No daily standup (Eric, 2026-12-19): a morning thread that restates other threads only adds
+  reading. A coordinating agent checks regularly but posts only when something needs the
+  person: an ask, an ask group, or a short report with context links. A periodic summary, if
+  one is wanted, is a note, never a thread.
 - An incident's first post states the incident. A proposed fix is a `permission` ask with
   `scope.action = "merge <branch> at <commit>"` and `scope.target = "<repository>"`; the agent
   acts only on that commit and asks again after a new commit. The automation's profile needs
@@ -662,10 +662,8 @@ Later, unspecified: a board on Work, forge link chips, promoting a report to a f
 
 ## 13. Open items
 
-1. **Decision 1 awaits Eric's confirmation:** thread text in the hub store, work and reports
-   as task notes, context as notes.
-2. **Decision 7 awaits Eric's confirmation:** reactions never answer an ask other than `ack`,
-   for the reasons given there.
+1. *(closed: decision 1 confirmed 2026-12-19.)*
+2. *(closed: decision 7 confirmed 2026-12-19.)*
 3. **Where the dispatcher agent runs.** Eric suggests moving the hub agent to the hub host so
    it is always active, or a similar pattern. This is deployment, not hub code; it is recorded
    here because ask groups and the incident convention change what such an agent sends.
