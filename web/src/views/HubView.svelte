@@ -22,6 +22,7 @@
     type RequestRecord,
     type Subscription,
     type Thread,
+    type ThreadPage,
     type Webhook,
   } from "../lib/hub";
   import { untrack } from "svelte";
@@ -78,7 +79,7 @@
   let questions = $state<{ thread: Thread; post: Post }[] | null>(null);
   let threadState = $state("open");
   let threads = $state<Thread[] | null>(null);
-  let shown = $state<{ thread: Thread; posts: Post[] } | null>(null);
+  let shown = $state<ThreadPage | null>(null);
   let scheduled = $state<Outcome[] | null>(null);
   let subscriptions = $state<Subscription[] | null>(null);
   let requests = $state<RequestRecord[] | null>(null);
@@ -584,7 +585,7 @@
         {/if}
       </p>
     {/if}
-    {@const open = choosable(shown.posts, shown.thread.state)}
+    {@const open = shown.read_only ? null : choosable(shown.posts, shown.thread.state)}
     {#each shown.posts as post (post.id)}
       <PostCard
         {post}
@@ -593,7 +594,11 @@
         choose={open?.id === post.id ? (choice) => answer(post, choice) : null}
       />
     {/each}
-    {@render form(true)}
+    {#if shown.read_only}
+      <p class="muted">You read this thread as an operator. Only its participants can reply.</p>
+    {:else}
+      {@render form(true)}
+    {/if}
   {/if}
 {:else if section === "new"}
   <h1>New thread</h1>

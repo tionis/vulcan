@@ -56,6 +56,17 @@ impl Hub {
     ) -> Result<ThreadRead, HubError> {
         Self::require_read(caller)?;
         let connection = self.connection(now)?;
+        // A thread read through the operator view is in no inbox of the
+        // caller's: there is nothing to mark.
+        if self.read_only(&connection, caller, thread_id)? {
+            let thread = self.readable_thread(&connection, caller, thread_id)?;
+            drop(connection);
+            return Ok(ThreadRead {
+                thread: thread.id,
+                position: 0,
+                unread: self.unread(caller, now)?,
+            });
+        }
         let thread = self.visible_thread(&connection, caller, thread_id)?;
         let hold = super::asks::answer_hold(&connection, now)?;
         let mut position = through.map_or(thread.last_seq, |through| through.min(thread.last_seq));

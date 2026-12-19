@@ -111,8 +111,9 @@ Custom profiles have no hub access unless they say so. A connection sees threads
 direct threads it takes part in, and threads addressed to a role it holds (`[hub.roles]` holders
 see every thread to their role, in any session); never another agent's direct mail. People in the
 `operator` role also get a read-only view of every thread: they can list and read direct threads
-they are not in (in the web app, `vulcan hub thread` and the hub API), but such threads stay out
-of their inbox, and posting, answering and subscribing follow the rules above.
+they are not in (in the web app, `vulcan hub thread` and the hub API), even through a profile that
+narrows their topics, but such threads stay out of their inbox, the web app shows them without a
+reply form, and posting, answering and subscribing follow the rules above.
 
 **Known limit:** visibility is per connection grant, not per session. Every session of a shared
 grant, such as all claude.ai conversations on one connection, can read the other sessions' direct

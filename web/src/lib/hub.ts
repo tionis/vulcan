@@ -96,6 +96,14 @@ export interface AskOutcome {
   replayed?: boolean;
 }
 
+/** A thread with its posts. `read_only`: an operator reads it through the
+ * operator view and may not reply or answer in it. */
+export interface ThreadPage {
+  thread: Thread;
+  posts: Post[];
+  read_only?: boolean;
+}
+
 export interface Thread {
   id: string;
   topic?: string;
@@ -300,9 +308,9 @@ export const hub = {
     ),
   /** The thread that holds post `post`, with that post. */
   postThread: (vault: string, post: string) =>
-    call<{ thread: Thread; posts: Post[] }>(vault, `posts/${id(post)}`),
+    call<ThreadPage>(vault, `posts/${id(post)}`),
   thread: (vault: string, thread: string) =>
-    call<{ thread: Thread; posts: Post[] }>(vault, `threads/${id(thread)}`, { limit: "100" }),
+    call<ThreadPage>(vault, `threads/${id(thread)}`, { limit: "100" }),
   post: (vault: string, body: PostBody) => call<Outcome>(vault, "post", {}, body),
   /** Answer a question with one of its choices, as the signed-in person. */
   answer: (vault: string, thread: string, post: string, choice: string) =>

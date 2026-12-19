@@ -619,6 +619,21 @@ fn role_holders_see_threads_to_their_role_and_operators_read_every_thread() {
     assert!(listed.threads.iter().any(|item| item.id == thread));
     let page = hub.thread(&eric, &thread, None, 10, now()).unwrap();
     assert_eq!(page.posts.len(), 2);
+    assert!(page.read_only);
+    assert!(
+        !hub.thread(&sprite, &thread, None, 10, now())
+            .unwrap()
+            .read_only
+    );
+    // Opening it marks nothing and fails nothing.
+    let read = hub.mark_thread_read(&eric, &thread, None, now()).unwrap();
+    assert_eq!(read.position, 0);
+    // An ask the page shows is readable too, but not answerable.
+    let mut question = reply(&thread, "Which branch?");
+    question.expects_reply = true;
+    let asked = hub.post(&claude, &question, now()).unwrap();
+    let ask = hub.ask_detail(&eric, &asked.post.id, now()).unwrap();
+    assert!(!ask.answerable);
     assert!(hub.post_thread(&eric, &direct.post.id, now()).is_ok());
     assert!(hub.thread_tail(&eric, &thread, 10, now()).is_ok());
     assert_eq!(hub.unread(&eric, now()).unwrap(), 0);
@@ -642,6 +657,31 @@ fn role_holders_see_threads_to_their_role_and_operators_read_every_thread() {
         .threads
         .is_empty());
     assert!(hub.thread(&other, &thread, None, 10, now()).is_err());
+}
+
+#[test]
+fn a_bounded_operator_keeps_the_topic_threads_he_takes_part_in() {
+    let mut config = config();
+    config.roles.insert(
+        "operator".to_string(),
+        vec!["human:eric".to_string()].into(),
+    );
+    let fixture = fixture(config);
+    let hub = &fixture.hub;
+    let eric = HubCaller::human("eric");
+    let started = hub
+        .post(&eric, &post("topic:coordination", "Plan"), now())
+        .unwrap();
+    // Eric through a profile that reads only `feedback`.
+    let mut bounded = HubCaller::human("eric");
+    bounded.access.topics = vulcan_core::SourceScope {
+        all: false,
+        names: ["feedback".to_string()].into_iter().collect(),
+    };
+    let page = hub
+        .thread(&bounded, &started.thread.id, None, 10, now())
+        .unwrap();
+    assert!(!page.read_only);
 }
 
 #[test]

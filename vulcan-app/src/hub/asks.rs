@@ -1681,7 +1681,12 @@ impl Hub {
     ) -> Result<AskView, HubError> {
         Self::require_read(caller)?;
         let connection = self.connection(now)?;
-        let row = self.visible_ask(&connection, caller, id)?;
+        // Read as the thread is: an operator reads the asks the operator
+        // view shows in a thread.
+        let missing = || HubError::NotFound(format!("no ask `{id}`"));
+        let row = ask_by_id(&connection, id)?.ok_or_else(missing)?;
+        self.readable_thread(&connection, caller, &row.thread)
+            .map_err(|_| missing())?;
         self.ask_view(&connection, caller, &row, now)
     }
 

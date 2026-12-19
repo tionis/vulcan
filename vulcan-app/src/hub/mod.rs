@@ -662,6 +662,10 @@ pub struct ThreadPage {
     pub posts: Vec<PostView>,
     pub next_after: Option<u64>,
     pub has_more: bool,
+    /// The caller reads this thread only through the operator view: it may
+    /// not post, answer or subscribe in it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2034,6 +2038,7 @@ impl Hub {
             .flatten();
         let mut posts: Vec<PostView> = posts.into_iter().map(PostView::from).collect();
         self.present(&connection, caller, &mut posts, now)?;
+        let read_only = self.read_only(&connection, caller, &thread.id)?;
         let mut thread = thread_view(thread);
         self.show_tasks(caller, std::iter::once(&mut thread), now);
         Ok(ThreadPage {
@@ -2041,6 +2046,7 @@ impl Hub {
             posts,
             next_after,
             has_more,
+            read_only,
         })
     }
 
@@ -2570,12 +2576,34 @@ impl Hub {
     /// reads them: posting, answering, subscribing and the inbox follow
     /// [`Self::visibility_filter`].
     fn readable_filter(&self, caller: &HubCaller) -> (String, Vec<SqlValue>) {
+        let (visible, values) = self.visibility_filter(caller);
         if self.is_operator_caller(caller) {
-            let mut values = Vec::new();
-            let topics = Self::topic_condition(caller, &mut values);
-            return (format!("(t.topic IS NULL OR {topics})"), values);
+            return (format!("({visible} OR t.topic IS NULL)"), values);
         }
-        self.visibility_filter(caller)
+        (visible, values)
+    }
+
+    /// Whether the caller reads thread `thread_id` only through the
+    /// operator view.
+    pub(crate) fn read_only(
+        &self,
+        connection: &Connection,
+        caller: &HubCaller,
+        thread_id: &str,
+    ) -> Result<bool, HubError> {
+        if !self.is_operator_caller(caller) {
+            return Ok(false);
+        }
+        let (visible, mut values) = self.visibility_filter(caller);
+        values.push(SqlValue::Text(thread_id.to_string()));
+        let visible: bool = connection
+            .query_row(
+                &format!("SELECT EXISTS (SELECT 1 FROM threads t WHERE {visible} AND t.id = ?)"),
+                params_from_iter(values.iter()),
+                |row| row.get(0),
+            )
+            .map_err(sql)?;
+        Ok(!visible)
     }
 
     /// ` OR <x.address is a grant acting as the caller's principal>`: an
