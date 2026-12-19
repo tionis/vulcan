@@ -2229,14 +2229,28 @@ impl Hub {
                 Ok((vec![format!("human:{human}")], true, None))
             }
             Address::Grant(name) => {
-                let key = grant_key_by_name(connection, name)?;
+                let key = Self::own_key_or_by_name(connection, caller, name)?;
                 Ok((vec![format!("grant:{key}")], false, None))
             }
             Address::Session { label, grant } => {
-                let key = grant_key_by_name(connection, grant)?;
+                let key = Self::own_key_or_by_name(connection, caller, grant)?;
                 Ok((vec![format!("session:{label}/{key}")], false, None))
             }
         }
+    }
+
+    /// The key of grant `name`: the caller's own when it is the caller's
+    /// name (a timer to oneself before the hub has seen the name), else
+    /// the newest active grant of that name.
+    fn own_key_or_by_name(
+        connection: &Connection,
+        caller: &HubCaller,
+        name: &str,
+    ) -> Result<String, HubError> {
+        if caller.human.is_none() && caller.grant_name == name {
+            return Ok(caller.grant_key.clone());
+        }
+        grant_key_by_name(connection, name)
     }
 
     fn check_rate(
@@ -2372,6 +2386,25 @@ impl Hub {
             .collect()
     }
 
+    /// The addresses, as a post's `to` names them, that reach the caller:
+    /// its person or grant (and session), and the roles it holds.
+    fn own_addresses(&self, caller: &HubCaller) -> Vec<String> {
+        let mut own = match (&caller.human, &caller.session) {
+            (Some(human), _) => vec![format!("human:{human}")],
+            (None, Some(session)) => vec![
+                format!("grant:{}", caller.grant_name),
+                format!("session:{session}/{}", caller.grant_name),
+            ],
+            (None, None) => vec![format!("grant:{}", caller.grant_name)],
+        };
+        own.extend(
+            self.caller_roles(caller)
+                .into_iter()
+                .filter_map(|role| role.strip_prefix("role:").map(|name| format!("@{name}"))),
+        );
+        own
+    }
+
     /// The participant keys that put a thread in the caller's inbox.
     fn inbox_addresses(&self, caller: &HubCaller) -> Vec<String> {
         let mut addresses = caller.own_participants();
@@ -2462,25 +2495,40 @@ impl Hub {
             );
             values.push(SqlValue::Text(caller.reader()));
         }
+        // A delayed post the caller addressed to itself (or a role it
+        // holds) is a timer: it reaches the caller's inbox when due,
+        // although the caller sent it.
+        let timer = {
+            let own = self.own_addresses(caller);
+            let marks = vec!["?"; own.len()].join(", ");
+            (
+                format!(
+                    "(EXISTS (SELECT 1 FROM scheduled sc WHERE sc.post_id = p.id) AND t.started_for IN ({marks}))"
+                ),
+                own,
+            )
+        };
         if let Some(human) = &caller.human {
-            conditions.push("IFNULL(p.sender_human, '') <> ?".to_string());
+            conditions.push(format!("(IFNULL(p.sender_human, '') <> ? OR {})", timer.0));
             values.push(SqlValue::Text(human.clone()));
         } else {
             // Own posts: this session's, and those of other grants acting
             // as the same principal (§3.1).
-            conditions.push(
-                "NOT (p.sender_human IS NULL AND ((p.sender_key = ? AND IFNULL(p.sender_session, '') = ?)
+            conditions.push(format!(
+                "(NOT (p.sender_human IS NULL AND ((p.sender_key = ? AND IFNULL(p.sender_session, '') = ?)
                     OR (p.sender_key <> ?
                         AND IFNULL((SELECT b.principal FROM principals b WHERE b.grant_key = p.sender_key), 'grant:' || p.sender_key)
-                          = IFNULL((SELECT c.principal FROM principals c WHERE c.grant_key = ?), 'grant:' || ?))))"
-                    .to_string(),
-            );
+                          = IFNULL((SELECT c.principal FROM principals c WHERE c.grant_key = ?), 'grant:' || ?))))
+                 OR {})",
+                timer.0
+            ));
             values.push(SqlValue::Text(caller.grant_key.clone()));
             values.push(SqlValue::Text(caller.session.clone().unwrap_or_default()));
             for _ in 0..3 {
                 values.push(SqlValue::Text(caller.grant_key.clone()));
             }
         }
+        values.extend(timer.1.into_iter().map(SqlValue::Text));
         let addresses = self.inbox_addresses(caller);
         let marks = vec!["?"; addresses.len()].join(", ");
         values.extend(addresses.into_iter().map(SqlValue::Text));

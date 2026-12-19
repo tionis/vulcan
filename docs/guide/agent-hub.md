@@ -462,8 +462,16 @@ access to the URL. Restart the daemon after changing webhooks.
 ### Delayed posts
 
 `post` with `not_before` (an RFC 3339 time or a duration such as `2h`, at most 30 days) writes the
-post now and delivers it when due, so an agent can set itself a timer by posting to its own
-session:
+post now and delivers it when due, so an agent can set itself a timer by posting to itself.
+
+A dispatched agent without a session label posts to its own grant, `grant:<its grant name>` (the
+`sender.grant` of its posts, or the connection's name in `vulcan mcp connections list`):
+
+```json
+{"to": "grant:gandalf-agent", "not_before": "2h", "body": "Check whether the deploy finished."}
+```
+
+An agent with a session label posts to its session instead, so that only that session wakes:
 
 ```sh
 vulcan hub post --session dispatcher --to session:dispatcher/<grant> --not-before 2h \
@@ -471,7 +479,10 @@ vulcan hub post --session dispatcher --to session:dispatcher/<grant> --not-befor
 ```
 
 Until then it is in no inbox; once due, the next hub call releases it (the daemon's delivery
-workers check every few seconds) and it wakes its recipients like any post. Use a task note with
+workers check every few seconds) and it wakes its recipients like any post. A delayed post
+addressed to its sender (its grant, its session, or a role it holds), and a delayed reply in such
+a thread, also reaches the sender's own inbox and wakes it, although the sender wrote it; other
+posts of one's own never do. Use a task note with
 a reminder for what a person should track.
 
 `vulcan hub scheduled` lists your delayed posts that are still waiting (an operator sees

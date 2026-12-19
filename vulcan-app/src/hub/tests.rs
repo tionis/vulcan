@@ -2098,6 +2098,70 @@ fn a_delayed_post_is_written_now_and_reaches_inboxes_when_due() {
 }
 
 #[test]
+fn a_delayed_post_to_oneself_reaches_and_wakes_its_sender_when_due() {
+    let mut config = config();
+    config.roles.insert(
+        "dispatcher".to_string(),
+        vec!["grant:hub-sprite".to_string()].into(),
+    );
+    let fixture = fixture(config);
+    let hub = &fixture.hub;
+    // A dispatched agent without a session label, which has never posted:
+    // its own name resolves to itself.
+    let gandalf = writer("01GANDALF", "gandalf-agent");
+    let mut timer = post("grant:gandalf-agent", "Wake up: check the deploy.");
+    timer.not_before = Some("2h".to_string());
+    let scheduled = hub.post(&gandalf, &timer, now()).unwrap();
+    assert_eq!(hub.unread(&gandalf, later(60)).unwrap(), 0);
+    assert!(hub
+        .feed(&gandalf, 0, 20, later(60))
+        .unwrap()
+        .events
+        .is_empty());
+    let due = later(121);
+    assert_eq!(hub.unread(&gandalf, due).unwrap(), 1);
+    let feed = hub.feed(&gandalf, 0, 20, due).unwrap();
+    assert_eq!(feed.events.len(), 1);
+    assert_eq!(feed.events[0].data["id"], scheduled.post.id);
+    // An ordinary post to oneself is still one's own.
+    hub.post(&gandalf, &post("grant:gandalf-agent", "A note."), due)
+        .unwrap();
+    assert_eq!(hub.unread(&gandalf, due).unwrap(), 1);
+
+    // A session's timer to itself, and a role holder's to its role.
+    let mut session = writer("01GANDALF", "gandalf-agent");
+    session.session = Some("ec".to_string());
+    let mut timer = post("session:ec/gandalf-agent", "Session timer.");
+    timer.not_before = Some("1h".to_string());
+    hub.post(&session, &timer, due).unwrap();
+    let sprite = writer("01SPRITE", "hub-sprite");
+    let mut timer = post("@dispatcher", "Standup time.");
+    timer.not_before = Some("1h".to_string());
+    hub.post(&sprite, &timer, due).unwrap();
+    let after = later(200);
+    assert!(hub
+        .inbox(&session, None, 20, after)
+        .unwrap()
+        .items
+        .iter()
+        .any(|item| item.post.body == "Session timer."));
+    let feed = hub.feed(&sprite, 0, 20, after).unwrap();
+    assert_eq!(feed.events.len(), 1);
+    assert_eq!(feed.events[0].data["body"], "Standup time.");
+    // A delayed post to someone else does not come back to its sender.
+    let mut later_post = post("@dispatcher", "From Gandalf, later.");
+    later_post.not_before = Some("1h".to_string());
+    hub.post(&gandalf, &later_post, after).unwrap();
+    let much_later = later(300);
+    assert!(hub
+        .inbox(&gandalf, None, 50, much_later)
+        .unwrap()
+        .items
+        .iter()
+        .all(|item| item.post.body != "From Gandalf, later."));
+}
+
+#[test]
 fn a_delayed_post_is_listed_until_due_and_its_sender_or_an_operator_may_call_it_off() {
     let mut config = config();
     config

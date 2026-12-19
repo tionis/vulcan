@@ -1030,7 +1030,7 @@ fn post_input_schema() -> Value {
             "choices": { "type": "array", "items": { "type": "string", "maxLength": crate::hub::MAX_CHOICE_CHARS }, "maxItems": crate::hub::MAX_CHOICES, "description": "Up to four short answers a person can tap, on a question (`expects_reply`); needs the profile's `choices` capability. Not for yes/no permission prompts." },
             "session": session_schema(),
             "idempotency_key": { "type": "string", "maxLength": 128, "description": "Repeating a post with the same key and arguments returns the first post." },
-            "not_before": { "type": "string", "description": "Deliver later: an RFC 3339 time or a duration such as `2h` (at most 30 days). The post is written now and reaches inboxes, and wakes their owners, when due: a timer such as \"wake me in 2h about this thread\" (post to yourself, `session:<label>/<grant>`). Anything a person should track belongs in a task note with a reminder." },
+            "not_before": { "type": "string", "description": "Deliver later: an RFC 3339 time or a duration such as `2h` (at most 30 days). The post is written now and reaches inboxes, and wakes their owners, when due: a timer such as \"wake me in 2h about this thread\" (post to yourself: `grant:<your grant>`, or `session:<label>/<grant>` with a session label). Anything a person should track belongs in a task note with a reminder." },
             "task": { "type": "string", "maxLength": vulcan_core::tasknotes::MAX_TASK_SLUG_CHARS, "description": "The slug of the task note this thread is about (its `id` property, else its file name): set when starting a thread, or on the thread you reply in. Readers who may not read the note see only \"a task note\"." }
         },
         "required": ["body"],
