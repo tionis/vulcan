@@ -581,6 +581,20 @@ mod tests {
     }
 
     #[test]
+    fn escaped_hashes_are_not_tags() {
+        let parsed = parse_document(
+            "Ship \\#public, then #real and a\\#b.\n- 2026-12-19: Decision: \\#secret: yes\n",
+            &VaultConfig::default(),
+        );
+        let tags = parsed
+            .tags
+            .iter()
+            .map(|tag| tag.tag_text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(tags, ["real"]);
+    }
+
+    #[test]
     fn dataviewjs_code_blocks_preserve_equality_operators() {
         let parsed = parse_document(
             concat!(

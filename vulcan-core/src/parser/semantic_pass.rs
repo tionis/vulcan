@@ -325,9 +325,13 @@ impl<'a> SemanticProcessor<'a> {
                 .iter()
                 .any(|link| matches!(link.link_type, LinkType::WikiLink { .. }));
             if !in_wikilink {
-                self.parsed
-                    .tags
-                    .extend(extract_inline_tags(visible_text, visible_range.start));
+                // `\#tag` is literal text, as in Obsidian.
+                let source = self.source.as_bytes();
+                self.parsed.tags.extend(
+                    extract_inline_tags(visible_text, visible_range.start)
+                        .into_iter()
+                        .filter(|tag| tag.byte_offset == 0 || source[tag.byte_offset - 1] != b'\\'),
+                );
             }
         }
 
