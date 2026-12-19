@@ -38,6 +38,14 @@ test("opening a thread marks it read and leaves the others unread", async ({ pag
   );
   await hubCall(request, baseURL, "post", { to: "topic:standup", title: other, body: "Later." }, "bot");
 
+  // The fixture's setup answers an ask as the listener starts, and for its five-second
+  // retract window the inbox holds back everything after it: wait until the posts list.
+  const listed = new URL("../hub/api/inbox/threads", baseURL);
+  listed.searchParams.set("vault", VAULT);
+  await expect
+    .poll(async () => JSON.stringify(await (await request.get(listed.href)).json()), { timeout: 15_000 })
+    .toContain(standup);
+
   await page.goto(`${VAULT}/hub/inbox`);
   const rows = page.locator(".thread-row");
   const standupRow = rows.filter({ hasText: standup });
