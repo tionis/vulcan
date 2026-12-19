@@ -1307,6 +1307,70 @@ mod tests {
         assert!(body["thread"].get("body_html").is_none());
     }
 
+    /// The hub's own results, not hand-written JSON: an ask list, the
+    /// inbox's threads with their question, and a thread, as the web app
+    /// gets them.
+    #[test]
+    fn real_hub_results_carry_html_bodies() {
+        let temporary = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(temporary.path().join(".vulcan")).unwrap();
+        std::fs::write(
+            temporary.path().join(".vulcan/config.toml"),
+            "[hub]\nenabled = true\n\n[hub.humans.eric]\n\n[hub.humans.anna]\n",
+        )
+        .unwrap();
+        let paths = VaultPaths::new(temporary.path());
+        let call = |who: &str, method: &str, path: &str, body: &str| {
+            let response = handle_hub_api(
+                &paths,
+                &vulcan_app::hub::HubCaller::human_via(who, "web"),
+                None,
+                &HubApiRequest {
+                    method,
+                    path,
+                    query: "",
+                    body: body.as_bytes(),
+                    content_type: Some("application/json"),
+                },
+            );
+            assert_eq!(response.status, 200, "{path}: {}", response.body);
+            let mut body = response.body;
+            let policy = LinkPolicy {
+                own_origin: Some("https://hub.example"),
+                app_path: Some("/mcp/app/"),
+            };
+            add_body_html(&mut body, &policy, "v");
+            body
+        };
+        call(
+            "anna",
+            "POST",
+            "ask",
+            r#"{"to":"human:eric","type":"decision","title":"Lunch","body":"- **Pizza**\n- `Sushi`","choices":["Pizza","Sushi"]}"#,
+        );
+        let asks = call("eric", "GET", "asks", "");
+        let html = asks["asks"][0]["body_html"].as_str().unwrap();
+        assert!(html.contains("<strong>Pizza</strong>"), "{html}");
+        call(
+            "anna",
+            "POST",
+            "post",
+            r#"{"to":"human:eric","body":"Which **one**?\n\n```\nACTION  rm -rf\n```","expects_reply":true}"#,
+        );
+        let inbox = call("eric", "GET", "inbox/threads", "");
+        let question = inbox["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|thread| thread["question"]["body_html"].as_str())
+            .unwrap();
+        assert!(question.contains("<strong>one</strong>"), "{question}");
+        assert!(question.contains("<pre>"), "{question}");
+        let thread = inbox["threads"][0]["thread"]["id"].as_str().unwrap();
+        let page = call("eric", "GET", &format!("threads/{thread}"), "");
+        assert!(page["posts"][0]["body_html"].is_string(), "{page}");
+    }
+
     #[test]
     fn web_asks_carry_sanitized_html_bodies() {
         let mut body = serde_json::json!({
