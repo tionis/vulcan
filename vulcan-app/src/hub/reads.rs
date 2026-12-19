@@ -159,23 +159,18 @@ impl Hub {
         caller: &HubCaller,
         now: jiff::Timestamp,
     ) -> Result<(), HubError> {
-        let since = format_time(
+        // Marks in this clock hour and the one before, so a burst across
+        // the hour's turn is still counted.
+        let previous = super::index::read_hour(
             now.checked_sub(jiff::SignedDuration::from_hours(1))
                 .unwrap_or(jiff::Timestamp::UNIX_EPOCH),
         );
-        let (exact, sessions) = if caller.human.is_some() {
-            (caller.reader(), String::new())
-        } else {
-            (
-                format!("grant:{}", caller.grant_key),
-                format!("session:%/{}", caller.grant_key),
-            )
-        };
+        let principal = super::index::read_principal(&caller.reader());
         let marked: u64 = connection
             .query_row(
-                "SELECT COUNT(*) FROM thread_positions
-                 WHERE (reader = ?1 OR (?2 <> '' AND reader LIKE ?2)) AND updated_at >= ?3",
-                params![exact, sessions, since],
+                "SELECT IFNULL(SUM(count), 0) FROM thread_read_counts
+                 WHERE principal = ?1 AND hour >= ?2",
+                params![principal, previous],
                 |row| row.get(0),
             )
             .map_err(sql)?;

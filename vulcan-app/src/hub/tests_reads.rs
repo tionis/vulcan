@@ -307,32 +307,59 @@ fn a_session_thread_position_is_forgotten_after_ninety_days() {
 
 #[test]
 fn thread_reads_are_rate_limited_per_reader() {
+    // Each mark here reads the only unread thread, so compaction folds it
+    // into the stream position and deletes its row at once: the limit must
+    // count the marks themselves. Topic threads come from several agents,
+    // each under its own post limit.
     let fixture = fixture(config());
     let hub = &fixture.hub;
-    let agent_a = writer("01A", "claude-code@normandy");
-    let started = hub.post(&agent_a, &post("@owner", "Hi"), now()).unwrap();
-    {
-        let connection = hub.connection(now()).unwrap();
-        for index in 0..MAX_THREAD_READS_PER_HOUR {
-            connection
-                .execute(
-                    "INSERT INTO thread_positions (reader, thread, position, updated_at)
-                     VALUES ('human:eric', ?1, 0, ?2)",
-                    rusqlite::params![format!("t{index}"), record::format_time(now())],
-                )
-                .unwrap();
+    let reader = agent("01R", "reader@host", &HubPermissionConfig::everything());
+    hub.subscribe(
+        &reader,
+        &subscribe(|request| request.topics = vec!["coordination".into()]),
+        now(),
+    )
+    .unwrap();
+    let agents: Vec<HubCaller> = (0..6)
+        .map(|index| writer(&format!("01P{index}"), &format!("agent{index}@host")))
+        .collect();
+    let mut thread = String::new();
+    for index in 0..=MAX_THREAD_READS_PER_HOUR {
+        let agent = &agents[usize::try_from(index).unwrap() % agents.len()];
+        thread = hub
+            .post(agent, &post("topic:coordination", "Hi"), now())
+            .unwrap()
+            .thread
+            .id;
+        if index == MAX_THREAD_READS_PER_HOUR {
+            break;
         }
+        hub.mark_thread_read(&reader, &thread, None, now()).unwrap();
     }
+    let rows: u64 = hub
+        .connection(now())
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM thread_positions", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(rows, 0, "compaction deleted the rows");
     assert!(matches!(
-        hub.mark_thread_read(&web(), &started.thread.id, None, now()),
+        hub.mark_thread_read(&reader, &thread, None, now()),
         Err(HubError::RateLimited { .. })
     ));
-    let next_hour = now()
-        .checked_add(jiff::SignedDuration::from_mins(61))
+    // A new session label of the same grant counts with it.
+    let mut session = reader.clone();
+    session.session = Some("fresh-label".to_string());
+    assert!(matches!(
+        hub.mark_thread_read(&session, &thread, None, now()),
+        Err(HubError::RateLimited { .. })
+    ));
+    // Two hours on, the count has passed.
+    let later = now()
+        .checked_add(jiff::SignedDuration::from_mins(121))
         .unwrap();
-    assert!(hub
-        .mark_thread_read(&web(), &started.thread.id, None, next_hour)
-        .is_ok());
+    assert!(hub.mark_thread_read(&reader, &thread, None, later).is_ok());
 }
 
 #[test]

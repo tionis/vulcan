@@ -17,7 +17,7 @@ use super::record::{
 use super::store::HubStreamStore;
 use super::HubError;
 
-pub(crate) const SCHEMA_VERSION: i64 = 14;
+pub(crate) const SCHEMA_VERSION: i64 = 15;
 const CATCH_UP_BATCH: usize = 500;
 /// A session's read position is forgotten after this long without a move.
 pub const SESSION_POSITION_RETENTION: jiff::SignedDuration =
@@ -95,6 +95,12 @@ CREATE TABLE IF NOT EXISTS thread_positions (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (reader, thread)
 );
+CREATE TABLE IF NOT EXISTS thread_read_counts (
+    principal TEXT NOT NULL,
+    hour TEXT NOT NULL,
+    count INTEGER NOT NULL,
+    PRIMARY KEY (principal, hour)
+);
 CREATE TABLE IF NOT EXISTS grant_names (
     grant_key TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -161,6 +167,7 @@ const TABLES: &[&str] = &[
     "idempotency",
     "positions",
     "thread_positions",
+    "thread_read_counts",
     "grant_names",
     "subscriptions",
     "subscription_terms",
@@ -481,7 +488,37 @@ fn prune_positions(connection: &Connection, now: jiff::Timestamp) -> Result<(), 
             [&cutoff],
         )
         .map_err(sql)?;
+    // The rate limit reads the current and the previous hour only.
+    let counted_from = read_hour(
+        now.checked_sub(jiff::SignedDuration::from_hours(1))
+            .unwrap_or(jiff::Timestamp::UNIX_EPOCH),
+    );
+    connection
+        .execute(
+            "DELETE FROM thread_read_counts WHERE hour < ?1",
+            [&counted_from],
+        )
+        .map_err(sql)?;
     Ok(())
+}
+
+/// The clock hour a thread read counts in: `YYYY-MM-DDTHH`, in UTC.
+pub(crate) fn read_hour(time: jiff::Timestamp) -> String {
+    let mut hour = super::record::format_time(time);
+    hour.truncate(13);
+    hour
+}
+
+/// Who a thread read is counted against: a person, or a grant together
+/// with all its sessions (`session:<label>/<key>` counts as `grant:<key>`).
+pub(crate) fn read_principal(reader: &str) -> String {
+    match reader.strip_prefix("session:") {
+        Some(session) => match session.rsplit_once('/') {
+            Some((_, key)) => format!("grant:{key}"),
+            None => reader.to_string(),
+        },
+        None => reader.to_string(),
+    }
 }
 
 fn fold(transaction: &Transaction<'_>, sequence: u64, record: &HubRecord) -> Result<(), HubError> {
@@ -637,6 +674,19 @@ fn fold_thread_read(
                 position = MAX(position, excluded.position),
                 updated_at = excluded.updated_at",
             params![read.reader, read.thread, read.position, record.time],
+        )
+        .map_err(sql)?;
+    // Counted apart from the positions, which compaction deletes: the rate
+    // limit must see every mark of the hour.
+    let hour = record
+        .time
+        .parse::<jiff::Timestamp>()
+        .map_or_else(|_| record.time.chars().take(13).collect(), read_hour);
+    transaction
+        .execute(
+            "INSERT INTO thread_read_counts (principal, hour, count) VALUES (?1, ?2, 1)
+             ON CONFLICT (principal, hour) DO UPDATE SET count = count + 1",
+            params![read_principal(&read.reader), hour],
         )
         .map_err(sql)?;
     Ok(())
