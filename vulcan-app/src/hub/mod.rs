@@ -874,8 +874,13 @@ impl Hub {
                 "that grant acts for this one; unbind it first",
             ));
         }
+        // The new grant reads on from where the old one had read, its
+        // sessions included, so the old grant's threads do not come back
+        // as unread. Revoking the old grant drops its positions, so bind
+        // before the revocation reaches the hub.
+        let carried = carried_positions(&connection, to, grant_key)?;
         drop(connection);
-        let record = HubRecord::new(
+        let mut records = vec![HubRecord::new(
             record::TYPE_PRINCIPAL_BOUND,
             None,
             &record::PrincipalBoundData {
@@ -884,8 +889,16 @@ impl Hub {
                 by: Some(by.to_string()),
             },
             now,
-        )?;
-        self.append(&[record], now)?;
+        )?];
+        for (reader, position) in carried {
+            records.push(HubRecord::new(
+                TYPE_POSITION_SET,
+                None,
+                &PositionData { reader, position },
+                now,
+            )?);
+        }
+        self.append(&records, now)?;
         Ok(principal)
     }
 
@@ -2733,6 +2746,37 @@ fn post_by_id(connection: &Connection, id: &str) -> Result<IndexedPost, HubError
         .optional()
         .map_err(sql)?
         .ok_or_else(|| HubError::NotFound(format!("no post `{id}`")))
+}
+
+/// The read positions of grant `from` and its sessions, renamed to grant
+/// `to`'s readers: what a rebind carries over.
+fn carried_positions(
+    connection: &Connection,
+    from: &str,
+    to: &str,
+) -> Result<Vec<(String, u64)>, HubError> {
+    let grant = format!("grant:{from}");
+    let suffix = format!("/{from}");
+    let mut statement = connection
+        .prepare("SELECT reader, position FROM positions WHERE reader = ?1 OR reader LIKE ?2")
+        .map_err(sql)?;
+    let rows = statement
+        .query_map(params![grant, format!("session:%/{from}")], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?))
+        })
+        .map_err(sql)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(sql)?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(reader, position)| {
+            if reader == grant {
+                return Some((format!("grant:{to}"), position));
+            }
+            let label = reader.strip_prefix("session:")?.strip_suffix(&suffix)?;
+            Some((format!("session:{label}/{to}"), position))
+        })
+        .collect())
 }
 
 fn grant_key_by_name(connection: &Connection, name: &str) -> Result<String, HubError> {

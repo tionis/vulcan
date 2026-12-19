@@ -9625,6 +9625,54 @@ fn service_tokens_are_created_once_and_managed_as_connections() {
     assert!(run(&["mcp", "connections", "unbind", &next])
         .status
         .success());
+
+    // Replacing a token keeps its name and profile, revokes it, and binds
+    // the new one to its principal in the same step.
+    let rotating = token_id("rotating");
+    let replace = |extra: &[&str]| {
+        let mut arguments = vec![
+            "--output",
+            "json",
+            "mcp",
+            "connections",
+            "create-token",
+            "--replace",
+            &rotating,
+            "--expires",
+            "7d",
+        ];
+        arguments.extend_from_slice(extra);
+        run(&arguments)
+    };
+    let plan = successful_process_json(&replace(&["--dry-run"]));
+    assert_eq!(plan["dry_run"], true);
+    assert_eq!(plan["principal"], format!("grant:{rotating}"));
+    assert!(plan["token"].is_null());
+    let replaced = successful_process_json(&replace(&[]));
+    assert_eq!(replaced["connection"]["name"], "rotating");
+    assert_eq!(replaced["replaced"], rotating.as_str());
+    assert_eq!(replaced["principal"], format!("grant:{rotating}"));
+    assert!(replaced["token"].as_str().unwrap().starts_with("vst_"));
+    let old = successful_process_json(&run(&[
+        "--output",
+        "json",
+        "mcp",
+        "connections",
+        "show",
+        &rotating,
+    ]));
+    assert!(old["revoked_at"].is_number(), "{old}");
+    let successor = replaced["connection"]["id"].as_str().unwrap();
+    let unbind = successful_process_json(&run(&[
+        "--output",
+        "json",
+        "mcp",
+        "connections",
+        "unbind",
+        successor,
+        "--dry-run",
+    ]));
+    assert_eq!(unbind["was"], format!("grant:{rotating}"));
 }
 
 #[test]

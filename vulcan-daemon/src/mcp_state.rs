@@ -168,6 +168,9 @@ pub struct CreateServiceToken {
     pub name: String,
     pub created_at: u64,
     pub expires_at: u64,
+    /// A connection of the same remote and wiki that this token replaces:
+    /// revoked in the same step, its name free for the new token.
+    pub replaces: Option<Ulid>,
 }
 
 /// A service token as handed out once; never stored.
@@ -403,14 +406,28 @@ impl McpAuthorizationStore {
         let secret = generate_secret()?;
         let hash = token_hash(secret.expose());
         let id = Ulid::new();
+        let replaces = request.replaces;
         let report = self.mutate(dry_run, |state| {
             prune_inactive(state, grant_request.created_at);
+            if let Some(old) = replaces {
+                let previous = state
+                    .grants
+                    .get(&old.to_string())
+                    .ok_or(McpStateError::UnknownGrant(old))?;
+                if previous.remote_id != grant_request.remote_id
+                    || previous.wiki_id != grant_request.wiki_id
+                {
+                    return Err(McpStateError::Invalid(format!(
+                        "connection {old} is for another remote or wiki; a token replaces a connection of its own remote and wiki"
+                    )));
+                }
+            }
             let name = grant_request.name.as_deref().unwrap_or_default();
             ensure_name_free(
                 state,
                 &grant_request.wiki_id,
                 name,
-                None,
+                replaces,
                 grant_request.created_at,
             )?;
             let grant = ConnectionGrant {
@@ -435,6 +452,12 @@ impl McpAuthorizationStore {
             };
             let report = grant.report();
             state.grants.insert(grant.id.to_string(), grant);
+            if let Some(old) = replaces {
+                if let Some(previous) = state.grants.get_mut(&old.to_string()) {
+                    previous.revoke(grant_request.created_at);
+                }
+                revoke_families(state, &BTreeSet::from([old]), grant_request.created_at);
+            }
             Ok(report)
         })?;
         let token = (!dry_run)
@@ -1594,7 +1617,46 @@ mod tests {
             name: name.to_string(),
             created_at: grant.created_at,
             expires_at: grant.expires_at,
+            replaces: None,
         }
+    }
+
+    #[test]
+    fn a_replacing_token_takes_the_old_name_and_revokes_the_old_token() {
+        let temporary = tempdir().expect("temporary");
+        let store = McpAuthorizationStore::at(temporary.path());
+        let (old, _) = store
+            .create_service_token(service_token_request("personal", "sprites"), false)
+            .expect("token");
+        // Without --replace the name is taken.
+        assert!(store
+            .create_service_token(service_token_request("personal", "sprites"), false)
+            .is_err());
+        let mut request = service_token_request("personal", "sprites");
+        request.replaces = Some(old.id);
+        let (dry, _) = store.create_service_token(request, true).expect("dry run");
+        assert!(store.grant(dry.id).expect("read").is_none());
+        assert!(store
+            .grant(old.id)
+            .expect("read")
+            .expect("old")
+            .revoked_at
+            .is_none());
+        let mut request = service_token_request("personal", "sprites");
+        request.replaces = Some(old.id);
+        let (new, token) = store.create_service_token(request, false).expect("token");
+        assert!(token.is_some());
+        assert_eq!(new.name.as_deref(), Some("sprites"));
+        let previous = store.grant(old.id).expect("read").expect("old");
+        assert!(previous.revoked_at.is_some());
+        assert!(previous.token_hash.is_none());
+        // Only a connection of the same remote and wiki can be replaced.
+        let mut request = service_token_request("other", "elsewhere");
+        request.replaces = Some(new.id);
+        assert!(store.create_service_token(request, false).is_err());
+        let mut request = service_token_request("personal", "again");
+        request.replaces = Some(Ulid::new());
+        assert!(store.create_service_token(request, false).is_err());
     }
 
     #[test]

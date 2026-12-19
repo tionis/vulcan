@@ -7290,12 +7290,21 @@ pub enum McpConnectionsCommand {
     },
     #[command(
         about = "Create a static bearer token that acts as a named connection",
-        long_about = "Create a service token for a program that cannot run OAuth, such as an agent's `[hub.remote]`. The token is a connection like an approved one: the agent hub calls it `grant:<name>`, its permission profile must stay within the remote's ceiling, and `connections list`, `show`, `rename` and `revoke` manage it. It is accepted as `Authorization: Bearer` on the remote's MCP endpoint, `/events` and `/hub/api`. It is printed once; only its hash is kept. It must expire, after at most a year; renew it by creating a new token.",
-        after_help = "Examples:\n  vulcan mcp connections create-token sprites --remote citadel --profile agent --expires 365d\n  vulcan mcp connections create-token ci --expires 2027-06-30 --output json"
+        long_about = "Create a service token for a program that cannot run OAuth, such as an agent's `[hub.remote]`. The token is a connection like an approved one: the agent hub calls it `grant:<name>`, its permission profile must stay within the remote's ceiling, and `connections list`, `show`, `rename` and `revoke` manage it. It is accepted as `Authorization: Bearer` on the remote's MCP endpoint, `/events` and `/hub/api`. It is printed once; only its hash is kept. It must expire, after at most a year; renew it with `--replace <old id>`, which revokes the old token in the same step and lets the new one carry on as it in the agent hub (its threads, asks and read positions), as `rebind` does.",
+        after_help = "Examples:\n  vulcan mcp connections create-token sprites --remote citadel --profile agent --expires 365d\n  vulcan mcp connections create-token ci --expires 2027-06-30 --output json\n  vulcan mcp connections create-token --replace 01KXAMPLE0000000000000000 --expires 365d"
     )]
     CreateToken {
-        #[arg(help = "The connection's name in the agent hub: 1 to 64 letters, digits or `._-@+`")]
-        name: String,
+        #[arg(
+            required_unless_present = "replace",
+            help = "The connection's name in the agent hub: 1 to 64 letters, digits or `._-@+`; with --replace, defaults to the old connection's"
+        )]
+        name: Option<String>,
+        #[arg(
+            long,
+            value_name = "ID",
+            help = "Replace this connection (renewing or rotating a token): revoke it, keep its name, wiki and profile unless given, and bind the new token to its hub principal"
+        )]
+        replace: Option<String>,
         #[arg(long, help = "Named remote; may be left out when the device has one")]
         remote: Option<String>,
         #[arg(

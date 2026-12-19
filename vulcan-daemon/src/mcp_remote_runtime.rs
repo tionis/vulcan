@@ -84,6 +84,8 @@ pub struct NamedServiceTokenCreation<'a> {
     /// A consent-page preset such as `365d`, or a last day `YYYY-MM-DD`.
     pub expires: &'a str,
     pub now: u64,
+    /// The connection this token replaces (revoked in the same step).
+    pub replaces: Option<Ulid>,
 }
 
 /// The consent form field naming the connection for the agent hub.
@@ -515,6 +517,7 @@ impl NamedMcpRuntime {
                     name: request.name.to_string(),
                     created_at: request.now,
                     expires_at,
+                    replaces: request.replaces,
                 },
                 dry_run,
             )
@@ -771,6 +774,7 @@ mod tests {
             permission_profile: None,
             expires,
             now: 1_700_000_000,
+            replaces: None,
         }
     }
 

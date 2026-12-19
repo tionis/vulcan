@@ -1043,6 +1043,74 @@ fn renamed_grants_keep_their_threads_and_are_addressed_by_the_new_name() {
 }
 
 #[test]
+fn a_replaced_token_carries_on_as_its_predecessor_and_a_reused_name_does_not() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let eric = HubCaller::human("eric");
+    let old = writer("01OLD", "gandalf-agent");
+    let mut old_session = writer("01OLD", "gandalf-agent");
+    old_session.session = Some("ec".to_string());
+    let started = hub
+        .post(&old, &post("@owner", "May I deploy?"), now())
+        .unwrap();
+    let thread = started.thread.id.clone();
+    hub.post(&eric, &reply(&thread, "Yes."), now()).unwrap();
+    hub.post(&eric, &reply(&thread, "Go ahead."), now())
+        .unwrap();
+    // The old token read the first answer, its session both.
+    let page = hub.inbox(&old, None, 1, now()).unwrap();
+    hub.inbox(&old, Some(page.next_position), 10, now())
+        .unwrap();
+    let page = hub.inbox(&old_session, None, 10, now()).unwrap();
+    hub.inbox(&old_session, Some(page.next_position), 10, now())
+        .unwrap();
+    assert_eq!(hub.unread(&old, now()).unwrap(), 1);
+
+    // Rotation: bind the new token, then record the old one's revocation.
+    hub.note_grant_name("01NEW", "gandalf-agent", now())
+        .unwrap();
+    let principal = hub
+        .bind_principal("01NEW", "01OLD", "cli@box", now())
+        .unwrap();
+    assert_eq!(principal, "grant:01OLD");
+    hub.note_grant_revoked("01OLD", now()).unwrap();
+    let new = writer("01NEW", "gandalf-agent");
+    let mut new_session = writer("01NEW", "gandalf-agent");
+    new_session.session = Some("ec".to_string());
+    assert_eq!(
+        hub.thread(&new, &thread, None, 10, now())
+            .unwrap()
+            .posts
+            .len(),
+        3
+    );
+    assert!(hub
+        .threads(&new, None, ThreadStateFilter::All, None, 10, now())
+        .unwrap()
+        .threads
+        .iter()
+        .any(|item| item.id == thread));
+    // Read positions came along: only what the old token had not read.
+    assert_eq!(hub.unread(&new, now()).unwrap(), 1);
+    assert_eq!(hub.unread(&new_session, now()).unwrap(), 0);
+    hub.post(&new_session, &reply(&thread, "Deploying."), now())
+        .unwrap();
+    hub.post(&eric, &reply(&thread, "Thanks."), now()).unwrap();
+    assert_eq!(hub.unread(&new_session, now()).unwrap(), 1);
+    // The name now addresses the new token.
+    let direct = hub
+        .post(&eric, &post("grant:gandalf-agent", "Status?"), now())
+        .unwrap();
+    assert!(hub.thread(&new, &direct.thread.id, None, 10, now()).is_ok());
+
+    // A later grant that merely reuses the name inherits nothing.
+    hub.note_grant_revoked("01NEW", now()).unwrap();
+    let reused = writer("01REUSED", "gandalf-agent");
+    assert!(hub.thread(&reused, &thread, None, 10, now()).is_err());
+    assert_eq!(hub.unread(&reused, now()).unwrap(), 0);
+}
+
+#[test]
 fn bodies_titles_and_targets_are_validated() {
     let fixture = fixture(config());
     let hub = &fixture.hub;

@@ -61,7 +61,10 @@ Asks, visibility and ownership are keyed on a **principal**:
   key), so no existing record changes and no data migration is needed.
 - An operator may bind a grant to an existing principal (`vulcan mcp connections rebind <grant>
   --to <grant or principal>`), recorded as `principal.bound`; the old grant must be revoked or
-  named in the same command. `principal.unbound` reverses it. Binding is operator-only; the
+  named in the same command. `principal.unbound` reverses it. Rotating a service token
+  (`vulcan mcp connections create-token --replace <old>`) is such a rebind, done in the same
+  step as the revocation. A rebind also copies the old grant's read positions (its own and its
+  sessions') to the new grant, before the old grant's revocation drops them. Binding is operator-only; the
   consent page offers nothing of the kind. A name reused by another client never inherits
   anything.
 - Fixed-name connections (`token@<device>`, `stdio@<device>`, `cli@<device>`) are keyed by name,

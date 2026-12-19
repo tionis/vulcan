@@ -25895,18 +25895,29 @@
               },
               {
                 "about": "Create a static bearer token that acts as a named connection",
-                "after_help": "Examples:\n  vulcan mcp connections create-token sprites --remote citadel --profile agent --expires 365d\n  vulcan mcp connections create-token ci --expires 2027-06-30 --output json",
+                "after_help": "Examples:\n  vulcan mcp connections create-token sprites --remote citadel --profile agent --expires 365d\n  vulcan mcp connections create-token ci --expires 2027-06-30 --output json\n  vulcan mcp connections create-token --replace 01KXAMPLE0000000000000000 --expires 365d",
                 "name": "create-token",
                 "options": [
                   {
-                    "help": "The connection's name in the agent hub: 1 to 64 letters, digits or `._-@+`",
+                    "help": "The connection's name in the agent hub: 1 to 64 letters, digits or `._-@+`; with --replace, defaults to the old connection's",
                     "id": "name",
                     "long": null,
                     "possible_values": [],
-                    "required": true,
+                    "required": false,
                     "short": null,
                     "value_names": [
                       "NAME"
+                    ]
+                  },
+                  {
+                    "help": "Replace this connection (renewing or rotating a token): revoke it, keep its name, wiki and profile unless given, and bind the new token to its hub principal",
+                    "id": "replace",
+                    "long": "replace",
+                    "possible_values": [],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "ID"
                     ]
                   },
                   {

@@ -162,8 +162,22 @@ connection like an approved one: the hub calls it `grant:sprites`, several agent
 tell themselves apart with session labels, and `connections list`, `show`, `rename` and
 `revoke` manage it. Its profile must stay within the remote's ceiling, and `--wiki` picks the
 vault when the remote exposes several. `--expires` takes `1h`, `1d`, `7d`, `30d`, `90d` or
-`365d`, or a last day such as `2027-06-30`, at most a year ahead; renew by creating a new token
-and revoking the old one. Give a program that holds a role its own token, so the role can name
+`365d`, or a last day such as `2027-06-30`, at most a year ahead.
+
+To renew or rotate a token, replace it:
+
+```sh
+vulcan mcp connections create-token --replace <old connection id> --expires 365d
+```
+
+This creates the new token with the old one's name, wiki and profile (unless you give others),
+revokes the old token in the same step, and binds the new one to the old one's principal in the
+agent hub (as `rebind` does): it keeps seeing the threads the old token started or was addressed
+in, answers its asks, and reads on from its read positions. A token created without `--replace`
+under a name an earlier token had starts afresh: the hub never lets a reused name inherit
+anything. If you already revoked the old token and made a new one, run
+`vulcan mcp connections rebind <new id> --to <old id>` instead (read positions are not carried
+over then, since revocation drops them). Give a program that holds a role its own token, so the role can name
 it (`[hub.roles] dispatcher = ["grant:hub-sprite"]`).
 
 ## Configuration, credentials, and recovery

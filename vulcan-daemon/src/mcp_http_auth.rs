@@ -337,6 +337,7 @@ mod tests {
                     permission_profile: None,
                     expires: "7d",
                     now,
+                    replaces: None,
                 },
                 false,
             )
