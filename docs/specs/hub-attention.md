@@ -532,7 +532,9 @@ Decisions taken where the text left room, safest reading first:
   which show the thread without a reference; the stream format stays 2.
 - **Migration:** once per stream. Its first run appends a `hub.migration` record
   (`thread_tasks`); only threads started before the first such marker are migrated, so a thread
-  titled `Task <slug>` today never gets a reference from its title, also after a rebuild. Such a
+  titled `Task <slug>` today never gets a reference from its title, also after a rebuild. A
+  stream whose first retained sequence is past 0 never runs it: once trimming may have taken
+  the marker, nothing tells whether it ran. Such a
   thread without a reference gets one when exactly one task note has the slug; the record id
   derives from the thread.
 - **Slugs on create:** `task_create` writes the stem (cut to fit), or the stem with `-2`, `-3`, …

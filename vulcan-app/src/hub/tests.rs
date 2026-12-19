@@ -318,13 +318,13 @@ fn the_stream_records_its_format_and_newer_formats_are_refused() {
 
 /// A local log whose first retained sequence can be raised, as a trimming
 /// store (`PicoMQ`) would.
-struct TrimmingStore {
-    inner: LocalLogStore,
-    start: std::sync::atomic::AtomicU64,
+pub(crate) struct TrimmingStore {
+    pub(crate) inner: LocalLogStore,
+    pub(crate) start: std::sync::atomic::AtomicU64,
 }
 
 impl TrimmingStore {
-    fn trim_to(&self, start: u64) {
+    pub(crate) fn trim_to(&self, start: u64) {
         self.start.store(start, std::sync::atomic::Ordering::SeqCst);
     }
 }

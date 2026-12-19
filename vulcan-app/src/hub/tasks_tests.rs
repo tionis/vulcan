@@ -880,6 +880,60 @@ fn a_policy_hook_hides_task_references_too() {
 }
 
 #[test]
+fn the_thread_migration_never_runs_again_on_a_trimmed_stream() {
+    use super::super::store::HubStreamStore;
+    use super::super::tests::TrimmingStore;
+    let (temporary, paths) = vault();
+    let config = vulcan_core::load_vault_config(&paths).config.hub;
+    let directory = temporary.path().join("trimmed");
+    let store = std::sync::Arc::new(TrimmingStore {
+        inner: super::super::store::LocalLogStore::open(directory.join("local")).unwrap(),
+        start: std::sync::atomic::AtomicU64::new(0),
+    });
+    let hub = Hub::with_store(
+        config.clone(),
+        store.clone(),
+        super::super::HubIndex::at(directory.join("index.sqlite")),
+    )
+    .with_vault(&paths);
+    let old = Hub::with_store(
+        config,
+        store.clone(),
+        super::super::HubIndex::at(directory.join("old.sqlite")),
+    );
+    let owner = agent(&paths, "01OWNER", "everything");
+    let titled = PostRequest {
+        to: Some("topic:coordination".parse().unwrap()),
+        body: "Old style".to_string(),
+        title: Some("Task open-task".to_string()),
+        ..PostRequest::default()
+    };
+    let read = |id: &str| {
+        hub.thread(&owner, id, None, 50, now())
+            .unwrap()
+            .thread
+            .task
+            .and_then(|task| task.slug)
+    };
+    let legacy = old.post(&owner, &titled, now()).unwrap().thread;
+    assert_eq!(read(&legacy.id).as_deref(), Some("open-task"));
+    // Trimming takes the marker; a thread titled so comes after.
+    store.trim_to(store.bounds().unwrap().next);
+    let later = old.post(&owner, &titled, now()).unwrap().thread;
+    hub.rebuild(now()).unwrap();
+    assert_eq!(read(&later.id), None, "the migration did not run again");
+    let markers = store
+        .inner
+        .read(0, 1000)
+        .unwrap()
+        .records
+        .into_iter()
+        .filter(|(_, record)| record.kind == super::super::record::TYPE_HUB_MIGRATION)
+        .count();
+    assert_eq!(markers, 1);
+}
+
+#[test]
 fn a_webhook_registered_under_a_policy_hook_reads_no_task_note() {
     let (_temporary, paths) = vault();
     let mut config = vulcan_core::load_vault_config(&paths).config.hub;

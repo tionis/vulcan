@@ -934,9 +934,11 @@ impl Hub {
     /// once per stream: its first run appends a `thread_tasks` migration
     /// marker, and only threads started before the first marker in the
     /// stream are migrated (the fold checks it too), so a thread titled
-    /// `Task <slug>` today never gets a reference this way. Its references
-    /// are not vetted. Record ids derive from the thread, so devices racing
-    /// write one.
+    /// `Task <slug>` today never gets a reference this way. A stream whose
+    /// start was trimmed away never runs it: without the marker nothing
+    /// tells whether it ran, and running again would migrate threads
+    /// started since. Its references are not vetted. Record ids derive from
+    /// the thread, so devices racing write one.
     pub(crate) fn task_migration_records(
         &self,
         connection: &Connection,
@@ -945,7 +947,9 @@ impl Hub {
         let Some(paths) = &self.vault else {
             return Ok(Vec::new());
         };
-        if super::index::meta(connection, "thread_tasks_migration_seq")?.is_some() {
+        if super::index::meta(connection, "thread_tasks_migration_seq")?.is_some()
+            || self.store.bounds()?.start > 0
+        {
             return Ok(Vec::new());
         }
         let mut records = vec![HubRecord::new(
