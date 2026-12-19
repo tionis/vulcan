@@ -161,9 +161,13 @@ pending ──answer──▶ answered ──retract (≤ 5 s)──▶ (prior s
    intervals the host withdraws its pending asks ("session ended").
 8. **Asker revoked:** its pending asks are withdrawn with reason "asker revoked", unless an
    active grant acts as the asker's principal (a rotated or rebound token), which settles them.
-   **Thread resolved:** resolving a thread withdraws the resolver's own pending asks in it
-   ("thread resolved", in the same append as the resolving post); other askers' asks stay
-   pending, since resolving answers no one else's question.
+   **Thread resolved:** a pending ask in a thread its asker resolved after asking is withdrawn
+   ("thread resolved"), however the resolve came: a post, a delayed post, a reply that answers
+   an ask. Hub calls apply it as a due transition, so an ask an answer taken back leaves pending
+   in the resolved thread is withdrawn too. The resolving post must be the asker's own: the same
+   person, or the same grant key, and for an `origin = channel` ask the same session, so one
+   session's resolve leaves another session's prompt alone. Other askers' asks stay pending,
+   since resolving answers no one else's question.
 9. **Waking:** a settled ask (answered after the window, expired, withdrawn) wakes the asker and
    `notify`; `inbox` lists settled asks first.
 10. **Forward:** the addressee may forward a pending ask to another address it may post to,

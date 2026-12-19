@@ -1836,3 +1836,169 @@ fn resolving_a_thread_withdraws_only_the_resolvers_own_asks() {
         .collect();
     assert_eq!(waiting, [other.ask.id]);
 }
+
+/// A topic thread `agent` started, with `agent`'s pending ask to Eric in it.
+fn thread_with_ask(hub: &Hub, agent: &HubCaller, title: &str) -> (String, String) {
+    let thread = hub
+        .post(agent, &post("topic:coordination", title), now())
+        .unwrap()
+        .thread
+        .id;
+    let asked = hub
+        .ask(
+            agent,
+            &AskRequest {
+                thread: Some(thread.clone()),
+                ..ask_request("human:eric", AskType::Question, title)
+            },
+            now(),
+        )
+        .unwrap();
+    (thread, asked.ask.id)
+}
+
+fn resolving(thread: &str) -> PostRequest {
+    PostRequest {
+        resolve: Some(true),
+        ..reply(thread, "Done here.")
+    }
+}
+
+#[test]
+fn an_answer_taken_back_in_a_thread_its_asker_resolved_withdraws_the_ask() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let mine = asker("01MINE");
+    let (thread, ask) = thread_with_ask(hub, &mine, "Which port");
+    hub.answer_ask(&web(), &ask, &say("8080"), seconds(1))
+        .unwrap();
+    // Resolved inside the answer's retract window: the ask is answered, so
+    // nothing is withdrawn yet.
+    hub.post(&mine, &resolving(&thread), seconds(2)).unwrap();
+    assert_eq!(
+        hub.ask_detail(&web(), &ask, seconds(2)).unwrap().state,
+        "answered"
+    );
+    hub.retract_answer(&web(), &ask, seconds(3)).unwrap();
+    let after = hub.ask_detail(&mine, &ask, seconds(4)).unwrap();
+    assert_eq!(after.state, "withdrawn");
+    assert_eq!(after.reason.as_deref(), Some("thread resolved"));
+    assert!(hub
+        .asks(&web(), AskFilter::NeedsMe, seconds(4))
+        .unwrap()
+        .asks
+        .is_empty());
+}
+
+#[test]
+fn a_delayed_resolve_and_a_resolving_answer_withdraw_too() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let mine = asker("01MINE");
+    // A delayed resolving post withdraws once it is released.
+    let (thread, ask) = thread_with_ask(hub, &mine, "Which port");
+    hub.post(
+        &mine,
+        &PostRequest {
+            not_before: Some("2026-12-06T18:10:00Z".to_string()),
+            ..resolving(&thread)
+        },
+        seconds(1),
+    )
+    .unwrap();
+    assert_eq!(
+        hub.ask_detail(&mine, &ask, seconds(2)).unwrap().state,
+        "pending"
+    );
+    let released = later(11);
+    assert_eq!(
+        hub.ask_detail(&mine, &ask, released).unwrap().state,
+        "withdrawn"
+    );
+
+    // A reply that answers someone's question to the resolver, resolving.
+    let (thread, own) = thread_with_ask(hub, &mine, "Which branch");
+    let theirs = asker("01THEIRS");
+    let question = hub
+        .ask(
+            &theirs,
+            &AskRequest {
+                thread: Some(thread.clone()),
+                ..ask_request("grant:agent-01MINE@host", AskType::Question, "Ready?")
+            },
+            released,
+        )
+        .unwrap();
+    let answered = hub.post(&mine, &resolving(&thread), released).unwrap();
+    assert_eq!(answered.thread.state, "resolved");
+    assert_eq!(
+        hub.ask_detail(&mine, &question.ask.id, released)
+            .unwrap()
+            .state,
+        "answered"
+    );
+    assert_eq!(
+        hub.ask_detail(&mine, &own, released).unwrap().state,
+        "withdrawn"
+    );
+}
+
+#[test]
+fn one_session_s_resolve_leaves_another_session_s_channel_ask() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let mut gandalf = asker("01SHARED");
+    gandalf.session = Some("gandalf".to_string());
+    let mut frodo = asker("01SHARED");
+    frodo.session = Some("frodo".to_string());
+    let thread = hub
+        .post(&frodo, &post("topic:coordination", "Shared work"), now())
+        .unwrap()
+        .thread
+        .id;
+    let mut prompt = ask_request("human:eric", AskType::Question, "Run the migration?");
+    prompt.origin = Some(AskOrigin::Channel);
+    prompt.thread = Some(thread.clone());
+    let channel = hub.ask(&gandalf, &prompt, now()).unwrap();
+    let plain = hub
+        .ask(
+            &gandalf,
+            &AskRequest {
+                thread: Some(thread.clone()),
+                ..ask_request("human:eric", AskType::Question, "Which day?")
+            },
+            now(),
+        )
+        .unwrap();
+    hub.post(&frodo, &resolving(&thread), seconds(1)).unwrap();
+    assert_eq!(
+        hub.ask_detail(&gandalf, &channel.ask.id, seconds(2))
+            .unwrap()
+            .state,
+        "pending"
+    );
+    // A grant's ordinary asks are the grant's: any of its sessions resolves.
+    assert_eq!(
+        hub.ask_detail(&gandalf, &plain.ask.id, seconds(2))
+            .unwrap()
+            .state,
+        "withdrawn"
+    );
+    // The channel session's own resolve ends its prompt.
+    hub.post(
+        &gandalf,
+        &PostRequest {
+            resolve: Some(false),
+            ..reply(&thread, "Reopening.")
+        },
+        seconds(3),
+    )
+    .unwrap();
+    hub.post(&gandalf, &resolving(&thread), seconds(4)).unwrap();
+    assert_eq!(
+        hub.ask_detail(&gandalf, &channel.ask.id, seconds(5))
+            .unwrap()
+            .state,
+        "withdrawn"
+    );
+}

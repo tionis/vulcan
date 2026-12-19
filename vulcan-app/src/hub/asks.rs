@@ -542,6 +542,51 @@ CREATE TABLE IF NOT EXISTS leases (
 );
 ";
 
+/// The outcome of an Allow not acted on within 15 minutes: it lapses.
+fn lapse_record(row: &AskRow, now: jiff::Timestamp) -> Result<Option<HubRecord>, HubError> {
+    if !lapse_due(row, now) {
+        return Ok(None);
+    }
+    let mut data = AskTransitionData::new(&row.id, "answered");
+    data.outcome = Some("lapsed".to_string());
+    data.reason = Some("not acted on within 15 minutes".to_string());
+    let mut record = HubRecord::new(TYPE_ASK_OUTCOME, Some(row.thread.clone()), &data, now)?;
+    record.id = format!(
+        "{}.lapsed",
+        row.answer_transition.as_deref().unwrap_or(&row.id)
+    );
+    Ok(Some(record))
+}
+
+/// The asker's withdrawal of an ask in a thread it resolved (§4.1 rule 8),
+/// whichever way the resolve came (a post, a delayed post, a reply that
+/// answers), and again for an ask an answer taken back left pending in the
+/// resolved thread. Written by whichever hub sees it first; the id names
+/// the pending spell it ends, so a second spell gets its own.
+fn resolve_withdrawal(row: &AskRow, now: jiff::Timestamp) -> Result<HubRecord, HubError> {
+    let mut data = AskTransitionData::new(&row.id, "pending");
+    data.by = Some(row.asker.clone());
+    data.reason = Some("thread resolved".to_string());
+    let mut record = HubRecord::new(TYPE_ASK_WITHDRAWN, Some(row.thread.clone()), &data, now)?;
+    record.id = format!("{}.withdrawn.resolved.{}", row.id, row.state_seq);
+    Ok(record)
+}
+
+/// SQL true when the ask `a` is pending in a thread its asker resolved
+/// after asking: the thread's latest resolving or reopening post resolved
+/// it, came after the ask, and was sent by the asker, matched by its own
+/// key (a person by name), and for a channel ask by the same session, so
+/// one session's resolve leaves another session's prompt alone.
+const RESOLVED_BY_ASKER: &str = "(a.state = 'pending' AND EXISTS (
+    SELECT 1 FROM posts r JOIN threads rt ON rt.id = r.thread
+    WHERE r.thread = a.thread AND rt.state = 'resolved' AND r.resolve = 1 AND r.seq > a.seq
+      AND r.seq = (SELECT MAX(q.seq) FROM posts q
+                   WHERE q.thread = a.thread AND q.resolve IS NOT NULL)
+      AND CASE WHEN a.asker_human IS NOT NULL THEN r.sender_human = a.asker_human
+          ELSE r.sender_human IS NULL AND r.sender_key = a.asker_key
+               AND (a.origin <> 'channel'
+                    OR IFNULL(r.sender_session, '') = IFNULL(a.asker_session, '')) END))";
+
 /// The SQL principal of a row's asker (`a.asker_key`, `a.asker_human`).
 pub(crate) const ASKER_PRINCIPAL: &str = "CASE WHEN a.asker_human IS NOT NULL
     THEN 'human:' || a.asker_human
@@ -982,6 +1027,24 @@ pub(crate) fn fold_lease(
 }
 
 /// Applies a transition that [`transition_applies`] accepted.
+/// Folds an expiry or a withdrawal into the ask's row.
+fn settle(
+    connection: &Connection,
+    sequence: u64,
+    record: &HubRecord,
+    data: &AskTransitionData,
+    state: &str,
+) -> Result<(), HubError> {
+    connection
+        .execute(
+            "UPDATE asks SET state = ?2, state_seq = ?3, settled_at = ?4, reason = ?5
+             WHERE id = ?1",
+            params![data.ask, state, sequence, record.time, data.reason],
+        )
+        .map_err(sql)?;
+    Ok(())
+}
+
 fn apply_transition(
     connection: &Connection,
     sequence: u64,
@@ -1054,13 +1117,7 @@ fn apply_transition(
             } else {
                 "withdrawn"
             };
-            connection
-                .execute(
-                    "UPDATE asks SET state = ?2, state_seq = ?3, settled_at = ?4, reason = ?5
-                     WHERE id = ?1",
-                    params![data.ask, state, sequence, record.time, data.reason],
-                )
-                .map_err(sql)?;
+            settle(connection, sequence, record, data, state)?;
         }
         TYPE_ASK_FORWARDED => {
             connection
@@ -2112,47 +2169,6 @@ impl Hub {
         self.ask_view(&connection, caller, &row, now)
     }
 
-    /// The withdrawals that resolving `thread` brings: the caller's own
-    /// asks still pending in it, withdrawn as "thread resolved". Others'
-    /// asks stay pending: resolving a thread answers nobody else's question.
-    pub(crate) fn resolve_withdrawals(
-        connection: &Connection,
-        caller: &HubCaller,
-        thread: &str,
-        now: jiff::Timestamp,
-    ) -> Result<Vec<HubRecord>, HubError> {
-        let mut statement = connection
-            .prepare(
-                "SELECT a.*, p.body AS post_body, t.title AS thread_title FROM asks a
-                 LEFT JOIN posts p ON p.id = a.id
-                 LEFT JOIN threads t ON t.id = a.thread
-                 WHERE a.thread = ?1 AND a.state = 'pending'",
-            )
-            .map_err(sql)?;
-        let rows = statement
-            .query_map([thread], ask_from_row)
-            .map_err(sql)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(sql)?;
-        let principal = caller_principal(connection, caller)?;
-        let mut records = Vec::new();
-        for row in rows {
-            if sender_principal(connection, &row.asker)? != principal {
-                continue;
-            }
-            let mut data = AskTransitionData::new(&row.id, "pending");
-            data.by = Some(caller.sender());
-            data.reason = Some("thread resolved".to_string());
-            records.push(HubRecord::new(
-                TYPE_ASK_WITHDRAWN,
-                Some(row.thread.clone()),
-                &data,
-                now,
-            )?);
-        }
-        Ok(records)
-    }
-
     /// Withdraws the caller's own pending ask; for an answered one, records
     /// that its answer was not acted on (§4.1 rule 6).
     pub fn withdraw_ask(
@@ -2632,10 +2648,12 @@ impl Hub {
         let gone = asker_gone("a.asker_key");
         let mut statement = connection
             .prepare(&format!(
-                "SELECT a.*, p.body AS post_body, t.title AS thread_title, ({gone}) AS revoked
+                "SELECT a.*, p.body AS post_body, t.title AS thread_title, ({gone}) AS revoked,
+                        {RESOLVED_BY_ASKER} AS resolved_by_asker
                  FROM asks a LEFT JOIN posts p ON p.id = a.id LEFT JOIN threads t ON t.id = a.thread
                  WHERE (a.state = 'pending'
-                        AND (a.deadline <= ?1 OR (?3 AND a.origin = 'channel') OR ({gone})))
+                        AND (a.deadline <= ?1 OR (?3 AND a.origin = 'channel') OR ({gone})
+                             OR {RESOLVED_BY_ASKER}))
                     OR (a.state = 'answered' AND a.outcome IS NULL AND a.type = 'permission'
                         AND json_extract(a.answer_json, '$.choice') = 'Allow'
                         AND a.answer_at <= ?2)"
@@ -2646,26 +2664,20 @@ impl Hub {
                 Ok((
                     ask_from_row(row)?,
                     row.get::<_, Option<bool>>("revoked")?.unwrap_or(false),
+                    row.get::<_, bool>("resolved_by_asker")?,
                 ))
             })
             .map_err(sql)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(sql)?;
-        for (row, revoked) in rows {
+        for (row, revoked, resolved_by_asker) in rows {
             if row.state == "answered" {
-                // An Allow not acted on within 15 minutes lapses.
-                if lapse_due(&row, now) {
-                    let mut data = AskTransitionData::new(&row.id, "answered");
-                    data.outcome = Some("lapsed".to_string());
-                    data.reason = Some("not acted on within 15 minutes".to_string());
-                    let mut record =
-                        HubRecord::new(TYPE_ASK_OUTCOME, Some(row.thread.clone()), &data, now)?;
-                    record.id = format!(
-                        "{}.lapsed",
-                        row.answer_transition.as_deref().unwrap_or(&row.id)
-                    );
-                    records.push(record);
-                }
+                records.extend(lapse_record(&row, now)?);
+                continue;
+            }
+            // §4.1 rule 8: however the resolve came, and after a retract.
+            if resolved_by_asker {
+                records.push(resolve_withdrawal(&row, now)?);
                 continue;
             }
             // A session's withdrawal also names the lease it outlived: one
