@@ -4,6 +4,7 @@
   // back for five seconds.
   import { askBadge, hub, settledLine, undoSeconds, type Ask } from "../lib/hub";
   import { href } from "../lib/router.svelte";
+  import PostBody from "./PostBody.svelte";
 
   let {
     ask: initial,
@@ -107,8 +108,7 @@ TARGET  {ask.scope.target}{/if}{#if ask.scope.cost}
 COST    {ask.scope.cost}{/if}</pre>
   {/if}
   {#if ask.body && ask.body.trim() !== ask.title.trim()}
-    <!-- An agent's text is shown as text, never as markup. -->
-    <p class="body">{ask.body}</p>
+    <PostBody html={ask.body_html} text={ask.body} />
   {/if}
   {#if ask.redacted}<p class="muted">Only its asker, its addressee and operators see the whole of this ask.</p>{/if}
   <p class="muted chrome">
@@ -174,11 +174,6 @@ COST    {ask.scope.cost}{/if}</pre>
     border-radius: 4px;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-  }
-  .body {
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    margin: 6px 0 0;
   }
   .chrome {
     font-size: 0.9em;

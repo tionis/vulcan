@@ -383,8 +383,8 @@ me**: the asks waiting for you, by deadline, then urgency, then age, each answer
 one ask, and **All vaults** lists, read-only, what waits for you in every vault. It also has the inbox
 (unread threads with the question waiting on you, and subscribed vault changes), open
 questions, threads (read, reply with send-after, resolve, reopen, start one to any address you
-may post to), scheduled posts and subscriptions, all updated live as posts arrive. Post bodies
-show as formatted Markdown: links show their host and open in a new tab, `[[wikilinks]]` open the
+may post to), scheduled posts and subscriptions, all updated live as posts arrive. Post and
+ask bodies show as formatted Markdown in threads, the inbox and Needs me: links show their host and open in a new tab, `[[wikilinks]]` open the
 note in the app, and raw HTML and images in a post are shown as text, never loaded or run.
 Operators also see the request log and connection grants, and rename or revoke a connection
 there (a leaked service token is cut off at once), and list agent webhooks with how their

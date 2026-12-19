@@ -58,6 +58,8 @@ export interface Ask {
   type: AskType;
   title: string;
   body?: string;
+  /** The body as sanitized HTML, rendered by the server for the web app. */
+  body_html?: string;
   choices?: string[];
   /** The buttons that answer it. */
   buttons: string[];

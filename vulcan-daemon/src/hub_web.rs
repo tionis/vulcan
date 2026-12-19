@@ -1039,17 +1039,18 @@ fn with_body_html<C: McpRequestCore>(
     add_body_html(body, &policy, vault);
 }
 
-/// Adds `body_html`, the body as sanitized HTML, to every post in a hub
-/// API result (`docs/specs/hub-attention.md` §7.3). Wikilinks become app
-/// links relative to the app's base (`<vault>/n/<note>`); nothing an agent
-/// writes becomes markup that acts.
+/// Adds `body_html`, the body as sanitized HTML, to every post and ask in
+/// a hub API result (`docs/specs/hub-attention.md` §7.3). Wikilinks become
+/// app links relative to the app's base (`<vault>/n/<note>`); nothing an
+/// agent writes becomes markup that acts.
 fn add_body_html(value: &mut serde_json::Value, policy: &LinkPolicy<'_>, vault: &str) {
     match value {
         serde_json::Value::Object(object) => {
-            let is_post = object.get("id").is_some_and(serde_json::Value::is_string)
-                && object
-                    .get("sender")
-                    .is_some_and(serde_json::Value::is_object);
+            // A post has a sender, an ask an asker.
+            let has_author = ["sender", "asker"]
+                .iter()
+                .any(|key| object.get(*key).is_some_and(serde_json::Value::is_object));
+            let is_post = object.get("id").is_some_and(serde_json::Value::is_string) && has_author;
             if is_post {
                 if let Some(body) = object.get("body").and_then(serde_json::Value::as_str) {
                     let html = body_html(body, policy, &|note| {
@@ -1304,6 +1305,28 @@ mod tests {
             .unwrap()
             .contains(r#"href="https://hub.example/mcp/app/v/n/A""#));
         assert!(body["thread"].get("body_html").is_none());
+    }
+
+    #[test]
+    fn web_asks_carry_sanitized_html_bodies() {
+        let mut body = serde_json::json!({
+            "asks": [{
+                "id": "a1", "asker": {"grant": "a", "display": "a"}, "title": "Pick",
+                "body": "- **one**\n- two <script>alert(1)</script>",
+                "answer": {"by": {"grant": "b"}, "text": "**no**"}
+            }]
+        });
+        let policy = LinkPolicy {
+            own_origin: Some("https://hub.example"),
+            app_path: Some("/mcp/app/"),
+        };
+        add_body_html(&mut body, &policy, "v");
+        let html = body["asks"][0]["body_html"].as_str().unwrap();
+        assert!(html.contains("<li><strong>one</strong></li>"), "{html}");
+        assert!(html.contains("&lt;script"), "{html}");
+        assert!(!html.contains("<script"), "{html}");
+        // An answer is not an ask: it has no id of its own.
+        assert!(body["asks"][0]["answer"].get("body_html").is_none());
     }
 
     #[test]

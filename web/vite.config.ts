@@ -15,6 +15,9 @@ export default defineConfig({
     sourcemap: false,
     target: "es2023",
   },
+  // Component tests mount components in happy-dom, which needs Svelte's
+  // browser build rather than its server one.
+  resolve: process.env.VITEST ? { conditions: ["browser"] } : undefined,
   test: {
     environment: "node",
     include: ["src/**/*.test.ts"],

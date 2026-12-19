@@ -1,5 +1,6 @@
 <script lang="ts">
   import AskCard from "../components/AskCard.svelte";
+  import PostBody from "../components/PostBody.svelte";
   import PostCard from "../components/PostCard.svelte";
   import {
     choosable,
@@ -424,7 +425,12 @@
         <a href={link("t", entry.thread.id)}><strong>{entry.thread.title}</strong></a>
         <span class="tag">{entry.thread.topic ? `#${entry.thread.topic}` : "direct"}</span>
         <span class="muted">{entry.unread} unread · last from {entry.last_sender.display}</span>
-        {#if entry.question}<p class="question">❓ {entry.question.body}</p>{/if}
+        {#if entry.question}
+          <div class="question">
+            <span aria-hidden="true">❓</span>
+            <PostBody html={entry.question.body_html} text={entry.question.body} clamp />
+          </div>
+        {/if}
       </div>
     {:else}
       <p class="muted">Nothing new.</p>
@@ -706,9 +712,14 @@
     padding-left: 8px;
   }
   .question {
+    display: flex;
+    gap: 6px;
+    align-items: baseline;
     margin: 4px 0 0;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
+  }
+  .question :global(.body) {
+    flex: 1;
+    min-width: 0;
   }
   .tag {
     font-size: 0.85em;

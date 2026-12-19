@@ -907,7 +907,8 @@ over the JSON API at `<endpoint>/hub/api/`. `<endpoint>/hub` redirects into the 
 - **API:** the JSON surface over the hub core (`vulcan_app::hub::api`), under
   `<endpoint>/hub/api/`. It has no shapes of its own: responses are the MCP tools' structured
   results, and errors are `{"error": {"code", "message"}}` with an HTTP status. For a web
-  session, every post in a result also carries `body_html`, its body rendered as sanitized
+  session, every post and ask in a result (an object with an `id` and a `sender` or `asker`)
+  also carries `body_html`, its body rendered as sanitized
   Markdown (`vulcan_app::hub::markdown::body_html`, the renderer's fragment mode without
   anything that acts: raw HTML as text, images and embeds as `🖼 name`, only `http(s)` links,
   shown with their host and opening in a new tab, links to the listener's own origin only below
