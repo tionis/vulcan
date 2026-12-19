@@ -5,6 +5,7 @@
   import {
     choosable,
     hub,
+    newestShown,
     sortNeedsMe,
     type Ask,
     openQuestions,
@@ -21,6 +22,7 @@
     type Thread,
     type Webhook,
   } from "../lib/hub";
+  import { untrack } from "svelte";
   import { go, href } from "../lib/router.svelte";
   import { taskLabel } from "../lib/work";
   import { session, vault } from "../lib/store.svelte";
@@ -136,22 +138,30 @@
         case "threads":
           threads = await hub.threads(vaultId, threadState);
           break;
-        case "thread":
-          if (thread !== null && loadedAround === thread) {
-            // The page around the post, which may be past the first page.
-            loadedAround = null;
-          } else if (thread !== null) {
-            shown = await hub.thread(vaultId, thread);
-          }
-          if (shown !== null) void markShownRead(shown.thread.id);
+        case "thread": {
+          // The inbox waits for this whole step, the fetch included, before it lists.
+          const step = (async () => {
+            if (thread !== null && loadedAround === thread) {
+              // The page around the post, which may be past the first page.
+              loadedAround = null;
+            } else if (thread !== null) {
+              const page = await hub.thread(vaultId, thread);
+              // A slower answer for a thread no longer shown is dropped.
+              if (section !== "thread" || id !== thread) return;
+              shown = page;
+            }
+            if (thread !== null) await markShownRead(thread);
+          })();
+          marking = step.catch(() => {});
+          await step;
           break;
+        }
         case "post":
           if (thread !== null) {
             const found = await hub.postThread(vaultId, thread);
             shown = found;
             focus = thread;
             loadedAround = found.thread.id;
-            void markShownRead(found.thread.id);
             go({ view: "hub", vault: vaultId, section: "t", id: found.thread.id }, true);
           }
           break;
@@ -211,21 +221,46 @@
   });
 
   /**
-   * Opening a thread reads it: its posts leave the inbox and the unread badge, other threads
-   * stay unread. A failure here only leaves the thread unread, so it is not shown.
+   * Showing a thread reads it, through the newest post on the page: those posts leave the
+   * inbox and the unread badge, other threads stay unread. Only a page the reader can see
+   * marks anything (a background tab marks once it is looked at), and only the thread the
+   * address still names. A failure only leaves the thread unread, so it is not shown.
    */
   let marking: Promise<void> = Promise.resolve();
-  function markShownRead(thread: string): Promise<void> {
-    marking = hub.markThreadRead(vaultId, thread).then(
-      (read) => {
-        vault.unread = read.unread;
-      },
-      () => {
-        // The live stream's count stays as it was.
-      },
-    );
-    return marking;
+  async function markShownRead(thread: string): Promise<void> {
+    if (section !== "thread" || id !== thread || shown?.thread.id !== thread) return;
+    if (document.visibilityState !== "visible") return;
+    const through = newestShown(shown.posts);
+    if (through === null) return;
+    try {
+      const read = await hub.markThreadRead(vaultId, thread, through);
+      vault.unread = read.unread;
+    } catch {
+      // The live stream's count stays as it was.
+    }
   }
+
+  // A thread left open in a background tab is read when the reader comes back to it.
+  $effect(() => {
+    const visible = (): void => {
+      if (document.visibilityState === "visible" && section === "thread" && id !== null) {
+        marking = markShownRead(id);
+      }
+    };
+    document.addEventListener("visibilitychange", visible);
+    return () => document.removeEventListener("visibilitychange", visible);
+  });
+
+  // Read elsewhere (another tab, another device): the inbox lists again when the count drops.
+  let lastUnread: number | null = null;
+  $effect(() => {
+    const unread = vault.unread;
+    const before = lastUnread;
+    lastUnread = unread;
+    if (section === "inbox" && unread !== null && before !== null && unread < before) {
+      untrack(() => void load("inbox", null));
+    }
+  });
 
   async function markRead(): Promise<void> {
     if (!inbox) return;

@@ -3,6 +3,7 @@ import {
   askBadge,
   choosable,
   hubUrl,
+  newestShown,
   openQuestions,
   sendAfter,
   settledLine,
@@ -150,5 +151,12 @@ describe("choosable", () => {
     expect(choosable([question, answer], "open")).toBeNull();
     const newer = post("n", { expects_reply: true });
     expect(choosable([question, newer], "open")).toBeNull();
+  });
+});
+
+describe("newestShown", () => {
+  it("is the newest position on the page, or null for an empty page", () => {
+    expect(newestShown([{ position: 5 }, { position: 9 }, { position: 7 }])).toBe(9);
+    expect(newestShown([])).toBeNull();
   });
 });

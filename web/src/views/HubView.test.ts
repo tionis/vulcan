@@ -17,10 +17,10 @@ afterEach(() => {
 /** Answers hub API calls by route (the path after `hub/api/`). */
 function stubHub(routes: Record<string, unknown>): string[] {
   const calls: string[] = [];
-  vi.stubGlobal("fetch", (input: URL | string) => {
+  vi.stubGlobal("fetch", (input: URL | string, init?: RequestInit) => {
     const url = new URL(String(input));
     const route = url.pathname.replace(/^.*\/hub\/api\//, "");
-    calls.push(`${route}${url.search}`);
+    calls.push(`${route}${url.search}${init?.body ? ` ${String(init.body)}` : ""}`);
     const body = routes[route] ?? { error: { code: "not_found", message: route } };
     return Promise.resolve(
       new Response(JSON.stringify(body), { status: route in routes ? 200 : 404 }),
@@ -58,27 +58,76 @@ describe("HubView", () => {
     expect([...document.body.querySelectorAll("nav.tabs a")].map((tab) => tab.textContent)).toContain("Inbox");
   });
 
-  it("marks a thread read when it is opened and updates the unread count", async () => {
-    const thread = {
-      id: "t1",
-      title: "Standup",
-      started_for: "@owner",
-      state: "open",
-      posts: 1,
-      participants: [],
-      created_at: "2026-12-19T09:00:00Z",
-      updated_at: "2026-12-19T09:00:00Z",
-      last_position: 7,
-    };
+  const thread = {
+    id: "t1",
+    title: "Standup",
+    started_for: "@owner",
+    state: "open",
+    posts: 2,
+    participants: [],
+    created_at: "2026-12-19T09:00:00Z",
+    updated_at: "2026-12-19T09:00:00Z",
+    last_position: 9,
+  };
+  const post = (id: string, position: number) => ({
+    id,
+    position,
+    thread: "t1",
+    sender: { display: "bot", grant: "bot" },
+    kind: "message",
+    body: id,
+    priority: "normal",
+    time: "2026-12-19T09:00:00Z",
+  });
+
+  it("marks a thread read through the newest post it shows and updates the count", async () => {
+    // Post 9 arrived after the page was read: it is not marked.
     const calls = stubHub({
-      "threads/t1": { thread, posts: [] },
+      "threads/t1": { thread, posts: [post("p5", 5), post("p7", 7)] },
       "threads/t1/read": { thread: "t1", position: 7, unread: 24 },
     });
     vault.unread = 25;
     mounted = mount(HubView, { target: document.body, props: { vaultId: "v", section: "t", id: "t1" } });
     await settle();
-    expect(calls.some((call) => call.startsWith("threads/t1/read?"))).toBe(true);
+    const marks = calls.filter((call) => call.startsWith("threads/t1/read?"));
+    expect(marks).toHaveLength(1);
+    expect(marks[0]).toMatch(/ \{"through":7\}$/);
     expect(vault.unread).toBe(24);
-    expect(document.body.querySelector("main h1, h1")?.textContent).toBe("Standup");
+    expect(document.body.querySelector("h1")?.textContent).toBe("Standup");
+  });
+
+  it("marks nothing while the page is hidden, and marks once it is looked at", async () => {
+    let state: DocumentVisibilityState = "hidden";
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(() => state);
+    const calls = stubHub({
+      "threads/t1": { thread, posts: [post("p7", 7)] },
+      "threads/t1/read": { thread: "t1", position: 7, unread: 0 },
+    });
+    mounted = mount(HubView, { target: document.body, props: { vaultId: "v", section: "t", id: "t1" } });
+    await settle();
+    expect(calls.filter((call) => call.startsWith("threads/t1/read?"))).toHaveLength(0);
+    state = "visible";
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+    expect(calls.filter((call) => call.startsWith("threads/t1/read?"))).toHaveLength(1);
+    vi.restoreAllMocks();
+  });
+
+  it("lists the inbox again when the unread count drops elsewhere", async () => {
+    const calls = stubHub({
+      "inbox/threads": { threads: [], position: 0, read_through: 0, unread: 0, total_threads: 0 },
+      inbox: { items: [], events: [], position: 0, next_position: 0, has_more: false, unread: 0 },
+    });
+    vault.unread = 3;
+    mounted = mount(HubView, { target: document.body, props: { vaultId: "v", section: "inbox", id: null } });
+    await settle();
+    const listed = () => calls.filter((call) => call.startsWith("inbox/threads?")).length;
+    expect(listed()).toBe(1);
+    vault.unread = 2;
+    await settle();
+    expect(listed()).toBe(2);
+    vault.unread = 4;
+    await settle();
+    expect(listed()).toBe(2);
   });
 });

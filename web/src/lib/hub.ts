@@ -284,12 +284,12 @@ export const hub = {
   markRead: (vault: string, through: number) =>
     call<{ unread: number }>(vault, "inbox", { mark_read_through: String(through), limit: "1" }),
   /** Marks a thread's posts read for the reader, leaving other threads unread. */
-  markThreadRead: (vault: string, thread: string) =>
+  markThreadRead: (vault: string, thread: string, through: number) =>
     call<{ thread: string; position: number; unread: number }>(
       vault,
       `threads/${id(thread)}/read`,
       {},
-      {},
+      { through },
     ),
   threads: (vault: string, state: string) =>
     call<{ threads: Thread[] }>(vault, "threads", { state, limit: "100" }).then(
@@ -354,6 +354,11 @@ export function sendAfter(value: string): string | null {
   if (value.trim() === "") return null;
   const time = new Date(value);
   return Number.isNaN(time.getTime()) ? null : time.toISOString();
+}
+
+/** The newest position among the posts shown, `null` when none is: what reading the page read. */
+export function newestShown(posts: readonly Pick<Post, "position">[]): number | null {
+  return posts.reduce<number | null>((newest, post) => Math.max(newest ?? 0, post.position), null);
 }
 
 /** The posts of a thread still waiting for an answer: questions nobody replied to. */
