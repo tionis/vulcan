@@ -1108,3 +1108,78 @@ fn a_webhook_registered_under_a_policy_hook_reads_no_task_note() {
     let seen = everything(&hub, &doorbell, &open.id, "open-task");
     assert!(!seen.contains("Open task"), "{seen}");
 }
+
+#[test]
+fn a_thread_addressed_to_someone_is_theirs_only_once_they_post() {
+    let (_temporary, paths) = vault();
+    let hub = hub(&paths);
+    let config = vulcan_core::load_vault_config(&paths).config.hub;
+    let everything_profile = profile(&paths, "everything");
+    let eric = HubCaller::for_person(
+        &config,
+        "eric",
+        "web",
+        &[("everything", &everything_profile)],
+    )
+    .unwrap();
+    let shared = |tags: &str| {
+        format!("---\ntitle: Shared\nstatus: open\ntags: [{tags}]\nid: shared\n---\n\n## Log\n")
+    };
+    write_note(&paths, "TaskNotes/Tasks/Shared.md", &shared("task"));
+    // An agent that may read the note now addresses a thread to Eric.
+    let agent = agent(&paths, "01TAG", "tagdeny");
+    let thread = hub
+        .post(
+            &agent,
+            &PostRequest {
+                to: Some("human:eric".parse().unwrap()),
+                body: "About the shared task".to_string(),
+                task: Some("shared".to_string()),
+                ..PostRequest::default()
+            },
+            now(),
+        )
+        .unwrap()
+        .thread;
+    // The note becomes private by a tag, at the same path.
+    write_note(&paths, "TaskNotes/Tasks/Shared.md", &shared("task, secret"));
+    let listed = hub.task_threads(&eric, "shared", now()).unwrap();
+    assert!(listed.threads[0].loggable && !listed.threads[0].mine);
+    let request = crate::tasks::TaskLogRequest {
+        task: "shared".to_string(),
+        text: "Private figures".to_string(),
+        dry_run: false,
+    };
+    let error = hub
+        .task_log(&eric, &request, TaskLogPost::To(None), now())
+        .unwrap_err();
+    assert_eq!(error.code(), "invalid_argument");
+    let message = error.to_string();
+    assert!(message.contains(&thread.id), "{message}");
+    let note = fs::read_to_string(paths.vault_root().join("TaskNotes/Tasks/Shared.md")).unwrap();
+    assert!(!note.contains("Private figures"), "{note}");
+    // Being addressed does not let Eric move the reference either.
+    assert_eq!(
+        hub.set_thread_task(&eric, &thread.id, None, now())
+            .unwrap_err()
+            .code(),
+        "permission_denied"
+    );
+    // Once he has posted there, it is his.
+    hub.post(
+        &eric,
+        &PostRequest {
+            thread: Some(thread.id.clone()),
+            body: "Looking".to_string(),
+            ..PostRequest::default()
+        },
+        now(),
+    )
+    .unwrap();
+    assert_eq!(
+        hub.task_post_target(&eric, "shared", None, now())
+            .unwrap()
+            .map(|thread| thread.id),
+        Some(thread.id.clone())
+    );
+}

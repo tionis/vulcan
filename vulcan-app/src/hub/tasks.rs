@@ -9,7 +9,7 @@
 //! sees "a task note" for a slug no note has (yet), so the difference between
 //! "hidden" and "missing" never tells them a note exists.
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use vulcan_core::{
     PathPermission, PermissionGrant, PermissionGuard as _, ProfilePermissionGuard,
@@ -571,8 +571,8 @@ impl Hub {
         Ok((slug, Some(note)))
     }
 
-    /// The caller's participant key that took part in thread `thread`, if
-    /// any: they started it or posted in it.
+    /// The caller's participant key that has a post in thread `thread`, if
+    /// any: they started it or posted in it. Being addressed is not enough.
     pub(crate) fn own_key_in(
         connection: &Connection,
         caller: &HubCaller,
@@ -581,14 +581,7 @@ impl Hub {
         let mut keys = caller.own_participants();
         keys.push(caller.reader());
         for key in keys {
-            let took_part: bool = connection
-                .query_row(
-                    "SELECT EXISTS (SELECT 1 FROM participants WHERE thread = ?1 AND address = ?2)",
-                    params![thread, key],
-                    |row| row.get(0),
-                )
-                .map_err(sql)?;
-            if took_part {
+            if super::index::posted_as(connection, thread, &key, u64::MAX)? {
                 return Ok(Some(key));
             }
         }
@@ -597,8 +590,8 @@ impl Hub {
 
     /// Who may move thread `thread`'s reference, as the fold will check it
     /// (§6.2): an operator, named `operator:human:<name>`, or the caller's
-    /// participant key that took part in the thread before now (its
-    /// starter or an earlier poster). `Err` for anyone else.
+    /// participant key that has a post in the thread ([`Self::own_key_in`]:
+    /// its starter or an earlier poster, an addressee only once they replied). `Err` for anyone else.
     pub(crate) fn task_setter(
         &self,
         connection: &Connection,

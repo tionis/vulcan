@@ -1070,12 +1070,57 @@ pub(super) fn thread_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Index
     })
 }
 
+/// Whether participant key `key` (`human:<name>`, `grant:<key>`,
+/// `session:<label>/<key>`) has a post in `thread` before sequence
+/// `before`: its starter or a poster, never someone only addressed.
+pub(crate) fn posted_as(
+    connection: &Connection,
+    thread: &str,
+    key: &str,
+    before: u64,
+) -> Result<bool, HubError> {
+    let before = i64::try_from(before).unwrap_or(i64::MAX);
+    let (filter, first, second) = if let Some(human) = key.strip_prefix("human:") {
+        ("sender_human = ?3", human, None)
+    } else if let Some(grant) = key.strip_prefix("grant:") {
+        ("sender_human IS NULL AND sender_key = ?3", grant, None)
+    } else if let Some((session, grant)) = key
+        .strip_prefix("session:")
+        .and_then(|rest| rest.rsplit_once('/'))
+    {
+        (
+            "sender_human IS NULL AND sender_key = ?3 AND sender_session = ?4",
+            grant,
+            Some(session),
+        )
+    } else {
+        return Ok(false);
+    };
+    connection
+        .query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM posts WHERE thread = ?1 AND seq < ?2 AND {filter})"
+            ),
+            rusqlite::params_from_iter(
+                [
+                    rusqlite::types::Value::Text(thread.to_string()),
+                    rusqlite::types::Value::Integer(before),
+                    rusqlite::types::Value::Text(first.to_string()),
+                ]
+                .into_iter()
+                .chain(second.map(|session| rusqlite::types::Value::Text(session.to_string()))),
+            ),
+            |row| row.get(0),
+        )
+        .map_err(sql)
+}
+
 /// Folds a `thread.task_set` record. The hub writes one only after its
 /// checks (§6.2), and the fold repeats what it can from the stream alone:
 ///
 /// - a participant key (`grant:<key>`, `session:<label>/<key>`,
-///   `human:<name>`) applies when that key took part in the thread before
-///   this record; a reply's record precedes its post, so a sender's first
+///   `human:<name>`) applies when that key has a post in the thread before
+///   this record ([`posted_as`]; being addressed is not enough); a reply's record precedes its post, so a sender's first
 ///   post does not admit its own reference;
 /// - `operator:human:<name>` applies as written: which people are operators
 ///   is device configuration the fold does not read, so it trusts the hub
@@ -1115,14 +1160,7 @@ fn fold_thread_task(
     } else if data.by.starts_with("operator:human:") {
         true
     } else {
-        transaction
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM participants
-                   WHERE thread = ?1 AND address = ?2 AND since < ?3)",
-                params![data.thread, data.by, sequence],
-                |row| row.get(0),
-            )
-            .map_err(sql)?
+        posted_as(transaction, &data.thread, &data.by, sequence)?
     };
     if !allowed {
         return Ok(());

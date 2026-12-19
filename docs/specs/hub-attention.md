@@ -525,15 +525,16 @@ Decisions taken where the text left room, safest reading first:
   an `id` elsewhere never takes over a note known by its stem. An `id` that cannot be a slug (a
   path, more than 120 characters, a fraction, an integer past 2^53) falls back to the stem;
   `doctor` lists such notes (`unusable_ids`) and notes with no usable slug at all.
-- **`thread.task_set`** applies when `by` is a participant key that took part in the thread before
-  the record, `operator:human:<name>` (trusted as written: roles are device configuration the
-  fold does not read, and anyone who may append to the stream is trusted with all of it), or
+- **`thread.task_set`** applies when `by` is a participant key with a post in the thread before
+  the record (a post, not an address: an addressee counts only once they replied),
+  `operator:human:<name>` (trusted as written: roles are device configuration the fold does not
+  read, and anyone who may append to the stream is trusted with all of it), or
   `hub` (the migration) only for record id `<thread>.task`, a thread started before the stream's
   migration marker, and while the thread has no reference. Writers check the same first and
   write `by` as the participant key that matched. So the starter, an operator, **and anyone who
   posted in the thread earlier**, including an addressee who replied, may move the reference;
   being addressed without posting is not enough. A reply with `task` moves the reference only for
-  those: its record precedes its post, which would otherwise make the sender a participant. A
+  those: its record precedes its post, which would otherwise count as the sender's first post. A
   reply naming the slug the thread already has, from someone who may not set it, posts without
   touching the reference.
 - **Format:** the `task` field of a thread start and the new record are ignored by older readers,
@@ -563,9 +564,10 @@ Decisions taken where the text left room, safest reading first:
   Obsidian does (an odd run of backslashes escapes; `\\#tag` is a tag).
 - **Log posts:** `--post` posts `Log: <text>` only to a thread whose reference is vetted, so note
   content goes only where a reader of the note pointed. Unnamed, it goes to the one such thread
-  the caller started or posted in; any other case (several of the caller's, or only threads
-  others pointed) needs the thread named (`--thread`, MCP and API `thread`) and is refused
-  before anything is written. The target is picked again after the write. The result names
+  the caller has a post in (a thread merely addressed to them does not count); any other case
+  (several of the caller's, or only threads others pointed) needs the thread named (`--thread`,
+  MCP and API `thread`) and is refused before anything is written. The target is picked again
+  after the write. The result names
   the post's audience (the thread's topic and participants). When no thread qualifies, or the post
   fails, the line stays written and the result says why (`post_skipped`). Over the hub API only
   declared people may log, checked against every bounding profile's read and write rules, and the
