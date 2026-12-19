@@ -20,6 +20,7 @@ const en = {
   "nav.unread": "{count} unread in your inbox",
   "hub.inbox": "Inbox",
   "hub.more": "… more in the thread",
+  "hub.loadMore": "Show later posts",
   "hub.askerWrote": "{asker} wrote",
   "hub.inboxCount": "Inbox ({count})",
   "hub.subscriptions.about":

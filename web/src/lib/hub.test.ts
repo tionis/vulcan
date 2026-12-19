@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  appendPage,
   askBadge,
   choosable,
   hubUrl,
@@ -158,5 +159,19 @@ describe("newestShown", () => {
   it("is the newest position on the page, or null for an empty page", () => {
     expect(newestShown([{ position: 5 }, { position: 9 }, { position: 7 }])).toBe(9);
     expect(newestShown([])).toBeNull();
+  });
+});
+
+describe("appendPage", () => {
+  it("adds the next page's posts once and takes its paging", () => {
+    const thread = { id: "t" } as never;
+    const post = (id: string, position: number) => ({ id, position }) as never;
+    const merged = appendPage(
+      { thread, posts: [post("a", 1), post("b", 2)], next_after: 2, has_more: true },
+      { thread, posts: [post("b", 2), post("c", 3)], next_after: null, has_more: false, read_only: true },
+    );
+    expect(merged.read_only).toBe(true);
+    expect(merged.posts.map((each: { id: string }) => each.id)).toEqual(["a", "b", "c"]);
+    expect(merged.has_more).toBe(false);
   });
 });

@@ -3,6 +3,7 @@
   import PostBody from "../components/PostBody.svelte";
   import PostCard from "../components/PostCard.svelte";
   import {
+    appendPage,
     askBadge,
     choosable,
     hub,
@@ -148,7 +149,13 @@
               // The page around the post, which may be past the first page.
               loadedAround = null;
             } else if (thread !== null) {
-              const page = await hub.thread(vaultId, thread);
+              // Reloaded (a live change), the thread keeps the pages it had loaded.
+              // Read untracked: the load must not rerun because it sets `shown`.
+              const had = untrack(() => (shown?.thread.id === thread ? shown.posts.length : 0));
+              let page = await hub.thread(vaultId, thread);
+              while (page.has_more && page.next_after != null && page.posts.length < had) {
+                page = appendPage(page, await hub.thread(vaultId, thread, page.next_after));
+              }
               // A slower answer for a thread no longer shown is dropped.
               if (section !== "thread" || id !== thread) return;
               shown = page;
@@ -240,6 +247,25 @@
       vault.unread = read.unread;
     } catch {
       // The live stream's count stays as it was.
+    }
+  }
+
+  /** The thread's next page: shown after the others, and read as they are. */
+  let loadingMore = $state(false);
+  async function loadMore(): Promise<void> {
+    if (shown === null || !shown.has_more || shown.next_after == null || loadingMore) return;
+    const thread = shown.thread.id;
+    loadingMore = true;
+    try {
+      const page = await hub.thread(vaultId, thread, shown.next_after);
+      if (section !== "thread" || shown?.thread.id !== thread) return;
+      shown = appendPage(shown, page);
+      marking = markShownRead(thread);
+      await marking;
+    } catch (caught) {
+      error = message(caught);
+    } finally {
+      loadingMore = false;
     }
   }
 
@@ -594,6 +620,11 @@
         choose={open?.id === post.id ? (choice) => answer(post, choice) : null}
       />
     {/each}
+    {#if shown.has_more}
+      <p>
+        <button type="button" onclick={loadMore} disabled={loadingMore}>{t("hub.loadMore")}</button>
+      </p>
+    {/if}
     {#if shown.read_only}
       <p class="muted">You read this thread as an operator. Only its participants can reply.</p>
     {:else}

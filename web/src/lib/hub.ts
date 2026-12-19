@@ -98,10 +98,14 @@ export interface AskOutcome {
 
 /** A thread with its posts. `read_only`: an operator reads it through the
  * operator view and may not reply or answer in it. */
+/** A page of a thread: its posts in stream order, where the next page starts, and whether
+ * the reader only reads it (an operator outside the thread). */
 export interface ThreadPage {
   thread: Thread;
   posts: Post[];
   read_only?: boolean;
+  next_after?: number | null;
+  has_more?: boolean;
 }
 
 export interface Thread {
@@ -307,10 +311,14 @@ export const hub = {
       (list) => list.threads,
     ),
   /** The thread that holds post `post`, with that post. */
-  postThread: (vault: string, post: string) =>
-    call<ThreadPage>(vault, `posts/${id(post)}`),
-  thread: (vault: string, thread: string) =>
-    call<ThreadPage>(vault, `threads/${id(thread)}`, { limit: "100" }),
+  postThread: (vault: string, post: string) => call<ThreadPage>(vault, `posts/${id(post)}`),
+  /** A page of a thread's posts, oldest first: the first, or those after position `after`. */
+  thread: (vault: string, thread: string, after?: number) =>
+    call<ThreadPage>(
+      vault,
+      `threads/${id(thread)}`,
+      after === undefined ? { limit: "100" } : { limit: "100", after: String(after) },
+    ),
   post: (vault: string, body: PostBody) => call<Outcome>(vault, "post", {}, body),
   /** Answer a question with one of its choices, as the signed-in person. */
   answer: (vault: string, thread: string, post: string, choice: string) =>
@@ -365,6 +373,13 @@ export function sendAfter(value: string): string | null {
   if (value.trim() === "") return null;
   const time = new Date(value);
   return Number.isNaN(time.getTime()) ? null : time.toISOString();
+}
+
+/** `shown` with the next page's posts after its own (each once) and the next page's paging. */
+export function appendPage(shown: ThreadPage, page: ThreadPage): ThreadPage {
+  const seen = new Set(shown.posts.map((post) => post.id));
+  // The next page's own fields (`read_only` among them) with both pages' posts.
+  return { ...page, posts: [...shown.posts, ...page.posts.filter((post) => !seen.has(post.id))] };
 }
 
 /** The newest position among the posts shown, `null` when none is: what reading the page read. */
