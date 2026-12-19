@@ -2302,6 +2302,119 @@ fn a_delayed_post_to_oneself_reaches_and_wakes_its_sender_when_due() {
 }
 
 #[test]
+fn timers_wait_long_enough_and_are_few_so_they_cannot_loop() {
+    let mut config = config();
+    config.limits.posts_per_hour = 1000;
+    let fixture = fixture(config);
+    let hub = &fixture.hub;
+    let agent = writer("01LOOP", "looper");
+    let timer = |delay: &str| {
+        let mut request = post("grant:looper", "Wake me.");
+        request.not_before = Some(delay.to_string());
+        request
+    };
+    // A wake loop of 30 one-second timers stops at the first.
+    let refused = hub.post(&agent, &timer("1s"), now()).unwrap_err();
+    assert_eq!(refused.code(), "invalid_argument");
+    assert!(refused.to_string().contains("at least 5 minutes"));
+    // A loop at the shortest delay wakes at most 12 times an hour: each
+    // wake sets the next timer.
+    let mut clock = now();
+    let mut wakes = 0;
+    for _ in 0..30 {
+        hub.post(&agent, &timer("5m"), clock).unwrap();
+        clock = clock
+            .checked_add(jiff::SignedDuration::from_mins(5))
+            .unwrap();
+        let page = hub.inbox(&agent, None, 50, clock).unwrap();
+        wakes += page.items.len();
+        hub.inbox(&agent, Some(page.next_position), 50, clock)
+            .unwrap();
+    }
+    assert_eq!(wakes, 30);
+    assert!(clock.duration_since(now()) >= jiff::SignedDuration::from_mins(150));
+    // A burst of timers stops at the cap.
+    for _ in 0..MAX_PENDING_TIMERS {
+        hub.post(&agent, &timer("1h"), clock).unwrap();
+    }
+    let capped = hub.post(&agent, &timer("1h"), clock).unwrap_err();
+    assert!(capped.to_string().contains("timers waiting"), "{capped}");
+    // A delayed post to someone else is no timer.
+    let mut other = post("topic:coordination", "Later.");
+    other.not_before = Some("1m".to_string());
+    hub.post(&agent, &other, clock).unwrap();
+}
+
+#[test]
+fn delayed_posts_count_against_the_rate_limits_while_they_wait() {
+    let mut config = config();
+    config.limits.posts_per_hour = 5;
+    config.limits.human_posts_per_hour = 1;
+    let fixture = fixture(config);
+    let hub = &fixture.hub;
+    let agent = writer("01BURST", "burst");
+    let delayed = |to: &str| {
+        let mut request = post(to, "Later.");
+        request.not_before = Some("1m".to_string());
+        request
+    };
+    // Ten delayed posts to a person: the second is over the people limit.
+    hub.post(&agent, &delayed("@owner"), now()).unwrap();
+    let error = hub.post(&agent, &delayed("@owner"), now()).unwrap_err();
+    assert_eq!(error.code(), "rate_limited");
+    // A burst of forty: the sixth is over the post limit.
+    for _ in 0..4 {
+        hub.post(&agent, &delayed("topic:coordination"), now())
+            .unwrap();
+    }
+    let mut refused = 0;
+    for _ in 0..35 {
+        if hub
+            .post(&agent, &delayed("topic:coordination"), now())
+            .is_err()
+        {
+            refused += 1;
+        }
+    }
+    assert_eq!(refused, 35);
+    // Once delivered they count by their time, as other posts do.
+    assert_eq!(hub.unread(&HubCaller::human("eric"), later(2)).unwrap(), 1);
+}
+
+#[test]
+fn a_timer_follows_its_grant_by_key_and_a_delayed_reply_to_others_stays_theirs() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let agent = writer("01AGENT", "old-name");
+    let mut timer = post("grant:old-name", "Wake me.");
+    timer.not_before = Some("1h".to_string());
+    hub.post(&agent, &timer, now()).unwrap();
+    // Renamed before it is due: it still reaches the grant.
+    hub.note_grant_name("01AGENT", "new-name", now()).unwrap();
+    let renamed = writer("01AGENT", "new-name");
+    assert_eq!(hub.unread(&renamed, later(61)).unwrap(), 1);
+
+    // Eric's delayed reply in an agent's @owner thread is for the agent.
+    let eric = HubCaller::human("eric");
+    let asked = hub
+        .post(&renamed, &post("@owner", "May I deploy?"), later(61))
+        .unwrap();
+    let page = hub.inbox(&eric, None, 50, later(61)).unwrap();
+    hub.inbox(&eric, Some(page.next_position), 50, later(61))
+        .unwrap();
+    let mut answer = reply(&asked.thread.id, "Yes, tonight.");
+    answer.not_before = Some("1h".to_string());
+    hub.post(&eric, &answer, later(61)).unwrap();
+    assert_eq!(hub.unread(&eric, later(200)).unwrap(), 0);
+    assert!(hub
+        .inbox(&renamed, None, 50, later(200))
+        .unwrap()
+        .items
+        .iter()
+        .any(|item| item.post.body == "Yes, tonight."));
+}
+
+#[test]
 fn a_delayed_post_is_listed_until_due_and_its_sender_or_an_operator_may_call_it_off() {
     let mut config = config();
     config

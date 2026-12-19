@@ -75,6 +75,10 @@ pub const MAX_BODY_BYTES: usize = 64 * 1024;
 pub const MAX_CHOICES: usize = 4;
 /// The longest a choice label may be, in characters.
 pub const MAX_CHOICE_CHARS: usize = 40;
+/// The shortest delay of a timer: a delayed post to oneself.
+pub const MIN_TIMER_DELAY: jiff::SignedDuration = jiff::SignedDuration::from_mins(5);
+/// The most timers a grant may have waiting.
+pub const MAX_PENDING_TIMERS: usize = 5;
 /// The longest thread title, in characters.
 pub const MAX_TITLE_CHARS: usize = 120;
 /// The default and largest page of inbox items or thread posts.
@@ -1003,6 +1007,9 @@ impl Hub {
                 return Ok(outcome);
             }
         }
+        if let Some(to) = &request.to {
+            self.check_timer(caller, to, due, now)?;
+        }
         let (mut records, post_id) = match self.prepare_post(caller, request, now)? {
             // Its key names a post already delivered: that post is the answer.
             PreparedPost::Replay(outcome) => return Ok(*outcome),
@@ -1031,6 +1038,87 @@ impl Hub {
         )?;
         self.append(&[scheduled], now)?;
         Ok(outcome)
+    }
+
+    /// A delayed post that starts a thread for its own sender is a timer
+    /// that wakes the sender; loop protection counts posts per thread and
+    /// never sees a chain of them, so timers wait at least
+    /// [`MIN_TIMER_DELAY`] and a grant has at most [`MAX_PENDING_TIMERS`]
+    /// waiting.
+    fn check_timer(
+        &self,
+        caller: &HubCaller,
+        to: &Address,
+        due: jiff::Timestamp,
+        now: jiff::Timestamp,
+    ) -> Result<(), HubError> {
+        let connection = self.connection(now)?;
+        if !self.is_own_address(&connection, caller, to) {
+            return Ok(());
+        }
+        if due < now.saturating_add(MIN_TIMER_DELAY).unwrap_or(now) {
+            return Err(HubError::argument(
+                "not_before",
+                format!(
+                    "a delayed post to yourself is a timer and waits at least {} minutes",
+                    MIN_TIMER_DELAY.as_mins()
+                ),
+            ));
+        }
+        let mut statement = connection
+            .prepare(
+                "SELECT s.records FROM scheduled s
+                 WHERE s.sender_key = ?1 AND s.cancelled_at IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM posts q WHERE q.id = s.post_id)",
+            )
+            .map_err(sql)?;
+        let pending = statement
+            .query_map([&caller.grant_key], |row| row.get::<_, String>(0))
+            .map_err(sql)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sql)?;
+        let mut timers = 0;
+        for records in pending {
+            let records: Vec<HubRecord> = serde_json::from_str(&records)
+                .map_err(|error| HubError::Index(error.to_string()))?;
+            let started_for = records
+                .iter()
+                .filter(|record| record.kind == TYPE_POST_CREATED)
+                .find_map(|record| {
+                    serde_json::from_value::<PostData>(record.data.clone())
+                        .ok()
+                        .and_then(|data| data.start.map(|start| start.to))
+                });
+            if started_for.is_some_and(|to| self.is_own_address(&connection, caller, &to)) {
+                timers += 1;
+            }
+        }
+        if timers >= MAX_PENDING_TIMERS {
+            return Err(HubError::argument(
+                "not_before",
+                format!(
+                    "you have {timers} timers waiting, the most allowed; call one off with `vulcan hub scheduled --cancel` or wait"
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether `to` names the caller: its person, its grant or one of its
+    /// sessions, or a role it holds.
+    fn is_own_address(&self, connection: &Connection, caller: &HubCaller, to: &Address) -> bool {
+        let own_grant = |name: &str| {
+            caller.human.is_none()
+                && (caller.grant_name == name
+                    || grant_key_by_name(connection, name).is_ok_and(|key| key == caller.grant_key))
+        };
+        match to {
+            Address::Human(human) => caller.human.as_deref() == Some(human.as_str()),
+            Address::Grant(name) => own_grant(name),
+            Address::Session { grant, .. } => own_grant(grant),
+            Address::Role(role) => self.caller_roles(caller).contains(&format!("role:{role}")),
+            Address::Topic(_) => false,
+        }
     }
 
     /// What a delayed post will be, from its records.
@@ -2278,7 +2366,9 @@ impl Hub {
             .unwrap_or(jiff::Timestamp::UNIX_EPOCH);
         let since = record::format_time(hour_ago);
         let limits = &self.config.limits;
-        let check = |extra: &str, limit: u32, what: &str| -> Result<(), HubError> {
+        // Delayed posts still waiting count as sent: otherwise scheduling
+        // them would get past every limit.
+        let check = |extra: &str, pending: &str, limit: u32, what: &str| -> Result<(), HubError> {
             let (count, oldest): (u64, Option<String>) = connection
                 .query_row(
                     &format!(
@@ -2288,6 +2378,7 @@ impl Hub {
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .map_err(sql)?;
+            let count = count + pending_scheduled(connection, &caller.grant_key, pending)?;
             if count >= u64::from(limit) {
                 let retry_after = oldest
                     .and_then(|time| time.parse::<jiff::Timestamp>().ok())
@@ -2303,10 +2394,11 @@ impl Hub {
             }
             Ok(())
         };
-        check("", limits.posts_per_hour, "posts")?;
+        check("", "", limits.posts_per_hour, "posts")?;
         if reaches_human {
             check(
                 "AND reaches_human = 1",
+                "AND json_extract(r.value, '$.data.reaches_human') = 1",
                 limits.human_posts_per_hour,
                 "posts reaching a human",
             )?;
@@ -2331,6 +2423,12 @@ impl Hub {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(sql)?;
+        let count = count
+            + pending_scheduled(
+                connection,
+                &caller.grant_key,
+                "AND json_extract(r.value, '$.data.priority') = 'urgent'",
+            )?;
         let limit = self.config.limits.urgent_per_hour;
         if count < u64::from(limit) {
             return Ok(());
@@ -2399,23 +2497,26 @@ impl Hub {
             .collect()
     }
 
-    /// The addresses, as a post's `to` names them, that reach the caller:
-    /// its person or grant (and session), and the roles it holds.
-    fn own_addresses(&self, caller: &HubCaller) -> Vec<String> {
-        let mut own = match (&caller.human, &caller.session) {
-            (Some(human), _) => vec![format!("human:{human}")],
-            (None, Some(session)) => vec![
-                format!("grant:{}", caller.grant_name),
-                format!("session:{session}/{}", caller.grant_name),
-            ],
-            (None, None) => vec![format!("grant:{}", caller.grant_name)],
-        };
-        own.extend(
-            self.caller_roles(caller)
-                .into_iter()
-                .filter_map(|role| role.strip_prefix("role:").map(|name| format!("@{name}"))),
-        );
-        own
+    /// `<column is a participant key of the caller>`: its own keys, its
+    /// roles, its sessions' keys and the grants acting as its principal.
+    fn mine_condition(
+        &self,
+        column: &str,
+        caller: &HubCaller,
+        values: &mut Vec<SqlValue>,
+    ) -> String {
+        let addresses = self.inbox_addresses(caller);
+        let marks = vec!["?"; addresses.len()].join(", ");
+        values.extend(addresses.into_iter().map(SqlValue::Text));
+        let mut condition = format!("{column} IN ({marks})");
+        if caller.human.is_none() {
+            condition.push_str(" OR ");
+            condition.push_str(column);
+            condition.push_str(" LIKE ?");
+            values.push(SqlValue::Text(format!("session:%/{}", caller.grant_key)));
+            condition.push_str(&Self::principal_condition_on(column, caller, values));
+        }
+        condition
     }
 
     /// The participant keys that put a thread in the caller's inbox.
@@ -2480,6 +2581,14 @@ impl Hub {
     /// ` OR <x.address is a grant acting as the caller's principal>`: an
     /// operator's rebind (§3.1) lets a new grant see its old grant's threads.
     fn principal_condition(caller: &HubCaller, values: &mut Vec<SqlValue>) -> String {
+        Self::principal_condition_on("x.address", caller, values)
+    }
+
+    fn principal_condition_on(
+        column: &str,
+        caller: &HubCaller,
+        values: &mut Vec<SqlValue>,
+    ) -> String {
         let principal =
             "IFNULL((SELECT c.principal FROM principals c WHERE c.grant_key = ?), 'grant:' || ?)";
         for _ in 0..2 {
@@ -2487,7 +2596,7 @@ impl Hub {
             values.push(SqlValue::Text(caller.grant_key.clone()));
         }
         format!(
-            " OR x.address = {principal} OR x.address IN (SELECT 'grant:' || b.grant_key FROM principals b WHERE b.principal = {principal})"
+            " OR {column} = {principal} OR {column} IN (SELECT 'grant:' || b.grant_key FROM principals b WHERE b.principal = {principal})"
         )
     }
 
@@ -2522,15 +2631,19 @@ impl Hub {
             );
             values.push(SqlValue::Text(caller.reader()));
         }
-        // A delayed post the caller addressed to itself (or a role it
-        // holds) is a timer: it reaches the caller's inbox when due,
-        // although the caller sent it.
+        // A delayed post in a thread the caller started for itself (its
+        // grant, session or a role it holds) is a timer: it reaches the
+        // caller's inbox when due, although the caller sent it. "For
+        // itself" is by key: every participant the thread started with is
+        // the caller's.
         let timer = {
-            let own = self.own_addresses(caller);
-            let marks = vec!["?"; own.len()].join(", ");
+            let mut own = Vec::new();
+            let mine = self.mine_condition("y.address", caller, &mut own);
             (
                 format!(
-                    "(EXISTS (SELECT 1 FROM scheduled sc WHERE sc.post_id = p.id) AND t.started_for IN ({marks}))"
+                    "(EXISTS (SELECT 1 FROM scheduled sc WHERE sc.post_id = p.id)
+                      AND NOT EXISTS (SELECT 1 FROM participants y
+                        WHERE y.thread = p.thread AND y.since <= t.created_seq AND NOT ({mine})))"
                 ),
                 own,
             )
@@ -2555,7 +2668,7 @@ impl Hub {
                 values.push(SqlValue::Text(caller.grant_key.clone()));
             }
         }
-        values.extend(timer.1.into_iter().map(SqlValue::Text));
+        values.extend(timer.1);
         let addresses = self.inbox_addresses(caller);
         let marks = vec!["?"; addresses.len()].join(", ");
         values.extend(addresses.into_iter().map(SqlValue::Text));
@@ -2746,6 +2859,25 @@ fn post_by_id(connection: &Connection, id: &str) -> Result<IndexedPost, HubError
         .optional()
         .map_err(sql)?
         .ok_or_else(|| HubError::NotFound(format!("no post `{id}`")))
+}
+
+/// How many delayed posts of grant `key` are still waiting (neither
+/// delivered nor called off), counting only those whose post record
+/// matches `condition` on `r.value` (empty: all).
+fn pending_scheduled(connection: &Connection, key: &str, condition: &str) -> Result<u64, HubError> {
+    connection
+        .query_row(
+            &format!(
+                "SELECT COUNT(*) FROM scheduled s
+                 WHERE s.sender_key = ?1 AND s.cancelled_at IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM posts q WHERE q.id = s.post_id)
+                   AND EXISTS (SELECT 1 FROM json_each(s.records) r
+                               WHERE json_extract(r.value, '$.type') = ?2 {condition})"
+            ),
+            params![key, TYPE_POST_CREATED],
+            |row| row.get(0),
+        )
+        .map_err(sql)
 }
 
 /// The read positions of grant `from` and its sessions, renamed to grant

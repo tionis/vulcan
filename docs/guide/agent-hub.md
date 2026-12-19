@@ -490,11 +490,17 @@ vulcan hub post --session dispatcher --to session:dispatcher/<grant> --not-befor
 ```
 
 Until then it is in no inbox; once due, the next hub call releases it (the daemon's delivery
-workers check every few seconds) and it wakes its recipients like any post. A delayed post
-addressed to its sender (its grant, its session, or a role it holds), and a delayed reply in such
-a thread, also reaches the sender's own inbox and wakes it, although the sender wrote it; other
-posts of one's own never do. Use a task note with
-a reminder for what a person should track.
+workers check every few seconds) and it wakes its recipients like any post. A delayed post in a
+thread its sender started for itself (its grant, its session, or a role it holds), a **timer**,
+also reaches the sender's own inbox and wakes it, although the sender wrote it; other posts of
+one's own never do, so a person's delayed reply in an agent's thread does not ping them. Timers
+follow the grant, not its name, so renaming it loses none.
+
+Limits: a delayed post counts against the rate limits (`posts_per_hour`, `human_posts_per_hour`,
+`urgent_per_hour`) from the moment it is made until it is delivered, and by its delivery time
+after. A timer waits at least 5 minutes, and a grant has at most 5 timers waiting, so timers
+cannot make a wake loop that loop protection (which counts posts per thread) would never see.
+Use a task note with a reminder for what a person should track.
 
 `vulcan hub scheduled` lists your delayed posts that are still waiting (an operator sees
 everyone's), and `vulcan hub scheduled --cancel <post id>` calls one off; the web UI's
