@@ -5257,3 +5257,43 @@ fn log_lines_go_under_the_log_heading_the_parser_sees() {
     let updated = log("Body\r\n").updated;
     assert_eq!(updated, "Body\r\n\r\n## Log\r\n- 2026-12-19: done\r\n");
 }
+
+#[test]
+fn log_lines_skip_quoted_headings_subsections_and_open_fences() {
+    let config = vulcan_core::VaultConfig::default();
+    let log = |contents: &str| super::insert_log_line(contents, "- 2026-12-19: done", &config);
+
+    // A quoted or listed `## Log` is not the note's log.
+    for container in ["> ## Log\n> - quoted\n", "- ## Log\n", "1. ## Log\n"] {
+        let updated = log(&format!("Intro\n\n{container}")).updated;
+        assert!(
+            updated.ends_with(&format!("{container}\n## Log\n- 2026-12-19: done\n")),
+            "{container}: {updated:?}"
+        );
+    }
+    // New entries close the section's own content, above its subsections.
+    assert_eq!(
+        log("## Log\n- new\n\n### 2025\n- old\n\n## Notes\n").updated,
+        "## Log\n- new\n- 2026-12-19: done\n\n### 2025\n- old\n\n## Notes\n"
+    );
+    assert_eq!(
+        log("## Log\n### 2025\n- old\n").updated,
+        "## Log\n- 2026-12-19: done\n\n### 2025\n- old\n"
+    );
+    // A fence the section never closes keeps running; the entry goes before it.
+    let updated = log("## Log\n- old\n\n```\nunclosed\n\n## Notes\n").updated;
+    assert_eq!(
+        updated,
+        "## Log\n- old\n- 2026-12-19: done\n\n```\nunclosed\n\n## Notes\n"
+    );
+    let parsed = vulcan_core::parse_document(&updated, &config);
+    assert!(parsed
+        .list_items
+        .iter()
+        .any(|item| item.text.contains("2026-12-19: done")));
+    // A closed fence is part of the section, and the entry follows it.
+    assert_eq!(
+        log("## Log\n```\ncode\n```\n").updated,
+        "## Log\n```\ncode\n```\n\n- 2026-12-19: done\n"
+    );
+}

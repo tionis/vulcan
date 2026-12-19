@@ -272,8 +272,10 @@ reference time: an ambiguous reference is shown as such and refused for new refe
   `needs`, tags; saved per human), with a "needs me" marker and open/closed counts. The **item
   page** shows the rendered note and the referencing threads with their asks.
 - `vulcan task log <slug> "<text>"` / MCP `task_log` appends a dated line to `## Log` through the
-  normal write path; `--post` posts it to the task's thread after the write succeeds. An answered
-  `decision` on a task thread offers "Add to Log".
+  normal write path: the first top-level `## Log` the parser sees (not one in a code block,
+  block quote or list item), at the end of its own content, above any `###` subsection; a code
+  fence the section leaves open does not take the line. `--post` posts it to the task's thread
+  after the write succeeds. An answered `decision` on a task thread offers "Add to Log".
 - `task_create --from-thread <id>` promotes a conversation; unresolved `bug` threads never go idle.
 
 ### 6.3 Incidents (S6)
@@ -539,9 +541,11 @@ Decisions taken where the text left room, safest reading first:
   readable notes only would let that writer make the owner's references ambiguous instead.
 - **Project** shows a wikilink's alias, else its target's file name, never the target note's
   title, so the label reveals nothing the reader could not see in the task note itself.
-- **Log line:** `- YYYY-MM-DD: <text>`, appended after the last line of the note's first level-2
-  `Log` heading as the parser sees it (any case, ATX or setext; not one inside frontmatter or a
-  code block), created at the end when missing, in the note's own line endings. "Add to Log"
+- **Log line:** `- YYYY-MM-DD: <text>`, appended after the last line of the own content of the
+  note's first level-2 `Log` heading as the parser sees it (any case, ATX or setext; not one
+  inside frontmatter, a code block, a block quote or a list item), so above any `###`
+  subsection, and before a code fence the section leaves open; created at the end when missing,
+  in the note's own line endings. "Add to Log"
   backslash-escapes the words an agent chose (the ask's title and choice, and a typed answer), so
   the line adds no tag, link, inline field or HTML; the parser treats `\#tag` as text, as
   Obsidian does (an odd run of backslashes escapes; `\\#tag` is a tag).

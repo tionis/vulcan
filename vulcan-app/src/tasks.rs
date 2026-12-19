@@ -1315,14 +1315,78 @@ pub fn apply_task_create_with_guard(
     })
 }
 
+/// Whether the line holding `offset` starts outside any block quote or
+/// list item: at most three spaces, then neither `>` nor a list marker.
+fn top_level_line(contents: &str, offset: usize) -> bool {
+    let offset = offset.min(contents.len());
+    let line_start = contents[..offset].rfind('\n').map_or(0, |at| at + 1);
+    let line = &contents[line_start..];
+    let indent = line.len() - line.trim_start_matches(' ').len();
+    if indent > 3 {
+        return false;
+    }
+    let rest = &line[indent..];
+    if rest.starts_with('>') {
+        return false;
+    }
+    let marker = rest.strip_prefix(['-', '*', '+']).or_else(|| {
+        let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        (1..=9)
+            .contains(&digits)
+            .then(|| rest[digits..].strip_prefix(['.', ')']))
+            .flatten()
+    });
+    !marker.is_some_and(|after| after.starts_with([' ', '\t']))
+}
+
+/// The start of the line opening a code fence in `contents[start..end]`
+/// that is still open at `end`.
+fn unclosed_fence(contents: &str, start: usize, end: usize) -> Option<usize> {
+    let mut open: Option<(usize, char, usize)> = None;
+    let mut offset = start;
+    for line in contents[start..end].split_inclusive('\n') {
+        let line_start = offset;
+        offset += line.len();
+        let text = line.trim_end_matches(['\n', '\r']);
+        let indent = text.len() - text.trim_start_matches(' ').len();
+        if indent > 3 {
+            continue;
+        }
+        let text = &text[indent..];
+        let Some(fence) = text.chars().next().filter(|c| *c == '`' || *c == '~') else {
+            continue;
+        };
+        let run = text.len() - text.trim_start_matches(fence).len();
+        if run < 3 {
+            continue;
+        }
+        match open {
+            None if fence == '~' || !text[run..].contains('`') => {
+                open = Some((line_start, fence, run));
+            }
+            Some((_, open_fence, open_run))
+                if fence == open_fence && run >= open_run && text[run..].trim().is_empty() =>
+            {
+                open = None;
+            }
+            _ => {}
+        }
+    }
+    open.map(|(line_start, _, _)| line_start)
+}
+
 /// The heading `tasks log` writes under.
 pub const TASK_LOG_HEADING: &str = "## Log";
 
 /// Appends `line` to the note's log: the first level-2 heading titled
 /// `Log` (any case, ATX or setext, closing hashes allowed) as the note's
-/// parser sees it, so a `## Log` inside frontmatter or a code block is not
-/// one; a new `## Log` at the end when there is none. The line follows the
-/// section's last line, in the note's own line endings.
+/// parser sees it, so a `## Log` inside frontmatter, a code block, a block
+/// quote or a list item is not one; a new `## Log` at the end when there is
+/// none. The line follows the last line of the section's own content, the
+/// text before the next heading of any level, so a `### Older` subsection
+/// stays below the newest entries. A code fence the section opens and never
+/// closes runs to the end of the note; the line goes before that fence, not
+/// into it. The note's own line endings are kept.
 pub(crate) fn insert_log_line(
     contents: &str,
     line: &str,
@@ -1335,9 +1399,11 @@ pub(crate) fn insert_log_line(
     };
     let parsed = vulcan_core::parse_document(contents, config);
     let headings = &parsed.headings;
-    let found = headings
-        .iter()
-        .position(|heading| heading.level == 2 && heading.text.trim().eq_ignore_ascii_case("log"));
+    let found = headings.iter().position(|heading| {
+        heading.level == 2
+            && heading.text.trim().eq_ignore_ascii_case("log")
+            && top_level_line(contents, heading.byte_offset)
+    });
     let line_count = |text: &str| text.split('\n').count();
     let Some(index) = found else {
         let mut updated = contents.trim_end_matches(['\n', '\r']).to_string();
@@ -1356,12 +1422,9 @@ pub(crate) fn insert_log_line(
         };
     };
     let start = headings[index].byte_offset.min(contents.len());
-    let section_end = headings[index + 1..]
-        .iter()
-        .find(|heading| heading.level <= 2)
-        .map_or(contents.len(), |heading| {
-            heading.byte_offset.min(contents.len())
-        });
+    let section_end = headings.get(index + 1).map_or(contents.len(), |heading| {
+        heading.byte_offset.min(contents.len())
+    });
     // The heading's own line, and a setext underline after it.
     let mut heading_end = contents[start..]
         .find('\n')
@@ -1377,6 +1440,7 @@ pub(crate) fn insert_log_line(
             .map_or(contents.len(), |at| heading_end + at + 1);
     }
     let section_end = section_end.max(heading_end);
+    let section_end = unclosed_fence(contents, heading_end, section_end).unwrap_or(section_end);
     // After the section's last non-blank line.
     let mut insert_at = heading_end;
     let mut offset = heading_end;
