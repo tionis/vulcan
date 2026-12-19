@@ -2,8 +2,8 @@ use serde_json::Value;
 
 use crate::expression::ast::Expr;
 use crate::expression::eval::{
-    as_number, compare_link_values, compare_values, evaluate, is_truthy, is_wikilink,
-    number_to_value, resolve_comparison_links, value_to_display, EvalContext,
+    as_number, compare_link_values, compare_values, compared_operand, evaluate, is_truthy,
+    is_wikilink, number_to_value, resolve_comparison_links, value_to_display, EvalContext,
 };
 use crate::expression::functions::{date_components, format_date, parse_date_like_string};
 use crate::resource_limits::{
@@ -342,14 +342,15 @@ fn array_method(
     ensure_collection_items(arr.len())?;
     match method {
         "contains" => {
-            let needle = eval_arg(args, 0, ctx)?;
+            let needle = compared_operand(args.first(), eval_arg(args, 0, ctx)?, ctx);
             let (items, needles) = link_resolved(arr, vec![needle], ctx);
             Ok(Value::Bool(
                 items.iter().any(|v| list_items_match(v, &needles[0])),
             ))
         }
         "containsAll" => {
-            let (items, needles) = link_resolved(arr, eval_all_args(args, ctx)?, ctx);
+            let needles = compared_needles(args, ctx)?;
+            let (items, needles) = link_resolved(arr, needles, ctx);
             Ok(Value::Bool(
                 needles
                     .iter()
@@ -357,7 +358,8 @@ fn array_method(
             ))
         }
         "containsAny" => {
-            let (items, needles) = link_resolved(arr, eval_all_args(args, ctx)?, ctx);
+            let needles = compared_needles(args, ctx)?;
+            let (items, needles) = link_resolved(arr, needles, ctx);
             Ok(Value::Bool(
                 needles
                     .iter()
@@ -622,6 +624,16 @@ fn values_equal(a: &Value, b: &Value) -> bool {
         (Value::Array(a), Value::Array(b)) => a == b,
         _ => false,
     }
+}
+
+/// The needles of a list membership test, links written in the query
+/// resolved from the query's note ([`compared_operand`]).
+fn compared_needles(args: &[Expr], ctx: &EvalContext) -> Result<Vec<Value>, String> {
+    eval_all_args(args, ctx)?
+        .into_iter()
+        .zip(args)
+        .map(|(value, expr)| Ok(compared_operand(Some(expr), value, ctx)))
+        .collect()
 }
 
 /// `items` and `needles` for a list membership test: when a needle is a

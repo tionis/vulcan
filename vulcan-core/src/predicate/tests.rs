@@ -299,6 +299,7 @@ fn only_plain_strings_and_finite_numbers_lower() {
         "k = [[a]]",
         "k != [[folder/a|A]]",
         "contains(k, [[a]])",
+        "startswith(k, [[a]])",
     ] {
         let expr = Parser::new(source).unwrap().parse().unwrap();
         assert!(!Predicate::lower_dataview(&expr).is_useful(), "{source}");

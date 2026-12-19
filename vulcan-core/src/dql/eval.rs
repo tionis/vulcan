@@ -330,6 +330,7 @@ pub fn evaluate_dql_in(
 /// source (every readable document without `FROM`), a leading `WHERE`
 /// decided on stored fields, and hydration of the remaining rows and
 /// `this`. With several `FROM` clauses evaluation reports the error.
+#[allow(clippy::too_many_lines)]
 fn select_candidate_rows(
     paths: &VaultPaths,
     query: &DqlQuery,
@@ -381,6 +382,7 @@ fn select_candidate_rows(
     });
     // Keys of one plain kind besides nulls: the Dataview comparison is then
     // a total order, so sorting a subset agrees with sorting everything.
+    let planner_links = Rc::<LinkTargets>::default();
     let ordering = crate::plan::KeyedOrdering::new(
         |record: &Arc<NoteRecord>| {
             let row = ExecutionRow::page(record);
@@ -391,7 +393,8 @@ fn select_candidate_rows(
                     DqlEnv {
                         time_zone: time_zone?,
                         functions: None,
-                        link_targets: None,
+                        link_targets: &planner_links,
+                        this_note: None,
                     },
                     None,
                 )
@@ -733,8 +736,11 @@ fn notes_outside_scope_removed(
 pub(crate) struct DqlEnv<'a> {
     time_zone: DataviewTimeZone,
     functions: Option<&'a dyn crate::expression::eval::ExternalFunctions>,
-    /// Link targets the query's comparisons have resolved, shared by its rows.
-    link_targets: Option<&'a Rc<LinkTargets>>,
+    /// Link targets the query has resolved, shared by its rows.
+    link_targets: &'a Rc<LinkTargets>,
+    /// The note containing the query: `this`, and where links written in the
+    /// query resolve from, in every clause.
+    this_note: Option<&'a NoteRecord>,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -753,7 +759,8 @@ pub(crate) fn evaluate_parsed_dql_with_note_index_and_config(
         functions: bridge
             .as_ref()
             .map(|bridge| bridge as &dyn crate::expression::eval::ExternalFunctions),
-        link_targets: Some(&link_targets),
+        link_targets: &link_targets,
+        this_note: None,
     };
     let compiled = compile_dql(query);
     let mut diagnostics = DqlDiagnosticCollector::default();
@@ -827,6 +834,10 @@ pub(crate) fn evaluate_parsed_dql_with_note_index_and_config(
             )
         }
         (_, None) => unreachable!("maps are kept above"),
+    };
+    let env = DqlEnv {
+        this_note: source_note,
+        ..env
     };
     let mut page_rows_are_pristine = query.query_type != super::DqlQueryType::Task;
 
@@ -1072,11 +1083,9 @@ impl ExecutionRow {
             .with_properties(self.fields_value())
             .with_note_lookup(note_lookup)
             .with_time_zone(env.time_zone)
-            .with_external_functions(env.functions);
-        if let Some(link_targets) = env.link_targets {
-            ctx = ctx.with_link_targets(Rc::clone(link_targets));
-        }
-        if let Some(sn) = source_note {
+            .with_external_functions(env.functions)
+            .with_link_targets(Rc::clone(env.link_targets));
+        if let Some(sn) = source_note.or(env.this_note) {
             ctx = ctx.with_this_note(sn);
         } else {
             // No source note (e.g. CLI invocation) — `this` should resolve to null so that
@@ -1410,7 +1419,10 @@ fn apply_group_by(
         // A group's rows come from different notes, so a link resolves now,
         // against the note it was written in: links to one note group
         // together however they are written, as in Dataview.
-        decorated.push((resolve_projected_links(key, &source_path, note_lookup), row));
+        decorated.push((
+            resolve_projected_links(key, &source_path, note_lookup, env.link_targets),
+            row,
+        ));
     }
 
     decorated.sort_by(|left, right| {
@@ -1423,8 +1435,12 @@ fn apply_group_by(
     for (key, row) in decorated {
         // Expressions over a group read its rows' links resolved from the
         // notes that wrote them, since the group itself has no path.
-        let row_data =
-            resolve_projected_links(row.data_object(), &row.note.document_path, note_lookup);
+        let row_data = resolve_projected_links(
+            row.data_object(),
+            &row.note.document_path,
+            note_lookup,
+            env.link_targets,
+        );
         if let Some(last_group) = grouped_rows.last_mut() {
             let last_key = last_group.fields().get("key").cloned();
             if last_key
@@ -1691,7 +1707,12 @@ fn render_table_row(
         };
         object.insert(
             label,
-            resolve_projected_links(value, &row.note.document_path, note_lookup),
+            resolve_projected_links(
+                value,
+                &row.note.document_path,
+                note_lookup,
+                env.link_targets,
+            ),
         );
     }
 
@@ -1702,35 +1723,51 @@ fn render_table_row(
 /// from `source_path`, as Dataview stores links when it indexes a page: the
 /// target's vault path, keeping the subpath, display text, and embedding.
 /// Links that resolve to no note stay as written.
-fn resolve_projected_links(value: Value, source_path: &str, lookup: &dyn NoteLookup) -> Value {
+fn resolve_projected_links(
+    value: Value,
+    source_path: &str,
+    lookup: &dyn NoteLookup,
+    links: &LinkTargets,
+) -> Value {
     match value {
         Value::String(text) => {
-            Value::String(resolve_link_text(&text, source_path, lookup).unwrap_or(text))
+            Value::String(resolve_link_text(&text, source_path, lookup, links).unwrap_or(text))
         }
         Value::Array(items) => Value::Array(
             items
                 .into_iter()
-                .map(|item| resolve_projected_links(item, source_path, lookup))
+                .map(|item| resolve_projected_links(item, source_path, lookup, links))
                 .collect(),
         ),
         Value::Object(object) => Value::Object(
             object
                 .into_iter()
-                .map(|(key, item)| (key, resolve_projected_links(item, source_path, lookup)))
+                .map(|(key, item)| {
+                    (
+                        key,
+                        resolve_projected_links(item, source_path, lookup, links),
+                    )
+                })
                 .collect(),
         ),
         other => other,
     }
 }
 
-fn resolve_link_text(text: &str, source_path: &str, lookup: &dyn NoteLookup) -> Option<String> {
+fn resolve_link_text(
+    text: &str,
+    source_path: &str,
+    lookup: &dyn NoteLookup,
+    links: &LinkTargets,
+) -> Option<String> {
     let link = crate::expression::functions::parse_wikilink(text)?;
     if link.path.is_empty() {
         return None;
     }
-    let path = lookup.resolve_path(source_path, &link.path)?;
-    let target = path.strip_suffix(".md").unwrap_or(path);
-    Some(crate::expression::functions::render_wikilink(&link, target))
+    let target = links.resolve(lookup, source_path, &link.path)?;
+    Some(crate::expression::functions::render_wikilink(
+        &link, &target,
+    ))
 }
 
 fn render_list_result(
@@ -1779,7 +1816,12 @@ fn render_list_result(
                 };
                 object.insert(
                     "value".to_string(),
-                    resolve_projected_links(value, &row.note.document_path, note_lookup),
+                    resolve_projected_links(
+                        value,
+                        &row.note.document_path,
+                        note_lookup,
+                        env.link_targets,
+                    ),
                 );
             } else if query.without_id {
                 object.insert(
@@ -2178,6 +2220,20 @@ LIMIT 1"#,
              WHERE contains(rows.topic, [[Other/x]])",
         );
         assert_eq!(kept.result_count, 1, "{:?}", kept.rows);
+
+        // A relative link to no note names a place from where it was written,
+        // so `[[./sib]]` from `Hub/hub2.md` is not `Deep/A/sib`.
+        let from_hub2 = |where_clause: &str| {
+            evaluate_dql(
+                &paths,
+                &format!("LIST FROM \"Hub\" OR \"Other\" OR \"Deep\" WHERE {where_clause}"),
+                Some("Hub/hub2.md"),
+            )
+            .expect("DQL should evaluate")
+            .result_count
+        };
+        assert_eq!(from_hub2("this.broken = file.link"), 0);
+        assert_eq!(from_hub2("contains(this.file.outlinks, file.link)"), 0);
     }
 
     /// Resolving the links a `WHERE` compares looks at candidate notes only,
@@ -2227,15 +2283,30 @@ LIMIT 1"#,
                 (result.result_count, started.elapsed())
             };
             let (text_count, text_time) = timed("LIST WHERE contains(file.outlinks, \"hub\")");
-            let (link_count, link_time) =
-                timed("LIST WHERE contains(file.outlinks, this.file.link)");
             assert_eq!(text_count, NOTES / 10);
-            assert_eq!(link_count, NOTES / 10);
-            assert!(
-                link_time <= text_time * 4 + std::time::Duration::from_secs(1),
-                "indexed lookup {indexed}: link comparison took {link_time:?}, \
-                 text matching {text_time:?}"
-            );
+            let bound = text_time * 4 + std::time::Duration::from_secs(1);
+            // A link comparison, links in a TABLE column, and a GROUP BY,
+            // which resolves every row's links.
+            for (source, count) in [
+                (
+                    "LIST WHERE contains(file.outlinks, this.file.link)",
+                    NOTES / 10,
+                ),
+                (
+                    "TABLE file.outlinks WHERE contains(file.outlinks, \"hub\")",
+                    NOTES / 10,
+                ),
+                ("TABLE length(rows) GROUP BY file.name", 21),
+            ] {
+                let (rows, time) = timed(source);
+                eprintln!("indexed {indexed}: {source}: {time:?} (text {text_time:?})");
+                assert_eq!(rows, count, "{source}");
+                assert!(
+                    time <= bound,
+                    "indexed lookup {indexed}: `{source}` took {time:?}, \
+                     text matching {text_time:?}"
+                );
+            }
         }
     }
 
@@ -2361,6 +2432,64 @@ LIMIT 1"#,
         };
         assert!(!where_clause.predicate.is_useful());
         assert!(where_predicate_with_this(where_clause, None).is_useful());
+
+        // Link literals: from `Hub/hub.md`, `[[x]]` names `Hub/x`; `k` is
+        // `[[x]]` written in `Hub/` and in `Other/`. String functions see the
+        // literal as written; comparisons see the note it names.
+        for (path, contents) in [
+            ("Hub/hub.md", "# Hub\n"),
+            ("Hub/x.md", "# x\n"),
+            ("Other/x.md", "# x\n"),
+            ("Hub/pfx.md", "---\nk: \"[[x]]\"\n---\n"),
+            ("Other/pfx.md", "---\nk: \"[[x]]\"\n---\n"),
+        ] {
+            let target = root.join(path);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::write(target, contents).unwrap();
+        }
+        scan_vault(&paths, ScanMode::Full).expect("vault should rescan");
+        let hub = Some("Hub/hub.md");
+        for (clause, expected) in [
+            ("startswith(k, [[x]])", vec!["Hub/pfx.md", "Other/pfx.md"]),
+            ("k = [[x]]", vec!["Hub/pfx.md"]),
+            ("contains(k, [[x]])", vec!["Hub/pfx.md"]),
+            ("[[x]] = k", vec!["Hub/pfx.md"]),
+        ] {
+            let lowered = format!("TABLE WITHOUT ID file.path AS File WHERE {clause}");
+            let evaluated = format!(
+                "TABLE WITHOUT ID file.path AS File WHERE {clause} OR length(file.name) < 0"
+            );
+            assert_eq!(with_this(&lowered, hub), expected, "{clause}");
+            assert_eq!(with_this(&evaluated, hub), expected, "{clause} evaluated");
+        }
+        // WHERE and a TABLE column agree on the same comparison.
+        let compared = evaluate_dql(
+            &paths,
+            "TABLE WITHOUT ID file.path AS File, (k = [[x]]) AS same, meta([[x]]).path AS p \
+             FROM \"Hub\" OR \"Other\" WHERE k SORT file.path",
+            hub,
+        )
+        .expect("query should evaluate");
+        let rows = compared
+            .rows
+            .iter()
+            .map(|row| (row["File"].clone(), row["same"].clone(), row["p"].clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            [
+                (
+                    serde_json::json!("Hub/pfx.md"),
+                    serde_json::json!(true),
+                    serde_json::json!("x")
+                ),
+                (
+                    serde_json::json!("Other/pfx.md"),
+                    serde_json::json!(false),
+                    serde_json::json!("x")
+                ),
+            ]
+        );
     }
 
     #[test]

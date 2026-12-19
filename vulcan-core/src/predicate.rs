@@ -199,11 +199,13 @@ impl Predicate {
             // element-wise to lists, and null (falsy) for other kinds.
             Expr::FunctionCall(name, args) if name == "startswith" && args.len() == 2 => {
                 match (dataview_field(&args[0]), &args[1]) {
-                    (Some(field), Expr::Str(prefix)) => Self::Atom(Atom {
-                        field,
-                        comparison: Comparison::StartsWith,
-                        literal: Literal::Text(prefix.clone()),
-                    }),
+                    (Some(field), Expr::Str(prefix)) if !is_link_literal(prefix) => {
+                        Self::Atom(Atom {
+                            field,
+                            comparison: Comparison::StartsWith,
+                            literal: Literal::Text(prefix.clone()),
+                        })
+                    }
                     _ => Self::Unknown,
                 }
             }

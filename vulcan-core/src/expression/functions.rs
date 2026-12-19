@@ -6,9 +6,9 @@ use serde_json::Value;
 
 use crate::expression::ast::{BinOp, Expr};
 use crate::expression::eval::{
-    as_number, compare_values, eval_binary_op, evaluate, holds_wikilink, is_truthy, is_wikilink,
-    number_to_value, resolve_comparison_links, resolve_note_reference, value_to_display,
-    EvalContext,
+    as_number, compare_values, compared_operand, eval_binary_op, evaluate, holds_wikilink,
+    is_truthy, is_wikilink, number_to_value, resolve_comparison_links, resolve_note_reference,
+    value_to_display, EvalContext,
 };
 use crate::expression::methods::{call_method, evaluate_callback};
 use crate::expression::value::dataview_value_type;
@@ -419,9 +419,13 @@ fn func_currencyformat(args: &[Expr], ctx: &EvalContext) -> Result<Value, String
 }
 
 fn func_contains(args: &[Expr], ctx: &EvalContext, mode: ContainsMode) -> Result<Value, String> {
-    let haystack = eval_arg(args, 0, ctx)?;
-    let needle = eval_arg(args, 1, ctx)?;
+    let mut haystack = eval_arg(args, 0, ctx)?;
+    let mut needle = eval_arg(args, 1, ctx)?;
     let resolve = holds_wikilink(&needle) && ctx.note_lookup.is_some();
+    if resolve {
+        haystack = compared_operand(args.first(), haystack, ctx);
+        needle = compared_operand(args.get(1), needle, ctx);
+    }
     vectorize_binary(haystack, needle, false, true, &|haystack, needle| {
         Ok(Value::Bool(if resolve && is_wikilink(&needle) {
             // Looking for a link: links match by the note they resolve to.
