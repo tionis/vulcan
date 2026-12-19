@@ -997,8 +997,14 @@ impl Hub {
             return Ok(Vec::new());
         };
         if super::index::meta(connection, "thread_tasks_migration_seq")?.is_some()
-            || self.store.bounds()?.start > 0
+            || super::index::meta(connection, "thread_tasks_migration_skipped")?.is_some()
         {
+            return Ok(Vec::new());
+        }
+        if self.store.bounds()?.start > 0 {
+            // Remembered until the index is rebuilt, so a trimmed stream is
+            // not asked for its bounds on every connection.
+            super::index::set_meta(connection, "thread_tasks_migration_skipped", "trimmed")?;
             return Ok(Vec::new());
         }
         let mut records = vec![HubRecord::new(

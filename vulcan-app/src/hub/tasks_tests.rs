@@ -1070,6 +1070,16 @@ fn the_thread_migration_never_runs_again_on_a_trimmed_stream() {
     let later = old.post(&owner, &titled, now()).unwrap().thread;
     hub.rebuild(now()).unwrap();
     assert_eq!(read(&later.id), None, "the migration did not run again");
+    let index = super::super::HubIndex::at(directory.join("index.sqlite"))
+        .connect()
+        .unwrap();
+    assert_eq!(
+        super::super::index::meta(&index, "thread_tasks_migration_skipped")
+            .unwrap()
+            .as_deref(),
+        Some("trimmed"),
+        "the skip is remembered, not asked of the store each time"
+    );
     let markers = store
         .inner
         .read(0, 1000)
