@@ -123,6 +123,8 @@
           await marking;
           inbox = await hub.inboxThreads(vaultId);
           // The badge and the Inbox tab show the count this list clears.
+          // Set as already seen, so the count dropping to it is not taken for a read elsewhere.
+          lastUnread = inbox.unread_items;
           vault.unread = inbox.unread_items;
           break;
         case "questions": {
