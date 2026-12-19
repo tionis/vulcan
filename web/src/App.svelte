@@ -387,7 +387,7 @@
         <HubView {vaultId} section={route.section} id={route.id} />
       {:else if route.view === "work"}
         {#key `${vaultId}/${route.slug ?? ""}`}
-          <WorkView {vaultId} slug={route.slug} human={access?.human ?? null} />
+          <WorkView {vaultId} slug={route.slug} reader={session.me?.subject ?? null} />
         {/key}
       {:else if route.view === "properties"}
         <PropertiesView {vaultId} key={route.key} />

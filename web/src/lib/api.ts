@@ -2,7 +2,7 @@
 
 import type { GraphData } from "./graph";
 import type { SiteInfo } from "./sites";
-import type { WorkList } from "./work";
+import type { WorkItem, WorkList } from "./work";
 
 export interface VaultAccess {
   id: string;
@@ -371,6 +371,9 @@ export const api = {
   /** The task notes the reader may read, filtered (docs/specs/hub-attention.md §6.2). */
   work: (vault: string, query: Record<string, string>) =>
     get<WorkList>(`${segment(vault)}/work`, query),
+  /** The readable task notes with one slug: one, several when it is ambiguous, or none. */
+  workItem: (vault: string, slug: string) =>
+    get<{ items: WorkItem[] }>(`${segment(vault)}/work/${segment(slug)}`).then((body) => body.items),
   tagNotes: (vault: string, site: string, tag: string) =>
     get<{ notes: NoteIdentity[] }>(
       `${segment(vault)}/tags/${tag.split("/").map(segment).join("/")}`,

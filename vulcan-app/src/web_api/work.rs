@@ -266,6 +266,10 @@ mod tests {
     }
 
     fn work(paths: &VaultPaths, profile: &str, query: &str) -> Value {
+        route(paths, profile, "work", query)
+    }
+
+    fn route(paths: &VaultPaths, profile: &str, route: &str, query: &str) -> Value {
         let response = handle_web_api(
             paths,
             Some(profile),
@@ -275,7 +279,7 @@ mod tests {
             },
             &WebApiRequest {
                 method: "GET",
-                route: "work",
+                route,
                 query,
             },
         );
@@ -329,5 +333,33 @@ mod tests {
         assert!(slugs(&pathed).is_empty());
         assert_eq!(pathed["open"], 0);
         assert_eq!(pathed["projects"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn an_item_page_reads_one_slug_and_no_more() {
+        let (_temporary, paths) = vault();
+        let item = route(&paths, "unrestricted", "work/secret-plan", "");
+        assert_eq!(slugs(&item), ["secret-plan"]);
+        assert_eq!(item["items"][0]["path"], "Tasks/Secret plan.md");
+        assert_eq!(
+            slugs(&route(&paths, "unrestricted", "work/done-1", "")),
+            ["done-1"]
+        );
+        // Not readable and not there read the same.
+        assert_eq!(
+            route(&paths, "tagdeny", "work/secret-plan", ""),
+            route(&paths, "tagdeny", "work/nothing", "")
+        );
+        assert!(slugs(&route(&paths, "tagdeny", "work/secret-plan", "")).is_empty());
+        // A slug two readable notes share lists both, each marked.
+        fs::write(
+            paths.vault_root().join("Tasks/Twin.md"),
+            "---\ntitle: Twin\nstatus: open\ntags: [task]\nid: done-1\n---\n",
+        )
+        .unwrap();
+        scan_vault(&paths, ScanMode::Incremental).unwrap();
+        let twins = route(&paths, "unrestricted", "work/done-1", "");
+        assert_eq!(slugs(&twins), ["done-1", "done-1"]);
+        assert_eq!(twins["items"][0]["ambiguous"], true);
     }
 }

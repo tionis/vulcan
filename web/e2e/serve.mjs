@@ -30,6 +30,27 @@ if (scan.status !== 0) {
   process.exit(scan.status ?? 1);
 }
 
+// A hub thread about the task "Ship the guide" with a decision Eric
+// answered, for the item page and "Add to Log" (docs/specs/hub-attention.md §6.2).
+// The ask's title has Markdown an agent might put there, which the log line escapes.
+function vulcan(...args) {
+  const result = spawnSync(binary, ["--root", vault, ...args, "--output", "json"], { encoding: "utf8" });
+  if (result.status !== 0) {
+    console.error(`vulcan ${args.join(" ")} failed:\n${result.stderr}`);
+    process.exit(result.status ?? 1);
+  }
+  return JSON.parse(result.stdout);
+}
+const started = vulcan(
+  "hub", "post", "--to", "topic:coordination", "--task", "ship-guide", "--title", "Guide review",
+  "Review the guide before Friday",
+);
+const asked = vulcan(
+  "hub", "ask", "--type", "decision", "--title", "Release day #public [[Home]]",
+  "--choice", "Friday", "--choice", "Monday", "--thread", started.thread.id, "human:eric",
+);
+vulcan("hub", "answer", "--as-human", "eric", asked.ask.id, "Friday");
+
 const server = spawn(
   binary,
   ["--root", vault, "mcp", "--transport", "http", "--bind", `127.0.0.1:${port}`],

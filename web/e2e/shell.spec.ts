@@ -316,24 +316,33 @@ test.describe("work", () => {
       "Logistics",
     );
     await expect(items).toHaveText(["Print the maps"]);
-    // Needs me narrows to tasks with asks waiting; this vault has no hub.
+    // Needs me narrows to tasks with asks waiting for the reader; none wait here.
     await page.getByRole("form", { name: "Filter work" }).getByLabel("Needs me").check();
     await expect(page.getByText("No task note you can read matches.")).toBeVisible();
     expect(problems.filter((problem) => !problem.includes("404"))).toEqual([]);
   });
 
-  test("opens a task's item page with the rendered note", async ({ page }) => {
+  test("opens a task's item page with the rendered note and its threads", async ({ page }) => {
+    const problems = watchConsole(page);
     await page.setViewportSize({ width: 1400, height: 900 });
     await page.goto(`${VAULT}/work`);
+    await expect(page.locator("ul.items .meta").first()).toContainText("1 threads");
     await page.getByRole("link", { name: "Ship the guide" }).click();
     await expect(page).toHaveURL(/\/work\/ship-guide$/);
     await expect(page.locator("main h1").first()).toHaveText("Ship the guide");
     await expect(page.locator("main article.prose")).toContainText("Publish the field guide");
     await expect(page.locator("main article.prose")).toContainText("drafted the outline");
-    await expect(page.getByRole("region", { name: "Threads" })).toContainText(
-      "No thread you can see is about this task.",
-    );
+    const threads = page.getByRole("region", { name: "Threads" });
+    await expect(threads.getByRole("heading", { name: /Guide review/ })).toBeVisible();
+    await expect(threads).toContainText("Release day #public [[Home]]");
     expect(await axe(page)).toEqual([]);
+    // "Add to Log" is for people: this loopback connection is not one, so the hub refuses and
+    // the note keeps its log as it was.
+    await threads.getByRole("button", { name: "Add to Log" }).click();
+    await expect(threads.locator(".logged")).toContainText("only a person");
+    await page.reload();
+    await expect(page.locator("main article.prose")).not.toContainText("Release day");
+    expect(problems.filter((problem) => !problem.includes("403"))).toEqual([]);
     await page.goto(`${VAULT}/work/no-such-task`);
     await expect(page.getByText("There is no task note with this slug you can read.")).toBeVisible();
   });

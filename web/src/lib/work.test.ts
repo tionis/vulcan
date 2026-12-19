@@ -3,7 +3,9 @@ import type { Ask } from "./hub";
 import {
   applyNeeds,
   decisionLogLine,
+  escapeLogText,
   filtersKey,
+  forgetOtherReaders,
   loadFilters,
   marksBySlug,
   NO_FILTERS,
@@ -59,6 +61,22 @@ describe("work", () => {
     expect(loadFilters(eric, storage)).toEqual(NO_FILTERS);
   });
 
+  it("forgets other readers' filters once someone else reads", () => {
+    const storage = new MemoryStorage() as unknown as Storage;
+    saveFilters(filtersKey("v", "eric"), { ...NO_FILTERS, project: "Apollo" }, storage);
+    saveFilters(filtersKey("w", "eric"), { ...NO_FILTERS, tag: "ops" }, storage);
+    saveFilters(filtersKey("v", "anna"), { ...NO_FILTERS, owner: "Anna" }, storage);
+    storage.setItem("vulcan.recent.x", "[]");
+    forgetOtherReaders("anna", storage);
+    expect(loadFilters(filtersKey("v", "eric"), storage)).toEqual(NO_FILTERS);
+    expect(loadFilters(filtersKey("w", "eric"), storage)).toEqual(NO_FILTERS);
+    expect(loadFilters(filtersKey("v", "anna"), storage).owner).toBe("Anna");
+    expect(storage.getItem("vulcan.recent.x")).toBe("[]");
+    // Signed out: nobody's filters stay but those of readers not signed in.
+    forgetOtherReaders(null, storage);
+    expect(loadFilters(filtersKey("v", "anna"), storage)).toEqual(NO_FILTERS);
+  });
+
   it("asks the server for every filter but needs", () => {
     expect(workQuery(NO_FILTERS)).toEqual({ state: "open" });
     expect(workQuery({ ...NO_FILTERS, owner: "Eric", tag: "ops", needs: true, state: "all" })).toEqual({
@@ -95,5 +113,19 @@ describe("work", () => {
     expect(decisionLogLine(ask)).toBe("Decision: Release day: Friday");
     expect(decisionLogLine({ ...ask, state: "pending" })).toBeNull();
     expect(decisionLogLine({ ...ask, type: "question" })).toBeNull();
+  });
+
+  it("escapes what an agent chose so a log line adds no tag, link, field or HTML", () => {
+    const ask = {
+      type: "decision",
+      state: "answered",
+      title: "Ship #public [[Open task]] [budget:: 40k] <b>x</b> `y` %%z%%",
+      answer: { choice: "yes #secret", by: { display: "eric", grant: "web" }, at: "", retract_until: "" },
+    } as unknown as Ask;
+    // The same line the hub's Rust test writes and indexes without a tag, link or field.
+    expect(decisionLogLine(ask)).toBe(
+      "Decision: Ship \\#public \\[\\[Open task\\]\\] \\[budget\\:\\: 40k\\] \\<b\\>x\\</b\\> \\`y\\` \\%\\%z\\%\\%: yes \\#secret",
+    );
+    expect(escapeLogText("a\\b")).toBe("a\\\\b");
   });
 });

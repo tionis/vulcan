@@ -120,6 +120,8 @@ const en = {
   "work.due": "due {date}",
   "work.threads": "{count} threads",
   "work.ambiguous": "slug shared by several notes",
+  "work.ambiguousItem":
+    "Several task notes you can read share this slug, so threads cannot name either; give one of them its own id.",
   "work.missing": "There is no task note with this slug you can read.",
   "work.back": "All work",
   "work.threadsLabel": "Threads",

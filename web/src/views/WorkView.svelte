@@ -12,6 +12,7 @@
     applyNeeds,
     decisionLogLine,
     filtersKey,
+    forgetOtherReaders,
     loadFilters,
     marksBySlug,
     NO_FILTERS,
@@ -25,15 +26,13 @@
   import Article from "../components/Article.svelte";
   import AskCard from "../components/AskCard.svelte";
 
-  let {
-    vaultId,
-    slug,
-    human,
-  }: { vaultId: string; slug: string | null; human: string | null } = $props();
+  let { vaultId, slug, reader }: { vaultId: string; slug: string | null; reader: string | null } =
+    $props();
 
-  const key = $derived(filtersKey(vaultId, human));
+  const key = $derived(filtersKey(vaultId, reader));
   let filters = $state<WorkFilters>({ ...NO_FILTERS });
   $effect(() => {
+    forgetOtherReaders(reader);
     filters = loadFilters(key);
   });
 
@@ -46,7 +45,11 @@
   let note = $state<NoteView | null>(null);
   let threads = $state<TaskThreads | null>(null);
   let missing = $state(false);
+  // Several readable notes share the slug: the page lists them instead.
+  let twins = $state<WorkItem[]>([]);
   let logged = $state<Record<string, string>>({});
+  // Each list or item load takes a number; an answer to an older one is dropped.
+  let generation = 0;
 
   function change(update: Partial<WorkFilters>): void {
     filters = { ...filters, ...update };
@@ -66,42 +69,49 @@
     void vault.changes; // task notes follow edits
     if (slug !== null) return;
     const query = workQuery(filters);
+    const mine = ++generation;
     error = null;
     void loadMarks();
     api.work(vaultId, query).then(
       (loaded) => {
-        if (slug === null) list = loaded;
+        if (mine === generation) list = loaded;
       },
       (caught: unknown) => {
-        error = caught instanceof Error ? caught.message : String(caught);
+        if (mine === generation) error = caught instanceof Error ? caught.message : String(caught);
       },
     );
   });
 
   async function loadItem(target: string): Promise<void> {
+    const mine = ++generation;
+    const current = (): boolean => mine === generation && target === slug;
     item = null;
     note = null;
     threads = null;
     missing = false;
+    twins = [];
     error = null;
     try {
-      const all = await api.work(vaultId, { state: "all" });
-      const found = all.items.filter((each) => each.slug === target);
-      if (target !== slug) return;
-      if (found.length !== 1) {
+      const found = await api.workItem(vaultId, target);
+      if (!current()) return;
+      if (found.length > 1) {
+        twins = found;
+        return;
+      }
+      if (found.length === 0) {
         missing = true;
         return;
       }
-      item = found[0] ?? null;
       const [loadedNote, loadedThreads] = await Promise.all([
         api.note(vaultId, ALL_SITE, found[0]!.path),
         hub.taskThreads(vaultId, target).catch(() => null),
       ]);
-      if (target !== slug) return;
+      if (!current()) return;
+      item = found[0]!;
       note = loadedNote;
       threads = loadedThreads;
     } catch (caught) {
-      if (target !== slug) return;
+      if (!current()) return;
       if (caught instanceof ApiError && caught.status === 404) missing = true;
       else error = caught instanceof Error ? caught.message : String(caught);
     }
@@ -189,6 +199,15 @@
       {/each}
     </ul>
   {/if}
+{:else if twins.length > 1}
+  <h1>{slug}</h1>
+  <p class="warn">{t("work.ambiguousItem")}</p>
+  <ul class="items">
+    {#each twins as each (each.path)}
+      <li><a href={href({ view: "note", vault: vaultId, path: each.path })}>{each.title}</a> <span class="muted">{each.path}</span></li>
+    {/each}
+  </ul>
+  <p><a href={href({ view: "work", vault: vaultId, slug: null })}>{t("work.back")}</a></p>
 {:else if missing}
   <h1>{t("note.notFound")}</h1>
   <p class="muted">{t("work.missing")}</p>

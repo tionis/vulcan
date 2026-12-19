@@ -220,6 +220,18 @@ impl Reader<'_> {
                 serde_json::to_value(work::work_list(items, &filter))
                     .map_err(|error| McpMethodError::tool(error.to_string()))?
             }
+            item if item.starts_with("work/") => {
+                // One task's item page: the readable notes with the slug,
+                // several when it is ambiguous, none when there is no such
+                // note or the reader may not read it.
+                let slug = &item["work/".len()..];
+                let items: Vec<work::WorkItem> = work::work_items(paths, guard)
+                    .map_err(McpMethodError::tool)?
+                    .into_iter()
+                    .filter(|each| each.slug == slug)
+                    .collect();
+                json!({ "items": items })
+            }
             "tags" => vulcan_core::list_tags_with_filter(paths, self.site.listing()?.as_ref())
                 .map(|tags| json!({ "tags": tags }))
                 .map_err(failed)?,
