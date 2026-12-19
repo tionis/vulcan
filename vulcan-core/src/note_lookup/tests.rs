@@ -185,3 +185,111 @@ fn explicit_relative_targets_resolve_against_the_source_folder() {
     assert_eq!(resolve("a/b/Debt.md", "../Sven"), None);
     assert_eq!(resolve("a/b/Debt.md", "../../../People/Sven"), None);
 }
+
+/// The indexed resolver picks what the scanning one does for every target
+/// and source folder: duplicate basenames, aliases that are other notes'
+/// basenames, folder-qualified and relative targets, `.md` and other
+/// extensions.
+#[test]
+fn indexed_resolution_agrees_with_the_scan() {
+    let identity = |path: &str, aliases: &[&str]| {
+        let file = path.rsplit('/').next().unwrap();
+        IndexedIdentity {
+            path: path.to_string(),
+            key: String::new(),
+            file_name: file.strip_suffix(".md").unwrap_or(file).to_string(),
+            aliases: aliases.iter().map(ToString::to_string).collect(),
+            row_version: 0,
+            document_id: String::new(),
+        }
+    };
+    let mut identities = vec![
+        identity("a.md", &["Alpha"]),
+        identity("x/a.md", &[]),
+        identity("x/y/a.md", &["b"]),
+        identity("z/a.md", &["Alpha"]),
+        identity("b.md", &[]),
+        identity("x/b.md", &["a"]),
+        identity("Hub/topic.md", &[]),
+        identity("Other/topic.md", &["hub"]),
+        identity("Deep/A/target.md", &["t"]),
+        identity("Deep/A/sib.md", &[]),
+        identity("img/pic.png", &[]),
+        identity("notes/c", &[]),
+        identity("solo.md", &["Solo Alias", "x/a"]),
+    ];
+    identities.sort_by(|left, right| left.path.cmp(&right.path));
+    assign_lookup_keys(&mut identities);
+    let index = IdentityIndex::new(identities.clone());
+    let targets = [
+        "a",
+        "a.md",
+        "x/a",
+        "y/a",
+        "x/y/a.md",
+        "z/a",
+        "b",
+        "x/b",
+        "Alpha",
+        "Solo Alias",
+        "x/a",
+        "topic",
+        "Hub/topic",
+        "Other/topic.md",
+        "hub",
+        "target",
+        "t",
+        "Deep/A/target",
+        "sib",
+        "../Deep/A/target",
+        "./sib",
+        "../A/sib.md",
+        "../../a",
+        "img/pic.png",
+        "pic.png",
+        "pic",
+        "notes/c",
+        "c",
+        "missing",
+        "x/missing",
+        " a ",
+        "solo",
+        "/x/a.md",
+    ];
+    let sources = [
+        "root.md",
+        "x/note.md",
+        "x/y/note.md",
+        "z/note.md",
+        "Hub/hub.md",
+        "Deep/A/note.md",
+        "Deep/B/note.md",
+        "",
+    ];
+    for source in sources {
+        for target in targets {
+            let scanned = resolve_identity(
+                || {
+                    identities.iter().map(|identity| NoteIdentity {
+                        path: &identity.path,
+                        file_name: &identity.file_name,
+                        aliases: &identity.aliases,
+                    })
+                },
+                |key| {
+                    identities
+                        .iter()
+                        .find(|identity| identity.key == key)
+                        .map(|identity| identity.path.as_str())
+                },
+                source,
+                target,
+            );
+            assert_eq!(
+                index.resolve(source, target),
+                scanned,
+                "{target:?} from {source:?}"
+            );
+        }
+    }
+}

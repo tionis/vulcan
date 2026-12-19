@@ -41,7 +41,20 @@ pub trait NoteLookup {
     /// The note a link `target` written in `source_path` names: an exact path,
     /// then a lookup key, then the nearest basename or alias match.
     fn resolve(&self, source_path: &str, target: &str) -> Option<&NoteRecord> {
-        let path = resolve_identity(
+        self.note_at(self.resolve_path(source_path, target)?)
+    }
+
+    /// Whether [`Self::resolve_path`] looks at candidate identities only.
+    /// When not, a caller resolving many links builds an [`IdentityIndex`]
+    /// from [`Self::notes`] once ([`IdentityIndex::from_notes`]).
+    fn indexes_identities(&self) -> bool {
+        false
+    }
+
+    /// The path of the note [`Self::resolve`] returns, from identity facts
+    /// where the lookup indexes them, so no note record need load.
+    fn resolve_path(&self, source_path: &str, target: &str) -> Option<&str> {
+        resolve_identity(
             || {
                 self.notes().map(|note| NoteIdentity {
                     path: &note.document_path,
@@ -52,8 +65,7 @@ pub trait NoteLookup {
             |key| self.note(key).map(|note| note.document_path.as_str()),
             source_path,
             target,
-        )?;
-        self.note_at(path)
+        )
     }
 }
 
@@ -218,6 +230,10 @@ pub struct IdentityIndex {
     identities: Vec<IndexedIdentity>,
     by_path: HashMap<String, usize>,
     by_key: HashMap<String, usize>,
+    /// Identities by basename, in path order.
+    by_basename: HashMap<String, Vec<usize>>,
+    /// Identities by alias, in path order.
+    by_alias: HashMap<String, Vec<usize>>,
 }
 
 impl IdentityIndex {
@@ -233,11 +249,127 @@ impl IdentityIndex {
             .enumerate()
             .map(|(index, identity)| (identity.key.clone(), index))
             .collect();
+        let mut by_basename = HashMap::<String, Vec<usize>>::new();
+        let mut by_alias = HashMap::<String, Vec<usize>>::new();
+        for (index, identity) in identities.iter().enumerate() {
+            by_basename
+                .entry(identity.file_name.clone())
+                .or_default()
+                .push(index);
+            for alias in &identity.aliases {
+                let indexes = by_alias.entry(alias.clone()).or_default();
+                if indexes.last() != Some(&index) {
+                    indexes.push(index);
+                }
+            }
+        }
         Self {
             identities,
             by_path,
             by_key,
+            by_basename,
+            by_alias,
         }
+    }
+
+    /// The identities of `lookup`'s notes, keyed as
+    /// [`crate::properties::build_note_lookup_index`] keys a note map.
+    #[must_use]
+    pub fn from_notes(lookup: &(impl NoteLookup + ?Sized)) -> Self {
+        let mut identities = lookup
+            .notes()
+            .map(|note| IndexedIdentity {
+                path: note.document_path.clone(),
+                key: String::new(),
+                file_name: note.file_name.clone(),
+                aliases: note.aliases.clone(),
+                row_version: 0,
+                document_id: note.document_id.clone(),
+            })
+            .collect::<Vec<_>>();
+        identities.sort_by(|left, right| left.path.cmp(&right.path));
+        assign_lookup_keys(&mut identities);
+        Self::new(identities)
+    }
+
+    /// [`resolve_identity`] over these identities, looking only at the
+    /// candidates its rules can pick: the paths a target names, its lookup
+    /// key, and the identities sharing its basename or having it as an
+    /// alias. Same result, without a scan of every identity.
+    #[must_use]
+    pub fn resolve(&self, source_path: &str, target: &str) -> Option<&str> {
+        let target = target.trim();
+        let target_no_ext = target.trim_end_matches(".md");
+        let target_basename = target_no_ext.rsplit('/').next().unwrap_or(target_no_ext);
+        let path_of = |index: usize| self.identities[index].path.as_str();
+        // The first identity in path order whose path is `path`, else whose
+        // path without `.md` suffixes is `no_ext`.
+        let exact = |path: &str, no_ext: &str| -> Option<usize> {
+            self.by_path.get(path).copied().or_else(|| {
+                [
+                    no_ext.to_string(),
+                    format!("{no_ext}.md"),
+                    format!("{no_ext}.md.md"),
+                ]
+                .iter()
+                .filter_map(|candidate| self.by_path.get(candidate).copied())
+                .min()
+            })
+        };
+
+        if target.starts_with("./") || target.starts_with("../") {
+            let joined = crate::resolver::explicit_relative_path(source_path, target)?;
+            let joined_no_ext = joined.trim_end_matches(".md");
+            return exact(&joined, joined_no_ext).map(path_of);
+        }
+        if let Some(index) = exact(target, target_no_ext) {
+            return Some(path_of(index));
+        }
+        if let Some(index) = self.by_key.get(target_no_ext) {
+            return Some(path_of(*index));
+        }
+
+        let source_folder = source_path
+            .rsplit_once('/')
+            .map_or("", |(folder, _)| folder);
+        let empty = Vec::new();
+        let basename_candidates = self.by_basename.get(target_basename).unwrap_or(&empty);
+        let alias_candidates = self
+            .by_alias
+            .get(target)
+            .into_iter()
+            .chain(self.by_alias.get(target_basename))
+            .flatten();
+        basename_candidates
+            .iter()
+            .chain(alias_candidates)
+            .filter_map(|index| {
+                let identity = &self.identities[*index];
+                let basename_matches = identity.file_name == target_basename
+                    && (!target_no_ext.contains('/')
+                        || identity
+                            .path
+                            .trim_end_matches(".md")
+                            .ends_with(&format!("/{target_no_ext}")));
+                let rank = if basename_matches {
+                    0_usize
+                } else if identity
+                    .aliases
+                    .iter()
+                    .any(|alias| alias == target || alias == target_basename)
+                {
+                    1
+                } else {
+                    return None;
+                };
+                Some((
+                    rank,
+                    folder_distance(source_folder, &identity.path),
+                    identity.path.as_str(),
+                ))
+            })
+            .min()
+            .map(|(_, _, path)| path)
     }
 
     /// The identity of the note at `path`, if readable.
@@ -926,23 +1058,7 @@ impl<'a> IndexedNoteLookup<'a> {
     /// The path a link `target` written in `source_path` names, from
     /// identity facts alone; see [`resolve_identity`].
     pub fn resolve_path(&self, source_path: &str, target: &str) -> Option<&str> {
-        resolve_identity(
-            || {
-                self.index.identities.iter().map(|identity| NoteIdentity {
-                    path: &identity.path,
-                    file_name: &identity.file_name,
-                    aliases: &identity.aliases,
-                })
-            },
-            |key| {
-                self.index
-                    .by_key
-                    .get(key)
-                    .map(|index| self.index.identities[*index].path.as_str())
-            },
-            source_path,
-            target,
-        )
+        self.index.resolve(source_path, target)
     }
 
     /// Whether the note at `path` has been hydrated.
@@ -991,7 +1107,15 @@ impl NoteLookup for IndexedNoteLookup<'_> {
     }
 
     fn resolve(&self, source_path: &str, target: &str) -> Option<&NoteRecord> {
-        self.note_at(self.resolve_path(source_path, target)?)
+        self.note_at(IndexedNoteLookup::resolve_path(self, source_path, target)?)
+    }
+
+    fn indexes_identities(&self) -> bool {
+        true
+    }
+
+    fn resolve_path(&self, source_path: &str, target: &str) -> Option<&str> {
+        IndexedNoteLookup::resolve_path(self, source_path, target)
     }
 }
 

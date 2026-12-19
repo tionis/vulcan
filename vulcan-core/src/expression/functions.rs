@@ -419,15 +419,58 @@ fn func_currencyformat(args: &[Expr], ctx: &EvalContext) -> Result<Value, String
 }
 
 fn func_contains(args: &[Expr], ctx: &EvalContext, mode: ContainsMode) -> Result<Value, String> {
-    let mut haystack = eval_arg(args, 0, ctx)?;
-    let mut needle = eval_arg(args, 1, ctx)?;
-    // Looking for a link: links match by the note they resolve to.
-    if holds_wikilink(&needle) {
-        haystack = resolve_comparison_links(haystack, ctx);
-        needle = resolve_comparison_links(needle, ctx);
-    }
+    let haystack = eval_arg(args, 0, ctx)?;
+    let needle = eval_arg(args, 1, ctx)?;
+    let resolve = holds_wikilink(&needle) && ctx.note_lookup.is_some();
     vectorize_binary(haystack, needle, false, true, &|haystack, needle| {
-        Ok(Value::Bool(contains_value(&haystack, &needle, mode)))
+        Ok(Value::Bool(if resolve && is_wikilink(&needle) {
+            // Looking for a link: links match by the note they resolve to.
+            let needle = resolve_comparison_links(needle, ctx);
+            contains_link(&haystack, &needle, mode, ctx)
+        } else {
+            contains_value(&haystack, &needle, mode)
+        }))
+    })
+}
+
+/// [`contains_value`] for a link `needle`, already resolved: the row's
+/// links, in lists and in text such as `"see [[a]]"`, match when they name
+/// the same note and subpath.
+fn contains_link(haystack: &Value, needle: &Value, mode: ContainsMode, ctx: &EvalContext) -> bool {
+    let link_matches = |text: &str| {
+        let link = resolve_comparison_links(Value::String(text.to_string()), ctx);
+        values_match(&link, needle)
+    };
+    match haystack {
+        Value::Array(values) if matches!(mode, ContainsMode::Exact) => {
+            values.iter().any(|value| match value {
+                Value::String(text) if is_wikilink(value) => link_matches(text),
+                value => values_match(value, needle),
+            })
+        }
+        Value::Array(values) => values
+            .iter()
+            .any(|value| contains_link(value, needle, mode, ctx)),
+        Value::String(text) if is_wikilink(haystack) => link_matches(text),
+        Value::String(text) => {
+            contains_value(haystack, needle, mode) || embedded_wikilinks(text).any(link_matches)
+        }
+        _ => contains_value(haystack, needle, mode),
+    }
+}
+
+/// The wikilinks written in `text`, such as `[[a]]` in `"see [[a]] now"`.
+fn embedded_wikilinks(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || loop {
+        let start = rest.find("[[")?;
+        let after = &rest[start + 2..];
+        let end = after.find("]]")?;
+        let candidate = &rest[start..start + 2 + end + 2];
+        rest = &after[end + 2..];
+        if parse_wikilink(candidate).is_some() {
+            return Some(candidate);
+        }
     })
 }
 

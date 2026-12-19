@@ -49,10 +49,22 @@ pub struct EvalContext<'a> {
     pub(crate) link_targets: Rc<LinkTargets>,
 }
 
-/// Link targets resolved for comparisons, keyed by the folder a link is
-/// written in and its target as written: resolution depends on nothing else.
+/// Link resolution memoized for one query: targets keyed by the folder a
+/// link is written in and its target as written (resolution depends on
+/// nothing else), and the `this` page object with its links resolved.
 #[derive(Debug, Default)]
-pub(crate) struct LinkTargets(RefCell<HashMap<(String, String), Option<String>>>);
+pub(crate) struct LinkTargets {
+    targets: RefCell<HashMap<(String, String), Option<String>>>,
+    this_page: RefCell<Option<(String, Value)>>,
+    /// The lookup's identities indexed, for a lookup that does not index
+    /// them itself; built once a few links have resolved by scanning.
+    identities: std::cell::OnceCell<crate::note_lookup::IdentityIndex>,
+    scans: std::cell::Cell<usize>,
+}
+
+/// Links a [`LinkTargets`] resolves by scanning every note before it
+/// indexes them: a row's few links scan, a query's many share an index.
+const SCANS_BEFORE_INDEXING: usize = 8;
 
 /// A source of extra expression functions, consulted for names the built-in
 /// library does not define.
@@ -92,36 +104,56 @@ impl<'a> EvalContext<'a> {
         self
     }
 
-    /// The vault path (without `.md` for notes) a link target written in
-    /// the row's note resolves to: the row's own note for an empty target
+    /// The vault path (without `.md`) a link target written in the note at
+    /// `source` resolves to: that note itself for an empty target
     /// (`[[#Heading]]`); `None` without a lookup or when nothing matches.
-    fn resolved_link_target(&self, target: &str) -> Option<String> {
-        fn link_path(note: &NoteRecord) -> String {
-            if note.file_ext == "md" {
-                note.document_path
-                    .strip_suffix(".md")
-                    .unwrap_or(&note.document_path)
-                    .to_string()
-            } else {
-                note.document_path.clone()
-            }
+    fn resolved_link_target(&self, source: &str, target: &str) -> Option<String> {
+        fn link_path(path: &str) -> String {
+            path.strip_suffix(".md").unwrap_or(path).to_string()
         }
         let lookup = self.note_lookup?;
-        let source = self.note.document_path.as_str();
         if target.is_empty() {
-            return (!source.is_empty()).then(|| link_path(self.note));
+            return (!source.is_empty()).then(|| link_path(source));
         }
         let folder = source.rsplit_once('/').map_or("", |(folder, _)| folder);
         let key = (folder.to_string(), target.to_string());
-        if let Some(resolved) = self.link_targets.0.borrow().get(&key) {
+        if let Some(resolved) = self.link_targets.targets.borrow().get(&key) {
             return resolved.clone();
         }
-        let resolved = resolve_note_reference(lookup, source, target).map(link_path);
+        let scans = self.link_targets.scans.get();
+        let resolved = if lookup.indexes_identities() || scans < SCANS_BEFORE_INDEXING {
+            self.link_targets.scans.set(scans + 1);
+            lookup.resolve_path(source, target).map(link_path)
+        } else {
+            self.link_targets
+                .identities
+                .get_or_init(|| crate::note_lookup::IdentityIndex::from_notes(lookup))
+                .resolve(source, target)
+                .map(link_path)
+        };
         self.link_targets
-            .0
+            .targets
             .borrow_mut()
             .insert(key, resolved.clone());
         resolved
+    }
+
+    /// `this`: the note containing the query, with its links resolved from
+    /// it (as Dataview indexes them), so that comparing them with the row's
+    /// links, which resolve from the row, compares the notes they name.
+    fn this_page(&self, this_note: &NoteRecord) -> Value {
+        if self.note_lookup.is_none() {
+            return note_to_page_object(this_note);
+        }
+        let path = this_note.document_path.as_str();
+        if let Some((cached_path, page)) = self.link_targets.this_page.borrow().as_ref() {
+            if cached_path == path {
+                return page.clone();
+            }
+        }
+        let page = resolve_links_from(note_to_page_object(this_note), self, path);
+        *self.link_targets.this_page.borrow_mut() = Some((path.to_string(), page.clone()));
+        page
     }
 
     /// Reads `properties` as the row's properties instead of the note's.
@@ -171,7 +203,7 @@ pub fn evaluate(expr: &Expr, ctx: &EvalContext) -> Result<Value, String> {
         Expr::Null => Ok(Value::Null),
         Expr::Bool(b) => Ok(Value::Bool(*b)),
         Expr::Number(n) => Ok(number_to_value(*n)),
-        Expr::Str(s) => Ok(Value::String(s.clone())),
+        Expr::Str(s) => Ok(string_literal(s, ctx)),
 
         Expr::Array(elements) => {
             let values: Result<Vec<Value>, String> =
@@ -206,7 +238,7 @@ pub fn evaluate(expr: &Expr, ctx: &EvalContext) -> Result<Value, String> {
                 // When `this_null_when_missing` is set (DQL CLI context), resolve to null
                 // instead of the current row so `file.name != this.file.name` is vacuously true.
                 if let Some(this_note) = ctx.this_note {
-                    return Ok(note_to_page_object(this_note));
+                    return Ok(ctx.this_page(this_note));
                 }
                 if ctx.this_null_when_missing {
                     return Ok(Value::Null);
@@ -447,6 +479,19 @@ pub fn parse_wikilink_target(s: &str) -> String {
     parse_wikilink(s).map_or_else(|| s.trim().to_string(), |link| link.path)
 }
 
+/// A string literal; a link written in the query names what it names from
+/// the note containing the query, whatever row it is compared with.
+fn string_literal(text: &str, ctx: &EvalContext) -> Value {
+    match ctx.this_note {
+        Some(this_note) if parse_wikilink(text).is_some() => resolve_links_from(
+            Value::String(text.to_string()),
+            ctx,
+            &this_note.document_path,
+        ),
+        _ => Value::String(text.to_string()),
+    }
+}
+
 fn is_comparison(op: BinOp) -> bool {
     matches!(
         op,
@@ -470,32 +515,52 @@ pub(crate) fn holds_wikilink(value: &Value) -> bool {
 /// `value` with each wikilink, also inside lists, naming the note it
 /// resolves to from the row's note, so that two links to one note compare
 /// equal however they are written: Dataview resolves a page's links when it
-/// indexes it and compares links by that path (then subpath). Links that
-/// resolve to nothing, and every link without a note lookup, stay as written.
+/// indexes it and compares links by that path (then subpath). Values read
+/// from other notes (`this`, a linked note's fields) and links written in
+/// the query arrive resolved from where they were written, and stay so: an
+/// exact path resolves to itself. Links that resolve to nothing, and every
+/// link without a note lookup, stay as written.
 pub(crate) fn resolve_comparison_links(value: Value, ctx: &EvalContext) -> Value {
+    let source = ctx.note.document_path.clone();
+    resolve_links_from(value, ctx, &source)
+}
+
+/// `value` with each wikilink, also inside lists and objects, naming the
+/// note it resolves to from the note at `source`.
+pub(crate) fn resolve_links_from(value: Value, ctx: &EvalContext, source: &str) -> Value {
     if ctx.note_lookup.is_none() {
         return value;
     }
     match value {
         Value::String(text) => {
-            let Some(link) = parse_wikilink(&text) else {
-                return Value::String(text);
-            };
-            match ctx.resolved_link_target(&link.path) {
-                Some(target) if target != link.path => {
-                    Value::String(render_wikilink(&link, &target))
-                }
-                _ => Value::String(text),
-            }
+            resolve_link_string_from(&text, ctx, source).map_or(Value::String(text), Value::String)
         }
         Value::Array(items) => Value::Array(
             items
                 .into_iter()
-                .map(|item| resolve_comparison_links(item, ctx))
+                .map(|item| resolve_links_from(item, ctx, source))
+                .collect(),
+        ),
+        Value::Object(object) => Value::Object(
+            object
+                .into_iter()
+                .map(|(key, item)| (key, resolve_links_from(item, ctx, source)))
                 .collect(),
         ),
         other => other,
     }
+}
+
+/// `text`, a wikilink, naming the note it resolves to from `source`;
+/// `None` when it is no link, resolves to nothing, or already names it.
+pub(crate) fn resolve_link_string_from(
+    text: &str,
+    ctx: &EvalContext,
+    source: &str,
+) -> Option<String> {
+    let link = parse_wikilink(text)?;
+    let target = ctx.resolved_link_target(source, &link.path)?;
+    (target != link.path).then(|| render_wikilink(&link, &target))
 }
 
 pub(crate) fn resolve_note_reference<'a>(
@@ -518,10 +583,12 @@ fn resolve_link_field(ctx: &EvalContext, link: &str, field: &str) -> Value {
         return Value::Null;
     };
 
+    // The linked note wrote these values: its links resolve from it.
+    let source = note.document_path.as_str();
     if normalize_field_name(field) == "file" {
-        return note_to_file_object(&lookup.hydrated(note));
+        return resolve_links_from(note_to_file_object(&lookup.hydrated(note)), ctx, source);
     }
-    resolve_property_for_note(note, field)
+    resolve_links_from(resolve_property_for_note(note, field), ctx, source)
 }
 
 fn resolve_property_for_note(note: &NoteRecord, name: &str) -> Value {

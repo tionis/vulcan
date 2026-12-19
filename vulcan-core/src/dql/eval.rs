@@ -1421,14 +1421,25 @@ fn apply_group_by(
     let mut grouped_rows: Vec<ExecutionRow> = Vec::new();
     let mut group_index = 0_i64;
     for (key, row) in decorated {
+        // Expressions over a group read its rows' links resolved from the
+        // notes that wrote them, since the group itself has no path.
         let row_data =
-            absolutize_relative_links(row.data_object(), &row.note.document_path, note_lookup);
+            resolve_projected_links(row.data_object(), &row.note.document_path, note_lookup);
         if let Some(last_group) = grouped_rows.last_mut() {
-            let same_key = last_group
-                .fields()
-                .get("key")
-                .is_some_and(|last_key| group_keys_equal(last_key, &key));
-            if same_key {
+            let last_key = last_group.fields().get("key").cloned();
+            if last_key
+                .as_ref()
+                .is_some_and(|last_key| group_keys_equal(last_key, &key))
+            {
+                // Links written differently (`[[a|A]]`, `[[Folder/a]]`) merged:
+                // label the group with the note, not one row's display text.
+                if last_key.as_ref() != Some(&key) {
+                    if let Some(label) = last_key.as_ref().and_then(bare_link) {
+                        let fields = last_group.fields_mut();
+                        fields.insert("key".to_string(), label.clone());
+                        fields.insert(group_name.clone(), label);
+                    }
+                }
                 if let Some(Value::Array(items)) = last_group.fields_mut().get_mut("rows") {
                     items.push(row_data);
                     continue;
@@ -1495,6 +1506,17 @@ fn apply_flatten(
     }
 
     Ok(flattened_rows)
+}
+
+/// `value`, a link, without display text or embedding.
+fn bare_link(value: &Value) -> Option<Value> {
+    let mut link = crate::expression::functions::parse_wikilink(value.as_str()?)?;
+    link.display = None;
+    link.embed = false;
+    let target = link.path.clone();
+    Some(Value::String(
+        crate::expression::functions::render_wikilink(&link, &target),
+    ))
 }
 
 fn group_keys_equal(left: &Value, right: &Value) -> bool {
@@ -1701,49 +1723,13 @@ fn resolve_projected_links(value: Value, source_path: &str, lookup: &dyn NoteLoo
     }
 }
 
-/// `value` with each link whose target is relative (`./`, `../`) pointing
-/// at the note it resolves to from `source_path`; other links stay as
-/// written.
-fn absolutize_relative_links(value: Value, source_path: &str, lookup: &dyn NoteLookup) -> Value {
-    match value {
-        Value::String(text) => {
-            let relative = crate::expression::functions::parse_wikilink(&text)
-                .is_some_and(|link| link.path.starts_with("./") || link.path.starts_with("../"));
-            if relative {
-                Value::String(resolve_link_text(&text, source_path, lookup).unwrap_or(text))
-            } else {
-                Value::String(text)
-            }
-        }
-        Value::Array(items) => Value::Array(
-            items
-                .into_iter()
-                .map(|item| absolutize_relative_links(item, source_path, lookup))
-                .collect(),
-        ),
-        Value::Object(object) => Value::Object(
-            object
-                .into_iter()
-                .map(|(key, item)| (key, absolutize_relative_links(item, source_path, lookup)))
-                .collect(),
-        ),
-        other => other,
-    }
-}
-
 fn resolve_link_text(text: &str, source_path: &str, lookup: &dyn NoteLookup) -> Option<String> {
     let link = crate::expression::functions::parse_wikilink(text)?;
     if link.path.is_empty() {
         return None;
     }
-    let note = lookup.resolve(source_path, &link.path)?;
-    let target = if note.file_ext == "md" {
-        note.document_path
-            .strip_suffix(".md")
-            .unwrap_or(&note.document_path)
-    } else {
-        note.document_path.as_str()
-    };
+    let path = lookup.resolve_path(source_path, &link.path)?;
+    let target = path.strip_suffix(".md").unwrap_or(path);
     Some(crate::expression::functions::render_wikilink(&link, target))
 }
 
@@ -2109,6 +2095,148 @@ LIMIT 1"#,
             "00-09 Management & Meta/obsidian-plugins"
         );
         assert_eq!(grouped.rows[0]["n"], serde_json::json!(2));
+
+        // A link in text mentions the note it names.
+        let mentions = evaluate_dql(
+            &paths,
+            "LIST FROM \"Notes\" WHERE contains(notes, this.file.link)",
+            Some(here),
+        )
+        .expect("DQL should evaluate");
+        assert_eq!(mentions.result_count, 1, "{:?}", mentions.rows);
+    }
+
+    /// Links resolve from the note that wrote them: the row's own fields from
+    /// the row, `this` and links written in the query from the query's note,
+    /// a linked note's fields from that note, a group's rows from theirs.
+    /// From `Hub/hub.md`, `[[x]]` names `Hub/x`; from `Other/`, `Other/x`.
+    #[test]
+    fn links_resolve_from_the_note_that_wrote_them() {
+        let temp_dir = tempdir().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        copy_fixture_vault("dataview-links", &vault_root);
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+        let query = |source: &str| {
+            evaluate_dql(&paths, source, Some("Hub/hub.md")).expect("DQL should evaluate")
+        };
+        let files = |where_clause: &str| -> Vec<String> {
+            query(&format!(
+                "LIST FROM \"Hub\" OR \"Other\" OR \"Deep\" WHERE {where_clause} SORT file.path"
+            ))
+            .rows
+            .iter()
+            .map(|row| row["File"].as_str().unwrap().to_string())
+            .collect()
+        };
+
+        let names_hub_x = ["[[Deep/A/target]]", "[[Hub/hub]]", "[[Other/row-hubx]]"];
+        assert_eq!(files("topic = this.topic"), names_hub_x);
+        assert_eq!(files("topic = [[x]]"), names_hub_x);
+        assert_eq!(files("contains(list(this.topic), topic)"), names_hub_x);
+        assert_eq!(
+            files("contains(this.file.outlinks, file.link)"),
+            ["[[Deep/A/target]]", "[[Hub/x]]"]
+        );
+        assert_eq!(files("rel = this.rel"), ["[[Deep/A/sib]]", "[[Hub/hub]]"]);
+        assert_eq!(
+            files("contains(file.outlinks, this.rel)"),
+            ["[[Deep/A/sib]]", "[[Hub/hub]]"]
+        );
+        // `[[row-otherx]].topic` is `[[x]]` written in `Other/`.
+        assert_eq!(
+            files("topic = [[row-otherx]].topic"),
+            ["[[Other/row-otherx]]"]
+        );
+
+        // A group's rows keep the notes their links name; the merged group is
+        // labelled with the note, not one row's display text.
+        let grouped = query(
+            "TABLE rows.file.name AS names FROM \"Hub\" OR \"Other\" OR \"Deep\" \
+             WHERE topic GROUP BY topic",
+        );
+        let groups = grouped
+            .rows
+            .iter()
+            .map(|row| (row["topic"].clone(), row["names"].clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            groups,
+            [
+                (
+                    serde_json::json!("[[Hub/x]]"),
+                    serde_json::json!(["target", "hub", "row-hubx"])
+                ),
+                (
+                    serde_json::json!("[[Other/x]]"),
+                    serde_json::json!(["row-otherx"])
+                ),
+            ]
+        );
+        let kept = query(
+            "LIST rows.file.name FROM \"Other\" WHERE topic GROUP BY \"g\" \
+             WHERE contains(rows.topic, [[Other/x]])",
+        );
+        assert_eq!(kept.result_count, 1, "{:?}", kept.rows);
+    }
+
+    /// Resolving the links a `WHERE` compares looks at candidate notes only,
+    /// not at every note per link: on a few thousand notes, comparing each
+    /// row's outlinks with `this.file.link` stays within a small multiple of
+    /// matching them as text (it was about 80 times slower with a scan).
+    #[test]
+    fn link_comparisons_in_where_scale_with_the_links_not_the_vault() {
+        use std::fmt::Write as _;
+        const NOTES: usize = 2_000;
+        let temp_dir = tempdir().expect("temp dir should be created");
+        let root = temp_dir.path();
+        fs::create_dir_all(root.join(".vulcan")).unwrap();
+        fs::create_dir_all(root.join("hub")).unwrap();
+        fs::write(root.join("hub/hub.md"), "# Hub\n").unwrap();
+        // Basenames repeat in every folder, so links resolve to the nearest
+        // note of that name rather than through a unique lookup key.
+        for index in 0..NOTES {
+            let folder = root.join(format!("f{}", index / 20));
+            fs::create_dir_all(&folder).unwrap();
+            let mut body = String::new();
+            for step in 1..=8 {
+                let _ = write!(body, "[[n{}|link {step}]] ", (index + step * 3) % 20);
+            }
+            if index % 10 == 0 {
+                body.push_str("[[hub]]");
+            }
+            fs::write(folder.join(format!("n{}.md", index % 20)), body).unwrap();
+        }
+        let paths = VaultPaths::new(root);
+        scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+        let guard = crate::permissions::ProfilePermissionGuard::new(
+            &paths,
+            crate::permissions::resolve_permission_profile(&paths, None).unwrap(),
+        );
+        // Both note lookups: the indexed one queries use under a profile,
+        // and the eager note map.
+        for indexed in [true, false] {
+            let timed = |source: &str| {
+                let started = std::time::Instant::now();
+                let result = if indexed {
+                    evaluate_dql_with_guard(&paths, source, Some("hub/hub.md"), &guard)
+                } else {
+                    evaluate_dql(&paths, source, Some("hub/hub.md"))
+                }
+                .expect("DQL should evaluate");
+                (result.result_count, started.elapsed())
+            };
+            let (text_count, text_time) = timed("LIST WHERE contains(file.outlinks, \"hub\")");
+            let (link_count, link_time) =
+                timed("LIST WHERE contains(file.outlinks, this.file.link)");
+            assert_eq!(text_count, NOTES / 10);
+            assert_eq!(link_count, NOTES / 10);
+            assert!(
+                link_time <= text_time * 4 + std::time::Duration::from_secs(1),
+                "indexed lookup {indexed}: link comparison took {link_time:?}, \
+                 text matching {text_time:?}"
+            );
+        }
     }
 
     fn meta_path(value: &Value) -> String {

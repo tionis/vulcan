@@ -785,6 +785,14 @@ impl NoteLookup for RowOverlay<'_, '_> {
     fn resolve(&self, source_path: &str, target: &str) -> Option<&NoteRecord> {
         self.note_at(self.universe.resolve_path(source_path, target)?)
     }
+
+    fn indexes_identities(&self) -> bool {
+        true
+    }
+
+    fn resolve_path(&self, source_path: &str, target: &str) -> Option<&str> {
+        self.universe.resolve_path(source_path, target)
+    }
 }
 
 // ── View-spec public structs ────────────────────────────────────────────────
