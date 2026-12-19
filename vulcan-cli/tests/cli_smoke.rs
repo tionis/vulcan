@@ -45185,6 +45185,26 @@ fn hub_cli_posts_reads_threads_and_acts_as_a_declared_human() {
         json(&["hub", "asks", "show", &id])["ask"]["state"],
         "answered"
     );
+    // The asker's settled asks are unread: the grouped view names them,
+    // since its mark-read clears them, and the plain inbox lists them.
+    let human = |arguments: &[&str]| -> String {
+        let output = Command::cargo_bin("vulcan")
+            .unwrap()
+            .env("VULCAN_DEVICE_NAME", "testbox")
+            .args(["--root", root.to_str().unwrap()])
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let grouped = human(&["hub", "inbox", "--by-thread"]);
+    assert!(grouped.contains("settled ask"), "{grouped}");
+    let listed = human(&["hub", "inbox"]);
+    assert!(
+        listed.contains("ask decision \"Which migration first?\""),
+        "{listed}"
+    );
 }
 
 #[test]

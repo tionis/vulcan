@@ -72,6 +72,33 @@ pub struct InboxThreads {
     pub unread_items: u64,
 }
 
+impl InboxThreads {
+    /// Whether nothing at all is unread: no post, change or settled ask.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.unread_items == 0 && self.threads.is_empty()
+    }
+
+    /// The listed items that are not threads, for surfaces that show only
+    /// threads but whose mark-read (`read_through`) clears these too:
+    /// "plus 2 vault changes and 1 settled ask". `None` when there are none.
+    #[must_use]
+    pub fn others_line(&self) -> Option<String> {
+        let plural = |count: usize, one: &str, many: &str| {
+            format!("{count} {}", if count == 1 { one } else { many })
+        };
+        let parts: Vec<String> = [
+            (self.events.len(), "vault change", "vault changes"),
+            (self.asks.len(), "settled ask", "settled asks"),
+        ]
+        .into_iter()
+        .filter(|(count, _, _)| *count > 0)
+        .map(|(count, one, many)| plural(count, one, many))
+        .collect();
+        (!parts.is_empty()).then(|| format!("plus {}", parts.join(" and ")))
+    }
+}
+
 /// The newest posts of one thread.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadTail {

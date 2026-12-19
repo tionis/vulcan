@@ -132,10 +132,11 @@ fn run_view(
 }
 
 fn print_inbox_threads(threads: &vulcan_app::hub::InboxThreads) {
-    if threads.threads.is_empty() {
+    if threads.is_empty() {
         println!("Nothing unread.");
         return;
     }
+    println!("{} unread", threads.unread_items);
     for entry in &threads.threads {
         let place = entry.thread.topic.as_deref().map_or_else(
             || entry.thread.started_for.clone(),
@@ -154,6 +155,10 @@ fn print_inbox_threads(threads: &vulcan_app::hub::InboxThreads) {
         .saturating_sub(threads.threads.len() as u64);
     if unlisted > 0 {
         println!("{unlisted} more threads with unread messages.");
+    }
+    // Marking read clears these too, so they are named.
+    if let Some(others) = threads.others_line() {
+        println!("{others} (`vulcan hub inbox` without `--by-thread` lists them).");
     }
     println!(
         "Mark these read: vulcan hub inbox --mark-read-through {}",
@@ -738,9 +743,23 @@ fn print_body(body: &str) {
 }
 
 fn print_inbox(page: &InboxPage) {
-    if page.items.is_empty() && page.events.is_empty() {
+    if page.items.is_empty() && page.events.is_empty() && page.asks.is_empty() {
         println!("Nothing unread.");
         return;
+    }
+    for ask in &page.asks {
+        println!(
+            "#{} ask {} \"{}\" ({}): {}{}",
+            ask.state_position,
+            ask.kind.as_str(),
+            ask.title,
+            ask.thread,
+            ask.state,
+            ask.answer
+                .as_ref()
+                .and_then(|answer| answer.choice.as_deref().or(answer.text.as_deref()))
+                .map_or_else(String::new, |answer| format!(": {}", first_line(answer)))
+        );
     }
     for event in &page.events {
         println!(

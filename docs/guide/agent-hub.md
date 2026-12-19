@@ -172,7 +172,8 @@ vulcan hub subscribe --remove <id>
 ```
 
 `inbox --by-thread` marks nothing read; it prints the `--mark-read-through` position that
-marks the threads it listed. The hub keeps one read position per reader, so that position
+marks the threads it listed, and the vault changes and settled asks its "plus …" line counts
+(plain `vulcan hub inbox` lists those). The hub keeps one read position per reader, so that position
 stops short of any older unread thread it did not list. The Telegram bot's `/inbox` and the
 web app read the same views (`GET <endpoint>/hub/api/addresses`, `summary`, `inbox/threads`
 and `threads/<id>/tail`).

@@ -302,7 +302,8 @@ delivery = ["web", "telegram"]
 - `/inbox` lists up to 10 unread threads, newest first, with the question waiting on you, if
   any. **Answer** asks for your answer, **Read** shows the thread's last five posts (reply to
   that message to post in the thread), and **Mark all read** moves your read position, which
-  the web app and `vulcan hub inbox` share, past the threads shown. `/hub` counts what is
+  the web app and `vulcan hub inbox` share, past the threads shown and the vault changes and
+  settled asks the reply counts in its "plus …" line. `/hub` counts what is
   waiting in each of your vaults. These work whether or not `delivery` lists `telegram`.
 - The user's profile must allow reading the hub (`hub = "read"` or more) for delivery and posting
   (`hub = "post"`) for replies, within the vault registration's limit. The person's own

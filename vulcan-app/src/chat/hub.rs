@@ -165,10 +165,10 @@ pub fn posted_reply(
 /// answer a waiting question, and to mark them all read.
 #[must_use]
 pub fn inbox_reply(vault: &str, threads: &InboxThreads) -> ChatReply {
-    if threads.threads.is_empty() {
+    if threads.is_empty() {
         return ChatReply::text(format!("Nothing unread in the hub of {vault}."));
     }
-    let mut text = format!("Unread in the hub of {vault} ({}):", threads.unread);
+    let mut text = format!("Unread in the hub of {vault} ({}):", threads.unread_items);
     let mut buttons = Vec::new();
     for (index, entry) in threads.threads.iter().enumerate() {
         let number = index + 1;
@@ -206,6 +206,10 @@ pub fn inbox_reply(vault: &str, threads: &InboxThreads) -> ChatReply {
         .saturating_sub(threads.threads.len() as u64);
     if unlisted > 0 {
         let _ = write!(text, "\n\n{unlisted} older threads are not shown.");
+    }
+    // "Mark all read" clears these too, so they are named.
+    if let Some(others) = threads.others_line() {
+        let _ = write!(text, "\n\n{others}, shown in the web app's inbox.");
     }
     if threads.read_through > threads.position {
         buttons.push(ChatButton {
@@ -361,6 +365,38 @@ mod tests {
         let request = post_request("@dispatcher", "one line").unwrap();
         assert_eq!((request.title, request.body.as_str()), (None, "one line"));
         assert!(post_request("@dispatcher", "  ").is_none());
+    }
+
+    #[test]
+    fn an_inbox_of_changes_only_is_not_empty_and_names_them() {
+        // Only a change is unread: not "nothing", and "Mark all read",
+        // which clears it, names it.
+        let others = InboxThreads {
+            threads: Vec::new(),
+            position: 3,
+            read_through: 12,
+            unread: 0,
+            total_threads: 0,
+            events: vec![serde_json::from_value(serde_json::json!({
+                "position": 12, "id": "e1", "type": "wiki.changed", "subscription": "s1",
+                "time": "2026-12-19T09:00:00Z",
+                "changes": [{"path": "A.md", "change": "modified"}]
+            }))
+            .unwrap()],
+            asks: Vec::new(),
+            unread_items: 1,
+        };
+        let reply = inbox_reply("grimoire", &others);
+        assert!(reply.text.contains("(1)"), "{}", reply.text);
+        assert!(
+            reply.text.contains("plus 1 vault change,"),
+            "{}",
+            reply.text
+        );
+        assert_eq!(
+            reply.buttons.last().map(|b| b.action.clone()),
+            Some(ChatAction::HubMarkRead { through: 12 })
+        );
     }
 
     #[test]
