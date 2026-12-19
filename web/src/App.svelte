@@ -355,7 +355,12 @@
         {#if vault.error}
           <p class="error">{vault.error}</p>
         {:else if tree}
-          <Explorer {tree} vault={vaultId} site={site.name} current={shown} />
+          <!-- The tree and the site it belongs to come from the vault store, which changes
+               both at once. The site in the address changes first: a mounted explorer
+               reading it would run for the new site against a tree already cleared. -->
+          {#key `${vaultId}/${vault.site.name}`}
+            <Explorer {tree} vault={vaultId} site={vault.site.name} current={shown} />
+          {/key}
         {:else}
           <p class="muted">{t("app.loading")}</p>
         {/if}
