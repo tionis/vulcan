@@ -334,3 +334,69 @@ fn thread_reads_are_rate_limited_per_reader() {
         .mark_thread_read(&web(), &started.thread.id, None, next_hour)
         .is_ok());
 }
+
+#[test]
+fn the_inbox_lists_and_clears_what_the_unread_count_counts() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let agent_a = agent("01A", "agent@host", &HubPermissionConfig::everything());
+    hub.subscribe(&web(), &subscribe(|r| r.paths = vec!["**".into()]), now())
+        .unwrap();
+    let started = hub.post(&agent_a, &post("@owner", "Hi"), now()).unwrap();
+    hub.record_wiki_changes(
+        &[WikiChange {
+            path: "A.md".to_string(),
+            change: ChangeKind::Modified,
+            from: None,
+        }],
+        None,
+        now(),
+    )
+    .unwrap();
+    // The reproduction: the only unread thread is opened, a change is left.
+    hub.mark_thread_read(&web(), &started.thread.id, None, now())
+        .unwrap();
+    let listed = hub.inbox_threads(&web(), 10, now()).unwrap();
+    assert!(listed.threads.is_empty());
+    assert_eq!(listed.events.len(), 1, "{listed:?}");
+    assert_eq!(listed.unread_items, hub.unread(&web(), now()).unwrap());
+    assert_eq!(listed.unread_items, 1);
+    assert_eq!(listed.read_through, listed.events[0].position);
+    hub.inbox(&web(), Some(listed.read_through), 1, now())
+        .unwrap();
+    assert_eq!(hub.unread(&web(), now()).unwrap(), 0);
+
+    // An asker's settled ask is listed and cleared the same way.
+    let asked = hub
+        .ask(
+            &agent_a,
+            &AskRequest {
+                to: Some("human:eric".parse().unwrap()),
+                kind: Some(AskType::Decision),
+                title: "Ship?".to_string(),
+                choices: vec!["Ship".to_string(), "Wait".to_string()],
+                ..AskRequest::default()
+            },
+            now(),
+        )
+        .unwrap();
+    hub.inbox(&agent_a, Some(asked.ask.position), 10, seconds(1))
+        .unwrap();
+    hub.answer_ask(
+        &web(),
+        &asked.ask.id,
+        &AnswerInput {
+            choice: Some("Ship".to_string()),
+            text: None,
+        },
+        seconds(1),
+    )
+    .unwrap();
+    let later = seconds(30);
+    let listed = hub.inbox_threads(&agent_a, 10, later).unwrap();
+    assert_eq!(listed.unread_items, hub.unread(&agent_a, later).unwrap());
+    assert_eq!(listed.asks.len(), 1, "{listed:?}");
+    hub.inbox(&agent_a, Some(listed.read_through), 1, later)
+        .unwrap();
+    assert_eq!(hub.unread(&agent_a, later).unwrap(), 0);
+}

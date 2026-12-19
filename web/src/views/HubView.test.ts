@@ -115,19 +115,45 @@ describe("HubView", () => {
 
   it("lists the inbox again when the unread count drops elsewhere", async () => {
     const calls = stubHub({
-      "inbox/threads": { threads: [], position: 0, read_through: 0, unread: 0, total_threads: 0 },
-      inbox: { items: [], events: [], position: 0, next_position: 0, has_more: false, unread: 0 },
+      "inbox/threads": { threads: [], position: 0, read_through: 0, unread: 0, total_threads: 0, unread_items: 2 },
     });
-    vault.unread = 3;
+    vault.unread = 2;
     mounted = mount(HubView, { target: document.body, props: { vaultId: "v", section: "inbox", id: null } });
     await settle();
     const listed = () => calls.filter((call) => call.startsWith("inbox/threads?")).length;
     expect(listed()).toBe(1);
-    vault.unread = 2;
+    vault.unread = 1;
     await settle();
     expect(listed()).toBe(2);
     vault.unread = 4;
     await settle();
     expect(listed()).toBe(2);
+  });
+
+  it("shows one count and a way to clear a change left after the threads were read", async () => {
+    const calls = stubHub({
+      "inbox/threads": {
+        threads: [],
+        position: 3,
+        read_through: 9,
+        unread: 0,
+        total_threads: 0,
+        unread_items: 1,
+        events: [{ position: 9, kind: "changes", time: "2026-12-19T09:00:00Z", changes: [{ path: "A.md", change: "modified" }] }],
+      },
+      inbox: { items: [], position: 9, next_position: 9, has_more: false, unread: 0 },
+    });
+    vault.unread = 25;
+    mounted = mount(HubView, { target: document.body, props: { vaultId: "v", section: "inbox", id: null } });
+    await settle();
+    const tabs = [...document.body.querySelectorAll("nav.tabs a")].map((tab) => tab.textContent);
+    expect(tabs).toContain("Inbox (1)");
+    expect(document.body.textContent).toContain("1 unread");
+    expect(document.body.textContent).toContain("A.md");
+    const button = [...document.body.querySelectorAll("button")].find((each) => each.textContent === "Mark these read");
+    expect(button).toBeDefined();
+    button?.click();
+    await settle();
+    expect(calls.some((call) => call.startsWith("inbox?") && call.includes("mark_read_through=9"))).toBe(true);
   });
 });

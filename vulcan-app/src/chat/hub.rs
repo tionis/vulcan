@@ -409,6 +409,9 @@ mod tests {
             read_through: 9,
             unread: 1,
             total_threads: 2,
+            events: Vec::new(),
+            asks: Vec::new(),
+            unread_items: 1,
         };
         let reply = inbox_reply("grimoire", &threads);
         assert!(

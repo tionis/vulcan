@@ -3,8 +3,10 @@
   import PostBody from "../components/PostBody.svelte";
   import PostCard from "../components/PostCard.svelte";
   import {
+    askBadge,
     choosable,
     hub,
+    settledLine,
     newestShown,
     sortNeedsMe,
     type Ask,
@@ -73,7 +75,6 @@
   // What the shown section loaded.
   let error = $state<string | null>(null);
   let inbox = $state<InboxThreads | null>(null);
-  let events = $state<InboxEvent[]>([]);
   let questions = $state<{ thread: Thread; post: Post }[] | null>(null);
   let threadState = $state("open");
   let threads = $state<Thread[] | null>(null);
@@ -120,10 +121,9 @@
         case "inbox":
           // A thread just opened is read before the inbox is listed without it.
           await marking;
-          [inbox, events] = await Promise.all([
-            hub.inboxThreads(vaultId),
-            hub.inboxEvents(vaultId),
-          ]);
+          inbox = await hub.inboxThreads(vaultId);
+          // The badge and the Inbox tab show the count this list clears.
+          vault.unread = inbox.unread_items;
           break;
         case "questions": {
           const open = await hub.threads(vaultId, "open");
@@ -473,8 +473,8 @@
     <p class="muted">Loading…</p>
   {:else}
     <p class="muted">
-      {inbox.unread} unread
-      {#if inbox.threads.length > 0}
+      {inbox.unread_items} unread
+      {#if inbox.threads.length + (inbox.events?.length ?? 0) + (inbox.asks?.length ?? 0) > 0}
         · <button type="button" onclick={markRead}>Mark these read</button>
       {/if}
     </p>
@@ -491,12 +491,19 @@
         {/if}
       </div>
     {:else}
-      <p class="muted">Nothing new.</p>
+      {#if !inbox.events?.length && !inbox.asks?.length}<p class="muted">Nothing new.</p>{/if}
     {/each}
     {#if inbox.total_threads > inbox.threads.length}
       <p class="muted">{inbox.total_threads - inbox.threads.length} older threads are not shown.</p>
     {/if}
-    {#each events as event (event.position)}
+    {#each inbox.asks ?? [] as ask (ask.id)}
+      <div class="thread-row">
+        <strong>{askBadge(ask.type)}</strong>
+        <a href={link("t", ask.thread)}>{ask.title}</a>
+        <span class="muted">{settledLine(ask)}</span>
+      </div>
+    {/each}
+    {#each inbox.events ?? [] as event (event.position)}
       <div class="thread-row">
         <strong>Vault changes</strong> <span class="muted">{when(event.time)}</span>
         <ul>

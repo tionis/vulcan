@@ -274,6 +274,9 @@ The read position is a stream sequence:
   which only moves forward, and the caller's unread count.
 - Thread positions apply to `inbox`, `inbox/threads` and the unread count, never to the feed
   (§11): a thread read on the web is still delivered to the person's other transports.
+  They cover posts only: a thread's settled asks and subscribed changes stay unread until the
+  stream position passes them (the web's **Mark these read**, through `inbox_threads`'
+  `read_through`).
 - After a thread mark the reader's stream position moves up to just below the oldest unread item
   left (post, subscribed change or settled ask), so thread positions do not pile up; the index
   forgets a thread position once the stream position passes it, and drops it with the grant (a
@@ -294,9 +297,11 @@ they agree about what is waiting (`vulcan-app/src/hub/views.rs`; `docs/specs/cha
   its roles and topics.
 - `inbox_threads`: the unread inbox grouped by thread, newest activity first (default 10):
   the thread, its unread count, the newest unread post's sender and position, and the newest
-  unread question the caller has not posted after. `read_through` marks every listed post
-  read but never passes an unread post of an unlisted thread, since there is one position per
-  reader. `GET hub/api/inbox/threads?limit=`.
+  unread question the caller has not posted after; the unread subscribed changes (`events`) and
+  settled asks (`asks`), oldest first, `limit` of each; `unread_items`, every unread item (the
+  unread count); and `read_through`, which marks every listed post, change and settled ask read
+  but never passes an unlisted unread item nor enters an answer's retract window, since there is
+  one stream position per reader. `GET hub/api/inbox/threads?limit=`.
 - `thread_tail`: a thread's newest posts (default 5), oldest first, with the count before
   them. `GET hub/api/threads/<id>/tail?limit=`.
 - `summary`: unread count, threads ending in a question waiting on the caller, and the

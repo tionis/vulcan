@@ -51,13 +51,25 @@ pub struct InboxThreads {
     pub threads: Vec<InboxThread>,
     /// The caller's read position.
     pub position: u64,
-    /// Pass as `mark_read_through` to mark every listed post read; it never
-    /// passes an unlisted unread post.
+    /// Pass as `mark_read_through` to mark every listed post, change and
+    /// settled ask read; it never passes an unlisted unread item.
     pub read_through: u64,
     /// Unread posts in all threads, listed or not.
     pub unread: u64,
     /// Threads with unread posts, listed or not.
     pub total_threads: u64,
+    /// Unread changes the caller's path subscriptions matched, oldest
+    /// first, at most `limit`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<super::InboxEvent>,
+    /// The caller's settled asks not yet read, oldest first, at most
+    /// `limit`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asks: Vec<super::AskView>,
+    /// Every unread item: posts, changes and settled asks, the count the
+    /// unread badge shows.
+    #[serde(default)]
+    pub unread_items: u64,
 }
 
 /// The newest posts of one thread.
@@ -142,34 +154,45 @@ impl Hub {
         let total_threads = groups.len() as u64;
         let limit = limit.clamp(1, MAX_PAGE);
         let listed: Vec<_> = groups.into_iter().take(limit).collect();
-        // Mark-read must not pass an unread post of an unlisted thread: read
-        // through just before the oldest unread post not listed.
-        let read_through = if total_threads > listed.len() as u64 {
+        // Mark-read must not pass an unread post of an unlisted thread.
+        let first_unlisted_post = if total_threads > listed.len() as u64 {
             let listed_ids: Vec<&str> = listed.iter().map(|group| group.0.as_str()).collect();
-            let mut values = values.clone();
-            let marks = vec!["?"; listed_ids.len()].join(", ");
-            values.extend(
-                listed_ids
-                    .iter()
-                    .map(|id| SqlValue::Text((*id).to_string())),
-            );
-            let first_unlisted: Option<u64> = connection
-                .query_row(
-                    &format!(
-                        "SELECT MIN(p.seq) FROM posts p JOIN threads t ON t.id = p.thread
-                         WHERE {filter} AND p.thread NOT IN ({marks})"
-                    ),
-                    params_from_iter(values.iter()),
-                    |row| row.get(0),
-                )
-                .map_err(sql)?;
-            let newest_listed = listed.iter().map(|group| group.2).max().unwrap_or(position);
-            first_unlisted.map_or(newest_listed, |first| {
-                newest_listed.min(first.saturating_sub(1)).max(position)
-            })
+            first_post_outside(&connection, &filter, &values, &listed_ids)?
         } else {
-            listed.iter().map(|group| group.2).max().unwrap_or(position)
+            None
         };
+        // Subscribed changes and settled asks, oldest first, `limit` of each.
+        let mut events = Self::inbox_events(&connection, caller, position, None)?;
+        let mut asks = self.settled_asks(&connection, caller, position, now)?;
+        asks.retain(|ask| hold.is_none_or(|hold| super::ask_position(ask) < hold));
+        asks.sort_by_key(super::ask_position);
+        let unread_items = unread + events.len() as u64 + asks.len() as u64;
+        let first_unlisted_event = events.get(limit).map(|event| event.position);
+        let first_unlisted_ask = asks.get(limit).map(super::ask_position);
+        events.truncate(limit);
+        asks.truncate(limit);
+        // Read through the newest item listed, never past one not listed
+        // nor into an answer's retract window.
+        let newest = listed
+            .iter()
+            .map(|group| group.2)
+            .chain(events.iter().map(|event| event.position))
+            .chain(asks.iter().map(super::ask_position))
+            .max()
+            .unwrap_or(position);
+        let mut read_through = [
+            first_unlisted_post,
+            first_unlisted_event,
+            first_unlisted_ask,
+        ]
+        .into_iter()
+        .flatten()
+        .map(|first| first.saturating_sub(1))
+        .fold(newest, u64::min);
+        if let Some(hold) = hold {
+            read_through = read_through.min(hold.saturating_sub(1));
+        }
+        let read_through = read_through.max(position);
         let mut threads = Vec::with_capacity(listed.len());
         for (thread_id, count, last_seq, question_seq) in listed {
             let thread = self.shown_thread(&connection, caller, &thread_id, now)?;
@@ -198,6 +221,9 @@ impl Hub {
             read_through,
             unread,
             total_threads,
+            events,
+            asks,
+            unread_items,
         })
     }
 
@@ -318,4 +344,27 @@ fn answered_since(
     }
     .map_err(sql)?;
     Ok(count > 0)
+}
+
+/// The oldest post matching `filter` (with `values`) outside the threads
+/// `listed`.
+fn first_post_outside(
+    connection: &rusqlite::Connection,
+    filter: &str,
+    values: &[SqlValue],
+    listed: &[&str],
+) -> Result<Option<u64>, HubError> {
+    let mut values = values.to_vec();
+    let marks = vec!["?"; listed.len()].join(", ");
+    values.extend(listed.iter().map(|id| SqlValue::Text((*id).to_string())));
+    connection
+        .query_row(
+            &format!(
+                "SELECT MIN(p.seq) FROM posts p JOIN threads t ON t.id = p.thread
+                 WHERE {filter} AND p.thread NOT IN ({marks})"
+            ),
+            params_from_iter(values.iter()),
+            |row| row.get(0),
+        )
+        .map_err(sql)
 }

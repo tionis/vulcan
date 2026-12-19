@@ -149,9 +149,17 @@ export interface InboxThread {
 export interface InboxThreads {
   threads: InboxThread[];
   position: number;
+  /** Marks every listed post, change and settled ask read, nothing unlisted. */
   read_through: number;
+  /** Unread posts. */
   unread: number;
   total_threads: number;
+  /** Unread changes the person's path subscriptions matched. */
+  events?: InboxEvent[];
+  /** Their settled asks not yet read. */
+  asks?: Ask[];
+  /** Every unread item: what the Hub badge counts. */
+  unread_items: number;
 }
 
 export interface InboxEvent {
@@ -276,11 +284,6 @@ export const hub = {
   addresses: (vault: string) => call<Address[]>(vault, "addresses"),
   inboxThreads: (vault: string, limit = 50) =>
     call<InboxThreads>(vault, "inbox/threads", { limit: String(limit) }),
-  /** Unread vault changes the person's path subscriptions matched. */
-  inboxEvents: (vault: string) =>
-    call<{ events?: InboxEvent[]; unread: number }>(vault, "inbox", { limit: "100" }).then(
-      (page) => page.events ?? [],
-    ),
   markRead: (vault: string, through: number) =>
     call<{ unread: number }>(vault, "inbox", { mark_read_through: String(through), limit: "1" }),
   /** Marks a thread's posts read for the reader, leaving other threads unread. */
