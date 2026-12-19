@@ -1986,6 +1986,7 @@ fn permission_cards_show_their_scope_snooze_and_list_with_asks() {
         access: vulcan_core::HubGrant::from_config(&vulcan_core::HubPermissionConfig::everything()),
         read_paths: None,
         read_profiles: Vec::new(),
+        read_hooked: false,
     };
     let (stop, handle) = start(&fixture);
     fake.wait_for("getUpdates", 2);
@@ -2473,6 +2474,7 @@ fn people_post_read_and_answer_the_hub_with_commands_buttons_and_prompts() {
         access: vulcan_core::HubGrant::from_config(&vulcan_core::HubPermissionConfig::post_all()),
         read_paths: None,
         read_profiles: Vec::new(),
+        read_hooked: false,
     };
     let asked = hub()
         .post(

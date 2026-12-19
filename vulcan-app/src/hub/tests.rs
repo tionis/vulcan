@@ -86,6 +86,7 @@ fn agent(key: &str, name: &str, permission: &HubPermissionConfig) -> HubCaller {
         access: HubGrant::from_config(permission),
         read_paths: None,
         read_profiles: Vec::new(),
+        read_hooked: false,
     }
 }
 

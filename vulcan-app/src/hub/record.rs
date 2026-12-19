@@ -510,6 +510,10 @@ pub struct WebhookCaller {
     pub access: vulcan_core::HubGrant,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_paths: Option<vulcan_core::PathPermission>,
+    /// A profile bounding the registering caller has a policy hook, which
+    /// the doorbell cannot run: it reads task notes as unreadable.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub policy_hook: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

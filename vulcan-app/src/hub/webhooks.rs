@@ -126,6 +126,11 @@ impl Hub {
                 session: caller.session.clone(),
                 access: caller.access.clone(),
                 read_paths: caller.read_paths.clone(),
+                policy_hook: caller.read_hooked
+                    || caller
+                        .read_profiles
+                        .iter()
+                        .any(|(_, profile)| profile.policy_hook.is_some()),
             },
             url: url.to_string(),
             secret: secret.to_string(),
@@ -240,6 +245,7 @@ impl Hub {
                     access: webhook.caller.access,
                     read_paths: webhook.caller.read_paths,
                     read_profiles: Vec::new(),
+                    read_hooked: webhook.caller.policy_hook,
                 },
                 id: webhook.id,
                 owner: webhook.owner,

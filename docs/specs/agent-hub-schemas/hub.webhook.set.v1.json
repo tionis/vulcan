@@ -44,6 +44,10 @@
         },
         "read_paths": {
           "type": "object"
+        },
+        "policy_hook": {
+          "type": "boolean",
+          "description": "A profile bounding the registering caller has a policy hook, which the doorbell cannot run, so it reads no task note. Absent means false."
         }
       }
     },

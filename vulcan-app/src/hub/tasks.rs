@@ -140,6 +140,9 @@ pub(crate) struct TaskReader<'a> {
     guards: Vec<ProfilePermissionGuard>,
     /// Path rules alone, for callers known only by them (webhook doorbells).
     fallback: Option<PathPermission>,
+    /// A policy hook bounds the caller that this reader cannot run: no
+    /// note counts as readable.
+    hooked: bool,
     /// Reads every note: may learn that a slug has no note.
     unrestricted: bool,
     id_property: String,
@@ -178,9 +181,10 @@ impl<'a> TaskReader<'a> {
         } else {
             None
         };
-        let unrestricted = guards
-            .iter()
-            .all(|guard| guard.grant().read.is_unrestricted() && !guard.has_policy_hook())
+        let unrestricted = !caller.read_hooked
+            && guards
+                .iter()
+                .all(|guard| guard.grant().read.is_unrestricted() && !guard.has_policy_hook())
             && fallback
                 .as_ref()
                 .is_none_or(PathPermission::is_unrestricted)
@@ -192,6 +196,7 @@ impl<'a> TaskReader<'a> {
             paths,
             guards,
             fallback,
+            hooked: caller.read_hooked,
             unrestricted,
             id_property: config.id_property,
             project_property: project_property.map(ToOwned::to_owned),
@@ -227,6 +232,9 @@ impl<'a> TaskReader<'a> {
     /// Whether the reader may read the note at `path`: every profile that
     /// bounds them admits it, tags and policy hooks included.
     pub(crate) fn may_read(&self, path: &str) -> bool {
+        if self.hooked {
+            return false;
+        }
         if let Some(fallback) = &self.fallback {
             if !fallback.is_unrestricted()
                 && (fallback.mentions_tags() || !fallback.is_allowed(path))

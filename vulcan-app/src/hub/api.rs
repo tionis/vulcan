@@ -881,6 +881,7 @@ mod tests {
             ),
             read_paths: None,
             read_profiles: Vec::new(),
+            read_hooked: false,
         };
         hub.register_webhook(
             &agent,

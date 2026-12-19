@@ -506,7 +506,9 @@ Decisions taken where the text left room, safest reading first:
   "hidden"}` ("a task note"), with no slug, also for a slug no note has, so the difference
   between hidden and missing tells a restricted reader nothing. A thread's list of referencing
   threads, `work` and Telegram's `Task:` line follow the same rule. A connection known only by its
-  read paths (a webhook caller) is refused whenever those mention tags.
+  read paths (a webhook caller) is refused whenever those mention tags, and reads no task note
+  when a profile of the caller who registered it has a policy hook (`policy_hook` on the
+  webhook record), since the doorbell cannot run the hook.
 - **Who may set one:** only a reader of the note. A caller may name a slug only when every note
   with it is one they may read; a slug no note has is accepted only from a reader of the whole
   vault. Both refusals read alike ("no task note you may read has the slug"), so they tell a

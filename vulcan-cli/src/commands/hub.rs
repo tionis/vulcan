@@ -696,6 +696,7 @@ pub(crate) fn caller(
             &selection.profile.read,
         )),
         read_profiles: vec![(selection.name.clone(), selection.profile.clone())],
+        read_hooked: false,
     })
 }
 

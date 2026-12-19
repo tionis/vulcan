@@ -104,6 +104,7 @@ fn agent(paths: &VaultPaths, key: &str, name: &str) -> HubCaller {
         access: vulcan_core::HubGrant::from_config(&vulcan_core::HubPermissionConfig::post_all()),
         read_paths: Some(vulcan_core::PathPermission::from_config(&profile.read)),
         read_profiles: vec![(name.to_string(), profile)],
+        read_hooked: false,
     }
 }
 
@@ -876,4 +877,38 @@ fn a_policy_hook_hides_task_references_too() {
         .task
         .unwrap();
     assert_eq!(shown.state, TaskRefState::Linked);
+}
+
+#[test]
+fn a_webhook_registered_under_a_policy_hook_reads_no_task_note() {
+    let (_temporary, paths) = vault();
+    let mut config = vulcan_core::load_vault_config(&paths).config.hub;
+    config.webhooks.allowed_hosts = vec!["*.sprites.app".to_string()];
+    let hub = Hub::open(&paths, &config).unwrap();
+    let owner = agent(&paths, "01OWNER", "everything");
+    let open = hub
+        .post(&owner, &start("open-task", "Open"), now())
+        .unwrap()
+        .thread;
+    let hooked = agent(&paths, "01HOOK", "hooked");
+    hub.register_webhook(
+        &hooked,
+        &super::super::webhooks::WebhookRequest {
+            url: "https://hub.sprites.app/bell".to_string(),
+            secret: "0123456789abcdef0123".to_string(),
+            ttl: None,
+        },
+        now(),
+    )
+    .unwrap();
+    let doorbell = hub
+        .active_webhooks(now())
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap()
+        .caller;
+    assert!(doorbell.read_hooked);
+    let seen = everything(&hub, &doorbell, &open.id, "open-task");
+    assert!(!seen.contains("Open task"), "{seen}");
 }

@@ -228,6 +228,10 @@ pub struct HubCaller {
     /// Each comes with its name, which policy hooks see as `profile`.
     /// Empty: `read_paths` alone decides.
     pub read_profiles: Vec<(String, vulcan_core::PermissionProfile)>,
+    /// A profile bounding the caller has a policy hook this caller cannot
+    /// run: a webhook doorbell keeps only the path rules of the caller who
+    /// registered it. Task notes then count as unreadable.
+    pub read_hooked: bool,
 }
 
 impl HubCaller {
@@ -316,6 +320,7 @@ impl HubCaller {
             },
             read_paths: None,
             read_profiles: Vec::new(),
+            read_hooked: false,
         }
     }
 

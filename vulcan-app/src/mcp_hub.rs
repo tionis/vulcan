@@ -308,6 +308,7 @@ pub fn hub_caller(
                 .unwrap_or_else(|| "mcp".to_string()),
             profile.clone(),
         )],
+        read_hooked: false,
     }
 }
 
