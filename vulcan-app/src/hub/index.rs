@@ -2,8 +2,8 @@
 //!
 //! It holds the stream identity and cursor, the ids of records already
 //! folded (so retried appends count once), threads, participants, posts,
-//! read positions and grant names. Deleting it is always safe: the next
-//! call replays the stream.
+//! read positions (in the stream and per thread) and grant names. Deleting
+//! it is always safe: the next call replays the stream.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -11,12 +11,13 @@ use std::time::Duration;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use super::record::{
-    HubEvent, HubRecord, PostData, Priority, Sender, SubscriptionData, WikiChange, WikiChangedData,
+    HubEvent, HubRecord, PositionData, PostData, Priority, Sender, SubscriptionData,
+    ThreadReadData, WikiChange, WikiChangedData,
 };
 use super::store::HubStreamStore;
 use super::HubError;
 
-pub(crate) const SCHEMA_VERSION: i64 = 13;
+pub(crate) const SCHEMA_VERSION: i64 = 14;
 const CATCH_UP_BATCH: usize = 500;
 /// A session's read position is forgotten after this long without a move.
 pub const SESSION_POSITION_RETENTION: jiff::SignedDuration =
@@ -87,6 +88,13 @@ CREATE TABLE IF NOT EXISTS positions (
     position INTEGER NOT NULL,
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS thread_positions (
+    reader TEXT NOT NULL,
+    thread TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (reader, thread)
+);
 CREATE TABLE IF NOT EXISTS grant_names (
     grant_key TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -152,6 +160,7 @@ const TABLES: &[&str] = &[
     "posts",
     "idempotency",
     "positions",
+    "thread_positions",
     "grant_names",
     "subscriptions",
     "subscription_terms",
@@ -463,7 +472,13 @@ fn prune_positions(connection: &Connection, now: jiff::Timestamp) -> Result<(), 
     connection
         .execute(
             "DELETE FROM positions WHERE reader LIKE 'session:%' AND updated_at < ?1",
-            [cutoff],
+            [&cutoff],
+        )
+        .map_err(sql)?;
+    connection
+        .execute(
+            "DELETE FROM thread_positions WHERE reader LIKE 'session:%' AND updated_at < ?1",
+            [&cutoff],
         )
         .map_err(sql)?;
     Ok(())
@@ -481,18 +496,8 @@ fn fold(transaction: &Transaction<'_>, sequence: u64, record: &HubRecord) -> Res
     }
     match record.event()? {
         Some(HubEvent::PostCreated(post)) => fold_post(transaction, sequence, record, &post),
-        Some(HubEvent::PositionSet(position)) => {
-            transaction
-                .execute(
-                    "INSERT INTO positions (reader, position, updated_at) VALUES (?1, ?2, ?3)
-                     ON CONFLICT (reader) DO UPDATE SET
-                        position = MAX(position, excluded.position),
-                        updated_at = excluded.updated_at",
-                    params![position.reader, position.position, record.time],
-                )
-                .map_err(sql)?;
-            Ok(())
-        }
+        Some(HubEvent::PositionSet(position)) => fold_position(transaction, record, &position),
+        Some(HubEvent::ThreadRead(read)) => fold_thread_read(transaction, record, &read),
         Some(HubEvent::GrantNamed(named)) => {
             transaction
                 .execute(
@@ -593,6 +598,50 @@ fn fold_subscription_removed(
     Ok(())
 }
 
+/// Moves a reader's stream position forward; thread positions it passes
+/// say nothing more.
+fn fold_position(
+    transaction: &Transaction<'_>,
+    record: &HubRecord,
+    position: &PositionData,
+) -> Result<(), HubError> {
+    transaction
+        .execute(
+            "INSERT INTO positions (reader, position, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (reader) DO UPDATE SET
+                position = MAX(position, excluded.position),
+                updated_at = excluded.updated_at",
+            params![position.reader, position.position, record.time],
+        )
+        .map_err(sql)?;
+    transaction
+        .execute(
+            "DELETE FROM thread_positions WHERE reader = ?1 AND position <= ?2",
+            params![position.reader, position.position],
+        )
+        .map_err(sql)?;
+    Ok(())
+}
+
+/// Moves a reader's position in one thread forward.
+fn fold_thread_read(
+    transaction: &Transaction<'_>,
+    record: &HubRecord,
+    read: &ThreadReadData,
+) -> Result<(), HubError> {
+    transaction
+        .execute(
+            "INSERT INTO thread_positions (reader, thread, position, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (reader, thread) DO UPDATE SET
+                position = MAX(position, excluded.position),
+                updated_at = excluded.updated_at",
+            params![read.reader, read.thread, read.position, record.time],
+        )
+        .map_err(sql)?;
+    Ok(())
+}
+
 /// Marks a grant revoked and drops its read positions.
 fn fold_grant_revoked(transaction: &Transaction<'_>, grant_key: &str) -> Result<(), HubError> {
     transaction
@@ -604,6 +653,15 @@ fn fold_grant_revoked(transaction: &Transaction<'_>, grant_key: &str) -> Result<
     transaction
         .execute(
             "DELETE FROM positions WHERE reader = ?1 OR reader LIKE ?2",
+            params![
+                format!("grant:{grant_key}"),
+                format!("session:%/{grant_key}")
+            ],
+        )
+        .map_err(sql)?;
+    transaction
+        .execute(
+            "DELETE FROM thread_positions WHERE reader = ?1 OR reader LIKE ?2",
             params![
                 format!("grant:{grant_key}"),
                 format!("session:%/{grant_key}")

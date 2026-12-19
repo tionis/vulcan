@@ -57,4 +57,28 @@ describe("HubView", () => {
     flushSync();
     expect([...document.body.querySelectorAll("nav.tabs a")].map((tab) => tab.textContent)).toContain("Inbox");
   });
+
+  it("marks a thread read when it is opened and updates the unread count", async () => {
+    const thread = {
+      id: "t1",
+      title: "Standup",
+      started_for: "@owner",
+      state: "open",
+      posts: 1,
+      participants: [],
+      created_at: "2026-12-19T09:00:00Z",
+      updated_at: "2026-12-19T09:00:00Z",
+      last_position: 7,
+    };
+    const calls = stubHub({
+      "threads/t1": { thread, posts: [] },
+      "threads/t1/read": { thread: "t1", position: 7, unread: 24 },
+    });
+    vault.unread = 25;
+    mounted = mount(HubView, { target: document.body, props: { vaultId: "v", section: "t", id: "t1" } });
+    await settle();
+    expect(calls.some((call) => call.startsWith("threads/t1/read?"))).toBe(true);
+    expect(vault.unread).toBe(24);
+    expect(document.body.querySelector("main h1, h1")?.textContent).toBe("Standup");
+  });
 });

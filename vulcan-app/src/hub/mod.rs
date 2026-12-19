@@ -17,6 +17,7 @@ pub mod index;
 pub mod markdown;
 #[cfg(feature = "web")]
 pub mod picomq;
+pub mod reads;
 pub mod record;
 pub mod reminders;
 pub mod remote;
@@ -50,6 +51,7 @@ pub use blobs::{BlobDescriptor, BlobStore, LocalBlobStore};
 pub use client::HubClient;
 pub use feed::{FeedEvent, FeedPage};
 pub use index::{HubIndex, IndexedPost, IndexedThread};
+pub use reads::ThreadRead;
 pub use record::{format_time, ChoiceAnswer, Priority, Sender};
 pub use record::{ChangeKind, WikiChange};
 pub use remote::RemoteHub;
@@ -2438,6 +2440,13 @@ impl Hub {
             conditions.push("p.seq < ?".to_string());
             values.push(SqlValue::Integer(i64::try_from(hold).unwrap_or(i64::MAX)));
         }
+        // Posts of a thread the caller read through them (`mark_thread_read`).
+        conditions.push(
+            "NOT EXISTS (SELECT 1 FROM thread_positions r
+                WHERE r.reader = ? AND r.thread = p.thread AND r.position >= p.seq)"
+                .to_string(),
+        );
+        values.push(SqlValue::Text(caller.reader()));
         if let Some(human) = &caller.human {
             conditions.push("IFNULL(p.sender_human, '') <> ?".to_string());
             values.push(SqlValue::Text(human.clone()));

@@ -283,6 +283,14 @@ export const hub = {
     ),
   markRead: (vault: string, through: number) =>
     call<{ unread: number }>(vault, "inbox", { mark_read_through: String(through), limit: "1" }),
+  /** Marks a thread's posts read for the reader, leaving other threads unread. */
+  markThreadRead: (vault: string, thread: string) =>
+    call<{ thread: string; position: number; unread: number }>(
+      vault,
+      `threads/${id(thread)}/read`,
+      {},
+      {},
+    ),
   threads: (vault: string, state: string) =>
     call<{ threads: Thread[] }>(vault, "threads", { state, limit: "100" }).then(
       (list) => list.threads,

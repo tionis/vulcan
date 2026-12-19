@@ -163,6 +163,20 @@ pub fn handle_hub_api(
                 now,
             )
             .map(|page| to_value(&page)),
+        ("POST", read) if read.starts_with("threads/") && read.ends_with("/read") => {
+            let thread = &read["threads/".len()..read.len() - "/read".len()];
+            let body = if request.body.iter().all(u8::is_ascii_whitespace) {
+                Ok(ThreadReadBody::default())
+            } else {
+                parse::<ThreadReadBody>(request.body)
+            };
+            match body {
+                Ok(body) => hub
+                    .mark_thread_read(caller, thread, body.through, now)
+                    .map(|read| to_value(&read)),
+                Err(response) => return response,
+            }
+        }
         ("GET", "unread") => hub
             .unread(caller, now)
             .map(|unread| json!({ "unread": unread })),
@@ -545,6 +559,15 @@ fn to_value(value: &impl serde::Serialize) -> Value {
     serde_json::to_value(value).unwrap_or(Value::Null)
 }
 
+/// `POST threads/<id>/read`: through the thread's newest post unless
+/// `through` names an earlier stream position.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThreadReadBody {
+    #[serde(default)]
+    through: Option<u64>,
+}
+
 fn parse<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, HubApiResponse> {
     serde_json::from_slice(body)
         .map_err(|error| HubApiResponse::error(400, "invalid_argument", error.to_string()))
@@ -742,6 +765,67 @@ mod tests {
                 content_type: Some("application/json"),
             },
         )
+    }
+
+    #[test]
+    fn a_thread_is_marked_read_through_the_api() {
+        let (_temporary, paths) =
+            vault("[hub]\nenabled = true\n\n[hub.humans.eric]\n\n[hub.humans.anna]\n");
+        let anna = HubCaller::human_via("anna", "web");
+        let mut threads = Vec::new();
+        for body in ["Standup", "Later"] {
+            let posted = handle_hub_api(
+                &paths,
+                &anna,
+                None,
+                &HubApiRequest {
+                    method: "POST",
+                    path: "post",
+                    query: "",
+                    body: format!(r#"{{"to":"human:eric","body":"{body}"}}"#).as_bytes(),
+                    content_type: Some("application/json"),
+                },
+            );
+            assert_eq!(posted.status, 200, "{}", posted.body);
+            threads.push(posted.body["thread"]["id"].as_str().unwrap().to_string());
+        }
+        assert_eq!(call(&paths, "GET", "unread", "", "").body["unread"], 2);
+
+        let read = call(
+            &paths,
+            "POST",
+            &format!("threads/{}/read", threads[0]),
+            "",
+            "",
+        );
+        assert_eq!(read.status, 200, "{}", read.body);
+        assert_eq!(read.body["thread"], threads[0].as_str());
+        assert_eq!(read.body["unread"], 1);
+        let listed = call(&paths, "GET", "inbox/threads", "", "");
+        assert_eq!(
+            listed.body["threads"][0]["thread"]["id"],
+            threads[1].as_str()
+        );
+        assert_eq!(listed.body["unread"], 1);
+
+        let empty_object = call(
+            &paths,
+            "POST",
+            &format!("threads/{}/read", threads[1]),
+            "",
+            "{}",
+        );
+        assert_eq!(empty_object.body["unread"], 0, "{}", empty_object.body);
+        let unknown = call(&paths, "POST", "threads/01NOPE/read", "", "");
+        assert_eq!(unknown.status, 400, "{}", unknown.body);
+        let malformed = call(
+            &paths,
+            "POST",
+            &format!("threads/{}/read", threads[1]),
+            "",
+            r#"{"through":"x"}"#,
+        );
+        assert_eq!(malformed.status, 400);
     }
 
     #[test]

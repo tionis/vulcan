@@ -9,7 +9,8 @@ title = "Field Guide"
 properties = { hide = ["review"] }
 
 # Work shows a task's project from this property (docs/specs/hub-attention.md §6.2);
-# serve.mjs posts a thread about a task and a decision Eric answered.
+# serve.mjs posts a thread about a task and a decision Eric answered. The thread
+# pages (hub.spec.ts) read the hub as the loopback listener's connection.
 [hub]
 enabled = true
 project_property = "project"
@@ -18,3 +19,6 @@ project_property = "project"
 
 [hub.topics.coordination]
 description = "Coordination."
+
+[hub.topics.standup]
+description = "Daily standups."

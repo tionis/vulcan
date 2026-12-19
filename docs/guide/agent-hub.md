@@ -384,7 +384,8 @@ one ask, and **All vaults** lists, read-only, what waits for you in every vault.
 next to **Hub** in the top bar counts your unread inbox items (posts, subscribed vault changes and
 settled asks; its tooltip says so), the same count the **Inbox** tab shows, while **Needs me (n)**
 counts only the asks waiting for you. It also has the inbox
-(unread threads with the question waiting on you, and subscribed vault changes), open
+(unread threads with the question waiting on you, and subscribed vault changes; opening a
+thread marks it read and leaves the others unread), open
 questions, threads (read, reply with send-after, resolve, reopen, start one to any address you
 may post to), scheduled posts and subscriptions, all updated live as posts arrive. Post and
 ask bodies show as formatted Markdown in threads, the inbox and Needs me: links show their host and open in a new tab, `[[wikilinks]]` open the

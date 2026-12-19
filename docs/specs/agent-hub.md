@@ -264,6 +264,13 @@ The read position is a stream sequence:
   `next_position`. An agent's loop is: call `inbox`, act, then call `inbox` with the
   `next_position` it got.
 - Positions only move forward. Each move is a `position.set` record in the stream.
+- A reader also has a position per thread: `POST threads/<id>/read` (the web app calls it when
+  a thread is opened) marks the thread's posts read through its newest post, or through
+  `through` when that is earlier, as a `thread.read` record (`reader`, `thread`, `position`).
+  The thread leaves the inbox until a newer post arrives, and other threads stay unread, which
+  one stream position cannot express. A thread position also only moves forward; the index
+  forgets it once the stream position passes it, and drops it with the grant (a session's
+  after 90 days without a move).
 - **Retention:** a position lives as long as its grant, and revoking the grant drops it. A
   session's position is dropped after 90 days without a move, enforced when the index folds the
   stream.
@@ -439,7 +446,7 @@ Types (all `dev.tionis.vulcan.hub.*.v1`):
   not parse refuses the hub as well. An index whose format is below the highest
   `min_reader` refuses to serve the hub ("hub stream needs Vulcan ≥ x") and folds nothing after
   that record, instead of skipping records it cannot read. Format 1 is the first.
-- `position.set`
+- `position.set`, `thread.read`
 - `grant.named`, `grant.revoked`
 - `subscription.set`, `subscription.removed` (phase 2)
 
@@ -920,6 +927,8 @@ over the JSON API at `<endpoint>/hub/api/`. `<endpoint>/hub` redirects into the 
   - `GET unread` (`{"unread": n}`);
   - `GET threads?topic=&state=open|resolved|all&before=`;
   - `GET threads/<id>?after=`;
+  - `POST threads/<id>/read` (`{"through": <position>}` optional): marks the thread read for
+    the caller (§5) and returns `{"thread", "position", "unread"}`;
   - `GET posts/<id>`: the thread holding a post, as `threads/<id>` gives it but with the page
     starting up to 49 posts before that post, so the post is on it (a post's deep link,
     `<endpoint>/app/<vault>/hub/post/<id>`); not found when the caller may not read it;

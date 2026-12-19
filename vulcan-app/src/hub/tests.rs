@@ -2607,3 +2607,6 @@ fn titles_are_one_line_without_bidirectional_overrides() {
 
 #[path = "tests_asks.rs"]
 mod ask_tests;
+
+#[path = "tests_reads.rs"]
+mod read_tests;

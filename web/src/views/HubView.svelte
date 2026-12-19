@@ -116,6 +116,8 @@
           break;
         }
         case "inbox":
+          // A thread just opened is read before the inbox is listed without it.
+          await marking;
           [inbox, events] = await Promise.all([
             hub.inboxThreads(vaultId),
             hub.inboxEvents(vaultId),
@@ -141,6 +143,7 @@
           } else if (thread !== null) {
             shown = await hub.thread(vaultId, thread);
           }
+          if (shown !== null) void markShownRead(shown.thread.id);
           break;
         case "post":
           if (thread !== null) {
@@ -148,6 +151,7 @@
             shown = found;
             focus = thread;
             loadedAround = found.thread.id;
+            void markShownRead(found.thread.id);
             go({ view: "hub", vault: vaultId, section: "t", id: found.thread.id }, true);
           }
           break;
@@ -205,6 +209,23 @@
       void load(section, id);
     }
   });
+
+  /**
+   * Opening a thread reads it: its posts leave the inbox and the unread badge, other threads
+   * stay unread. A failure here only leaves the thread unread, so it is not shown.
+   */
+  let marking: Promise<void> = Promise.resolve();
+  function markShownRead(thread: string): Promise<void> {
+    marking = hub.markThreadRead(vaultId, thread).then(
+      (read) => {
+        vault.unread = read.unread;
+      },
+      () => {
+        // The live stream's count stays as it was.
+      },
+    );
+    return marking;
+  }
 
   async function markRead(): Promise<void> {
     if (!inbox) return;

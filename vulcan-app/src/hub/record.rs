@@ -11,6 +11,9 @@ use super::HubError;
 pub const HUB_TYPE_PREFIX: &str = "dev.tionis.vulcan.hub.";
 pub const TYPE_POST_CREATED: &str = "dev.tionis.vulcan.hub.post.created.v1";
 pub const TYPE_POSITION_SET: &str = "dev.tionis.vulcan.hub.position.set.v1";
+/// A reader's position in one thread: its posts up to it are read, whatever
+/// the reader's stream position (opening a thread in the web app).
+pub const TYPE_THREAD_READ: &str = "dev.tionis.vulcan.hub.thread.read.v1";
 pub const TYPE_GRANT_NAMED: &str = "dev.tionis.vulcan.hub.grant.named.v1";
 pub const TYPE_GRANT_REVOKED: &str = "dev.tionis.vulcan.hub.grant.revoked.v1";
 pub const TYPE_SUBSCRIPTION_SET: &str = "dev.tionis.vulcan.hub.subscription.set.v1";
@@ -120,6 +123,9 @@ impl HubRecord {
             TYPE_POSITION_SET => HubEvent::PositionSet(
                 serde_json::from_value(self.data.clone()).map_err(|_| parse("position"))?,
             ),
+            TYPE_THREAD_READ => HubEvent::ThreadRead(
+                serde_json::from_value(self.data.clone()).map_err(|_| parse("thread read"))?,
+            ),
             TYPE_GRANT_NAMED => HubEvent::GrantNamed(
                 serde_json::from_value(self.data.clone()).map_err(|_| parse("grant"))?,
             ),
@@ -187,6 +193,7 @@ pub fn format_time(time: jiff::Timestamp) -> String {
 pub enum HubEvent {
     PostCreated(PostData),
     PositionSet(PositionData),
+    ThreadRead(ThreadReadData),
     GrantNamed(GrantNamedData),
     GrantRevoked(GrantRevokedData),
     SubscriptionSet(SubscriptionData),
@@ -412,6 +419,14 @@ pub struct ChoiceAnswer {
 pub struct PositionData {
     pub reader: String,
     /// The last sequence read through.
+    pub position: u64,
+}
+
+/// A reader has read `thread` through stream position `position`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadReadData {
+    pub reader: String,
+    pub thread: String,
     pub position: u64,
 }
 
