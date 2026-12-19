@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "../lib/strings";
   // A post's or an ask's body, as the thread page shows it: the server's sanitized Markdown
   // when it sent one, else the text as text. `clamp` keeps a preview to a few lines.
   let {
@@ -13,16 +14,39 @@
     /** Cuts the body to a few lines, for the inbox and Needs me. */
     clamp?: boolean;
   } = $props();
+
+  let box = $state<HTMLElement | null>(null);
+  /** Whether the clamp hides part of the body. */
+  let cut = $state(false);
+  $effect(() => {
+    void html;
+    void text;
+    if (!clamp || !box) {
+      cut = false;
+      return;
+    }
+    const element = box;
+    const measure = (): void => {
+      cut = element.scrollHeight > element.clientHeight + 1;
+    };
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(element);
+    return () => observer?.disconnect();
+  });
 </script>
 
+<!-- A cut preview is inert, so links hidden by the clamp are not reached by Tab; the whole
+     body is a click away in the thread. -->
 {#if html !== undefined}
   <!-- Rendered and sanitized by the server: raw HTML is shown as text, images are never
        loaded, and only http(s) links and app links are kept, so nothing an agent writes acts. -->
-  <div class="body markdown" class:clamp>{@html html}</div>
+  <div class="body markdown" class:clamp class:cut bind:this={box} inert={cut}>{@html html}</div>
 {:else}
   <!-- Without the server's rendering, an agent's text is shown as text, never as markup. -->
-  <p class="body" class:clamp>{text}</p>
+  <p class="body" class:clamp class:cut bind:this={box} inert={cut}>{text}</p>
 {/if}
+{#if cut}<p class="more">{t("hub.more")}</p>{/if}
 
 <style>
   .body {
@@ -33,6 +57,14 @@
   .clamp {
     max-height: 7.5em;
     overflow: hidden;
+  }
+  .cut {
+    mask-image: linear-gradient(to bottom, black 60%, transparent);
+  }
+  .more {
+    margin: 2px 0 0;
+    color: var(--muted);
+    font-size: 0.85em;
   }
   .markdown {
     white-space: normal;

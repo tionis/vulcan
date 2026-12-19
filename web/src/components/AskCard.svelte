@@ -5,6 +5,7 @@
   import { askBadge, hub, settledLine, undoSeconds, type Ask } from "../lib/hub";
   import { href } from "../lib/router.svelte";
   import PostBody from "./PostBody.svelte";
+  import { t } from "../lib/strings";
 
   let {
     ask: initial,
@@ -108,7 +109,11 @@ TARGET  {ask.scope.target}{/if}{#if ask.scope.cost}
 COST    {ask.scope.cost}{/if}</pre>
   {/if}
   {#if ask.body && ask.body.trim() !== ask.title.trim()}
-    <PostBody html={ask.body_html} text={ask.body} />
+    <!-- The asker's own words, set apart from the card's chrome: a fenced block in them must
+         not pass for the scope above. -->
+    <blockquote class="said" aria-label={t("hub.askerWrote", { asker: ask.asker.display })}>
+      <PostBody html={ask.body_html} text={ask.body} />
+    </blockquote>
   {/if}
   {#if ask.redacted}<p class="muted">Only its asker, its addressee and operators see the whole of this ask.</p>{/if}
   <p class="muted chrome">
@@ -174,6 +179,18 @@ COST    {ask.scope.cost}{/if}</pre>
     border-radius: 4px;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+  .said {
+    margin: 6px 0 0;
+    padding: 2px 10px 6px;
+    border-left: 3px solid var(--muted);
+    background: color-mix(in srgb, var(--muted) 8%, transparent);
+    border-radius: 0 4px 4px 0;
+  }
+  .said :global(pre) {
+    /* Never the scope's look: dashed, inside the quote. */
+    border: 1px dashed var(--line);
+    padding: 4px 6px;
   }
   .chrome {
     font-size: 0.9em;

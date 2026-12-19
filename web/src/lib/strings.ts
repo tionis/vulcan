@@ -19,6 +19,8 @@ const en = {
   "nav.switch": "Wiki, hub or work",
   "nav.unread": "{count} unread in your inbox",
   "hub.inbox": "Inbox",
+  "hub.more": "… more in the thread",
+  "hub.askerWrote": "{asker} wrote",
   "hub.inboxCount": "Inbox ({count})",
   "hub.subscriptions.about":
     "Your inbox already holds what is addressed to you and the threads you take part in. A subscription brings in more: every new post in a topic or thread, every post by a sender, or changes to vault files matching a path glob (the changed paths, not their content).",

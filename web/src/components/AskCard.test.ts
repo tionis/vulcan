@@ -37,7 +37,8 @@ describe("AskCard", () => {
   it("renders the body's Markdown as the thread page does", () => {
     mounted = mount(AskCard, { target: document.body, props: { ask, vaultId: "v" } });
     flushSync();
-    const body = document.body.querySelector(".ask .markdown");
+    // Set apart as the asker's words, not as the card's own blocks.
+    const body = document.body.querySelector(".ask blockquote.said .markdown");
     expect(body?.querySelector("li strong")?.textContent).toBe("main");
     expect(body?.querySelector("code")?.textContent).toBe("next");
     expect(document.body.textContent).not.toContain("**main**");

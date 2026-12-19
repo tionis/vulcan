@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, describe, expect, it } from "vitest";
+import { t } from "../lib/strings";
 import PostBody from "./PostBody.svelte";
 
 let mounted: Record<string, unknown> | null = null;
@@ -32,5 +33,26 @@ describe("PostBody", () => {
   it("clamps a preview", () => {
     const body = render({ html: "<p>a</p>", text: "a", clamp: true });
     expect(body.querySelector(".markdown")?.classList.contains("clamp")).toBe(true);
+  });
+
+  it("says when the clamp hides text, and keeps the hidden links out of reach", () => {
+    const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", { configurable: true, get: () => 500 });
+    try {
+      const body = render({ html: "<p>long <a href='https://x.example'>x</a></p>", text: "long", clamp: true });
+      const box = body.querySelector(".markdown");
+      expect(box?.classList.contains("cut")).toBe(true);
+      expect(box?.hasAttribute("inert")).toBe(true);
+      expect(body.querySelector(".more")?.textContent).toBe(t("hub.more"));
+    } finally {
+      if (height) Object.defineProperty(HTMLElement.prototype, "scrollHeight", height);
+      else delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight;
+    }
+  });
+
+  it("does not mark a body the clamp shows whole", () => {
+    const body = render({ html: "<p>short</p>", text: "short", clamp: true });
+    expect(body.querySelector(".cut")).toBeNull();
+    expect(body.querySelector(".more")).toBeNull();
   });
 });
