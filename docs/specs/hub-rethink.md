@@ -172,9 +172,9 @@ else the task's `claimedBy` or `owner`, when the reader may read the task note; 
 
 ### 4.4 Resolving with pending asks
 
-- A `resolve` by a caller who has pending asks in the thread is refused with their count,
-  unless the call carries `withdraw_asks: true`. The web control asks. Nothing is withdrawn as
-  a side effect.
+- A `resolve` withdraws the resolver's own pending asks in the thread, in the same append, with
+  reason "thread resolved" (hub-attention §4.1 rule 8). The web control says how many it will
+  withdraw before it resolves.
 - Asks addressed to others are untouched by a resolve.
 - A hub-authored answer post does not reopen a resolved thread.
 
@@ -609,7 +609,7 @@ Order: P, H1a, H1b, H7, H2, H3, H4, H5, S4, H6, S5, S6.
 | # | Slice | Acceptance |
 |---|---|---|
 | **P** | Prototype | Static pages for Needs me, Unread, Threads, a thread, Work, the brief and phone width; reviewed by Eric; changes folded into this spec. |
-| **H1a** | Belongs-to: record and rows | `thread.meta_set` folds latest-per-key with the per-key checks of §4.1 and survives a rebuild: an agent that only posted cannot archive, pin or rename, and its record's other keys still apply. `post`/`ask` take `project` and `type`; later changes work over REST, CLI and `thread_set`, which the tool descriptions and the skill list. With projects configured an unknown project is not stored and returns a hint. A thread without a type is `chat`. An agent without the `incidents` capability is refused `incident` by the writer. Every row and card on web and Telegram shows project, type and who → whom; "direct" appears nowhere. A reader who cannot read the task note sees the thread's own project. Waiting on and no owner are derived. Threads is grouped by project; pinned sorts first; Make task works. A post by anyone but the archiver un-archives without a record. Resolve is refused while the resolver has pending asks, unless `withdraw_asks`. `no_ask_types` (§12.2) holds. **Existing threads:** a person runs a reviewed list of `vulcan hub thread <id> --set …` commands; there is no migration record. |
+| **H1a** | Belongs-to: record and rows | `thread.meta_set` folds latest-per-key with the per-key checks of §4.1 and survives a rebuild: an agent that only posted cannot archive, pin or rename, and its record's other keys still apply. `post`/`ask` take `project` and `type`; later changes work over REST, CLI and `thread_set`, which the tool descriptions and the skill list. With projects configured an unknown project is not stored and returns a hint. A thread without a type is `chat`. An agent without the `incidents` capability is refused `incident` by the writer. Every row and card on web and Telegram shows project, type and who → whom; "direct" appears nowhere. A reader who cannot read the task note sees the thread's own project. Waiting on and no owner are derived. Threads is grouped by project; pinned sorts first; Make task works. A post by anyone but the archiver un-archives without a record. Resolve withdraws the resolver's own pending asks (§4.4), and the web control shows how many first. `no_ask_types` (§12.2) holds. **Existing threads:** a person runs a reviewed list of `vulcan hub thread <id> --set …` commands; there is no migration record. |
 | **H1b** | Belongs-to: pages | The `feed` level and the Activity page exist. "+ New" works on a phone and can create a task note. The hub has the six pages of §9.1 plus the all-vaults page; operator pages are under Settings. |
 | **H7** | Export | `vulcan hub export` writes the stream's records as JSON lines with the stream's identity and sequences; a schedule can run it. `vulcan hub import` into an empty local store keeps record ids and order and yields the same index; it refuses a non-empty store. |
 | **H2** | Summary and context | `summary` shows in lists, cards and Telegram; the hint appears only on long posts to people. `context` entries are stored with path, hash, commit and `dirty`, shown as chips, and vetted for readability at write and read; "not yet on the hub host" shows. A note edited after the post shows "changed since posted" on the card, in the thread and on Telegram. `ask.answered` carries the answer-time hashes and "changed since you answered" shows. A path that is gone shows "moved or missing" (no following yet). |
