@@ -422,7 +422,7 @@ fn the_worker_posts_due_reminders_of_tasks_for_agents() {
         read_profiles: Vec::new(),
         read_hooked: false,
     };
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(30);
     // The worker writes the stream concurrently, so a read can fail
     // transiently (a busy store) on a loaded machine: retry until the deadline.
     let inbox = loop {
