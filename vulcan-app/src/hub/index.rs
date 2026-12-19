@@ -16,7 +16,7 @@ use super::record::{
 use super::store::HubStreamStore;
 use super::HubError;
 
-pub(crate) const SCHEMA_VERSION: i64 = 11;
+pub(crate) const SCHEMA_VERSION: i64 = 12;
 const CATCH_UP_BATCH: usize = 500;
 /// A session's read position is forgotten after this long without a move.
 pub const SESSION_POSITION_RETENTION: jiff::SignedDuration =
@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS threads (
     updated_at TEXT NOT NULL,
     posts INTEGER NOT NULL DEFAULT 0,
     task TEXT,
-    task_set_at TEXT
+    task_set_at TEXT,
+    task_vetted INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS threads_topic ON threads (topic, state, last_seq);
 CREATE INDEX IF NOT EXISTS threads_task ON threads (task, last_seq);
@@ -201,6 +202,8 @@ pub struct IndexedThread {
     pub participants: Vec<String>,
     /// The task note's slug, and when the reference was set.
     pub task: Option<(String, String)>,
+    /// Whether whoever set the reference could read the note then.
+    pub task_vetted: bool,
 }
 
 pub struct HubIndex {
@@ -551,7 +554,16 @@ fn fold(transaction: &Transaction<'_>, sequence: u64, record: &HubRecord) -> Res
         Some(HubEvent::AskLease(lease)) => {
             super::asks::fold_lease(transaction, &record.time, &lease)
         }
-        Some(HubEvent::ThreadTaskSet(data)) => fold_thread_task(transaction, record, &data),
+        Some(HubEvent::ThreadTaskSet(data)) => {
+            fold_thread_task(transaction, sequence, record, &data)
+        }
+        Some(HubEvent::Migration(data)) => {
+            let key = format!("{}_migration_seq", data.migration);
+            if meta(transaction, &key)?.is_none() {
+                set_meta(transaction, &key, &sequence.to_string())?;
+            }
+            Ok(())
+        }
         // Folded by `note_format` before this match.
         Some(HubEvent::Format(_)) | None => Ok(()),
     }
@@ -881,8 +893,9 @@ fn fold_post(
             .execute(
                 "INSERT OR IGNORE INTO threads
                     (id, topic, title, started_for, state, created_seq, last_seq, created_at,
-                     updated_at, task, task_set_at)
-                 VALUES (?1, ?2, ?3, ?4, 'open', ?5, ?5, ?6, ?6, ?7, CASE WHEN ?7 IS NULL THEN NULL ELSE ?6 END)",
+                     updated_at, task, task_set_at, task_vetted)
+                 VALUES (?1, ?2, ?3, ?4, 'open', ?5, ?5, ?6, ?6, ?7,
+                         CASE WHEN ?7 IS NULL THEN NULL ELSE ?6 END, ?8)",
                 params![
                     post.thread,
                     start.topic,
@@ -893,7 +906,8 @@ fn fold_post(
                     start
                         .task
                         .as_deref()
-                        .filter(|slug| vulcan_core::tasknotes::valid_task_slug(slug))
+                        .filter(|slug| vulcan_core::tasknotes::valid_task_slug(slug)),
+                    start.task.is_some() && start.task_vetted
                 ],
             )
             .map_err(sql)?;
@@ -1051,15 +1065,30 @@ pub(super) fn thread_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Index
             (Some(slug), at) => Some((slug, at.unwrap_or_default())),
             (None, _) => None,
         },
+        task_vetted: row.get("task_vetted")?,
     })
 }
 
-/// Folds a `thread.task_set` record: applied when its writer took part in
-/// the thread (the writer checks starters, participants and operators;
-/// operators are named `operator:human:<name>`), or for the migration's
-/// `hub` when the thread has no reference yet.
+/// Folds a `thread.task_set` record. The hub writes one only after its
+/// checks (§6.2), and the fold repeats what it can from the stream alone:
+///
+/// - a participant key (`grant:<key>`, `session:<label>/<key>`,
+///   `human:<name>`) applies when that key took part in the thread before
+///   this record; a reply's record precedes its post, so a sender's first
+///   post does not admit its own reference;
+/// - `operator:human:<name>` applies as written: which people are operators
+///   is device configuration the fold does not read, so it trusts the hub
+///   that wrote the record, as it trusts every record in the stream (anyone
+///   who may append to the stream directly is trusted with all of it);
+/// - `hub`, the migration (§9.2), applies only to its own record id
+///   (`<thread>.task`), to a thread started before the stream's
+///   `thread_tasks` migration marker, and while the thread has no reference.
+///
+/// `vetted` counts only from a participant or operator: a migration's
+/// reference never is.
 fn fold_thread_task(
     transaction: &Transaction<'_>,
+    sequence: u64,
     record: &HubRecord,
     data: &super::tasks::ThreadTaskSetData,
 ) -> Result<(), HubError> {
@@ -1069,20 +1098,27 @@ fn fold_thread_task(
         }
     }
     let allowed: bool = if data.by == "hub" {
-        transaction
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM threads WHERE id = ?1 AND task IS NULL)",
-                [&data.thread],
-                |row| row.get(0),
-            )
-            .map_err(sql)?
+        let cutoff = meta(transaction, "thread_tasks_migration_seq")?
+            .and_then(|value| value.parse::<u64>().ok());
+        match cutoff {
+            Some(cutoff) if record.id == format!("{}.task", data.thread) => transaction
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM threads
+                       WHERE id = ?1 AND task IS NULL AND created_seq < ?2)",
+                    params![data.thread, cutoff],
+                    |row| row.get(0),
+                )
+                .map_err(sql)?,
+            _ => false,
+        }
     } else if data.by.starts_with("operator:human:") {
         true
     } else {
         transaction
             .query_row(
-                "SELECT EXISTS (SELECT 1 FROM participants WHERE thread = ?1 AND address = ?2)",
-                params![data.thread, data.by],
+                "SELECT EXISTS (SELECT 1 FROM participants
+                   WHERE thread = ?1 AND address = ?2 AND since < ?3)",
+                params![data.thread, data.by, sequence],
                 |row| row.get(0),
             )
             .map_err(sql)?
@@ -1090,11 +1126,13 @@ fn fold_thread_task(
     if !allowed {
         return Ok(());
     }
+    let vetted = data.task.is_some() && data.vetted && data.by != "hub";
     transaction
         .execute(
-            "UPDATE threads SET task = ?2, task_set_at = CASE WHEN ?2 IS NULL THEN NULL ELSE ?3 END
+            "UPDATE threads SET task = ?2, task_set_at = CASE WHEN ?2 IS NULL THEN NULL ELSE ?3 END,
+                    task_vetted = ?4
              WHERE id = ?1",
-            params![data.thread, data.task, record.time],
+            params![data.thread, data.task, record.time, vetted],
         )
         .map_err(sql)?;
     Ok(())

@@ -301,10 +301,19 @@ fn tasks_api(
                             text: body.text,
                             dry_run: body.dry_run,
                         },
-                        body.post,
+                        super::tasks::TaskLogPost::when(body.post, body.thread.as_deref()),
                         now,
                     )
                     .map(|outcome| to_value(&outcome)),
+                Err(response) => return response,
+            }
+        }
+        ("POST", _) if segment("tasks/", "/post").is_some() => {
+            let slug = segment("tasks/", "/post").unwrap_or_default();
+            match parse::<TaskPostBody>(body) {
+                Ok(body) => hub
+                    .task_log_post(caller, &slug, &body.text, body.thread.as_deref(), now)
+                    .map(|outcome| json!({ "post": outcome })),
                 Err(response) => return response,
             }
         }
@@ -317,7 +326,12 @@ fn tasks_api(
                 Err(response) => return response,
             }
         }
-        ("GET", _) if path != "work" && !path.ends_with("/task") && !path.ends_with("/log") => {
+        ("GET", _)
+            if path != "work"
+                && !path.ends_with("/task")
+                && !path.ends_with("/log")
+                && !path.ends_with("/post") =>
+        {
             return HubApiResponse::error(404, "not_found", format!("no hub API `{path}`"))
         }
         _ => return HubApiResponse::error(405, "method_not_allowed", "method not allowed"),
@@ -335,8 +349,21 @@ struct TaskLogBody {
     text: String,
     #[serde(default)]
     post: bool,
+    /// The thread to post to when several qualify.
+    #[serde(default)]
+    thread: Option<String>,
     #[serde(default)]
     dry_run: bool,
+}
+
+/// `POST tasks/<slug>/post`: a log line the caller wrote, posted to the
+/// task's thread.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskPostBody {
+    text: String,
+    #[serde(default)]
+    thread: Option<String>,
 }
 
 /// `POST threads/<id>/task`: `null` clears the reference.

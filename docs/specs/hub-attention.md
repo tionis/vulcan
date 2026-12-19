@@ -505,28 +505,63 @@ Decisions taken where the text left room, safest reading first:
   between hidden and missing tells a restricted reader nothing. A thread's list of referencing
   threads, `work` and Telegram's `Task:` line follow the same rule. A connection known only by its
   read paths (a webhook caller) is refused whenever those mention tags.
-- **Ambiguity** is refused for a new reference only when the poster may read every note sharing
-  the slug, so a refusal never names a note the poster cannot read.
-- **`thread.task_set`** applies when `by` is a participant of the thread, `operator:human:<name>`,
-  or `hub` (the migration) while the thread has no reference; writers check the starter,
-  participant or operator rule first. A reply with `task` moves the reference.
+- **Who may set one:** only a reader of the note. A caller may name a slug only when every note
+  with it is one they may read; a slug no note has is accepted only from a reader of the whole
+  vault. Both refusals read alike ("no task note you may read has the slug"), so they tell a
+  restricted caller nothing. **Ambiguity** (several notes, all readable) is refused with their
+  paths. The hub stamps the reference `vetted` (the setter could read the note then); the
+  migration's references are not vetted.
+- **Slugs** are one set: a note's slug is its `id` property when that can be a slug, else its
+  file stem, and a property match and a stem match on the same slug make it ambiguous, so adding
+  an `id` elsewhere never takes over a note known by its stem. An `id` that cannot be a slug (a
+  path, more than 120 characters, a fraction, an integer past 2^53) falls back to the stem;
+  `doctor` lists such notes (`unusable_ids`) and notes with no usable slug at all.
+- **`thread.task_set`** applies when `by` is a participant key that took part in the thread before
+  the record, `operator:human:<name>` (trusted as written: roles are device configuration the
+  fold does not read, and anyone who may append to the stream is trusted with all of it), or
+  `hub` (the migration) only for record id `<thread>.task`, a thread started before the stream's
+  migration marker, and while the thread has no reference. Writers check the same first and
+  write `by` as the participant key that matched. A reply with `task` moves the reference only
+  for its starter, an operator or one who posted before: its record precedes its post, which
+  would otherwise make the sender a participant.
 - **Format:** the `task` field of a thread start and the new record are ignored by older readers,
   which show the thread without a reference; the stream format stays 2.
-- **Migration:** a thread titled `Task <slug>` (a slug without spaces) without a reference gets
-  one when exactly one task note has the slug; the record id derives from the thread.
-- **Slugs on create:** `task_create` writes the stem, or the stem with `-2`, `-3`, … when another
-  task note already has it. A slug is one line of at most 120 characters, without `/` or `\`.
+- **Migration:** once per stream. Its first run appends a `hub.migration` record
+  (`thread_tasks`); only threads started before the first such marker are migrated, so a thread
+  titled `Task <slug>` today never gets a reference from its title, also after a rebuild. Such a
+  thread without a reference gets one when exactly one task note has the slug; the record id
+  derives from the thread.
+- **Slugs on create:** `task_create` writes the stem (cut to fit), or the stem with `-2`, `-3`, …
+  when another task note already has it. An explicit `id` field must be a slug no other task
+  note has, refused otherwise without naming a note. A slug is one line of at most 120
+  characters, without `/` or `\`. Uniqueness is among all task notes, so a writer who may not
+  read a note learns that its slug is taken (a `-2` suffix, or the refusal); uniquifying among
+  readable notes only would let that writer make the owner's references ambiguous instead.
 - **Project** shows a wikilink's alias, else its target's file name, never the target note's
   title, so the label reveals nothing the reader could not see in the task note itself.
-- **Log line:** `- YYYY-MM-DD: <text>`, appended at the end of `## Log` (created at the end of the
-  note when missing). The post `--post` makes reads `Log: <text>` and goes to the newest thread
-  the caller sees; when there is none, or the post fails, the line stays written and the result
-  says why (`post_skipped`). Over the hub API only declared people may log, checked against every
-  bounding profile's read and write rules; agents use `task_log`.
+- **Log line:** `- YYYY-MM-DD: <text>`, appended after the last line of the note's first level-2
+  `Log` heading as the parser sees it (any case, ATX or setext; not one inside frontmatter or a
+  code block), created at the end when missing, in the note's own line endings. "Add to Log"
+  backslash-escapes the words an agent chose (the ask's title and choice, and a typed answer), so
+  the line adds no tag, link, inline field or HTML; the parser treats `\#tag` as text, as
+  Obsidian does.
+- **Log posts:** `--post` posts `Log: <text>` only to a thread whose reference is vetted, so note
+  content goes only where a reader of the note pointed; with several, the caller names one
+  (`--thread`, MCP and API `thread`) and is refused before anything is written. The result names
+  the post's audience (the thread's topic and participants). When no thread qualifies, or the post
+  fails, the line stays written and the result says why (`post_skipped`). Over the hub API only
+  declared people may log, checked against every bounding profile's read and write rules, and the
+  write is indexed and auto-committed as CLI and MCP writes are; agents use `task_log`.
 - **`task_create from_thread`** makes the note, then sets the reference; a refused reference
   leaves the note and reports `thread_skipped`.
 - **Work** reads the task-note index directly within the reader's universe rather than through a
-  saved query; filters are saved in the browser per vault and person. `needs` is the hub's marker
+  saved query; an item page reads `GET <vault>/work/<slug>` (several readable notes with the slug
+  are listed as ambiguous). Filters are saved in the browser per vault and signed-in subject, as
+  the palette's recent pages are; a visitor who is not signed in keeps none. `needs` is the hub's marker
   (asks waiting for the reader on referencing threads).
+- **Telegram** cards keep the thread's title and add `Task: <title>` under it when the reader may
+  read the note.
 - **Not built in S3:** "unresolved `bug` threads never go idle" (S4's idle rule), task references
-  on Telegram ask cards, and setting a thread's task from the web app.
+  on Telegram ask cards, and setting a thread's task from the web app. A webhook caller is known by
+  its read paths alone, so a profile with a policy hook but `read = "all"` counts as reading
+  everything there (doorbells carry positions only).

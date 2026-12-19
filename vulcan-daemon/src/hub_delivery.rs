@@ -252,7 +252,11 @@ fn deliver_vault(
     };
     let own = vulcan_app::hub::person_profile(&paths, &config, human)
         .map_err(|_| "permission_profile_invalid")?;
-    let caller = HubCaller::for_person(&config, human, "webhook", &own.iter().collect::<Vec<_>>())
+    let limits: Vec<(&str, &vulcan_core::PermissionProfile)> = own
+        .iter()
+        .map(|(name, profile)| (name.as_str(), profile))
+        .collect();
+    let caller = HubCaller::for_person(&config, human, "webhook", &limits)
         .map_err(|_| "permission_profile_invalid")?;
     let page = hub
         .feed(&caller, after, BATCH, jiff::Timestamp::now())

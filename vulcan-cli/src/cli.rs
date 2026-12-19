@@ -7671,9 +7671,15 @@ pub enum TasksCommand {
         text: String,
         #[arg(
             long,
-            help = "Also post the line to the newest hub thread referencing the task"
+            help = "Also post the line to the hub thread about the task (one whose reference a reader of the note set)"
         )]
         post: bool,
+        #[arg(
+            long,
+            requires = "post",
+            help = "With --post: the thread to post to, when several reference the task"
+        )]
+        thread: Option<String>,
         #[command(flatten)]
         actor: HubActorArgs,
         #[command(flatten)]

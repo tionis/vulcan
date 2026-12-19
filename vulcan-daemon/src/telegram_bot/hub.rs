@@ -731,8 +731,8 @@ pub(super) fn hub_caller(
         .map_err(|error| error.to_string())?;
     let own =
         vulcan_app::hub::person_profile(paths, config, human).map_err(|error| error.to_string())?;
-    let mut limits = vec![&profile.profile];
-    limits.extend(own.as_ref());
+    let mut limits = vec![(profile.name.as_str(), &profile.profile)];
+    limits.extend(own.as_ref().map(|(name, profile)| (name.as_str(), profile)));
     let caller = HubCaller::for_person(config, human, "telegram", &limits)
         .map_err(|error| error.to_string())?;
     if caller.access.access < HubAccess::Read {

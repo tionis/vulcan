@@ -67,8 +67,13 @@ pub(crate) fn person_hub_caller<C: McpRequestCore>(
     let selection =
         resolve_permission_profile(paths, profile.as_deref()).map_err(|e| e.to_string())?;
     let config = vulcan_core::load_vault_config(paths).config.hub;
-    vulcan_app::hub::HubCaller::for_person(&config, human, "web", &[&selection.profile])
-        .map_err(|error| error.to_string())
+    vulcan_app::hub::HubCaller::for_person(
+        &config,
+        human,
+        "web",
+        &[(selection.name.as_str(), &selection.profile)],
+    )
+    .map_err(|error| error.to_string())
 }
 
 /// Who is reading `vault`, and through which profile.
@@ -401,7 +406,7 @@ fn live_hub_caller(
         &config,
         human,
         "web",
-        &[&guard.selection().profile],
+        &[(guard.selection().name.as_str(), &guard.selection().profile)],
     ) {
         Ok(caller) => Ok(Some(caller)),
         // A person the hub does not declare follows the vault only.

@@ -306,6 +306,9 @@ pub struct McpTaskLogReport {
     /// Why no post was made although one was asked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub post_skipped: Option<String>,
+    /// Who the post reaches: the thread's topic and participants.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audience: Option<Vec<String>>,
 }
 
 pub fn task_log(
@@ -326,11 +329,32 @@ pub fn task_log(
     for path in &planned.changed_paths {
         check_write_path_access(guard, path)?;
     }
+    // The thread is picked before the line is written, so a call that must
+    // name one writes nothing; a hub that cannot be reached only skips the
+    // post.
+    let hub = args
+        .post
+        .then(|| crate::mcp_hub::task_log_hub(paths, profile, client, args.session.clone()));
+    let target = match &hub {
+        Some(Ok(hub)) => match hub.task_post_target(&planned.task, args.thread.as_deref()) {
+            Ok(target) => Ok(target),
+            Err(error @ crate::hub::HubError::Argument { .. }) => {
+                return Err(McpMethodError::tool(error.to_string()))
+            }
+            Err(error) => Err(error.to_string()),
+        },
+        Some(Err(reason)) => Err(reason.clone()),
+        None => Ok(None),
+    };
     if args.dry_run {
         return Ok(McpTaskLogReport {
             log: planned,
             post: None,
             post_skipped: None,
+            audience: target
+                .ok()
+                .flatten()
+                .map(|thread| crate::hub::tasks::audience(&thread)),
         });
     }
     request.dry_run = false;
@@ -344,29 +368,35 @@ pub fn task_log(
         false,
         args.no_commit,
     )?;
-    let (post, post_skipped) = if args.post {
-        match crate::mcp_hub::post_task_log(
-            paths,
-            profile,
-            client,
-            args.session,
-            &report.task,
-            &args.text,
-        ) {
-            Ok(Some(post)) => (Some(post), None),
-            Ok(None) => (
-                None,
-                Some("no hub thread you can see references this task".to_string()),
-            ),
-            Err(reason) => (None, Some(reason)),
+    let (post, post_skipped, audience) = match (hub, target) {
+        (None, _) => (None, None, None),
+        (Some(Err(reason)), _) | (_, Err(reason)) => (None, Some(reason), None),
+        (_, Ok(None)) => (
+            None,
+            Some(crate::hub::tasks::NO_LOG_THREAD.to_string()),
+            None,
+        ),
+        (Some(Ok(hub)), Ok(Some(thread))) => {
+            match hub.post_task_log(&report.task, &args.text, Some(&thread.id)) {
+                Ok(Some(outcome)) => (
+                    serde_json::to_value(&outcome).ok(),
+                    None,
+                    Some(crate::hub::tasks::audience(&outcome.thread)),
+                ),
+                Ok(None) => (
+                    None,
+                    Some(crate::hub::tasks::NO_LOG_THREAD.to_string()),
+                    None,
+                ),
+                Err(error) => (None, Some(error.to_string()), None),
+            }
         }
-    } else {
-        (None, None)
     };
     Ok(McpTaskLogReport {
         log: report,
         post,
         post_skipped,
+        audience,
     })
 }
 

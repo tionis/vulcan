@@ -23,6 +23,7 @@ description = "Coordination."
 [permissions.profiles.everything]
 read = "all"
 write = "all"
+hub = { access = "post", topics = "all", address = "all" }
 
 [permissions.profiles.pathdeny]
 read = { allow = ["folder:Public/**"] }
@@ -74,7 +75,7 @@ fn vault() -> (tempfile::TempDir, VaultPaths) {
     fs::write(root.join(".vulcan/config.toml"), CONFIG).unwrap();
     fs::write(
         root.join(".vulcan/guard.js"),
-        "function policy_hook(input) { return input.resource === 'TaskNotes/Tasks/Secret plan.md' ? 'deny' : 'pass'; }",
+        "function policy_hook(input) { return input.profile === 'hooked' && input.resource === 'TaskNotes/Tasks/Secret plan.md' ? 'deny' : 'pass'; }",
     )
     .unwrap();
     let paths = VaultPaths::new(root);
@@ -102,7 +103,7 @@ fn agent(paths: &VaultPaths, key: &str, name: &str) -> HubCaller {
         human: None,
         access: vulcan_core::HubGrant::from_config(&vulcan_core::HubPermissionConfig::post_all()),
         read_paths: Some(vulcan_core::PathPermission::from_config(&profile.read)),
-        read_profiles: vec![profile],
+        read_profiles: vec![(name.to_string(), profile)],
     }
 }
 
@@ -235,6 +236,20 @@ fn a_missing_note_is_unsynced_then_missing_and_hidden_from_restricted_readers() 
         .task
         .unwrap();
     assert_eq!(later.state, TaskRefState::Missing);
+    // A restricted caller may not name a slug no note has, and is refused
+    // in the same words as for a note it may not read.
+    let restricted = agent(&paths, "01R", "pathdeny");
+    let missing = hub
+        .post(&restricted, &start("no-such-plan", "x"), now())
+        .unwrap_err();
+    let hidden = hub
+        .post(&restricted, &start("secret-plan", "x"), now())
+        .unwrap_err();
+    assert_eq!(missing.code(), "invalid_argument");
+    assert_eq!(
+        missing.to_string().replace("no-such-plan", "SLUG"),
+        hidden.to_string().replace("secret-plan", "SLUG")
+    );
     // A restricted reader learns nothing, not even that no note has it.
     for name in ["pathdeny", "tagdeny"] {
         let reader = agent(&paths, "01R", name);
@@ -258,14 +273,15 @@ fn ambiguous_slugs_are_refused_to_those_who_see_the_ambiguity() {
         .unwrap_err();
     assert_eq!(error.code(), "invalid_argument");
     assert!(error.to_string().contains("ambiguous"), "{error}");
-    // A reader who sees one of them is not told the other exists.
+    // A reader who sees one of them is not told the other exists: the
+    // slug is refused as any slug of a note it may not read is.
     let reader = agent(&paths, "01TAG", "tagdeny");
-    let posted = hub
+    let refused = hub
         .post(&reader, &start("twin", "The twin"), now())
-        .unwrap();
-    let shown = posted.thread.task.unwrap();
-    assert_ne!(shown.title.as_deref(), Some("Twin two"));
-    assert!(!serde_json::to_string(&shown).unwrap().contains("Twin two"));
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("no task note you may read"), "{refused}");
+    assert!(!refused.contains("Twin two"), "{refused}");
     // Malformed slugs are refused outright.
     for bad in ["", "a/b", "..", "line\nbreak"] {
         assert_eq!(
@@ -347,6 +363,7 @@ fn starters_participants_and_operators_set_a_thread_s_task_and_it_survives_a_reb
             thread: thread.id.clone(),
             task: Some("secret-plan".to_string()),
             by: "grant:01OUT".to_string(),
+            vetted: true,
         },
         now(),
     )
@@ -359,10 +376,21 @@ fn starters_participants_and_operators_set_a_thread_s_task_and_it_survives_a_reb
     assert_eq!(after.task.unwrap().slug.as_deref(), Some("open-task"));
 }
 
+/// A hub over the same stream as `hub` but without the vault, as a hub
+/// before task references wrote: it never migrates.
+fn old_hub(paths: &VaultPaths, hub: &Hub, index: &std::path::Path) -> Hub {
+    Hub::with_store(
+        vulcan_core::load_vault_config(paths).config.hub,
+        hub.store_arc(),
+        super::super::HubIndex::at(index.to_path_buf()),
+    )
+}
+
 #[test]
-fn threads_titled_after_a_task_get_its_reference() {
-    let (_temporary, paths) = vault();
+fn threads_titled_after_a_task_get_its_reference_once() {
+    let (temporary, paths) = vault();
     let hub = hub(&paths);
+    let old = old_hub(&paths, &hub, &temporary.path().join("old.sqlite"));
     let owner = agent(&paths, "01OWNER", "everything");
     let titled = |title: &str| PostRequest {
         to: Some("topic:coordination".parse().unwrap()),
@@ -370,9 +398,10 @@ fn threads_titled_after_a_task_get_its_reference() {
         title: Some(title.to_string()),
         ..PostRequest::default()
     };
-    let matched = hub.post(&owner, &titled("Task open-task"), now()).unwrap();
-    let twin = hub.post(&owner, &titled("Task twin"), now()).unwrap();
-    let prose = hub
+    // Threads from before task references.
+    let matched = old.post(&owner, &titled("Task open-task"), now()).unwrap();
+    let twin = old.post(&owner, &titled("Task twin"), now()).unwrap();
+    let prose = old
         .post(&owner, &titled("Task list for the week"), now())
         .unwrap();
     let read = |id: &str| {
@@ -385,8 +414,340 @@ fn threads_titled_after_a_task_get_its_reference() {
     assert_eq!(read(&matched.thread.id).as_deref(), Some("open-task"));
     assert_eq!(read(&twin.thread.id), None);
     assert_eq!(read(&prose.thread.id), None);
+    // The migration's reference is not a reader's: no log posts go there.
+    let listed = hub.task_threads(&owner, "open-task", now()).unwrap();
+    assert_eq!(listed.threads.len(), 1);
+    assert!(!listed.threads[0].loggable);
+
+    // Threads titled so after the migration ran get no reference, from
+    // this hub or an old one, whether a note has the slug or not: the
+    // title is no way to point a thread at a note.
+    let restricted = agent(&paths, "01R", "pathdeny");
+    let later = hub
+        .post(&restricted, &titled("Task secret-plan"), now())
+        .unwrap();
+    let missing = hub
+        .post(&restricted, &titled("Task no-such-plan"), now())
+        .unwrap();
+    let from_old = old.post(&owner, &titled("Task open-task"), now()).unwrap();
+    for id in [&later.thread.id, &missing.thread.id, &from_old.thread.id] {
+        assert_eq!(read(id), None);
+        let seen = hub.thread(&restricted, id, None, 50, now()).unwrap().thread;
+        assert!(seen.task.is_none(), "{seen:?}");
+    }
+    // A record forged as the migration does not apply either: not its id,
+    // or a thread after the marker.
+    for (id, thread) in [
+        ("forged".to_string(), &prose.thread.id),
+        (format!("{}.task", later.thread.id), &later.thread.id),
+    ] {
+        let mut forged = HubRecord::new(
+            TYPE_THREAD_TASK_SET,
+            Some(thread.clone()),
+            &ThreadTaskSetData {
+                thread: thread.clone(),
+                task: Some("open-task".to_string()),
+                by: "hub".to_string(),
+                vetted: true,
+            },
+            now(),
+        )
+        .unwrap();
+        forged.id = id;
+        hub.append(&[forged], now()).unwrap();
+        assert_eq!(read(thread), None);
+    }
+
+    // A rebuild folds the same: the marker is in the stream.
     hub.rebuild(now()).unwrap();
     assert_eq!(read(&matched.thread.id).as_deref(), Some("open-task"));
+    assert_eq!(read(&later.thread.id), None);
+    assert_eq!(read(&from_old.thread.id), None);
+    let markers = hub
+        .store()
+        .read(0, 1000)
+        .unwrap()
+        .records
+        .into_iter()
+        .filter(|(_, record)| record.kind == super::super::record::TYPE_HUB_MIGRATION)
+        .count();
+    assert_eq!(markers, 1);
+}
+
+#[test]
+fn a_log_post_goes_only_where_a_reader_of_the_note_pointed() {
+    let (temporary, paths) = vault();
+    let hub = hub(&paths);
+    let old = old_hub(&paths, &hub, &temporary.path().join("old.sqlite"));
+    let config = vulcan_core::load_vault_config(&paths).config.hub;
+    let everything_profile = profile(&paths, "everything");
+    let eric = HubCaller::for_person(
+        &config,
+        "eric",
+        "web",
+        &[("everything", &everything_profile)],
+    )
+    .unwrap();
+    let outsider = agent(&paths, "01OUT", "pathdeny");
+    // A migrated thread on the secret note, which an outsider could have
+    // titled before task references.
+    let migrated = old
+        .post(
+            &outsider,
+            &PostRequest {
+                to: Some("topic:coordination".parse().unwrap()),
+                body: "Old".to_string(),
+                title: Some("Task secret-plan".to_string()),
+                ..PostRequest::default()
+            },
+            now(),
+        )
+        .unwrap()
+        .thread;
+    // The outsider cannot point a thread at the note it may not read.
+    let refused = hub
+        .post(&outsider, &start("secret-plan", "Plan the launch"), now())
+        .unwrap_err();
+    assert_eq!(refused.code(), "invalid_argument");
+    let private = hub
+        .post(
+            &eric,
+            &PostRequest {
+                to: Some("human:eric".parse().unwrap()),
+                body: "My notes".to_string(),
+                task: Some("secret-plan".to_string()),
+                ..PostRequest::default()
+            },
+            now(),
+        )
+        .unwrap()
+        .thread;
+    let request = |text: &str| crate::tasks::TaskLogRequest {
+        task: "secret-plan".to_string(),
+        text: text.to_string(),
+        dry_run: false,
+    };
+    let outcome = hub
+        .task_log(
+            &eric,
+            &request("Budget approved: 40k"),
+            TaskLogPost::To(None),
+            now(),
+        )
+        .unwrap();
+    let posted = outcome.post.unwrap();
+    assert_eq!(posted.thread.id, private.id, "never the migrated thread");
+    assert_eq!(outcome.audience, Some(vec!["human:eric".to_string()]));
+    let migrated_posts = hub.thread(&eric, &migrated.id, None, 50, now()).unwrap();
+    assert!(migrated_posts
+        .posts
+        .iter()
+        .all(|post| !post.body.contains("Budget")));
+    // Naming the migrated thread is refused.
+    let error = hub
+        .task_log(
+            &eric,
+            &request("x"),
+            TaskLogPost::To(Some(&migrated.id)),
+            now(),
+        )
+        .unwrap_err();
+    assert_eq!(error.code(), "invalid_argument");
+
+    // The API log write is in the index at once.
+    let size = vulcan_core::open_cache_connection(&paths)
+        .unwrap()
+        .query_row(
+            "SELECT file_size FROM documents WHERE path = ?1",
+            ["TaskNotes/Tasks/Secret plan.md"],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap();
+    let on_disk = fs::metadata(paths.vault_root().join("TaskNotes/Tasks/Secret plan.md"))
+        .unwrap()
+        .len();
+    assert_eq!(u64::try_from(size).unwrap(), on_disk);
+}
+
+#[test]
+fn a_log_post_with_several_threads_names_one_or_writes_nothing() {
+    let (_temporary, paths) = vault();
+    let hub = hub(&paths);
+    let config = vulcan_core::load_vault_config(&paths).config.hub;
+    let everything_profile = profile(&paths, "everything");
+    let eric = HubCaller::for_person(
+        &config,
+        "eric",
+        "web",
+        &[("everything", &everything_profile)],
+    )
+    .unwrap();
+    let request = |text: &str| crate::tasks::TaskLogRequest {
+        task: "secret-plan".to_string(),
+        text: text.to_string(),
+        dry_run: false,
+    };
+    hub.post(&eric, &start("secret-plan", "First thread"), now())
+        .unwrap();
+    let second = hub
+        .post(&eric, &start("secret-plan", "Second thread"), now())
+        .unwrap()
+        .thread;
+    let before =
+        fs::read_to_string(paths.vault_root().join("TaskNotes/Tasks/Secret plan.md")).unwrap();
+    let error = hub
+        .task_log(&eric, &request("Which?"), TaskLogPost::To(None), now())
+        .unwrap_err();
+    assert_eq!(error.code(), "invalid_argument");
+    assert!(error.to_string().contains(&second.id), "{error}");
+    let after =
+        fs::read_to_string(paths.vault_root().join("TaskNotes/Tasks/Secret plan.md")).unwrap();
+    assert_eq!(before, after, "nothing written");
+    let outcome = hub
+        .task_log(
+            &eric,
+            &request("To the second"),
+            TaskLogPost::To(Some(&second.id)),
+            now(),
+        )
+        .unwrap();
+    assert_eq!(outcome.post.unwrap().thread.id, second.id);
+    assert_eq!(
+        outcome.audience,
+        Some(vec![
+            "topic:coordination".to_string(),
+            "human:eric".to_string()
+        ])
+    );
+    // The CLI and MCP route picks the same way.
+    assert_eq!(
+        hub.task_post_target(&eric, "secret-plan", None, now())
+            .unwrap_err()
+            .code(),
+        "invalid_argument"
+    );
+}
+
+#[test]
+fn a_reply_moves_a_reference_only_for_those_who_were_in_the_thread() {
+    let (_temporary, paths) = vault();
+    let hub = hub(&paths);
+    let config = vulcan_core::load_vault_config(&paths).config.hub;
+    let everything_profile = profile(&paths, "everything");
+    let eric = HubCaller::for_person(
+        &config,
+        "eric",
+        "web",
+        &[("everything", &everything_profile)],
+    )
+    .unwrap();
+    let thread = hub
+        .post(&eric, &start("secret-plan", "Plan"), now())
+        .unwrap()
+        .thread;
+    let stranger = agent(&paths, "01STRANGER", "pathdeny");
+    let reply = |task: Option<&str>| PostRequest {
+        thread: Some(thread.id.clone()),
+        body: "About this".to_string(),
+        task: task.map(ToOwned::to_owned),
+        ..PostRequest::default()
+    };
+    let error = hub
+        .post(&stranger, &reply(Some("open-task")), now())
+        .unwrap_err();
+    assert_eq!(error.code(), "permission_denied");
+    let read = || {
+        hub.thread(&eric, &thread.id, None, 50, now())
+            .unwrap()
+            .thread
+            .task
+            .and_then(|task| task.slug)
+    };
+    assert_eq!(read().as_deref(), Some("secret-plan"));
+    // Having posted before, it may.
+    hub.post(&stranger, &reply(None), now()).unwrap();
+    hub.post(&stranger, &reply(Some("open-task")), now())
+        .unwrap();
+    assert_eq!(read().as_deref(), Some("open-task"));
+    hub.rebuild(now()).unwrap();
+    assert_eq!(read().as_deref(), Some("open-task"));
+
+    // A second session of the grant that started a thread sets its task,
+    // and the fold agrees.
+    let mut alpha = agent(&paths, "01GRANT", "everything");
+    alpha.session = Some("alpha".to_string());
+    let started = hub
+        .post(
+            &alpha,
+            &PostRequest {
+                to: Some("topic:coordination".parse().unwrap()),
+                body: "Untasked".to_string(),
+                ..PostRequest::default()
+            },
+            now(),
+        )
+        .unwrap()
+        .thread;
+    let mut beta = alpha.clone();
+    beta.session = Some("beta".to_string());
+    let set = hub
+        .set_thread_task(&beta, &started.id, Some("open-task"), now())
+        .unwrap();
+    assert_eq!(
+        set.task.and_then(|task| task.slug).as_deref(),
+        Some("open-task")
+    );
+}
+
+#[test]
+fn an_escaped_log_line_adds_no_tag_link_or_field() {
+    let (_temporary, paths) = vault();
+    let hub = hub(&paths);
+    let config = vulcan_core::load_vault_config(&paths).config.hub;
+    let everything_profile = profile(&paths, "everything");
+    let eric = HubCaller::for_person(
+        &config,
+        "eric",
+        "web",
+        &[("everything", &everything_profile)],
+    )
+    .unwrap();
+    // What the web app writes for an agent's ask titled
+    // "Ship #public [[Open task]] [budget:: 40k] <b>x</b> `y` %%z%%".
+    let text = r"Decision: Ship \#public \[\[Open task\]\] \[budget\:\: 40k\] \<b\>x\</b\> \`y\` \%\%z\%\%: yes";
+    hub.task_log(
+        &eric,
+        &crate::tasks::TaskLogRequest {
+            task: "secret-plan".to_string(),
+            text: text.to_string(),
+            dry_run: false,
+        },
+        TaskLogPost::No,
+        now(),
+    )
+    .unwrap();
+    let connection = vulcan_core::open_cache_connection(&paths).unwrap();
+    let count = |sql: &str| {
+        connection
+            .query_row(sql, ["TaskNotes/Tasks/Secret plan.md"], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(
+        count("SELECT COUNT(*) FROM tags t JOIN documents d ON d.id = t.document_id WHERE d.path = ?1 AND t.tag_text = 'public'"),
+        0
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM links l JOIN documents d ON d.id = l.source_document_id WHERE d.path = ?1"),
+        2,
+        "only the frontmatter's project and owner links"
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM property_values pv JOIN documents d ON d.id = pv.document_id WHERE d.path = ?1 AND pv.key = 'budget'"),
+        0,
+        "no inline field"
+    );
 }
 
 #[test]
@@ -405,9 +766,15 @@ fn task_log_writes_for_people_whose_profiles_allow_it_and_posts_to_the_thread() 
         dry_run: false,
     };
     let anna_profile = profile(&paths, "pathdeny");
-    let anna = HubCaller::for_person(&config, "anna", "web", &[&anna_profile]).unwrap();
+    let anna =
+        HubCaller::for_person(&config, "anna", "web", &[("pathdeny", &anna_profile)]).unwrap();
     let outcome = hub
-        .task_log(&anna, &request("Decided: ship Friday"), true, now())
+        .task_log(
+            &anna,
+            &request("Decided: ship Friday"),
+            TaskLogPost::To(None),
+            now(),
+        )
         .unwrap();
     assert_eq!(outcome.log.path, "Public/Open task.md");
     let note = fs::read_to_string(paths.vault_root().join("Public/Open task.md")).unwrap();
@@ -420,7 +787,8 @@ fn task_log_writes_for_people_whose_profiles_allow_it_and_posts_to_the_thread() 
 
     // Nobody learns of, or writes, a note their profiles keep from them.
     let tagged = profile(&paths, "tagdeny");
-    let tag_reader = HubCaller::for_person(&config, "anna", "web", &[&tagged]).unwrap();
+    let tag_reader =
+        HubCaller::for_person(&config, "anna", "web", &[("tagdeny", &tagged)]).unwrap();
     let error = hub
         .task_log(
             &tag_reader,
@@ -429,20 +797,20 @@ fn task_log_writes_for_people_whose_profiles_allow_it_and_posts_to_the_thread() 
                 text: "peek".to_string(),
                 dry_run: false,
             },
-            false,
+            TaskLogPost::No,
             now(),
         )
         .unwrap_err();
     assert_eq!(error.code(), "not_found");
     let readonly = profile(&paths, "readonly");
-    let reader = HubCaller::for_person(&config, "anna", "web", &[&readonly]).unwrap();
+    let reader = HubCaller::for_person(&config, "anna", "web", &[("readonly", &readonly)]).unwrap();
     let error = hub
-        .task_log(&reader, &request("no"), false, now())
+        .task_log(&reader, &request("no"), TaskLogPost::No, now())
         .unwrap_err();
     assert_eq!(error.code(), "permission_denied");
     // Agents log through their own task tools, not the people's route.
     assert_eq!(
-        hub.task_log(&owner, &request("no"), false, now())
+        hub.task_log(&owner, &request("no"), TaskLogPost::No, now())
             .unwrap_err()
             .code(),
         "permission_denied"

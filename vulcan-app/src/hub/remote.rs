@@ -345,6 +345,25 @@ impl RemoteHub {
             .map_err(|error| HubError::Internal(error.to_string()))
     }
 
+    /// Posts a log line about `slug` to its thread (`POST tasks/<slug>/post`).
+    pub fn task_log_post(
+        &self,
+        session: Option<&str>,
+        slug: &str,
+        text: &str,
+        thread: Option<&str>,
+    ) -> Result<Option<PostOutcome>, HubError> {
+        let value: serde_json::Value = self.send(
+            "POST",
+            &format!("tasks/{}/post", escape(slug)),
+            &[],
+            session,
+            Body::Json(serde_json::json!({ "text": text, "thread": thread })),
+        )?;
+        serde_json::from_value(value["post"].clone())
+            .map_err(|error| HubError::Internal(error.to_string()))
+    }
+
     /// Answers an ask.
     pub fn answer_ask(
         &self,

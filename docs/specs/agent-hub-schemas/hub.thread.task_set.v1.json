@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Hub thread task set",
-  "description": "Data of a `dev.tionis.vulcan.hub.thread.task_set.v1` record: the thread's task reference from now on (`docs/specs/hub-attention.md` §6.2). Applied when `by` is the thread's participant, an operator (`operator:human:<name>`), or `hub` (the migration, only while the thread has no reference). Readers that predate task references ignore it.",
+  "description": "Data of a `dev.tionis.vulcan.hub.thread.task_set.v1` record: the thread's task reference from now on (`docs/specs/hub-attention.md` §6.2). The hub writes it after its checks: the setter may read the note (a slug no note has only from a reader of the whole vault), and is an operator or took part in the thread before; a reply's record precedes its post. The fold applies it when `by` is a participant key that took part before this record, an operator (`operator:human:<name>`, trusted as written), or `hub`: the migration, only for record id `<thread>.task`, a thread started before the stream's `thread_tasks` migration marker, and while the thread has no reference. Readers that predate task references ignore it.",
   "type": "object",
   "required": [
     "thread",
@@ -24,14 +24,19 @@
     "by": {
       "type": "string",
       "minLength": 1,
-      "description": "Who set it: a participant key (`grant:<key>`, `session:<label>/<key>`, `human:<name>`), `operator:human:<name>`, or `hub`."
+      "description": "Who set it: the participant key that admitted them (`grant:<key>`, `session:<label>/<key>`, `human:<name>`), `operator:human:<name>`, or `hub`."
+    },
+    "vetted": {
+      "type": "boolean",
+      "description": "Stamped by the hub: the setter could read the task note when they set it. Only a vetted reference receives `tasks log --post` posts; never true for `hub`. Absent means false."
     }
   },
   "examples": [
     {
       "thread": "01KBX4A1B2C3D4E5F6G7H8J9K0",
       "task": "ship-it",
-      "by": "grant:01KBX4A1B2C3D4E5F6G7H8J9K1"
+      "by": "grant:01KBX4A1B2C3D4E5F6G7H8J9K1",
+      "vetted": true
     },
     {
       "thread": "01KBX4A1B2C3D4E5F6G7H8J9K0",

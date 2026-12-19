@@ -37,6 +37,10 @@ pub struct McpClientAttribution {
     /// The session label the connection last gave a hub tool.
     #[serde(skip)]
     pub hub_session: Option<String>,
+    /// The connection's permission profile, by name, for the hub's reads
+    /// (policy hooks see it).
+    #[serde(skip)]
+    pub profile_name: Option<String>,
 }
 
 impl McpClientAttribution {

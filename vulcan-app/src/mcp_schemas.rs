@@ -602,7 +602,13 @@ pub fn task_log_input_schema() -> Value {
             ),
             (
                 "post",
-                schema_boolean("Also post the line to the newest hub thread referencing the task."),
+                schema_boolean(
+                    "Also post the line to the hub thread about the task: one whose reference a reader of the note set. With several, name it in `thread`.",
+                ),
+            ),
+            (
+                "thread",
+                schema_string("With `post`: the thread to post to, when several reference the task."),
             ),
             (
                 "session",

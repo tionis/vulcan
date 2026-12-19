@@ -2511,7 +2511,7 @@
                 ]
               },
               {
-                "help": "Also post the line to the newest hub thread referencing the task",
+                "help": "Also post the line to the hub thread about the task (one whose reference a reader of the note set)",
                 "id": "post",
                 "long": "post",
                 "possible_values": [
@@ -2522,6 +2522,17 @@
                 "short": null,
                 "value_names": [
                   "POST"
+                ]
+              },
+              {
+                "help": "With --post: the thread to post to, when several reference the task",
+                "id": "thread",
+                "long": "thread",
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "THREAD"
                 ]
               },
               {

@@ -109,9 +109,14 @@ pub struct ThreadTaskSetData {
     pub thread: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
-    /// Who set it: `grant:<key>`, `session:<label>/<key>`, `human:<name>`,
+    /// Who set it: the participant key that admitted them (`grant:<key>`,
+    /// `session:<label>/<key>`, `human:<name>`), `operator:human:<name>`,
     /// or `hub` for the migration.
     pub by: String,
+    /// Whether the setter could read the task note when they set it,
+    /// stamped by the hub; never true for the migration.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vetted: bool,
 }
 
 /// Checks a slug a caller names for a new reference.
@@ -140,6 +145,11 @@ pub(crate) struct TaskReader<'a> {
     id_property: String,
     project_property: Option<String>,
     completed: Vec<String>,
+    /// One cache connection for the reader's lifetime (a call), opened on
+    /// first use; `None` inside when the index cannot be read.
+    connection: std::cell::OnceCell<Option<Connection>>,
+    /// Task note paths by slug, read once per reader.
+    slugs: std::cell::OnceCell<std::collections::HashMap<String, Vec<String>>>,
 }
 
 impl<'a> TaskReader<'a> {
@@ -152,11 +162,11 @@ impl<'a> TaskReader<'a> {
         let guards: Vec<ProfilePermissionGuard> = caller
             .read_profiles
             .iter()
-            .map(|profile| {
+            .map(|(name, profile)| {
                 ProfilePermissionGuard::new(
                     paths,
                     ResolvedPermissionProfile {
-                        name: "hub reader".to_string(),
+                        name: name.clone(),
                         grant: PermissionGrant::from_profile(profile),
                         profile: profile.clone(),
                     },
@@ -191,7 +201,27 @@ impl<'a> TaskReader<'a> {
                 .filter(|status| status.is_completed)
                 .map(|status| status.value.clone())
                 .collect(),
+            connection: std::cell::OnceCell::new(),
+            slugs: std::cell::OnceCell::new(),
         }
+    }
+
+    fn connection(&self) -> Option<&Connection> {
+        self.connection
+            .get_or_init(|| {
+                self.paths
+                    .cache_db()
+                    .exists()
+                    .then(|| vulcan_core::open_cache_connection(self.paths).ok())
+                    .flatten()
+            })
+            .as_ref()
+    }
+
+    /// Whether the reader reads every note, and so may learn that a slug
+    /// has no note.
+    pub(crate) fn unrestricted(&self) -> bool {
+        self.unrestricted
     }
 
     /// Whether the reader may read the note at `path`: every profile that
@@ -224,7 +254,22 @@ impl<'a> TaskReader<'a> {
     /// The task notes with `slug`, by path; empty when the index cannot be
     /// read (such a reference shows as hidden or not yet synced).
     pub(crate) fn matches(&self, slug: &str) -> Vec<String> {
-        vulcan_core::tasknotes::tasknote_paths_by_slug(self.paths, &self.id_property, slug)
+        self.slugs
+            .get_or_init(|| {
+                let mut by_slug = std::collections::HashMap::<String, Vec<String>>::new();
+                let identities = self.connection().map(|connection| {
+                    vulcan_core::tasknotes::tasknote_identities(connection, &self.id_property)
+                        .unwrap_or_default()
+                });
+                for identity in identities.unwrap_or_default() {
+                    if let Some(slug) = identity.slug {
+                        by_slug.entry(slug).or_default().push(identity.path);
+                    }
+                }
+                by_slug
+            })
+            .get(slug)
+            .cloned()
             .unwrap_or_default()
     }
 
@@ -281,8 +326,7 @@ impl<'a> TaskReader<'a> {
 
     /// The title and status of the task note at `path`.
     fn summary(&self, path: &str) -> Option<(String, String)> {
-        let connection = vulcan_core::open_cache_connection(self.paths).ok()?;
-        connection
+        self.connection()?
             .query_row(
                 "SELECT t.title, t.status FROM tasknotes_tasks t
                  JOIN documents d ON d.id = t.document_id WHERE d.path = ?1",
@@ -295,8 +339,8 @@ impl<'a> TaskReader<'a> {
     /// The note's project, from `[hub] project_property`.
     pub(crate) fn project(&self, path: &str) -> Option<String> {
         let property = self.project_property.as_deref()?;
-        let connection = vulcan_core::open_cache_connection(self.paths).ok()?;
-        let value: Option<String> = connection
+        let value: Option<String> = self
+            .connection()?
             .query_row(
                 "SELECT COALESCE(
                     (SELECT pv.value_text FROM property_values pv
@@ -355,6 +399,10 @@ pub struct TaskThread {
     pub thread: ThreadView,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asks: Vec<AskView>,
+    /// Whether whoever set the thread's reference could read the note:
+    /// only then does `tasks log --post` post there.
+    #[serde(default)]
+    pub loggable: bool,
 }
 
 /// What `task_log` did: the line written and, when asked, the post that
@@ -367,6 +415,9 @@ pub struct TaskLogOutcome {
     /// Why no post was made although one was asked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub post_skipped: Option<String>,
+    /// Who the post reaches ([`audience`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audience: Option<Vec<String>>,
 }
 
 /// The body of the post `tasks log --post` makes.
@@ -449,48 +500,90 @@ impl Hub {
         Ok(view)
     }
 
-    /// Checks the slug a post or `set_thread_task` names: well formed, and
-    /// not one the caller sees as ambiguous (§6.1). A slug no note has yet
-    /// is accepted ("not yet synced").
+    /// Checks the slug a post or `set_thread_task` names (§6.1–§6.2) and
+    /// says whether the reference is vetted. A caller may name only a task
+    /// note they may read now, so a reference always comes from a reader of
+    /// its note; a slug no note has is accepted ("not yet synced") only from
+    /// a caller who reads the whole vault. Both refusals read the same, so a
+    /// refusal tells a restricted caller nothing about notes they may not
+    /// read. A slug the caller sees on several notes is refused as
+    /// ambiguous. Without a vault the reference is kept but not vetted.
     pub(crate) fn check_task_reference(
         &self,
         caller: &HubCaller,
         slug: &str,
-    ) -> Result<String, HubError> {
+    ) -> Result<(String, bool), HubError> {
         let slug = validate_slug(slug)?;
-        if let Some(reader) = self.task_reader(caller) {
-            let matches = reader.matches(&slug);
-            if matches.len() > 1 && matches.iter().all(|path| reader.may_read(path)) {
-                return Err(HubError::argument(
-                    "task",
-                    format!(
-                        "task slug `{slug}` is ambiguous: {} share it; give one of them its own `{}`",
-                        matches.join(", "),
-                        vulcan_core::load_vault_config(reader.paths)
-                            .config
-                            .tasknotes
-                            .id_property
-                    ),
-                ));
-            }
+        let Some(reader) = self.task_reader(caller) else {
+            return Ok((slug, false));
+        };
+        let matches = reader.matches(&slug);
+        if matches.is_empty() && reader.unrestricted() {
+            return Ok((slug, true));
         }
-        Ok(slug)
+        if matches.is_empty() || !matches.iter().all(|path| reader.may_read(path)) {
+            return Err(HubError::argument(
+                "task",
+                format!("no task note you may read has the slug `{slug}`"),
+            ));
+        }
+        if matches.len() > 1 {
+            return Err(HubError::argument(
+                "task",
+                format!(
+                    "task slug `{slug}` is ambiguous: {} share it; give one of them its own `{}`",
+                    matches.join(", "),
+                    reader.id_property
+                ),
+            ));
+        }
+        Ok((slug, true))
     }
 
-    /// The record that points thread `thread_id` at `task` for `caller`.
-    pub(crate) fn task_set_record(
+    /// Who may move thread `thread`'s reference, as the fold will check it
+    /// (§6.2): an operator, named `operator:human:<name>`, or the caller's
+    /// participant key that took part in the thread before now (its
+    /// starter or an earlier poster). `Err` for anyone else.
+    pub(crate) fn task_setter(
         &self,
+        connection: &Connection,
         caller: &HubCaller,
+        thread: &str,
+    ) -> Result<String, HubError> {
+        if let Some(human) = caller.human.as_deref() {
+            if super::is_operator(&self.config, human) {
+                return Ok(format!("operator:human:{human}"));
+            }
+        }
+        let mut keys = caller.own_participants();
+        keys.push(caller.reader());
+        for key in keys {
+            let took_part: bool = connection
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM participants WHERE thread = ?1 AND address = ?2)",
+                    params![thread, key],
+                    |row| row.get(0),
+                )
+                .map_err(sql)?;
+            if took_part {
+                return Ok(key);
+            }
+        }
+        Err(HubError::PermissionDenied(
+            "only the thread's starter, those who posted in it before and operators set its task"
+                .to_string(),
+        ))
+    }
+
+    /// The record that points thread `thread_id` at `task`, set by `by`
+    /// ([`Self::task_setter`]).
+    pub(crate) fn task_set_record(
+        by: String,
         thread_id: &str,
-        task: Option<String>,
+        task: Option<(String, bool)>,
         now: jiff::Timestamp,
     ) -> Result<HubRecord, HubError> {
-        let by = match caller.human.as_deref() {
-            Some(human) if super::is_operator(&self.config, human) => {
-                format!("operator:human:{human}")
-            }
-            _ => caller.reader(),
-        };
+        let (task, vetted) = task.map_or((None, false), |(slug, vetted)| (Some(slug), vetted));
         HubRecord::new(
             TYPE_THREAD_TASK_SET,
             Some(thread_id.to_string()),
@@ -498,13 +591,14 @@ impl Hub {
                 thread: thread_id.to_string(),
                 task,
                 by,
+                vetted,
             },
             now,
         )
     }
 
     /// Sets or clears (`None`) the task reference of a thread `caller` can
-    /// see: its starter, a participant or an operator (§6.2).
+    /// see: its starter, one who posted in it, or an operator (§6.2).
     pub fn set_thread_task(
         &self,
         caller: &HubCaller,
@@ -518,36 +612,16 @@ impl Hub {
                     .to_string(),
             ));
         }
+        let connection = self.connection(now)?;
+        let thread = self.visible_thread(&connection, caller, thread_id)?;
+        let by = self.task_setter(&connection, caller, &thread.id)?;
         let task = task
             .map(|slug| self.check_task_reference(caller, slug))
             .transpose()?;
-        let connection = self.connection(now)?;
-        let thread = self.visible_thread(&connection, caller, thread_id)?;
-        let operator = caller
-            .human
-            .as_deref()
-            .is_some_and(|human| super::is_operator(&self.config, human));
-        let mut keys = caller.own_participants();
-        keys.push(caller.reader());
-        let participant = keys.iter().any(|key| {
-            connection
-                .query_row(
-                    "SELECT EXISTS (SELECT 1 FROM participants WHERE thread = ?1 AND address = ?2)",
-                    params![thread.id, key],
-                    |row| row.get::<_, bool>(0),
-                )
-                .unwrap_or(false)
-        });
-        if !operator && !participant {
-            return Err(HubError::PermissionDenied(
-                "only the thread's starter, its participants and operators set its task"
-                    .to_string(),
-            ));
-        }
         let current = thread.task.as_ref().map(|(slug, _)| slug.clone());
         drop(connection);
-        if current != task {
-            let record = self.task_set_record(caller, &thread.id, task, now)?;
+        if current.as_ref() != task.as_ref().map(|(slug, _)| slug) {
+            let record = Self::task_set_record(by, &thread.id, task, now)?;
             self.append(&[record], now)?;
         }
         let connection = self.connection(now)?;
@@ -577,7 +651,7 @@ impl Hub {
         }
         let ids = self.task_thread_ids(caller, &slug, now)?;
         let mut threads = Vec::with_capacity(ids.len());
-        for id in ids {
+        for (id, loggable) in ids {
             let tail = self.thread_tail(caller, &id, MAX_PAGE, now)?;
             let asks = tail
                 .posts
@@ -587,30 +661,32 @@ impl Hub {
             threads.push(TaskThread {
                 thread: tail.thread,
                 asks,
+                loggable,
             });
         }
         Ok(TaskThreads { task, threads })
     }
 
-    /// Visible threads referencing `slug`, newest activity first.
+    /// Visible threads referencing `slug`, newest activity first, each with
+    /// whether its reference is vetted.
     pub(crate) fn task_thread_ids(
         &self,
         caller: &HubCaller,
         slug: &str,
         now: jiff::Timestamp,
-    ) -> Result<Vec<String>, HubError> {
+    ) -> Result<Vec<(String, bool)>, HubError> {
         let connection = self.connection(now)?;
         let (visible, mut values) = self.visibility_filter(caller);
         values.push(rusqlite::types::Value::Text(slug.to_string()));
         let mut statement = connection
             .prepare(&format!(
-                "SELECT t.id FROM threads t WHERE {visible} AND t.task = ?
+                "SELECT t.id, t.task_vetted FROM threads t WHERE {visible} AND t.task = ?
                  ORDER BY t.last_seq DESC LIMIT {MAX_PAGE}"
             ))
             .map_err(sql)?;
         let ids = statement
             .query_map(rusqlite::params_from_iter(values.iter()), |row| {
-                row.get::<_, String>(0)
+                Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
             })
             .map_err(sql)?
             .collect::<Result<Vec<_>, _>>()
@@ -680,14 +756,16 @@ impl Hub {
 
     /// Appends a dated line to the `## Log` of task `slug` for a person
     /// acting through a transport (the web app's "Add to Log"), and with
-    /// `post` posts it to the newest thread referencing the task (§6.2).
-    /// The person must be declared, may post, and every profile bounding
-    /// them must admit reading and writing the note.
+    /// `post` posts it to the task's thread ([`Self::task_post_target`]):
+    /// `thread` when given, else the one thread that qualifies; with several
+    /// the call is refused before anything is written. The person must be
+    /// declared, may post, and every profile bounding them must admit
+    /// reading and writing the note.
     pub fn task_log(
         &self,
         caller: &HubCaller,
         request: &crate::tasks::TaskLogRequest,
-        post: bool,
+        post: TaskLogPost<'_>,
         now: jiff::Timestamp,
     ) -> Result<TaskLogOutcome, HubError> {
         if caller.human.is_none() || caller.access.access < vulcan_core::HubAccess::Post {
@@ -718,32 +796,57 @@ impl Hub {
             guard: None,
             profile: None,
         };
-        let log =
-            crate::tasks::task_log(reader.paths, request, &access).map_err(|error| match error
-                .code()
-            {
-                Some("not_found") => HubError::NotFound(error.to_string()),
-                Some("permission_denied") => HubError::PermissionDenied(error.to_string()),
-                _ => HubError::Invalid(error.to_string()),
-            })?;
-        if !post || request.dry_run {
+        let log_error = |error: crate::AppError| match error.code() {
+            Some("not_found") => HubError::NotFound(error.to_string()),
+            Some("permission_denied") => HubError::PermissionDenied(error.to_string()),
+            _ => HubError::Invalid(error.to_string()),
+        };
+        // Plan first: an unknown or unwritable note, or a post with no
+        // single thread to go to, writes nothing.
+        let planned = crate::tasks::task_log(
+            reader.paths,
+            &crate::tasks::TaskLogRequest {
+                dry_run: true,
+                ..request.clone()
+            },
+            &access,
+        )
+        .map_err(log_error)?;
+        let target = match post {
+            TaskLogPost::To(thread) => self.task_post_target(caller, &planned.task, thread, now)?,
+            TaskLogPost::No => None,
+        };
+        if request.dry_run {
+            return Ok(TaskLogOutcome {
+                log: planned,
+                post: None,
+                post_skipped: None,
+                audience: target.as_ref().map(audience),
+            });
+        }
+        let log = crate::tasks::task_log(reader.paths, request, &access).map_err(log_error)?;
+        drop(reader);
+        self.refresh_vault(&log.changed_paths);
+        if post == TaskLogPost::No {
             return Ok(TaskLogOutcome {
                 log,
                 post: None,
                 post_skipped: None,
+                audience: None,
             });
         }
-        let Some(thread) = self.task_thread(caller, &log.task, now)? else {
+        let Some(thread) = target else {
             return Ok(TaskLogOutcome {
                 log,
                 post: None,
-                post_skipped: Some("no thread you can see references this task".to_string()),
+                post_skipped: Some(NO_LOG_THREAD.to_string()),
+                audience: None,
             });
         };
         let outcome = self.post(
             caller,
             &super::PostRequest {
-                thread: Some(thread.id),
+                thread: Some(thread.id.clone()),
                 body: task_log_post_body(&request.text),
                 ..super::PostRequest::default()
             },
@@ -751,30 +854,81 @@ impl Hub {
         )?;
         Ok(TaskLogOutcome {
             log,
+            audience: Some(audience(&outcome.thread)),
             post: Some(outcome),
             post_skipped: None,
         })
     }
 
-    /// The newest thread `caller` can see that references `slug`, if any.
-    pub fn task_thread(
+    /// Brings a log write into the vault's index and history, as the CLI
+    /// and MCP writes do: refreshed at once, committed when the vault
+    /// auto-commits. Failures leave the line written and are not errors.
+    fn refresh_vault(&self, changed: &[String]) {
+        let Some(paths) = &self.vault else {
+            return;
+        };
+        let _ = crate::scan::refresh_cache_for_paths(paths, changed);
+        let _ = crate::commit::AutoCommitPolicy::for_mutation(paths, false).commit(
+            paths,
+            "tasks log",
+            changed,
+            None,
+            vulcan_core::Verbosity::Quiet,
+        );
+    }
+
+    /// The thread a log line about `slug` may be posted to (§6.2): one the
+    /// caller can see whose reference was set by a reader of the note
+    /// ([`TaskThread::loggable`]), never one set by the migration or by
+    /// someone who could not read the note, so the post shows the note's
+    /// content only where a reader of it chose to point. `thread` names it;
+    /// without, the one such thread, `None` when there is none, and a refusal
+    /// naming them when there are several.
+    pub fn task_post_target(
         &self,
         caller: &HubCaller,
         slug: &str,
+        thread: Option<&str>,
         now: jiff::Timestamp,
     ) -> Result<Option<ThreadView>, HubError> {
         Self::require_read(caller)?;
-        let listed = self.task_threads(caller, slug, now)?;
-        Ok(listed
-            .threads
-            .into_iter()
-            .next()
-            .map(|thread| thread.thread))
+        pick_log_thread(self.task_threads(caller, slug, now)?, slug, thread)
+    }
+
+    /// Posts a log line about `slug` to its thread ([`Self::task_post_target`])
+    /// for the CLI and MCP `task_log`, which wrote the line themselves.
+    /// `Ok(None)` when no thread qualifies.
+    pub fn task_log_post(
+        &self,
+        caller: &HubCaller,
+        slug: &str,
+        text: &str,
+        thread: Option<&str>,
+        now: jiff::Timestamp,
+    ) -> Result<Option<super::PostOutcome>, HubError> {
+        let Some(target) = self.task_post_target(caller, slug, thread, now)? else {
+            return Ok(None);
+        };
+        self.post(
+            caller,
+            &super::PostRequest {
+                thread: Some(target.id),
+                body: task_log_post_body(text),
+                ..super::PostRequest::default()
+            },
+            now,
+        )
+        .map(Some)
     }
 
     /// The migration's references (§9.2): a thread titled `Task <slug>`
-    /// without one gets one when exactly one task note has the slug. Its
-    /// record id derives from the thread, so devices racing write one.
+    /// without one gets one when exactly one task note has the slug. It runs
+    /// once per stream: its first run appends a `thread_tasks` migration
+    /// marker, and only threads started before the first marker in the
+    /// stream are migrated (the fold checks it too), so a thread titled
+    /// `Task <slug>` today never gets a reference this way. Its references
+    /// are not vetted. Record ids derive from the thread, so devices racing
+    /// write one.
     pub(crate) fn task_migration_records(
         &self,
         connection: &Connection,
@@ -783,25 +937,32 @@ impl Hub {
         let Some(paths) = &self.vault else {
             return Ok(Vec::new());
         };
-        let through: i64 = super::index::meta(connection, "tasks_migrated_seq")?
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(-1);
+        if super::index::meta(connection, "thread_tasks_migration_seq")?.is_some() {
+            return Ok(Vec::new());
+        }
+        let mut records = vec![HubRecord::new(
+            super::record::TYPE_HUB_MIGRATION,
+            None,
+            &super::record::HubMigrationData {
+                migration: "thread_tasks".to_string(),
+            },
+            now,
+        )?];
         let mut statement = connection
             .prepare(
-                "SELECT * FROM threads WHERE created_seq > ?1 AND task IS NULL
-                   AND title LIKE 'Task %' ORDER BY created_seq LIMIT 200",
+                "SELECT * FROM threads WHERE task IS NULL AND title LIKE 'Task %'
+                 ORDER BY created_seq",
             )
             .map_err(sql)?;
         let threads = statement
-            .query_map([through], thread_from_row)
+            .query_map([], thread_from_row)
             .map_err(sql)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(sql)?;
-        let id_property = vulcan_core::load_vault_config(paths)
-            .config
-            .tasknotes
-            .id_property;
-        let mut records = Vec::new();
+        if threads.is_empty() {
+            return Ok(records);
+        }
+        let reader = TaskReader::new(paths, &HubCaller::human("hub"), None);
         for thread in &threads {
             let Some(slug) = thread.title.strip_prefix("Task ").map(str::trim) else {
                 continue;
@@ -809,17 +970,12 @@ impl Hub {
             if !vulcan_core::tasknotes::valid_task_slug(slug) || slug.contains(' ') {
                 continue;
             }
-            let matches = vulcan_core::tasknotes::tasknote_paths_by_slug(paths, &id_property, slug)
-                .unwrap_or_default();
-            if matches.len() != 1 {
+            if reader.matches(slug).len() != 1 {
                 continue;
             }
+            let id = format!("{}.task", thread.id);
             let already: Option<String> = connection
-                .query_row(
-                    "SELECT id FROM seen WHERE id = ?1",
-                    [format!("{}.task", thread.id)],
-                    |row| row.get(0),
-                )
+                .query_row("SELECT id FROM seen WHERE id = ?1", [&id], |row| row.get(0))
                 .optional()
                 .map_err(sql)?;
             if already.is_some() {
@@ -832,22 +988,99 @@ impl Hub {
                     thread: thread.id.clone(),
                     task: Some(slug.to_string()),
                     by: "hub".to_string(),
+                    vetted: false,
                 },
                 now,
             )?;
-            record.id = format!("{}.task", thread.id);
+            record.id = id;
             records.push(record);
         }
-        if let Some(last) = threads.last() {
-            if records.is_empty() {
-                super::index::set_meta(
-                    connection,
-                    "tasks_migrated_seq",
-                    &last.created_seq.to_string(),
-                )?;
-            }
-        }
         Ok(records)
+    }
+}
+
+/// Whether `task_log` also posts its line, and to which thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskLogPost<'a> {
+    /// Only the log line.
+    No,
+    /// The line, posted to the named thread, else the one that qualifies
+    /// ([`Hub::task_post_target`]).
+    To(Option<&'a str>),
+}
+
+impl<'a> TaskLogPost<'a> {
+    /// `To(thread)` when `post`, else `No`.
+    #[must_use]
+    pub fn when(post: bool, thread: Option<&'a str>) -> Self {
+        if post {
+            Self::To(thread)
+        } else {
+            Self::No
+        }
+    }
+}
+
+/// Why `tasks log --post` made no post.
+pub const NO_LOG_THREAD: &str =
+    "no thread you can see references this task with a reference set by a reader of the note";
+
+/// Who a post to `thread` reaches: its topic, when it has one, and its
+/// participants, as `topic:<name>` and participant keys.
+#[must_use]
+pub fn audience(thread: &ThreadView) -> Vec<String> {
+    thread
+        .topic
+        .iter()
+        .map(|topic| format!("topic:{topic}"))
+        .chain(thread.participants.iter().cloned())
+        .collect()
+}
+
+/// [`Hub::task_post_target`] over threads already listed, for clients that
+/// list them from a remote hub before writing.
+///
+/// # Errors
+///
+/// When `thread` is not one of the loggable threads, or none is named and
+/// several are.
+pub fn pick_log_thread(
+    listed: TaskThreads,
+    slug: &str,
+    thread: Option<&str>,
+) -> Result<Option<ThreadView>, HubError> {
+    let mut loggable: Vec<ThreadView> = listed
+        .threads
+        .into_iter()
+        .filter(|thread| thread.loggable)
+        .map(|thread| thread.thread)
+        .collect();
+    match thread {
+        Some(id) => loggable
+            .into_iter()
+            .find(|thread| thread.id == id)
+            .map(Some)
+            .ok_or_else(|| {
+                HubError::argument(
+                    "thread",
+                    format!(
+                        "thread `{id}` is not one you can see whose reference to `{slug}` a \
+                         reader of the note set"
+                    ),
+                )
+            }),
+        None if loggable.len() > 1 => Err(HubError::argument(
+            "thread",
+            format!(
+                "several threads reference `{slug}`; name the one to post to: {}",
+                loggable
+                    .iter()
+                    .map(|thread| format!("{} ({})", thread.id, thread.title))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )),
+        None => Ok(loggable.pop()),
     }
 }
 

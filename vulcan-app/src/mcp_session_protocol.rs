@@ -314,6 +314,7 @@ impl McpProtocolCore {
             grant_key: self.grant.as_ref().map(|(key, _)| key.clone()),
             grant_name: self.grant.as_ref().map(|(_, name)| name.clone()),
             hub_session: self.hub_session.clone(),
+            profile_name: Some(self.selection().name.clone()),
             ..self_reported.clone()
         }
     }

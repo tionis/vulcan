@@ -1148,7 +1148,7 @@
             "type": "boolean"
           },
           "post": {
-            "description": "Also post the line to the newest hub thread referencing the task.",
+            "description": "Also post the line to the hub thread about the task: one whose reference a reader of the note set. With several, name it in `thread`.",
             "type": "boolean"
           },
           "session": {
@@ -1161,6 +1161,10 @@
           },
           "text": {
             "description": "What to log, one line; the date is added.",
+            "type": "string"
+          },
+          "thread": {
+            "description": "With `post`: the thread to post to, when several reference the task.",
             "type": "string"
           }
         },

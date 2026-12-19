@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hub migration marker",
+  "description": "Data of a `dev.tionis.vulcan.hub.migration.v1` record: a one-time migration ran (docs/specs/hub-attention.md §9.2). The first marker of a migration in the stream fixes the position it covers: `thread_tasks` gives task references only to threads titled `Task <slug>` that started before it, so the title never points a later thread at a note, also after an index rebuild. Later markers of the same migration are ignored, as are migrations a reader does not know.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["migration"],
+  "properties": {
+    "migration": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "Which migration: `thread_tasks`."
+    }
+  },
+  "examples": [
+    { "migration": "thread_tasks" }
+  ]
+}

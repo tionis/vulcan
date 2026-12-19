@@ -283,18 +283,34 @@ impl HubClient {
         }
     }
 
-    /// Posts `text` as a log line to the newest thread referencing `slug`;
-    /// `None` when no thread the caller sees does.
-    pub fn post_task_log(&self, slug: &str, text: &str) -> Result<Option<PostOutcome>, HubError> {
-        let Some(thread) = self.task_threads(slug)?.threads.into_iter().next() else {
-            return Ok(None);
-        };
-        self.post(&PostRequest {
-            thread: Some(thread.thread.id),
-            body: super::tasks::task_log_post_body(text),
-            ..PostRequest::default()
-        })
-        .map(Some)
+    /// The thread a log line about `slug` would be posted to
+    /// ([`Hub::task_post_target`](super::Hub::task_post_target)): checked
+    /// before the line is written, so a call that must name a thread writes
+    /// nothing.
+    pub fn task_post_target(
+        &self,
+        slug: &str,
+        thread: Option<&str>,
+    ) -> Result<Option<super::ThreadView>, HubError> {
+        super::tasks::pick_log_thread(self.task_threads(slug)?, slug, thread)
+    }
+
+    /// Posts `text` as a log line to the task's thread; `None` when no
+    /// thread qualifies. The hub picks the thread again.
+    pub fn post_task_log(
+        &self,
+        slug: &str,
+        text: &str,
+        thread: Option<&str>,
+    ) -> Result<Option<PostOutcome>, HubError> {
+        match self {
+            Self::Local { hub, caller } => {
+                hub.task_log_post(caller, slug, text, thread, jiff::Timestamp::now())
+            }
+            Self::Remote { hub, session } => {
+                hub.task_log_post(session.as_deref(), slug, text, thread)
+            }
+        }
     }
 
     /// A person's tap on one of a question's choices.

@@ -45,6 +45,10 @@ pub const TYPE_ASK_LEASE: &str = "dev.tionis.vulcan.hub.ask.lease.v1";
 /// A thread's task reference set or cleared after it started (§6.2).
 /// Readers before task references skip it and show the thread without one.
 pub const TYPE_THREAD_TASK_SET: &str = "dev.tionis.vulcan.hub.thread.task_set.v1";
+/// A one-time migration ran (§9.2): the first such record of a name marks
+/// the stream position the migration covers, so it never reaches threads
+/// started later, also after an index rebuild. Readers before it skip it.
+pub const TYPE_HUB_MIGRATION: &str = "dev.tionis.vulcan.hub.migration.v1";
 /// The hub stream format this version writes and reads. A stream whose
 /// `hub.format` record names a higher `min_reader` is refused, not served
 /// with records skipped.
@@ -165,6 +169,9 @@ impl HubRecord {
             TYPE_THREAD_TASK_SET => HubEvent::ThreadTaskSet(
                 serde_json::from_value(self.data.clone()).map_err(|_| parse("thread task"))?,
             ),
+            TYPE_HUB_MIGRATION => HubEvent::Migration(
+                serde_json::from_value(self.data.clone()).map_err(|_| parse("migration"))?,
+            ),
             _ => return Ok(None),
         }))
     }
@@ -196,6 +203,14 @@ pub enum HubEvent {
     AskAttached(super::asks::AskAttachedData),
     AskLease(super::asks::AskLeaseData),
     ThreadTaskSet(super::tasks::ThreadTaskSetData),
+    Migration(HubMigrationData),
+}
+
+/// Data of a [`TYPE_HUB_MIGRATION`] record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubMigrationData {
+    /// Which migration: `thread_tasks` (threads titled `Task <slug>`).
+    pub migration: String,
 }
 
 /// Whether a record needs readers of [`ASKS_FORMAT`]: asks, their
@@ -322,6 +337,11 @@ pub struct ThreadStart {
     /// task references ignore it and show the thread without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    /// Whether the starter could read that task note when they named it,
+    /// stamped by the hub (§6.2): only then may `tasks log --post` carry
+    /// note content to the thread.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub task_vetted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

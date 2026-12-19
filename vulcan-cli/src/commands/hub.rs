@@ -681,8 +681,8 @@ pub(crate) fn caller(
             )));
         }
         let own = vulcan_app::hub::person_profile(paths, config, human).map_err(hub_error)?;
-        let mut limits = vec![&selection.profile];
-        limits.extend(own.as_ref());
+        let mut limits = vec![(selection.name.as_str(), &selection.profile)];
+        limits.extend(own.as_ref().map(|(name, profile)| (name.as_str(), profile)));
         return HubCaller::for_person(config, human, "cli", &limits).map_err(hub_error);
     }
     let grant = fixed_grant_name("cli");
@@ -695,7 +695,7 @@ pub(crate) fn caller(
         read_paths: Some(vulcan_core::PathPermission::from_config(
             &selection.profile.read,
         )),
-        read_profiles: vec![selection.profile.clone()],
+        read_profiles: vec![(selection.name.clone(), selection.profile.clone())],
     })
 }
 

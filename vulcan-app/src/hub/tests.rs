@@ -1159,6 +1159,12 @@ fn records_match_their_published_schemas() {
             )),
         ),
         (
+            crate::hub::record::TYPE_HUB_MIGRATION,
+            validator(include_str!(
+                "../../../docs/specs/agent-hub-schemas/hub.migration.v1.json"
+            )),
+        ),
+        (
             crate::hub::record::TYPE_ASK_LEASE,
             validator(include_str!(
                 "../../../docs/specs/agent-hub-schemas/hub.ask.lease.v1.json"
@@ -1222,6 +1228,19 @@ fn records_match_their_published_schemas() {
     hub.cancel_scheduled(&writer("01N", "new@host"), &called_off.post.id, now())
         .unwrap();
     write_asks(&fixture);
+    hub.append(
+        &[crate::hub::record::HubRecord::new(
+            crate::hub::record::TYPE_HUB_MIGRATION,
+            None,
+            &crate::hub::record::HubMigrationData {
+                migration: "thread_tasks".to_string(),
+            },
+            now(),
+        )
+        .unwrap()],
+        now(),
+    )
+    .unwrap();
     let batch = hub.store().read(0, 200).unwrap();
     let mut seen = std::collections::BTreeSet::new();
     for (_, record) in &batch.records {
@@ -1249,7 +1268,7 @@ fn records_match_their_published_schemas() {
             }
         }
     }
-    assert_eq!(seen.len(), 23, "{seen:?}");
+    assert_eq!(seen.len(), 24, "{seen:?}");
 
     let logged = crate::request_log::RequestRecord {
         id: "01X".to_string(),
@@ -2333,7 +2352,13 @@ fn a_person_acts_within_every_profile_that_bounds_them() {
     let owner = HubCaller::for_person(&config, "eric", "cli", &[]).unwrap();
     assert_eq!(owner, HubCaller::human("eric"));
 
-    let caller = HubCaller::for_person(&config, "eric", "telegram", &[&writer, &capture]).unwrap();
+    let caller = HubCaller::for_person(
+        &config,
+        "eric",
+        "telegram",
+        &[("writer", &writer), ("capture", &capture)],
+    )
+    .unwrap();
     assert_eq!(
         caller.grant_name,
         HubCaller::human_via("eric", "telegram").grant_name
@@ -2374,15 +2399,21 @@ fn a_person_acts_within_every_profile_that_bounds_them() {
     ));
 
     // Read paths that neither contains are refused, not guessed at.
-    assert!(HubCaller::for_person(&config, "eric", "telegram", &[&capture, &journal]).is_err());
-    let reader = HubCaller::for_person(&config, "eric", "web", &[&journal]).unwrap();
+    assert!(HubCaller::for_person(
+        &config,
+        "eric",
+        "telegram",
+        &[("capture", &capture), ("journal", &journal)]
+    )
+    .is_err());
+    let reader = HubCaller::for_person(&config, "eric", "web", &[("journal", &journal)]).unwrap();
     assert_eq!(reader.access.access, HubAccess::Read);
 
     assert_eq!(person_profile(&paths, &config, "eric").unwrap(), None);
     config.humans.get_mut("eric").unwrap().profile = Some("capture".to_string());
     assert_eq!(
         person_profile(&paths, &config, "eric").unwrap(),
-        Some(capture)
+        Some(("capture".to_string(), capture))
     );
     config.humans.get_mut("eric").unwrap().profile = Some("missing".to_string());
     assert!(person_profile(&paths, &config, "eric").is_err());

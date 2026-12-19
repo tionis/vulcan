@@ -230,13 +230,16 @@ vulcan tasks thread ship-guide              # threads about the task; opens the 
 vulcan tasks log ship-guide "Draft sent for review" --post
 ```
 
-`post` takes `task` when it starts a thread or replies (a reply moves the reference), and the
-thread's starter, its participants and operators can change or clear it later (`POST
-threads/<id>/task` on the hub API). `tasks log` (MCP `task_log`) appends `- <date>: <text>` to
-the note's `## Log` section and, with `--post`, posts the line to the newest thread about the
-task. MCP `thread` with `task` lists those threads with their asks, and `task_create` with
-`from_thread` makes the new task note a thread's task. Older threads titled `Task <slug>` get
-their reference automatically when exactly one task note has that slug.
+You can point a thread only at a task note you may read. `post` takes `task` when it starts a
+thread or replies, and the thread's starter, those who posted in it and operators can change or
+clear it later (a reply naming another task, or `POST threads/<id>/task` on the hub API).
+`tasks log` (MCP `task_log`) appends `- <date>: <text>` to the note's `## Log` section and, with
+`--post`, posts the line to the thread about the task: only one whose reference was set by someone
+who could read the note, and when several qualify you name one with `--thread` (nothing is
+written until you do). The result lists who the post reaches. MCP `thread` with `task` lists
+those threads with their asks, and `task_create` with `from_thread` makes the new task note a
+thread's task. Threads titled `Task <slug>` from before task references got their reference once,
+when the hub first ran this version; such titles do nothing today.
 
 A reference shows the task note's title, status and project only to readers whose profile may
 read the note (path and tag rules and policy hooks alike); everyone else sees "a task note",

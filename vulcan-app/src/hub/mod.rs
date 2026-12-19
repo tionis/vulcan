@@ -225,8 +225,9 @@ pub struct HubCaller {
     /// The permission profiles that bound what the caller may read in the
     /// vault, each of which must admit a note (path and tag rules, policy
     /// hooks): task references show a note only to callers they all admit.
+    /// Each comes with its name, which policy hooks see as `profile`.
     /// Empty: `read_paths` alone decides.
-    pub read_profiles: Vec<vulcan_core::PermissionProfile>,
+    pub read_profiles: Vec<(String, vulcan_core::PermissionProfile)>,
 }
 
 impl HubCaller {
@@ -254,7 +255,7 @@ impl HubCaller {
         config: &HubConfig,
         human: &str,
         via: &str,
-        limits: &[&vulcan_core::PermissionProfile],
+        limits: &[(&str, &vulcan_core::PermissionProfile)],
     ) -> Result<Self, HubError> {
         if !config.humans.contains_key(human) {
             return Err(HubError::PermissionDenied(format!(
@@ -263,7 +264,7 @@ impl HubCaller {
         }
         let mut caller = Self::human_via(human, via);
         let mut read: Option<vulcan_core::PathPermission> = None;
-        for profile in limits {
+        for (_, profile) in limits {
             caller.access = caller
                 .access
                 .intersect(&HubGrant::from_config(&profile.hub));
@@ -281,7 +282,10 @@ impl HubCaller {
             });
         }
         caller.read_paths = read;
-        caller.read_profiles = limits.iter().map(|profile| (*profile).clone()).collect();
+        caller.read_profiles = limits
+            .iter()
+            .map(|(name, profile)| ((*name).to_string(), (*profile).clone()))
+            .collect();
         Ok(caller)
     }
 
@@ -368,8 +372,8 @@ impl HubCaller {
     }
 }
 
-/// `human`'s own profile, `[hub.humans.<name>] profile`, resolved in the
-/// vault; `None` when the person names none.
+/// `human`'s own profile, `[hub.humans.<name>] profile`, with its name,
+/// resolved in the vault; `None` when the person names none.
 ///
 /// # Errors
 ///
@@ -378,7 +382,7 @@ pub fn person_profile(
     paths: &VaultPaths,
     config: &HubConfig,
     human: &str,
-) -> Result<Option<vulcan_core::PermissionProfile>, HubError> {
+) -> Result<Option<(String, vulcan_core::PermissionProfile)>, HubError> {
     let Some(name) = config
         .humans
         .get(human)
@@ -387,7 +391,7 @@ pub fn person_profile(
         return Ok(None);
     };
     vulcan_core::resolve_permission_profile(paths, Some(name))
-        .map(|resolved| Some(resolved.profile))
+        .map(|resolved| Some((name.to_string(), resolved.profile)))
         .map_err(|error| {
             HubError::PermissionDenied(format!("the profile of `{human}` is unusable: {error}"))
         })
@@ -1429,7 +1433,7 @@ impl Hub {
             .as_deref()
             .map(|slug| self.check_task_reference(caller, slug))
             .transpose()?;
-        let mut retask: Option<String> = None;
+        let mut retask: Option<HubRecord> = None;
         let mut participants = caller.own_participants();
         let mut thread_to: Option<Address> = request.to.clone();
         let mut thread_title: Option<String> = None;
@@ -1453,7 +1457,8 @@ impl Hub {
                         topic,
                         title: truncate_chars(&title, MAX_TITLE_CHARS),
                         to: to.clone(),
-                        task: task.clone(),
+                        task: task.as_ref().map(|(slug, _)| slug.clone()),
+                        task_vetted: task.as_ref().is_some_and(|(_, vetted)| *vetted),
                     }),
                     reaches_human,
                 )
@@ -1480,9 +1485,16 @@ impl Hub {
                     .any(|address| address.starts_with("role:") || address.starts_with("human:"));
                 thread_to = thread.started_for.parse().ok();
                 thread_title = Some(thread.title.clone());
-                retask = task
-                    .clone()
-                    .filter(|slug| thread.task.as_ref().map(|(current, _)| current) != Some(slug));
+                // A reply moves the reference only for those who could set
+                // it without one: checked before the post, which would make
+                // its sender a participant, and written before it so the
+                // fold checks the same.
+                if let Some(task) = task.clone().filter(|(slug, _)| {
+                    thread.task.as_ref().map(|(current, _)| current) != Some(slug)
+                }) {
+                    let by = self.task_setter(&connection, caller, &thread.id)?;
+                    retask = Some(Self::task_set_record(by, &thread.id, Some(task), now)?);
+                }
                 (thread.id, None, reaches_human)
             }
             _ => {
@@ -1523,7 +1535,7 @@ impl Hub {
             now,
         )?;
         participants.extend(request.extra_participants.iter().cloned());
-        let mut records = Vec::new();
+        let mut records: Vec<HubRecord> = retask.into_iter().collect();
         if caller.human.is_none() {
             if let Some(record) =
                 grant_name_record(&connection, &caller.grant_key, &caller.grant_name, now)?
@@ -1561,10 +1573,6 @@ impl Hub {
         let record = HubRecord::new(TYPE_POST_CREATED, Some(thread_id.clone()), &data, now)?;
         let post_id = record.id.clone();
         records.push(record);
-        if let Some(slug) = retask {
-            // After the post, which makes its sender a participant.
-            records.push(self.task_set_record(caller, &thread_id, Some(slug), now)?);
-        }
         Ok(PreparedPost::New {
             records,
             post_id,

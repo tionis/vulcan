@@ -301,43 +301,40 @@ pub fn hub_caller(
         human: None,
         access: HubGrant::from_config(&profile.hub),
         read_paths: Some(vulcan_core::PathPermission::from_config(&profile.read)),
-        read_profiles: vec![profile.clone()],
+        read_profiles: vec![(
+            client
+                .profile_name
+                .clone()
+                .unwrap_or_else(|| "mcp".to_string()),
+            profile.clone(),
+        )],
     }
 }
 
-/// Posts a task log line for `task_log` (`post: true`) to the newest thread
-/// referencing `slug`, as the connection's grant. `Ok(None)` when no thread
-/// it sees does; `Err` says why no post was made (no hub, no post access, a
-/// refused post): the log line itself is already written.
-pub(crate) fn post_task_log(
+/// The hub `task_log` (`post: true`) posts through, as the connection's
+/// grant; `Err` says why it cannot (no hub, no post access).
+pub(crate) fn task_log_hub(
     paths: &VaultPaths,
     profile: &PermissionProfile,
     client: &McpClientAttribution,
     session: Option<String>,
-    slug: &str,
-    text: &str,
-) -> Result<Option<Value>, String> {
+) -> Result<HubClient, String> {
     if HubGrant::from_config(&profile.hub).access < HubAccess::Post {
         return Err("this connection may not post in the hub".to_string());
     }
-    let hub = if let Some(remote) = remote_for(paths, client) {
-        HubClient::Remote {
+    if let Some(remote) = remote_for(paths, client) {
+        return Ok(HubClient::Remote {
             hub: remote.map_err(|error| error.to_string())?,
             session: session.or_else(|| client.hub_session.clone()),
-        }
-    } else {
-        let Some(hub) = open_hub(paths).map_err(|error| error.to_string())? else {
-            return Err("this vault has no hub".to_string());
-        };
-        HubClient::Local {
-            hub: Box::new(hub),
-            caller: hub_caller(profile, client, session),
-        }
+        });
+    }
+    let Some(hub) = open_hub(paths).map_err(|error| error.to_string())? else {
+        return Err("this vault has no hub".to_string());
     };
-    hub.post_task_log(slug, text)
-        .map_err(|error| error.to_string())?
-        .map(|outcome| serde_json::to_value(&outcome).map_err(|error| error.to_string()))
-        .transpose()
+    Ok(HubClient::Local {
+        hub: Box::new(hub),
+        caller: hub_caller(profile, client, session),
+    })
 }
 
 /// Points thread `thread` at task `slug` for `task_create`'s
