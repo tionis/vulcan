@@ -171,13 +171,19 @@ vulcan mcp connections create-token --replace <old connection id> --expires 365d
 ```
 
 This creates the new token with the old one's name, wiki and profile (unless you give others),
-revokes the old token in the same step, and binds the new one to the old one's principal in the
-agent hub (as `rebind` does): it keeps seeing the threads the old token started or was addressed
-in, answers its asks, and reads on from its read positions. A token created without `--replace`
-under a name an earlier token had starts afresh: the hub never lets a reused name inherit
-anything. If you already revoked the old token and made a new one, run
-`vulcan mcp connections rebind <new id> --to <old id>` instead (read positions are not carried
-over then, since revocation drops them). Give a program that holds a role its own token, so the role can name
+binds it to the old one's principal in the agent hub (as `rebind` does) and then revokes the old
+token. The new token keeps seeing the threads the old one started or was addressed in; the old
+one's pending asks stay pending and it answers them; it reads on from the old one's read
+positions and thread read marks; and the old one's subscriptions and webhook doorbells move to it.
+If the token cannot be created, the binding is taken back. `--replace` accepts any connection of
+the same remote and wiki, an OAuth one or one revoked long ago included. A wiki whose hub is on
+another device, or that has none, has nothing to bind; the token is still replaced.
+
+A token created without `--replace` under a name an earlier token had starts afresh: the hub
+never lets a reused name inherit anything. If you already revoked the old token and made a new
+one, run `vulcan mcp connections rebind <new id> --to <old id>`: the hub dropped the old token's
+read positions when it learned of the revocation, so the new one starts as having read
+everything up to then (nothing old comes back as unread, nothing older is shown as new). Give a program that holds a role its own token, so the role can name
 it (`[hub.roles] dispatcher = ["grant:hub-sprite"]`).
 
 ## Configuration, credentials, and recovery

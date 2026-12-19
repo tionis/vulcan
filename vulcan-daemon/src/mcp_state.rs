@@ -171,6 +171,9 @@ pub struct CreateServiceToken {
     /// A connection of the same remote and wiki that this token replaces:
     /// revoked in the same step, its name free for the new token.
     pub replaces: Option<Ulid>,
+    /// The new grant's id, when the caller allocated it first (to bind it
+    /// in the agent hub before the old grant is revoked); else a new one.
+    pub id: Option<Ulid>,
 }
 
 /// A service token as handed out once; never stored.
@@ -405,10 +408,19 @@ impl McpAuthorizationStore {
         validate_create_grant(&grant_request)?;
         let secret = generate_secret()?;
         let hash = token_hash(secret.expose());
-        let id = Ulid::new();
+        // Not `unwrap_or_default`: a default ULID is the nil one.
+        let id = match request.id {
+            Some(id) => id,
+            None => Ulid::new(),
+        };
         let replaces = request.replaces;
         let report = self.mutate(dry_run, |state| {
             prune_inactive(state, grant_request.created_at);
+            if state.grants.contains_key(&id.to_string()) {
+                return Err(McpStateError::Invalid(format!(
+                    "connection {id} exists already"
+                )));
+            }
             if let Some(old) = replaces {
                 let previous = state
                     .grants
@@ -1618,6 +1630,7 @@ mod tests {
             created_at: grant.created_at,
             expires_at: grant.expires_at,
             replaces: None,
+            id: None,
         }
     }
 

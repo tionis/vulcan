@@ -878,6 +878,18 @@ fn address_principal(connection: &Connection, address: &str) -> Result<String, H
     }
 }
 
+/// SQL: grant `key` (an expression) is revoked and no active grant acts
+/// as its principal, so its asks have nobody left to settle them. A token
+/// rotated with `--replace`, or rebound, keeps its asks.
+fn asker_gone(key: &str) -> String {
+    format!(
+        "(EXISTS (SELECT 1 FROM grant_names g WHERE g.grant_key = {key} AND g.revoked = 1)
+          AND NOT EXISTS (SELECT 1 FROM grant_names o WHERE o.revoked = 0 AND o.grant_key <> {key}
+            AND IFNULL((SELECT po.principal FROM principals po WHERE po.grant_key = o.grant_key), 'grant:' || o.grant_key)
+              = IFNULL((SELECT pa.principal FROM principals pa WHERE pa.grant_key = {key}), 'grant:' || {key})))"
+    )
+}
+
 /// Whether a host withdrawal holds at `time`: the asker's grant is revoked,
 /// or a channel ask's shim has not renewed its lease for [`CHANNEL_LEASE`].
 fn host_withdrawal(
@@ -891,15 +903,13 @@ fn host_withdrawal(
             if row.asker.human.is_some() {
                 return Ok(false);
             }
-            Ok(connection
+            connection
                 .query_row(
-                    "SELECT revoked FROM grant_names WHERE grant_key = ?1",
+                    &format!("SELECT {}", asker_gone("?1")),
                     [&row.asker.grant_key],
                     |row| row.get::<_, bool>(0),
                 )
-                .optional()
-                .map_err(sql)?
-                .unwrap_or(false))
+                .map_err(sql)
         }
         Some("session ended") => {
             if row.spec.origin != AskOrigin::Channel {
@@ -2619,19 +2629,17 @@ impl Hub {
                 .map_err(|error| HubError::Internal(error.to_string()))?,
         );
         // Only rows that may be due: SQL narrows, the checks below decide.
+        let gone = asker_gone("a.asker_key");
         let mut statement = connection
-            .prepare(
-                "SELECT a.*, p.body AS post_body, t.title AS thread_title,
-                        (SELECT g.revoked FROM grant_names g WHERE g.grant_key = a.asker_key) AS revoked
+            .prepare(&format!(
+                "SELECT a.*, p.body AS post_body, t.title AS thread_title, ({gone}) AS revoked
                  FROM asks a LEFT JOIN posts p ON p.id = a.id LEFT JOIN threads t ON t.id = a.thread
                  WHERE (a.state = 'pending'
-                        AND (a.deadline <= ?1 OR (?3 AND a.origin = 'channel')
-                             OR EXISTS (SELECT 1 FROM grant_names g
-                                        WHERE g.grant_key = a.asker_key AND g.revoked = 1)))
+                        AND (a.deadline <= ?1 OR (?3 AND a.origin = 'channel') OR ({gone})))
                     OR (a.state = 'answered' AND a.outcome IS NULL AND a.type = 'permission'
                         AND json_extract(a.answer_json, '$.choice') = 'Allow'
-                        AND a.answer_at <= ?2)",
-            )
+                        AND a.answer_at <= ?2)"
+            ))
             .map_err(sql)?;
         let rows = statement
             .query_map(params![at, lapsed_before, host], |row| {

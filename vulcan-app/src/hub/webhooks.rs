@@ -289,7 +289,7 @@ fn live_webhooks(
 
 /// The same owner and URL always make the same id, so registering again
 /// renews the lease.
-fn webhook_id(owner: &str, url: &str) -> String {
+pub(super) fn webhook_id(owner: &str, url: &str) -> String {
     let hash = blake3::hash(format!("{owner}\n{url}").as_bytes());
     format!("wh_{}", &hash.to_hex()[..20])
 }

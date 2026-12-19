@@ -461,7 +461,8 @@ Named remotes:
   `vulcan:service-token`, and a required name. Expiry uses the consent page's choices (at most a
   year); renewal is a new token, made with `--replace <old id>`, which revokes the old token in
 the same step (its name stays free for the new one) and binds the new grant to the old one's hub
-principal, carrying its read positions over (hub-attention §3.1). The token, `vst_<grant id>_<secret>`, is printed once; the grant
+principal before the old token is revoked, carrying its read state, subscriptions, doorbells
+and pending asks over (hub-attention §3.1). The token, `vst_<grant id>_<secret>`, is printed once; the grant
   keeps the SHA-256 hash of its 256-bit secret, which revocation deletes. A named remote takes it
   as `Authorization: Bearer` on the MCP endpoint, `/events` and `/hub/api`: it is matched by
   hash in constant time, must belong to this listener instance and audience, and then passes the

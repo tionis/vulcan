@@ -2267,6 +2267,7 @@ data: {"paths":[{"path":"Public/Inner/Deep.md","change":"modified"}],"outside":[
                     expires: "7d",
                     now,
                     replaces: None,
+                    id: None,
                 },
                 false,
             )
@@ -2381,6 +2382,7 @@ data: {"paths":[{"path":"Public/Inner/Deep.md","change":"modified"}],"outside":[
                     expires: "7d",
                     now,
                     replaces: None,
+                    id: None,
                 },
                 false,
             )

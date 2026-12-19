@@ -86,6 +86,8 @@ pub struct NamedServiceTokenCreation<'a> {
     pub now: u64,
     /// The connection this token replaces (revoked in the same step).
     pub replaces: Option<Ulid>,
+    /// The new connection's id, allocated by the caller; else a new one.
+    pub id: Option<Ulid>,
 }
 
 /// The consent form field naming the connection for the agent hub.
@@ -518,6 +520,7 @@ impl NamedMcpRuntime {
                     created_at: request.now,
                     expires_at,
                     replaces: request.replaces,
+                    id: request.id,
                 },
                 dry_run,
             )
@@ -775,6 +778,7 @@ mod tests {
             expires,
             now: 1_700_000_000,
             replaces: None,
+            id: None,
         }
     }
 

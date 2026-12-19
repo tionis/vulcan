@@ -63,8 +63,17 @@ Asks, visibility and ownership are keyed on a **principal**:
   --to <grant or principal>`), recorded as `principal.bound`; the old grant must be revoked or
   named in the same command. `principal.unbound` reverses it. Rotating a service token
   (`vulcan mcp connections create-token --replace <old>`) is such a rebind, done in the same
-  step as the revocation. A rebind also copies the old grant's read positions (its own and its
-  sessions') to the new grant, before the old grant's revocation drops them. Binding is operator-only; the
+  step as the revocation: the new grant id is allocated first and bound in the hub, then the
+  device's grant store creates it and revokes the old grant in one mutation (a failure there
+  unbinds and revokes the new id in the hub), and only then is the revocation recorded in the
+  hub. A rebind moves the old grant's state to the new grant in the same append: thread read
+  marks (`thread.read`, timed as the original marks so the hourly mark budget counts them as
+  before), then read positions (`position.set`, its own and its sessions'; positions merge by
+  the higher one), then subscriptions (new ids) and live webhooks (re-registered for the new
+  owner, the old ones removed). When the hub already knows the old grant as revoked, which
+  dropped its positions, the new grant starts at the stream tail. Pending asks need no move:
+  the "asker revoked" withdrawal applies only when no active grant acts as the asker's
+  principal. Binding is operator-only; the
   consent page offers nothing of the kind. A name reused by another client never inherits
   anything.
 - Fixed-name connections (`token@<device>`, `stdio@<device>`, `cli@<device>`) are keyed by name,
@@ -150,7 +159,8 @@ pending ──answer──▶ answered ──retract (≤ 5 s)──▶ (prior s
    show both.
 7. **Liveness of `origin = channel` asks:** the channel shim's poll is a lease; after three missed
    intervals the host withdraws its pending asks ("session ended").
-8. **Asker revoked:** its pending asks are withdrawn with reason "asker revoked".
+8. **Asker revoked:** its pending asks are withdrawn with reason "asker revoked", unless an
+   active grant acts as the asker's principal (a rotated or rebound token), which settles them.
    **Thread resolved:** resolving a thread withdraws the resolver's own pending asks in it
    ("thread resolved", in the same append as the resolving post); other askers' asks stay
    pending, since resolving answers no one else's question.

@@ -337,9 +337,9 @@ token_env = "HUB_TOKEN"
 The token is a service token from the serving device
 (`vulcan mcp connections create-token <name> --expires 365d`, see
 [MCP remotes](mcp-remotes.md#service-tokens-for-programs)); the hub knows the clone by that name.
-Renew it with `create-token --replace <old id>`: the hub keys threads and read positions by the
-token's connection, not its name, and only a replacement (or `connections rebind`) carries them
-over to the new token.
+Renew it with `create-token --replace <old id>`: the hub keys threads, asks, read positions,
+subscriptions and doorbells by the token's connection, not its name, and only a replacement (or
+`connections rebind`) carries them over to the new token.
 `vulcan hub inbox`, `post`, `thread`, `topics`, `subscribe` and `channel` then go to that hub, and
 so do the hub tools of a local `vulcan mcp` (stdio). The listener names the sender after the
 token, so a clone cannot post as anyone else. `--remote <url> --token-env <var>` does the same for

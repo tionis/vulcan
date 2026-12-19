@@ -9561,6 +9561,35 @@ fn service_tokens_are_created_once_and_managed_as_connections() {
     assert!(String::from_utf8_lossy(&renewed.stdout).contains("vst_"));
     assert!(String::from_utf8_lossy(&renewed.stderr).contains("not shown again"));
 
+    // A wiki without a hub renews a token with nothing to bind.
+    let lone = successful_process_json(&run(&[
+        "--output",
+        "json",
+        "mcp",
+        "connections",
+        "create-token",
+        "lone",
+        "--expires",
+        "7d",
+    ]))["connection"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let renewed = successful_process_json(&run(&[
+        "--output",
+        "json",
+        "mcp",
+        "connections",
+        "create-token",
+        "--replace",
+        &lone,
+        "--expires",
+        "7d",
+    ]));
+    assert_eq!(renewed["connection"]["name"], "lone");
+    assert_eq!(renewed["replaced"], lone.as_str());
+    assert!(renewed["principal"].is_null());
+
     // A new connection takes over a revoked one's principal in the hub.
     fs::create_dir_all(vault.join(".vulcan")).unwrap();
     fs::write(vault.join(".vulcan/config.toml"), "[hub]\nenabled = true\n").unwrap();
@@ -9608,8 +9637,12 @@ fn service_tokens_are_created_once_and_managed_as_connections() {
     );
     assert!(said.contains("still active"), "{said}");
     assert!(rebind(&id, &[]).status.success());
+    // The connection taken over with --revoke-old has read one of two
+    // posts addressed to it: binding before revoking keeps that.
+    seed_hub_reading(&vault, &active, "sprites-other");
     let bound = successful_process_json(&rebind(&active, &["--revoke-old"]));
     assert_eq!(bound["revoked"], active.as_str());
+    assert_eq!(hub_unread(&vault, &next, "sprites-next"), 1);
     let shown = successful_process_json(&run(&[
         "--output",
         "json",
@@ -9629,6 +9662,7 @@ fn service_tokens_are_created_once_and_managed_as_connections() {
     // Replacing a token keeps its name and profile, revokes it, and binds
     // the new one to its principal in the same step.
     let rotating = token_id("rotating");
+    seed_hub_reading(&vault, &rotating, "rotating");
     let replace = |extra: &[&str]| {
         let mut arguments = vec![
             "--output",
@@ -9673,6 +9707,54 @@ fn service_tokens_are_created_once_and_managed_as_connections() {
         "--dry-run",
     ]));
     assert_eq!(unbind["was"], format!("grant:{rotating}"));
+    // The replacement read on from where the old token was.
+    assert_eq!(hub_unread(&vault, successor, "rotating"), 1);
+}
+
+fn vault_hub(vault: &Path) -> vulcan_app::hub::Hub {
+    let paths = VaultPaths::new(vault);
+    let config = vulcan_core::load_vault_config(&paths).config.hub;
+    vulcan_app::hub::Hub::open(&paths, &config).expect("hub")
+}
+
+fn hub_agent(key: &str, name: &str) -> vulcan_app::hub::HubCaller {
+    vulcan_app::hub::HubCaller {
+        grant_key: key.to_string(),
+        grant_name: name.to_string(),
+        session: None,
+        human: None,
+        access: vulcan_core::HubGrant::from_config(&vulcan_core::HubPermissionConfig::post_all()),
+        read_paths: None,
+        read_profiles: Vec::new(),
+        read_hooked: false,
+    }
+}
+
+/// Two direct posts to grant `key`, of which it has read the first.
+fn seed_hub_reading(vault: &Path, key: &str, name: &str) {
+    let hub = vault_hub(vault);
+    let now = jiff::Timestamp::now();
+    hub.note_grant_name(key, name, now).expect("named");
+    let sender = hub_agent("01SENDER", "sender");
+    for body in ["First", "Second"] {
+        let request = vulcan_app::hub::PostRequest {
+            to: Some(format!("grant:{name}").parse().unwrap()),
+            body: body.to_string(),
+            ..vulcan_app::hub::PostRequest::default()
+        };
+        hub.post(&sender, &request, now).expect("posted");
+    }
+    let reader = hub_agent(key, name);
+    let page = hub.inbox(&reader, None, 1, now).expect("inbox");
+    hub.inbox(&reader, Some(page.next_position), 1, now)
+        .expect("marked");
+    assert_eq!(hub.unread(&reader, now).expect("unread"), 1);
+}
+
+fn hub_unread(vault: &Path, key: &str, name: &str) -> u64 {
+    vault_hub(vault)
+        .unread(&hub_agent(key, name), jiff::Timestamp::now())
+        .expect("unread")
 }
 
 #[test]

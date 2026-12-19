@@ -7290,7 +7290,7 @@ pub enum McpConnectionsCommand {
     },
     #[command(
         about = "Create a static bearer token that acts as a named connection",
-        long_about = "Create a service token for a program that cannot run OAuth, such as an agent's `[hub.remote]`. The token is a connection like an approved one: the agent hub calls it `grant:<name>`, its permission profile must stay within the remote's ceiling, and `connections list`, `show`, `rename` and `revoke` manage it. It is accepted as `Authorization: Bearer` on the remote's MCP endpoint, `/events` and `/hub/api`. It is printed once; only its hash is kept. It must expire, after at most a year; renew it with `--replace <old id>`, which revokes the old token in the same step and lets the new one carry on as it in the agent hub (its threads, asks and read positions), as `rebind` does.",
+        long_about = "Create a service token for a program that cannot run OAuth, such as an agent's `[hub.remote]`. The token is a connection like an approved one: the agent hub calls it `grant:<name>`, its permission profile must stay within the remote's ceiling, and `connections list`, `show`, `rename` and `revoke` manage it. It is accepted as `Authorization: Bearer` on the remote's MCP endpoint, `/events` and `/hub/api`. It is printed once; only its hash is kept. It must expire, after at most a year; renew it with `--replace <old id>`, which binds the new token to the old one's principal in the agent hub and then revokes the old token, so the new one carries on as it (its threads, its pending asks, its read positions and thread read marks, its subscriptions and its webhook doorbells), as `rebind` does. `--replace` takes any connection of the same remote and wiki, an OAuth one or one revoked long ago included; a wiki without a hub on this device has nothing to bind.",
         after_help = "Examples:\n  vulcan mcp connections create-token sprites --remote citadel --profile agent --expires 365d\n  vulcan mcp connections create-token ci --expires 2027-06-30 --output json\n  vulcan mcp connections create-token --replace 01KXAMPLE0000000000000000 --expires 365d"
     )]
     CreateToken {
@@ -7356,7 +7356,7 @@ pub enum McpConnectionsCommand {
     },
     #[command(
         about = "Let a connection act as an earlier one in the agent hub",
-        long_about = "Bind a connection to the principal of an earlier connection of the same wiki, so it answers that connection's asks and reads its direct threads (a client that registered again, a device renamed). The earlier connection must be revoked, or revoked by this command with --revoke-old. Recorded in the vault's hub as `principal.bound`; `unbind` reverses it."
+        long_about = "Bind a connection to the principal of an earlier connection of the same wiki, so it answers that connection's asks and reads its direct threads (a client that registered again, a device renamed). Its read positions and thread read marks, subscriptions and webhook doorbells move to the new connection, and its pending asks stay pending. The earlier connection must be revoked, or revoked by this command with --revoke-old, which binds first so the read positions survive; an earlier connection the hub already knows as revoked has none left, and the new one starts as having read everything so far. Positions merge by the higher one, so a connection with its own history keeps the further of the two. Recorded in the vault's hub as `principal.bound`; `unbind` reverses it."
     )]
     Rebind {
         #[arg(help = "Stable ID of the connection that takes over")]

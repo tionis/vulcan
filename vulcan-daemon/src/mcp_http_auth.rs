@@ -338,6 +338,7 @@ mod tests {
                     expires: "7d",
                     now,
                     replaces: None,
+                    id: None,
                 },
                 false,
             )

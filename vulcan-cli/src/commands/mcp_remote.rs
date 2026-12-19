@@ -597,56 +597,96 @@ struct ServiceTokenArgs<'a> {
 fn replaced_connection(
     context: &DaemonProcessContext,
     old: &str,
-) -> Result<(ConnectionGrantReport, vulcan_app::hub::Hub), CliError> {
+) -> Result<(ConnectionGrantReport, Option<vulcan_app::hub::Hub>), CliError> {
     let old = parse_ulid(old.strip_prefix("grant:").unwrap_or(old), "connection")?;
     let report = McpAuthorizationStore::at(&context.state_root)
         .show_grant(old)
         .map_err(CliError::operation)?;
-    let hub = connection_hub(context, &report)?;
+    let hub = local_hub(context, &report)?;
     Ok((report, hub))
 }
 
-/// Binds a replacing token to the principal of the connection it replaced
-/// and records the replaced one's revocation in the hub; returns the
-/// principal (the one it would bind to, on a dry run). The token exists
-/// by then, so a hub failure only warns: it must not lose the token.
-fn bind_replacement(
+/// The connection's vault hub on this device; `None` when the vault has
+/// no hub or uses one on another device, where there is nothing to bind.
+fn local_hub(
     context: &DaemonProcessContext,
+    report: &ConnectionGrantReport,
+) -> Result<Option<vulcan_app::hub::Hub>, CliError> {
+    let registration = context
+        .registry
+        .show(&report.wiki_id)
+        .map_err(CliError::operation)?;
+    let paths = VaultPaths::new(&registration.registration.path);
+    let config = vulcan_core::load_vault_config(&paths).config.hub;
+    if !config.enabled || config.remote.is_some() {
+        return Ok(None);
+    }
+    vulcan_app::hub::Hub::open(&paths, &config)
+        .map(Some)
+        .map_err(|error| CliError::operation(format!("agent hub: {error}")))
+}
+
+/// Binds the replacing token's id `new` to the principal of the connection
+/// it replaces, before the store revokes the old one: the hub drops a
+/// revoked grant's read positions, which binding carries over. Returns the
+/// principal (the one it would bind to, on a dry run).
+fn bind_replacement(
     hub: &vulcan_app::hub::Hub,
     old: &ConnectionGrantReport,
-    new: &ConnectionGrantReport,
+    new: Ulid,
     name: &str,
     dry_run: bool,
-) -> Result<Option<String>, CliError> {
+) -> Result<String, CliError> {
     let now = jiff::Timestamp::now();
-    let new_key = new.id.to_string();
     let old_key = old.id.to_string();
-    if dry_run {
-        return hub
-            .principal(&old_key, now)
-            .map(Some)
-            .map_err(|error| CliError::operation(format!("agent hub: {error}")));
+    let bound = if dry_run {
+        hub.principal(&old_key, now)
+    } else {
+        let new_key = new.to_string();
+        hub.note_grant_name(&new_key, name, now).and_then(|()| {
+            hub.bind_principal(
+                &new_key,
+                &old_key,
+                &vulcan_app::hub::fixed_grant_name("cli"),
+                now,
+            )
+        })
+    };
+    bound.map_err(|error| CliError::operation(format!("agent hub: {error}; nothing was changed")))
+}
+
+/// Takes back a binding whose token was then not created: the grant is
+/// unbound and recorded revoked, so it holds nothing of the old one's.
+fn undo_binding(hub: &vulcan_app::hub::Hub, new: Ulid) {
+    let now = jiff::Timestamp::now();
+    let key = new.to_string();
+    if let Err(error) = hub
+        .unbind_principal(&key, &vulcan_app::hub::fixed_grant_name("cli"), now)
+        .and_then(|()| hub.note_grant_revoked(&key, now))
+    {
+        eprintln!("warning: agent hub: could not take back the binding of {key}: {error}");
     }
-    // Bind before the hub hears of the revocation, which drops the old
-    // token's read positions that binding carries over.
-    let bound = hub.note_grant_name(&new_key, name, now).and_then(|()| {
-        hub.bind_principal(
-            &new_key,
-            &old_key,
-            &vulcan_app::hub::fixed_grant_name("cli"),
-            now,
-        )
-    });
-    note_revoked_in_hub(context, old);
-    match bound {
-        Ok(principal) => Ok(Some(principal)),
-        Err(error) => {
-            eprintln!(
-                "warning: agent hub: {error}; run `vulcan mcp connections rebind {new_key} --to {old_key}`"
-            );
-            Ok(None)
-        }
+}
+
+/// The named remote a service token is for: `name`, or the device's only
+/// one.
+fn token_remote(
+    context: &DaemonProcessContext,
+    name: Option<&str>,
+) -> Result<McpRemoteDefinition, CliError> {
+    if let Some(name) = name {
+        return show_remote(context, name);
     }
+    let mut remotes = context
+        .registry
+        .list_mcp_remotes()
+        .map_err(CliError::operation)?;
+    if remotes.len() != 1 {
+        return Err(CliError::operation(
+            "choose the named remote with --remote (see `vulcan mcp remote list`)",
+        ));
+    }
+    Ok(remotes.remove(0))
 }
 
 /// Create a service token on a named remote and print it once.
@@ -674,20 +714,7 @@ fn create_service_token(
         .remote
         .map(str::to_string)
         .or_else(|| old.map(|report| report.remote_id.to_string()));
-    let remote = if let Some(name) = remote_name.as_deref() {
-        show_remote(context, name)?
-    } else {
-        let mut remotes = context
-            .registry
-            .list_mcp_remotes()
-            .map_err(CliError::operation)?;
-        if remotes.len() != 1 {
-            return Err(CliError::operation(
-                "choose the named remote with --remote (see `vulcan mcp remote list`)",
-            ));
-        }
-        remotes.remove(0)
-    };
+    let remote = token_remote(context, remote_name.as_deref())?;
     let mut vaults = std::collections::BTreeMap::new();
     for vault in &remote.vaults {
         let registration = context
@@ -716,26 +743,45 @@ fn create_service_token(
         .transpose()
         .map_err(CliError::operation)?;
     let McpRemoteAuthentication::IndieAuth { identity } = &remote.authentication;
-    let (report, token) = runtime
-        .create_service_token(
-            &NamedServiceTokenCreation {
-                remote_instance_id: remote.instance_id,
-                subject: identity,
-                audience: &remote.public_url,
-                wiki_id: wiki.as_ref(),
-                name,
-                permission_profile: args.profile.or(old_profile.as_deref()),
-                expires: args.expires,
-                now: unix_timestamp()?,
-                replaces: replaced.as_ref().map(|(old, _)| old.id),
-            },
-            args.dry_run,
-        )
-        .map_err(CliError::operation)?;
-    let principal = match &replaced {
-        Some((old, hub)) => bind_replacement(context, hub, old, &report, name, args.dry_run)?,
-        None => None,
+    // A replacement is bound in the hub first, under an id allocated here,
+    // and the old token revoked after.
+    let new_id = replaced.as_ref().map(|_| Ulid::new());
+    let bound_hub = match (&replaced, new_id) {
+        (Some((old, Some(hub))), Some(new)) => {
+            Some((hub, bind_replacement(hub, old, new, name, args.dry_run)?))
+        }
+        _ => None,
     };
+    let created = runtime.create_service_token(
+        &NamedServiceTokenCreation {
+            remote_instance_id: remote.instance_id,
+            subject: identity,
+            audience: &remote.public_url,
+            wiki_id: wiki.as_ref(),
+            name,
+            permission_profile: args.profile.or(old_profile.as_deref()),
+            expires: args.expires,
+            now: unix_timestamp()?,
+            replaces: replaced.as_ref().map(|(old, _)| old.id),
+            id: new_id,
+        },
+        args.dry_run,
+    );
+    let (report, token) = match created {
+        Ok(created) => created,
+        Err(error) => {
+            if let (Some((hub, _)), Some(new), false) = (&bound_hub, new_id, args.dry_run) {
+                undo_binding(hub, new);
+            }
+            return Err(CliError::operation(error));
+        }
+    };
+    if !args.dry_run {
+        if let Some((old, Some(_))) = &replaced {
+            note_revoked_in_hub(context, old);
+        }
+    }
+    let principal = bound_hub.map(|(_, principal)| principal);
     let created = CreatedServiceToken {
         dry_run: args.dry_run,
         name,
@@ -945,9 +991,16 @@ fn rebind_connection(
         hub.bind_principal(&id.to_string(), &old.to_string(), &by, now)
             .map_err(|error| CliError::operation(format!("agent hub: {error}")))?;
         if old_report.revoked_at.is_none() {
+            // Two active grants must not share a principal: a revocation
+            // that fails takes the binding back.
             let revoked = store
                 .revoke_grant(old, unix_timestamp()?, false)
-                .map_err(CliError::operation)?;
+                .map_err(|error| {
+                    if let Err(undo) = hub.unbind_principal(&id.to_string(), &by, now) {
+                        eprintln!("warning: agent hub: could not take back the binding: {undo}");
+                    }
+                    CliError::operation(error)
+                })?;
             note_revoked_in_hub(context, &revoked);
         }
     }

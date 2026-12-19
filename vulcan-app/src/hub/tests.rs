@@ -1151,6 +1151,98 @@ fn a_replaced_token_carries_on_as_its_predecessor_and_a_reused_name_does_not() {
 }
 
 #[test]
+fn a_rebind_carries_asks_subscriptions_doorbells_and_thread_marks() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let eric = HubCaller::human("eric");
+    let other = writer("01OTHER", "other");
+    let old = writer("01OLD", "gandalf-agent");
+    // A pending ask, a topic subscription and a doorbell of the old token.
+    let mut question = post("@owner", "Deploy tonight?");
+    question.expects_reply = true;
+    let asked = hub.post(&old, &question, now()).unwrap();
+    hub.subscribe(
+        &old,
+        &subscribe(|r| r.topics = vec!["coordination".into()]),
+        now(),
+    )
+    .unwrap();
+    hub.register_webhook(&old, &webhook("https://hub.sprites.app/wake"), now())
+        .unwrap();
+    // Two threads with unread posts; the old token reads only the later.
+    hub.note_grant_name("01OLD", "gandalf-agent", now())
+        .unwrap();
+    hub.post(&other, &post("grant:gandalf-agent", "First"), now())
+        .unwrap();
+    let second = hub
+        .post(&other, &post("grant:gandalf-agent", "Second"), now())
+        .unwrap();
+    hub.mark_thread_read(&old, &second.thread.id, None, now())
+        .unwrap();
+    assert_eq!(hub.unread(&old, now()).unwrap(), 1);
+
+    hub.note_grant_name("01NEW", "gandalf-agent", now())
+        .unwrap();
+    hub.bind_principal("01NEW", "01OLD", "cli@box", now())
+        .unwrap();
+    hub.note_grant_revoked("01OLD", now()).unwrap();
+    hub.apply_due(later(1)).unwrap();
+    let new = writer("01NEW", "gandalf-agent");
+    // The ask stays pending: the new token acts for its asker.
+    let ask = hub.ask_detail(&eric, &asked.post.id, later(1)).unwrap();
+    assert_eq!(ask.state, "pending");
+    // The thread mark came along: only the first thread is unread.
+    assert_eq!(hub.unread(&new, later(1)).unwrap(), 1);
+    // The subscription and the doorbell too.
+    hub.post(&other, &post("topic:coordination", "Odd error"), later(2))
+        .unwrap();
+    assert!(hub
+        .inbox(&new, None, 50, later(2))
+        .unwrap()
+        .items
+        .iter()
+        .any(|item| item.post.body == "Odd error"));
+    let webhooks = hub.active_webhooks(later(2)).unwrap();
+    assert_eq!(webhooks.len(), 1);
+    assert_eq!(webhooks[0].caller.grant_key, "01NEW");
+    // With the new token gone as well, the ask has nobody left.
+    hub.note_grant_revoked("01NEW", later(3)).unwrap();
+    hub.apply_due(later(3)).unwrap();
+    let ask = hub.ask_detail(&eric, &asked.post.id, later(3)).unwrap();
+    assert_eq!(ask.state, "withdrawn");
+}
+
+#[test]
+fn a_rebind_after_the_revocation_starts_at_the_tail() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let other = writer("01OTHER", "other");
+    let old = writer("01OLD", "gandalf-agent");
+    hub.note_grant_name("01OLD", "gandalf-agent", now())
+        .unwrap();
+    for body in ["One", "Two", "Three", "Four", "Five"] {
+        hub.post(&other, &post("grant:gandalf-agent", body), now())
+            .unwrap();
+    }
+    let page = hub.inbox(&old, None, 50, now()).unwrap();
+    hub.inbox(&old, Some(page.next_position), 50, now())
+        .unwrap();
+    // The revocation reaches the hub first and drops the positions.
+    hub.note_grant_revoked("01OLD", now()).unwrap();
+    hub.bind_principal("01NEW", "01OLD", "cli@box", now())
+        .unwrap();
+    let new = writer("01NEW", "gandalf-agent");
+    assert_eq!(hub.unread(&new, now()).unwrap(), 0);
+    assert_eq!(
+        hub.threads(&new, None, ThreadStateFilter::All, None, 10, now())
+            .unwrap()
+            .threads
+            .len(),
+        5
+    );
+}
+
+#[test]
 fn bodies_titles_and_targets_are_validated() {
     let fixture = fixture(config());
     let hub = &fixture.hub;
