@@ -2097,6 +2097,47 @@ impl Hub {
         self.ask_view(&connection, caller, &row, now)
     }
 
+    /// The withdrawals that resolving `thread` brings: the caller's own
+    /// asks still pending in it, withdrawn as "thread resolved". Others'
+    /// asks stay pending: resolving a thread answers nobody else's question.
+    pub(crate) fn resolve_withdrawals(
+        connection: &Connection,
+        caller: &HubCaller,
+        thread: &str,
+        now: jiff::Timestamp,
+    ) -> Result<Vec<HubRecord>, HubError> {
+        let mut statement = connection
+            .prepare(
+                "SELECT a.*, p.body AS post_body, t.title AS thread_title FROM asks a
+                 LEFT JOIN posts p ON p.id = a.id
+                 LEFT JOIN threads t ON t.id = a.thread
+                 WHERE a.thread = ?1 AND a.state = 'pending'",
+            )
+            .map_err(sql)?;
+        let rows = statement
+            .query_map([thread], ask_from_row)
+            .map_err(sql)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sql)?;
+        let principal = caller_principal(connection, caller)?;
+        let mut records = Vec::new();
+        for row in rows {
+            if sender_principal(connection, &row.asker)? != principal {
+                continue;
+            }
+            let mut data = AskTransitionData::new(&row.id, "pending");
+            data.by = Some(caller.sender());
+            data.reason = Some("thread resolved".to_string());
+            records.push(HubRecord::new(
+                TYPE_ASK_WITHDRAWN,
+                Some(row.thread.clone()),
+                &data,
+                now,
+            )?);
+        }
+        Ok(records)
+    }
+
     /// Withdraws the caller's own pending ask; for an answered one, records
     /// that its answer was not acted on (§4.1 rule 6).
     pub fn withdraw_ask(

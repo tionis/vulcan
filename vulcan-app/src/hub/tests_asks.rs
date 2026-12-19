@@ -1775,3 +1775,64 @@ fn a_channel_ask_waits_an_hour_at_most() {
         )
     );
 }
+
+#[test]
+fn resolving_a_thread_withdraws_only_the_resolvers_own_asks() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let mine = asker("01MINE");
+    let theirs = asker("01THEIRS");
+    // A topic thread both agents read.
+    let thread = hub
+        .post(&mine, &post("topic:coordination", "Release prep"), now())
+        .unwrap()
+        .thread
+        .id;
+    let first = hub
+        .ask(
+            &mine,
+            &AskRequest {
+                thread: Some(thread.clone()),
+                ..ask_request("human:eric", AskType::Question, "Which port")
+            },
+            now(),
+        )
+        .unwrap();
+    assert_eq!(first.ask.thread, thread);
+    let other = hub
+        .ask(
+            &theirs,
+            &AskRequest {
+                thread: Some(thread.clone()),
+                ..ask_request("human:eric", AskType::Review, "Look at the diff")
+            },
+            now(),
+        )
+        .unwrap();
+    assert_eq!(other.ask.thread, thread);
+
+    let resolved = hub
+        .post(
+            &mine,
+            &PostRequest {
+                resolve: Some(true),
+                ..reply(&thread, "Found it myself.")
+            },
+            seconds(5),
+        )
+        .unwrap();
+    assert_eq!(resolved.thread.state, "resolved");
+    let own = hub.ask_detail(&mine, &first.ask.id, seconds(6)).unwrap();
+    assert_eq!(own.state, "withdrawn");
+    assert_eq!(own.reason.as_deref(), Some("thread resolved"));
+    let kept = hub.ask_detail(&theirs, &other.ask.id, seconds(6)).unwrap();
+    assert_eq!(kept.state, "pending");
+    let waiting: Vec<_> = hub
+        .asks(&web(), AskFilter::NeedsMe, seconds(6))
+        .unwrap()
+        .asks
+        .into_iter()
+        .map(|ask| ask.id)
+        .collect();
+    assert_eq!(waiting, [other.ask.id]);
+}

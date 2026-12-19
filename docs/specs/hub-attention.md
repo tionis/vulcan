@@ -147,6 +147,9 @@ pending ──answer──▶ answered ──retract (≤ 5 s)──▶ (prior s
 7. **Liveness of `origin = channel` asks:** the channel shim's poll is a lease; after three missed
    intervals the host withdraws its pending asks ("session ended").
 8. **Asker revoked:** its pending asks are withdrawn with reason "asker revoked".
+   **Thread resolved:** resolving a thread withdraws the resolver's own pending asks in it
+   ("thread resolved", in the same append as the resolving post); other askers' asks stay
+   pending, since resolving answers no one else's question.
 9. **Waking:** a settled ask (answered after the window, expired, withdrawn) wakes the asker and
    `notify`; `inbox` lists settled asks first.
 10. **Forward:** the addressee may forward a pending ask to another address it may post to,

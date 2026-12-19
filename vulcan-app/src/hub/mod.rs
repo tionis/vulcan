@@ -1161,11 +1161,22 @@ impl Hub {
         match self.prepare_post(caller, request, now)? {
             PreparedPost::Replay(outcome) => Ok(*outcome),
             PreparedPost::New {
-                records,
+                mut records,
                 post_id,
                 thread_id,
                 ..
             } => {
+                // Resolving a thread withdraws the resolver's own open asks
+                // in it, in the same append.
+                if request.resolve == Some(true) && request.thread.is_some() {
+                    let connection = self.connection(now)?;
+                    records.extend(Self::resolve_withdrawals(
+                        &connection,
+                        caller,
+                        &thread_id,
+                        now,
+                    )?);
+                }
                 self.append(&records, now)?;
                 let connection = self.connection(now)?;
                 let post = post_by_id(&connection, &post_id)?;
