@@ -566,8 +566,8 @@ Decisions taken where the text left room, safest reading first:
   content goes only where a reader of the note pointed. Unnamed, it goes to the one such thread
   the caller has a post in (a thread merely addressed to them does not count); any other case
   (several of the caller's, or only threads others pointed) needs the thread named (`--thread`,
-  MCP and API `thread`) and is refused before anything is written. The target is picked again
-  after the write. The result names
+  MCP and API `thread`) and is refused before anything is written, with each candidate's
+  audience listed. The target is picked again after the write. The result names
   the post's audience (the thread's topic and participants). When no thread qualifies, or the post
   fails, the line stays written and the result says why (`post_skipped`). Over the hub API only
   declared people may log, checked against every bounding profile's read and write rules, and the

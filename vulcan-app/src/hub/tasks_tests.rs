@@ -610,6 +610,12 @@ fn a_log_post_with_several_threads_names_one_or_writes_nothing() {
         .unwrap_err();
     assert_eq!(error.code(), "invalid_argument");
     assert!(error.to_string().contains(&second.id), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("reaches topic:coordination, human:eric"),
+        "{error}"
+    );
     let after =
         fs::read_to_string(paths.vault_root().join("TaskNotes/Tasks/Secret plan.md")).unwrap();
     assert_eq!(before, after, "nothing written");
@@ -1156,6 +1162,10 @@ fn a_thread_addressed_to_someone_is_theirs_only_once_they_post() {
     assert_eq!(error.code(), "invalid_argument");
     let message = error.to_string();
     assert!(message.contains(&thread.id), "{message}");
+    assert!(
+        message.contains("reaches grant:01TAG@host, human:eric"),
+        "{message}"
+    );
     let note = fs::read_to_string(paths.vault_root().join("TaskNotes/Tasks/Shared.md")).unwrap();
     assert!(!note.contains("Private figures"), "{note}");
     // Being addressed does not let Eric move the reference either.

@@ -1161,9 +1161,16 @@ pub fn pick_log_thread(
     }
     let listed = loggable
         .iter()
-        .map(|thread| format!("{} ({})", thread.thread.id, thread.thread.title))
+        .map(|thread| {
+            format!(
+                "{} ({}; reaches {})",
+                thread.thread.id,
+                thread.thread.title,
+                audience(&thread.thread).join(", ")
+            )
+        })
         .collect::<Vec<_>>()
-        .join(", ");
+        .join("; ");
     Err(HubError::argument(
         "thread",
         if mine > 1 {
