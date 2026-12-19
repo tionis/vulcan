@@ -24,6 +24,7 @@
   import { go, href } from "../lib/router.svelte";
   import { taskLabel } from "../lib/work";
   import { session, vault } from "../lib/store.svelte";
+  import { t } from "../lib/strings";
 
   let {
     vaultId,
@@ -560,6 +561,7 @@
   {/if}
 {:else if section === "subscriptions"}
   <h1>Subscriptions</h1>
+  <p class="about">{t("hub.subscriptions.about")}</p>
   <form class="row" onsubmit={subscribe}>
     <input placeholder="Topic" bind:value={newTopic} />
     <input placeholder="Path glob, e.g. Projects/**/*.md" bind:value={newPath} />
@@ -754,6 +756,9 @@
   }
   .muted {
     color: var(--muted);
+  }
+  .about {
+    max-width: 820px;
   }
   .error {
     color: var(--danger);
