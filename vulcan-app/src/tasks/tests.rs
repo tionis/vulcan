@@ -5207,3 +5207,53 @@ fn task_slugs_are_one_line_without_separators() {
     assert!(!valid_task_slug(".."));
     assert!(!valid_task_slug(&"x".repeat(121)));
 }
+
+#[test]
+fn log_lines_go_under_the_log_heading_the_parser_sees() {
+    let config = vulcan_core::VaultConfig::default();
+    let log = |contents: &str| super::insert_log_line(contents, "- 2026-12-19: done", &config);
+
+    // Under an existing heading, after its last line, before the next section.
+    let inserted = log("---\ntitle: T\n---\n\n## Log\n\n- 2026-12-01: started\n\n## Notes\nx\n");
+    assert_eq!(
+        inserted.updated,
+        "---\ntitle: T\n---\n\n## Log\n\n- 2026-12-01: started\n- 2026-12-19: done\n\n## Notes\nx\n"
+    );
+    assert_eq!(inserted.line_number, 8);
+    // Right under an empty heading.
+    assert_eq!(log("## Log\n").updated, "## Log\n- 2026-12-19: done\n");
+    // Closing hashes, trailing space, another case and setext are the same heading.
+    for heading in ["## Log ##", "## Log ", "## log", "Log\n---"] {
+        let updated = log(&format!("Intro\n\n{heading}\n- old\n")).updated;
+        assert_eq!(
+            updated.matches("- 2026-12-19: done").count(),
+            1,
+            "{heading}"
+        );
+        assert!(
+            updated.ends_with("- old\n- 2026-12-19: done\n"),
+            "{heading}: {updated:?}"
+        );
+        assert!(
+            !updated.contains("\n## Log\n"),
+            "{heading}: a second heading: {updated:?}"
+        );
+    }
+    // A `## Log` in frontmatter or a code block is not one: a new section
+    // goes at the end and the frontmatter and fence stay as they were.
+    let tricky = "---\n## Log\n# comment\ntags: [task]\n---\n\n```\n## Log\n# not a heading\n```\n";
+    let updated = log(tricky).updated;
+    assert!(updated.starts_with(tricky.trim_end()), "{updated:?}");
+    assert!(
+        updated.ends_with("```\n\n## Log\n- 2026-12-19: done\n"),
+        "{updated:?}"
+    );
+    // CRLF notes keep CRLF.
+    let updated = log("---\r\ntitle: T\r\n---\r\n\r\n## Log\r\n- old\r\n").updated;
+    assert_eq!(
+        updated,
+        "---\r\ntitle: T\r\n---\r\n\r\n## Log\r\n- old\r\n- 2026-12-19: done\r\n"
+    );
+    let updated = log("Body\r\n").updated;
+    assert_eq!(updated, "Body\r\n\r\n## Log\r\n- 2026-12-19: done\r\n");
+}

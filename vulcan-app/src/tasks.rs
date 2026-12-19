@@ -1318,6 +1318,100 @@ pub fn apply_task_create_with_guard(
 /// The heading `tasks log` writes under.
 pub const TASK_LOG_HEADING: &str = "## Log";
 
+/// Appends `line` to the note's log: the first level-2 heading titled
+/// `Log` (any case, ATX or setext, closing hashes allowed) as the note's
+/// parser sees it, so a `## Log` inside frontmatter or a code block is not
+/// one; a new `## Log` at the end when there is none. The line follows the
+/// section's last line, in the note's own line endings.
+pub(crate) fn insert_log_line(
+    contents: &str,
+    line: &str,
+    config: &vulcan_core::VaultConfig,
+) -> crate::notes::HeadingEntryInsertion {
+    let eol = if contents.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let parsed = vulcan_core::parse_document(contents, config);
+    let headings = &parsed.headings;
+    let found = headings
+        .iter()
+        .position(|heading| heading.level == 2 && heading.text.trim().eq_ignore_ascii_case("log"));
+    let line_count = |text: &str| text.split('\n').count();
+    let Some(index) = found else {
+        let mut updated = contents.trim_end_matches(['\n', '\r']).to_string();
+        if !updated.is_empty() {
+            updated.push_str(eol);
+            updated.push_str(eol);
+        }
+        updated.push_str(TASK_LOG_HEADING);
+        updated.push_str(eol);
+        let line_number = line_count(&updated);
+        updated.push_str(line);
+        updated.push_str(eol);
+        return crate::notes::HeadingEntryInsertion {
+            updated,
+            line_number,
+        };
+    };
+    let start = headings[index].byte_offset.min(contents.len());
+    let section_end = headings[index + 1..]
+        .iter()
+        .find(|heading| heading.level <= 2)
+        .map_or(contents.len(), |heading| {
+            heading.byte_offset.min(contents.len())
+        });
+    // The heading's own line, and a setext underline after it.
+    let mut heading_end = contents[start..]
+        .find('\n')
+        .map_or(contents.len(), |at| start + at + 1);
+    let underline = contents[heading_end..]
+        .split('\n')
+        .next()
+        .unwrap_or_default();
+    let underline = underline.trim_end_matches('\r').trim();
+    if !underline.is_empty() && underline.chars().all(|c| c == '-') && heading_end < section_end {
+        heading_end = contents[heading_end..]
+            .find('\n')
+            .map_or(contents.len(), |at| heading_end + at + 1);
+    }
+    let section_end = section_end.max(heading_end);
+    // After the section's last non-blank line.
+    let mut insert_at = heading_end;
+    let mut offset = heading_end;
+    for part in contents[heading_end..section_end].split_inclusive('\n') {
+        offset += part.len();
+        if !part.trim().is_empty() {
+            insert_at = offset;
+        }
+    }
+    let mut updated = contents[..insert_at].to_string();
+    if !updated.ends_with('\n') {
+        updated.push_str(eol);
+    }
+    let previous = contents[heading_end..insert_at]
+        .lines()
+        .last()
+        .unwrap_or_default();
+    let tight = insert_at == heading_end || previous.trim_start().starts_with(['-', '*', '+']);
+    if !tight {
+        updated.push_str(eol);
+    }
+    let line_number = line_count(&updated);
+    updated.push_str(line);
+    updated.push_str(eol);
+    let rest = &contents[insert_at..];
+    if !rest.is_empty() && !rest.starts_with(['\n', '\r']) {
+        updated.push_str(eol);
+    }
+    updated.push_str(rest);
+    crate::notes::HeadingEntryInsertion {
+        updated,
+        line_number,
+    }
+}
+
 /// Appends a dated line to the `## Log` section of the task note with slug
 /// `request.task` (`docs/specs/hub-attention.md` §6.2), adding the heading
 /// when the note has none, through the normal task write path. A slug no
@@ -1389,7 +1483,7 @@ pub(crate) fn task_log(
     (access.check_write)(&relative_path)?;
     let existing = read_task_source(paths, &relative_path).map_err(AppError::operation)?;
     let line = format!("- {}: {text}", jiff::Zoned::now().strftime("%Y-%m-%d"));
-    let insertion = crate::notes::insert_entry_under_heading(&existing, TASK_LOG_HEADING, &line);
+    let insertion = insert_log_line(&existing, &line, &config);
     let routed = route_task_note_write(
         paths,
         &relative_path,
