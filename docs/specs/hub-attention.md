@@ -261,8 +261,10 @@ reference time: an ambiguous reference is shown as such and refused for new refe
 
 ### 6.2 Task references and Work (S3)
 
-- A thread may carry `task = "<slug>"`, set at creation or later by its starter, a participant
-  or an operator (`thread.task_set` record). `vulcan task thread <slug>` lists the referencing
+- A thread may carry `task = "<slug>"`, set at creation or later by its starter, an operator,
+  or anyone who posted in the thread before, so an earlier poster or an addressee who replied
+  may move the reference too; being addressed without posting is not enough
+  (`thread.task_set` record). `vulcan task thread <slug>` lists the referencing
   threads and opens the newest.
 - A reference to a slug that does not exist yet (a clone created the note but has not synced) is
   shown as "task note not yet synced"; after 7 days without the note, as missing.

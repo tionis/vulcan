@@ -231,8 +231,9 @@ vulcan tasks log ship-guide "Draft sent for review" --post
 ```
 
 You can point a thread only at a task note you may read. `post` takes `task` when it starts a
-thread or replies, and the thread's starter, those who posted in it and operators can change or
-clear it later (a reply naming another task, or `POST threads/<id>/task` on the hub API).
+thread or replies, and the thread's starter, anyone who posted in it before (an addressee who
+replied included) and operators can change or clear it later (a reply naming another task, or
+`POST threads/<id>/task` on the hub API).
 `tasks log` (MCP `task_log`) appends `- <date>: <text>` to the note's `## Log` section (after its
 last entry and above any `###` subsection; a `## Log` inside a code block, quote or list does not
 count, and one is added at the end when the note has none) and, with
