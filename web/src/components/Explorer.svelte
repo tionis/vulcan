@@ -22,7 +22,11 @@
     site,
     current,
   }: {
-    tree: TreeFolder;
+    /**
+     * `null` only for a moment: when the vault or site changes, the shell clears the tree
+     * before it removes the explorer, and an effect already due may run in between.
+     */
+    tree: TreeFolder | null;
     vault: string;
     site: string;
     /** What the page shows: a note, or a folder (its path ending in `/`). */
@@ -37,20 +41,25 @@
   let list = $state<HTMLUListElement | null>(null);
   let loadedKey = "";
 
-  /** `folders` without those the tree no longer has, nor the site root and above. */
-  function existing(folders: Iterable<string>): Set<string> {
-    const known = folderPaths(untrack(() => tree));
+  /**
+   * `folders` without those the tree no longer has, nor the site root and above; `null`
+   * while there is no tree, when nothing is to be forgotten.
+   */
+  function existing(folders: Iterable<string>): Set<string> | null {
+    const shown = untrack(() => tree);
+    if (shown === null) return null;
+    const known = folderPaths(shown);
     return new Set([...folders].filter((folder) => known.has(folder)));
   }
 
   // Open folders are remembered per vault and site.
   $effect(() => {
     const key = storageKey;
-    if (key === loadedKey) return;
+    if (key === loadedKey || untrack(() => tree) === null) return;
     loadedKey = key;
     try {
       const saved: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
-      open = existing(Array.isArray(saved) ? saved.filter((each) => typeof each === "string") : []);
+      open = existing(Array.isArray(saved) ? saved.filter((each) => typeof each === "string") : []) ?? new Set();
     } catch {
       open = new Set();
     }
@@ -70,7 +79,7 @@
     void tree;
     untrack(() => {
       const kept = existing(open);
-      if (kept.size !== open.size) remember(kept);
+      if (kept !== null && kept.size !== open.size) remember(kept);
     });
   });
 
@@ -81,13 +90,14 @@
     if (current === null) return;
     const folders = current.endsWith("/") ? ancestors(current.slice(0, -1) + "/x") : ancestors(current);
     untrack(() => {
+      if (tree === null) return;
       const known = folderPaths(tree);
       const missing = folders.filter((folder) => known.has(folder) && !open.has(folder));
       if (missing.length > 0) remember(new Set([...open, ...missing]));
     });
   });
 
-  const rows = $derived(visibleRows(tree, open, limits, current));
+  const rows = $derived(tree === null ? [] : visibleRows(tree, open, limits, current));
   const byId = $derived(new Map(rows.map((row, index) => [row.id, index])));
   // Looked up, not searched: a key press costs the same in a folder of thousands.
   const tabbable = $derived(

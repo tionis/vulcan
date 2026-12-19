@@ -91,7 +91,9 @@
   const siteTitle = $derived(vault.site.name === ALL_SITE ? (vaultId ?? "") : vault.site.title);
 
   // Follow the vault and site the address names, and name a vault when it names none.
-  $effect(() => {
+  // A pre-effect: the store changes the site and clears the tree before the page's views
+  // and the explorer run their effects for the new address, not in the middle of them.
+  $effect.pre(() => {
     if (vaultId === null) return;
     const [id, shownSite] = [vaultId, site];
     untrack(() => openVault(id, shownSite));
