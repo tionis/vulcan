@@ -238,11 +238,14 @@ replied included) and operators can change or clear it later (a reply naming ano
 last entry and above any `###` subsection; a `## Log` inside a code block, quote or list does not
 count, and one is added at the end when the note has none) and, with
 `--post`, posts the line to the thread about the task: only one whose reference was set by someone
-who could read the note, and when several qualify you name one with `--thread` (nothing is
-written until you do). The result lists who the post reaches. MCP `thread` with `task` lists
-those threads with their asks, and `task_create` with `from_thread` makes the new task note a
-thread's task. Threads titled `Task <slug>` from before task references got their reference once,
-when the hub first ran this version; such titles do nothing today.
+who could read that very note (when the note moves, or the slug comes to name another note, the
+reference must be set again, by naming the slug once more). Without `--thread` it goes to such a
+thread you started or posted in; when there are several, or only threads others pointed at the
+note, name one with `--thread` (nothing is written until you do). The result lists who the post
+reaches. MCP `thread` with `task` lists those threads with their asks, and `task_create` with
+`from_thread` makes the new task note a thread's task. Threads titled `Task <slug>` from before
+task references got their reference once, when the hub first ran this version; such titles do
+nothing today.
 
 A reference shows the task note's title, status and project only to readers whose profile may
 read the note (path and tag rules and policy hooks alike); everyone else sees "a task note",

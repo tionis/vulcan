@@ -16,7 +16,7 @@ use super::record::{
 use super::store::HubStreamStore;
 use super::HubError;
 
-pub(crate) const SCHEMA_VERSION: i64 = 12;
+pub(crate) const SCHEMA_VERSION: i64 = 13;
 const CATCH_UP_BATCH: usize = 500;
 /// A session's read position is forgotten after this long without a move.
 pub const SESSION_POSITION_RETENTION: jiff::SignedDuration =
@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS threads (
     posts INTEGER NOT NULL DEFAULT 0,
     task TEXT,
     task_set_at TEXT,
-    task_vetted INTEGER NOT NULL DEFAULT 0
+    task_note TEXT
 );
 CREATE INDEX IF NOT EXISTS threads_topic ON threads (topic, state, last_seq);
 CREATE INDEX IF NOT EXISTS threads_task ON threads (task, last_seq);
@@ -202,8 +202,9 @@ pub struct IndexedThread {
     pub participants: Vec<String>,
     /// The task note's slug, and when the reference was set.
     pub task: Option<(String, String)>,
-    /// Whether whoever set the reference could read the note then.
-    pub task_vetted: bool,
+    /// The fingerprint of the note whoever set the reference could read
+    /// then ([`super::tasks::note_fingerprint`]); `None` when not vetted.
+    pub task_note: Option<String>,
 }
 
 pub struct HubIndex {
@@ -893,7 +894,7 @@ fn fold_post(
             .execute(
                 "INSERT OR IGNORE INTO threads
                     (id, topic, title, started_for, state, created_seq, last_seq, created_at,
-                     updated_at, task, task_set_at, task_vetted)
+                     updated_at, task, task_set_at, task_note)
                  VALUES (?1, ?2, ?3, ?4, 'open', ?5, ?5, ?6, ?6, ?7,
                          CASE WHEN ?7 IS NULL THEN NULL ELSE ?6 END, ?8)",
                 params![
@@ -907,7 +908,7 @@ fn fold_post(
                         .task
                         .as_deref()
                         .filter(|slug| vulcan_core::tasknotes::valid_task_slug(slug)),
-                    start.task.is_some() && start.task_vetted
+                    start.task.as_ref().and(start.task_note.as_ref())
                 ],
             )
             .map_err(sql)?;
@@ -1065,7 +1066,7 @@ pub(super) fn thread_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Index
             (Some(slug), at) => Some((slug, at.unwrap_or_default())),
             (None, _) => None,
         },
-        task_vetted: row.get("task_vetted")?,
+        task_note: row.get("task_note")?,
     })
 }
 
@@ -1084,8 +1085,8 @@ pub(super) fn thread_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Index
 ///   (`<thread>.task`), to a thread started before the stream's
 ///   `thread_tasks` migration marker, and while the thread has no reference.
 ///
-/// `vetted` counts only from a participant or operator: a migration's
-/// reference never is.
+/// `note` counts only from a participant or operator: a migration's
+/// reference is never vetted.
 fn fold_thread_task(
     transaction: &Transaction<'_>,
     sequence: u64,
@@ -1126,13 +1127,17 @@ fn fold_thread_task(
     if !allowed {
         return Ok(());
     }
-    let vetted = data.task.is_some() && data.vetted && data.by != "hub";
+    let note = data
+        .task
+        .as_ref()
+        .and(data.note.as_ref())
+        .filter(|_| data.by != "hub");
     transaction
         .execute(
             "UPDATE threads SET task = ?2, task_set_at = CASE WHEN ?2 IS NULL THEN NULL ELSE ?3 END,
-                    task_vetted = ?4
+                    task_note = ?4
              WHERE id = ?1",
-            params![data.thread, data.task, record.time, vetted],
+            params![data.thread, data.task, record.time, note],
         )
         .map_err(sql)?;
     Ok(())

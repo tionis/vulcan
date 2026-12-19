@@ -1463,7 +1463,7 @@ impl Hub {
                         title: truncate_chars(&title, MAX_TITLE_CHARS),
                         to: to.clone(),
                         task: task.as_ref().map(|(slug, _)| slug.clone()),
-                        task_vetted: task.as_ref().is_some_and(|(_, vetted)| *vetted),
+                        task_note: task.as_ref().and_then(|(_, note)| note.clone()),
                     }),
                     reaches_human,
                 )
@@ -1494,11 +1494,17 @@ impl Hub {
                 // it without one: checked before the post, which would make
                 // its sender a participant, and written before it so the
                 // fold checks the same.
-                if let Some(task) = task.clone().filter(|(slug, _)| {
-                    thread.task.as_ref().map(|(current, _)| current) != Some(slug)
-                }) {
-                    let by = self.task_setter(&connection, caller, &thread.id)?;
-                    retask = Some(Self::task_set_record(by, &thread.id, Some(task), now)?);
+                // The same slug, now vetted for its note, is recorded only
+                // when the sender may set it; otherwise the reply goes on.
+                if let Some(task) = task.clone() {
+                    if thread.task.as_ref().map(|(current, _)| current) != Some(&task.0) {
+                        let by = self.task_setter(&connection, caller, &thread.id)?;
+                        retask = Some(Self::task_set_record(by, &thread.id, Some(task), now)?);
+                    } else if tasks::task_changes(&thread, Some(&task)) {
+                        if let Ok(by) = self.task_setter(&connection, caller, &thread.id) {
+                            retask = Some(Self::task_set_record(by, &thread.id, Some(task), now)?);
+                        }
+                    }
                 }
                 (thread.id, None, reaches_human)
             }

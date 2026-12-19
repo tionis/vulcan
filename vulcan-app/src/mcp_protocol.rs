@@ -712,7 +712,8 @@ pub struct McpTaskLogArgs {
     pub text: String,
     #[serde(default)]
     pub post: bool,
-    /// The thread to post to when several reference the task.
+    /// The thread to post to, needed unless exactly one qualifying thread
+    /// is the caller's own.
     #[serde(default)]
     pub thread: Option<String>,
     #[serde(default)]

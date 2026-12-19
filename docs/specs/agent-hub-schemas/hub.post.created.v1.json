@@ -42,9 +42,10 @@
           "maxLength": 120,
           "description": "Slug of the task note the thread is about (`docs/specs/hub-attention.md` §6.2): the note's id property, else its file name. Readers that predate task references ignore it."
         },
-        "task_vetted": {
-          "type": "boolean",
-          "description": "Stamped by the hub: the starter could read the task note when they named it, so `tasks log --post` may post there. Absent means false."
+        "task_note": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$",
+          "description": "Stamped by the hub: the fingerprint of the task note the starter could read when they named it (as `note` in `hub.thread.task_set.v1`), so `tasks log --post` may post there while the slug still names that note. Absent means not vetted."
         }
       }
     },

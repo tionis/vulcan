@@ -26,9 +26,10 @@
       "minLength": 1,
       "description": "Who set it: the participant key that admitted them (`grant:<key>`, `session:<label>/<key>`, `human:<name>`), `operator:human:<name>`, or `hub`."
     },
-    "vetted": {
-      "type": "boolean",
-      "description": "Stamped by the hub: the setter could read the task note when they set it. Only a vetted reference receives `tasks log --post` posts; never true for `hub`. Absent means false."
+    "note": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$",
+      "description": "Stamped by the hub: a fingerprint (BLAKE3 of a fixed prefix and the vault path, first 32 hex digits) of the task note the setter could read when they set it. The reference is vetted, and receives `tasks log --post` posts, only while the slug still names exactly that note; never set for `hub`. Absent means not vetted."
     }
   },
   "examples": [
@@ -36,7 +37,7 @@
       "thread": "01KBX4A1B2C3D4E5F6G7H8J9K0",
       "task": "ship-it",
       "by": "grant:01KBX4A1B2C3D4E5F6G7H8J9K1",
-      "vetted": true
+      "note": "3f1c0a9e5b7d2468ace013579bdf2468"
     },
     {
       "thread": "01KBX4A1B2C3D4E5F6G7H8J9K0",

@@ -337,11 +337,12 @@ pub struct ThreadStart {
     /// task references ignore it and show the thread without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
-    /// Whether the starter could read that task note when they named it,
-    /// stamped by the hub (§6.2): only then may `tasks log --post` carry
-    /// note content to the thread.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub task_vetted: bool,
+    /// The fingerprint of the task note the starter could read when they
+    /// named it ([`super::tasks::note_fingerprint`]), stamped by the hub
+    /// (§6.2): `tasks log --post` carries note content to the thread only
+    /// while the slug still names exactly that note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

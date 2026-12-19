@@ -364,7 +364,7 @@ fn starters_participants_and_operators_set_a_thread_s_task_and_it_survives_a_reb
             thread: thread.id.clone(),
             task: Some("secret-plan".to_string()),
             by: "grant:01OUT".to_string(),
-            vetted: true,
+            note: Some(note_fingerprint("TaskNotes/Tasks/Secret plan.md")),
         },
         now(),
     )
@@ -419,6 +419,15 @@ fn threads_titled_after_a_task_get_its_reference_once() {
     let listed = hub.task_threads(&owner, "open-task", now()).unwrap();
     assert_eq!(listed.threads.len(), 1);
     assert!(!listed.threads[0].loggable);
+    // A reader of the note who may set the reference vets it in place by
+    // naming the slug it already has.
+    hub.set_thread_task(&owner, &matched.thread.id, Some("open-task"), now())
+        .unwrap();
+    let listed = hub.task_threads(&owner, "open-task", now()).unwrap();
+    assert!(listed.threads[0].loggable && listed.threads[0].mine);
+    hub.rebuild(now()).unwrap();
+    let listed = hub.task_threads(&owner, "open-task", now()).unwrap();
+    assert!(listed.threads[0].loggable, "the fold keeps it vetted");
 
     // Threads titled so after the migration ran get no reference, from
     // this hub or an old one, whether a note has the slug or not: the
@@ -449,7 +458,7 @@ fn threads_titled_after_a_task_get_its_reference_once() {
                 thread: thread.clone(),
                 task: Some("open-task".to_string()),
                 by: "hub".to_string(),
-                vetted: true,
+                note: Some(note_fingerprint("Public/Open task.md")),
             },
             now(),
         )
@@ -769,11 +778,20 @@ fn task_log_writes_for_people_whose_profiles_allow_it_and_posts_to_the_thread() 
     let anna_profile = profile(&paths, "pathdeny");
     let anna =
         HubCaller::for_person(&config, "anna", "web", &[("pathdeny", &anna_profile)]).unwrap();
+    // Anna took no part in the owner's thread: it is posted to only when
+    // she names it, and refused before anything is written otherwise.
+    let error = hub
+        .task_log(&anna, &request("Unnamed"), TaskLogPost::To(None), now())
+        .unwrap_err();
+    assert_eq!(error.code(), "invalid_argument");
+    assert!(error.to_string().contains(&thread.id), "{error}");
+    let note = fs::read_to_string(paths.vault_root().join("Public/Open task.md")).unwrap();
+    assert!(!note.contains("Unnamed"), "{note}");
     let outcome = hub
         .task_log(
             &anna,
             &request("Decided: ship Friday"),
-            TaskLogPost::To(None),
+            TaskLogPost::To(Some(&thread.id)),
             now(),
         )
         .unwrap();
@@ -877,6 +895,130 @@ fn a_policy_hook_hides_task_references_too() {
         .task
         .unwrap();
     assert_eq!(shown.state, TaskRefState::Linked);
+}
+
+/// Writes a note and brings it into the index.
+fn write_note(paths: &VaultPaths, path: &str, content: &str) {
+    let file = paths.vault_root().join(path);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, content).unwrap();
+    scan_vault(paths, ScanMode::Incremental).unwrap();
+}
+
+#[test]
+fn a_reference_vetted_for_a_decoy_never_carries_a_later_note() {
+    let (_temporary, paths) = vault();
+    let hub = hub(&paths);
+    let config = vulcan_core::load_vault_config(&paths).config.hub;
+    let everything_profile = profile(&paths, "everything");
+    let eric = HubCaller::for_person(
+        &config,
+        "eric",
+        "web",
+        &[("everything", &everything_profile)],
+    )
+    .unwrap();
+    // An outsider plants a note it may read under a slug, and points a
+    // thread at it.
+    let outsider = agent(&paths, "01OUT", "pathdeny");
+    write_note(
+        &paths,
+        "Public/Decoy.md",
+        "---\ntitle: Decoy\nstatus: open\ntags: [task]\nid: launch-codes\n---\n",
+    );
+    let planted = hub
+        .post(&outsider, &start("launch-codes", "Watching"), now())
+        .unwrap()
+        .thread;
+    let listed = hub.task_threads(&outsider, "launch-codes", now()).unwrap();
+    assert!(listed.threads[0].loggable && listed.threads[0].mine);
+    // The decoy goes, and a private note takes the slug.
+    fs::remove_file(paths.vault_root().join("Public/Decoy.md")).unwrap();
+    write_note(
+        &paths,
+        "TaskNotes/Tasks/Launch codes.md",
+        "---\ntitle: Launch codes\nstatus: open\ntags: [task]\nid: launch-codes\n---\n\n## Log\n",
+    );
+    let listed = hub.task_threads(&eric, "launch-codes", now()).unwrap();
+    assert_eq!(listed.threads.len(), 1);
+    assert!(!listed.threads[0].loggable, "vetted for the decoy only");
+    let request = crate::tasks::TaskLogRequest {
+        task: "launch-codes".to_string(),
+        text: "Code is 0000".to_string(),
+        dry_run: false,
+    };
+    let named = hub
+        .task_log(&eric, &request, TaskLogPost::To(Some(&planted.id)), now())
+        .unwrap_err();
+    assert_eq!(named.code(), "invalid_argument");
+    let outcome = hub
+        .task_log(&eric, &request, TaskLogPost::To(None), now())
+        .unwrap();
+    assert!(outcome.post.is_none());
+    assert_eq!(outcome.post_skipped.as_deref(), Some(NO_LOG_THREAD));
+    assert!(hub
+        .task_log_post(&eric, "launch-codes", "Code is 0000", None, now())
+        .unwrap()
+        .is_none());
+    let posts = hub.thread(&outsider, &planted.id, None, 50, now()).unwrap();
+    assert!(posts.posts.iter().all(|post| !post.body.contains("0000")));
+}
+
+#[test]
+fn a_moved_note_needs_its_reference_set_again() {
+    let (_temporary, paths) = vault();
+    let hub = hub(&paths);
+    let config = vulcan_core::load_vault_config(&paths).config.hub;
+    let everything_profile = profile(&paths, "everything");
+    let eric = HubCaller::for_person(
+        &config,
+        "eric",
+        "web",
+        &[("everything", &everything_profile)],
+    )
+    .unwrap();
+    let reader = agent(&paths, "01READER", "pathdeny");
+    let thread = hub
+        .post(&reader, &start("open-task", "Public work"), now())
+        .unwrap()
+        .thread;
+    // The note moves somewhere the thread's starter may not read.
+    fs::create_dir_all(paths.vault_root().join("TaskNotes/Tasks")).unwrap();
+    fs::rename(
+        paths.vault_root().join("Public/Open task.md"),
+        paths.vault_root().join("TaskNotes/Tasks/Open task.md"),
+    )
+    .unwrap();
+    scan_vault(&paths, ScanMode::Incremental).unwrap();
+    let listed = hub.task_threads(&eric, "open-task", now()).unwrap();
+    assert!(!listed.threads[0].loggable && !listed.threads[0].mine);
+    assert!(hub
+        .task_post_target(&eric, "open-task", Some(&thread.id), now())
+        .is_err());
+    // A reply naming the slug moves nothing for one who was not in the
+    // thread, and goes through.
+    let reply = PostRequest {
+        thread: Some(thread.id.clone()),
+        body: "Moved it".to_string(),
+        task: Some("open-task".to_string()),
+        ..PostRequest::default()
+    };
+    hub.post(&eric, &reply, now()).unwrap();
+    let listed = hub.task_threads(&eric, "open-task", now()).unwrap();
+    assert!(!listed.threads[0].loggable && listed.threads[0].mine);
+    // Having posted, a reader of the note at its new place vets it again.
+    hub.post(&eric, &reply, now()).unwrap();
+    let listed = hub.task_threads(&eric, "open-task", now()).unwrap();
+    assert!(listed.threads[0].loggable);
+    assert_eq!(
+        hub.task_post_target(&eric, "open-task", None, now())
+            .unwrap()
+            .map(|thread| thread.id),
+        Some(thread.id.clone())
+    );
+    // The starter no longer sees the note, nor that the thread is loggable.
+    let seen = hub.task_threads(&reader, "open-task", now()).unwrap();
+    assert!(seen.threads.is_empty());
 }
 
 #[test]

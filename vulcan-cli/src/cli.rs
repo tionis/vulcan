@@ -7671,13 +7671,13 @@ pub enum TasksCommand {
         text: String,
         #[arg(
             long,
-            help = "Also post the line to the hub thread about the task (one whose reference a reader of the note set)"
+            help = "Also post the line to the hub thread about the task that you started or posted in (one whose reference a reader of the note set)"
         )]
         post: bool,
         #[arg(
             long,
             requires = "post",
-            help = "With --post: the thread to post to, when several reference the task"
+            help = "With --post: the thread to post to, needed unless exactly one such thread is yours"
         )]
         thread: Option<String>,
         #[command(flatten)]

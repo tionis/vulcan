@@ -113,10 +113,25 @@ pub struct ThreadTaskSetData {
     /// `session:<label>/<key>`, `human:<name>`), `operator:human:<name>`,
     /// or `hub` for the migration.
     pub by: String,
-    /// Whether the setter could read the task note when they set it,
-    /// stamped by the hub; never true for the migration.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub vetted: bool,
+    /// The fingerprint of the task note the setter could read when they set
+    /// it ([`note_fingerprint`]), stamped by the hub; never set by the
+    /// migration. The reference is vetted while the slug still names
+    /// exactly that note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// A reference's note fingerprint: a hash of the vault path of the task
+/// note its setter could read. It ties a vetted reference to that note, so
+/// a slug that later names another note (the first deleted and another
+/// given its slug, or the note moved) no longer counts as vetted, without
+/// writing the path itself into the stream.
+#[must_use]
+pub fn note_fingerprint(path: &str) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"vulcan.hub.task_note\0");
+    hasher.update(path.as_bytes());
+    hasher.finalize().to_hex()[..32].to_string()
 }
 
 /// Checks a slug a caller names for a new reference.
@@ -407,10 +422,15 @@ pub struct TaskThread {
     pub thread: ThreadView,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asks: Vec<AskView>,
-    /// Whether whoever set the thread's reference could read the note:
-    /// only then does `tasks log --post` post there.
+    /// Whether whoever set the thread's reference could read the note, and
+    /// the slug still names exactly that note: only then does
+    /// `tasks log --post` post there.
     #[serde(default)]
     pub loggable: bool,
+    /// Whether the caller started the thread or posted in it: only such a
+    /// thread is picked when `tasks log --post` names none.
+    #[serde(default)]
+    pub mine: bool,
 }
 
 /// What `task_log` did: the line written and, when asked, the post that
@@ -509,25 +529,27 @@ impl Hub {
     }
 
     /// Checks the slug a post or `set_thread_task` names (§6.1–§6.2) and
-    /// says whether the reference is vetted. A caller may name only a task
-    /// note they may read now, so a reference always comes from a reader of
-    /// its note; a slug no note has is accepted ("not yet synced") only from
-    /// a caller who reads the whole vault. Both refusals read the same, so a
-    /// refusal tells a restricted caller nothing about notes they may not
-    /// read. A slug the caller sees on several notes is refused as
+    /// returns it with the fingerprint of the note it names
+    /// ([`note_fingerprint`]), which vets the reference. A caller may name
+    /// only a task note they may read now, so a reference always comes from
+    /// a reader of its note; a slug no note has is accepted ("not yet
+    /// synced") only from a caller who reads the whole vault, and is not
+    /// vetted: there is no note yet to tie it to. Both refusals read the
+    /// same, so a refusal tells a restricted caller nothing about notes they
+    /// may not read. A slug the caller sees on several notes is refused as
     /// ambiguous. Without a vault the reference is kept but not vetted.
     pub(crate) fn check_task_reference(
         &self,
         caller: &HubCaller,
         slug: &str,
-    ) -> Result<(String, bool), HubError> {
+    ) -> Result<(String, Option<String>), HubError> {
         let slug = validate_slug(slug)?;
         let Some(reader) = self.task_reader(caller) else {
-            return Ok((slug, false));
+            return Ok((slug, None));
         };
         let matches = reader.matches(&slug);
         if matches.is_empty() && reader.unrestricted() {
-            return Ok((slug, true));
+            return Ok((slug, None));
         }
         if matches.is_empty() || !matches.iter().all(|path| reader.may_read(path)) {
             return Err(HubError::argument(
@@ -545,7 +567,32 @@ impl Hub {
                 ),
             ));
         }
-        Ok((slug, true))
+        let note = note_fingerprint(&matches[0]);
+        Ok((slug, Some(note)))
+    }
+
+    /// The caller's participant key that took part in thread `thread`, if
+    /// any: they started it or posted in it.
+    pub(crate) fn own_key_in(
+        connection: &Connection,
+        caller: &HubCaller,
+        thread: &str,
+    ) -> Result<Option<String>, HubError> {
+        let mut keys = caller.own_participants();
+        keys.push(caller.reader());
+        for key in keys {
+            let took_part: bool = connection
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM participants WHERE thread = ?1 AND address = ?2)",
+                    params![thread, key],
+                    |row| row.get(0),
+                )
+                .map_err(sql)?;
+            if took_part {
+                return Ok(Some(key));
+            }
+        }
+        Ok(None)
     }
 
     /// Who may move thread `thread`'s reference, as the fold will check it
@@ -563,19 +610,8 @@ impl Hub {
                 return Ok(format!("operator:human:{human}"));
             }
         }
-        let mut keys = caller.own_participants();
-        keys.push(caller.reader());
-        for key in keys {
-            let took_part: bool = connection
-                .query_row(
-                    "SELECT EXISTS (SELECT 1 FROM participants WHERE thread = ?1 AND address = ?2)",
-                    params![thread, key],
-                    |row| row.get(0),
-                )
-                .map_err(sql)?;
-            if took_part {
-                return Ok(key);
-            }
+        if let Some(key) = Self::own_key_in(connection, caller, thread)? {
+            return Ok(key);
         }
         Err(HubError::PermissionDenied(
             "only the thread's starter, those who posted in it before and operators set its task"
@@ -588,10 +624,10 @@ impl Hub {
     pub(crate) fn task_set_record(
         by: String,
         thread_id: &str,
-        task: Option<(String, bool)>,
+        task: Option<(String, Option<String>)>,
         now: jiff::Timestamp,
     ) -> Result<HubRecord, HubError> {
-        let (task, vetted) = task.map_or((None, false), |(slug, vetted)| (Some(slug), vetted));
+        let (task, note) = task.map_or((None, None), |(slug, note)| (Some(slug), note));
         HubRecord::new(
             TYPE_THREAD_TASK_SET,
             Some(thread_id.to_string()),
@@ -599,7 +635,7 @@ impl Hub {
                 thread: thread_id.to_string(),
                 task,
                 by,
-                vetted,
+                note,
             },
             now,
         )
@@ -607,6 +643,9 @@ impl Hub {
 
     /// Sets or clears (`None`) the task reference of a thread `caller` can
     /// see: its starter, one who posted in it, or an operator (§6.2).
+    /// Setting the slug a thread already has records it again when it now
+    /// names another note, or names one where it named none (a migrated or
+    /// not yet synced reference), so a reader of the note can vet it.
     pub fn set_thread_task(
         &self,
         caller: &HubCaller,
@@ -626,9 +665,9 @@ impl Hub {
         let task = task
             .map(|slug| self.check_task_reference(caller, slug))
             .transpose()?;
-        let current = thread.task.as_ref().map(|(slug, _)| slug.clone());
+        let changes = task_changes(&thread, task.as_ref());
         drop(connection);
-        if current.as_ref() != task.as_ref().map(|(slug, _)| slug) {
+        if changes {
             let record = Self::task_set_record(by, &thread.id, task, now)?;
             self.append(&[record], now)?;
         }
@@ -658,8 +697,13 @@ impl Hub {
             });
         }
         let ids = self.task_thread_ids(caller, &slug, now)?;
+        // Vetted while the slug names the very note its setter could read.
+        let note = (task.state == TaskRefState::Linked)
+            .then(|| task.path.as_deref().map(note_fingerprint))
+            .flatten();
         let mut threads = Vec::with_capacity(ids.len());
-        for (id, loggable) in ids {
+        for (id, set_for, mine) in ids {
+            let loggable = set_for.is_some() && set_for == note;
             let tail = self.thread_tail(caller, &id, MAX_PAGE, now)?;
             let asks = tail
                 .posts
@@ -670,36 +714,43 @@ impl Hub {
                 thread: tail.thread,
                 asks,
                 loggable,
+                mine,
             });
         }
         Ok(TaskThreads { task, threads })
     }
 
     /// Visible threads referencing `slug`, newest activity first, each with
-    /// whether its reference is vetted.
+    /// the fingerprint of the note its reference was vetted for and whether
+    /// the caller took part in it.
     pub(crate) fn task_thread_ids(
         &self,
         caller: &HubCaller,
         slug: &str,
         now: jiff::Timestamp,
-    ) -> Result<Vec<(String, bool)>, HubError> {
+    ) -> Result<Vec<(String, Option<String>, bool)>, HubError> {
         let connection = self.connection(now)?;
         let (visible, mut values) = self.visibility_filter(caller);
         values.push(rusqlite::types::Value::Text(slug.to_string()));
         let mut statement = connection
             .prepare(&format!(
-                "SELECT t.id, t.task_vetted FROM threads t WHERE {visible} AND t.task = ?
+                "SELECT t.id, t.task_note FROM threads t WHERE {visible} AND t.task = ?
                  ORDER BY t.last_seq DESC LIMIT {MAX_PAGE}"
             ))
             .map_err(sql)?;
-        let ids = statement
+        let rows = statement
             .query_map(rusqlite::params_from_iter(values.iter()), |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
             })
             .map_err(sql)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(sql)?;
-        Ok(ids)
+        rows.into_iter()
+            .map(|(id, note)| {
+                let mine = Self::own_key_in(&connection, caller, &id)?.is_some();
+                Ok((id, note, mine))
+            })
+            .collect()
     }
 
     /// Visible threads referencing any task, as `(thread, slug)`, for Work.
@@ -835,21 +886,26 @@ impl Hub {
         let log = crate::tasks::task_log(reader.paths, request, &access).map_err(log_error)?;
         drop(reader);
         self.refresh_vault(&log.changed_paths);
-        if post == TaskLogPost::No {
+        let TaskLogPost::To(named) = post else {
             return Ok(TaskLogOutcome {
                 log,
                 post: None,
                 post_skipped: None,
                 audience: None,
             });
-        }
-        let Some(thread) = target else {
-            return Ok(TaskLogOutcome {
-                log,
-                post: None,
-                post_skipped: Some(NO_LOG_THREAD.to_string()),
-                audience: None,
-            });
+        };
+        // Picked again now the line is written: the threads, or the note
+        // the slug names, may have changed since the plan.
+        let skipped = |reason: String| TaskLogOutcome {
+            log: log.clone(),
+            post: None,
+            post_skipped: Some(reason),
+            audience: None,
+        };
+        let thread = match self.task_post_target(caller, &log.task, named, now) {
+            Ok(Some(thread)) => thread,
+            Ok(None) => return Ok(skipped(NO_LOG_THREAD.to_string())),
+            Err(error) => return Ok(skipped(error.to_string())),
         };
         let outcome = self.post(
             caller,
@@ -886,12 +942,12 @@ impl Hub {
     }
 
     /// The thread a log line about `slug` may be posted to (§6.2): one the
-    /// caller can see whose reference was set by a reader of the note
-    /// ([`TaskThread::loggable`]), never one set by the migration or by
-    /// someone who could not read the note, so the post shows the note's
-    /// content only where a reader of it chose to point. `thread` names it;
-    /// without, the one such thread, `None` when there is none, and a refusal
-    /// naming them when there are several.
+    /// caller can see whose reference a reader of the note set to that very
+    /// note ([`TaskThread::loggable`]), never one set by the migration, by
+    /// someone who could not read the note, or for a note the slug no longer
+    /// names, so the post shows the note's content only where a reader of it
+    /// chose to point. `thread` names it ([`pick_log_thread`] says which
+    /// are picked unnamed).
     pub fn task_post_target(
         &self,
         caller: &HubCaller,
@@ -1000,7 +1056,7 @@ impl Hub {
                     thread: thread.id.clone(),
                     task: Some(slug.to_string()),
                     by: "hub".to_string(),
-                    vetted: false,
+                    note: None,
                 },
                 now,
             )?;
@@ -1049,29 +1105,47 @@ pub fn audience(thread: &ThreadView) -> Vec<String> {
         .collect()
 }
 
+/// Whether pointing `thread` at `task` records anything: another slug, or
+/// the same slug now vetted for a note it was not vetted for before.
+pub(crate) fn task_changes(
+    thread: &super::index::IndexedThread,
+    task: Option<&(String, Option<String>)>,
+) -> bool {
+    let current = thread.task.as_ref().map(|(slug, _)| slug);
+    match task {
+        None => current.is_some(),
+        Some((slug, note)) => {
+            current != Some(slug) || (note.is_some() && *note != thread.task_note)
+        }
+    }
+}
+
 /// [`Hub::task_post_target`] over threads already listed, for clients that
-/// list them from a remote hub before writing.
+/// list them from a remote hub before writing. Only loggable threads
+/// qualify. A named thread must be one of them. Unnamed, the one loggable
+/// thread the caller started or posted in is picked; any other loggable
+/// thread must be named, so a log line never goes unasked to a thread
+/// someone else pointed at the note. `None` when no thread is loggable.
 ///
 /// # Errors
 ///
 /// When `thread` is not one of the loggable threads, or none is named and
-/// several are.
+/// the loggable threads are not exactly one of the caller's own.
 pub fn pick_log_thread(
     listed: TaskThreads,
     slug: &str,
     thread: Option<&str>,
 ) -> Result<Option<ThreadView>, HubError> {
-    let mut loggable: Vec<ThreadView> = listed
+    let loggable: Vec<TaskThread> = listed
         .threads
         .into_iter()
         .filter(|thread| thread.loggable)
-        .map(|thread| thread.thread)
         .collect();
-    match thread {
-        Some(id) => loggable
+    if let Some(id) = thread {
+        return loggable
             .into_iter()
-            .find(|thread| thread.id == id)
-            .map(Some)
+            .find(|thread| thread.thread.id == id)
+            .map(|thread| Some(thread.thread))
             .ok_or_else(|| {
                 HubError::argument(
                     "thread",
@@ -1080,20 +1154,34 @@ pub fn pick_log_thread(
                          reader of the note set"
                     ),
                 )
-            }),
-        None if loggable.len() > 1 => Err(HubError::argument(
-            "thread",
-            format!(
-                "several threads reference `{slug}`; name the one to post to: {}",
-                loggable
-                    .iter()
-                    .map(|thread| format!("{} ({})", thread.id, thread.title))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        )),
-        None => Ok(loggable.pop()),
+            });
     }
+    if loggable.is_empty() {
+        return Ok(None);
+    }
+    let mine = loggable.iter().filter(|thread| thread.mine).count();
+    if mine == 1 {
+        return Ok(loggable
+            .into_iter()
+            .find(|thread| thread.mine)
+            .map(|thread| thread.thread));
+    }
+    let listed = loggable
+        .iter()
+        .map(|thread| format!("{} ({})", thread.thread.id, thread.thread.title))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(HubError::argument(
+        "thread",
+        if mine > 1 {
+            format!("several of your threads reference `{slug}`; name the one to post to: {listed}")
+        } else {
+            format!(
+                "no thread you started or posted in references `{slug}`; name the one to post \
+                 to: {listed}"
+            )
+        },
+    ))
 }
 
 #[cfg(test)]

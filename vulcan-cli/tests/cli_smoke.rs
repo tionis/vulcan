@@ -45933,11 +45933,19 @@ fn hub_task_references_logs_and_threads_through_the_cli_and_mcp() {
         assert_eq!(result["isError"], false, "{name}: {result}");
         result["structuredContent"].clone()
     };
+    // The connection took no part in the CLI's thread: it names it.
+    let unnamed = mcp.send(serde_json::json!({
+        "jsonrpc": "2.0", "id": 20, "method": "tools/call",
+        "params": {"name": "task_log", "arguments": {"task": "Ship it", "text": "Unnamed", "post": true}}
+    }));
+    let unnamed = unnamed.last().unwrap()["result"].clone();
+    assert_eq!(unnamed["isError"], true, "{unnamed}");
+    assert!(unnamed.to_string().contains(thread.as_str()), "{unnamed}");
     let logged = call(
         &mut mcp,
         2,
         "task_log",
-        serde_json::json!({"task": "Ship it", "text": "Tagged v1", "post": true}),
+        serde_json::json!({"task": "Ship it", "text": "Tagged v1", "post": true, "thread": thread}),
     );
     assert_eq!(logged["post"]["thread"]["id"], thread.as_str(), "{logged}");
     let listed = call(

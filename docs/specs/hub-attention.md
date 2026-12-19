@@ -515,8 +515,11 @@ Decisions taken where the text left room, safest reading first:
   with it is one they may read; a slug no note has is accepted only from a reader of the whole
   vault. Both refusals read alike ("no task note you may read has the slug"), so they tell a
   restricted caller nothing. **Ambiguity** (several notes, all readable) is refused with their
-  paths. The hub stamps the reference `vetted` (the setter could read the note then); the
-  migration's references are not vetted.
+  paths. The hub stamps the reference with `note`, a fingerprint of the path of the note the
+  setter could read then; the reference is **vetted** only while the slug still names exactly
+  that note, so a planted decoy deleted later, or a note moved elsewhere, leaves it unvetted
+  until someone who may set it names the slug again (writing a new record although the slug is
+  unchanged). A slug no note has yet and the migration's references are not vetted.
 - **Slugs** are one set: a note's slug is its `id` property when that can be a slug, else its
   file stem, and a property match and a stem match on the same slug make it ambiguous, so adding
   an `id` elsewhere never takes over a note known by its stem. An `id` that cannot be a slug (a
@@ -527,9 +530,12 @@ Decisions taken where the text left room, safest reading first:
   fold does not read, and anyone who may append to the stream is trusted with all of it), or
   `hub` (the migration) only for record id `<thread>.task`, a thread started before the stream's
   migration marker, and while the thread has no reference. Writers check the same first and
-  write `by` as the participant key that matched. A reply with `task` moves the reference only
-  for its starter, an operator or one who posted before: its record precedes its post, which
-  would otherwise make the sender a participant.
+  write `by` as the participant key that matched. So the starter, an operator, **and anyone who
+  posted in the thread earlier**, including an addressee who replied, may move the reference;
+  being addressed without posting is not enough. A reply with `task` moves the reference only for
+  those: its record precedes its post, which would otherwise make the sender a participant. A
+  reply naming the slug the thread already has, from someone who may not set it, posts without
+  touching the reference.
 - **Format:** the `task` field of a thread start and the new record are ignored by older readers,
   which show the thread without a reference; the stream format stays 2.
 - **Migration:** once per stream. Its first run appends a `hub.migration` record
@@ -556,8 +562,10 @@ Decisions taken where the text left room, safest reading first:
   the line adds no tag, link, inline field or HTML; the parser treats `\#tag` as text, as
   Obsidian does (an odd run of backslashes escapes; `\\#tag` is a tag).
 - **Log posts:** `--post` posts `Log: <text>` only to a thread whose reference is vetted, so note
-  content goes only where a reader of the note pointed; with several, the caller names one
-  (`--thread`, MCP and API `thread`) and is refused before anything is written. The result names
+  content goes only where a reader of the note pointed. Unnamed, it goes to the one such thread
+  the caller started or posted in; any other case (several of the caller's, or only threads
+  others pointed) needs the thread named (`--thread`, MCP and API `thread`) and is refused
+  before anything is written. The target is picked again after the write. The result names
   the post's audience (the thread's topic and participants). When no thread qualifies, or the post
   fails, the line stays written and the result says why (`post_skipped`). Over the hub API only
   declared people may log, checked against every bounding profile's read and write rules, and the
