@@ -544,7 +544,7 @@ Decisions taken where the text left room, safest reading first:
   code block), created at the end when missing, in the note's own line endings. "Add to Log"
   backslash-escapes the words an agent chose (the ask's title and choice, and a typed answer), so
   the line adds no tag, link, inline field or HTML; the parser treats `\#tag` as text, as
-  Obsidian does.
+  Obsidian does (an odd run of backslashes escapes; `\\#tag` is a tag).
 - **Log posts:** `--post` posts `Log: <text>` only to a thread whose reference is vetted, so note
   content goes only where a reader of the note pointed; with several, the caller names one
   (`--thread`, MCP and API `thread`) and is refused before anything is written. The result names

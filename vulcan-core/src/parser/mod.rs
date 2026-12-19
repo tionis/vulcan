@@ -595,6 +595,20 @@ mod tests {
     }
 
     #[test]
+    fn only_an_odd_run_of_backslashes_escapes_a_hash() {
+        let parsed = parse_document(
+            "one \\\\#kept two \\\\\\#gone three \\\\\\\\#also\n",
+            &VaultConfig::default(),
+        );
+        let tags = parsed
+            .tags
+            .iter()
+            .map(|tag| tag.tag_text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(tags, ["kept", "also"]);
+    }
+
+    #[test]
     fn dataviewjs_code_blocks_preserve_equality_operators() {
         let parsed = parse_document(
             concat!(

@@ -325,12 +325,13 @@ impl<'a> SemanticProcessor<'a> {
                 .iter()
                 .any(|link| matches!(link.link_type, LinkType::WikiLink { .. }));
             if !in_wikilink {
-                // `\#tag` is literal text, as in Obsidian.
+                // `\#tag` is literal text, as in Obsidian; `\\#tag` is an
+                // escaped backslash before a tag.
                 let source = self.source.as_bytes();
                 self.parsed.tags.extend(
                     extract_inline_tags(visible_text, visible_range.start)
                         .into_iter()
-                        .filter(|tag| tag.byte_offset == 0 || source[tag.byte_offset - 1] != b'\\'),
+                        .filter(|tag| !escaped_at(source, tag.byte_offset)),
                 );
             }
         }
@@ -1057,6 +1058,17 @@ fn inline_numerals_trigger<'t>(
         let expression = text.strip_prefix(trigger)?.trim();
         (!expression.is_empty()).then_some((mode, expression))
     })
+}
+
+/// Whether the byte at `offset` follows an odd run of backslashes.
+fn escaped_at(source: &[u8], offset: usize) -> bool {
+    source[..offset]
+        .iter()
+        .rev()
+        .take_while(|byte| **byte == b'\\')
+        .count()
+        % 2
+        == 1
 }
 
 #[cfg(test)]
