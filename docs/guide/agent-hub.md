@@ -380,7 +380,10 @@ People declared with an IndieAuth `me` sign in to the web app at `<endpoint>/app
 listener with IndieAuth (`<endpoint>/hub` leads there). Its **Hub** section opens on **Needs
 me**: the asks waiting for you, by deadline, then urgency, then age, each answered in place with
 5 seconds to undo, and the count in the tab title; `<endpoint>/app/<vault>/hub/ask/<id>` opens
-one ask, and **All vaults** lists, read-only, what waits for you in every vault. It also has the inbox
+one ask, and **All vaults** lists, read-only, what waits for you in every vault. The badge
+next to **Hub** in the top bar counts your unread inbox items (posts, subscribed vault changes and
+settled asks; its tooltip says so), the same count the **Inbox** tab shows, while **Needs me (n)**
+counts only the asks waiting for you. It also has the inbox
 (unread threads with the question waiting on you, and subscribed vault changes), open
 questions, threads (read, reply with send-after, resolve, reopen, start one to any address you
 may post to), scheduled posts and subscriptions, all updated live as posts arrive. Post and

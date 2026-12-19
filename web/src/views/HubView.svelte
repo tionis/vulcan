@@ -44,7 +44,8 @@
   let needsMe = $state<{ ask: Ask }[] | null>(null);
   const sections = $derived<[string, string][]>([
     ["needs-me", needsMe === null ? "Needs me" : `Needs me (${needsMe.length})`],
-    ["inbox", "Inbox"],
+    // The same count as the Hub badge in the top bar.
+    ["inbox", vault.unread ? t("hub.inboxCount", { count: vault.unread }) : t("hub.inbox")],
     ["questions", "Questions"],
     ["threads", "Threads"],
     ["scheduled", "Scheduled"],

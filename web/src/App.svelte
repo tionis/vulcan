@@ -255,8 +255,14 @@
   {/if}
 {/snippet}
 
+<!-- The badge counts the reader's unread inbox items (posts, subscribed vault changes and
+     settled asks), as the hub's live stream reports them; the Inbox tab shows the same count,
+     and Needs me counts its asks itself. -->
 {#snippet unreadBadge()}
-  {#if vault.unread}<span class="badge" aria-label={t("nav.unread", { count: vault.unread })}>{vault.unread}</span>{/if}
+  {#if vault.unread}
+    {@const label = t("nav.unread", { count: vault.unread })}
+    <span class="badge" title={label} aria-hidden="true">{vault.unread}</span><span class="sr-only">{label}</span>
+  {/if}
 {/snippet}
 
 {#if session.loading}
