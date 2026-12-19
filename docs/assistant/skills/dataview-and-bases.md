@@ -1,7 +1,7 @@
 ---
 name: dataview-and-bases
 description: Work with Dataview, DataviewJS, Bases, and .base files. Use when the user asks about Dataview DQL, inline fields, DataviewJS blocks, Bases views (including plugin view types and chart views), formulas, saved task views, or .base editing/evaluation.
-version: 30
+version: 31
 tools:
   - dataview
   - bases
@@ -41,6 +41,7 @@ and translating view logic into Vulcan queries.
 - `source: { type: calendar }` (config `from`, `to`, `zone`, `sources`) and `source: { type: contacts }` make a base list the vault's calendar events or contacts from their device-local replicas instead of notes. Such reports say `non_reproducible: true`; do not paste their rows into notes or exports as if they were vault content, and expect no rows under a profile whose `sources` scope does not name the source.
 - `query --language dql --explain` and `bases eval --explain` add the note plan (candidates, decided and excluded rows, rows left to the DQL or Bases evaluator, rows loaded with stored fields only, hydrated notes, stage timings) to the output.
 - DQL `TABLE`/`LIST` results give links as the vault paths they resolve to (`[[People/Sven]]`, even when the note wrote `[[../../People/Sven]]` or `[[Sven]]`); unresolved links stay as written. Rendered Markdown adds the title (`[[People/Sven|Sven]]`).
+- DQL and Bases expressions compare links by the note they resolve to and then the subpath, as Dataview does: display text and `!` embedding do not count, so `WHERE contains(file.outlinks, this.file.link)` finds notes that wrote `[[note|Alias]]` or `[[Folder/note]]`, and `GROUP BY` puts links to one note in one group. `[[note#Heading]]` and `[[note#^block]]` are not equal to `[[note]]`. Do not work around this with `meta(link).path` or string matching. A text needle in `contains` still matches link text as text.
 - A grouped DQL result names its key column after the `GROUP BY` field (`GROUP BY status` → `status`, `GROUP BY x AS kind` → `kind`), as Dataview does; JSON output names it in `group_column`.
 - An inline value of comma-separated links, numbers, dates, tags, booleans, or quoted strings is a list (`people:: [[Ann]], [[Bob]]`), as in Dataview; plain words (`a, b`) stay text.
 - DQL `FROM "Folder"` matches the folder's exact, case-sensitive spelling and everything below it (`FROM ""` is the whole vault); `FROM #tag` includes nested tags (`#tag/sub`) but not tags that merely share a prefix (`#tags`).

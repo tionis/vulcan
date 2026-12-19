@@ -13290,6 +13290,8 @@ fn bases_evaluation_applies_read_and_policy_scope() {
     assert!(bases_skill.contains("vulcan metabind set <note> <target> <value>"));
     assert!(bases_skill.contains("vulcan metabind press <note> <button-id> --dry-run"));
     assert!(bases_skill.contains("full evaluation (the configured sandbox tier, still read-only) in a vault trusted with `vulcan trust`"));
+    // Links compare by the note they resolve to, then the subpath.
+    assert!(bases_skill.contains("`WHERE contains(file.outlinks, this.file.link)` finds notes"));
     let task_skill =
         fs::read_to_string(root.join(".agents/skills/task-management/SKILL.md")).unwrap();
     assert!(task_skill.contains("`tasks view list`"));

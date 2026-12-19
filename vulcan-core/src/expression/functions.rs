@@ -6,8 +6,9 @@ use serde_json::Value;
 
 use crate::expression::ast::{BinOp, Expr};
 use crate::expression::eval::{
-    as_number, compare_values, eval_binary_op, evaluate, is_truthy, number_to_value,
-    resolve_note_reference, value_to_display, EvalContext,
+    as_number, compare_values, eval_binary_op, evaluate, holds_wikilink, is_truthy, is_wikilink,
+    number_to_value, resolve_comparison_links, resolve_note_reference, value_to_display,
+    EvalContext,
 };
 use crate::expression::methods::{call_method, evaluate_callback};
 use crate::expression::value::dataview_value_type;
@@ -418,8 +419,13 @@ fn func_currencyformat(args: &[Expr], ctx: &EvalContext) -> Result<Value, String
 }
 
 fn func_contains(args: &[Expr], ctx: &EvalContext, mode: ContainsMode) -> Result<Value, String> {
-    let haystack = eval_arg(args, 0, ctx)?;
-    let needle = eval_arg(args, 1, ctx)?;
+    let mut haystack = eval_arg(args, 0, ctx)?;
+    let mut needle = eval_arg(args, 1, ctx)?;
+    // Looking for a link: links match by the note they resolve to.
+    if holds_wikilink(&needle) {
+        haystack = resolve_comparison_links(haystack, ctx);
+        needle = resolve_comparison_links(needle, ctx);
+    }
     vectorize_binary(haystack, needle, false, true, &|haystack, needle| {
         Ok(Value::Bool(contains_value(&haystack, &needle, mode)))
     })
@@ -1259,6 +1265,7 @@ fn contains_recursive(haystack: &Value, needle: &Value, case_insensitive: bool) 
         Value::Array(values) => values
             .iter()
             .any(|value| contains_recursive(value, needle, case_insensitive)),
+        Value::String(_) if links_pair(haystack, needle) => values_match(haystack, needle),
         Value::String(text) => needle.as_str().is_some_and(|needle| {
             if case_insensitive {
                 text.to_lowercase().contains(&needle.to_lowercase())
@@ -1281,6 +1288,7 @@ fn contains_recursive(haystack: &Value, needle: &Value, case_insensitive: bool) 
 fn contains_exact(haystack: &Value, needle: &Value) -> bool {
     match haystack {
         Value::Array(values) => values.iter().any(|value| values_match(value, needle)),
+        Value::String(_) if links_pair(haystack, needle) => values_match(haystack, needle),
         Value::String(text) => needle.as_str().is_some_and(|needle| text.contains(needle)),
         Value::Object(map) => needle
             .as_str()
@@ -1310,6 +1318,13 @@ where
         TruthyAggregate::Any => values.any(std::convert::identity),
         TruthyAggregate::None => !values.any(std::convert::identity),
     }
+}
+
+/// Whether both values are wikilinks, which `contains` compares as links
+/// (Dataview's link equality: path, then subpath) rather than as text, so
+/// `[[A|shown]]` holds `[[A]]` but `[[A#One]]` does not hold `[[A]]`.
+fn links_pair(left: &Value, right: &Value) -> bool {
+    is_wikilink(left) && is_wikilink(right)
 }
 
 fn values_match(left: &Value, right: &Value) -> bool {
@@ -1942,6 +1957,22 @@ pub(crate) fn parse_wikilink(value: &str) -> Option<ParsedWikilink> {
         subpath: subpath.filter(|value| !value.is_empty()),
         link_type,
     })
+}
+
+/// `link` written again with `target` as its path, keeping its subpath,
+/// display text, and embedding.
+pub(crate) fn render_wikilink(link: &ParsedWikilink, target: &str) -> String {
+    let subpath = match (link.link_type, link.subpath.as_deref()) {
+        ("block", Some(block)) => format!("#^{block}"),
+        ("header", Some(heading)) => format!("#{heading}"),
+        _ => String::new(),
+    };
+    let display = link
+        .display
+        .as_deref()
+        .map_or_else(String::new, |display| format!("|{display}"));
+    let embed = if link.embed { "!" } else { "" };
+    format!("{embed}[[{target}{subpath}{display}]]")
 }
 
 pub(crate) fn link_meta_value(value: &Value) -> Value {

@@ -2,7 +2,8 @@ use serde_json::Value;
 
 use crate::expression::ast::Expr;
 use crate::expression::eval::{
-    as_number, compare_values, evaluate, is_truthy, number_to_value, value_to_display, EvalContext,
+    as_number, compare_link_values, compare_values, evaluate, is_truthy, is_wikilink,
+    number_to_value, resolve_comparison_links, value_to_display, EvalContext,
 };
 use crate::expression::functions::{date_components, format_date, parse_date_like_string};
 use crate::resource_limits::{
@@ -342,22 +343,25 @@ fn array_method(
     match method {
         "contains" => {
             let needle = eval_arg(args, 0, ctx)?;
-            Ok(Value::Bool(arr.iter().any(|v| values_equal(v, &needle))))
+            let (items, needles) = link_resolved(arr, vec![needle], ctx);
+            Ok(Value::Bool(
+                items.iter().any(|v| list_items_match(v, &needles[0])),
+            ))
         }
         "containsAll" => {
-            let needles = eval_all_args(args, ctx)?;
+            let (items, needles) = link_resolved(arr, eval_all_args(args, ctx)?, ctx);
             Ok(Value::Bool(
                 needles
                     .iter()
-                    .all(|n| arr.iter().any(|v| values_equal(v, n))),
+                    .all(|n| items.iter().any(|v| list_items_match(v, n))),
             ))
         }
         "containsAny" => {
-            let needles = eval_all_args(args, ctx)?;
+            let (items, needles) = link_resolved(arr, eval_all_args(args, ctx)?, ctx);
             Ok(Value::Bool(
                 needles
                     .iter()
-                    .any(|n| arr.iter().any(|v| values_equal(v, n))),
+                    .any(|n| items.iter().any(|v| list_items_match(v, n))),
             ))
         }
         "isEmpty" => Ok(Value::Bool(arr.is_empty())),
@@ -538,6 +542,7 @@ pub(crate) fn evaluate_callback(
         this_null_when_missing: ctx.this_null_when_missing,
         external_functions: ctx.external_functions,
         budget: ctx.budget.clone(),
+        link_targets: ctx.link_targets.clone(),
     };
 
     if let Expr::Lambda(params, body) = expr {
@@ -617,6 +622,36 @@ fn values_equal(a: &Value, b: &Value) -> bool {
         (Value::Array(a), Value::Array(b)) => a == b,
         _ => false,
     }
+}
+
+/// `items` and `needles` for a list membership test: when a needle is a
+/// link, both with their links naming the notes they resolve to.
+fn link_resolved<'v>(
+    items: &'v [Value],
+    needles: Vec<Value>,
+    ctx: &EvalContext,
+) -> (std::borrow::Cow<'v, [Value]>, Vec<Value>) {
+    if !needles.iter().any(is_wikilink) || ctx.note_lookup.is_none() {
+        return (std::borrow::Cow::Borrowed(items), needles);
+    }
+    let items = items
+        .iter()
+        .map(|item| resolve_comparison_links(item.clone(), ctx))
+        .collect::<Vec<_>>();
+    let needles = needles
+        .into_iter()
+        .map(|needle| resolve_comparison_links(needle, ctx))
+        .collect();
+    (std::borrow::Cow::Owned(items), needles)
+}
+
+/// List membership: links match by target (path, then subpath), ignoring
+/// display text and embedding; other values by [`values_equal`].
+fn list_items_match(item: &Value, needle: &Value) -> bool {
+    if is_wikilink(item) && is_wikilink(needle) {
+        return compare_link_values(item, needle) == Some(std::cmp::Ordering::Equal);
+    }
+    values_equal(item, needle)
 }
 
 fn compare_values_for_sort(a: &Value, b: &Value) -> std::cmp::Ordering {

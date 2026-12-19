@@ -1,12 +1,15 @@
 use crate::note_lookup::NoteLookup;
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use serde_json::Value;
 
 use crate::expression::ast::{BinOp, Expr, UnOp};
 use crate::expression::functions::call_function;
-use crate::expression::functions::{date_field_value, parse_date_like_string, parse_wikilink};
+use crate::expression::functions::{
+    date_field_value, parse_date_like_string, parse_wikilink, render_wikilink,
+};
 use crate::expression::methods::call_method;
 use crate::expression::value::DataviewTimeZone;
 use crate::file_metadata::FileMetadataResolver;
@@ -41,7 +44,15 @@ pub struct EvalContext<'a> {
     /// DQL bridge. Built-in names always win.
     pub external_functions: Option<&'a dyn ExternalFunctions>,
     pub(crate) budget: Rc<EvaluationBudget>,
+    /// Link targets already resolved for comparisons; a query shares one
+    /// across its rows.
+    pub(crate) link_targets: Rc<LinkTargets>,
 }
+
+/// Link targets resolved for comparisons, keyed by the folder a link is
+/// written in and its target as written: resolution depends on nothing else.
+#[derive(Debug, Default)]
+pub(crate) struct LinkTargets(RefCell<HashMap<(String, String), Option<String>>>);
 
 /// A source of extra expression functions, consulted for names the built-in
 /// library does not define.
@@ -70,7 +81,47 @@ impl<'a> EvalContext<'a> {
             this_null_when_missing: false,
             external_functions: None,
             budget: Rc::new(EvaluationBudget::default()),
+            link_targets: Rc::default(),
         }
+    }
+
+    /// Shares `link_targets` with other rows of the same query.
+    #[must_use]
+    pub(crate) fn with_link_targets(mut self, link_targets: Rc<LinkTargets>) -> Self {
+        self.link_targets = link_targets;
+        self
+    }
+
+    /// The vault path (without `.md` for notes) a link target written in
+    /// the row's note resolves to: the row's own note for an empty target
+    /// (`[[#Heading]]`); `None` without a lookup or when nothing matches.
+    fn resolved_link_target(&self, target: &str) -> Option<String> {
+        fn link_path(note: &NoteRecord) -> String {
+            if note.file_ext == "md" {
+                note.document_path
+                    .strip_suffix(".md")
+                    .unwrap_or(&note.document_path)
+                    .to_string()
+            } else {
+                note.document_path.clone()
+            }
+        }
+        let lookup = self.note_lookup?;
+        let source = self.note.document_path.as_str();
+        if target.is_empty() {
+            return (!source.is_empty()).then(|| link_path(self.note));
+        }
+        let folder = source.rsplit_once('/').map_or("", |(folder, _)| folder);
+        let key = (folder.to_string(), target.to_string());
+        if let Some(resolved) = self.link_targets.0.borrow().get(&key) {
+            return resolved.clone();
+        }
+        let resolved = resolve_note_reference(lookup, source, target).map(link_path);
+        self.link_targets
+            .0
+            .borrow_mut()
+            .insert(key, resolved.clone());
+        resolved
     }
 
     /// Reads `properties` as the row's properties instead of the note's.
@@ -201,6 +252,11 @@ pub fn evaluate(expr: &Expr, ctx: &EvalContext) -> Result<Value, String> {
                 _ => {}
             }
             let rval = evaluate(right, ctx)?;
+            if is_comparison(*op) && is_wikilink(&lval) && is_wikilink(&rval) {
+                let lval = resolve_comparison_links(lval, ctx);
+                let rval = resolve_comparison_links(rval, ctx);
+                return Ok(eval_binary_op(&lval, *op, &rval));
+            }
             Ok(eval_binary_op(&lval, *op, &rval))
         }
 
@@ -389,6 +445,57 @@ fn page_object(note: &NoteRecord, properties: &Value) -> Value {
 #[must_use]
 pub fn parse_wikilink_target(s: &str) -> String {
     parse_wikilink(s).map_or_else(|| s.trim().to_string(), |link| link.path)
+}
+
+fn is_comparison(op: BinOp) -> bool {
+    matches!(
+        op,
+        BinOp::Eq | BinOp::Ne | BinOp::Gt | BinOp::Lt | BinOp::Ge | BinOp::Le
+    )
+}
+
+/// Whether `value` is a wikilink.
+pub(crate) fn is_wikilink(value: &Value) -> bool {
+    matches!(value, Value::String(text) if parse_wikilink(text).is_some())
+}
+
+/// Whether `value` is a wikilink or a list holding one.
+pub(crate) fn holds_wikilink(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().any(holds_wikilink),
+        value => is_wikilink(value),
+    }
+}
+
+/// `value` with each wikilink, also inside lists, naming the note it
+/// resolves to from the row's note, so that two links to one note compare
+/// equal however they are written: Dataview resolves a page's links when it
+/// indexes it and compares links by that path (then subpath). Links that
+/// resolve to nothing, and every link without a note lookup, stay as written.
+pub(crate) fn resolve_comparison_links(value: Value, ctx: &EvalContext) -> Value {
+    if ctx.note_lookup.is_none() {
+        return value;
+    }
+    match value {
+        Value::String(text) => {
+            let Some(link) = parse_wikilink(&text) else {
+                return Value::String(text);
+            };
+            match ctx.resolved_link_target(&link.path) {
+                Some(target) if target != link.path => {
+                    Value::String(render_wikilink(&link, &target))
+                }
+                _ => Value::String(text),
+            }
+        }
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|item| resolve_comparison_links(item, ctx))
+                .collect(),
+        ),
+        other => other,
+    }
 }
 
 pub(crate) fn resolve_note_reference<'a>(
@@ -792,8 +899,10 @@ pub(crate) fn compare_values(left: &Value, right: &Value) -> Option<std::cmp::Or
 
 /// Dataview's link order: by path, then kind (file, heading, block), then
 /// subpath; display text and embedding do not count, so `[[A|x]]` equals
-/// `[[A]]`.
-fn compare_link_values(left: &Value, right: &Value) -> Option<std::cmp::Ordering> {
+/// `[[A]]`. Paths compare as written: comparisons with a note lookup first
+/// point both links at the notes they resolve to
+/// ([`resolve_comparison_links`]).
+pub(crate) fn compare_link_values(left: &Value, right: &Value) -> Option<std::cmp::Ordering> {
     let (Value::String(left), Value::String(right)) = (left, right) else {
         return None;
     };
@@ -1695,6 +1804,88 @@ mod tests {
         let formulas = BTreeMap::new();
         let ctx = EvalContext::new(&note, &formulas).with_note_lookup(lookup);
         evaluate(&expr, &ctx).unwrap()
+    }
+
+    #[test]
+    fn link_equality_resolves_links_to_their_notes() {
+        let note = |path: &str| NoteRecord {
+            document_id: path.to_string(),
+            document_path: path.to_string(),
+            file_name: path
+                .rsplit('/')
+                .next()
+                .unwrap()
+                .trim_end_matches(".md")
+                .to_string(),
+            file_ext: "md".to_string(),
+            file_mtime: 0,
+            file_ctime: 0,
+            file_size: 0,
+            properties: serde_json::json!({}),
+            tags: vec![],
+            links: vec![],
+            body_links: Vec::new(),
+            starred: false,
+            inlinks: vec![],
+            aliases: vec![],
+            frontmatter: serde_json::json!({}),
+            periodic_type: None,
+            periodic_date: None,
+            list_items: vec![],
+            tasks: vec![],
+            raw_inline_expressions: vec![],
+            inline_expressions: vec![],
+            property_order: Vec::new(),
+        };
+        let mut lookup = HashMap::new();
+        lookup.insert("alice".to_string(), note("people/alice.md"));
+        lookup.insert("bob".to_string(), note("people/bob.md"));
+        let eval = |input: &str| eval_with_lookup(input, &lookup);
+
+        // The row's `author` is `[[alice]]`; display text and embedding do
+        // not count, the note and the subpath do.
+        assert_eq!(eval("author = [[people/alice|Alice]]"), Value::Bool(true));
+        assert_eq!(eval("[[people/alice.md]] = author"), Value::Bool(true));
+        assert_eq!(eval("author != ![[people/alice]]"), Value::Bool(false));
+        assert_eq!(eval("author = [[people/alice#Bio]]"), Value::Bool(false));
+        assert_eq!(eval("author = [[people/bob]]"), Value::Bool(false));
+        assert_eq!(
+            eval("contains(file.outlinks, [[people/alice|A]])"),
+            Value::Bool(true)
+        );
+        assert_eq!(
+            eval("contains([ [[alice#^b1|x]] ], [[people/alice#^b1]])"),
+            Value::Bool(true)
+        );
+        assert_eq!(
+            eval("contains(file.outlinks, [[people/alice#^b1]])"),
+            Value::Bool(false)
+        );
+        assert_eq!(eval("contains(file.outlinks, [[bob]])"), Value::Bool(false));
+        assert_eq!(
+            eval("file.outlinks.contains([[people/alice]])"),
+            Value::Bool(true)
+        );
+        assert_eq!(
+            eval("file.outlinks.containsAny([[bob]], [[people/alice|x]])"),
+            Value::Bool(true)
+        );
+        assert_eq!(
+            eval("file.outlinks.containsAll([[bob]], [[people/alice]])"),
+            Value::Bool(false)
+        );
+        // A needle that is not a link still matches link text as text.
+        assert_eq!(eval("contains(file.outlinks, \"ali\")"), Value::Bool(true));
+    }
+
+    #[test]
+    fn link_equality_without_a_lookup_compares_paths_as_written() {
+        assert_eq!(eval("contains([ [[A|shown]] ], [[A]])"), Value::Bool(true));
+        assert_eq!(eval("contains([[A|shown]], [[A]])"), Value::Bool(true));
+        assert_eq!(eval("contains([ [[A#H]] ], [[A]])"), Value::Bool(false));
+        assert_eq!(eval("[[A]] = [[folder/A]]"), Value::Bool(false));
+        assert_eq!(eval("econtains([ [[A|x]] ], [[A]])"), Value::Bool(true));
+        assert_eq!(eval("[ [[A|x]] ].contains([[A]])"), Value::Bool(true));
     }
 
     #[test]

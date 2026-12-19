@@ -2,6 +2,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{Display, Formatter};
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,7 @@ use crate::expression::ast::Expr;
 use crate::expression::eval::{
     compare_values, evaluate, is_truthy, parse_wikilink_target,
     resolve_note_reference as resolve_lookup_note_reference, value_to_display, EvalContext,
+    LinkTargets,
 };
 use crate::expression::value::DataviewTimeZone;
 use crate::file_metadata::FileMetadataResolver;
@@ -389,6 +391,7 @@ fn select_candidate_rows(
                     DqlEnv {
                         time_zone: time_zone?,
                         functions: None,
+                        link_targets: None,
                     },
                     None,
                 )
@@ -730,6 +733,8 @@ fn notes_outside_scope_removed(
 pub(crate) struct DqlEnv<'a> {
     time_zone: DataviewTimeZone,
     functions: Option<&'a dyn crate::expression::eval::ExternalFunctions>,
+    /// Link targets the query's comparisons have resolved, shared by its rows.
+    link_targets: Option<&'a Rc<LinkTargets>>,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -742,11 +747,13 @@ pub(crate) fn evaluate_parsed_dql_with_note_index_and_config(
     notes: &DqlNotes<'_>,
 ) -> Result<DqlQueryResult, DqlEvalError> {
     let bridge = crate::customjs::DqlBridge::new(paths, config, filter);
+    let link_targets = Rc::<LinkTargets>::default();
     let env = DqlEnv {
         time_zone: DataviewTimeZone::parse(config.dataview.timezone.as_deref()),
         functions: bridge
             .as_ref()
             .map(|bridge| bridge as &dyn crate::expression::eval::ExternalFunctions),
+        link_targets: Some(&link_targets),
     };
     let compiled = compile_dql(query);
     let mut diagnostics = DqlDiagnosticCollector::default();
@@ -1066,6 +1073,9 @@ impl ExecutionRow {
             .with_note_lookup(note_lookup)
             .with_time_zone(env.time_zone)
             .with_external_functions(env.functions);
+        if let Some(link_targets) = env.link_targets {
+            ctx = ctx.with_link_targets(Rc::clone(link_targets));
+        }
         if let Some(sn) = source_note {
             ctx = ctx.with_this_note(sn);
         } else {
@@ -1397,12 +1407,10 @@ fn apply_group_by(
                 Value::Null,
             )?,
         };
-        // A group's rows come from different notes, so a relative link
-        // resolves now, against the note it was written in.
-        decorated.push((
-            absolutize_relative_links(key, &source_path, note_lookup),
-            row,
-        ));
+        // A group's rows come from different notes, so a link resolves now,
+        // against the note it was written in: links to one note group
+        // together however they are written, as in Dataview.
+        decorated.push((resolve_projected_links(key, &source_path, note_lookup), row));
     }
 
     decorated.sort_by(|left, right| {
@@ -1736,16 +1744,7 @@ fn resolve_link_text(text: &str, source_path: &str, lookup: &dyn NoteLookup) -> 
     } else {
         note.document_path.as_str()
     };
-    let subpath = match (link.link_type, link.subpath.as_deref()) {
-        ("block", Some(block)) => format!("#^{block}"),
-        ("header", Some(heading)) => format!("#{heading}"),
-        _ => String::new(),
-    };
-    let display = link
-        .display
-        .map_or_else(String::new, |display| format!("|{display}"));
-    let embed = if link.embed { "!" } else { "" };
-    Some(format!("{embed}[[{target}{subpath}{display}]]"))
+    Some(crate::expression::functions::render_wikilink(&link, target))
 }
 
 fn render_list_result(
@@ -2014,6 +2013,108 @@ LIMIT 1"#,
             Value::String("backlog".to_string())
         );
         assert_eq!(result.rows[0]["priority"].as_f64(), Some(5.0));
+    }
+
+    /// Links compare by the note they resolve to, then by subpath, as in
+    /// Dataview: `[[obsidian-plugins|Obsidian plugins in Mimir]]` written in
+    /// another folder equals `this.file.link`, the folder-qualified form.
+    #[test]
+    fn link_comparisons_resolve_both_sides_against_the_dataview_links_fixture() {
+        let temp_dir = tempdir().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        copy_fixture_vault("dataview-links", &vault_root);
+        let paths = VaultPaths::new(&vault_root);
+        scan_vault(&paths, ScanMode::Full).expect("vault should scan");
+        let here = "00-09 Management & Meta/obsidian-plugins.md";
+        let files = |where_clause: &str| -> Vec<String> {
+            let source = format!("LIST FROM \"Tasks\" WHERE {where_clause} SORT file.name");
+            let result = evaluate_dql(&paths, &source, Some(here)).expect("DQL should evaluate");
+            result
+                .rows
+                .iter()
+                .map(|row| row["File"].as_str().unwrap().to_string())
+                .collect()
+        };
+
+        // The reported query: an aliased bare link and a folder-qualified
+        // link both name this note; a heading link and a link to another
+        // note do not.
+        assert_eq!(
+            files("contains(file.outlinks, this.file.link)"),
+            [
+                "[[Tasks/Configure Templater]]",
+                "[[Tasks/Install Dataview]]"
+            ]
+        );
+        assert_eq!(
+            files("file.outlinks.contains(this.file.link)"),
+            [
+                "[[Tasks/Configure Templater]]",
+                "[[Tasks/Install Dataview]]"
+            ]
+        );
+        assert_eq!(
+            files("contains(file.outlinks, [[obsidian-plugins]])"),
+            [
+                "[[Tasks/Configure Templater]]",
+                "[[Tasks/Install Dataview]]"
+            ]
+        );
+        // The subpath counts.
+        assert_eq!(
+            files("contains(file.outlinks, [[00-09 Management & Meta/obsidian-plugins#Setup]])"),
+            ["[[Tasks/Review setup]]"]
+        );
+        assert_eq!(
+            files("contains(file.outlinks, [[obsidian-plugins#Elsewhere]])"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            files("contains(file.outlinks, [[obsidian-themes]])"),
+            ["[[Tasks/Unrelated]]"]
+        );
+        // `=`, `!=`, and `contains` on a property, which the planner must
+        // not decide from the link text alone.
+        let both = [
+            "[[Tasks/Configure Templater]]",
+            "[[Tasks/Install Dataview]]",
+        ];
+        assert_eq!(files("related = this.file.link"), both);
+        assert_eq!(files("related = [[obsidian-plugins]]"), both);
+        assert_eq!(
+            files("contains(related, [[00-09 Management & Meta/obsidian-plugins|x]])"),
+            both
+        );
+        assert_eq!(
+            files("related != [[obsidian-plugins#Setup]] AND related"),
+            both
+        );
+        assert_eq!(files("related = [[obsidian-themes]]"), Vec::<String>::new());
+        // Plain text still matches as text.
+        assert_eq!(
+            files("contains(related, \"Mimir\")"),
+            ["[[Tasks/Install Dataview]]"]
+        );
+
+        // Links to one note form one group, keyed by the resolved link.
+        let grouped = evaluate_dql(
+            &paths,
+            "TABLE length(rows) AS n FROM \"Tasks\" WHERE related GROUP BY related",
+            Some(here),
+        )
+        .expect("DQL should evaluate");
+        assert_eq!(grouped.result_count, 1, "{:?}", grouped.rows);
+        assert_eq!(
+            meta_path(&grouped.rows[0]["related"]),
+            "00-09 Management & Meta/obsidian-plugins"
+        );
+        assert_eq!(grouped.rows[0]["n"], serde_json::json!(2));
+    }
+
+    fn meta_path(value: &Value) -> String {
+        crate::expression::functions::parse_wikilink(value.as_str().unwrap())
+            .unwrap()
+            .path
     }
 
     #[test]

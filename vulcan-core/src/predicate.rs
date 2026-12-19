@@ -209,11 +209,15 @@ impl Predicate {
             }
             Expr::FunctionCall(name, args) if name == "contains" && args.len() == 2 => {
                 match (dataview_field(&args[0]), &args[1]) {
-                    (Some(field @ Field::Property(_)), Expr::Str(needle)) => Self::Atom(Atom {
-                        field,
-                        comparison: Comparison::Contains,
-                        literal: Literal::Text(needle.clone()),
-                    }),
+                    (Some(field @ Field::Property(_)), Expr::Str(needle))
+                        if !is_link_literal(needle) =>
+                    {
+                        Self::Atom(Atom {
+                            field,
+                            comparison: Comparison::Contains,
+                            literal: Literal::Text(needle.clone()),
+                        })
+                    }
                     _ => Self::Unknown,
                 }
             }
@@ -400,7 +404,9 @@ fn dataview_literal(expr: &Expr) -> Option<Literal> {
         Expr::Null => Some(Literal::Null),
         Expr::Bool(value) => Some(Literal::Bool(*value)),
         Expr::Number(value) if value.is_finite() => Some(Literal::Number(*value)),
-        Expr::Str(text) if plain_dataview_string(text) => Some(Literal::Text(text.clone())),
+        Expr::Str(text) if plain_dataview_string(text) && !is_link_literal(text) => {
+            Some(Literal::Text(text.clone()))
+        }
         _ => None,
     }
 }
@@ -409,6 +415,12 @@ fn dataview_literal(expr: &Expr) -> Option<Literal> {
 /// operand position (never as dates or durations).
 fn plain_dataview_string(text: &str) -> bool {
     parse_date_like_string(text).is_none() && parse_duration_string(text).is_none()
+}
+
+/// Links compare by the note they resolve to, which needs the note lookup,
+/// so a link literal is never decided here.
+fn is_link_literal(text: &str) -> bool {
+    crate::expression::functions::parse_wikilink(text).is_some()
 }
 
 /// The value the Dataview evaluator reads for a property: the exact key,
