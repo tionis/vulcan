@@ -951,18 +951,18 @@ pub(super) fn hub_card(vault: &str, event: &FeedEvent, lead: &str, links: &AppLi
             .plain(" ")
             .italic(&neutralized(&single_line(session)));
     }
-    // A task reference the user may read names the task (§7.2, S3); a
-    // hidden or unresolved one leaves the card as for any thread.
+    // A task reference the user may read names the task under the thread
+    // (§7.2, S3): the thread's own title stays, so a post never reads as
+    // belonging to a task by its reference alone. A hidden or unresolved
+    // reference leaves the card as for any thread.
     let task = &data["task"];
     let linked = task["state"].as_str() == Some("linked");
-    let (word, title) = match task["title"].as_str().filter(|_| linked) {
-        Some(task_title) => ("Task: ", task_title),
-        None => (
-            "Thread: ",
-            data["thread_title"].as_str().unwrap_or_default(),
-        ),
-    };
-    let title_whole = single_line(title).chars().count() <= CARD_TITLE_CHARS;
+    let thread_title = data["thread_title"].as_str().unwrap_or_default();
+    let task_title = task["title"].as_str().filter(|_| linked);
+    let title_whole = [Some(thread_title), task_title]
+        .into_iter()
+        .flatten()
+        .all(|title| single_line(title).chars().count() <= CARD_TITLE_CHARS);
     message.plain(&format!(" · {}", single_line(vault)));
     if let Some(project) = task["project"].as_str().filter(|_| linked) {
         message.plain(&format!(" · {}", single_line(project)));
@@ -970,9 +970,15 @@ pub(super) fn hub_card(vault: &str, event: &FeedEvent, lead: &str, links: &AppLi
     message
         .mark("bold", header)
         .plain("\n")
-        .plain(word)
-        .plain(&card_title(title))
+        .plain("Thread: ")
+        .plain(&card_title(thread_title))
         .plain("\n");
+    if let Some(task_title) = task_title {
+        message
+            .plain("Task: ")
+            .plain(&card_title(task_title))
+            .plain("\n");
+    }
     let mut body = markdown_entities(
         data["body"].as_str().unwrap_or_default(),
         &links.policy(),
@@ -1208,8 +1214,7 @@ mod tests {
         assert!(card
             .message
             .text
-            .contains("\nTask: Blob store validation\n"));
-        assert!(!card.message.text.contains("Validation run"));
+            .contains("\nThread: Validation run\nTask: Blob store validation\n"));
 
         let hidden = post(json!({
             "id": "p5", "thread": "t4", "body": "Passed", "sender": {"grant": "hub-sprite"},
