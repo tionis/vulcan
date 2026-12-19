@@ -51,7 +51,8 @@ pub use blobs::{BlobDescriptor, BlobStore, LocalBlobStore};
 pub use client::HubClient;
 pub use feed::{FeedEvent, FeedPage};
 pub use index::{HubIndex, IndexedPost, IndexedThread};
-pub use reads::ThreadRead;
+use reads::ThreadReads;
+pub use reads::{ThreadRead, MAX_THREAD_READS_PER_HOUR};
 pub use record::{format_time, ChoiceAnswer, Priority, Sender};
 pub use record::{ChangeKind, WikiChange};
 pub use remote::RemoteHub;
@@ -1751,7 +1752,7 @@ impl Hub {
         let position = Self::position(&connection, caller)?;
         let limit = limit.clamp(1, MAX_PAGE);
         let hold = asks::answer_hold(&connection, now)?;
-        let (filter, mut values) = self.inbox_filter(caller, position, hold);
+        let (filter, mut values) = self.inbox_filter(caller, position, hold, ThreadReads::Apply);
         let unread: u64 = connection
             .query_row(
                 &format!(
@@ -1826,7 +1827,7 @@ impl Hub {
         let connection = self.connection(now)?;
         let position = Self::position(&connection, caller)?;
         let hold = asks::answer_hold(&connection, now)?;
-        let (filter, values) = self.inbox_filter(caller, position, hold);
+        let (filter, values) = self.inbox_filter(caller, position, hold, ThreadReads::Apply);
         let posts: u64 = connection
             .query_row(
                 &format!(
@@ -2428,6 +2429,7 @@ impl Hub {
         caller: &HubCaller,
         position: u64,
         hold: Option<u64>,
+        reads: ThreadReads,
     ) -> (String, Vec<SqlValue>) {
         let mut values = vec![SqlValue::Integer(
             i64::try_from(position).unwrap_or(i64::MAX),
@@ -2440,13 +2442,15 @@ impl Hub {
             conditions.push("p.seq < ?".to_string());
             values.push(SqlValue::Integer(i64::try_from(hold).unwrap_or(i64::MAX)));
         }
-        // Posts of a thread the caller read through them (`mark_thread_read`).
-        conditions.push(
-            "NOT EXISTS (SELECT 1 FROM thread_positions r
-                WHERE r.reader = ? AND r.thread = p.thread AND r.position >= p.seq)"
-                .to_string(),
-        );
-        values.push(SqlValue::Text(caller.reader()));
+        if reads == ThreadReads::Apply {
+            // Posts of a thread the caller read through them (`mark_thread_read`).
+            conditions.push(
+                "NOT EXISTS (SELECT 1 FROM thread_positions r
+                    WHERE r.reader = ? AND r.thread = p.thread AND r.position >= p.seq)"
+                    .to_string(),
+            );
+            values.push(SqlValue::Text(caller.reader()));
+        }
         if let Some(human) = &caller.human {
             conditions.push("IFNULL(p.sender_human, '') <> ?".to_string());
             values.push(SqlValue::Text(human.clone()));

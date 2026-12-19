@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hub thread read position",
+  "description": "Data of a `dev.tionis.vulcan.hub.thread.read.v1` record: a reader has read the posts of `thread` up to and including `position` (a stream sequence), whatever its stream position. Readers fold thread positions by maximum; a position never moves back. The inbox and the unread count leave such posts out; the feed does not.",
+  "type": "object",
+  "required": [
+    "reader",
+    "thread",
+    "position"
+  ],
+  "properties": {
+    "reader": {
+      "type": "string",
+      "pattern": "^(grant:|session:[^/]+/|human:).+",
+      "description": "`grant:<key>`, `session:<label>/<key>` or `human:<name>`."
+    },
+    "thread": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The thread's id."
+    },
+    "position": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "examples": [
+    {
+      "reader": "human:eric",
+      "thread": "01KBX4A1B2C3D4E5F6G7H8J9K0",
+      "position": 42
+    }
+  ]
+}

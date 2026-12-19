@@ -2,23 +2,60 @@
 
 use super::*;
 
+fn web() -> HubCaller {
+    HubCaller::human_via("eric", "web")
+}
+
+fn seconds(count: i64) -> jiff::Timestamp {
+    now()
+        .checked_add(jiff::SignedDuration::from_secs(count))
+        .unwrap()
+}
+
+/// The records in the stream, by type.
+fn records_of(fixture: &Fixture, kind: &str) -> Vec<serde_json::Value> {
+    fixture
+        .hub
+        .store()
+        .read(0, 500)
+        .unwrap()
+        .records
+        .into_iter()
+        .filter(|(_, record)| record.kind == kind)
+        .map(|(_, record)| record.data)
+        .collect()
+}
+
+/// The index's thread positions, as `(reader, thread, position)`.
+fn thread_positions(hub: &Hub, at: jiff::Timestamp) -> Vec<(String, String, u64)> {
+    let connection = hub.connection(at).unwrap();
+    let mut statement = connection
+        .prepare("SELECT reader, thread, position FROM thread_positions ORDER BY reader, thread")
+        .unwrap();
+    statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+}
+
 #[test]
 fn opening_a_thread_marks_only_that_thread_read() {
     let fixture = fixture(config());
     let hub = &fixture.hub;
     let agent_a = writer("01A", "claude-code@normandy");
-    let eric = HubCaller::human_via("eric", "web");
+    let eric = web();
 
+    let older = hub.post(&agent_a, &post("@owner", "Older"), now()).unwrap();
     let first = hub
         .post(&agent_a, &post("@owner", "Standup"), now())
         .unwrap();
     hub.post(&agent_a, &reply(&first.thread.id, "- **done**"), now())
         .unwrap();
-    let second = hub.post(&agent_a, &post("@owner", "Later"), now()).unwrap();
     assert_eq!(hub.unread(&eric, now()).unwrap(), 3);
 
-    // The older thread is read; the newer one stays unread, and the stream
-    // position does not move past it.
+    // The newer thread is read; the older one stays unread, and the stream
+    // position stops just below it.
     let read = hub
         .mark_thread_read(&eric, &first.thread.id, None, now())
         .unwrap();
@@ -30,25 +67,33 @@ fn opening_a_thread_marks_only_that_thread_read() {
         .iter()
         .map(|t| t.thread.id.as_str())
         .collect();
-    assert_eq!(ids, [second.thread.id.as_str()]);
-    assert_eq!(listed.position, 0);
+    assert_eq!(ids, [older.thread.id.as_str()]);
+    assert_eq!(listed.position, older.post.position - 1);
     let page = hub.inbox(&eric, None, 10, now()).unwrap();
     assert_eq!(page.items.len(), 1);
-    assert_eq!(page.items[0].post.body, "Later");
+    assert_eq!(page.items[0].post.body, "Older");
 
-    // A new post brings the thread back; marking it again is idempotent and
-    // a position never moves back.
-    hub.post(&agent_a, &reply(&first.thread.id, "one more"), now())
+    // A new post brings the thread back. Asking for less than is in force
+    // answers what is in force; marking it again writes nothing more.
+    let more = hub
+        .post(&agent_a, &reply(&first.thread.id, "one more"), now())
         .unwrap();
     assert_eq!(hub.unread(&eric, now()).unwrap(), 2);
     let back = hub
-        .mark_thread_read(&eric, &first.thread.id, Some(1), now())
+        .mark_thread_read(&eric, &first.thread.id, Some(0), now())
         .unwrap();
-    assert_eq!(back.unread, 2);
+    assert_eq!((back.position, back.unread), (read.position, 2));
     hub.mark_thread_read(&eric, &first.thread.id, None, now())
         .unwrap();
-    hub.mark_thread_read(&eric, &first.thread.id, None, now())
+    let written = records_of(&fixture, record::TYPE_THREAD_READ).len();
+    let again = hub
+        .mark_thread_read(&eric, &first.thread.id, None, now())
         .unwrap();
+    assert_eq!(again.position, more.post.position);
+    assert_eq!(
+        records_of(&fixture, record::TYPE_THREAD_READ).len(),
+        written
+    );
     assert_eq!(hub.unread(&eric, now()).unwrap(), 1);
 
     // A person reads as themselves on every transport; a thread the caller
@@ -56,7 +101,7 @@ fn opening_a_thread_marks_only_that_thread_read() {
     assert_eq!(hub.unread(&HubCaller::human("eric"), now()).unwrap(), 1);
     let stranger = writer("01S", "stranger");
     assert!(matches!(
-        hub.mark_thread_read(&stranger, &second.thread.id, None, now()),
+        hub.mark_thread_read(&stranger, &older.thread.id, None, now()),
         Err(HubError::Argument { .. })
     ));
 
@@ -64,4 +109,228 @@ fn opening_a_thread_marks_only_that_thread_read() {
     let reopened = open_at(&fixture.directory, config());
     std::fs::remove_file(fixture.directory.join("index.sqlite")).unwrap();
     assert_eq!(reopened.unread(&eric, now()).unwrap(), 1);
+}
+
+#[test]
+fn a_thread_with_nothing_unread_writes_no_record() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let agent_a = writer("01A", "claude-code@normandy");
+    // Eric's own thread, and a topic thread outside his inbox.
+    let own = hub
+        .post(&web(), &post("topic:coordination", "Mine"), now())
+        .unwrap();
+    let topic = hub
+        .post(&agent_a, &post("topic:coordination", "Not for Eric"), now())
+        .unwrap();
+    for thread in [&own.thread.id, &topic.thread.id] {
+        let read = hub.mark_thread_read(&web(), thread, None, now()).unwrap();
+        assert_eq!(read.unread, 0);
+    }
+    assert!(records_of(&fixture, record::TYPE_THREAD_READ).is_empty());
+    assert!(records_of(&fixture, record::TYPE_POSITION_SET).is_empty());
+}
+
+#[test]
+fn a_thread_read_still_reaches_the_feed() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let agent_a = writer("01A", "claude-code@normandy");
+    let tail = hub.store().bounds().unwrap().next.saturating_sub(1);
+    let started = hub
+        .post(&agent_a, &post("@owner", "Deploy?"), now())
+        .unwrap();
+    hub.mark_thread_read(&web(), &started.thread.id, None, now())
+        .unwrap();
+    assert_eq!(hub.unread(&web(), now()).unwrap(), 0);
+    // Telegram, webhooks and the channel read the feed with their own
+    // cursor: the post is delivered there all the same.
+    let telegram = HubCaller::human_via("eric", "telegram");
+    let feed = hub.feed(&telegram, tail, 10, now()).unwrap();
+    let posts: Vec<_> = feed
+        .events
+        .iter()
+        .filter(|event| event.kind == "post.created")
+        .collect();
+    assert_eq!(posts.len(), 1, "{feed:?}");
+}
+
+#[test]
+fn a_thread_read_stops_before_an_answer_that_may_be_taken_back() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let agent_a = agent("01A", "agent@host", &HubPermissionConfig::everything());
+    let asked = hub
+        .ask(
+            &agent_a,
+            &AskRequest {
+                to: Some("human:eric".parse().unwrap()),
+                kind: Some(AskType::Decision),
+                title: "Ship?".to_string(),
+                choices: vec!["Ship".to_string(), "Wait".to_string()],
+                ..AskRequest::default()
+            },
+            now(),
+        )
+        .unwrap();
+    let answered = hub
+        .answer_ask(
+            &web(),
+            &asked.ask.id,
+            &AnswerInput {
+                choice: Some("Ship".to_string()),
+                text: None,
+            },
+            seconds(1),
+        )
+        .unwrap();
+    let held = answered.post.as_ref().unwrap().position;
+    // A reply after the answer, still inside its retract window.
+    let later = hub
+        .post(&agent_a, &reply(&asked.ask.thread, "Thanks"), seconds(2))
+        .unwrap();
+    let read = hub
+        .mark_thread_read(&web(), &asked.ask.thread, None, seconds(2))
+        .unwrap();
+    assert!(read.position < held, "{read:?} held at {held}");
+    // Once the window closed, the reply is unread.
+    let listed = hub.inbox_threads(&web(), 10, seconds(30)).unwrap();
+    assert_eq!(listed.threads.len(), 1, "{listed:?}");
+    assert_eq!(listed.threads[0].last_position, later.post.position);
+}
+
+#[test]
+fn subscribed_changes_stay_unread_and_bound_the_stream_position() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let agent_a = writer("01A", "claude-code@normandy");
+    hub.subscribe(&web(), &subscribe(|r| r.paths = vec!["**".into()]), now())
+        .unwrap();
+    hub.record_wiki_changes(
+        &[WikiChange {
+            path: "A.md".to_string(),
+            change: ChangeKind::Modified,
+            from: None,
+        }],
+        None,
+        now(),
+    )
+    .unwrap();
+    let started = hub.post(&agent_a, &post("@owner", "Hi"), now()).unwrap();
+    assert_eq!(hub.unread(&web(), now()).unwrap(), 2);
+    hub.mark_thread_read(&web(), &started.thread.id, None, now())
+        .unwrap();
+    let page = hub.inbox(&web(), None, 10, now()).unwrap();
+    assert_eq!(page.events.len(), 1, "{page:?}");
+    assert!(page.position < page.events[0].position);
+    assert_eq!(hub.unread(&web(), now()).unwrap(), 1);
+}
+
+#[test]
+fn thread_positions_belong_to_their_reader_and_are_dropped() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let poster = writer("01P", "poster@host");
+    let mut reader = writer("01R", "reader@host");
+    reader.session = Some("one".to_string());
+    let mut other_session = reader.clone();
+    other_session.session = Some("two".to_string());
+    // The grant makes itself known to the hub by posting.
+    hub.post(&reader, &post("topic:coordination", "Hello"), now())
+        .unwrap();
+    let older = hub
+        .post(&poster, &post("grant:reader@host", "First"), now())
+        .unwrap();
+    let newer = hub
+        .post(&poster, &post("grant:reader@host", "Second"), now())
+        .unwrap();
+    hub.mark_thread_read(&reader, &newer.thread.id, None, now())
+        .unwrap();
+    assert_eq!(hub.unread(&reader, now()).unwrap(), 1);
+    // Another session of the grant has its own positions (and reads session
+    // one's hello as unread).
+    assert_eq!(hub.unread(&other_session, now()).unwrap(), 3);
+    let rows = thread_positions(hub, now());
+    assert_eq!(
+        rows,
+        [(
+            "session:one/01R".to_string(),
+            newer.thread.id.clone(),
+            newer.post.position
+        )]
+    );
+
+    // Marking the inbox read passes the thread position, which is dropped.
+    hub.inbox(&reader, Some(newer.post.position), 10, now())
+        .unwrap();
+    assert!(thread_positions(hub, now()).is_empty());
+
+    // Revoking the grant drops its positions. (An unread post older than
+    // the marked thread keeps the stream position from passing it.)
+    hub.post(&poster, &reply(&older.thread.id, "Again"), now())
+        .unwrap();
+    let third = hub
+        .post(&poster, &post("grant:reader@host", "Third"), now())
+        .unwrap();
+    hub.mark_thread_read(&reader, &third.thread.id, None, now())
+        .unwrap();
+    assert_eq!(thread_positions(hub, now()).len(), 1);
+    hub.note_grant_revoked("01R", now()).unwrap();
+    assert!(thread_positions(hub, now()).is_empty());
+}
+
+#[test]
+fn a_session_thread_position_is_forgotten_after_ninety_days() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let poster = writer("01P", "poster@host");
+    let mut reader = writer("01R", "reader@host");
+    reader.session = Some("one".to_string());
+    hub.post(&reader, &post("topic:coordination", "Hello"), now())
+        .unwrap();
+    hub.post(&poster, &post("grant:reader@host", "First"), now())
+        .unwrap();
+    let newer = hub
+        .post(&poster, &post("grant:reader@host", "Second"), now())
+        .unwrap();
+    hub.mark_thread_read(&reader, &newer.thread.id, None, now())
+        .unwrap();
+    assert_eq!(thread_positions(hub, now()).len(), 1);
+    let much_later = now()
+        .checked_add(jiff::SignedDuration::from_hours(91 * 24))
+        .unwrap();
+    // The prune runs when the index folds; any new record does.
+    hub.post(&poster, &post("topic:coordination", "Tick"), much_later)
+        .unwrap();
+    assert!(thread_positions(hub, much_later).is_empty());
+}
+
+#[test]
+fn thread_reads_are_rate_limited_per_reader() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let agent_a = writer("01A", "claude-code@normandy");
+    let started = hub.post(&agent_a, &post("@owner", "Hi"), now()).unwrap();
+    {
+        let connection = hub.connection(now()).unwrap();
+        for index in 0..MAX_THREAD_READS_PER_HOUR {
+            connection
+                .execute(
+                    "INSERT INTO thread_positions (reader, thread, position, updated_at)
+                     VALUES ('human:eric', ?1, 0, ?2)",
+                    rusqlite::params![format!("t{index}"), record::format_time(now())],
+                )
+                .unwrap();
+        }
+    }
+    assert!(matches!(
+        hub.mark_thread_read(&web(), &started.thread.id, None, now()),
+        Err(HubError::RateLimited { .. })
+    ));
+    let next_hour = now()
+        .checked_add(jiff::SignedDuration::from_mins(61))
+        .unwrap();
+    assert!(hub
+        .mark_thread_read(&web(), &started.thread.id, None, next_hour)
+        .is_ok());
 }

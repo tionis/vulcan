@@ -1070,6 +1070,12 @@ fn records_match_their_published_schemas() {
             )),
         ),
         (
+            crate::hub::record::TYPE_THREAD_READ,
+            validator(include_str!(
+                "../../../docs/specs/agent-hub-schemas/hub.thread.read.v1.json"
+            )),
+        ),
+        (
             crate::hub::record::TYPE_SUBSCRIPTION_SET,
             validator(include_str!(
                 "../../../docs/specs/agent-hub-schemas/hub.subscription.set.v1.json"
@@ -1229,6 +1235,10 @@ fn records_match_their_published_schemas() {
     hub.cancel_scheduled(&writer("01N", "new@host"), &called_off.post.id, now())
         .unwrap();
     write_asks(&fixture);
+    // A person marks a thread read (writing `thread.read` and `position.set`).
+    let unread = hub.post(&alice, &post("@owner", "Read me"), now()).unwrap();
+    hub.mark_thread_read(&HubCaller::human("eric"), &unread.thread.id, None, now())
+        .unwrap();
     hub.append(
         &[crate::hub::record::HubRecord::new(
             crate::hub::record::TYPE_HUB_MIGRATION,

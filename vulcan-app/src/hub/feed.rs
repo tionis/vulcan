@@ -63,7 +63,10 @@ impl Hub {
         let tail = self.store.bounds()?.next.saturating_sub(1);
         let limit = limit.clamp(1, MAX_PAGE);
         let hold = super::asks::answer_hold(&connection, now)?;
-        let (filter, mut values) = self.inbox_filter(caller, after, hold);
+        // The feed is a delivery cursor, not read state: a thread read on
+        // the web is still delivered to the reader's other transports.
+        let (filter, mut values) =
+            self.inbox_filter(caller, after, hold, super::ThreadReads::Ignore);
         values.push(SqlValue::Integer(
             i64::try_from(limit + 1).unwrap_or(i64::MAX),
         ));

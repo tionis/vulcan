@@ -265,12 +265,22 @@ The read position is a stream sequence:
   `next_position` it got.
 - Positions only move forward. Each move is a `position.set` record in the stream.
 - A reader also has a position per thread: `POST threads/<id>/read` (the web app calls it when
-  a thread is opened) marks the thread's posts read through its newest post, or through
-  `through` when that is earlier, as a `thread.read` record (`reader`, `thread`, `position`).
-  The thread leaves the inbox until a newer post arrives, and other threads stay unread, which
-  one stream position cannot express. A thread position also only moves forward; the index
-  forgets it once the stream position passes it, and drops it with the grant (a session's
-  after 90 days without a move).
+  it shows a thread, with `through` set to the newest post it shows) marks the thread's posts
+  read through `through`, else through its newest post, as a `thread.read` record (`reader`,
+  `thread`, `position`; schema `hub.thread.read.v1.json`). It never marks into the window in
+  which an answer may still be taken back, and writes nothing when no post in the range is in
+  the caller's inbox. The thread leaves the inbox until a newer post arrives, and other threads
+  stay unread, which one stream position cannot express. The answer is the position in force,
+  which only moves forward, and the caller's unread count.
+- Thread positions apply to `inbox`, `inbox/threads` and the unread count, never to the feed
+  (§11): a thread read on the web is still delivered to the person's other transports.
+- After a thread mark the reader's stream position moves up to just below the oldest unread item
+  left (post, subscribed change or settled ask), so thread positions do not pile up; the index
+  forgets a thread position once the stream position passes it, and drops it with the grant (a
+  session's after 90 days without a move).
+- A reader may mark at most 600 threads read an hour, a grant counting with all its sessions:
+  each mark needs a post unread for that reader, and session labels are self-declared, so the
+  cap bounds what one grant writes.
 - **Retention:** a position lives as long as its grant, and revoking the grant drops it. A
   session's position is dropped after 90 days without a move, enforced when the index folds the
   stream.
@@ -928,7 +938,8 @@ over the JSON API at `<endpoint>/hub/api/`. `<endpoint>/hub` redirects into the 
   - `GET threads?topic=&state=open|resolved|all&before=`;
   - `GET threads/<id>?after=`;
   - `POST threads/<id>/read` (`{"through": <position>}` optional): marks the thread read for
-    the caller (§5) and returns `{"thread", "position", "unread"}`;
+    the caller (§5) and returns `{"thread", "position", "unread"}`, `position` being the
+    position in force; `rate_limited` past 600 threads an hour;
   - `GET posts/<id>`: the thread holding a post, as `threads/<id>` gives it but with the page
     starting up to 49 posts before that post, so the post is on it (a post's deep link,
     `<endpoint>/app/<vault>/hub/post/<id>`); not found when the caller may not read it;

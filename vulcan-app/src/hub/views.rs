@@ -117,7 +117,7 @@ impl Hub {
         let connection = self.connection(now)?;
         let position = Self::position(&connection, caller)?;
         let hold = super::asks::answer_hold(&connection, now)?;
-        let (filter, values) = self.inbox_filter(caller, position, hold);
+        let (filter, values) = self.inbox_filter(caller, position, hold, super::ThreadReads::Apply);
         let mut statement = connection
             .prepare(&format!(
                 "SELECT p.thread, COUNT(*), MAX(p.seq),
