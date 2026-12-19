@@ -10780,6 +10780,18 @@ fn print_task_identity(identity: &vulcan_core::DoctorTaskIdentity) {
     for (slug, paths) in &identity.duplicate_slugs {
         println!("- task slug `{slug}` is shared by: {}", paths.join(", "));
     }
+    for (path, value) in &identity.unusable_ids {
+        println!(
+            "- {path}: `{}` value `{value}` cannot be a slug; known by its filename",
+            identity.id_property
+        );
+    }
+    for path in &identity.without_slug {
+        println!(
+            "- {path}: no usable `{}` and a filename too long to be a slug",
+            identity.id_property
+        );
+    }
 }
 
 pub(crate) fn print_diagnostic_section(title: &str, issues: &[DoctorDiagnosticIssue]) {

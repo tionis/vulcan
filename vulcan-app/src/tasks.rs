@@ -1040,11 +1040,12 @@ pub fn apply_task_add_with_guard(
     for field in &extra_fields {
         set_tasknote_frontmatter_value(&mut frontmatter, &field.key, field.value.clone());
     }
-    let slug = frontmatter
-        .get(YamlValue::String(config.tasknotes.id_property.clone()))
-        .and_then(yaml_string)
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or(slug);
+    let slug = match frontmatter.get(YamlValue::String(config.tasknotes.id_property.clone())) {
+        Some(value) if yaml_string(value).as_deref() != Some(slug.as_str()) => {
+            explicit_task_slug(paths, &config.tasknotes.id_property, &relative_path, value)?
+        }
+        _ => slug,
+    };
     let mapped_text = |key: &str| {
         frontmatter
             .get(YamlValue::String(key.to_string()))
@@ -1150,8 +1151,17 @@ fn unique_task_slug(
     let stem = Path::new(relative_path)
         .file_stem()
         .and_then(|stem| stem.to_str())
-        .unwrap_or(relative_path)
-        .to_string();
+        .unwrap_or(relative_path);
+    // A stem too long to be a slug is cut, leaving room for a suffix.
+    let stem = if stem.chars().count() > vulcan_core::tasknotes::MAX_TASK_SLUG_CHARS {
+        stem.chars()
+            .take(vulcan_core::tasknotes::MAX_TASK_SLUG_CHARS - 4)
+            .collect::<String>()
+            .trim()
+            .to_string()
+    } else {
+        stem.to_string()
+    };
     let taken = |slug: &str| {
         vulcan_core::tasknotes::tasknote_paths_by_slug(paths, id_property, slug)
             .map(|found| found.iter().any(|path| path != relative_path))
@@ -1169,6 +1179,43 @@ fn unique_task_slug(
     Err(AppError::operation(format!(
         "no free task slug for {relative_path}"
     )))
+}
+
+/// Checks an `id` a caller gives a new task note: it must be a slug no
+/// other task note has. The refusal is the same whichever rule fails and
+/// names no note, so it tells a caller who may not read the vault nothing
+/// beyond what a taken slug already does.
+fn explicit_task_slug(
+    paths: &VaultPaths,
+    id_property: &str,
+    relative_path: &str,
+    value: &YamlValue,
+) -> Result<String, AppError> {
+    let text = match value {
+        YamlValue::String(text) => Some(text.trim().to_string()),
+        YamlValue::Number(number) => number
+            .as_i64()
+            .filter(|integer| integer.unsigned_abs() <= 1 << 53)
+            .map(|integer| integer.to_string()),
+        _ => None,
+    };
+    let usable = match text.as_deref() {
+        Some(slug) if vulcan_core::tasknotes::valid_task_slug(slug) => {
+            vulcan_core::tasknotes::tasknote_paths_by_slug(paths, id_property, slug)
+                .map_err(AppError::operation)?
+                .iter()
+                .all(|path| path == relative_path)
+        }
+        _ => false,
+    };
+    match text {
+        Some(slug) if usable => Ok(slug),
+        _ => Err(AppError::operation(format!(
+            "`{id_property}` must be a task slug no other task note has: one line of at most {} \
+             characters without `/` or `\\`; leave it out to get one from the filename",
+            vulcan_core::tasknotes::MAX_TASK_SLUG_CHARS
+        ))),
+    }
 }
 
 pub fn apply_task_create(

@@ -5114,6 +5114,88 @@ fn task_add_writes_a_unique_slug_that_references_resolve() {
 }
 
 #[test]
+fn an_id_never_shadows_a_stem_and_task_add_refuses_an_unusable_id() {
+    let temp_dir = tempdir().expect("temp dir");
+    let paths = VaultPaths::new(temp_dir.path());
+    initialize_vulcan_dir(&paths).expect("init should succeed");
+    let write = |path: &str, frontmatter: &str| {
+        let path = temp_dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).expect("dir");
+        fs::write(path, format!("---\n{frontmatter}tags: [task]\n---\n")).expect("note");
+    };
+    // The owner's note, known by its stem like every note of an older vault.
+    write("TaskNotes/Tasks/stemmed.md", "title: Owner\nstatus: open\n");
+    // A decoy elsewhere claims the stem as its id.
+    write(
+        "Public/decoy.md",
+        "title: Decoy\nstatus: open\nid: stemmed\n",
+    );
+    // Ids that cannot be slugs fall back to the stem.
+    write("Odd/path-id.md", "title: Path\nstatus: open\nid: PROJ/12\n");
+    write(
+        "Odd/big-id.md",
+        "title: Big\nstatus: open\nid: 12345678901234567890\n",
+    );
+    let long = "x".repeat(130);
+    write(&format!("Odd/{long}.md"), "title: Long\nstatus: open\n");
+    scan_vault_with_progress(&paths, ScanMode::Full, |_| {}).expect("scan");
+    let by_slug = |slug: &str| {
+        vulcan_core::tasknotes::tasknote_paths_by_slug(&paths, "id", slug).expect("resolve")
+    };
+
+    assert_eq!(
+        by_slug("stemmed"),
+        vec!["Public/decoy.md", "TaskNotes/Tasks/stemmed.md"],
+        "property and stem matches count together: ambiguous, never the decoy alone"
+    );
+    assert_eq!(by_slug("path-id"), vec!["Odd/path-id.md"]);
+    assert_eq!(by_slug("big-id"), vec!["Odd/big-id.md"]);
+    let doctor = vulcan_core::doctor_vault(&paths).expect("doctor");
+    let identity = &doctor.task_identity;
+    assert_eq!(
+        identity.duplicate_slugs.get("stemmed").map(Vec::len),
+        Some(2)
+    );
+    assert_eq!(
+        identity
+            .unusable_ids
+            .get("Odd/path-id.md")
+            .map(String::as_str),
+        Some("PROJ/12")
+    );
+    assert!(
+        identity.unusable_ids.contains_key("Odd/big-id.md"),
+        "{identity:?}"
+    );
+    assert_eq!(identity.without_slug, vec![format!("Odd/{long}.md")]);
+
+    // An explicit id must be a slug no other task note has; the refusal
+    // names no note.
+    for id in ["stemmed", "a/b", "path-id", &"y".repeat(121)] {
+        let mut request = add_request("Another");
+        request.fields = vec![TaskFieldAssignment::from_cli("id", id)];
+        let refused = apply_task_add(&paths, &request).unwrap_err().to_string();
+        assert!(
+            refused.contains("no other task note has"),
+            "{id}: {refused}"
+        );
+        assert!(!refused.contains("Public/"), "{refused}");
+    }
+    let mut request = add_request("Another");
+    request.fields = vec![TaskFieldAssignment::from_cli("id", "fresh-id")];
+    let report = apply_task_add(&paths, &request).expect("a free id");
+    assert_eq!(report.slug, "fresh-id");
+
+    // A filename too long to be a slug gets a slug cut short.
+    let report = apply_task_add(&paths, &add_request(&"z".repeat(130))).expect("long");
+    assert!(
+        vulcan_core::tasknotes::valid_task_slug(&report.slug),
+        "{}",
+        report.slug
+    );
+}
+
+#[test]
 fn task_slugs_are_one_line_without_separators() {
     use vulcan_core::tasknotes::valid_task_slug;
     assert!(valid_task_slug("blob-store-validation"));

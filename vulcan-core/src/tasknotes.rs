@@ -1535,35 +1535,123 @@ pub fn valid_task_slug(slug: &str) -> bool {
 }
 
 /// A task note's slug (`docs/specs/hub-attention.md` §6.1): the text of
-/// `id_property` in its frontmatter when that is a non-empty string or
-/// number, else its filename stem.
+/// `id_property` in its frontmatter when that is a string or an integer
+/// that can be a slug ([`valid_task_slug`]), else its filename stem when
+/// that can be one; `None` when neither can.
 #[must_use]
-pub fn tasknote_slug(path: &str, frontmatter: &Value, id_property: &str) -> String {
+pub fn tasknote_slug(path: &str, frontmatter: &Value, id_property: &str) -> Option<String> {
     frontmatter
         .get(id_property)
         .and_then(slug_value)
-        .unwrap_or_else(|| {
-            std::path::Path::new(path)
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .unwrap_or(path)
-                .to_string()
-        })
+        .filter(|slug| valid_task_slug(slug))
+        .or_else(|| stem_slug(path))
 }
+
+/// The largest integer an `id` may be and still read back exactly.
+const MAX_EXACT_INTEGER: f64 = 9_007_199_254_740_992.0;
 
 fn slug_value(value: &Value) -> Option<String> {
     let text = match value {
         Value::String(text) => text.trim().to_string(),
-        Value::Number(number) => number.to_string(),
+        Value::Number(number) => number
+            .as_i64()
+            .map(|integer| integer.to_string())
+            .or_else(|| number.as_u64().map(|integer| integer.to_string()))
+            .filter(|_| {
+                number
+                    .as_f64()
+                    .is_some_and(|value| value.abs() <= MAX_EXACT_INTEGER)
+            })?,
         _ => return None,
     };
     (!text.is_empty()).then_some(text)
 }
 
-/// The `TaskNotes` task notes whose slug is `slug`, by path: those whose
-/// `id_property` holds it, else those whose filename stem is it and that
-/// have no `id_property` of their own. More than one is an ambiguous
-/// reference; none is a note not (yet) in the index.
+fn stem_slug(path: &str) -> Option<String> {
+    std::path::Path::new(path)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .map(ToOwned::to_owned)
+        .filter(|stem| valid_task_slug(stem))
+}
+
+/// One indexed task note's identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskNoteIdentity {
+    pub path: String,
+    /// Its slug: the `id_property` when that can be a slug, else the
+    /// filename stem when that can be one.
+    pub slug: Option<String>,
+    /// Whether the note sets `id_property` at all.
+    pub has_id: bool,
+    /// The `id_property` value when it is set but cannot be a slug (too
+    /// long, a path, a fraction, an integer too large to read back, a
+    /// list): the note falls back to its stem, and doctor reports it.
+    pub unusable_id: Option<String>,
+}
+
+/// Every indexed `TaskNotes` task note with its identity, by path.
+///
+/// # Errors
+///
+/// When the cache cannot be read.
+pub fn tasknote_identities(
+    connection: &rusqlite::Connection,
+    id_property: &str,
+) -> Result<Vec<TaskNoteIdentity>, rusqlite::Error> {
+    let rows = connection
+        .prepare(
+            "SELECT documents.path, pv.value_type, pv.value_text, pv.value_number
+             FROM tasknotes_tasks
+             JOIN documents ON documents.id = tasknotes_tasks.document_id
+             LEFT JOIN property_values pv
+               ON pv.document_id = documents.id AND pv.key = ?1
+              AND pv.origin = 'frontmatter'
+             ORDER BY documents.path",
+        )?
+        .query_map([id_property], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<f64>>(3)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows
+        .into_iter()
+        .map(|(path, kind, text, number)| {
+            let (has_id, raw, id) = match (kind, text, number) {
+                (None, _, _) => (false, None, None),
+                (_, Some(text), _) if text.trim().is_empty() => (false, None, None),
+                (_, Some(text), _) => {
+                    let trimmed = text.trim().to_string();
+                    let id = valid_task_slug(&trimmed).then(|| trimmed.clone());
+                    (true, Some(trimmed), id)
+                }
+                (_, None, Some(number)) => {
+                    let exact = number.fract() == 0.0 && number.abs() <= MAX_EXACT_INTEGER;
+                    #[allow(clippy::cast_possible_truncation)]
+                    let id = exact.then(|| (number as i64).to_string());
+                    (true, Some(number.to_string()), id)
+                }
+                (Some(kind), None, None) => (kind != "null", Some(kind), None),
+            };
+            let unusable_id = if has_id && id.is_none() { raw } else { None };
+            TaskNoteIdentity {
+                slug: id.or_else(|| stem_slug(&path)),
+                path,
+                has_id,
+                unusable_id,
+            }
+        })
+        .collect())
+}
+
+/// The `TaskNotes` task notes whose slug ([`tasknote_slug`]) is `slug`, by
+/// path, whether the slug comes from `id_property` or from the stem: more
+/// than one is an ambiguous reference; none is a note not (yet) in the
+/// index.
 ///
 /// # Errors
 ///
@@ -1577,46 +1665,14 @@ pub fn tasknote_paths_by_slug(
         return Ok(Vec::new());
     }
     let connection = crate::open_cache_connection(paths)?;
-    let by_property = connection
-        .prepare(
-            "SELECT documents.path FROM tasknotes_tasks
-             JOIN documents ON documents.id = tasknotes_tasks.document_id
-             JOIN property_values ON property_values.document_id = documents.id
-             WHERE property_values.key = ?1 AND property_values.origin = 'frontmatter'
-               AND (TRIM(property_values.value_text) = ?2
-                    OR (property_values.value_text IS NULL
-                        AND CASE WHEN property_values.value_number
-                                      = CAST(property_values.value_number AS INTEGER)
-                                 THEN CAST(CAST(property_values.value_number AS INTEGER) AS TEXT)
-                                 ELSE CAST(property_values.value_number AS TEXT) END = ?2))
-             ORDER BY documents.path",
-        )?
-        .query_map([id_property, slug], |row| row.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    if !by_property.is_empty() {
-        return Ok(by_property);
-    }
-    let by_stem = connection
-        .prepare(
-            "SELECT documents.path FROM tasknotes_tasks
-             JOIN documents ON documents.id = tasknotes_tasks.document_id
-             WHERE documents.filename = ?2
-               AND NOT EXISTS (
-                   SELECT 1 FROM property_values
-                   WHERE property_values.document_id = documents.id
-                     AND property_values.key = ?1
-                     AND property_values.origin = 'frontmatter'
-                     AND (property_values.value_text IS NOT NULL
-                          AND TRIM(property_values.value_text) != ''
-                          OR property_values.value_number IS NOT NULL))
-             ORDER BY documents.path",
-        )?
-        .query_map([id_property, slug], |row| row.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(by_stem)
+    Ok(tasknote_identities(&connection, id_property)?
+        .into_iter()
+        .filter(|identity| identity.slug.as_deref() == Some(slug))
+        .map(|identity| identity.path)
+        .collect())
 }
 
-/// Every indexed `TaskNotes` task note with its slug, by path.
+/// Every indexed `TaskNotes` task note that has a slug, with it, by path.
 ///
 /// # Errors
 ///
@@ -1629,33 +1685,9 @@ pub fn tasknote_slugs(
         return Ok(Vec::new());
     }
     let connection = crate::open_cache_connection(paths)?;
-    let rows = connection
-        .prepare(
-            "SELECT documents.path, documents.filename,
-                    (SELECT COALESCE(NULLIF(TRIM(value_text), ''),
-                                     CASE WHEN value_number = CAST(value_number AS INTEGER)
-                                          THEN CAST(CAST(value_number AS INTEGER) AS TEXT)
-                                          ELSE CAST(value_number AS TEXT) END)
-                     FROM property_values
-                     WHERE property_values.document_id = documents.id
-                       AND property_values.key = ?1
-                       AND property_values.origin = 'frontmatter'
-                     LIMIT 1)
-             FROM tasknotes_tasks
-             JOIN documents ON documents.id = tasknotes_tasks.document_id
-             ORDER BY documents.path",
-        )?
-        .query_map([id_property], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows
+    Ok(tasknote_identities(&connection, id_property)?
         .into_iter()
-        .map(|(path, stem, id)| (path, id.unwrap_or(stem)))
+        .filter_map(|identity| identity.slug.map(|slug| (identity.path, slug)))
         .collect())
 }
 

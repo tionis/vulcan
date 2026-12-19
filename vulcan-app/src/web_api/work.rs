@@ -165,7 +165,8 @@ pub fn work_items(
         *counts.entry(item.slug.clone()).or_default() += 1;
     }
     for item in &mut items {
-        item.ambiguous = counts.get(&item.slug).copied().unwrap_or_default() > 1;
+        item.ambiguous =
+            !item.slug.is_empty() && counts.get(&item.slug).copied().unwrap_or_default() > 1;
     }
     Ok(items)
 }

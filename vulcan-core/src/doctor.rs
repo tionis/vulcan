@@ -119,12 +119,24 @@ pub struct DoctorTaskIdentity {
     /// them are ambiguous and refused.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub duplicate_slugs: std::collections::BTreeMap<String, Vec<String>>,
+    /// Task notes whose `id_property` cannot be a slug (too long, a path,
+    /// a fraction, an integer too large to read back exactly), with the
+    /// value: they are known by their filename stem instead.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub unusable_ids: std::collections::BTreeMap<String, String>,
+    /// Task notes with neither a usable `id_property` nor a stem that can
+    /// be a slug: no reference can name them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub without_slug: Vec<String>,
 }
 
 impl DoctorTaskIdentity {
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.without_id.is_empty() && self.duplicate_slugs.is_empty()
+        self.without_id.is_empty()
+            && self.duplicate_slugs.is_empty()
+            && self.unusable_ids.is_empty()
+            && self.without_slug.is_empty()
     }
 }
 
@@ -495,31 +507,20 @@ impl DoctorReport {
             .config
             .tasknotes
             .id_property;
-        let mut statement = connection.prepare(
-            "SELECT documents.path,
-                    EXISTS (SELECT 1 FROM property_values
-                            WHERE property_values.document_id = documents.id
-                              AND property_values.key = ?1
-                              AND property_values.origin = 'frontmatter'
-                              AND (TRIM(property_values.value_text) != ''
-                                   OR property_values.value_number IS NOT NULL))
-             FROM tasknotes_tasks
-             JOIN documents ON documents.id = tasknotes_tasks.document_id
-             ORDER BY documents.path",
-        )?;
-        self.task_identity.without_id = statement
-            .query_map([&id_property], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
-            })?
-            .filter_map(|row| match row {
-                Ok((path, false)) => Some(Ok(path)),
-                Ok(_) => None,
-                Err(error) => Some(Err(error)),
-            })
-            .collect::<Result<_, _>>()?;
         let mut by_slug = std::collections::BTreeMap::<String, Vec<String>>::new();
-        for (path, slug) in crate::tasknotes::tasknote_slugs(paths, &id_property)? {
-            by_slug.entry(slug).or_default().push(path);
+        for identity in crate::tasknotes::tasknote_identities(connection, &id_property)? {
+            if !identity.has_id {
+                self.task_identity.without_id.push(identity.path.clone());
+            }
+            if let Some(value) = identity.unusable_id {
+                self.task_identity
+                    .unusable_ids
+                    .insert(identity.path.clone(), value);
+            }
+            match identity.slug {
+                Some(slug) => by_slug.entry(slug).or_default().push(identity.path),
+                None => self.task_identity.without_slug.push(identity.path),
+            }
         }
         by_slug.retain(|_, paths| paths.len() > 1);
         self.task_identity.duplicate_slugs = by_slug;
