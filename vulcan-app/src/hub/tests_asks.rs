@@ -2292,7 +2292,8 @@ fn a_tapped_answer_keeps_a_resolved_thread_resolved_and_a_typed_one_reopens_it()
             &theirs,
             &AskRequest {
                 thread: Some(thread.clone()),
-                ..ask_request("human:eric", AskType::Question, "Which host")
+                choices: vec!["build-01".to_string(), "build-02".to_string()],
+                ..ask_request("human:eric", AskType::Decision, "Which host")
             },
             now(),
         )
@@ -2303,9 +2304,9 @@ fn a_tapped_answer_keeps_a_resolved_thread_resolved_and_a_typed_one_reopens_it()
     hub.answer_ask(&web(), &first, &say("8080"), seconds(1))
         .unwrap();
     hub.post(&mine, &resolving(&thread), seconds(2)).unwrap();
-    // An answer the hub composes (an answer call, a tap) does not reopen.
+    // A tapped choice does not reopen.
     let tapped = hub
-        .answer_ask(&web(), &second, &say("build-01"), seconds(3))
+        .answer_ask(&web(), &second, &choose("build-01"), seconds(3))
         .unwrap();
     assert_eq!(
         hub.thread(&web(), &thread, None, 10, seconds(3))
@@ -2342,6 +2343,35 @@ fn a_tapped_answer_keeps_a_resolved_thread_resolved_and_a_typed_one_reopens_it()
         .unwrap();
     assert!(typed.post.ask_answer.is_some());
     assert_eq!(typed.thread.state, "open");
+    // So does a typed text answer through the answer call.
+    // (`mine` asks in `theirs`' thread, which `theirs` then resolves: the
+    // resolve withdraws only the resolver's own asks.)
+    let (typed_thread, _) = thread_with_ask(hub, &theirs, "Which bucket");
+    let late = AskRequest {
+        thread: Some(typed_thread.clone()),
+        ..ask_request("human:eric", AskType::Question, "Which prefix")
+    };
+    let late = hub.ask(&mine, &late, seconds(9)).unwrap().ask.id;
+    hub.post(&theirs, &resolving(&typed_thread), seconds(9))
+        .unwrap();
+    assert_eq!(
+        hub.thread(&web(), &typed_thread, None, 10, seconds(9))
+            .unwrap()
+            .thread
+            .state,
+        "resolved"
+    );
+    let typed = hub
+        .answer_ask(&web(), &late, &say("logs/"), seconds(9))
+        .unwrap();
+    assert!(typed.post.is_some());
+    assert_eq!(
+        hub.thread(&web(), &typed_thread, None, 10, seconds(9))
+            .unwrap()
+            .thread
+            .state,
+        "open"
+    );
     // And a rebuild agrees.
     hub.rebuild(seconds(10)).unwrap();
     assert_eq!(

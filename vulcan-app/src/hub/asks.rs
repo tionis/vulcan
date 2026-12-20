@@ -2163,7 +2163,9 @@ impl Hub {
             thread: Some(row.thread.clone()),
             reply_to: Some(row.id.clone()),
             body,
-            composed: true,
+            // Only a tapped choice keeps a resolved thread resolved (§4.4,
+            // Eric 2026-12-20); a typed answer reopens it like a reply.
+            composed: answer.choice.is_some(),
             ..PostRequest::default()
         });
         let mut request = request;
