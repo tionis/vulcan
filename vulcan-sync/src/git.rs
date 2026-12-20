@@ -21,6 +21,11 @@ pub type GitBlobVisitor<'a> = dyn FnMut(&GitOid, Vec<u8>) -> Result<(), GitEngin
 
 const MAX_ERROR_BYTES: usize = 16 * 1024;
 const MAX_DIAGNOSTIC_PATH_BYTES: usize = 16 * 1024 * 1024;
+/// Whole-tree and changed-path listings, whose size grows with the vault: a
+/// photo collection's `ls-tree -r` passes 16 MiB at about 150,000 files. The
+/// output is already read in full, so this is a sanity bound, not a memory
+/// guard.
+const MAX_LISTING_BYTES: usize = 1024 * 1024 * 1024;
 /// Bound on the tracked-path list the requirements check reads: room for
 /// millions of paths, since a photo library easily passes 16 MiB.
 const MAX_TRACKED_PATH_BYTES: usize = 256 * 1024 * 1024;
@@ -6195,10 +6200,10 @@ fn remove_file_if_present(path: &Path) -> Result<(), GitEngineError> {
 }
 
 fn parse_nul_paths(operation: &'static str, bytes: &[u8]) -> Result<Vec<String>, GitEngineError> {
-    if bytes.len() > MAX_DIAGNOSTIC_PATH_BYTES {
+    if bytes.len() > MAX_LISTING_BYTES {
         return Err(GitEngineError::InvalidOutput {
             operation,
-            detail: format!("path output exceeds the {MAX_DIAGNOSTIC_PATH_BYTES} byte limit"),
+            detail: format!("path output exceeds the {MAX_LISTING_BYTES} byte limit"),
         });
     }
     bytes
@@ -6215,10 +6220,10 @@ fn parse_nul_paths(operation: &'static str, bytes: &[u8]) -> Result<Vec<String>,
 
 fn parse_tree_entries(bytes: &[u8]) -> Result<Vec<GitTreeEntry>, GitEngineError> {
     const OPERATION: &str = "list Git tree entries";
-    if bytes.len() > MAX_DIAGNOSTIC_PATH_BYTES {
+    if bytes.len() > MAX_LISTING_BYTES {
         return Err(GitEngineError::InvalidOutput {
             operation: OPERATION,
-            detail: format!("tree output exceeds the {MAX_DIAGNOSTIC_PATH_BYTES} byte limit"),
+            detail: format!("tree output exceeds the {MAX_LISTING_BYTES} byte limit"),
         });
     }
     let mut entries = Vec::new();
@@ -9447,5 +9452,47 @@ mod tests {
             .find(|filter| filter.name == "missing")
             .expect("missing filter");
         assert!(!missing.ready());
+    }
+}
+
+#[cfg(test)]
+mod listing_limit_tests {
+    use super::*;
+
+    /// About 200,000 entries with long photo-collection names: well over the
+    /// 16 MiB diagnostic limit that once refused such a vault's tree.
+    fn large_listing(tree: bool) -> (Vec<u8>, usize) {
+        let mut bytes = Vec::new();
+        let count = 200_000;
+        for index in 0..count {
+            if tree {
+                bytes.extend_from_slice(b"100644 blob 0123456789abcdef0123456789abcdef01234567\t");
+            }
+            bytes.extend_from_slice(
+                format!("fun/pnp/gallery-dl/pinterest/collection/pinterest_e1_{index:08}_AfqPShzI198JMinFDCS9zZu7wekOlDdnjc.png")
+                    .as_bytes(),
+            );
+            bytes.push(0);
+        }
+        (bytes, count)
+    }
+
+    #[test]
+    fn a_tree_listing_larger_than_16_mib_is_read() {
+        let (bytes, count) = large_listing(true);
+        assert!(bytes.len() > MAX_DIAGNOSTIC_PATH_BYTES);
+        assert_eq!(parse_tree_entries(&bytes).unwrap().len(), count);
+    }
+
+    #[test]
+    fn a_changed_path_listing_larger_than_16_mib_is_read() {
+        let (bytes, count) = large_listing(false);
+        assert!(bytes.len() > MAX_DIAGNOSTIC_PATH_BYTES);
+        assert_eq!(
+            parse_nul_paths("list changed Git paths", &bytes)
+                .unwrap()
+                .len(),
+            count
+        );
     }
 }
