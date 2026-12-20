@@ -136,13 +136,10 @@ fn bad_pack_notes_report_their_shape_codes() {
             show(&diagnostics)
         );
     }
-    // The ok/ notes are clean in the rule layer too, except for a known
-    // fixture error reported to the spec repo: ok/Mondkalender.md declares
-    // `days_per_year: 366`, but its common year has 365 days.
+    // The ok/ notes are clean in the rule layer too.
     let ok: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.path.starts_with("ok/"))
-        .filter(|d| !(d.path == "ok/Mondkalender.md" && d.code == "calendar.daysPerYear"))
         .cloned()
         .collect();
     assert!(ok.is_empty(), "{}", show(&ok));

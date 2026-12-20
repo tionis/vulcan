@@ -11,7 +11,7 @@ format_negative: "{y} v. A."
 format_zero: 0 A.
 approx_prefix: "ca. "
 format_day: "{d}. {month} {year}"
-days_per_year: 366
+days_per_year: 365
 months:
   - code: m1
     name: Erstmond
