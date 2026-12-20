@@ -1,7 +1,7 @@
 # Hub agent: project overview, main chat, send-on, child grants, status
 
-Status: **draft, revision 3** (2026-12-20), after two adversarial review passes on the spec
-against the code at `91a85eb4`. Decided with Eric on 2026-12-19 from a design study that went through
+Status: **draft, revision 4** (2026-12-20), after two adversarial review passes on the spec
+against the code at `91a85eb4` and Eric's decisions 11 to 14. Decided with Eric on 2026-12-19 from a design study that went through
 two review passes. Builds on [hub-rethink.md](hub-rethink.md) and amends it and
 [agent-hub.md](agent-hub.md) in the clauses listed in §11.1. Child grants (§7) need a security
 review before code. Appendix A maps the review's findings to the changes.
@@ -53,6 +53,16 @@ of wiki work, and see what every agent is doing. Today:
 9. **A project overview** is generated outside Vulcan. Vulcan provides the per-project figures
    (§4) and agent status (§8).
 10. The first deployment covers one vault.
+11. **The overview query adds no authority** (2026-12-20). A generator that needs every thread
+    runs as a person who is an operator, on the hub host, and may name and link what it
+    reads. There is no `overview` capability. Eric: "Isolation information from agents only
+    hurts us."
+12. **`spawn` may confer more than the spawner holds** (2026-12-20). A template's profile may
+    be wider than the spawner's own; `vulcan doctor` lists such templates (§7.1).
+13. **Posts in a main chat are delivered at `silent`** (2026-12-20). They show without sound.
+    Asks live in their own threads and keep their sound (§5.5).
+14. Until HA2, which agent works on what is not the hub's to report; a deployment's overview
+    takes it from task notes (`claimedBy`) and from notes agents write (2026-12-20).
 
 ## 3. Model
 
@@ -236,9 +246,14 @@ more on scroll.
   `[hub.limits] human_posts_per_hour` for every grant whose profile is that one, upward or
   downward. It is read where the limit is checked today. A child grant (§7) takes the value
   of its template's profile. `posts_per_hour` and `urgent_per_hour` stay hub-wide.
-- An agent's reply in a main chat is a reply in a thread the person started: `notify`
-  (hub-attention §5.2). Until S4 brings the sound budget, every such reply sounds on
-  Telegram. That is accepted for a chat.
+- **Every post in a main chat is delivered at `silent`** (hub-attention §5.1): Telegram
+  without sound, ntfy priority 1, a badge on the web. This is a new first row of the default
+  levels (hub-attention §5.2), ahead of "reply in a thread I started". It holds for a stale
+  main chat too. A post with `priority = "high"` or `"urgent"` there is delivered at
+  `silent` as well; something that must sound is an ask in its own thread, which keeps its
+  level. A person's attention policy (S4) may raise the main chat to `notify`.
+- In Telegram the posts arrive in the chat as silent messages, and in the chat's topic once
+  topic mode exists (chat-interface §4.1).
 - A main chat never appears in Needs me. It appears in Unread like any thread.
 
 ## 6. Send-on and `from` (HA1b)
@@ -317,7 +332,7 @@ spawn = ["ask", "wiki-tasks"]
 ```
 
 - `spawn` lists the templates a profile's grants may spawn (§3.4). Default none.
-- **`spawn` confers the authority of every listed template.** A template's profile may be
+- **`spawn` confers the authority of every listed template** (decision 12). A template's profile may be
   wider than the spawner's own (a coordinator that cannot write notes may spawn a wiki
   helper that can). That is the operator's choice in configuration. `vulcan doctor` lists
   each template that is wider than a profile allowed to spawn it.
@@ -399,8 +414,8 @@ and **End**. It is an operator page.
 
 Token handling at spawn (returned once, absent from logs and from the request log's
 arguments); whether a child may be spawned for a main chat (proposed: no); the interaction
-with `rebind`; whether `spawn` conferring wider authority than the spawner holds is
-acceptable as stated.
+with `rebind`. That `spawn` may confer wider authority than the spawner holds is decided
+(decision 12); the review checks only that the doctor listing is complete.
 
 ## 8. Agent status (HA2)
 
@@ -588,7 +603,7 @@ Order, with hub-rethink's slices: P, H1a, **HA0**, **HA1**, **HA1b**, H1b, H7, H
 | # | Slice | Acceptance |
 |---|---|---|
 | **HA0** | Overview query | REST and CLI only. Returns only projects with an open thread or pending ask, plus `null`; `?project=` returns a named empty project. Counts and `threads` cover exactly what the caller may read: a topic reader gets no count for a direct thread it is not in, an operator gets all. `limit` defaults to 10, is capped at 100, and the order is waiting-on-a-person first, then newest post. `waiting_on` uses the task fallback only for notes the caller may read. A `permission` ask contributes its count and addressee and nothing else. Works through `[hub.remote]`. |
-| **HA1** | Main chat | A person's first chat post writes a start with `main = {person, with}` and the fixed title; `GET chats/<person>` is `null` before it. Concurrent first posts yield one main chat. `ask`, `ask_group`, `expects_reply`, `choices` and `answer` are refused there, from agents and people. A foreign stream with an ask in a main thread: the fold ignores the ask. A foreign stream with two main starts for one `{person, with}`: the first is the main chat, the second an ordinary thread. `thread_types` cannot list `main` and `meta_set` refuses it as a type. A live main chat refuses resolve, archive, `task_set` and `project`. After `with` changes, the old thread is ordinary (resolvable, archivable), still refuses asks, and the next post starts a new main chat; changed back, the old thread is the main chat again and shows open and unarchived even if it was resolved or archived meanwhile. The main chat sorts first without a `pinned` record. `thread` pages it newest first. `/chat` and `vulcan hub chat` post into it. `[hub.grants.<profile>] human_posts_per_hour` overrides the hub-wide limit for grants of that profile, upward and downward; an older Vulcan loads the config with a diagnostic. `vulcan doctor` reports a role holding a person and an agent, a `with` the person may not post to, and two chats for one person. |
+| **HA1** | Main chat | A person's first chat post writes a start with `main = {person, with}` and the fixed title; `GET chats/<person>` is `null` before it. Concurrent first posts yield one main chat. `ask`, `ask_group`, `expects_reply`, `choices` and `answer` are refused there, from agents and people. A foreign stream with an ask in a main thread: the fold ignores the ask. A foreign stream with two main starts for one `{person, with}`: the first is the main chat, the second an ordinary thread. `thread_types` cannot list `main` and `meta_set` refuses it as a type. A live main chat refuses resolve, archive, `task_set` and `project`. After `with` changes, the old thread is ordinary (resolvable, archivable), still refuses asks, and the next post starts a new main chat; changed back, the old thread is the main chat again and shows open and unarchived even if it was resolved or archived meanwhile. The main chat sorts first without a `pinned` record. `thread` pages it newest first. `/chat` and `vulcan hub chat` post into it. An agent's reply there reaches the person without sound on Telegram and at ntfy priority 1, also when sent with `high` or `urgent`; an ask the same agent makes in another thread sounds as before. `[hub.grants.<profile>] human_posts_per_hour` overrides the hub-wide limit for grants of that profile, upward and downward; an older Vulcan loads the config with a diagnostic. `vulcan doctor` reports a role holding a person and an agent, a `with` the person may not post to, and two chats for one person. |
 | **HA1b** | Send-on and `from` | `suggest_send` is refused for a post that is not a person's, for another thread's post, for a hub-authored answer post, for a post inside a retract window, and for an address the person may not post to. The control is shown only to that person and carries no agent text. A tap re-checks the person's right, starts a thread as that person through the tap's surface with the body and attachments unchanged, and records `from`. A second tap, and `vulcan hub send` for the same `{post, to}`, are refused; the control reads "Sent" after a rebuild too. A Telegram button whose token expired answers "Open in the app". The `from` chip is left out for readers who cannot read the named thread. |
 | **HB** | Child grants | After the security review. A grant whose profile lacks the template in `[hub.grants.<profile>] spawn` is refused; so is every call in direct mode, and a spawn for a thread the caller sees only through the operator read view. A child is a participant of its thread from `grant.spawned` and sees no other thread beyond its profile's `topics` and `address`. In its thread it sees another principal's `permission` ask as "a permission ask to …" only. Its caps, limits and read position are its own. It ends on resolve (a reopen inside the grace cancels), on `idle` (not while it has a pending ask to a person in any thread), on `ttl` (hour values included, enforced by the hub host), on its parent's revocation and on an explicit end; the end writes `grant.revoked` and its asks in every thread are withdrawn as "asker revoked", also on an index that skipped `grant.spawned`. A child cannot spawn. `max_live` and the per-parent limit hold under concurrent spawns. A thread started to a person with a child lets the person, the spawner and the child post. The token appears in no log. `vulcan doctor` lists templates wider than a profile that may spawn them. Settings → Connections lists children with End. |
 | **HA2** | Status, Agents view, dock | Last seen moves on any hub call and writes nothing to the stream. A spawned child shows `working` and, after its end, `ended`, with no `status.set` record. A `status.set` equal to the current one writes nothing while the current one has more than half its life left, and is written after that. A subject that never called the hub is listed from its status records, with `text` shown by the rules for the grant of `by`. A revoked child that was `failed` stays `failed`. The latest record per subject wins and survives a rebuild; after `expires` the row shows last seen only. `ended` and `failed` rows leave the list after 24 hours, unseen subjects after 7 days, and `all` shows them. A reader who cannot read a row's thread or task sees neither their titles nor `text` nor `project`. `text` is never rendered as chrome. A thread page shows status only for sessions that posted in it. `/agents` is rendered by the bot with no post to any agent. Stop posts `stop <subject>` into the person's main chat after a confirmation and is absent without one. `overview.agents` lists rows by project. The Agents view and the dock exist on desktop and phone; the dock loads the last 30 posts. |
@@ -603,6 +618,7 @@ Order, with hub-rethink's slices: P, H1a, **HA0**, **HA1**, **HA1b**, H1b, H7, H
   limit on posts to people may be set per profile. The profile's `hub` field is unchanged.
 - hub-rethink §4.1: `main` is a reserved type name.
 - hub-attention §4.4: a reply answers nothing in a main chat.
+- hub-attention §5.2: posts in a main chat are `silent`, as the first matching row.
 - chat-interface §4: `/chat` and `/agents` as bot commands.
 
 ### 11.2 Format
@@ -643,7 +659,7 @@ Order, with hub-rethink's slices: P, H1a, **HA0**, **HA1**, **HA1b**, H1b, H7, H
 | m5 type `main` and older writers | §5.1: one writer per store; no staggering, no `min_reader`. |
 | m6 `answer` field; a person's ask | §5.2. |
 | m7 reply continues | §5.4: "as for every thread". |
-| m8 sound budget | §5.5: every reply sounds until S4; accepted. |
+| m8 sound budget | §5.5: main-chat posts are `silent` (decision 13). |
 | m9 label | §7.2: sanitized, self-declared. |
 | m10 grace | §7.5: a reopen cancels the end. |
 | m11 person surface for HB | §7.6. |
