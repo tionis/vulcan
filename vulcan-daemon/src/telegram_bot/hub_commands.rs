@@ -293,6 +293,13 @@ impl Bot<'_> {
                         .hub
                         .thread_tail(&context.caller, thread, 1, now)
                         .map_err(|error| error.to_string())
+                        .and_then(|tail| {
+                            if tail.read_only {
+                                Err("You read this thread through the operator view and cannot post in it.".to_string())
+                            } else {
+                                Ok(tail)
+                            }
+                        })
                 }) {
                     Ok(tail) => {
                         let (question, placeholder) =

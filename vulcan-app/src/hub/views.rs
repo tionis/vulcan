@@ -80,6 +80,10 @@ pub struct ThreadTail {
     pub posts: Vec<PostView>,
     /// Posts before the first one shown.
     pub earlier: u64,
+    /// The caller reads this thread only through the operator view: it may
+    /// not post or answer in it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 /// One line about a hub for one caller.
@@ -259,6 +263,7 @@ impl Hub {
             )
             .map_err(sql)?;
         let earlier = total.saturating_sub(posts.len() as u64);
+        let read_only = self.read_only(&connection, caller, &thread.id)?;
         // Redacted and held back as `thread` shows them.
         let mut posts: Vec<PostView> = posts.into_iter().map(PostView::from).collect();
         self.present(&connection, caller, &mut posts, now)?;
@@ -268,6 +273,7 @@ impl Hub {
             thread,
             posts,
             earlier,
+            read_only,
         })
     }
 

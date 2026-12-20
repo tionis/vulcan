@@ -635,7 +635,16 @@ fn role_holders_see_threads_to_their_role_and_operators_read_every_thread() {
     let ask = hub.ask_detail(&eric, &asked.post.id, now()).unwrap();
     assert!(!ask.answerable);
     assert!(hub.post_thread(&eric, &direct.post.id, now()).is_ok());
-    assert!(hub.thread_tail(&eric, &thread, 10, now()).is_ok());
+    assert!(
+        hub.thread_tail(&eric, &thread, 10, now())
+            .unwrap()
+            .read_only
+    );
+    assert!(
+        !hub.thread_tail(&sprite, &thread, 10, now())
+            .unwrap()
+            .read_only
+    );
     assert_eq!(hub.unread(&eric, now()).unwrap(), 0);
     assert!(hub.post(&eric, &reply(&thread, "Me too."), now()).is_err());
     // A direct thread between two agents is read-only for him too.

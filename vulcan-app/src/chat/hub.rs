@@ -234,7 +234,8 @@ pub fn answer_prompt(vault: &str, title: &str) -> (String, String) {
     )
 }
 
-/// A thread's newest posts; replying answers its newest post.
+/// A thread's newest posts; replying answers its newest post, unless the
+/// thread is read only through the operator view.
 #[must_use]
 pub fn tail_reply(vault: &str, tail: &ThreadTail) -> ChatReply {
     let mut text = format!(
@@ -259,6 +260,13 @@ pub fn tail_reply(vault: &str, tail: &ThreadTail) -> ChatReply {
             post.kind,
             inert_text(body.trim())
         );
+    }
+    if tail.read_only {
+        text.push_str("\n\nYou read this thread through the operator view and cannot post in it.");
+        return ChatReply {
+            text,
+            ..ChatReply::default()
+        };
     }
     text.push_str("\n\nReply to this message to post in the thread.");
     ChatReply {
@@ -436,14 +444,13 @@ mod tests {
             ]
         );
 
-        let tail = tail_reply(
-            "grimoire",
-            &ThreadTail {
-                thread,
-                posts: vec![post("p1", "Ship?")],
-                earlier: 2,
-            },
-        );
+        let mut shown = ThreadTail {
+            thread,
+            posts: vec![post("p1", "Ship?")],
+            earlier: 2,
+            read_only: false,
+        };
+        let tail = tail_reply("grimoire", &shown);
         assert!(tail.text.contains("(2 earlier posts)"));
         assert_eq!(
             tail.reply_target,
@@ -452,5 +459,10 @@ mod tests {
                 post: "p1".to_string()
             })
         );
+        // Through the operator view there is nothing to reply to.
+        shown.read_only = true;
+        let tail = tail_reply("grimoire", &shown);
+        assert!(tail.text.contains("operator view"), "{}", tail.text);
+        assert_eq!(tail.reply_target, None);
     }
 }
