@@ -34,6 +34,26 @@
     "plain": {
       "model": "linear"
     },
+    "askia": {
+      "model": "linear",
+      "year_zero": true,
+      "format_positive": "{y} n. A.",
+      "format_negative": "{y} v. A.",
+      "format_zero": "0 A.",
+      "approx_prefix": "ca. ",
+      "approx_prefixes": [
+        "um ",
+        "ungefähr "
+      ],
+      "max_prefixes": [
+        "spätestens ",
+        "bis "
+      ],
+      "min_prefixes": [
+        "ab ",
+        "seit "
+      ]
+    },
     "none": {
       "model": "none"
     }
@@ -479,6 +499,177 @@
       }
     },
     {
+      "name": "parse askia: um 0 A.",
+      "op": "parse",
+      "calendar": "askia",
+      "display": "um 0 A.",
+      "expect": {
+        "kind": "approx",
+        "t": 0,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse askia: ungefähr 820 n. A.",
+      "op": "parse",
+      "calendar": "askia",
+      "display": "ungefähr 820 n. A.",
+      "expect": {
+        "kind": "approx",
+        "t": 820,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse askia: ca. 450–570 n. A.",
+      "op": "parse",
+      "calendar": "askia",
+      "display": "ca. 450–570 n. A.",
+      "expect": {
+        "kind": "range",
+        "min": 450,
+        "max": 570,
+        "approx": true,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse askia: 450 n. A. – 570 n. A.",
+      "op": "parse",
+      "calendar": "askia",
+      "display": "450 n. A. – 570 n. A.",
+      "expect": {
+        "kind": "range",
+        "min": 450,
+        "max": 570,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse askia: 1900–1700 v. A.",
+      "op": "parse",
+      "calendar": "askia",
+      "display": "1900–1700 v. A.",
+      "expect": {
+        "kind": "range",
+        "min": -1900,
+        "max": -1700,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse askia: 100 v. A. – 0 A.",
+      "op": "parse",
+      "calendar": "askia",
+      "display": "100 v. A. – 0 A.",
+      "expect": {
+        "kind": "range",
+        "min": -100,
+        "max": 0,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse askia: 570–450 n. A.",
+      "op": "parse",
+      "calendar": "askia",
+      "display": "570–450 n. A.",
+      "expect": {
+        "error": "calendar.range"
+      }
+    },
+    {
+      "name": "parse askia: spätestens ca. 2500 v. A.",
+      "op": "parse",
+      "calendar": "askia",
+      "display": "spätestens ca. 2500 v. A.",
+      "expect": {
+        "kind": "range",
+        "max": -2500,
+        "approx": true,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse askia: bis ungefähr 820 n. A.",
+      "op": "parse",
+      "calendar": "askia",
+      "display": "bis ungefähr 820 n. A.",
+      "expect": {
+        "kind": "range",
+        "max": 820,
+        "approx": true,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse askia: ab ca. 620 n. A.",
+      "op": "parse",
+      "calendar": "askia",
+      "display": "ab ca. 620 n. A.",
+      "expect": {
+        "kind": "range",
+        "min": 620,
+        "approx": true,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse askia: ab ca. 620",
+      "op": "parse",
+      "calendar": "askia",
+      "display": "ab ca. 620",
+      "expect": {
+        "error": "calendar.syntax"
+      }
+    },
+    {
+      "name": "parse ygg: um 0 A.",
+      "op": "parse",
+      "calendar": "ygg",
+      "display": "um 0 A.",
+      "expect": {
+        "error": "calendar.syntax"
+      }
+    },
+    {
+      "name": "parse ygg: ca. 450–570 n. A.",
+      "op": "parse",
+      "calendar": "ygg",
+      "display": "ca. 450–570 n. A.",
+      "expect": {
+        "kind": "range",
+        "min": 450,
+        "max": 570,
+        "approx": true,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse greg: 2020-03 – 2021-06",
+      "op": "parse",
+      "calendar": "greg",
+      "display": "2020-03 – 2021-06",
+      "expect": {
+        "kind": "range",
+        "min": 2020.1639344262296,
+        "max": 2021.4136986301369,
+        "precision": "month"
+      }
+    },
+    {
+      "name": "parse unsure: 5 v. R. – 3 n. R.",
+      "op": "parse",
+      "calendar": "unsure",
+      "display": "5 v. R. – 3 n. R.",
+      "expect": {
+        "kind": "range",
+        "min": -5,
+        "max": 3,
+        "precision": "a"
+      }
+    },
+    {
       "name": "format greg: {kind:exact,t:2075.5,precision:d}",
       "op": "format",
       "calendar": "greg",
@@ -759,6 +950,49 @@
       "value": {
         "kind": "exact",
         "t": 3
+      },
+      "expect": null
+    },
+    {
+      "name": "format askia: {kind:range,max:-2500,approx:true}",
+      "op": "format",
+      "calendar": "askia",
+      "value": {
+        "kind": "range",
+        "max": -2500,
+        "approx": true
+      },
+      "expect": "spätestens ca. 2500 v. A."
+    },
+    {
+      "name": "format askia: {kind:range,min:620,approx:true}",
+      "op": "format",
+      "calendar": "askia",
+      "value": {
+        "kind": "range",
+        "min": 620,
+        "approx": true
+      },
+      "expect": "ab ca. 620 n. A."
+    },
+    {
+      "name": "format askia: {kind:range,min:-1900,max:-1700}",
+      "op": "format",
+      "calendar": "askia",
+      "value": {
+        "kind": "range",
+        "min": -1900,
+        "max": -1700
+      },
+      "expect": "1900 v. A. – 1700 v. A."
+    },
+    {
+      "name": "format ygg: {kind:range,max:-2500}",
+      "op": "format",
+      "calendar": "ygg",
+      "value": {
+        "kind": "range",
+        "max": -2500
       },
       "expect": null
     }

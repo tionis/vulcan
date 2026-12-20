@@ -179,6 +179,52 @@ pub struct Calendar {
     pub format_negative: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format_zero: Option<String>,
+    /// Further approximate prefixes, parsed but never written (C16).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approx_prefixes: Vec<String>,
+    /// Prefixes of a range with only `max` (C16); the first is written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub max_prefixes: Vec<String>,
+    /// Prefixes of a range with only `min` (C16); the first is written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub min_prefixes: Vec<String>,
+    /// Range separators (C16), by default `" – "` and `"–"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range_separators: Option<Vec<String>>,
+}
+
+/// Which bound a bound prefix gives (C16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bound {
+    Min,
+    Max,
+}
+
+/// The lower and upper value and the precision of a parsed point.
+fn point_bounds(value: &TimeValue) -> (f64, f64, Option<Precision>) {
+    match value {
+        TimeValue::Exact { t, precision, .. } | TimeValue::Approx { t, precision, .. } => {
+            (*t, *t, *precision)
+        }
+        TimeValue::Range {
+            min,
+            max,
+            precision,
+            ..
+        } => (
+            min.unwrap_or(f64::NEG_INFINITY),
+            max.unwrap_or(f64::INFINITY),
+            *precision,
+        ),
+        _ => (f64::NAN, f64::NAN, None),
+    }
+}
+
+fn strip_first<'a>(display: &'a str, prefixes: &[&str]) -> Option<&'a str> {
+    prefixes
+        .iter()
+        .filter(|prefix| !prefix.is_empty())
+        .find_map(|prefix| display.strip_prefix(prefix))
 }
 
 /// Why a display could not be parsed (A.2). [`CalendarError::code`] is the
@@ -219,21 +265,136 @@ impl Calendar {
     ///
     /// Returns the [`CalendarError`] the algorithms name.
     pub fn parse(&self, display: &str) -> Result<TimeValue, CalendarError> {
-        let (approx, body) = match self.approx_prefix.as_deref() {
-            Some(prefix) if !prefix.is_empty() && display.starts_with(prefix) => {
-                (true, &display[prefix.len()..])
-            }
-            _ => (false, display),
-        };
         match self.model.as_str() {
-            "none" => Err(CalendarError::NotConvertible),
+            "none" => return Err(CalendarError::NotConvertible),
+            "gregorian" | "linear" => {}
+            _ => return Err(CalendarError::UnsupportedModel),
+        }
+        // A bound prefix, then an approximate prefix (A.2.1, C16).
+        let mut rest = display;
+        let max_prefixes: Vec<&str> = self.max_prefixes.iter().map(String::as_str).collect();
+        let min_prefixes: Vec<&str> = self.min_prefixes.iter().map(String::as_str).collect();
+        let bound = if let Some(stripped) = strip_first(rest, &max_prefixes) {
+            rest = stripped;
+            Some(Bound::Max)
+        } else if let Some(stripped) = strip_first(rest, &min_prefixes) {
+            rest = stripped;
+            Some(Bound::Min)
+        } else {
+            None
+        };
+        let approx_prefixes: Vec<&str> = self
+            .approx_prefix
+            .iter()
+            .chain(&self.approx_prefixes)
+            .map(String::as_str)
+            .collect();
+        let approx = match strip_first(rest, &approx_prefixes) {
+            Some(stripped) => {
+                rest = stripped;
+                true
+            }
+            None => false,
+        };
+        if let Some(bound) = bound {
+            let (lower, upper, precision) = point_bounds(&self.parse_point(rest)?);
+            let (min, max) = match bound {
+                Bound::Min => (Some(lower), None),
+                Bound::Max => (None, Some(upper)),
+            };
+            return Ok(TimeValue::Range {
+                min,
+                max,
+                sort: None,
+                approx,
+                precision,
+                calendar: None,
+            });
+        }
+        if let Some((left, right)) = self.split_range(rest) {
+            let right_value = self.parse_point(right)?;
+            let left = self.complete_left(left, right);
+            let (min, _, precision) = point_bounds(&self.parse_point(&left)?);
+            let (_, max, _) = point_bounds(&right_value);
+            if min > max {
+                return Err(CalendarError::Range);
+            }
+            return Ok(TimeValue::Range {
+                min: Some(min),
+                max: Some(max),
+                sort: None,
+                approx,
+                precision,
+                calendar: None,
+            });
+        }
+        Ok(match self.parse_point(rest)? {
+            TimeValue::Exact {
+                t,
+                precision,
+                calendar,
+            } if approx => TimeValue::Approx {
+                t,
+                pm: None,
+                precision,
+                calendar,
+            },
+            TimeValue::Range {
+                min,
+                max,
+                sort,
+                precision,
+                calendar,
+                ..
+            } if approx => TimeValue::Range {
+                min,
+                max,
+                sort,
+                approx: true,
+                precision,
+                calendar,
+            },
+            value => value,
+        })
+    }
+
+    /// One point without prefixes.
+    fn parse_point(&self, body: &str) -> Result<TimeValue, CalendarError> {
+        match self.model.as_str() {
             "gregorian" => {
                 let (t, precision) = gregorian::parse(body)?;
-                Ok(point_value(approx, t, precision))
+                Ok(point_value(false, t, precision))
             }
-            "linear" => self.parse_linear(approx, body),
-            _ => Err(CalendarError::UnsupportedModel),
+            _ => self.parse_linear(false, body),
         }
+    }
+
+    /// Splits at the first range separator that occurs (C16).
+    fn split_range<'d>(&self, display: &'d str) -> Option<(&'d str, &'d str)> {
+        const DEFAULT: [&str; 2] = [" – ", "–"];
+        let separators: Vec<&str> = match &self.range_separators {
+            Some(separators) => separators.iter().map(String::as_str).collect(),
+            None => DEFAULT.to_vec(),
+        };
+        separators
+            .into_iter()
+            .filter(|separator| !separator.is_empty())
+            .find_map(|separator| display.split_once(separator))
+    }
+
+    /// Under `linear`, a left side of bare digits takes the right side's
+    /// form (`450–570 n. A.`).
+    fn complete_left(&self, left: &str, right: &str) -> String {
+        let bare = !left.is_empty() && left.bytes().all(|byte| byte.is_ascii_digit());
+        if self.model != "linear" || !bare {
+            return left.to_string();
+        }
+        for format in [self.positive_format(), self.negative_format()] {
+            if matches!(match_year(format, right), Ok(Some(_))) {
+                return format.replacen("{y}", left, 1);
+            }
+        }
+        left.to_string()
     }
 
     /// `format(value)` (A.2): the display, or `None` when none can be
@@ -254,23 +415,34 @@ impl Calendar {
                 .point(*t, precision.unwrap_or(default_precision))
                 .map(|point| format!("{prefix}{point}")),
             TimeValue::Range {
-                min: Some(min),
-                max: Some(max),
+                min,
+                max,
                 approx,
                 precision,
                 ..
             } => {
                 let precision = precision.unwrap_or(default_precision);
-                let text = format!(
-                    "{} – {}",
-                    self.point(*min, precision)?,
-                    self.point(*max, precision)?
-                );
-                Some(if *approx {
-                    format!("{prefix}{text}")
-                } else {
-                    text
-                })
+                let approx = if *approx { prefix } else { "" };
+                match (min, max) {
+                    (Some(min), Some(max)) => Some(format!(
+                        "{approx}{} – {}",
+                        self.point(*min, precision)?,
+                        self.point(*max, precision)?
+                    )),
+                    (None, Some(bound)) | (Some(bound), None) => {
+                        let prefixes = if max.is_some() {
+                            &self.max_prefixes
+                        } else {
+                            &self.min_prefixes
+                        };
+                        let bound_prefix = prefixes.first()?;
+                        Some(format!(
+                            "{bound_prefix}{approx}{}",
+                            self.point(*bound, precision)?
+                        ))
+                    }
+                    (None, None) => None,
+                }
             }
             _ => None,
         }
