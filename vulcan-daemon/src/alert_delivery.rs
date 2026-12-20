@@ -1409,16 +1409,16 @@ impl DeliveryLedger {
                 if !own && !is_opening {
                     continue;
                 }
-                if is_opening {
-                    found = true;
-                    reached.extend(
-                        record
-                            .targets
-                            .iter()
-                            .filter(|target| target.delivered)
-                            .map(|target| target.sink_id.clone()),
-                    );
-                }
+                found |= is_opening;
+                // A sink told of the problem by its opening or a reminder is
+                // owed the fixed notice.
+                reached.extend(
+                    record
+                        .targets
+                        .iter()
+                        .filter(|target| target.delivered)
+                        .map(|target| target.sink_id.clone()),
+                );
                 let DeliveryEvent::Sync(alert) = &record.event else {
                     continue;
                 };
@@ -2368,6 +2368,50 @@ mod tests {
         assert!(
             problems.due(later).is_empty(),
             "the fix is not offered again"
+        );
+    }
+
+    #[test]
+    fn a_sink_that_heard_only_a_reminder_still_hears_the_fix() {
+        let temporary = tempdir().expect("temporary directory");
+        let (sender, _receiver) = notices_sender(
+            &temporary.path().join(NOTICES_FILE),
+            &["desktop", "webhook:primary"],
+        );
+        let mut problems = tracker();
+        let job = failed_job("alpha", "job-1", SyncErrorCategory::Authentication, false);
+        let notices = problems.observe_job(&job, None, false, None, 0);
+        let opening = notices[0].id().to_string();
+        record_notices(&mut problems, notices, Some(&sender), 0);
+        ledger_of(&sender)
+            .mark_delivered(&opening, "desktop")
+            .expect("desktop got it");
+        // The webhook was down for the opening and back for the reminder.
+        let day = crate::problems::REMINDER_INTERVAL_MS;
+        let reminder = problems.due(day);
+        let reminder_id = reminder[0].id().to_string();
+        record_notices(&mut problems, reminder, Some(&sender), day);
+        for sink in ["desktop", "webhook:primary"] {
+            ledger_of(&sender)
+                .mark_delivered(&reminder_id, sink)
+                .expect("the reminder arrives");
+        }
+        let fixed =
+            problems.observe_job(&succeeded_job("alpha", "job-2"), None, false, None, day + 1);
+        let fixed_id = fixed[0].id().to_string();
+        record_notices(&mut problems, fixed, Some(&sender), day + 1);
+        let mut pending = ledger_of(&sender)
+            .pending(u64::MAX)
+            .into_iter()
+            .map(|(key, sink, _)| (key, sink))
+            .collect::<Vec<_>>();
+        pending.sort();
+        assert_eq!(
+            pending,
+            [
+                (fixed_id.clone(), "desktop".to_string()),
+                (fixed_id, "webhook:primary".to_string()),
+            ]
         );
     }
 
