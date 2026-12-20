@@ -390,8 +390,9 @@ unaffected.
 - The hub index gains a full-text table over thread titles, post summaries and post bodies.
 - **Redacted text is indexed apart.** The body, scope and answer of a `permission` ask go into
   a second column that is searched only when the caller is the asker, the addressee or an
-  operator. An answer is indexed after its retract window. Task titles are never indexed.
-  Counts and snippets follow the same rule.
+  operator, or for every reader of the thread on a hub with `open_reading`, where permission
+  asks are not redacted (agent-hub §8, hub-attention §3.2). An answer is indexed after its
+  retract window. Task titles are never indexed. Counts and snippets follow the same rule.
 - Results are filtered by thread visibility (agent-hub §8) before ranking.
 - Operators: `is:open|resolved|archived`, `is:ask`, `to:me`, `from:<grant>`,
   `project:<name>`, `type:<type>`, `task:<slug>`, `waiting:<name>`, in the wiki search grammar
@@ -532,9 +533,9 @@ version; asked to, it declines.
 **The first brief reads the bundle only.** The daemon assembles it; the model calls no tool:
 the thread's posts and asks as the caller sees them, the context entries (notes, and Markdown
 or plain-text attachments), the linked task note. Each within the effective reads. On a hub
-with open thread reading and unredacted permission asks (security audit of 2026-12-20,
-recommendations 2 and 7, coming as code), "as the caller sees them" includes the body, scope
-and answer of a permission ask.
+with `open_reading` (open thread reading and unredacted permission asks, the security audit of
+2026-12-20, recommendations 2 and 7), "as the caller sees them" includes the body, scope and
+answer of a permission ask.
 
 **Follow-up questions may use tools:** the MCP read tools `note_get`, `note_outline` and
 `search`, run under the effective reads with `dataview_js = off` and nothing evaluated, and
@@ -616,7 +617,7 @@ Order: P, H1a, H1b, H7, H2, H3, H4, H5, S4, H6, S5, S6.
 | **H2** | Summary and context | `summary` shows in lists, cards and Telegram; the hint appears only on long posts to people. `context` entries are stored with path, hash, commit and `dirty`, shown as chips, and vetted for readability at write and read; "not yet on the hub host" shows. A note edited after the post shows "changed since posted" on the card, in the thread and on Telegram. `ask.answered` carries the answer-time hashes and "changed since you answered" shows. A path that is gone shows "moved or missing" (no following yet). |
 | **H3** | Ask groups | After the group spec's review. A group of N items is one card, one Needs me count, one push, one cap card and N cap items. The rules of §6.2 hold under concurrent answers and a rebuild; one answer post per action. Defaults on items are refused. No control is preselected; the API has no accept-all verb; the web control is disabled until the list is expanded and confirms in a list; `confirm` items are left out. A reply in the thread answers no group item. |
 | **H4** | Read state and Watching | Opening a thread marks only that thread. Mark unread survives a `thread.read` of another thread and a Telegram mark-read of another thread, and ends at a later `position.set`. Web, SSE and the MCP block report the same row count for a person. The header number equals Needs me cards. Watching has three states on threads, projects and wiki pages. |
-| **H5** | Search, reactions, references, move-following | A topic reader searching a word that occurs only in a permission ask's body, or in an answer inside its retract window, gets no hit, snippet or count. A reaction on a post with a pending non-`ack` ask is refused; a person's 👍 wakes the sender with the fixed text; an agent's wakes nobody; a reaction is not a post for limits, reopening or S3's poster rule. `hub:` references resolve in notes and posts, pass doctor, and are redacted for non-readers and in publication. A deleted context note replaced by a same-named note shows "a different note now has this name"; a renamed one is followed. Markdown attachments render inline with nothing evaluated. |
+| **H5** | Search, reactions, references, move-following | A topic reader searching a word that occurs only in a permission ask's body gets no hit, snippet or count unless the hub has `open_reading`, where it does; a word only in an answer inside its retract window gets none either way. A reaction on a post with a pending non-`ack` ask is refused; a person's 👍 wakes the sender with the fixed text; an agent's wakes nobody; a reaction is not a post for limits, reopening or S3's poster rule. `hub:` references resolve in notes and posts, pass doctor, and are redacted for non-readers and in publication. A deleted context note replaced by a same-named note shows "a different note now has this name"; a renamed one is followed. Markdown attachments render inline with nothing evaluated. |
 | S4 | Attention policy and defaults | As hub-attention §4.3 and §5.3; `attention.muted` replaces the subscription `mute` flag. |
 | **H6** | Assistant | Each of the four guards of §10.4 has its test: the tool list holds only the three read tools and a `dataviewjs` note comes back raw with no file written; an excluded path and a path outside the caller's profile are absent from the bundle and refused by every tool, for an operator too; no host outside the device's allow-list is contacted, and a vault setting cannot add one; the brief reaches only the calling session and writes nothing to the stream or the vault. A person and a grant can both ask for a brief, each under their own profile. The Sources line matches the tool log. The daily budget stops a brief with a notice. |
 | S5, S6 | Push; incidents | As hub-attention §8 and §6.3, with type `incident` in lists and the convention of §3 for fix approvals. |

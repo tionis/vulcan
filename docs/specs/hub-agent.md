@@ -15,11 +15,12 @@ an operator reads every direct thread plus the topics their profile reads, read-
 is under verification and lands on main
 before HA1.
 
-Three changes from the security audit of 2026-12-20, approved by Eric, are coming as code and
-are not specified here: **open thread reading** (recommendation 2: every own agent reads every
-thread, read-only, behind a hub setting), **configurable caps** (recommendation 6: the open-ask
-and timer caps become `[hub.limits]` settings) and **unredacted permission asks for readers**
-(recommendation 7: who may answer is unchanged). §3.2 and §7 depend on them.
+Three changes from the security audit of 2026-12-20, approved by Eric, are built and specified
+elsewhere: **open thread reading** (recommendation 2: `[hub] open_reading = true` gives every
+grant the operator's read-only view of every direct thread; agent-hub §8), **unredacted
+permission asks for readers** on such a hub (recommendation 7: who may answer is unchanged;
+hub-attention §3.2) and **configurable caps** (recommendation 6: `[hub.limits] open_asks`,
+`pending_timers` and `min_timer_delay_minutes`). §3.2 and §7 depend on them.
 
 All examples in this document are invented.
 
@@ -60,8 +61,8 @@ of wiki work, and see what every agent is doing. Today:
    (§4) and agent status (§8).
 10. The first deployment covers one vault.
 11. **The overview query adds no authority** (2026-12-20). A generator that needs every thread
-    runs as a person who is an operator, on the hub host, and may name and link what it
-    reads. There is no `overview` capability. Eric: "Isolation information from agents only
+    runs as a person who is an operator, on the hub host, or, on a hub with `open_reading`, as
+    any grant, and may name and link what it reads. There is no `overview` capability. Eric: "Isolation information from agents only
     hurts us."
 12. *(Withdrawn 2026-12-20 with child grants; decision 15.)*
 13. **Posts in a main chat are delivered at `silent`** (2026-12-20). They show without sound.
@@ -91,8 +92,9 @@ The core names none of these roles. They are configuration.
 
 - An ask to `human:<name>` is answered only by that person, on a surface bound to them.
 - A `permission` ask is Allow or Deny for one stated action, answered only by its person. It
-  takes no default. Today only the asker, the addressee and operators read its body, scope and
-  answer; with recommendation 7 every reader of the thread does.
+  takes no default. Only the asker, the addressee and operators read its body, scope and
+  answer, except on a hub with `open_reading`, where every reader of the thread does
+  (recommendation 7 of the audit).
 - A reaction never answers a `permission`, `decision`, `question` or `review` ask.
 - The sender of every post is stamped. A person's post carries the surface it came through.
 - Rate limits and caps per grant; every MCP call in the request log.
@@ -119,6 +121,12 @@ These go into the bundled `agent-hub` skill. The hub does not enforce them.
 
 ### 3.4 Settings per profile
 
+None are needed now: the per-profile `human_posts_per_hour` this section once introduced is
+dropped, since a hub whose agents chat with people raises `[hub.limits] human_posts_per_hour`
+(and `posts_per_hour`, `urgent_per_hour`) in its config instead (recommendation 5 of the audit;
+the limits are per grant, so a shared token's helpers share them). Should a per-profile setting
+be needed later, these rules hold.
+
 New per-profile settings do **not** go into a profile's `hub` field. Everything under
 `permissions` is strict (`deny_unknown_fields`): one unknown key there makes an older Vulcan
 reject the whole synced `.vulcan/config.toml`. Unknown keys under `[hub]` are dropped with a
@@ -128,14 +136,8 @@ of the profiles that only bound it. `HubCaller` carries no profile name today; i
 one name, filled where the caller is built from a grant. Callers without a grant (the CLI
 under `--permissions`, a person) use the profile they run under.
 
-```toml
-[hub.grants.coordinator]         # applies to every grant whose profile is "coordinator"
-human_posts_per_hour = 60        # HA1, §5.5
-```
-
-`human_posts_per_hour` may be set higher or lower than the hub-wide value; an older reader
-that drops the table applies the hub-wide value, which is harmless. No release staggering is
-needed for this table or for `[hub.chats]`. (hub-rethink's `incidents` capability has the same
+An older reader drops such a table, so a setting there must be harmless to ignore. No release
+staggering is needed for `[hub.chats]`. (hub-rethink's `incidents` capability has the same
 problem and should move here too.)
 
 ## 4. Overview query (HA0, after H1a)
@@ -168,9 +170,10 @@ Per project:
 **Visibility.** Everything follows what the caller may read, counts included. An operator
 reads every direct thread plus the topics their profile reads (the operator read view), and
 the query uses the listing filter that includes that view. So an operator's overview covers
-those. The
-query adds no authority of its own and no capability. Of a `permission` ask it returns only
-that it is pending and whom it waits on, to every caller.
+those, and on a hub with `open_reading` every grant's does, since every grant has that view.
+The query adds no authority of its own and no capability. A `permission` ask is counted like
+any ask; its title is listed as the caller sees it, which is "A permission ask to …" for a
+caller who is not its asker, its addressee or an operator, unless the hub has `open_reading`.
 
 What the figures reveal by design: who waits on whom, per project.
 
@@ -250,10 +253,9 @@ more on scroll.
 
 ### 5.5 Limits and attention
 
-- **Per-profile limit.** `[hub.grants.<profile>] human_posts_per_hour = <n>` replaces
-  `[hub.limits] human_posts_per_hour` for every grant whose profile is that one, upward or
-  downward. It is read where the limit is checked today. All helpers on a grant share its
-  value (§7.4). `posts_per_hour` and `urgent_per_hour` stay hub-wide.
+- **Limits.** A main chat counts against the grant's `[hub.limits] human_posts_per_hour`, which
+  a deployment with a chatting agent raises in config (12 by default is tight); there is no
+  per-profile override (§3.4). All helpers on a grant share it (§7.4).
 - **Every post in a main chat is delivered at `silent`** (hub-attention §5.1): Telegram
   without sound, ntfy priority 1, a badge on the web. This is a new first row of the default
   levels (hub-attention §5.2), ahead of "reply in a thread I started". It holds for a stale
@@ -319,7 +321,9 @@ them it sends as an ask or as a post in a direct thread to them.
   and never changes. Any creator may set it; the hub sets it for send-on.
 - The writer does not check that the creator can read the named thread, and the fold could
   not repeat such a check. Instead the chip ("from Chat with @dispatcher") is rendered only
-  for readers who may read the named thread, and is left out for others.
+  for readers who may read the named thread, and is left out for others. On a hub with
+  `open_reading` every grant and operator reads every direct thread, so there the check only
+  matters for people who are not operators and for topics outside a reader's profile.
 - The named thread lists such threads under ⋯ at read time, as "threads that name this one".
   The list holds only threads the reader can see. Nothing is written to the named thread.
 
@@ -337,14 +341,13 @@ grant that already exists. It needs no token, record or tool of its own.
 - Its posts and asks are stamped with the grant and the session. Surfaces show it as
   `<label> (<grant>)`, the label marked self-declared. It can be addressed as
   `session:<label>/<grant>`.
-- **What it reads.** On a hub with open thread reading (security audit of 2026-12-20,
-  recommendation 2, coming as code: every reading grant gets the operator's read-only view of
-  every thread, behind one hub setting), a helper reads every thread. Without the setting it
-  reads what its grant reads.
+- **What it reads.** On a hub with `open_reading` (security audit of 2026-12-20,
+  recommendation 2: every grant gets the operator's read-only view of every direct thread), a
+  helper reads every thread. Without the setting it reads what its grant reads.
 - **What it does.** It posts where its grant may post, and asks as far as its grant's profile
   allows (`asks`, `address`, `ask_permission`).
-- **Permission asks.** On a hub that also has unredacted permission asks for readers
-  (recommendation 7, coming as code), a helper sees the body, scope and answer of another
+- **Permission asks.** On a hub with `open_reading`, which also leaves permission asks
+  unredacted for readers (recommendation 7), a helper sees the body, scope and answer of another
   principal's `permission` ask. Who may answer is unchanged (§3.2).
 
 ### 7.2 Its own thread
@@ -383,8 +386,8 @@ Accepted: the hub alone cannot cut off one helper on a shared token; only its ru
 The sessions of a grant share its caps: posts per hour, posts to people per hour, urgent
 posts, open asks per addressee (`[hub.limits] open_asks`, 5 by default) and waiting timers
 (`pending_timers`, 5 by default, each at least `min_timer_delay_minutes` ahead). A hub whose
-helpers share one token raises them in config; the per-profile limit on posts to people (§5.5)
-applies to the grant, so to all its helpers together.
+helpers share one token raises them in config, as it raises the limit on posts to people
+(§5.5), which also applies to the grant, so to all its helpers together.
 
 If shared caps still bite, caps per session follow: open asks and timers counted per
 `(grant, session)`. Labels are self-declared, so such a cap bounds a mistake, not an agent
@@ -394,9 +397,10 @@ that picks new labels; for a person's own agents that is enough.
 
 | Need | Where | State |
 |---|---|---|
-| Every own agent reads every thread | audit recommendation 2 | coming as code |
-| Permission asks readable by every reader | audit recommendation 7 | coming as code |
-| Open-ask and timer caps as settings | audit recommendation 6 | coming as code |
+| Every own agent reads every thread | audit recommendation 2 | built: `[hub] open_reading` |
+| Permission asks readable by every reader | audit recommendation 7 | built, with `open_reading` |
+| Open-ask and timer caps as settings | audit recommendation 6 | built: `[hub.limits]` |
+| Re-approving connections a widened profile voided | audit, §2.4 | built: `vulcan mcp connections reapprove` |
 | "Send my message to…", to start a helper from the main chat in the person's words | §6.2 | HA1b |
 | Status rows for sessions, and Stop | §8 | HA2 |
 | The helper convention in the bundled `agent-hub` skill | §7.2, §7.3 | HA1b |
@@ -466,7 +470,8 @@ Most of it is automatic. Agents push little.
   (hub-attention §3.2): a title only to readers who may read the note or the thread.
 - `text` and `project` are shown to readers who can see the row's `thread`. When the row
   names no thread, they are shown to the people the subject's grant may address, and to
-  operators.
+  operators. On a hub with `open_reading` they are shown to every reader: agents read every
+  thread there anyway.
 
 ### 8.4 Listing and pruning
 
@@ -601,10 +606,10 @@ HA1b, HA2 and the audit's code changes (§7.5).
 
 | # | Slice | Acceptance |
 |---|---|---|
-| **HA0** | Overview query | REST and CLI only. Returns only projects with an open thread or pending ask, plus `null`; `?project=` returns a named empty project. Counts and `threads` cover exactly what the caller may read: a topic reader gets no count for a direct thread it is not in, an operator gets all. `limit` defaults to 10, is capped at 100, and the order is waiting-on-a-person first, then newest post. `waiting_on` uses the task fallback only for notes the caller may read. A `permission` ask contributes its count and addressee and nothing else. Works through `[hub.remote]`. |
-| **HA1** | Main chat | A person's first chat post writes a start with `main = {person, with}` and the fixed title; `GET chats/<person>` is `null` before it. Concurrent first posts yield one main chat. `ask`, `ask_group`, `expects_reply`, `choices` and `answer` are refused there, from agents and people. A foreign stream with an ask in a main thread: the fold ignores the ask. A foreign stream with two main starts for one `{person, with}`: the first is the main chat, the second an ordinary thread. `thread_types` cannot list `main` and `meta_set` refuses it as a type. A live main chat refuses resolve, archive, `task_set` and `project`. After `with` changes, the old thread is ordinary (resolvable, archivable), still refuses asks, and the next post starts a new main chat; changed back, the old thread is the main chat again and shows open and unarchived even if it was resolved or archived meanwhile. The main chat sorts first without a `pinned` record. `thread` pages it newest first. `/chat` and `vulcan hub chat` post into it. An agent's reply there reaches the person without sound on Telegram and at ntfy priority 1, also when sent with `high` or `urgent`; an ask the same agent makes in another thread sounds as before. `[hub.grants.<profile>] human_posts_per_hour` overrides the hub-wide limit for grants of that profile, upward and downward; an older Vulcan loads the config with a diagnostic. `vulcan doctor` reports a role holding a person and an agent, a `with` the person may not post to, and two chats for one person. |
-| **HA1b** | Send-on and `from` | `suggest_send` is refused for a post that is not a person's, for another thread's post, for a hub-authored answer post, for a post inside a retract window, and for an address the person may not post to. The control is shown only to that person and carries no agent text. A tap re-checks the person's right, starts a thread as that person through the tap's surface with the body and attachments unchanged, and records `from`. A second tap, and `vulcan hub send` for the same `{post, to}`, are refused; the control reads "Sent" after a rebuild too. A Telegram button whose token expired answers "Open in the app". The `from` chip is left out for readers who cannot read the named thread. The `agent-hub` skill describes helpers as sessions: their own thread, started to the person where the profile allows, resolved and their asks withdrawn before the session ends (§7.2, §7.3). |
-| **HA2** | Status, Agents view, dock | Last seen moves on any hub call and writes nothing to the stream. A helper's row is its session, shown as `<label> (<grant>)` with the state its runner set. A `status.set` equal to the current one writes nothing while the current one has more than half its life left, and is written after that. A subject that never called the hub is listed from its status records, with `text` shown by the rules for the grant of `by`. The latest record per subject wins and survives a rebuild; after `expires` the row shows last seen only. `ended` and `failed` rows leave the list after 24 hours, unseen subjects after 7 days, and `all` shows them. A reader who cannot read a row's thread or task sees neither their titles nor `text` nor `project`. `text` is never rendered as chrome. A thread page shows status only for sessions that posted in it. `/agents` is rendered by the bot with no post to any agent. Stop posts `stop <subject>` into the person's main chat after a confirmation and is absent without one. `overview.agents` lists rows by project. The Agents view and the dock exist on desktop and phone; the dock loads the last 30 posts. |
+| **HA0** | Overview query | REST and CLI only. Returns only projects with an open thread or pending ask, plus `null`; `?project=` returns a named empty project. Counts and `threads` cover exactly what the caller may read: a topic reader gets no count for a direct thread it is not in, an operator gets all. `limit` defaults to 10, is capped at 100, and the order is waiting-on-a-person first, then newest post. `waiting_on` uses the task fallback only for notes the caller may read. A `permission` ask is counted like any ask, its title as the caller sees it (whole on a hub with `open_reading`, where any grant's overview also covers every direct thread). Works through `[hub.remote]`. |
+| **HA1** | Main chat | A person's first chat post writes a start with `main = {person, with}` and the fixed title; `GET chats/<person>` is `null` before it. Concurrent first posts yield one main chat. `ask`, `ask_group`, `expects_reply`, `choices` and `answer` are refused there, from agents and people. A foreign stream with an ask in a main thread: the fold ignores the ask. A foreign stream with two main starts for one `{person, with}`: the first is the main chat, the second an ordinary thread. `thread_types` cannot list `main` and `meta_set` refuses it as a type. A live main chat refuses resolve, archive, `task_set` and `project`. After `with` changes, the old thread is ordinary (resolvable, archivable), still refuses asks, and the next post starts a new main chat; changed back, the old thread is the main chat again and shows open and unarchived even if it was resolved or archived meanwhile. The main chat sorts first without a `pinned` record. `thread` pages it newest first. `/chat` and `vulcan hub chat` post into it. An agent's reply there reaches the person without sound on Telegram and at ntfy priority 1, also when sent with `high` or `urgent`; an ask the same agent makes in another thread sounds as before. `vulcan doctor` reports a role holding a person and an agent, a `with` the person may not post to, and two chats for one person. |
+| **HA1b** | Send-on and `from` | `suggest_send` is refused for a post that is not a person's, for another thread's post, for a hub-authored answer post, for a post inside a retract window, and for an address the person may not post to. The control is shown only to that person and carries no agent text. A tap re-checks the person's right, starts a thread as that person through the tap's surface with the body and attachments unchanged, and records `from`. A second tap, and `vulcan hub send` for the same `{post, to}`, are refused; the control reads "Sent" after a rebuild too. A Telegram button whose token expired answers "Open in the app". The `from` chip is left out for readers who cannot read the named thread (on a hub with `open_reading`, only people who are no operators and topics outside a reader's profile). The `agent-hub` skill describes helpers as sessions: their own thread, started to the person where the profile allows, resolved and their asks withdrawn before the session ends (§7.2, §7.3). |
+| **HA2** | Status, Agents view, dock | Last seen moves on any hub call and writes nothing to the stream. A helper's row is its session, shown as `<label> (<grant>)` with the state its runner set. A `status.set` equal to the current one writes nothing while the current one has more than half its life left, and is written after that. A subject that never called the hub is listed from its status records, with `text` shown by the rules for the grant of `by`. The latest record per subject wins and survives a rebuild; after `expires` the row shows last seen only. `ended` and `failed` rows leave the list after 24 hours, unseen subjects after 7 days, and `all` shows them. A reader who cannot read a row's thread or task sees neither their titles nor `text` nor `project`, except that `text` and `project` are shown to every reader on a hub with `open_reading`. `text` is never rendered as chrome. A thread page shows status only for sessions that posted in it. `/agents` is rendered by the bot with no post to any agent. Stop posts `stop <subject>` into the person's main chat after a confirmation and is absent without one. `overview.agents` lists rows by project. The Agents view and the dock exist on desktop and phone; the dock loads the last 30 posts. |
 
 ## 11. Compatibility and migration
 
@@ -612,8 +617,6 @@ HA1b, HA2 and the audit's code changes (§7.5).
 
 - agent-hub §4: a thread's start may carry `main` and `from`; a post may carry
   `suggest_send`.
-- agent-hub §8 and §9: `[hub.grants.<profile>]` holds `human_posts_per_hour`; the limit on
-  posts to people may be set per profile. The profile's `hub` field is unchanged.
 - hub-rethink §4.1: `main` is a reserved type name.
 - hub-attention §4.4: a reply answers nothing in a main chat.
 - hub-attention §5.2: posts in a main chat are `silent`, as the first matching row.
