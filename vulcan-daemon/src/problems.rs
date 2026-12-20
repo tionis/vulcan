@@ -243,6 +243,9 @@ pub struct Problem {
     /// Whether sync stopped (as opposed to going on without one part).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stopped: bool,
+    /// What the mirror's last push did, for a `mirror:<name>` problem.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror_outcome: Option<GitMirrorOutcome>,
     /// For a resolved problem whose fixed notice the ledger has not taken
     /// yet, when that notice was last offered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -593,6 +596,7 @@ impl ProblemTracker {
         notices.extend(self.settle_absent(&wiki, &failing_keys, job, lane, mirrors, now_ms));
         for failing in failing {
             let key = failing.cause.key();
+            let failing_cause = failing.cause.clone();
             let position = if let Some(position) = self.position(&wiki, &key) {
                 let problem = &mut self.problems[position];
                 problem.last_failed_unix_ms = now_ms;
@@ -622,6 +626,18 @@ impl ProblemTracker {
                 }
                 self.problems.len() - 1
             };
+            if let Cause::Mirror(name) = &failing_cause {
+                if let Some(outcome) = lane
+                    .and_then(|lane| {
+                        lane.mirrors
+                            .iter()
+                            .find(|mirror| mirror.remote.as_str() == name)
+                    })
+                    .map(|mirror| mirror.outcome)
+                {
+                    self.problems[position].mirror_outcome = Some(outcome);
+                }
+            }
             if self.due_on_job(&self.problems[position]) {
                 let notice = self.notice(&self.problems[position], NoticeKind::Opened, now_ms);
                 if self.problems[position].cause == Cause::Network.key() {
@@ -1047,6 +1063,7 @@ impl ProblemTracker {
                     NoticeKind::Reminder(number) => Some(number),
                     _ => None,
                 },
+                mirror_outcome: if fixed { None } else { problem.mirror_outcome },
             },
         };
         PendingNotice {
@@ -1117,6 +1134,7 @@ fn new_problem(id: String, wiki: &str, job: &SyncJob, failing: &Failing, now_ms:
         retryable: job.error.as_ref().is_some_and(|error| error.retryable),
         branch_pause: branch_pause(job, None),
         stopped: failing.stopped,
+        mirror_outcome: None,
         fixed_unix_ms: None,
     }
 }
@@ -2651,5 +2669,38 @@ mod tests {
             .problems()
             .iter()
             .all(|problem| problem.reminders == 1));
+    }
+
+    #[test]
+    fn a_mirror_with_commits_of_its_own_says_so() {
+        let mut tracker = fresh();
+        let mut refused = lane(GitBranchSyncAction::UpToDate);
+        refused.mirrors = vec![mirror("backup", GitMirrorOutcome::Rejected)];
+        let check = mirror_check(&["backup"], &[]);
+        tracker.observe_job(&succeeded("1"), Some(&refused), false, Some(&check), 0);
+        let opened = tracker.observe_job(
+            &succeeded("2"),
+            Some(&refused),
+            false,
+            Some(&check),
+            duration_ms(MIRROR_BEHIND_ALERT),
+        );
+        assert_eq!(opened.len(), 1, "{opened:?}");
+        assert_eq!(
+            opened[0].alert.notice.mirror_outcome,
+            Some(GitMirrorOutcome::Rejected)
+        );
+        assert!(
+            opened[0]
+                .alert
+                .desktop_title()
+                .ends_with("has commits of its own"),
+            "{}",
+            opened[0].alert.desktop_title()
+        );
+        assert_eq!(
+            tracker.problems()[0].mirror_outcome,
+            Some(GitMirrorOutcome::Rejected)
+        );
     }
 }

@@ -87,6 +87,10 @@ pub struct SyncNoticeFields {
     /// Which reminder this is, on a reminder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reminder: Option<u32>,
+    /// What the mirror's last push did, on a `mirror:<name>` notice:
+    /// `rejected` (it has commits of its own) or `failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror_outcome: Option<vulcan_sync::GitMirrorOutcome>,
 }
 
 /// A secret-free reason code; delivery turns it into guidance.

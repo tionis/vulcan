@@ -104,8 +104,15 @@ fn what(cause: &Cause, alert: &SyncAlert) -> String {
         Cause::BranchDeferred => "uncommitted edits hold the branch back".to_string(),
         Cause::SharedIdentity => "two checkouts share a device identity".to_string(),
         Cause::MirrorConfig(name) => format!("mirror `{name}` is not set up"),
+        Cause::Mirror(name) if rejected(alert) => format!("mirror `{name}` has commits of its own"),
         Cause::Mirror(name) => format!("mirror `{name}` is falling behind"),
     }
+}
+
+/// Whether a mirror notice is about a mirror that refused the branch for
+/// commits of its own, which no later cycle fixes.
+fn rejected(alert: &SyncAlert) -> bool {
+    alert.notice.mirror_outcome == Some(vulcan_sync::GitMirrorOutcome::Rejected)
 }
 
 /// "For 20 min, " when the notice says how long the problem has lasted.
@@ -270,6 +277,16 @@ fn lines(cause: &Cause, alert: &SyncAlert) -> Vec<String> {
                 },
             ]
         }
+        Cause::Mirror(name) if rejected(alert) => vec![
+            sentence(
+                &lasted,
+                &format!("mirror `{name}` has refused the branch: it has commits the main remote lacks, and sync never force-pushes."),
+            ),
+            "The main remote is fine; nothing is lost.".to_string(),
+            format!(
+                "Fix: reconcile `{name}` by hand: fetch it, bring its own commits into the branch or drop them there, so it can fast-forward again."
+            ),
+        ],
         Cause::Mirror(name) => vec![
             sentence(
                 &lasted,
@@ -390,6 +407,7 @@ mod tests {
                 failing_cycles: Some(3),
                 duration_seconds: Some(20 * 60),
                 reminder: None,
+                mirror_outcome: None,
             },
         }
     }
@@ -519,6 +537,19 @@ mod tests {
                  For 20 min, mirror `backup` has not received the branch (connection refused).\n\
                  The main remote is fine; nothing is lost. A mirror with commits of its own is never force-pushed.\n\
                  See its error with `vulcan sync run grimoire`.",
+            ),
+            (
+                SyncAlert {
+                    notice: SyncNoticeFields {
+                        mirror_outcome: Some(vulcan_sync::GitMirrorOutcome::Rejected),
+                        ..notice("mirror:backup", true, Some("rejected")).notice
+                    },
+                    ..notice("mirror:backup", true, Some("rejected"))
+                },
+                "grimoire on enterprise: mirror `backup` has commits of its own\n\
+                 For 20 min, mirror `backup` has refused the branch: it has commits the main remote lacks, and sync never force-pushes.\n\
+                 The main remote is fine; nothing is lost.\n\
+                 Fix: reconcile `backup` by hand: fetch it, bring its own commits into the branch or drop them there, so it can fast-forward again.",
             ),
         ];
         let pauses = [
