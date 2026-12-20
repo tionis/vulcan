@@ -165,15 +165,19 @@ pending ──answer──▶ answered ──retract (≤ 5 s)──▶ (prior s
    ("thread resolved"), however the resolve came: a post, a delayed post, a reply that answers
    an ask. Hub calls apply it as a due transition, so an ask an answer taken back leaves pending
    in the resolved thread is withdrawn too. The resolving post must be the asker's own: the same
-   person, or the same grant key, and for an `origin = channel` ask the same session, so one
-   session's resolve leaves another session's prompt alone. Other askers' asks stay pending,
-   since resolving answers no one else's question.
+   person, or a grant acting as the same principal (a rotated token included), and for an
+   `origin = channel` ask the same session, so one session's resolve leaves another session's
+   prompt alone. The withdrawal's `by` is the resolving post's sender. Other askers' asks stay
+   pending, since resolving answers no one else's question. The withdrawal is a separate record
+   written by the next hub call, not part of the resolving append: if a reopening post lands in
+   between, the ask stays pending; the fold accepts it as any asker's withdrawal (it does not
+   recheck the resolve), so a hub one record behind may still withdraw it. Both are accepted.
 9. **Waking:** a settled ask (answered after the window, expired, withdrawn) wakes the asker and
    `notify`; `inbox` lists settled asks first.
-   A withdrawal the asker made itself (`ask_withdraw`, or by resolving the thread) does not
-   come back to it: its inbox and unread count leave it out, and so does delivery, except to
-   the session of an `origin = channel` ask, whose relay waits on its prompt. `notify` still
-   hears of it.
+   A withdrawal does not come back to whoever made it (`ask_withdraw`, or a resolve; the same
+   person, or the same grant key and session): its inbox and unread count leave it out, and so
+   does delivery, except to the session of an `origin = channel` ask, whose relay waits on its
+   prompt. The asker's other sessions and grants, and `notify`, still hear of it.
 10. **Forward:** the addressee may forward a pending ask to another address it may post to,
     keeping the id; a `permission` ask can only be forwarded to a human. The deadline, cap and
     `notify` carry over.

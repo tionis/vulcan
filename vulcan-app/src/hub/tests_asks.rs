@@ -1990,12 +1990,35 @@ fn one_session_s_resolve_leaves_another_session_s_channel_ask() {
         "pending"
     );
     // A grant's ordinary asks are the grant's: any of its sessions resolves.
-    assert_eq!(
-        hub.ask_detail(&gandalf, &plain.ask.id, seconds(2))
+    let withdrawn = hub.ask_detail(&gandalf, &plain.ask.id, seconds(2)).unwrap();
+    assert_eq!(withdrawn.state, "withdrawn");
+    // The stream names frodo, whose resolve it was, and gandalf, who asked,
+    // is woken by it; frodo is not.
+    let settled = |caller: &HubCaller| {
+        hub.feed(caller, 0, 50, seconds(2))
             .unwrap()
-            .state,
-        "withdrawn"
-    );
+            .events
+            .iter()
+            .filter(|event| event.kind == "ask.settled" && event.data["id"] == plain.ask.id)
+            .count()
+    };
+    assert_eq!(settled(&gandalf), 1);
+    assert_eq!(settled(&frodo), 0);
+    let by = hub
+        .store()
+        .read(0, 500)
+        .unwrap()
+        .records
+        .into_iter()
+        .find(|(_, record)| {
+            record.id
+                == format!(
+                    "{}.withdrawn.resolved.{}",
+                    plain.ask.id, plain.ask.state_position
+                )
+        })
+        .map(|(_, record)| record.data["by"]["session"].clone());
+    assert_eq!(by, Some(serde_json::json!("frodo")));
     // The channel session's own resolve ends its prompt, and its relay
     // still hears of it.
     hub.post(
@@ -2020,4 +2043,65 @@ fn one_session_s_resolve_leaves_another_session_s_channel_ask() {
         .events
         .iter()
         .any(|event| event.kind == "ask.settled"));
+}
+
+#[test]
+fn a_rotated_token_s_resolve_withdraws_its_predecessor_s_asks() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let old = asker("01OLD");
+    let (thread, ask) = thread_with_ask(hub, &old, "Which port");
+    let new = asker("01NEW");
+    hub.bind_principal("01NEW", "01OLD", "cli@test", now())
+        .unwrap();
+    hub.post(&new, &resolving(&thread), seconds(1)).unwrap();
+    let after = hub.ask_detail(&new, &ask, seconds(2)).unwrap();
+    assert_eq!(after.state, "withdrawn");
+    assert_eq!(after.reason.as_deref(), Some("thread resolved"));
+    // The old token, someone else now, hears of it.
+    assert!(hub
+        .inbox_threads(&old, 10, seconds(2))
+        .unwrap()
+        .asks
+        .iter()
+        .any(|settled| settled.id == ask));
+}
+
+#[test]
+fn an_explicit_withdrawal_wakes_the_rest_but_not_its_maker() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let mut gandalf = asker("01SHARED");
+    gandalf.session = Some("gandalf".to_string());
+    let mut frodo = asker("01SHARED");
+    frodo.session = Some("frodo".to_string());
+    let watcher = asker("01WATCH");
+    hub.post(&watcher, &post("topic:coordination", "Here"), now())
+        .unwrap();
+    let asked = hub
+        .ask(
+            &gandalf,
+            &AskRequest {
+                notify: Some("grant:agent-01WATCH@host".parse().unwrap()),
+                ..ask_request("human:eric", AskType::Question, "Which day?")
+            },
+            now(),
+        )
+        .unwrap();
+    let before = hub.unread(&gandalf, seconds(1)).unwrap();
+    hub.withdraw_ask(&gandalf, &asked.ask.id, None, seconds(1))
+        .unwrap();
+    let lists = |caller: &HubCaller| {
+        hub.inbox_threads(caller, 10, seconds(2))
+            .unwrap()
+            .asks
+            .iter()
+            .any(|settled| settled.id == asked.ask.id)
+    };
+    // Its maker is not told, nor is its count raised.
+    assert!(!lists(&gandalf));
+    assert_eq!(hub.unread(&gandalf, seconds(2)).unwrap(), before);
+    // A sibling session of the asking grant and `notify` are.
+    assert!(lists(&frodo));
+    assert!(lists(&watcher));
 }

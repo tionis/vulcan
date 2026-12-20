@@ -518,7 +518,7 @@ CREATE TABLE IF NOT EXISTS asks (
     outcome_reason TEXT,
     outcome_at TEXT,
     forwarded_from TEXT NOT NULL DEFAULT '[]',
-    self_settled INTEGER NOT NULL DEFAULT 0
+    settled_by TEXT
 );
 CREATE INDEX IF NOT EXISTS asks_state_to ON asks (state, to_addr);
 CREATE INDEX IF NOT EXISTS asks_asker ON asks (asker_key, state);
@@ -562,31 +562,44 @@ fn lapse_record(row: &AskRow, now: jiff::Timestamp) -> Result<Option<HubRecord>,
 /// The asker's withdrawal of an ask in a thread it resolved (§4.1 rule 8),
 /// whichever way the resolve came (a post, a delayed post, a reply that
 /// answers), and again for an ask an answer taken back left pending in the
-/// resolved thread. Written by whichever hub sees it first; the id names
+/// resolved thread. `by` is the resolving post's sender, who acts as the
+/// asker's principal. Written by whichever hub sees it first; the id names
 /// the pending spell it ends, so a second spell gets its own.
-fn resolve_withdrawal(row: &AskRow, now: jiff::Timestamp) -> Result<HubRecord, HubError> {
+fn resolve_withdrawal(
+    row: &AskRow,
+    resolver: Sender,
+    now: jiff::Timestamp,
+) -> Result<HubRecord, HubError> {
     let mut data = AskTransitionData::new(&row.id, "pending");
-    data.by = Some(row.asker.clone());
+    data.by = Some(resolver);
     data.reason = Some("thread resolved".to_string());
     let mut record = HubRecord::new(TYPE_ASK_WITHDRAWN, Some(row.thread.clone()), &data, now)?;
     record.id = format!("{}.withdrawn.resolved.{}", row.id, row.state_seq);
     Ok(record)
 }
 
-/// SQL true when the ask `a` is pending in a thread its asker resolved
-/// after asking: the thread's latest resolving or reopening post resolved
-/// it, came after the ask, and was sent by the asker, matched by its own
-/// key (a person by name), and for a channel ask by the same session, so
-/// one session's resolve leaves another session's prompt alone.
-const RESOLVED_BY_ASKER: &str = "(a.state = 'pending' AND EXISTS (
-    SELECT 1 FROM posts r JOIN threads rt ON rt.id = r.thread
-    WHERE r.thread = a.thread AND rt.state = 'resolved' AND r.resolve = 1 AND r.seq > a.seq
-      AND r.seq = (SELECT MAX(q.seq) FROM posts q
-                   WHERE q.thread = a.thread AND q.resolve IS NOT NULL)
-      AND CASE WHEN a.asker_human IS NOT NULL THEN r.sender_human = a.asker_human
-          ELSE r.sender_human IS NULL AND r.sender_key = a.asker_key
-               AND (a.origin <> 'channel'
-                    OR IFNULL(r.sender_session, '') = IFNULL(a.asker_session, '')) END))";
+/// SQL for the sender (`sender_json`) of the post that resolved the
+/// thread of a pending ask `a` after it was asked, when the asker sent it:
+/// the thread is resolved, so its last post resolved it; it came after the
+/// ask; and its sender acts as the asker's principal (a person by name, a
+/// grant by its principal, so a rotated token counts), for a channel ask
+/// from the same session, so one session's resolve leaves another
+/// session's prompt alone. `NULL` otherwise.
+fn resolving_sender_sql() -> String {
+    format!(
+        "(SELECT r.sender_json FROM posts r JOIN threads rt ON rt.id = r.thread
+          WHERE a.state = 'pending' AND r.thread = a.thread AND rt.state = 'resolved'
+            AND r.seq = rt.last_seq AND r.resolve = 1 AND r.seq > a.seq
+            AND CASE WHEN a.asker_human IS NOT NULL THEN r.sender_human = a.asker_human
+                ELSE r.sender_human IS NULL
+                     AND IFNULL((SELECT b.principal FROM principals b
+                                 WHERE b.grant_key = r.sender_key),
+                                'grant:' || r.sender_key) = {ASKER_PRINCIPAL}
+                     AND (a.origin <> 'channel'
+                          OR IFNULL(r.sender_session, '') = IFNULL(a.asker_session, ''))
+                END)"
+    )
+}
 
 /// The SQL principal of a row's asker (`a.asker_key`, `a.asker_human`).
 pub(crate) const ASKER_PRINCIPAL: &str = "CASE WHEN a.asker_human IS NOT NULL
@@ -1027,7 +1040,19 @@ pub(crate) fn fold_lease(
     Ok(())
 }
 
-/// Applies a transition that [`transition_applies`] accepted.
+/// Who acted, as `settled_by` stores it: a person by name, an agent by its
+/// grant key and session, so a sibling session is someone else.
+pub(crate) fn actor(sender: &Sender) -> String {
+    match &sender.human {
+        Some(human) => format!("human:{human}"),
+        None => format!(
+            "{}/{}",
+            sender.grant_key,
+            sender.session.as_deref().unwrap_or("")
+        ),
+    }
+}
+
 /// Folds an expiry or a withdrawal into the ask's row.
 fn settle(
     connection: &Connection,
@@ -1036,26 +1061,21 @@ fn settle(
     data: &AskTransitionData,
     state: &str,
 ) -> Result<(), HubError> {
-    // A withdrawal with `by` is the asker's own (the fold's check): it
-    // does not wake the asker.
+    // Who withdrew, so that actor is not woken by it (§4.1 rule 9); the
+    // asker's other sessions and grants are.
+    let by = data.by.as_ref().map(actor);
     connection
         .execute(
             "UPDATE asks SET state = ?2, state_seq = ?3, settled_at = ?4, reason = ?5,
-                self_settled = ?6
+                settled_by = ?6
              WHERE id = ?1",
-            params![
-                data.ask,
-                state,
-                sequence,
-                record.time,
-                data.reason,
-                data.by.is_some()
-            ],
+            params![data.ask, state, sequence, record.time, data.reason, by],
         )
         .map_err(sql)?;
     Ok(())
 }
 
+/// Applies a transition that [`transition_applies`] accepted.
 fn apply_transition(
     connection: &Connection,
     sequence: u64,
@@ -2598,7 +2618,6 @@ impl Hub {
         now: jiff::Timestamp,
     ) -> Result<Vec<AskView>, HubError> {
         let principal = caller_principal(connection, caller)?;
-        let principal_again = principal.clone();
         let mut addresses = self.inbox_addresses(caller);
         if caller.human.is_none() {
             for key in principal_keys(connection, &principal)? {
@@ -2613,7 +2632,7 @@ impl Hub {
             rusqlite::types::Value::Text(caller.session.clone().unwrap_or_default()),
         ];
         values.extend(addresses.into_iter().map(rusqlite::types::Value::Text));
-        values.push(rusqlite::types::Value::Text(principal_again));
+        values.push(rusqlite::types::Value::Text(actor(&caller.sender())));
         values.push(rusqlite::types::Value::Integer(i64::from(delivery)));
         let mut statement = connection
             .prepare(&format!(
@@ -2628,11 +2647,10 @@ impl Hub {
                          -- of a shared grant must not take its verdict.
                          AND (a.origin <> 'channel' OR IFNULL(a.asker_session, '') = ?))
                         OR a.notify IN ({marks}))
-                   -- The asker's own withdrawal does not come back to it;
+                   -- A withdrawal does not come back to whoever made it;
                    -- delivery still tells a channel session, whose relay
                    -- waits on its prompt's ask.
-                   AND NOT (a.state = 'withdrawn' AND a.self_settled = 1
-                            AND {ASKER_PRINCIPAL} = ?
+                   AND NOT (a.state = 'withdrawn' AND IFNULL(a.settled_by, '') = ?
                             AND NOT (? AND a.origin = 'channel'))
                  ORDER BY a.state_seq"
             ))
@@ -2665,16 +2683,17 @@ impl Hub {
             now.checked_sub(ALLOW_VALID_FOR)
                 .map_err(|error| HubError::Internal(error.to_string()))?,
         );
+        let resolving = resolving_sender_sql();
         // Only rows that may be due: SQL narrows, the checks below decide.
         let gone = asker_gone("a.asker_key");
         let mut statement = connection
             .prepare(&format!(
                 "SELECT a.*, p.body AS post_body, t.title AS thread_title, ({gone}) AS revoked,
-                        {RESOLVED_BY_ASKER} AS resolved_by_asker
+                        {resolving} AS resolving_sender
                  FROM asks a LEFT JOIN posts p ON p.id = a.id LEFT JOIN threads t ON t.id = a.thread
                  WHERE (a.state = 'pending'
                         AND (a.deadline <= ?1 OR (?3 AND a.origin = 'channel') OR ({gone})
-                             OR {RESOLVED_BY_ASKER}))
+                             OR {resolving} IS NOT NULL))
                     OR (a.state = 'answered' AND a.outcome IS NULL AND a.type = 'permission'
                         AND json_extract(a.answer_json, '$.choice') = 'Allow'
                         AND a.answer_at <= ?2)"
@@ -2685,20 +2704,22 @@ impl Hub {
                 Ok((
                     ask_from_row(row)?,
                     row.get::<_, Option<bool>>("revoked")?.unwrap_or(false),
-                    row.get::<_, bool>("resolved_by_asker")?,
+                    row.get::<_, Option<String>>("resolving_sender")?,
                 ))
             })
             .map_err(sql)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(sql)?;
-        for (row, revoked, resolved_by_asker) in rows {
+        for (row, revoked, resolving_sender) in rows {
             if row.state == "answered" {
                 records.extend(lapse_record(&row, now)?);
                 continue;
             }
             // §4.1 rule 8: however the resolve came, and after a retract.
-            if resolved_by_asker {
-                records.push(resolve_withdrawal(&row, now)?);
+            if let Some(resolver) = resolving_sender {
+                let resolver = serde_json::from_str(&resolver)
+                    .map_err(|error| HubError::Internal(error.to_string()))?;
+                records.push(resolve_withdrawal(&row, resolver, now)?);
                 continue;
             }
             // A session's withdrawal also names the lease it outlived: one
