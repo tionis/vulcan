@@ -698,7 +698,7 @@ fn open_reading_gives_every_grant_the_operator_read_view() {
             .post(&claude, &post("grant:sprite", "Between us."), now())
             .unwrap();
 
-        for other in [&sprite, &reader] {
+        for (other, in_between) in [(&sprite, true), (&reader, false)] {
             let listed = hub
                 .threads(other, None, ThreadStateFilter::All, None, 10, now())
                 .unwrap();
@@ -707,6 +707,15 @@ fn open_reading_gives_every_grant_the_operator_read_view() {
                 open,
                 "open_reading = {open}"
             );
+            // The list marks each thread the caller only reads.
+            for item in &listed.threads {
+                assert_eq!(
+                    item.read_only,
+                    item.id == thread || (item.id == between.thread.id && !in_between),
+                    "{}",
+                    item.id
+                );
+            }
             let page = hub.thread(other, &thread, None, 10, now());
             if open {
                 let page = page.unwrap();
@@ -2649,6 +2658,12 @@ fn the_timer_delay_and_count_are_settings() {
     hub.post(&agent, &timer("3m"), now()).unwrap();
     let capped = hub.post(&agent, &timer("4m"), now()).unwrap_err();
     assert!(capped.to_string().contains("2 timers waiting"), "{capped}");
+    assert!(
+        capped
+            .to_string()
+            .contains("`[hub.limits] pending_timers` = 2"),
+        "{capped}"
+    );
 }
 
 #[test]

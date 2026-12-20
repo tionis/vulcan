@@ -588,6 +588,11 @@ pub struct ThreadView {
     /// resolve it into `task` for their caller.
     #[serde(skip)]
     pub(crate) task_slug: Option<(String, String)>,
+    /// In a thread list: the caller reads this thread only through the
+    /// operator view or open reading, so it may not post, answer or
+    /// subscribe in it. Thread reads say so on the page instead.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1104,7 +1109,8 @@ impl Hub {
             return Err(HubError::argument(
                 "not_before",
                 format!(
-                    "you have {timers} timers waiting, the most allowed; call one off with `vulcan hub scheduled --cancel` or wait"
+                    "you have {timers} timers waiting, the most this hub allows (`[hub.limits] pending_timers` = {}); call one off with `vulcan hub scheduled --cancel` or wait",
+                    self.config.limits.pending_timers
                 ),
             ));
         }
@@ -1153,6 +1159,7 @@ impl Hub {
                 last_position: 0,
                 task: start.task.as_ref().map(|_| TaskRefView::hidden()),
                 task_slug: start.task.clone().map(|slug| (slug, record.time.clone())),
+                read_only: false,
             },
             None => Self::thread_view(connection, &data.thread)?,
         };
@@ -2120,7 +2127,11 @@ impl Hub {
             .into_iter()
             .map(|mut thread| {
                 thread.participants = participants(&connection, &thread.id)?;
-                Ok(thread_view(thread))
+                let read_only = self.read_only(&connection, caller, &thread.id)?;
+                Ok(ThreadView {
+                    read_only,
+                    ..thread_view(thread)
+                })
             })
             .collect::<Result<Vec<_>, HubError>>()?;
         self.show_tasks(caller, threads.iter_mut(), now);
@@ -2826,6 +2837,7 @@ fn thread_view(thread: IndexedThread) -> ThreadView {
         last_position: thread.last_seq,
         task: thread.task.as_ref().map(|_| TaskRefView::hidden()),
         task_slug: thread.task,
+        read_only: false,
     }
 }
 

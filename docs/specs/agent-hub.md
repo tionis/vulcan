@@ -635,8 +635,8 @@ The rules:
   ask's detail) show them every thread they could see without the role, plus every direct
   thread. A profile bounding the operator (a bot user's, a web listener's, their own) narrows
   topics only: through it they still read every direct thread, agent-to-agent mail included. The
-  view is read-only: a thread page they read only through it carries `read_only: true` (the web
-  app then shows no reply form and no choices); marking it read does nothing; their inbox,
+  view is read-only: a thread page they read only through it carries `read_only: true`, and so
+  does each such thread in the thread list (the web app then shows no reply form and no choices); marking it read does nothing; their inbox,
   posting, answering, subscribing and task references still follow the rules above.
 - **Open reading** (`[hub] open_reading = true`, off by default): every grant gets the same
   read-only view, so an agent lists and reads every direct thread (and every thread of a topic its

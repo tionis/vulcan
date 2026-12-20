@@ -450,6 +450,7 @@ mod tests {
             last_position: 9,
             task: None,
             task_slug: None,
+            read_only: false,
         };
         let threads = InboxThreads {
             threads: vec![InboxThread {
