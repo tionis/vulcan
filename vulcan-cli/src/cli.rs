@@ -2265,6 +2265,18 @@ pub enum CacheCommand {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum WbCommand {
+    #[command(
+        about = "Check worldbuilding notes against the model's rules",
+        long_about = "Runs the worldbuilding model's rule layer (the spec repository's shared validator) over every note whose type carries x-worldbuilding: null normalisation, the type schema, then the rules, with the codes of spec/diagnostics.md. Exits non-zero when an error is found."
+    )]
+    Check {
+        #[arg(help = "Report only this collection-relative note's diagnostics")]
+        path: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum MdbaseCommand {
     #[command(about = "Inspect collection discovery and registry health")]
     Status,
@@ -9498,6 +9510,11 @@ pub enum Command {
     Mdbase {
         #[command(subcommand)]
         command: MdbaseCommand,
+    },
+    #[command(about = "Check a worldbuilding collection (the worldbuilding model's type pack)")]
+    Wb {
+        #[command(subcommand)]
+        command: WbCommand,
     },
     #[command(about = "Initialize, scan, rebuild, repair, watch, and serve index state")]
     Index {

@@ -691,6 +691,31 @@
         ]
       },
       {
+        "about": "Check a worldbuilding collection (the worldbuilding model's type pack)",
+        "name": "wb",
+        "options": [],
+        "subcommands": [
+          {
+            "about": "Check worldbuilding notes against the model's rules",
+            "name": "check",
+            "options": [
+              {
+                "help": "Report only this collection-relative note's diagnostics",
+                "id": "path",
+                "long": null,
+                "possible_values": [],
+                "required": false,
+                "short": null,
+                "value_names": [
+                  "PATH"
+                ]
+              }
+            ],
+            "subcommands": []
+          }
+        ]
+      },
+      {
         "about": "Initialize, scan, rebuild, repair, watch, and serve index state",
         "name": "index",
         "options": [],

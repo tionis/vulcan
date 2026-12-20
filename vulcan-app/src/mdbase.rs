@@ -616,6 +616,41 @@ pub fn build_mdbase_validate_report(
     })
 }
 
+/// The collection, its types, its readable records and the filename
+/// listing, for the worldbuilding rule layer (`crate::worldbuilding`).
+pub(crate) fn load_worldbuilding_inputs(
+    paths: &VaultPaths,
+    filter: Option<&PermissionFilter>,
+) -> Result<
+    (
+        MdbaseCollection,
+        MdbaseTypeRegistry,
+        vulcan_core::mdbase::MdbaseRecordSet,
+        Vec<String>,
+    ),
+    AppError,
+> {
+    let loaded = load_collection_authorized(paths, filter)?;
+    let records = vulcan_core::mdbase::load_mdbase_records_filtered(
+        &loaded.collection,
+        &loaded.types,
+        false,
+        filter,
+    )
+    .map_err(AppError::operation)?;
+    let files = vulcan_core::mdbase::list_mdbase_collection_files(&loaded.collection)
+        .map_err(AppError::operation)?
+        .into_iter()
+        .filter(|path| allowed(filter, path))
+        .collect();
+    Ok((
+        loaded.collection.clone(),
+        loaded.types.clone(),
+        records,
+        files,
+    ))
+}
+
 pub fn build_mdbase_read_report(
     paths: &VaultPaths,
     path: &str,

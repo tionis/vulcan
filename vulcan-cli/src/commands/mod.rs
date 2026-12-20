@@ -53,6 +53,7 @@ pub(crate) mod update;
 pub(crate) mod vault;
 #[cfg(feature = "vectors")]
 pub(crate) mod vectors;
+pub(crate) mod wb;
 pub(crate) mod wiki_package;
 
 #[cfg(not(feature = "vectors"))]

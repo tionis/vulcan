@@ -1,7 +1,7 @@
 ---
 name: mdbase-collections
 description: Inspect, query, and safely edit an mdbase typed-Markdown collection (a folder with mdbase.yaml), including saved views and effective schemas.
-version: 5
+version: 6
 tools:
   - help
 metadata:
@@ -40,6 +40,14 @@ the collection keep their normal Vulcan behavior; use the other skills for them.
    use the normal note commands, which route collection records through the same validated,
    journaled pipeline. Edit saved views with
    `vulcan mdbase view-source read|update` and `--if-revision`.
+
+7. Worldbuilding collections (a `_worldbuilding/pack.yaml` beside `_types/`, the worldbuilding
+   model's type pack) have a stricter verdict than `mdbase validate`: run
+   `vulcan wb check [path] --output json` after editing their notes. It drops `null` keys, runs the
+   type schema, then the model's rules (required keys, link target types, audience and overlay
+   rules, duplicate ids and names), with codes such as `audience.linkRule` and `item` paths like
+   `placements[1].within`. Exit code 2 means errors; drafts (`canon: idea`) only warn about
+   missing data.
 
 ## Guardrails
 

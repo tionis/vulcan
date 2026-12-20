@@ -1501,6 +1501,77 @@ pub fn discover_mdbase_files(
     Ok(discovery)
 }
 
+/// Every file of the collection, collection-relative and sorted, with the
+/// boundaries of record discovery (no symlinks, no control, derived, or
+/// excluded directories, no nested collections) but of any extension: the
+/// filename listing that name uniqueness reads (Markdown and attachments).
+pub fn list_mdbase_collection_files(
+    collection: &MdbaseCollection,
+) -> Result<Vec<String>, MdbaseDiscoveryError> {
+    fn walk(
+        collection: &MdbaseCollection,
+        directory: &Path,
+        relative_directory: &str,
+        excludes: &GlobSet,
+        out: &mut Vec<String>,
+    ) -> Result<(), MdbaseDiscoveryError> {
+        for entry in sorted_directory_entries(directory)? {
+            let path = entry.path();
+            let file_type = entry
+                .file_type()
+                .map_err(|source| MdbaseDiscoveryError::Io {
+                    path: path.clone(),
+                    source,
+                })?;
+            if file_type.is_symlink() {
+                continue;
+            }
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| MdbaseDiscoveryError::NonUtf8Path { path: path.clone() })?;
+            let relative = if relative_directory.is_empty() {
+                name
+            } else {
+                format!("{relative_directory}/{name}")
+            };
+            if file_type.is_dir() {
+                // Obsidian does not see dot-folders (`.obsidian/`).
+                if relative
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|name| name.starts_with('.'))
+                    || is_control_directory(collection, &relative)
+                    || is_derived_directory(&relative)
+                    || is_excluded(excludes, &relative, true)
+                    || path.join(MDBASE_CONFIG_FILE_NAME).is_file()
+                {
+                    continue;
+                }
+                if collection.config.settings.include_subfolders {
+                    walk(collection, &path, &relative, excludes, out)?;
+                }
+            } else if file_type.is_file()
+                && !(relative_directory.is_empty()
+                    && matches!(
+                        relative.as_str(),
+                        MDBASE_CONFIG_FILE_NAME | MDBASE_LOCK_FILE_NAME
+                    ))
+                && !is_excluded(excludes, &relative, false)
+            {
+                out.push(relative);
+            }
+        }
+        Ok(())
+    }
+    let excludes = compile_excludes(&collection.config.settings.exclude)
+        .expect("exclusion globs are validated while loading mdbase.yaml");
+    let mut out = Vec::new();
+    walk(collection, &collection.root, "", &excludes, &mut out)?;
+    out.sort();
+    Ok(out)
+}
+
 /// Collection-relative `.base` files selected by `x-obsidian.bases.include`,
 /// sorted. The walk keeps record discovery's boundaries: no symlinks, no
 /// control, derived, or excluded directories, and no nested collections.

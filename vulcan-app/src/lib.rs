@@ -160,6 +160,7 @@ pub mod vault_layout;
 pub mod web;
 pub mod web_api;
 pub mod wiki_package;
+pub mod worldbuilding;
 pub mod write_attribution;
 
 pub use error::AppError;

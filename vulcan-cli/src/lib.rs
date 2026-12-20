@@ -454,7 +454,7 @@ pub use cli::{
     TasksViewCommand, TemplateEngineArg, TemplateRenderArgs, TemplateSubcommand, TermuxNetworkArg,
     TextBundleCommand, ToolCommand, ToolInitTemplateArg, TransportPolicyArg, TrustCommand,
     UpdateChannelArg, UpdateChannelArgs, UpdateCommand, UpdateNetworkArg, UpdatePolicyArgs,
-    UpdateScheduleCommand, VaultCommand, VectorQueueCommand, VectorsCommand, WebCommand,
+    UpdateScheduleCommand, VaultCommand, VectorQueueCommand, VectorsCommand, WbCommand, WebCommand,
     WebFetchMode, WikiPackageCommand, WikiSourceLocatorsArg,
 };
 use vulcan_core::Verbosity;
@@ -5380,6 +5380,7 @@ fn dispatch(cli: &Cli) -> Result<(), CliError> {
         Command::Mdbase { ref command } => {
             commands::mdbase::handle_mdbase_command(cli, &paths, command)
         }
+        Command::Wb { ref command } => commands::wb::handle_wb_command(cli, &paths, command),
         Command::Mcp {
             ref command,
             ref removed_tool_pack,

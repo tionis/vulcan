@@ -19566,6 +19566,13 @@ fn init_agent_files_writes_agents_template_and_default_skills() {
             .stdout(predicate::str::contains(flag));
     }
     assert!(mdbase.contains("vulcan repair mdbase-write status"));
+    assert!(mdbase.contains("`vulcan wb check [path] --output json`"));
+    Command::cargo_bin("vulcan")
+        .expect("binary")
+        .args(["wb", "check", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("x-worldbuilding"));
     assert!(mdbase.contains("`vulcan mdbase patch <path> --if-revision <revision>"));
     Command::cargo_bin("vulcan")
         .expect("binary")
