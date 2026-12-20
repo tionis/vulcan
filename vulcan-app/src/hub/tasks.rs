@@ -691,8 +691,17 @@ impl Hub {
                 "this hub has no vault to write a task note in".to_string(),
             ));
         };
+        if caller.access.access < vulcan_core::HubAccess::Post {
+            return Err(HubError::PermissionDenied(
+                "this connection may not post in the hub, so it cannot set a thread's task"
+                    .to_string(),
+            ));
+        }
         let connection = self.connection(now)?;
         let thread = self.visible_thread(&connection, caller, thread_id)?;
+        // Checked before the note is written: one who may not set the
+        // thread's task must not leave an orphan note behind.
+        self.task_setter(&connection, caller, &thread.id)?;
         if thread.task.is_some() {
             return Err(HubError::Conflict(
                 "this thread already has a task; clear it first".to_string(),

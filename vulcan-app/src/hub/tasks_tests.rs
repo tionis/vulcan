@@ -1304,3 +1304,60 @@ fn make_task_writes_a_task_note_from_the_thread_and_links_it() {
         )
         .is_err());
 }
+
+/// Every Markdown file under the vault, for "nothing was written".
+fn markdown_files(paths: &VaultPaths) -> Vec<std::path::PathBuf> {
+    fn walk(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if !path.ends_with(".vulcan") {
+                    walk(&path, found);
+                }
+            } else if path.extension().is_some_and(|ext| ext == "md") {
+                found.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(paths.vault_root(), &mut found);
+    found.sort();
+    found
+}
+
+#[test]
+fn make_task_is_refused_before_writing_to_those_who_may_not_set_the_task() {
+    let (_temporary, paths) = vault();
+    let hub = hub(&paths);
+    let config = vulcan_core::load_vault_config(&paths).config.hub;
+    let owner = agent(&paths, "01OWNER", "everything");
+    let thread = hub
+        .post(
+            &owner,
+            &PostRequest {
+                to: Some("topic:coordination".parse().unwrap()),
+                body: "Cart total ignores the tax table".to_string(),
+                thread_type: Some("report".to_string()),
+                ..PostRequest::default()
+            },
+            now(),
+        )
+        .unwrap()
+        .thread;
+    let selection = vulcan_core::resolve_permission_profile(&paths, Some("everything")).unwrap();
+    let guard = vulcan_core::ProfilePermissionGuard::new(&paths, selection);
+    let before = markdown_files(&paths);
+    // A person who reads the topic thread but never posted in it.
+    let everything = profile(&paths, "everything");
+    let anna =
+        HubCaller::for_person(&config, "anna", "web", &[("everything", &everything)]).unwrap();
+    // And a connection that sees it but never posted.
+    let other = agent(&paths, "01OTHER", "everything");
+    for caller in [&anna, &other] {
+        let error = hub
+            .make_thread_task(caller, &guard, "everything", &thread.id, None, now())
+            .unwrap_err();
+        assert_eq!(error.code(), "permission_denied", "{error}");
+        assert_eq!(markdown_files(&paths), before, "no orphan note");
+    }
+}
