@@ -225,6 +225,46 @@
           }
         ]
       }
+    },
+    "Hadwin": {
+      "type": "npc",
+      "timeline": "traum",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 950
+        }
+      }
+    },
+    "Gwyn": {
+      "type": "npc",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 1000
+        },
+        "by_branch": [
+          {
+            "branch": "kept",
+            "to": {
+              "kind": "relative",
+              "ref": "[[Dunmor]]",
+              "rel": "end_of",
+              "offset": 1,
+              "offset_unit": "a",
+              "offset_calendar": "Mondkalender"
+            }
+          },
+          {
+            "branch": "broken",
+            "to": {
+              "kind": "relative",
+              "ref": "[[Hadwin]]",
+              "rel": "end_of"
+            }
+          }
+        ]
+      }
     }
   },
   "cases": [
@@ -573,6 +613,44 @@
       "branch": "c",
       "expect": {
         "status": "no"
+      }
+    },
+    {
+      "name": "caer: Gwyn exists at {kind:exact,t:1055}",
+      "op": "exists",
+      "timeline": "caer",
+      "entity": "Gwyn",
+      "at": {
+        "kind": "exact",
+        "t": 1055
+      },
+      "branch": null,
+      "expect": {
+        "status": "by_branch",
+        "answers": {
+          "kept": {
+            "status": "unsupported",
+            "what": "offset_calendar"
+          },
+          "broken": {
+            "status": "unsupported",
+            "what": "relative across timelines"
+          }
+        }
+      }
+    },
+    {
+      "name": "caer: Gwyn exists at {kind:exact,t:1070}",
+      "op": "exists",
+      "timeline": "caer",
+      "entity": "Gwyn",
+      "at": {
+        "kind": "exact",
+        "t": 1070
+      },
+      "branch": null,
+      "expect": {
+        "status": "yes"
       }
     }
   ]

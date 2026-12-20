@@ -6,8 +6,8 @@ Copied verbatim from the worldbuilding spec repository
 `relative.json` at `1c44b1b` and `calendar.json` and `resolve.json` at
 `f950803` (vector set 2 parts 1, 2 and 9: relative values C17–C20, the
 cycle calendar C21–C23, the `table` and `era_prefixed` calendars C53–C55);
-`compare.json` at `4f0b75d` and `branch.json` at `e5611f2` (part 3:
-recurring validity and branches, C24–C26); `position.json` at `e7f033f`
+`compare.json` at `4f0b75d` and `branch.json` at `84dd94b` (part 3:
+recurring validity and branches, C24–C26, with a by_branch guard case); `position.json` at `e7f033f`
 (part 4: position, C27–C30); `overlay.json` at `e4bac9e` (part 5: overlay
 assembly, C31–C35); `space.json` at `1e4db4e` (part 6: embeddings, distance
 across frames, path costs, C36–C42); `correlate.json` and `explain.json` at
