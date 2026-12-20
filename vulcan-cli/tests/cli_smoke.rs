@@ -7540,11 +7540,44 @@ fn registered_sync_status_surfaces_retained_unresolved_conflicts() {
         ])
         .assert()
         .success();
+    // The daemon's open problems, read with the daemon stopped.
+    let daemon_state = state_home.join("vulcan/daemon");
+    fs::create_dir_all(&daemon_state).expect("daemon state directory");
+    fs::write(
+        daemon_state.join("problems.json"),
+        serde_json::json!({
+            "version": 1,
+            "problems": [{
+                "id": "01JABCDEFGHJKMNPQRSTVWXYZ0",
+                "wiki_id": "reader",
+                "cause": "branch-paused",
+                "class": "needs-you",
+                "opened_unix_ms": 1,
+                "last_failed_unix_ms": 1,
+                "failing_cycles": 1,
+                "notified": "01JABCDEFGHJKMNPQRSTVWXYZ0:opened",
+                "notified_unix_ms": 1,
+                "latest_job_id": "job-1",
+                "state": "paused",
+                "branch_pause": "fast_forward_only",
+                "stopped": true
+            }]
+        })
+        .to_string(),
+    )
+    .expect("problems file");
 
     command()
         .args(["sync", "status", "reader"])
         .assert()
         .failure()
+        .stdout(predicate::str::contains("Open problems:"))
+        .stdout(predicate::str::contains(
+            "reader: branch needs you (needs you, opened",
+        ))
+        .stdout(predicate::str::contains(
+            "Fix: run `git pull --rebase && git push` in the wiki.",
+        ))
         .stdout(predicate::str::contains(
             "0 clear, 1 with unresolved conflicts",
         ))

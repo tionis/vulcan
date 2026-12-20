@@ -1178,6 +1178,58 @@ fn resolves(
     }
 }
 
+/// One open problem, as `vulcan sync status` lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OpenProblem {
+    pub wiki_id: String,
+    pub cause: String,
+    pub class: ProblemClass,
+    pub opened_unix_ms: u64,
+    /// Whether a notice about it went out (or it was seeded at startup as
+    /// already notified).
+    pub notified: bool,
+    /// The few words of the notice title.
+    pub what: String,
+    /// The notice's last line: the one thing to do.
+    pub fix: String,
+}
+
+/// The open problems the daemon keeps under `state_root`, for the wikis
+/// `wikis` names (every wiki when it is `None`). Empty without a
+/// `problems.json`; read directly, so it works without the daemon.
+pub fn open_problems(
+    state_root: &Path,
+    wikis: Option<&BTreeSet<String>>,
+    now_ms: u64,
+) -> std::io::Result<Vec<OpenProblem>> {
+    let path = state_root.join("daemon").join(PROBLEMS_FILE);
+    let Some(problems) = read_problems(&path)? else {
+        return Ok(Vec::new());
+    };
+    let words = ProblemTracker::in_memory(NoticePolicy::default(), "this device");
+    Ok(problems
+        .iter()
+        .filter(|problem| wikis.is_none_or(|wikis| wikis.contains(&problem.wiki_id)))
+        .map(|problem| {
+            let notice = words.notice(problem, NoticeKind::Opened, now_ms);
+            let title = notice.alert.desktop_title();
+            let body = notice.alert.desktop_body();
+            OpenProblem {
+                wiki_id: problem.wiki_id.clone(),
+                cause: problem.cause.clone(),
+                class: problem.class,
+                opened_unix_ms: problem.opened_unix_ms,
+                notified: problem.notified.is_some(),
+                what: title
+                    .split_once(": ")
+                    .map_or(title.as_str(), |(_, what)| what)
+                    .to_string(),
+                fix: body.lines().last().unwrap_or_default().to_string(),
+            }
+        })
+        .collect())
+}
+
 fn read_problems(path: &Path) -> std::io::Result<Option<Vec<Problem>>> {
     let Some(bytes) = vulcan_core::durable::read_bounded(path, MAX_PROBLEMS_BYTES)? else {
         return Ok(None);
@@ -1545,6 +1597,43 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn sync_status_reads_open_problems_with_their_fix_line() {
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let mut tracker =
+            ProblemTracker::load(temporary.path(), NoticePolicy::default(), "m", &[], None, 0);
+        let missing = mirror_check(&["crucible"], &["crucible"]);
+        let opened = tracker.observe_job(&succeeded("1"), None, false, Some(&missing), 0);
+        tracker.commit(&opened[0], 0);
+        tracker.observe_job(&busy("2"), None, false, Some(&missing), MIN);
+        let all = open_problems(temporary.path(), None, 2 * MIN).expect("problems");
+        assert_eq!(all.len(), 2);
+        let mirror = all
+            .iter()
+            .find(|problem| problem.cause == "mirror-config:crucible")
+            .expect("mirror problem");
+        assert!(mirror.notified);
+        assert_eq!(mirror.class, ProblemClass::NeedsYou);
+        assert_eq!(mirror.what, "mirror `crucible` is not set up");
+        assert!(
+            mirror.fix.starts_with("Fix: add the remote"),
+            "{}",
+            mirror.fix
+        );
+        let busy = all
+            .iter()
+            .find(|problem| problem.cause == "capture-busy")
+            .expect("busy problem");
+        assert!(!busy.notified);
+        let others = BTreeSet::from(["beta".to_string()]);
+        assert!(open_problems(temporary.path(), Some(&others), 0)
+            .expect("problems")
+            .is_empty());
+        assert!(open_problems(&temporary.path().join("none"), None, 0)
+            .expect("no file")
+            .is_empty());
     }
 
     #[test]

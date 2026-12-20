@@ -69,6 +69,7 @@ pub(crate) fn handle_sync_command(
     {
         return handle_queued_sync_run(cli, paths, selection);
     }
+    let status = matches!(command, SyncCommand::Status { .. });
     let (options, selection, profile) = match command {
         SyncCommand::Run {
             selection,
@@ -118,6 +119,9 @@ pub(crate) fn handle_sync_command(
             record_registered_failures(&report);
         }
         print_registered_sync_report(cli.output, &report)?;
+        if status {
+            print_registered_open_problems(cli.output, &report);
+        }
         if report.failed > 0 || report.conflicted > 0 || report.incomplete > 0 {
             return Err(CliError::issues(format!(
                 "{} registered sync operation(s) failed, {} remain conflicted, and {} inspections were incomplete",
@@ -143,7 +147,77 @@ pub(crate) fn handle_sync_command(
         record_direct_failure(paths, error);
     }
     let report = result.map_err(CliError::operation)?;
-    print_sync_report(cli.output, cli.verbosity(), &report)
+    print_sync_report(cli.output, cli.verbosity(), &report)?;
+    if status {
+        print_direct_open_problems(cli.output, paths);
+    }
+    Ok(())
+}
+
+/// Lists the open problems the daemon keeps for `wikis`, read from its
+/// state directory so it works with the daemon stopped. Human output only;
+/// the JSON report stays the sync report.
+fn print_registered_open_problems(output: OutputFormat, report: &RegisteredSyncReport) {
+    let wikis = report
+        .items
+        .iter()
+        .map(|item| item.wiki_id.to_string())
+        .collect();
+    print_open_problems(output, &wikis);
+}
+
+fn print_direct_open_problems(output: OutputFormat, paths: &VaultPaths) {
+    if let Ok(Some(registration)) = crate::registered_directory_for_path(paths.vault_root()) {
+        print_open_problems(
+            output,
+            &std::iter::once(registration.id.to_string()).collect(),
+        );
+    }
+}
+
+fn print_open_problems(output: OutputFormat, wikis: &std::collections::BTreeSet<String>) {
+    if output == OutputFormat::Json {
+        return;
+    }
+    let Some(state_root) = vulcan_core::vulcan_user_state_dir() else {
+        return;
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        });
+    let problems = match vulcan_daemon::problems::open_problems(&state_root, Some(wikis), now) {
+        Ok(problems) => problems,
+        Err(error) => {
+            eprintln!("warning: could not read the daemon's sync problems: {error}");
+            return;
+        }
+    };
+    if problems.is_empty() {
+        return;
+    }
+    println!();
+    println!("Open problems:");
+    for problem in problems {
+        let class = match problem.class {
+            vulcan_daemon::problems::ProblemClass::NeedsYou => "needs you",
+            vulcan_daemon::problems::ProblemClass::Persisting => "fixes itself",
+            vulcan_daemon::problems::ProblemClass::Quiet => "quiet",
+        };
+        println!(
+            "  {}: {} ({class}, opened {}, {})",
+            problem.wiki_id,
+            problem.what,
+            crate::commands::daemon::format_age(problem.opened_unix_ms),
+            if problem.notified {
+                "notified"
+            } else {
+                "not notified yet"
+            },
+        );
+        println!("    {}", problem.fix);
+    }
 }
 
 /// One wiki's line in a `sync refresh` report.
