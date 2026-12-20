@@ -31,7 +31,13 @@ pub(crate) fn title(alert: &SyncAlert) -> Option<String> {
     let cause = Cause::parse(cause)?;
     let what = what(&cause, alert);
     let lasted = notice.duration_seconds.map(duration);
-    let headline = if alert.event == crate::alerts::SYNC_RECOVERED {
+    let headline = if alert.event == crate::alerts::SYNC_RECOVERED && !stops_sync(&cause) {
+        // Sync never stopped for these; only the one part was wrong.
+        lasted.map_or_else(
+            || format!("{what}, resolved"),
+            |lasted| format!("{what}, resolved (after {lasted})"),
+        )
+    } else if alert.event == crate::alerts::SYNC_RECOVERED {
         lasted.map_or_else(
             || "syncing again".to_string(),
             |lasted| format!("syncing again (after {lasted})"),
@@ -45,6 +51,15 @@ pub(crate) fn title(alert: &SyncAlert) -> Option<String> {
         what
     };
     Some(format!("{} on {machine}: {headline}", wikis(alert)))
+}
+
+/// Whether a problem of `cause` holds sync up, so that its end is sync
+/// going again; a mirror or a shared identity leaves sync running.
+fn stops_sync(cause: &Cause) -> bool {
+    !matches!(
+        cause,
+        Cause::Mirror(_) | Cause::MirrorConfig(_) | Cause::SharedIdentity
+    )
 }
 
 /// The body of a problem notice, or `None` for a notice without the
@@ -239,7 +254,7 @@ fn lines(cause: &Cause, alert: &SyncAlert) -> Vec<String> {
                 alert
                     .detail
                     .as_deref()
-                    .map(|detail| detail.trim().trim_end_matches('.'))
+                    .map(|detail| legacy_pause_words(detail.trim().trim_end_matches('.')))
                     .filter(|detail| !detail.is_empty())
                     .map_or_else(String::new, |detail| format!(": {detail}"))
             ),
@@ -296,6 +311,25 @@ fn lines(cause: &Cause, alert: &SyncAlert) -> Vec<String> {
                 .to_string(),
             format!("See its error with `vulcan sync run {wiki}`."),
         ],
+    }
+}
+
+/// The words for a pause detail an older daemon retained, which may be the
+/// bare Debug name of its reason (`HeadMoved`); an unknown name says
+/// nothing.
+fn legacy_pause_words(detail: &str) -> &str {
+    match detail {
+        "HeadMoved" => "the branch moved while sync ran",
+        "OperationInProgress" => "a Git operation is in progress",
+        "BranchPaused" => "the branch needs you",
+        name if !name.contains(' ')
+            && name.chars().next().is_some_and(char::is_uppercase)
+            && name.chars().skip(1).any(char::is_uppercase)
+            && name.chars().all(char::is_alphanumeric) =>
+        {
+            ""
+        }
+        words => words,
     }
 }
 
@@ -652,6 +686,45 @@ mod tests {
             title(&reminder).expect("title"),
             "grimoire on enterprise: branch needs you, still stuck (3 days)"
         );
+    }
+
+    #[test]
+    fn a_problem_that_never_stopped_sync_is_resolved_not_syncing_again() {
+        for (cause, what) in [
+            ("mirror-config:crucible", "mirror `crucible` is not set up"),
+            ("mirror:backup", "mirror `backup` is falling behind"),
+            ("shared-identity", "two checkouts share a device identity"),
+        ] {
+            let mut fixed = notice(cause, true, None);
+            fixed.event = crate::alerts::SYNC_RECOVERED.to_string();
+            fixed.notice.duration_seconds = Some(2 * 3600);
+            assert_eq!(
+                title(&fixed).expect("title"),
+                format!("grimoire on enterprise: {what}, resolved (after 2 h)")
+            );
+        }
+    }
+
+    #[test]
+    fn a_legacy_pause_never_shows_a_debug_name() {
+        for (detail, words) in [
+            (
+                "HeadMoved",
+                "Sync stopped: the branch moved while sync ran.",
+            ),
+            (
+                "OperationInProgress",
+                "Sync stopped: a Git operation is in progress.",
+            ),
+            ("SomethingNew", "Sync stopped."),
+            ("the tree is locked", "Sync stopped: the tree is locked."),
+        ] {
+            let mut reminder = notice("paused", true, Some(detail));
+            reminder.event = crate::alerts::SYNC_REMINDER.to_string();
+            reminder.notice.reminder = Some(1);
+            let body = body_of(&reminder);
+            assert_eq!(body.lines().next(), Some(words), "{body}");
+        }
     }
 
     #[test]
