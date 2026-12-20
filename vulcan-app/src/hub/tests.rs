@@ -1243,6 +1243,32 @@ fn a_rebind_after_the_revocation_starts_at_the_tail() {
 }
 
 #[test]
+fn a_used_grant_rebound_onto_a_revoked_one_keeps_its_unread_posts() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let other = writer("01OTHER", "other");
+    hub.note_grant_name("01OLD", "gandalf-agent", now())
+        .unwrap();
+    hub.note_grant_revoked("01OLD", now()).unwrap();
+    // The new connection has used the hub already: it read one post and
+    // has another waiting.
+    let new = writer("01NEW", "gandalf-reconnect");
+    hub.note_grant_name("01NEW", "gandalf-reconnect", now())
+        .unwrap();
+    hub.post(&other, &post("grant:gandalf-reconnect", "Read"), now())
+        .unwrap();
+    let page = hub.inbox(&new, None, 50, now()).unwrap();
+    hub.inbox(&new, Some(page.next_position), 50, now())
+        .unwrap();
+    hub.post(&other, &post("grant:gandalf-reconnect", "Waiting"), now())
+        .unwrap();
+    assert_eq!(hub.unread(&new, now()).unwrap(), 1);
+    hub.bind_principal("01NEW", "01OLD", "cli@box", now())
+        .unwrap();
+    assert_eq!(hub.unread(&new, now()).unwrap(), 1);
+}
+
+#[test]
 fn bodies_titles_and_targets_are_validated() {
     let fixture = fixture(config());
     let hub = &fixture.hub;

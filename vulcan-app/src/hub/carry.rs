@@ -17,8 +17,9 @@ use super::HubError;
 /// The records that move grant `from`'s reading state to grant `to`:
 /// thread read marks first (a carried `position.set` would drop marks at
 /// or below it), then positions, then subscriptions and webhooks. When
-/// `from` is revoked here already, which dropped its positions, `to`
-/// starts at `tail` instead of re-reading the whole stream.
+/// `from` is revoked here already, which dropped its positions, a `to`
+/// with no position of its own starts at `tail` instead of re-reading the
+/// whole stream.
 pub(super) fn carry_over(
     connection: &Connection,
     from: &str,
@@ -72,7 +73,16 @@ pub(super) fn carry_over(
             |row| row.get(0),
         )
         .map_err(sql)?;
-    if positions.is_empty() && revoked {
+    // Only a fresh grant starts at the tail: one that has read already
+    // keeps its own position, and with it its unread posts.
+    let has_own: bool = connection
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM positions WHERE reader = ?1)",
+            [format!("grant:{to}")],
+            |row| row.get(0),
+        )
+        .map_err(sql)?;
+    if positions.is_empty() && revoked && !has_own {
         records.push(HubRecord::new(
             TYPE_POSITION_SET,
             None,
