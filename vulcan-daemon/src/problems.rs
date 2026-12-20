@@ -1158,10 +1158,20 @@ fn resolves(
         return true;
     }
     match cause {
-        Cause::BranchPaused => lane.is_some_and(|lane| lane.action != GitBranchSyncAction::Paused),
-        Cause::BranchDeferred => {
-            lane.is_some_and(|lane| lane.action != GitBranchSyncAction::Deferred)
-        }
+        // Only a lane that did its work (or found nothing to pull) ends a
+        // pause or a deferral: a failed lane says nothing, and a paused one
+        // does not fix a deferral, nor a deferred one a pause.
+        Cause::BranchPaused | Cause::BranchDeferred => lane.is_some_and(|lane| {
+            matches!(
+                lane.action,
+                GitBranchSyncAction::UpToDate
+                    | GitBranchSyncAction::FastForwarded
+                    | GitBranchSyncAction::Merged
+                    | GitBranchSyncAction::Rebased
+                    | GitBranchSyncAction::Adopted
+                    | GitBranchSyncAction::Skipped
+            )
+        }),
         Cause::MirrorConfig(name) => mirrors.is_some_and(|check| {
             !check
                 .issues
@@ -2189,5 +2199,81 @@ mod tests {
         assert_eq!(kinds, [NoticeKind::Fixed, NoticeKind::Opened]);
         assert_ne!(both[0].id(), both[1].id());
         assert_eq!(both[0].alert.job_id, both[1].alert.job_id);
+    }
+
+    #[test]
+    fn only_a_lane_that_did_its_work_ends_a_branch_pause_or_deferral() {
+        let open = |tracker: &mut ProblemTracker, action| {
+            let notices = tracker.observe_job(&succeeded("1"), Some(&lane(action)), false, None, 0);
+            for notice in &notices {
+                tracker.commit(notice, 0);
+            }
+            assert!(tracker
+                .problems()
+                .iter()
+                .any(|problem| problem.cause == "branch-paused"
+                    || problem.cause == "branch-deferred"));
+        };
+        let causes = |tracker: &ProblemTracker| {
+            tracker
+                .problems()
+                .iter()
+                .map(|problem| problem.cause.clone())
+                .collect::<Vec<_>>()
+        };
+
+        let mut tracker = fresh();
+        open(&mut tracker, GitBranchSyncAction::Paused);
+        let failed_lane = tracker.observe_job(
+            &failed("2", SyncErrorCategory::Repository, true),
+            Some(&lane(GitBranchSyncAction::Failed)),
+            false,
+            None,
+            MIN,
+        );
+        assert!(failed_lane.is_empty(), "{failed_lane:?}");
+        let deferred = tracker.observe_job(
+            &succeeded("3"),
+            Some(&lane(GitBranchSyncAction::Deferred)),
+            false,
+            None,
+            2 * MIN,
+        );
+        assert!(
+            deferred
+                .iter()
+                .all(|notice| notice.kind != NoticeKind::Fixed),
+            "a deferred lane does not fix a pause: {deferred:?}"
+        );
+        assert!(causes(&tracker).contains(&"branch-paused".to_string()));
+        let fixed = tracker.observe_job(
+            &succeeded("4"),
+            Some(&lane(GitBranchSyncAction::Rebased)),
+            false,
+            None,
+            3 * MIN,
+        );
+        assert_eq!(fixed.len(), 1);
+        assert_eq!(fixed[0].kind, NoticeKind::Fixed);
+        assert!(causes(&tracker).is_empty(), "{:?}", causes(&tracker));
+
+        let mut deferral = fresh();
+        open(&mut deferral, GitBranchSyncAction::Deferred);
+        deferral.observe_job(
+            &succeeded("2"),
+            Some(&lane(GitBranchSyncAction::Paused)),
+            false,
+            None,
+            MIN,
+        );
+        assert!(causes(&deferral).contains(&"branch-deferred".to_string()));
+        deferral.observe_job(
+            &succeeded("3"),
+            Some(&lane(GitBranchSyncAction::Skipped)),
+            false,
+            None,
+            2 * MIN,
+        );
+        assert!(causes(&deferral).is_empty(), "{:?}", causes(&deferral));
     }
 }
