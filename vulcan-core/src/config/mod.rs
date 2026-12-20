@@ -4299,6 +4299,15 @@ fn apply_partial_hub_config(hub: &mut HubConfig, overrides: PartialHubConfig) {
         if let Some(value) = limits.urgent_per_hour {
             hub.limits.urgent_per_hour = value;
         }
+        if let Some(value) = limits.open_asks {
+            hub.limits.open_asks = value;
+        }
+        if let Some(value) = limits.pending_timers {
+            hub.limits.pending_timers = value;
+        }
+        if let Some(value) = limits.min_timer_delay_minutes {
+            hub.limits.min_timer_delay_minutes = value;
+        }
     }
     if let Some(store) = overrides.store {
         if let Some(backend) = store.backend {

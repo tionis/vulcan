@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use vulcan_core::{
-    HubAccess, HubConfig, HubGrant, HubHumanConfig, HubNameScopeConfig, HubPermissionConfig,
-    HubPermissionRules, HubTopicConfig,
+    HubAccess, HubConfig, HubGrant, HubHumanConfig, HubLimitsConfig, HubNameScopeConfig,
+    HubPermissionConfig, HubPermissionRules, HubTopicConfig,
 };
 
 use super::*;
@@ -2585,7 +2585,7 @@ fn timers_wait_long_enough_and_are_few_so_they_cannot_loop() {
     assert_eq!(wakes, 30);
     assert!(clock.duration_since(now()) >= jiff::SignedDuration::from_mins(150));
     // A burst of timers stops at the cap.
-    for _ in 0..MAX_PENDING_TIMERS {
+    for _ in 0..HubLimitsConfig::default().pending_timers {
         hub.post(&agent, &timer("1h"), clock).unwrap();
     }
     let capped = hub.post(&agent, &timer("1h"), clock).unwrap_err();
@@ -2594,6 +2594,31 @@ fn timers_wait_long_enough_and_are_few_so_they_cannot_loop() {
     let mut other = post("topic:coordination", "Later.");
     other.not_before = Some("1m".to_string());
     hub.post(&agent, &other, clock).unwrap();
+}
+
+#[test]
+fn the_timer_delay_and_count_are_settings() {
+    let mut config = config();
+    config.limits.posts_per_hour = 1000;
+    config.limits.min_timer_delay_minutes = 1;
+    config.limits.pending_timers = 2;
+    let fixture = fixture(config);
+    let hub = &fixture.hub;
+    let agent = writer("01LOOP", "looper");
+    let timer = |delay: &str| {
+        let mut request = post("grant:looper", "Wake me.");
+        request.not_before = Some(delay.to_string());
+        request
+    };
+    let refused = hub.post(&agent, &timer("30s"), now()).unwrap_err();
+    assert!(
+        refused.to_string().ends_with("at least 1 minute"),
+        "{refused}"
+    );
+    hub.post(&agent, &timer("2m"), now()).unwrap();
+    hub.post(&agent, &timer("3m"), now()).unwrap();
+    let capped = hub.post(&agent, &timer("4m"), now()).unwrap_err();
+    assert!(capped.to_string().contains("2 timers waiting"), "{capped}");
 }
 
 #[test]

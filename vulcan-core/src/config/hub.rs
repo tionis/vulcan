@@ -281,6 +281,32 @@ pub struct HubLimitsConfig {
     /// `urgent` posts per grant and hour, for grants allowed to send them.
     #[serde(default = "default_urgent_per_hour")]
     pub urgent_per_hour: u32,
+    /// Asks one asker may have open (not settled) with one addressee.
+    #[serde(default = "default_open_asks")]
+    pub open_asks: u32,
+    /// Timers (delayed posts to oneself) one grant may have waiting.
+    #[serde(default = "default_pending_timers")]
+    pub pending_timers: u32,
+    /// The shortest delay of a timer, in minutes.
+    #[serde(default = "default_min_timer_delay_minutes")]
+    pub min_timer_delay_minutes: u32,
+}
+
+/// The largest `open_asks` and `pending_timers`.
+pub const HUB_LIMIT_COUNT_MAX: u32 = 100;
+/// The longest `min_timer_delay_minutes`: a day.
+pub const HUB_TIMER_DELAY_MAX_MINUTES: u32 = 24 * 60;
+
+const fn default_open_asks() -> u32 {
+    5
+}
+
+const fn default_pending_timers() -> u32 {
+    5
+}
+
+const fn default_min_timer_delay_minutes() -> u32 {
+    5
 }
 
 const fn default_urgent_per_hour() -> u32 {
@@ -299,6 +325,28 @@ const fn default_agent_only_streak() -> u32 {
     8
 }
 
+impl HubLimitsConfig {
+    /// Limits out of their bounds, as messages naming the key.
+    #[must_use]
+    pub fn problems(&self) -> Vec<String> {
+        [
+            ("open_asks", self.open_asks, HUB_LIMIT_COUNT_MAX),
+            ("pending_timers", self.pending_timers, HUB_LIMIT_COUNT_MAX),
+            (
+                "min_timer_delay_minutes",
+                self.min_timer_delay_minutes,
+                HUB_TIMER_DELAY_MAX_MINUTES,
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, value, max)| !(1..=*max).contains(value))
+        .map(|(key, value, max)| {
+            format!("hub.limits.{key} must be between 1 and {max}, not {value}")
+        })
+        .collect()
+    }
+}
+
 impl Default for HubLimitsConfig {
     fn default() -> Self {
         Self {
@@ -306,6 +354,9 @@ impl Default for HubLimitsConfig {
             human_posts_per_hour: default_human_posts_per_hour(),
             agent_only_streak: default_agent_only_streak(),
             urgent_per_hour: default_urgent_per_hour(),
+            open_asks: default_open_asks(),
+            pending_timers: default_pending_timers(),
+            min_timer_delay_minutes: default_min_timer_delay_minutes(),
         }
     }
 }
@@ -425,6 +476,7 @@ impl HubConfig {
                 ));
             }
         }
+        problems.extend(self.limits.problems());
         if self.reminders.field.trim().is_empty() {
             problems.push("hub.reminders.field must not be empty".to_string());
         }
@@ -736,6 +788,40 @@ mod tests {
         assert!(problems.iter().any(|p| p.contains("`eric` must be")));
         assert!(problems.iter().any(|p| p.contains("hub.store.url")));
         assert!(!problems.iter().any(|p| p.contains("grant:claude.ai")));
+    }
+
+    #[test]
+    fn limits_default_to_the_old_caps_and_are_bounded() {
+        let limits = HubLimitsConfig::default();
+        assert_eq!(
+            (
+                limits.open_asks,
+                limits.pending_timers,
+                limits.min_timer_delay_minutes
+            ),
+            (5, 5, 5)
+        );
+        let parsed: HubLimitsConfig =
+            toml::from_str("open_asks = 20\npending_timers = 10\nmin_timer_delay_minutes = 2")
+                .unwrap();
+        assert_eq!(parsed.open_asks, 20);
+        assert_eq!(parsed.posts_per_hour, 120);
+        let mut config = HubConfig {
+            limits: parsed,
+            ..HubConfig::default()
+        };
+        assert!(config.problems().is_empty());
+        config.limits.open_asks = 0;
+        config.limits.pending_timers = 101;
+        config.limits.min_timer_delay_minutes = 24 * 60 + 1;
+        let problems = config.problems();
+        assert!(problems.iter().any(|p| p.contains("hub.limits.open_asks")));
+        assert!(problems
+            .iter()
+            .any(|p| p.contains("hub.limits.pending_timers")));
+        assert!(problems
+            .iter()
+            .any(|p| p.contains("hub.limits.min_timer_delay_minutes")));
     }
 
     #[test]

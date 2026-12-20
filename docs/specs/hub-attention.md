@@ -183,8 +183,8 @@ pending ──answer──▶ answered ──retract (≤ 5 s)──▶ (prior s
     `notify` carry over.
 11. **Limits:** agents need the `asks` capability (granted by every built-in profile that has
     `hub` write today, so existing grants keep working); `permission` needs `ask_permission` (only
-    `unrestricted` and profiles that add it). At most 5 non-settled asks per asker per addressee;
-    more are refused with the count. Today's per-grant hourly caps apply to delivery.
+    `unrestricted` and profiles that add it). At most `[hub.limits] open_asks` (5 by default, 1
+    to 100) non-settled asks per asker per addressee; more are refused with the count. Today's per-grant hourly caps apply to delivery.
 
 ### 4.2 Permission asks
 

@@ -395,6 +395,31 @@ fn capabilities_and_the_cap_bound_asking() {
 }
 
 #[test]
+fn the_open_ask_cap_is_a_setting() {
+    let mut config = config();
+    config.limits.open_asks = 7;
+    let fixture = fixture(config);
+    let hub = &fixture.hub;
+    let agent = asker("01AGENT");
+    for index in 0..7 {
+        hub.ask(
+            &agent,
+            &ask_request("human:eric", AskType::Ack, &format!("Note {index}")),
+            now(),
+        )
+        .unwrap();
+    }
+    match hub.ask(
+        &agent,
+        &ask_request("human:eric", AskType::Ack, "Note 8"),
+        now(),
+    ) {
+        Err(HubError::RateLimited { message, .. }) => assert!(message.contains("at most 7")),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn ask_shapes_are_checked() {
     let fixture = fixture(config());
     let hub = &fixture.hub;

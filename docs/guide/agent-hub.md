@@ -101,7 +101,8 @@ hub = { access = "post", topics = "all", address = ["owner"] }
   as `Yes`, `Allow` or `Deny` are refused, so name the option instead (`Ship today`, `Wait a
   day`). The `unrestricted` profile has both capabilities; others have neither unless they say
   so.
-- `asks` (default `true`): may make asks (see [Asks](#asks)), at most 5 pending at once.
+- `asks` (default `true`): may make asks (see [Asks](#asks)), at most `[hub.limits] open_asks`
+  (5 by default) pending at once with one addressee.
 - `ask_permission = true`: may ask a person for permission to act. Grant it only to agents whose
   actions need consent; `unrestricted` has it.
 
@@ -507,7 +508,7 @@ follow the grant, not its name, so renaming it loses none.
 
 Limits: a delayed post counts against the rate limits (`posts_per_hour`, `human_posts_per_hour`,
 `urgent_per_hour`) by its delivery time, while it waits as after: it is checked as if sent then,
-and it holds back posts within an hour of that time, either side, but not posts far from it. A timer waits at least 5 minutes, and a grant has at most 5 timers waiting, so timers
+and it holds back posts within an hour of that time, either side, but not posts far from it. A timer waits at least `[hub.limits] min_timer_delay_minutes` (5 by default), and a grant has at most `pending_timers` (5 by default) timers waiting, so timers
 cannot make a wake loop that loop protection (which counts posts per thread) would never see.
 Use a task note with a reminder for what a person should track.
 

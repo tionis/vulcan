@@ -76,10 +76,6 @@ pub const MAX_BODY_BYTES: usize = 64 * 1024;
 pub const MAX_CHOICES: usize = 4;
 /// The longest a choice label may be, in characters.
 pub const MAX_CHOICE_CHARS: usize = 40;
-/// The shortest delay of a timer: a delayed post to oneself.
-pub const MIN_TIMER_DELAY: jiff::SignedDuration = jiff::SignedDuration::from_mins(5);
-/// The most timers a grant may have waiting.
-pub const MAX_PENDING_TIMERS: usize = 5;
 /// The longest thread title, in characters.
 pub const MAX_TITLE_CHARS: usize = 120;
 /// The default and largest page of inbox items or thread posts.
@@ -1044,8 +1040,8 @@ impl Hub {
     /// A delayed post that starts a thread for its own sender is a timer
     /// that wakes the sender; loop protection counts posts per thread and
     /// never sees a chain of them, so timers wait at least
-    /// [`MIN_TIMER_DELAY`] and a grant has at most [`MAX_PENDING_TIMERS`]
-    /// waiting.
+    /// `[hub.limits] min_timer_delay_minutes` and a grant has at most
+    /// `pending_timers` waiting.
     fn check_timer(
         &self,
         caller: &HubCaller,
@@ -1057,12 +1053,14 @@ impl Hub {
         if !self.is_own_address(&connection, caller, to) {
             return Ok(());
         }
-        if due < now.saturating_add(MIN_TIMER_DELAY).unwrap_or(now) {
+        let minutes = self.config.limits.min_timer_delay_minutes;
+        let delay = jiff::SignedDuration::from_mins(i64::from(minutes));
+        if due < now.saturating_add(delay).unwrap_or(now) {
             return Err(HubError::argument(
                 "not_before",
                 format!(
-                    "a delayed post to yourself is a timer and waits at least {} minutes",
-                    MIN_TIMER_DELAY.as_mins()
+                    "a delayed post to yourself is a timer and waits at least {minutes} minute{}",
+                    if minutes == 1 { "" } else { "s" }
                 ),
             ));
         }
@@ -1094,7 +1092,7 @@ impl Hub {
                 timers += 1;
             }
         }
-        if timers >= MAX_PENDING_TIMERS {
+        if timers >= self.config.limits.pending_timers {
             return Err(HubError::argument(
                 "not_before",
                 format!(

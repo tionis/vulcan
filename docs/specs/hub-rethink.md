@@ -289,8 +289,8 @@ Each item follows the state machine of hub-attention §4.1.
 
 - **Needs me counts cards.** A group is 1 in the tab, the header, the tab title and the
   Telegram pinned list. The card says "12 questions".
-- **Caps:** at most 5 open cards (single asks and groups together) per asker per addressee, as
-  in S2; and at most 24 open items, a single ask counting as one item.
+- **Caps:** at most `[hub.limits] open_asks` (5 by default) open cards (single asks and groups
+  together) per asker per addressee, as in S2; and at most 24 open items, a single ask counting as one item.
 
 ### 6.4 Accept recommendations
 

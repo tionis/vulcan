@@ -372,8 +372,9 @@ thread"); anything a person should keep track of belongs in a task note with a r
   key: its grant, its sessions, grants bound to its principal, roles it holds) also reaches the
   sender's own inbox and feed when released. Loop protection counts posts per thread and never
   sees a chain of timers, each starting its own thread, so a delayed post that starts a thread
-  for its own sender needs `not_before` at least 5 minutes ahead, and a grant may have at most 5
-  such timers waiting.
+  for its own sender needs `not_before` at least `[hub.limits] min_timer_delay_minutes` ahead
+  (5 by default, 1 to 1440), and a grant may have at most `pending_timers` such timers waiting
+  (5 by default, 1 to 100).
 - `idempotency_key` covers both states: a repeat before release returns the scheduled post
   (`replayed`), after release the delivered one.
 - **Listing and calling off:** `GET scheduled` (`vulcan hub scheduled`) lists the caller's

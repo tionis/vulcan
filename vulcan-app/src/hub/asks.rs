@@ -41,8 +41,6 @@ pub const ALLOW_VALID_FOR: jiff::SignedDuration = jiff::SignedDuration::from_min
 pub const DEFAULT_DEADLINE: jiff::SignedDuration = jiff::SignedDuration::from_hours(7 * 24);
 /// The latest deadline an ask may have.
 pub const MAX_DEADLINE: jiff::SignedDuration = jiff::SignedDuration::from_hours(30 * 24);
-/// Non-settled asks one asker may have open with one addressee.
-pub const MAX_OPEN_ASKS: u64 = 5;
 /// How long a channel shim may go without polling before its pending asks
 /// are withdrawn: three of its longest polling intervals (60 s).
 pub const CHANNEL_LEASE: jiff::SignedDuration = jiff::SignedDuration::from_secs(180);
@@ -1577,7 +1575,7 @@ impl Hub {
         };
         if caller.human.is_none() {
             let principal = caller_principal(connection, caller)?;
-            Self::check_cap(connection, &to, &principal, now)?;
+            self.check_cap(connection, &to, &principal, now)?;
         }
         Ok(AskSpec {
             to,
@@ -1592,9 +1590,10 @@ impl Hub {
         })
     }
 
-    /// Refuses a sixth non-settled ask from `asker` (a principal) to `to`
-    /// (§4.1 rule 11).
+    /// Refuses a non-settled ask from `asker` (a principal) to `to` past
+    /// `[hub.limits] open_asks` (§4.1 rule 11).
     fn check_cap(
+        &self,
         connection: &Connection,
         to: &str,
         asker: &str,
@@ -1611,10 +1610,11 @@ impl Hub {
                 |row| row.get(0),
             )
             .map_err(sql)?;
-        if open >= MAX_OPEN_ASKS {
+        let most = u64::from(self.config.limits.open_asks);
+        if open >= most {
             return Err(HubError::RateLimited {
                 message: format!(
-                    "{open} asks from this asker to {} are open; at most {MAX_OPEN_ASKS} may wait at once, so withdraw one or wait for answers",
+                    "{open} asks from this asker to {} are open; at most {most} may wait at once, so withdraw one or wait for answers",
                     display_address(connection, to)
                 ),
                 retry_after: String::new(),
@@ -2345,7 +2345,7 @@ impl Hub {
         }
         // The asker's cap carries over to the new addressee (§4.1 rule 10).
         if row.asker.human.is_none() {
-            Self::check_cap(&connection, &new_to, &asker, now)?;
+            self.check_cap(&connection, &new_to, &asker, now)?;
         }
         let mut data = AskTransitionData::new(&row.id, "pending");
         data.by = Some(caller.sender());

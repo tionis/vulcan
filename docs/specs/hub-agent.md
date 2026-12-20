@@ -381,10 +381,10 @@ Accepted: the hub alone cannot cut off one helper on a shared token; only its ru
 ### 7.4 Caps and limits
 
 The sessions of a grant share its caps: posts per hour, posts to people per hour, urgent
-posts, open asks per addressee (`MAX_OPEN_ASKS`, 5) and waiting timers (5). Recommendation 6
-of the audit (coming as code) makes the open-ask and timer caps settings under
-`[hub.limits]`; the per-profile limit on posts to people (§5.5) applies to the grant, so to all
-its helpers together.
+posts, open asks per addressee (`[hub.limits] open_asks`, 5 by default) and waiting timers
+(`pending_timers`, 5 by default, each at least `min_timer_delay_minutes` ahead). A hub whose
+helpers share one token raises them in config; the per-profile limit on posts to people (§5.5)
+applies to the grant, so to all its helpers together.
 
 If shared caps still bite, caps per session follow: open asks and timers counted per
 `(grant, session)`. Labels are self-declared, so such a cap bounds a mistake, not an agent

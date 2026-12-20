@@ -132,7 +132,7 @@ const HUB_TOOLS: &[HubTool] = &[
     HubTool {
         name: "ask",
         title: "Ask in Hub",
-        description: "Ask a person, role or agent something you need answered and wait for the answer in your inbox: `permission` (Allow/Deny one stated action, to a person; give `scope.action`), `decision` (2–4 choices), `question` (a text answer), `review` (Approve/Changes requested) or `ack` (Seen). Starts a direct thread to `to` unless `thread` is given. A permission Allow is valid for 15 minutes: record `ask_outcome` once you acted. At most 5 of your asks may wait per addressee.",
+        description: "Ask a person, role or agent something you need answered and wait for the answer in your inbox: `permission` (Allow/Deny one stated action, to a person; give `scope.action`), `decision` (2–4 choices), `question` (a text answer), `review` (Approve/Changes requested) or `ack` (Seen). Starts a direct thread to `to` unless `thread` is given. A permission Allow is valid for 15 minutes: record `ask_outcome` once you acted. At most 5 of your asks may wait per addressee, unless the hub sets another `open_asks`.",
         access: HubAccess::Post,
         annotations: McpToolAnnotations {
             read_only_hint: false,
