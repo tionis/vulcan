@@ -1,0 +1,1906 @@
+{
+  "group": "space",
+  "spec": "6.1, 6.2, 6.5, 6.6, 6.7, 7.1 (step 5); algorithms A.6.1–A.6.3",
+  "description": "Nested frames and embeddings (bbox, point with and without rotation, anchored, identity, none, cycles), conversion between frames, measured distance across frames, and path costs over connections, complete network frames, measured legs and junction transfers. `units` stands for the pack's unit registry.",
+  "tolerance": {
+    "relative": 1e-12,
+    "absolute": 1e-9,
+    "applies_to": "numbers that depend on sin, cos or atan2: sphere distances, rotated or anchored point embeddings, conversions into a sphere, and path costs built from them"
+  },
+  "timelines": {
+    "welt": {
+      "unit": "a",
+      "default_precision": "a",
+      "present": 1000,
+      "approx_margin": 5
+    }
+  },
+  "calendars": {},
+  "units": {
+    "m": {
+      "dimension": "length",
+      "factor": 1
+    },
+    "km": {
+      "dimension": "length",
+      "factor": 1000
+    },
+    "s": {
+      "dimension": "time",
+      "factor": 1
+    },
+    "h": {
+      "dimension": "time",
+      "factor": 3600
+    },
+    "d": {
+      "dimension": "time",
+      "factor": 86400
+    },
+    "a": {
+      "dimension": "time",
+      "factor": 31557600
+    },
+    "night": {
+      "dimension": "night",
+      "factor": 1
+    }
+  },
+  "frames": {
+    "Erde": {
+      "frame_kind": "sphere",
+      "radius": 6371,
+      "unit": "km"
+    },
+    "Kontinent": {
+      "frame_kind": "plane",
+      "unit": "km",
+      "x_min": 0,
+      "x_max": 2000,
+      "y_min": 0,
+      "y_max": 1000,
+      "travel_rate": 30,
+      "travel_rate_unit": "d",
+      "embedding": {
+        "in": "[[Erde]]",
+        "transform": "bbox",
+        "x_min": -10,
+        "x_max": 30,
+        "y_min": 35,
+        "y_max": 60
+      }
+    },
+    "Kontinentkarte": {
+      "frame": "[[Kontinent]]"
+    },
+    "Stadtplan": {
+      "frame_kind": "plane",
+      "unit": "m",
+      "x_min": 0,
+      "x_max": 1000,
+      "y_min": 0,
+      "y_max": 1000,
+      "travel_rate": 5000,
+      "travel_rate_unit": "h",
+      "embedding": {
+        "in": "[[Kontinent]]",
+        "transform": "bbox",
+        "x_min": 100,
+        "x_max": 101,
+        "y_min": 200,
+        "y_max": 201
+      }
+    },
+    "Deck": {
+      "frame_kind": "plane",
+      "unit": "m",
+      "x_min": 0,
+      "x_max": 50,
+      "y_min": 0,
+      "y_max": 20,
+      "embedding": {
+        "in": "[[Kontinent]]",
+        "transform": "point",
+        "anchor": "[[Schiff]]",
+        "scale": 0.001
+      }
+    },
+    "Turmplan": {
+      "frame_kind": "plane",
+      "unit": "m",
+      "x_min": -50,
+      "x_max": 50,
+      "y_min": -50,
+      "y_max": 50,
+      "embedding": {
+        "in": "[[Kontinent]]",
+        "transform": "point",
+        "x": 500,
+        "y": 500,
+        "scale": 0.01,
+        "rotation": 90
+      }
+    },
+    "Nebelkarte": {
+      "frame_kind": "plane",
+      "unit": "km",
+      "x_min": 0,
+      "x_max": 2000,
+      "y_min": 0,
+      "y_max": 1000,
+      "embedding": {
+        "in": "[[Kontinent]]",
+        "transform": "identity"
+      }
+    },
+    "Skizze": {
+      "frame_kind": "plane",
+      "unit": "km",
+      "to_scale": false,
+      "x_min": 0,
+      "x_max": 100,
+      "y_min": 0,
+      "y_max": 100,
+      "y_axis": "up",
+      "embedding": {
+        "in": "[[Kontinent]]",
+        "transform": "bbox",
+        "x_min": 1500,
+        "x_max": 1700,
+        "y_min": 700,
+        "y_max": 900
+      }
+    },
+    "Schattenreich": {
+      "frame_kind": "plane",
+      "unit": "km",
+      "x_min": 0,
+      "x_max": 100,
+      "y_min": 0,
+      "y_max": 100,
+      "embedding": {
+        "in": "[[Kontinent]]",
+        "transform": "none"
+      }
+    },
+    "Sternennetz": {
+      "frame_kind": "graph",
+      "complete": true,
+      "edge_cost": 2,
+      "edge_cost_unit": "d",
+      "category": "lane",
+      "members": [
+        "[[Hafen]]"
+      ]
+    },
+    "Kreis A": {
+      "frame_kind": "plane",
+      "x_min": 0,
+      "x_max": 10,
+      "y_min": 0,
+      "y_max": 10,
+      "embedding": {
+        "in": "[[Kreis B]]",
+        "transform": "identity"
+      }
+    },
+    "Kreis B": {
+      "frame_kind": "plane",
+      "x_min": 0,
+      "x_max": 10,
+      "y_min": 0,
+      "y_max": 10,
+      "embedding": {
+        "in": "[[Kreis A]]",
+        "transform": "identity"
+      }
+    }
+  },
+  "entities": {
+    "Hafen": {
+      "type": "location",
+      "placements": [
+        {
+          "frame": "[[Kontinent]]",
+          "x": 100,
+          "y": 200,
+          "key": "a1"
+        }
+      ],
+      "connections": [
+        {
+          "destination": "[[Ostburg]]",
+          "direction": "forward",
+          "cost": 1,
+          "cost_unit": "d",
+          "from": {
+            "kind": "exact",
+            "t": 900
+          },
+          "recur": {
+            "every": 2,
+            "unit": "a"
+          },
+          "key": "f1"
+        }
+      ]
+    },
+    "Markt": {
+      "type": "location",
+      "placements": [
+        {
+          "frame": "[[Stadtplan]]",
+          "x": 500,
+          "y": 250,
+          "key": "a2"
+        }
+      ]
+    },
+    "Kai": {
+      "type": "location",
+      "placements": [
+        {
+          "frame": "[[Stadtplan]]",
+          "x": 900,
+          "y": 900,
+          "key": "a3"
+        }
+      ]
+    },
+    "Ostburg": {
+      "type": "location",
+      "transfer_cost": 1,
+      "transfer_cost_unit": "d",
+      "placements": [
+        {
+          "frame": "[[Kontinent]]",
+          "x": 1300,
+          "y": 600,
+          "key": "a4"
+        },
+        {
+          "frame": "[[Sternennetz]]",
+          "track": "netz",
+          "key": "a5"
+        }
+      ]
+    },
+    "Ostdorf": {
+      "type": "location",
+      "placements": [
+        {
+          "frame": "[[Kontinent]]",
+          "x": 1310,
+          "y": 600,
+          "key": "a7"
+        }
+      ]
+    },
+    "Fernhafen": {
+      "type": "location",
+      "placements": [
+        {
+          "frame": "[[Sternennetz]]",
+          "key": "a6"
+        }
+      ]
+    },
+    "Schiff": {
+      "type": "location",
+      "placements": [
+        {
+          "frame": "[[Kontinent]]",
+          "x": 400,
+          "y": 300,
+          "to": {
+            "kind": "exact",
+            "t": 990
+          },
+          "key": "s1"
+        },
+        {
+          "frame": "[[Kontinent]]",
+          "x": 600,
+          "y": 300,
+          "from": {
+            "kind": "exact",
+            "t": 990
+          },
+          "key": "s2"
+        }
+      ]
+    },
+    "Kapitänin": {
+      "type": "npc",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 950
+        }
+      },
+      "placements": [
+        {
+          "frame": "[[Deck]]",
+          "x": 30,
+          "y": 40,
+          "key": "k1"
+        }
+      ]
+    },
+    "Ankerplatz": {
+      "type": "location",
+      "placements": [
+        {
+          "frame": "[[Deck]]",
+          "x": 0,
+          "y": 0,
+          "key": "k2"
+        }
+      ]
+    },
+    "Turmzimmer": {
+      "type": "location",
+      "placements": [
+        {
+          "frame": "[[Turmplan]]",
+          "x": 10,
+          "y": 0,
+          "key": "t1"
+        }
+      ]
+    },
+    "Nebelturm": {
+      "type": "location",
+      "placements": [
+        {
+          "frame": "[[Nebelkarte]]",
+          "x": 500,
+          "y": 500,
+          "key": "n1"
+        }
+      ]
+    },
+    "Skizzenhof": {
+      "type": "location",
+      "placements": [
+        {
+          "frame": "[[Skizze]]",
+          "x": 50,
+          "y": 50,
+          "key": "z1"
+        }
+      ]
+    },
+    "Kartenort": {
+      "type": "location",
+      "placements": [
+        {
+          "frame": "[[Kontinentkarte]]",
+          "x": 1000,
+          "y": 500,
+          "key": "c1"
+        }
+      ]
+    },
+    "Südstadt": {
+      "type": "location",
+      "placements": [
+        {
+          "frame": "[[Erde]]",
+          "lat": 41.9,
+          "lon": 12.5,
+          "key": "e1"
+        }
+      ]
+    },
+    "Schattentor": {
+      "type": "location",
+      "placements": [
+        {
+          "frame": "[[Schattenreich]]",
+          "x": 10,
+          "y": 10,
+          "key": "q1"
+        }
+      ]
+    },
+    "Schattenfeste": {
+      "type": "location",
+      "placements": [
+        {
+          "frame": "[[Schattenreich]]",
+          "x": 40,
+          "y": 50,
+          "key": "q2"
+        }
+      ]
+    },
+    "Irgendwo": {
+      "type": "location",
+      "placements": [
+        {
+          "frame": "[[Stadtplan]]",
+          "key": "w1"
+        }
+      ]
+    },
+    "Kreisort": {
+      "type": "location",
+      "placements": [
+        {
+          "frame": "[[Kreis A]]",
+          "x": 1,
+          "y": 1,
+          "key": "r1"
+        }
+      ]
+    },
+    "Ruine": {
+      "type": "location",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 0
+        },
+        "to": {
+          "kind": "exact",
+          "t": 500
+        }
+      },
+      "placements": [
+        {
+          "frame": "[[Kontinent]]",
+          "x": 0,
+          "y": 0,
+          "key": "u1"
+        }
+      ]
+    },
+    "Schattenportal": {
+      "type": "connection",
+      "origin": "[[Kai]]",
+      "destination": "[[Schattenreich]]",
+      "category": "portal",
+      "cost": 1,
+      "cost_unit": "night",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 980
+        },
+        "to": {
+          "kind": "exact",
+          "t": 1005
+        }
+      }
+    },
+    "Wurzelpfad": {
+      "type": "connection",
+      "origin": "[[Ostburg]]",
+      "destination": "[[Schattenfeste]]",
+      "category": "world_tree",
+      "span": {
+        "from": {
+          "kind": "approx",
+          "t": 1000
+        }
+      }
+    },
+    "Geheimgang": {
+      "type": "connection",
+      "origin": "[[Markt]]",
+      "destination": "[[Ostburg]]",
+      "cost": 1,
+      "cost_unit": "h",
+      "stance": "claim",
+      "by": "[[Gerücht]]"
+    }
+  },
+  "cases": [
+    {
+      "name": "where is Markt at {kind:exact,t:1000} in Kontinent",
+      "op": "convert",
+      "timeline": "welt",
+      "entity": "Markt",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "frame": "Kontinent",
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Kontinent",
+            "x": 100.5,
+            "y": 200.25,
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "where is Markt at {kind:exact,t:1000} in Erde",
+      "op": "convert",
+      "timeline": "welt",
+      "entity": "Markt",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "frame": "Erde",
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Erde",
+            "lat": 54.99375,
+            "lon": -7.99,
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "where is Hafen at {kind:exact,t:1000} in Stadtplan",
+      "op": "convert",
+      "timeline": "welt",
+      "entity": "Hafen",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "frame": "Stadtplan",
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Stadtplan",
+            "x": 0,
+            "y": 0,
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "where is Südstadt at {kind:exact,t:1000} in Kontinent",
+      "op": "convert",
+      "timeline": "welt",
+      "entity": "Südstadt",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "frame": "Kontinent",
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Kontinent",
+            "x": 1125,
+            "y": 724.0000000000001,
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "where is Kartenort at {kind:exact,t:1000} in Kontinent",
+      "op": "convert",
+      "timeline": "welt",
+      "entity": "Kartenort",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "frame": "Kontinent",
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Kontinent",
+            "x": 1000,
+            "y": 500,
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "where is Kapitänin at {kind:exact,t:980} in Kontinent",
+      "op": "convert",
+      "timeline": "welt",
+      "entity": "Kapitänin",
+      "at": {
+        "kind": "exact",
+        "t": 980
+      },
+      "frame": "Kontinent",
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Kontinent",
+            "x": 400,
+            "y": 300,
+            "radius": 0.05,
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "where is Kapitänin at {kind:exact,t:995} in Kontinent",
+      "op": "convert",
+      "timeline": "welt",
+      "entity": "Kapitänin",
+      "at": {
+        "kind": "exact",
+        "t": 995
+      },
+      "frame": "Kontinent",
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Kontinent",
+            "x": 600,
+            "y": 300,
+            "radius": 0.05,
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "where is Ankerplatz at {kind:exact,t:995} in Kontinent",
+      "op": "convert",
+      "timeline": "welt",
+      "entity": "Ankerplatz",
+      "at": {
+        "kind": "exact",
+        "t": 995
+      },
+      "frame": "Kontinent",
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Kontinent",
+            "x": 600,
+            "y": 300,
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "where is Kapitänin at {kind:exact,t:995} in Erde",
+      "op": "convert",
+      "timeline": "welt",
+      "entity": "Kapitänin",
+      "at": {
+        "kind": "exact",
+        "t": 995
+      },
+      "frame": "Erde",
+      "expect": {
+        "main": {
+          "status": "unsupported",
+          "what": "disc on a sphere"
+        }
+      }
+    },
+    {
+      "name": "where is Hafen at {kind:exact,t:995} in Deck",
+      "op": "convert",
+      "timeline": "welt",
+      "entity": "Hafen",
+      "at": {
+        "kind": "exact",
+        "t": 995
+      },
+      "frame": "Deck",
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Deck",
+            "x": 0,
+            "y": 0,
+            "radius": 509901.95135927846,
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "where is Turmzimmer at {kind:exact,t:1000} in Kontinent",
+      "op": "convert",
+      "timeline": "welt",
+      "entity": "Turmzimmer",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "frame": "Kontinent",
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Kontinent",
+            "x": 500,
+            "y": 500.1,
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "where is Turmzimmer at {kind:exact,t:1000} in Erde",
+      "op": "convert",
+      "timeline": "welt",
+      "entity": "Turmzimmer",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "frame": "Erde",
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Erde",
+            "lat": 47.4975,
+            "lon": 0,
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "where is Hafen at {kind:exact,t:1000} in Turmplan",
+      "op": "convert",
+      "timeline": "welt",
+      "entity": "Hafen",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "frame": "Turmplan",
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Turmplan",
+            "x": -30000,
+            "y": 40000,
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "where is Nebelturm at {kind:exact,t:1000} in Kontinent",
+      "op": "convert",
+      "timeline": "welt",
+      "entity": "Nebelturm",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "frame": "Kontinent",
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Kontinent",
+            "x": 500,
+            "y": 500,
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "where is Skizzenhof at {kind:exact,t:1000} in Kontinent",
+      "op": "convert",
+      "timeline": "welt",
+      "entity": "Skizzenhof",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "frame": "Kontinent",
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Kontinent",
+            "x": 1600,
+            "y": 800,
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "where is Schattentor at {kind:exact,t:1000} in Kontinent",
+      "op": "convert",
+      "timeline": "welt",
+      "entity": "Schattentor",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "frame": "Kontinent",
+      "expect": {
+        "main": {
+          "status": "not_applicable",
+          "reason": "no common frame"
+        }
+      }
+    },
+    {
+      "name": "where is Irgendwo at {kind:exact,t:1000} in Kontinent",
+      "op": "convert",
+      "timeline": "welt",
+      "entity": "Irgendwo",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "frame": "Kontinent",
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Kontinent",
+            "somewhere_in": "Stadtplan",
+            "within": []
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "where is Irgendwo at {kind:exact,t:1000} in Turmplan",
+      "op": "convert",
+      "timeline": "welt",
+      "entity": "Irgendwo",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "frame": "Turmplan",
+      "expect": {
+        "main": {
+          "status": "unknown",
+          "why": "missing"
+        }
+      }
+    },
+    {
+      "name": "where is Kreisort at {kind:exact,t:1000} in Kontinent",
+      "op": "convert",
+      "timeline": "welt",
+      "entity": "Kreisort",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "frame": "Kontinent",
+      "expect": {
+        "main": {
+          "status": "unknown",
+          "why": "missing"
+        }
+      }
+    },
+    {
+      "name": "where is Kapitänin at {kind:exact,t:900} in Kontinent",
+      "op": "convert",
+      "timeline": "welt",
+      "entity": "Kapitänin",
+      "at": {
+        "kind": "exact",
+        "t": 900
+      },
+      "frame": "Kontinent",
+      "expect": {
+        "main": {
+          "status": "not_existing"
+        }
+      }
+    },
+    {
+      "name": "distance Markt – Kai at {kind:exact,t:1000}",
+      "op": "measure",
+      "timeline": "welt",
+      "a": "Markt",
+      "b": "Kai",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "distance": 763.2168761236874,
+          "unit": "m",
+          "frame": "Stadtplan"
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "distance Markt – Ostburg at {kind:exact,t:1000}",
+      "op": "measure",
+      "timeline": "welt",
+      "a": "Markt",
+      "b": "Ostburg",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "distance": 1264.3576679484331,
+          "unit": "km",
+          "frame": "Kontinent"
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "distance Markt – Südstadt at {kind:exact,t:1000}",
+      "op": "measure",
+      "timeline": "welt",
+      "a": "Markt",
+      "b": "Südstadt",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "distance": 2083.7836470318957,
+          "unit": "km",
+          "frame": "Erde"
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "distance Hafen – Kapitänin at {kind:exact,t:995}",
+      "op": "measure",
+      "timeline": "welt",
+      "a": "Hafen",
+      "b": "Kapitänin",
+      "at": {
+        "kind": "exact",
+        "t": 995
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "distance": 509.9019513592785,
+          "min": 509.8519513592785,
+          "max": 509.9519513592785,
+          "unit": "km",
+          "frame": "Kontinent"
+        },
+        "approximate": true
+      }
+    },
+    {
+      "name": "distance Turmzimmer – Hafen at {kind:exact,t:1000}",
+      "op": "measure",
+      "timeline": "welt",
+      "a": "Turmzimmer",
+      "b": "Hafen",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "distance": 500.06000639923207,
+          "unit": "km",
+          "frame": "Kontinent"
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "distance Skizzenhof – Ostburg at {kind:exact,t:1000}",
+      "op": "measure",
+      "timeline": "welt",
+      "a": "Skizzenhof",
+      "b": "Ostburg",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "distance": 360.5551275463989,
+          "unit": "km",
+          "frame": "Kontinent"
+        },
+        "approximate": false,
+        "indicative": true
+      }
+    },
+    {
+      "name": "distance Schattentor – Hafen at {kind:exact,t:1000}",
+      "op": "measure",
+      "timeline": "welt",
+      "a": "Schattentor",
+      "b": "Hafen",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "expect": {
+        "status": "not_applicable",
+        "reason": "no common frame"
+      }
+    },
+    {
+      "name": "distance Hafen – Fernhafen at {kind:exact,t:1000}",
+      "op": "measure",
+      "timeline": "welt",
+      "a": "Hafen",
+      "b": "Fernhafen",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "expect": {
+        "status": "not_applicable",
+        "reason": "no common frame"
+      }
+    },
+    {
+      "name": "distance Irgendwo – Hafen at {kind:exact,t:1000}",
+      "op": "measure",
+      "timeline": "welt",
+      "a": "Irgendwo",
+      "b": "Hafen",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "missing"
+      }
+    },
+    {
+      "name": "path Markt → Kai at {kind:exact,t:1000}",
+      "op": "path",
+      "timeline": "welt",
+      "a": "Markt",
+      "b": "Kai",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "params": {},
+      "expect": {
+        "status": "value",
+        "value": {
+          "paths": [
+            {
+              "cost": {
+                "time": 549.5161508090549
+              },
+              "legs": [
+                {
+                  "from": "Markt",
+                  "to": "Kai",
+                  "via": "Stadtplan"
+                }
+              ]
+            }
+          ]
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "path Hafen → Ostburg at {kind:exact,t:1000}",
+      "op": "path",
+      "timeline": "welt",
+      "a": "Hafen",
+      "b": "Ostburg",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "params": {},
+      "expect": {
+        "status": "value",
+        "value": {
+          "paths": [
+            {
+              "cost": {
+                "time": 86400
+              },
+              "legs": [
+                {
+                  "from": "Hafen",
+                  "to": "Ostburg",
+                  "via": "Hafen"
+                }
+              ]
+            },
+            {
+              "cost": {
+                "night": 1,
+                "time": 2159.4850946089036
+              },
+              "legs": [
+                {
+                  "from": "Hafen",
+                  "to": "Markt",
+                  "via": "Kontinent"
+                },
+                {
+                  "from": "Markt",
+                  "to": "Kai",
+                  "via": "Stadtplan"
+                },
+                {
+                  "from": "Kai",
+                  "to": "Schattenfeste",
+                  "via": "Schattenportal"
+                },
+                {
+                  "from": "Schattenfeste",
+                  "to": "Ostburg",
+                  "via": "Wurzelpfad"
+                }
+              ],
+              "unknown_legs": 1,
+              "possibly": true
+            }
+          ]
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "path Hafen → Ostburg at {kind:exact,t:1001}",
+      "op": "path",
+      "timeline": "welt",
+      "a": "Hafen",
+      "b": "Ostburg",
+      "at": {
+        "kind": "exact",
+        "t": 1001
+      },
+      "params": {},
+      "expect": {
+        "status": "value",
+        "value": {
+          "paths": [
+            {
+              "cost": {
+                "time": 172800
+              },
+              "legs": [
+                {
+                  "from": "Hafen",
+                  "to": "Ostburg",
+                  "via": "Sternennetz"
+                }
+              ]
+            },
+            {
+              "cost": {
+                "night": 1,
+                "time": 2159.4850946089036
+              },
+              "legs": [
+                {
+                  "from": "Hafen",
+                  "to": "Markt",
+                  "via": "Kontinent"
+                },
+                {
+                  "from": "Markt",
+                  "to": "Kai",
+                  "via": "Stadtplan"
+                },
+                {
+                  "from": "Kai",
+                  "to": "Schattenfeste",
+                  "via": "Schattenportal"
+                },
+                {
+                  "from": "Schattenfeste",
+                  "to": "Ostburg",
+                  "via": "Wurzelpfad"
+                }
+              ],
+              "unknown_legs": 1,
+              "possibly": true
+            }
+          ]
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "path Ostburg → Hafen at {kind:exact,t:1001}",
+      "op": "path",
+      "timeline": "welt",
+      "a": "Ostburg",
+      "b": "Hafen",
+      "at": {
+        "kind": "exact",
+        "t": 1001
+      },
+      "params": {},
+      "expect": {
+        "status": "value",
+        "value": {
+          "paths": [
+            {
+              "cost": {
+                "time": 172800
+              },
+              "legs": [
+                {
+                  "from": "Ostburg",
+                  "to": "Hafen",
+                  "via": "Sternennetz"
+                }
+              ]
+            },
+            {
+              "cost": {
+                "night": 1,
+                "time": 2159.4850946089036
+              },
+              "legs": [
+                {
+                  "from": "Ostburg",
+                  "to": "Schattenfeste",
+                  "via": "Wurzelpfad"
+                },
+                {
+                  "from": "Schattenfeste",
+                  "to": "Kai",
+                  "via": "Schattenportal"
+                },
+                {
+                  "from": "Kai",
+                  "to": "Markt",
+                  "via": "Stadtplan"
+                },
+                {
+                  "from": "Markt",
+                  "to": "Hafen",
+                  "via": "Kontinent"
+                }
+              ],
+              "unknown_legs": 1,
+              "possibly": true
+            }
+          ]
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "path Fernhafen → Ostburg at {kind:exact,t:1000}",
+      "op": "path",
+      "timeline": "welt",
+      "a": "Fernhafen",
+      "b": "Ostburg",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "params": {},
+      "expect": {
+        "status": "value",
+        "value": {
+          "paths": [
+            {
+              "cost": {
+                "time": 172800
+              },
+              "legs": [
+                {
+                  "from": "Fernhafen",
+                  "to": "Ostburg",
+                  "via": "Sternennetz"
+                }
+              ]
+            }
+          ]
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "path Fernhafen → Markt at {kind:exact,t:1000}",
+      "op": "path",
+      "timeline": "welt",
+      "a": "Fernhafen",
+      "b": "Markt",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "params": {},
+      "expect": {
+        "status": "value",
+        "value": {
+          "paths": [
+            {
+              "cost": {
+                "time": 174409.96894379985
+              },
+              "legs": [
+                {
+                  "from": "Fernhafen",
+                  "to": "Hafen",
+                  "via": "Sternennetz"
+                },
+                {
+                  "from": "Hafen",
+                  "to": "Markt",
+                  "via": "Kontinent"
+                }
+              ]
+            },
+            {
+              "cost": {
+                "night": 1,
+                "time": 173349.51615080907
+              },
+              "legs": [
+                {
+                  "from": "Fernhafen",
+                  "to": "Ostburg",
+                  "via": "Sternennetz"
+                },
+                {
+                  "from": "Ostburg",
+                  "to": "Schattenfeste",
+                  "via": "Wurzelpfad"
+                },
+                {
+                  "from": "Schattenfeste",
+                  "to": "Kai",
+                  "via": "Schattenportal"
+                },
+                {
+                  "from": "Kai",
+                  "to": "Markt",
+                  "via": "Stadtplan"
+                }
+              ],
+              "unknown_legs": 1,
+              "possibly": true
+            }
+          ]
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "path Fernhafen → Turmzimmer at {kind:exact,t:1000}",
+      "op": "path",
+      "timeline": "welt",
+      "a": "Fernhafen",
+      "b": "Turmzimmer",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "params": {},
+      "expect": {
+        "status": "value",
+        "value": {
+          "paths": [
+            {
+              "cost": {
+                "time": 1611503.5139638952
+              },
+              "legs": [
+                {
+                  "from": "Fernhafen",
+                  "to": "Hafen",
+                  "via": "Sternennetz"
+                },
+                {
+                  "from": "Hafen",
+                  "to": "Markt",
+                  "via": "Kontinent"
+                },
+                {
+                  "from": "Markt",
+                  "to": "Kai",
+                  "via": "Stadtplan"
+                },
+                {
+                  "from": "Kai",
+                  "to": "Turmzimmer",
+                  "via": "Kontinent"
+                }
+              ]
+            },
+            {
+              "cost": {
+                "night": 1,
+                "time": 1609344.0288692862
+              },
+              "legs": [
+                {
+                  "from": "Fernhafen",
+                  "to": "Ostburg",
+                  "via": "Sternennetz"
+                },
+                {
+                  "from": "Ostburg",
+                  "to": "Schattenfeste",
+                  "via": "Wurzelpfad"
+                },
+                {
+                  "from": "Schattenfeste",
+                  "to": "Kai",
+                  "via": "Schattenportal"
+                },
+                {
+                  "from": "Kai",
+                  "to": "Turmzimmer",
+                  "via": "Kontinent"
+                }
+              ],
+              "unknown_legs": 1,
+              "possibly": true
+            }
+          ]
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "path Fernhafen → Ostdorf at {kind:exact,t:1000}",
+      "op": "path",
+      "timeline": "welt",
+      "a": "Fernhafen",
+      "b": "Ostdorf",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "params": {},
+      "expect": {
+        "status": "value",
+        "value": {
+          "paths": [
+            {
+              "cost": {
+                "time": 288000
+              },
+              "legs": [
+                {
+                  "from": "Fernhafen",
+                  "to": "Ostburg",
+                  "via": "Sternennetz"
+                },
+                {
+                  "from": "Ostburg",
+                  "to": "Ostdorf",
+                  "via": "Kontinent"
+                }
+              ]
+            },
+            {
+              "cost": {
+                "night": 1,
+                "time": 203759.4850946089
+              },
+              "legs": [
+                {
+                  "from": "Fernhafen",
+                  "to": "Hafen",
+                  "via": "Sternennetz"
+                },
+                {
+                  "from": "Hafen",
+                  "to": "Markt",
+                  "via": "Kontinent"
+                },
+                {
+                  "from": "Markt",
+                  "to": "Kai",
+                  "via": "Stadtplan"
+                },
+                {
+                  "from": "Kai",
+                  "to": "Schattenfeste",
+                  "via": "Schattenportal"
+                },
+                {
+                  "from": "Schattenfeste",
+                  "to": "Ostburg",
+                  "via": "Wurzelpfad"
+                },
+                {
+                  "from": "Ostburg",
+                  "to": "Ostdorf",
+                  "via": "Kontinent"
+                }
+              ],
+              "unknown_legs": 1,
+              "possibly": true
+            }
+          ]
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "path Hafen → Ostburg at {kind:exact,t:1000} with {\"factors\":{\"lane\":0.25}}",
+      "op": "path",
+      "timeline": "welt",
+      "a": "Hafen",
+      "b": "Ostburg",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "params": {
+        "factors": {
+          "lane": 0.25
+        }
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "paths": [
+            {
+              "cost": {
+                "time": 43200
+              },
+              "legs": [
+                {
+                  "from": "Hafen",
+                  "to": "Ostburg",
+                  "via": "Sternennetz"
+                }
+              ]
+            },
+            {
+              "cost": {
+                "night": 1,
+                "time": 2159.4850946089036
+              },
+              "legs": [
+                {
+                  "from": "Hafen",
+                  "to": "Markt",
+                  "via": "Kontinent"
+                },
+                {
+                  "from": "Markt",
+                  "to": "Kai",
+                  "via": "Stadtplan"
+                },
+                {
+                  "from": "Kai",
+                  "to": "Schattenfeste",
+                  "via": "Schattenportal"
+                },
+                {
+                  "from": "Schattenfeste",
+                  "to": "Ostburg",
+                  "via": "Wurzelpfad"
+                }
+              ],
+              "unknown_legs": 1,
+              "possibly": true
+            }
+          ]
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "path Kai → Schattenfeste at {kind:exact,t:1000}",
+      "op": "path",
+      "timeline": "welt",
+      "a": "Kai",
+      "b": "Schattenfeste",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "params": {},
+      "expect": {
+        "status": "value",
+        "value": {
+          "paths": [
+            {
+              "cost": {
+                "night": 1
+              },
+              "legs": [
+                {
+                  "from": "Kai",
+                  "to": "Schattenfeste",
+                  "via": "Schattenportal"
+                }
+              ]
+            },
+            {
+              "cost": {
+                "time": 88559.4850946089
+              },
+              "legs": [
+                {
+                  "from": "Kai",
+                  "to": "Markt",
+                  "via": "Stadtplan"
+                },
+                {
+                  "from": "Markt",
+                  "to": "Hafen",
+                  "via": "Kontinent"
+                },
+                {
+                  "from": "Hafen",
+                  "to": "Ostburg",
+                  "via": "Hafen"
+                },
+                {
+                  "from": "Ostburg",
+                  "to": "Schattenfeste",
+                  "via": "Wurzelpfad"
+                }
+              ],
+              "unknown_legs": 1,
+              "possibly": true
+            }
+          ]
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "path Kai → Schattenfeste at {kind:exact,t:1010}",
+      "op": "path",
+      "timeline": "welt",
+      "a": "Kai",
+      "b": "Schattenfeste",
+      "at": {
+        "kind": "exact",
+        "t": 1010
+      },
+      "params": {},
+      "expect": {
+        "status": "value",
+        "value": {
+          "paths": [
+            {
+              "cost": {
+                "time": 88559.4850946089
+              },
+              "legs": [
+                {
+                  "from": "Kai",
+                  "to": "Markt",
+                  "via": "Stadtplan"
+                },
+                {
+                  "from": "Markt",
+                  "to": "Hafen",
+                  "via": "Kontinent"
+                },
+                {
+                  "from": "Hafen",
+                  "to": "Ostburg",
+                  "via": "Hafen"
+                },
+                {
+                  "from": "Ostburg",
+                  "to": "Schattenfeste",
+                  "via": "Wurzelpfad"
+                }
+              ],
+              "unknown_legs": 1
+            }
+          ]
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "path Ostburg → Schattenfeste at {kind:exact,t:1010}",
+      "op": "path",
+      "timeline": "welt",
+      "a": "Ostburg",
+      "b": "Schattenfeste",
+      "at": {
+        "kind": "exact",
+        "t": 1010
+      },
+      "params": {},
+      "expect": {
+        "status": "value",
+        "value": {
+          "paths": [
+            {
+              "cost": {},
+              "legs": [
+                {
+                  "from": "Ostburg",
+                  "to": "Schattenfeste",
+                  "via": "Wurzelpfad"
+                }
+              ],
+              "unknown_legs": 1
+            }
+          ]
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "path Ostburg → Schattenfeste at {kind:exact,t:990}",
+      "op": "path",
+      "timeline": "welt",
+      "a": "Ostburg",
+      "b": "Schattenfeste",
+      "at": {
+        "kind": "exact",
+        "t": 990
+      },
+      "params": {},
+      "expect": {
+        "status": "value",
+        "value": {
+          "paths": [
+            {
+              "cost": {
+                "night": 1,
+                "time": 174959.4850946089
+              },
+              "legs": [
+                {
+                  "from": "Ostburg",
+                  "to": "Hafen",
+                  "via": "Sternennetz"
+                },
+                {
+                  "from": "Hafen",
+                  "to": "Markt",
+                  "via": "Kontinent"
+                },
+                {
+                  "from": "Markt",
+                  "to": "Kai",
+                  "via": "Stadtplan"
+                },
+                {
+                  "from": "Kai",
+                  "to": "Schattenfeste",
+                  "via": "Schattenportal"
+                }
+              ]
+            }
+          ]
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "path Hafen → Ruine at {kind:exact,t:1000}",
+      "op": "path",
+      "timeline": "welt",
+      "a": "Hafen",
+      "b": "Ruine",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "params": {},
+      "expect": {
+        "status": "not_existing"
+      }
+    },
+    {
+      "name": "path Turmzimmer → Hafen at {kind:exact,t:1000}",
+      "op": "path",
+      "timeline": "welt",
+      "a": "Turmzimmer",
+      "b": "Hafen",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "params": {},
+      "expect": {
+        "status": "value",
+        "value": {
+          "paths": [
+            {
+              "cost": {
+                "time": 1438703.5139638952
+              },
+              "legs": [
+                {
+                  "from": "Turmzimmer",
+                  "to": "Kai",
+                  "via": "Kontinent"
+                },
+                {
+                  "from": "Kai",
+                  "to": "Markt",
+                  "via": "Stadtplan"
+                },
+                {
+                  "from": "Markt",
+                  "to": "Hafen",
+                  "via": "Kontinent"
+                }
+              ]
+            }
+          ]
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "path Hafen → Hafen at {kind:exact,t:1000}",
+      "op": "path",
+      "timeline": "welt",
+      "a": "Hafen",
+      "b": "Hafen",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "params": {},
+      "expect": {
+        "status": "value",
+        "value": {
+          "paths": [
+            {
+              "cost": {},
+              "legs": []
+            }
+          ]
+        },
+        "approximate": false
+      }
+    }
+  ]
+}

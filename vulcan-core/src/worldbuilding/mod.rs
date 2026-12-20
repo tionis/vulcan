@@ -26,4 +26,5 @@ pub mod distance;
 mod js;
 pub mod overlay;
 pub mod position;
+pub mod space;
 pub mod time;

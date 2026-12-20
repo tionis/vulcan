@@ -269,7 +269,7 @@ impl PositionContext<'_> {
         self.position_in(name, t, branch, &BTreeSet::new())
     }
 
-    fn position_in(
+    pub(crate) fn position_in(
         &self,
         name: &str,
         t: &TimeValue,

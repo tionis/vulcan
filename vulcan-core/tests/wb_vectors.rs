@@ -12,6 +12,7 @@ use vulcan_core::worldbuilding::correlate::{Correlation, TimeWorld};
 use vulcan_core::worldbuilding::distance::{Frame, FrameKind, Point};
 use vulcan_core::worldbuilding::overlay::{Assembly, Note, OverlayRules, View};
 use vulcan_core::worldbuilding::position::PositionContext;
+use vulcan_core::worldbuilding::space::{PathParams, SpaceContext, Unit};
 use vulcan_core::worldbuilding::time::{
     Calendar, Entity, Era, Recur, TimeContext, TimeValue, Timeline,
 };
@@ -377,6 +378,73 @@ fn overlay_vectors() {
             }
         };
         failures.extend(check(name, case, &actual, None));
+    }
+    assert_all(&failures, cases(&file).len());
+}
+
+#[test]
+fn space_vectors() {
+    let name = "space.json";
+    let file = load(name);
+    let mut contexts = Contexts::new(&file);
+    let raw_frames: BTreeMap<String, Value> = field(&file, "frames");
+    let raw_entities: BTreeMap<String, Value> = field(&file, "entities");
+    let units: BTreeMap<String, Unit> = field(&file, "units");
+    // Maps that only name their frame have no kind: position() needs none.
+    let frames: BTreeMap<String, Frame> = raw_frames
+        .iter()
+        .filter_map(|(name, frame)| {
+            serde_json::from_value(frame.clone())
+                .ok()
+                .map(|frame| (name.clone(), frame))
+        })
+        .collect();
+    contexts.entities = raw_entities
+        .iter()
+        .map(|(name, entity)| (name.clone(), parse(entity, name)))
+        .collect();
+    let strict = std::env::var("WB_STRICT").is_ok();
+    let tolerance = (!strict).then(|| {
+        (
+            number(&file["tolerance"]["relative"]).expect("relative"),
+            number(&file["tolerance"]["absolute"]).expect("absolute"),
+        )
+    });
+    let mut failures = Vec::new();
+    for case in cases(&file) {
+        let space = SpaceContext {
+            place: PositionContext {
+                time: contexts.get(case["timeline"].as_str().expect("timeline")),
+                frames: &frames,
+            },
+            frames: &raw_frames,
+            entities: &raw_entities,
+            units: &units,
+        };
+        let at: TimeValue = parse(&case["at"], "at");
+        let text = |key: &str| case[key].as_str().expect(key);
+        let actual = match case["op"].as_str() {
+            Some("convert") => {
+                let tracks = space.position_in(text("entity"), &at, text("frame"));
+                let map: serde_json::Map<String, Value> = tracks
+                    .into_iter()
+                    .map(|(track, answer)| {
+                        (track, serde_json::to_value(answer).expect("serialize"))
+                    })
+                    .collect();
+                Value::Object(map)
+            }
+            Some("measure") => {
+                serde_json::to_value(space.measure(text("a"), text("b"), &at)).expect("serialize")
+            }
+            Some("path") => {
+                let params: PathParams = parse(&case["params"], "params");
+                serde_json::to_value(space.path_cost(text("a"), text("b"), &at, &params))
+                    .expect("serialize")
+            }
+            other => panic!("unknown op {other:?}"),
+        };
+        failures.extend(check(name, case, &actual, tolerance));
     }
     assert_all(&failures, cases(&file).len());
 }
