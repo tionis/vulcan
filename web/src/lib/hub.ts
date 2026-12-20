@@ -87,6 +87,14 @@ export interface Ask {
   redacted?: boolean;
   answerable?: boolean;
   mine?: boolean;
+  /** The project its thread shows (docs/specs/hub-rethink.md §4.3). */
+  thread_project?: string;
+  /** Its thread's stored type (`chat` when none was set). */
+  thread_type?: string;
+  /** Who its thread is for: `#topic`, `@role`, a person or an agent. */
+  audience?: string;
+  /** Who started its thread. */
+  starter?: Sender;
 }
 
 /** What answering an ask returned. */
@@ -106,6 +114,8 @@ export interface ThreadPage {
   read_only?: boolean;
   next_after?: number | null;
   has_more?: boolean;
+  /** The reader's own pending asks in the thread, which resolving withdraws. */
+  own_pending_asks?: number;
 }
 
 export interface Thread {
@@ -121,6 +131,47 @@ export interface Thread {
   last_position: number;
   /** The thread's task note, as far as the reader may read it. */
   task?: TaskRef;
+  /** The project shown: a readable task's, else the thread's own. */
+  project?: string;
+  /** The thread's own stored project. */
+  project_own?: string;
+  /** The stored type; `chat` when none was set. */
+  type?: string;
+  /** The type shown: `ask` or `task` for a chat thread with one. */
+  shown_type?: string;
+  /** A report's first post kind (`bug`, `idea`, …). */
+  report_kind?: string;
+  pinned?: boolean;
+  archived?: boolean;
+  archived_by?: string;
+  /** Who started the thread. */
+  starter?: Sender;
+  /** Who the thread is for: `#topic`, `@role`, a person or an agent. */
+  audience?: string;
+  /** Whom the thread waits on: a pending ask's addressee or the task's claimant. */
+  waiting_on?: string;
+  /** Whether it waits on the reader. */
+  waiting_on_me?: boolean;
+  /** A report nobody but its starter has taken up. */
+  no_owner?: boolean;
+}
+
+/** The keys `POST threads/<id>/meta` changes; `null` clears one. */
+export interface ThreadMetaFields {
+  project?: string | null;
+  type?: string | null;
+  title?: string | null;
+  archived?: boolean;
+  pinned?: boolean;
+}
+
+/** What changing a thread's metadata did. */
+export interface ThreadMetaOutcome {
+  thread: Thread;
+  changes: Record<string, unknown>;
+  skipped?: { key: string; reason: string; refused?: boolean }[];
+  hints?: string[];
+  dry_run?: boolean;
 }
 
 /**
@@ -206,6 +257,8 @@ export interface HubMe {
   human: string | null;
   operator?: boolean;
   signed_in?: boolean;
+  /** Holds a triage role: may archive, pin and rename threads it reads. */
+  triage?: boolean;
 }
 
 export interface Grant {
@@ -289,6 +342,8 @@ export interface PostBody {
   resolve?: boolean | null;
   reply_to?: string;
   not_before?: string | null;
+  project?: string;
+  thread_type?: string;
 }
 
 export const hub = {
@@ -306,9 +361,23 @@ export const hub = {
       {},
       { through },
     ),
-  threads: (vault: string, state: string) =>
-    call<{ threads: Thread[] }>(vault, "threads", { state, limit: "100" }).then(
-      (list) => list.threads,
+  /** Up to 100 threads, pinned first; `archived` is `only` or `include` to see archived ones. */
+  threads: (vault: string, state: string, archived?: "only" | "include") =>
+    call<{ threads: Thread[] }>(vault, "threads", {
+      state,
+      limit: "100",
+      ...(archived ? { archived } : {}),
+    }).then((list) => list.threads),
+  /** Rename a thread, set its project or type, archive or pin it (docs/specs/hub-rethink.md §4.1). */
+  setThreadMeta: (vault: string, thread: string, fields: ThreadMetaFields) =>
+    call<ThreadMetaOutcome>(vault, `threads/${id(thread)}/meta`, {}, { fields }),
+  /** Write a task note from the thread (its title and project) and link it. */
+  makeTask: (vault: string, thread: string) =>
+    call<{ task: { path: string; slug: string; title: string }; thread: Thread }>(
+      vault,
+      `threads/${id(thread)}/make-task`,
+      {},
+      {},
     ),
   /** The thread that holds post `post`, with that post. */
   postThread: (vault: string, post: string) => call<ThreadPage>(vault, `posts/${id(post)}`),
@@ -463,4 +532,76 @@ export function settledLine(ask: Ask): string {
     default:
       return "Waiting";
   }
+}
+
+/** A thread type as a word: `report` reads `Report`, a bug report `Report · bug`. */
+export function typeLabel(shownType: string | undefined, reportKind?: string): string {
+  const kind = shownType || "chat";
+  const word = kind.charAt(0).toUpperCase() + kind.slice(1);
+  return kind === "report" && reportKind && reportKind !== "message" ? `${word} · ${reportKind}` : word;
+}
+
+/**
+ * Who → whom (docs/specs/hub-rethink.md §4.3): the starter and the audience, "you" for the
+ * reader. Never "direct".
+ */
+export function whoToWhom(
+  thread: { starter?: Sender; audience?: string; topic?: string; started_for?: string },
+  me: string | null | undefined,
+): string {
+  const audience = thread.audience || (thread.topic ? `#${thread.topic}` : (thread.started_for ?? ""));
+  const whom = me && audience === me ? "you" : audience;
+  const starter = thread.starter ? (thread.starter.human ?? thread.starter.grant) : null;
+  if (starter === null) return `→ ${whom}`;
+  return `${me && starter === me ? "you" : starter} → ${whom}`;
+}
+
+/** The project, type and who → whom of a thread, as one line. */
+export function threadHeader(thread: Thread, me: string | null | undefined): string {
+  return [thread.project, typeLabel(thread.shown_type, thread.report_kind), whoToWhom(thread, me)]
+    .filter((part): part is string => Boolean(part))
+    .join(" · ");
+}
+
+/** Threads by shown project, pinned first in each, groups by name and "No project" last. */
+export function groupByProject<T extends Pick<Thread, "project" | "pinned">>(
+  threads: readonly T[],
+): { project: string | null; threads: T[] }[] {
+  const groups = new Map<string | null, T[]>();
+  for (const thread of threads) {
+    const key = thread.project ?? null;
+    groups.set(key, [...(groups.get(key) ?? []), thread]);
+  }
+  return [...groups.entries()]
+    .sort(([a], [b]) => (a === null ? 1 : b === null ? -1 : a.localeCompare(b)))
+    .map(([project, list]) => ({
+      project,
+      // Stable: the hub's order (newest first) within pinned and unpinned.
+      threads: [...list.filter((thread) => thread.pinned), ...list.filter((thread) => !thread.pinned)],
+    }));
+}
+
+/** The Threads views (docs/specs/hub-rethink.md §9.3). */
+export type ThreadsView = "open" | "waiting" | "no-owner" | "all" | "archived";
+
+/** The threads a Threads view shows, from those the hub listed for it. */
+export function threadsInView<T extends Pick<Thread, "waiting_on_me" | "no_owner">>(
+  view: ThreadsView,
+  threads: readonly T[],
+): T[] {
+  switch (view) {
+    case "waiting":
+      return threads.filter((thread) => thread.waiting_on_me);
+    case "no-owner":
+      return threads.filter((thread) => thread.no_owner);
+    default:
+      return [...threads];
+  }
+}
+
+/** The resolve control's label: what resolving withdraws, said first. */
+export function resolveLabel(ownPendingAsks: number | undefined): string {
+  const count = ownPendingAsks ?? 0;
+  if (count === 0) return "resolve";
+  return count === 1 ? "resolve (withdraws your pending ask)" : `resolve (withdraws ${count} of your asks)`;
 }

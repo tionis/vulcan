@@ -51,4 +51,18 @@ describe("AskCard", () => {
     expect(document.body.querySelector(".ask .markdown")).toBeNull();
     expect(document.body.querySelector(".ask p.body")?.textContent).toContain("**main**");
   });
+
+  it("says project, type and who to whom, never direct", () => {
+    const shown: Ask = {
+      ...ask,
+      thread_project: "infra",
+      thread_type: "incident",
+      audience: "eric",
+      starter: { display: "ops-agent", grant: "ops-agent" },
+    };
+    mounted = mount(AskCard, { target: document.body, props: { ask: shown, vaultId: "v", reader: "eric" } });
+    flushSync();
+    expect(document.body.querySelector(".ask .where")?.textContent).toBe("infra · Incident · ops-agent → you");
+    expect(document.body.textContent).not.toContain("direct");
+  });
 });

@@ -204,4 +204,103 @@ describe("HubView", () => {
     await settle();
     expect(document.body.querySelectorAll(".post")).toHaveLength(4);
   });
+
+  const row = (id: string, extra: Record<string, unknown> = {}) => ({
+    ...thread,
+    id,
+    title: `Thread ${id}`,
+    audience: "eric",
+    starter: { display: "ops-agent", grant: "ops-agent" },
+    ...extra,
+  });
+
+  it("groups threads by project, pinned first, and never says direct", async () => {
+    stubHub({
+      me: { human: "eric", signed_in: true },
+      threads: {
+        threads: [
+          row("a", { project: "shop", shown_type: "report", report_kind: "bug", no_owner: true }),
+          row("b"),
+          row("c", { project: "infra", shown_type: "incident", waiting_on_me: true, waiting_on: "eric" }),
+          row("d", { project: "shop", pinned: true }),
+        ],
+      },
+    });
+    mounted = mount(HubView, { target: document.body, props: { vaultId: "v", section: "threads", id: null } });
+    await settle();
+    const groups = [...document.body.querySelectorAll("details.group > summary")].map((each) => each.textContent);
+    expect(groups).toEqual(["infra (1)", "shop (2)", "No project (1)"]);
+    const shop = [...document.body.querySelectorAll("details.group")][1]!;
+    expect([...shop.querySelectorAll(".thread-row strong")].map((each) => each.textContent)).toEqual([
+      "Thread d",
+      "Thread a",
+    ]);
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("infra · Incident · ops-agent → you");
+    expect(text).toContain("waiting on you");
+    expect(text).toContain("shop · Report · bug · ops-agent → you");
+    expect(text).toContain("no owner");
+    expect(text).not.toContain("direct");
+    // Only the report without a task offers Make task.
+    const make = [...document.body.querySelectorAll("button")].filter((each) => each.textContent === "Make task");
+    expect(make).toHaveLength(1);
+  });
+
+  it("shows only what waits on the reader in Waiting on me", async () => {
+    stubHub({
+      me: { human: "eric" },
+      threads: { threads: [row("a", { waiting_on_me: true }), row("b")] },
+    });
+    mounted = mount(HubView, { target: document.body, props: { vaultId: "v", section: "threads", id: null } });
+    await settle();
+    const select = document.body.querySelector<HTMLSelectElement>("select[aria-label=View]")!;
+    select.value = "waiting";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect([...document.body.querySelectorAll(".thread-row strong")].map((each) => each.textContent)).toEqual([
+      "Thread a",
+    ]);
+  });
+
+  it("pins, archives and makes a task through the hub API", async () => {
+    const calls = stubHub({
+      me: { human: "eric" },
+      threads: { threads: [row("a", { shown_type: "report" })] },
+      "threads/a/meta": { thread: row("a", { pinned: true }), changes: { pinned: true } },
+      "threads/a/make-task": { task: { path: "Tasks/A.md", slug: "a", title: "Thread a" }, thread: row("a") },
+    });
+    mounted = mount(HubView, { target: document.body, props: { vaultId: "v", section: "threads", id: null } });
+    await settle();
+    const click = (label: string): void =>
+      [...document.body.querySelectorAll("button")].find((each) => each.textContent === label)!.click();
+    click("Pin");
+    await settle();
+    click("Archive");
+    await settle();
+    click("Make task");
+    await settle();
+    expect(calls.filter((call) => call.startsWith("threads/a/"))).toEqual([
+      'threads/a/meta?vault=v {"fields":{"pinned":true}}',
+      'threads/a/meta?vault=v {"fields":{"archived":true}}',
+      "threads/a/make-task?vault=v {}",
+    ]);
+  });
+
+  it("says how many asks resolving withdraws, and who to whom on the thread", async () => {
+    stubHub({
+      me: { human: "eric" },
+      "threads/t1": {
+        thread: { ...thread, project: "vulcan", audience: "@dispatcher", starter: { display: "eric", grant: "w", human: "eric" } },
+        posts: [post("p1", 1)],
+        own_pending_asks: 2,
+      },
+      "threads/t1/read": { thread: "t1", position: 1, unread: 0 },
+    });
+    mounted = mount(HubView, { target: document.body, props: { vaultId: "v", section: "t", id: "t1" } });
+    await settle();
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("resolve (withdraws 2 of your asks)");
+    expect(text).toContain("vulcan · Chat · you → @dispatcher");
+    expect(text).not.toContain("direct");
+  });
 });

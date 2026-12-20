@@ -3,7 +3,13 @@ import {
   appendPage,
   askBadge,
   choosable,
+  groupByProject,
   hubUrl,
+  resolveLabel,
+  threadHeader,
+  threadsInView,
+  typeLabel,
+  whoToWhom,
   newestShown,
   openQuestions,
   sendAfter,
@@ -13,6 +19,7 @@ import {
   undoSeconds,
   type Ask,
   type Post,
+  type Thread,
 } from "./hub";
 
 const ask = (id: string, extra: Partial<Ask> = {}): Ask => ({
@@ -173,5 +180,71 @@ describe("appendPage", () => {
     expect(merged.read_only).toBe(true);
     expect(merged.posts.map((each: { id: string }) => each.id)).toEqual(["a", "b", "c"]);
     expect(merged.has_more).toBe(false);
+  });
+});
+
+const thread = (id: string, extra: Partial<Thread> = {}): Thread => ({
+  id,
+  title: id,
+  started_for: "@owner",
+  state: "open",
+  posts: 1,
+  participants: [],
+  created_at: "2026-12-20T10:00:00Z",
+  updated_at: "2026-12-20T10:00:00Z",
+  last_position: 1,
+  ...extra,
+});
+
+describe("thread rows", () => {
+  it("say who to whom, with you for the reader and never direct", () => {
+    const agent = { display: "ops-agent", grant: "ops-agent" };
+    expect(whoToWhom({ starter: agent, audience: "eric" }, "eric")).toBe("ops-agent → you");
+    expect(whoToWhom({ starter: agent, audience: "#coordination" }, "eric")).toBe(
+      "ops-agent → #coordination",
+    );
+    expect(
+      whoToWhom({ starter: { display: "eric", grant: "web", human: "eric" }, audience: "@dispatcher" }, "eric"),
+    ).toBe("you → @dispatcher");
+    // Older hubs send no audience: the topic or address stands in, still not "direct".
+    expect(whoToWhom({ started_for: "@owner" }, null)).toBe("→ @owner");
+    const header = threadHeader(
+      thread("t", { project: "infra", shown_type: "incident", starter: agent, audience: "eric" }),
+      "eric",
+    );
+    expect(header).toBe("infra · Incident · ops-agent → you");
+    expect(threadHeader(thread("u", { audience: "eric" }), "eric")).not.toContain("direct");
+  });
+
+  it("label types, with a report's kind", () => {
+    expect(typeLabel(undefined)).toBe("Chat");
+    expect(typeLabel("report", "bug")).toBe("Report · bug");
+    expect(typeLabel("report", "message")).toBe("Report");
+    expect(typeLabel("ask")).toBe("Ask");
+  });
+
+  it("group by project with pinned first and No project last", () => {
+    const groups = groupByProject([
+      thread("a", { project: "shop" }),
+      thread("b"),
+      thread("c", { project: "infra" }),
+      thread("d", { project: "shop", pinned: true }),
+    ]);
+    expect(groups.map((group) => group.project)).toEqual(["infra", "shop", null]);
+    expect(groups[1]?.threads.map((each) => each.id)).toEqual(["d", "a"]);
+  });
+
+  it("filter the Waiting on me and No owner views", () => {
+    const listed = [thread("a", { waiting_on_me: true }), thread("b", { no_owner: true }), thread("c")];
+    expect(threadsInView("waiting", listed).map((each) => each.id)).toEqual(["a"]);
+    expect(threadsInView("no-owner", listed).map((each) => each.id)).toEqual(["b"]);
+    expect(threadsInView("open", listed)).toHaveLength(3);
+  });
+
+  it("say first how many asks resolving withdraws", () => {
+    expect(resolveLabel(0)).toBe("resolve");
+    expect(resolveLabel(undefined)).toBe("resolve");
+    expect(resolveLabel(1)).toBe("resolve (withdraws your pending ask)");
+    expect(resolveLabel(2)).toBe("resolve (withdraws 2 of your asks)");
   });
 });

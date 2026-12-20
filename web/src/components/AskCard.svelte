@@ -2,7 +2,7 @@
   // One ask (docs/specs/hub-attention.md §7.3): chrome from the hub's validated fields, the
   // scope whole, the body as text, and inline controls for its type. An answer can be taken
   // back for five seconds.
-  import { askBadge, hub, settledLine, undoSeconds, type Ask } from "../lib/hub";
+  import { askBadge, hub, settledLine, typeLabel, undoSeconds, whoToWhom, type Ask } from "../lib/hub";
   import { href } from "../lib/router.svelte";
   import PostBody from "./PostBody.svelte";
   import { t } from "../lib/strings";
@@ -12,9 +12,12 @@
     vaultId,
     readOnly = false,
     changed = () => {},
+    reader = null,
   }: {
     ask: Ask;
     vaultId: string;
+    /** The signed-in person's name, shown as "you". */
+    reader?: string | null;
     /** Shows the ask without controls (the all-vaults page). */
     readOnly?: boolean;
     /** Called after the ask was answered or the answer taken back. */
@@ -40,6 +43,14 @@
   });
 
   const when = (time: string): string => new Date(time).toLocaleString();
+  /** Project · Type · starter → audience (docs/specs/hub-rethink.md §4.3); older hubs send none. */
+  const where = $derived(
+    ask.audience
+      ? [ask.thread_project, typeLabel(ask.thread_type), whoToWhom(ask, reader)]
+          .filter((part): part is string => Boolean(part))
+          .join(" · ")
+      : null,
+  );
   const label = (choice: string): string =>
     ask.type === "permission" && choice === "Allow"
       ? "✅ Allow"
@@ -102,6 +113,7 @@
       >{ask.thread_title}</a
     >
   </header>
+  {#if where}<p class="muted where">{where}</p>{/if}
   <p class="title">{ask.title}</p>
   {#if ask.scope}
     <pre class="scope">ACTION  {ask.scope.action}{#if ask.scope.target}
@@ -165,6 +177,10 @@ COST    {ask.scope.cost}{/if}</pre>
     gap: 8px;
     flex-wrap: wrap;
     align-items: baseline;
+  }
+  .where {
+    font-size: 0.9em;
+    margin: 2px 0 0;
   }
   .title {
     font-weight: 600;

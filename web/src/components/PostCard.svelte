@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { askBadge, hub, settledLine, type Post } from "../lib/hub";
+  import { askBadge, hub, settledLine, threadHeader, type Post, type Thread } from "../lib/hub";
   import { href } from "../lib/router.svelte";
   import PostBody from "./PostBody.svelte";
 
@@ -8,9 +8,15 @@
     vaultId,
     choose = null,
     focused = false,
+    thread = null,
+    reader = null,
   }: {
     post: Post;
     vaultId: string;
+    /** The post's thread, when the card stands outside it: its header is shown. */
+    thread?: Thread | null;
+    /** The signed-in person's name, shown as "you". */
+    reader?: string | null;
     /** Marks the post a `post/<id>` address named. */
     focused?: boolean;
     /** Set when this post's choices can be tapped; answers with the chosen label. */
@@ -26,6 +32,7 @@
     <span class="muted">{post.kind}{post.expects_reply ? " · expects a reply" : ""}{post.priority !== "normal" ? ` · ${post.priority}` : ""}</span>
     <time class="muted" datetime={post.time}>{when(post.time)}</time>
   </header>
+  {#if thread}<p class="muted where">{threadHeader(thread, reader)}</p>{/if}
   <PostBody html={post.body_html} text={post.body} />
   {#if post.attachments?.length}
     <ul class="files">
@@ -66,6 +73,10 @@
     border-radius: 6px;
     padding: 10px 12px;
     margin: 8px 0;
+  }
+  .where {
+    font-size: 0.9em;
+    margin: 2px 0 0;
   }
   .post.focused {
     outline: 2px solid var(--accent);

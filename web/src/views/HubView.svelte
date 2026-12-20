@@ -6,8 +6,15 @@
     appendPage,
     askBadge,
     choosable,
+    groupByProject,
     hub,
+    resolveLabel,
     settledLine,
+    threadHeader,
+    threadsInView,
+    type HubMe,
+    type ThreadMetaFields,
+    type ThreadsView,
     newestShown,
     sortNeedsMe,
     type Ask,
@@ -78,8 +85,21 @@
   let error = $state<string | null>(null);
   let inbox = $state<InboxThreads | null>(null);
   let questions = $state<{ thread: Thread; post: Post }[] | null>(null);
-  let threadState = $state("open");
+  let threadsView = $state<ThreadsView>("open");
   let threads = $state<Thread[] | null>(null);
+  /** The signed-in person, for "you" and the triage menu; `null` until known. */
+  let me = $state<HubMe | null>(null);
+  const reader = $derived(me?.human ?? null);
+  const header = (thread: Thread): string => threadHeader(thread, reader);
+  $effect(() => {
+    const wanted = vaultId;
+    void hub
+      .me(wanted)
+      .then((found) => {
+        if (vaultId === wanted) me = found;
+      })
+      .catch(() => {});
+  });
   let shown = $state<ThreadPage | null>(null);
   let scheduled = $state<Outcome[] | null>(null);
   let subscriptions = $state<Subscription[] | null>(null);
@@ -140,7 +160,13 @@
           break;
         }
         case "threads":
-          threads = await hub.threads(vaultId, threadState);
+          // Up to 100 threads, grouped in the page (docs/specs/hub-rethink.md §9.3).
+          threads =
+            threadsView === "all"
+              ? await hub.threads(vaultId, "all")
+              : threadsView === "archived"
+                ? await hub.threads(vaultId, "all", "only")
+                : await hub.threads(vaultId, "open");
           break;
         case "thread": {
           // The inbox waits for this whole step, the fetch included, before it lists.
@@ -388,6 +414,51 @@
     }
   }
 
+  /** Rename, set the project, archive or pin (docs/specs/hub-rethink.md §4.1). */
+  let metaNote = $state<string | null>(null);
+  async function setMeta(thread: Thread, fields: ThreadMetaFields): Promise<void> {
+    metaNote = null;
+    try {
+      const outcome = await hub.setThreadMeta(vaultId, thread.id, fields);
+      const notes = [
+        ...(outcome.skipped ?? []).map((skip) => `${skip.key}: ${skip.reason}`),
+        ...(outcome.hints ?? []),
+      ];
+      metaNote = notes.length > 0 ? notes.join(" · ") : null;
+      if (section === "thread") await load("thread", thread.id);
+      else await load("threads", null);
+    } catch (caught) {
+      error = message(caught);
+    }
+  }
+  function rename(thread: Thread): void {
+    const title = prompt("Rename the thread", thread.title);
+    if (title !== null && title.trim() !== "" && title.trim() !== thread.title) {
+      void setMeta(thread, { title: title.trim() });
+    }
+  }
+  function setProject(thread: Thread): void {
+    const project = prompt("Project (empty for none)", thread.project_own ?? "");
+    if (project === null) return;
+    const wanted = project.trim() === "" ? null : project.trim();
+    if (wanted !== (thread.project_own ?? null)) void setMeta(thread, { project: wanted });
+  }
+
+  /** Make task: a task note from the thread's title and project, linked to it (Q10: no form). */
+  let makingTask = $state<string | null>(null);
+  async function makeTask(thread: Thread): Promise<void> {
+    makingTask = thread.id;
+    try {
+      await hub.makeTask(vaultId, thread.id);
+      if (section === "thread") await load("thread", thread.id);
+      else await load("threads", null);
+    } catch (caught) {
+      error = message(caught);
+    } finally {
+      makingTask = null;
+    }
+  }
+
   async function cancel(outcome: Outcome): Promise<void> {
     if (!confirm("Call off this post? It will not be delivered.")) return;
     try {
@@ -467,12 +538,41 @@
     <textarea rows={reply ? 4 : 6} placeholder={reply ? "Reply…" : "Message"} bind:value={text} required></textarea>
     <div class="row">
       <label><input type="checkbox" bind:checked={asks} /> expects a reply</label>
-      {#if reply}<label><input type="checkbox" bind:checked={resolve} /> resolve</label>{/if}
+      {#if reply}<label
+          ><input type="checkbox" bind:checked={resolve} /> {resolveLabel(shown?.own_pending_asks)}</label
+        >{/if}
       <label>send after <input type="datetime-local" bind:value={after} /></label>
       <button type="submit" disabled={sending}>{reply ? "Send" : "Post"}</button>
     </div>
     {#if sendError}<p class="error">{sendError}</p>{/if}
   </form>
+{/snippet}
+
+{#snippet owner(thread: Thread)}
+  {#if thread.waiting_on_me}
+    <span class="muted">Waiting on you</span>
+  {:else if thread.waiting_on}
+    <span class="muted">Waiting on {thread.waiting_on}</span>
+  {:else if thread.no_owner}
+    <span class="muted">No owner</span>
+  {/if}
+{/snippet}
+
+{#snippet menu(thread: Thread)}
+  <!-- People may rename, set the project, archive and pin any thread they read (§4.1, Q6). -->
+  <details class="menu">
+    <summary aria-label="Thread actions">⋯</summary>
+    <div class="menu-items">
+      <button type="button" onclick={() => rename(thread)}>Rename</button>
+      <button type="button" onclick={() => setProject(thread)}>Set project</button>
+      <button type="button" onclick={() => setMeta(thread, { archived: !thread.archived })}
+        >{thread.archived ? "Unarchive" : "Archive"}</button
+      >
+      <button type="button" onclick={() => setMeta(thread, { pinned: !thread.pinned })}
+        >{thread.pinned ? "Unpin" : "Pin"}</button
+      >
+    </div>
+  </details>
 {/snippet}
 
 {#if section === "needs-me"}
@@ -481,7 +581,7 @@
     <p class="muted">Loading…</p>
   {:else}
     {#each needsMe as entry (entry.ask.id)}
-      <AskCard ask={entry.ask} {vaultId} changed={() => void load("needs-me", null)} />
+      <AskCard ask={entry.ask} {vaultId} {reader} changed={() => void load("needs-me", null)} />
     {:else}
       <p class="muted">Nothing needs you.</p>
     {/each}
@@ -491,7 +591,7 @@
     <p class="muted">Loading…</p>
   {:else}
     <h1>{oneAsk.title}</h1>
-    <AskCard ask={oneAsk} {vaultId} changed={() => void load("ask", id)} />
+    <AskCard ask={oneAsk} {vaultId} {reader} changed={() => void load("ask", id)} />
     <p><a href={link("t", oneAsk.thread)}>Open the thread</a></p>
   {/if}
 {:else if section === "all"}
@@ -523,8 +623,9 @@
     {#each inbox.threads as entry (entry.thread.id)}
       <div class="thread-row" class:asks={entry.question}>
         <a href={link("t", entry.thread.id)}><strong>{entry.thread.title}</strong></a>
-        <span class="tag">{entry.thread.topic ? `#${entry.thread.topic}` : "direct"}</span>
+        <span class="tag">{header(entry.thread)}</span>
         <span class="muted">{entry.unread} unread · last from {entry.last_sender.display}</span>
+        {@render owner(entry.thread)}
         {#if entry.question}
           <div class="question">
             <span aria-hidden="true">❓</span>
@@ -563,7 +664,7 @@
   {:else}
     {#each questions as entry (entry.post.id)}
       <p><a href={link("t", entry.thread.id)}>{entry.thread.title}</a></p>
-      <PostCard post={entry.post} {vaultId} />
+      <PostCard post={entry.post} {vaultId} thread={entry.thread} {reader} />
     {:else}
       <p class="muted">No open questions.</p>
     {/each}
@@ -572,34 +673,51 @@
   <h1>Threads</h1>
   <p>
     <select
-      aria-label="Thread state"
-      bind:value={threadState}
-      onchange={() => void load("threads", null)}
+      aria-label="View"
+      value={threadsView}
+      onchange={(event) => (threadsView = event.currentTarget.value as ThreadsView)}
     >
-      <option value="open">open</option>
-      <option value="resolved">resolved</option>
-      <option value="all">all</option>
+      <option value="open">Open</option>
+      <option value="waiting">Waiting on me</option>
+      <option value="no-owner">No owner</option>
+      <option value="all">All</option>
+      <option value="archived">Archived</option>
     </select>
   </p>
+  {#if metaNote}<p class="muted" role="status">{metaNote}</p>{/if}
   {#if threads === null}
     <p class="muted">Loading…</p>
-  {:else if threads.length === 0}
-    <p class="muted">No threads.</p>
   {:else}
-    <table>
-      <thead><tr><th>Thread</th><th>Topic</th><th>State</th><th>Posts</th><th>Updated</th></tr></thead>
-      <tbody>
-        {#each threads as thread (thread.id)}
-          <tr>
-            <td><a href={link("t", thread.id)}>{thread.title}</a></td>
-            <td>{thread.topic ?? "direct"}</td>
-            <td>{thread.state}</td>
-            <td>{thread.posts}</td>
-            <td>{when(thread.updated_at)}</td>
-          </tr>
+    {@const groups = groupByProject(threadsInView(threadsView, threads))}
+    {#each groups as group (group.project ?? "")}
+      <details class="group" open={group.project !== null || groups.length === 1}>
+        <summary>{group.project ?? "No project"} ({group.threads.length})</summary>
+        {#each group.threads as thread (thread.id)}
+          <div class="thread-row" class:pinned={thread.pinned}>
+            <a href={link("t", thread.id)}><strong>{thread.title}</strong></a>
+            {#if thread.pinned}<span class="tag">pinned</span>{/if}
+            {#if thread.archived}<span class="tag">archived</span>{/if}
+            {#if thread.state !== "open"}<span class="tag">{thread.state}</span>{/if}
+            <div class="muted">
+              {header(thread)}
+              {#if thread.waiting_on_me}· waiting on you{:else if thread.waiting_on}· waiting on {thread.waiting_on}{/if}
+              {#if thread.no_owner}· no owner{/if}
+              · {thread.posts} posts · {when(thread.updated_at)}
+            </div>
+            <div class="row actions">
+              {#if thread.shown_type === "report" && !thread.task}
+                <button type="button" disabled={makingTask === thread.id} onclick={() => makeTask(thread)}
+                  >Make task</button
+                >
+              {/if}
+              {@render menu(thread)}
+            </div>
+          </div>
         {/each}
-      </tbody>
-    </table>
+      </details>
+    {:else}
+      <p class="muted">No threads.</p>
+    {/each}
   {/if}
 {:else if section === "thread"}
   {#if shown === null}
@@ -607,12 +725,25 @@
   {:else}
     <h1>{shown.thread.title}</h1>
     <p class="muted">
-      {shown.thread.topic ? `#${shown.thread.topic}` : "direct"} · {shown.thread.state} ·
+      {header(shown.thread)} · {shown.thread.state}{#if shown.thread.pinned} · pinned{/if}{#if shown.thread.archived}
+        · archived{/if} ·
       {shown.thread.participants.join(", ")}
       {#if shown.thread.state === "resolved"}
         · <button type="button" onclick={reopen}>Reopen</button>
       {/if}
     </p>
+    {@render owner(shown.thread)}
+    <div class="row actions">
+      {#if !shown.thread.task && !shown.read_only}
+        <button
+          type="button"
+          disabled={makingTask === shown.thread.id}
+          onclick={() => shown && makeTask(shown.thread)}>Make task</button
+        >
+      {/if}
+      {@render menu(shown.thread)}
+    </div>
+    {#if metaNote}<p class="muted" role="status">{metaNote}</p>{/if}
     {#if shown.thread.task}
       {@const task = shown.thread.task}
       <p class="task-ref">
@@ -669,7 +800,7 @@
         {/if}
         <button type="button" onclick={() => cancel(outcome)}>Cancel</button>
       </p>
-      <PostCard post={outcome.post} {vaultId} />
+      <PostCard post={outcome.post} {vaultId} thread={outcome.thread} {reader} />
     {:else}
       <p class="muted">No delayed posts waiting.</p>
     {/each}
@@ -844,6 +975,37 @@
     border-radius: 4px;
     padding: 0 4px;
     margin: 0 6px;
+  }
+  .group summary {
+    font-weight: 600;
+    margin: 8px 0 2px;
+    cursor: pointer;
+  }
+  .thread-row.pinned {
+    border-left: 3px solid var(--muted);
+    padding-left: 8px;
+  }
+  .actions {
+    margin-top: 4px;
+  }
+  .menu {
+    position: relative;
+    display: inline-block;
+  }
+  .menu summary {
+    list-style: none;
+    cursor: pointer;
+    padding: 0 6px;
+  }
+  .menu-items {
+    position: absolute;
+    z-index: 2;
+    display: grid;
+    gap: 2px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    padding: 4px;
   }
   .compose {
     display: grid;
