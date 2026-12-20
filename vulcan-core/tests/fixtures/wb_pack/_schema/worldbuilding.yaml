@@ -621,6 +621,14 @@ $defs:
         type: array
         items:
           type: string
+      format_day:
+        type: string
+      format_month:
+        type: string
+      format_intercalary:
+        type: string
+      format_intercalary_day:
+        type: string
       days_per_year:
         type: integer
         minimum: 1
@@ -656,13 +664,12 @@ $defs:
               minimum: 1
             add_days:
               type: integer
-              minimum: 1
+              minimum: 0
             after_month:
               $ref: "#/$defs/code"
           unevaluatedProperties: false
           required:
             - every
-            - add_days
       intercalary:
         type: array
         items:

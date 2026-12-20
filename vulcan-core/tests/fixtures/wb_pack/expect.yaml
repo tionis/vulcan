@@ -1,5 +1,6 @@
 # Each note in bad/ and the diagnostic code Vulcan's mdbase validation must report for it.
-# Every note in ok/ must validate without diagnostics.
+# Every note in ok/ must validate without diagnostics, in mdbase validation and in the rule layer
+# (spec 10): each carries schema, and player notes reference only player notes.
 bad/bad-status.md: schema_enum
 bad/claim-no-by.md: schema_required
 bad/era-and-from.md: schema_not

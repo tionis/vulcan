@@ -1,5 +1,6 @@
 ---
 type: campaign
+schema: 1
 canon: table
 universe: Shadowrun
 system: sr5

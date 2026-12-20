@@ -1,5 +1,6 @@
 ---
 type: timeline
+schema: 1
 canon: table
 universe: Chronicles
 world: "[[Yggdrasil]]"

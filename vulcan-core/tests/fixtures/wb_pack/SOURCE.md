@@ -1,8 +1,8 @@
 # Source
 
 Copied verbatim from the worldbuilding spec repository
-(`forge.tionis.dev/eric/worldbuilding-model`) at commit `3643b91` (pack
-1.0.0-draft.2):
+(`forge.tionis.dev/eric/worldbuilding-model`) at commit `1c44b1b` (pack
+1.0.0-draft.2, with the cycle calendar keys):
 
 - `_types/`, `_schema/`, `_worldbuilding/`: the type pack (`pack/`);
 - `notes/ok/`, `notes/bad/`, `expect.yaml`: `tests/pack/`;

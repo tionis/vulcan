@@ -136,17 +136,13 @@ fn bad_pack_notes_report_their_shape_codes() {
             show(&diagnostics)
         );
     }
-    // The ok/ notes are shape-clean; the rule layer still finds that they
-    // carry no `schema`, and that the player note references GM notes.
-    for diagnostic in diagnostics.iter().filter(|d| d.path.starts_with("ok/")) {
-        assert!(
-            diagnostic.code == "pack.schemaMissing"
-                || (diagnostic.code == "audience.linkRule"
-                    && diagnostic.path == "ok/Baalthasar.md"),
-            "unexpected: {}",
-            show(std::slice::from_ref(diagnostic))
-        );
-    }
+    // The ok/ notes are clean in the rule layer too.
+    let ok: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.path.starts_with("ok/"))
+        .cloned()
+        .collect();
+    assert!(ok.is_empty(), "{}", show(&ok));
 }
 
 fn npc(body: &str) -> String {

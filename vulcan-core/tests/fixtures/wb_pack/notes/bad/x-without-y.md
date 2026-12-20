@@ -3,6 +3,6 @@ type: npc
 canon: table
 universe: Chronicles
 placements:
-  - frame: "[[Yggdrasil]]"
+  - frame: "[[Yggdrasil-Karte]]"
     x: 3
 ---
