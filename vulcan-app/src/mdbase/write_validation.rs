@@ -1,4 +1,6 @@
-use super::{AppError, LoadedCollection, MdbaseManagedWriteMode, MdbaseWritePreview};
+use super::{
+    AppError, LoadedCollection, MdbaseManagedWriteMode, MdbaseWriteOperation, MdbaseWritePreview,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use vulcan_core::mdbase::{
@@ -95,10 +97,11 @@ pub(super) fn validate_final_state(
     preview: &MdbaseWritePreview,
     clock: &MdbaseCelClock,
     mode: MdbaseManagedWriteMode,
+    operation: &MdbaseWriteOperation,
 ) -> Result<Vec<MdbaseRecordDiagnostic>, AppError> {
     let diagnostics = final_diagnostics(loaded, preview, clock)?;
     if mode == MdbaseManagedWriteMode::Validated {
-        let blocking = blocking_diagnostics(loaded, preview, clock, &diagnostics)?;
+        let blocking = blocking_diagnostics(loaded, preview, clock, &diagnostics, operation)?;
         if !blocking.is_empty() {
             return Err(AppError::operation_with_code("validation_failed", format!(
                 "mdbase validation rejected the managed note write: {}; use explicit raw repair only when preserving invalid source is intentional",
@@ -113,23 +116,43 @@ pub(super) fn validate_final_state(
 /// pre-write snapshot, such as a link broken by deleting its target or a new
 /// invalid value. Problems a record already had, on it or elsewhere, do not
 /// block a write that leaves them as they were; they are still reported.
+///
+/// A rename carries the moved record's problems to its new path, and its
+/// link rewrites change the link text other records' messages quote, so
+/// there a problem is the same when its path (after the rename), code, and
+/// field are: moving an invalid note is not refused for being invalid.
 fn blocking_diagnostics(
     loaded: &LoadedCollection,
     preview: &MdbaseWritePreview,
     clock: &MdbaseCelClock,
     diagnostics: &[MdbaseRecordDiagnostic],
+    operation: &MdbaseWriteOperation,
 ) -> Result<Vec<MdbaseRecordDiagnostic>, AppError> {
+    let rename = match operation {
+        MdbaseWriteOperation::Rename { from, to } => Some((from.as_str(), to.as_str())),
+        _ => None,
+    };
+    let key = |diagnostic: &MdbaseRecordDiagnostic| {
+        let mut key = diagnostic_key(diagnostic);
+        if let Some((from, to)) = rename {
+            if key.0 == from {
+                key.0 = to.to_string();
+            }
+            key.3.clear();
+        }
+        key
+    };
     let existing: BTreeSet<_> = analyze_scope(loaded, preview, clock, Scope::Before)?
         .records
         .into_iter()
         .flat_map(|record| record.diagnostics)
-        .map(|diagnostic| diagnostic_key(&diagnostic))
+        .map(|diagnostic| key(&diagnostic))
         .collect();
     Ok(diagnostics
         .iter()
         .filter(|diagnostic| {
             diagnostic.severity == vulcan_core::mdbase::MdbaseRecordDiagnosticSeverity::Error
-                && !existing.contains(&diagnostic_key(diagnostic))
+                && !existing.contains(&key(diagnostic))
         })
         .cloned()
         .collect())
@@ -646,6 +669,51 @@ mod tests {
         );
         assert!(plan.diagnostics.is_empty());
         assert!(!plan.preview.accepted_revisions.contains_key("hidden.md"));
+    }
+
+    #[test]
+    fn renaming_an_already_invalid_record_is_not_refused() {
+        let (dir, paths) = fixture(
+            "  links:\n    parent: {validate_exists: true}\n    owner: {validate_exists: true}\n",
+        );
+        let invalid = "---\ntype: task\nparent: '[[missing]]'\n---\nNo id\n";
+        fs::write(dir.path().join("legacy.md"), invalid).unwrap();
+        let mut rename = request(&[
+            ("legacy.md", None),
+            ("archive/legacy.md", Some(invalid.to_string())),
+        ]);
+        rename.operation = MdbaseWriteOperation::Rename {
+            from: "legacy.md".to_string(),
+            to: "archive/legacy.md".to_string(),
+        };
+        let plan = plan_mdbase_write(&paths, &rename, now()).unwrap();
+        let codes = plan
+            .diagnostics
+            .iter()
+            .map(|diagnostic| (diagnostic.path.as_str(), diagnostic.code.as_str()))
+            .collect::<BTreeSet<_>>();
+        // Still reported at the new path, but no longer blocking.
+        assert!(
+            codes.contains(&("archive/legacy.md", "schema_required")),
+            "{codes:?}"
+        );
+        assert!(
+            codes.contains(&("archive/legacy.md", "link_not_found")),
+            "{codes:?}"
+        );
+
+        // A rename that adds a problem is still refused.
+        let worse = "---\ntype: task\nparent: '[[missing]]'\nowner: '[[gone]]'\n---\nNo id\n";
+        let mut rename = request(&[
+            ("legacy.md", None),
+            ("archive/legacy.md", Some(worse.to_string())),
+        ]);
+        rename.operation = MdbaseWriteOperation::Rename {
+            from: "legacy.md".to_string(),
+            to: "archive/legacy.md".to_string(),
+        };
+        let error = plan_mdbase_write(&paths, &rename, now()).unwrap_err();
+        assert_eq!(error.code(), Some("validation_failed"));
     }
 
     #[test]

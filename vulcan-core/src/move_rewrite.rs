@@ -1768,6 +1768,31 @@ mod tests {
     }
 
     #[test]
+    fn move_rewrites_links_inside_nested_frontmatter_objects() {
+        let temp_dir = TempDir::new().expect("temp dir should be created");
+        let vault_root = temp_dir.path().join("vault");
+        fs::create_dir_all(vault_root.join(".vulcan")).expect(".vulcan dir");
+        fs::create_dir_all(vault_root.join("Maps")).expect("maps dir");
+        fs::write(vault_root.join("Maps/Karte A.md"), "# Karte A\n").expect("map");
+        fs::write(
+            vault_root.join("Npc.md"),
+            "---\nplacements:\n  - map: \"[[Karte A]]\"\n    coords:\n      - 1\n      - 2\n  - map: \"[[Maps/Karte A]]\"\nrelations:\n  - nested:\n      deeper: \"[[Karte A|die Karte]]\"\n---\nBody\n",
+        )
+        .expect("npc");
+        let paths = VaultPaths::new(&vault_root);
+
+        scan_vault(&paths, ScanMode::Full).expect("scan should succeed");
+        move_note(&paths, "Maps/Karte A.md", "Maps/Karte Neu.md", false)
+            .expect("move should succeed");
+
+        let npc = fs::read_to_string(vault_root.join("Npc.md")).expect("npc should be readable");
+        assert_eq!(
+            npc,
+            "---\nplacements:\n  - map: \"[[Karte Neu]]\"\n    coords:\n      - 1\n      - 2\n  - map: \"[[Karte Neu]]\"\nrelations:\n  - nested:\n      deeper: \"[[Karte Neu|die Karte]]\"\n---\nBody\n"
+        );
+    }
+
+    #[test]
     fn moving_a_folder_note_keeps_vault_paths_and_formatted_aliases() {
         let temp_dir = TempDir::new().expect("temp dir should be created");
         let vault_root = temp_dir.path().join("vault");

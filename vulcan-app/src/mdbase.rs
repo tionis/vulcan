@@ -1057,6 +1057,7 @@ pub fn plan_mdbase_write(
     plan_mdbase_write_in_mode(paths, request, now, MdbaseManagedWriteMode::Validated)
 }
 
+#[allow(clippy::too_many_lines)] // One linear planning pipeline.
 fn plan_mdbase_write_in_mode(
     paths: &VaultPaths,
     request: &MdbaseWritePlanRequest,
@@ -1154,7 +1155,13 @@ fn plan_mdbase_write_in_mode(
         &clock,
         mode,
     )?;
-    let diagnostics = write_validation::validate_final_state(&loaded, &preview, &clock, mode)?;
+    let diagnostics = write_validation::validate_final_state(
+        &loaded,
+        &preview,
+        &clock,
+        mode,
+        &request.operation,
+    )?;
     Ok(MdbaseWritePlanReport {
         dry_run: true,
         permission_profile: guard.selection().name.clone(),
