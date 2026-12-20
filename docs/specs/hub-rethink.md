@@ -7,6 +7,10 @@ with Eric on 2026-12-19 from a design study that went through two review passes.
 grants, permission profiles, asks and delivery plumbing. Ask groups (§6) need **their own spec
 review** before code. The assistant (§10) needs no separate security review (§10.4).
 
+**Implemented:** H1a (thread metadata, §4, and §9.3's grouped Threads; 2026-12-20), in
+`vulcan-app/src/hub/meta.rs` and hub index schema 18. §4.4 records where Eric's decisions of
+2026-12-20 settled what this text left open.
+
 All examples in this document are invented.
 
 ## 1. Problem
@@ -177,11 +181,15 @@ else the task's `claimedBy` or `owner`, when the reader may read the task note; 
 
 ### 4.4 Resolving with pending asks
 
-- A `resolve` withdraws the resolver's own pending asks in the thread, in the same append, with
-  reason "thread resolved" (hub-attention §4.1 rule 8). The web control says how many it will
-  withdraw before it resolves.
+- A `resolve` withdraws the resolver's own pending asks in the thread with reason "thread
+  resolved" (hub-attention §4.1 rule 8). The withdrawals are written by the hub's due-records
+  pass right after the resolve's append, not in the same append, with deterministic ids so a
+  repeat writes nothing (Eric, 2026-12-20). The web control says how many it will withdraw
+  before it resolves.
 - Asks addressed to others are untouched by a resolve.
-- A hub-authored answer post does not reopen a resolved thread.
+- A hub-authored answer post does not reopen a resolved thread. Only answers the hub composes
+  (a tapped button, which sets no `resolve`) keep the thread resolved; a typed reply that
+  answers an ask reopens it like any post (Eric, 2026-12-20).
 
 ### 4.5 References
 

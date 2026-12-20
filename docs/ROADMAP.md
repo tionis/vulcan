@@ -9242,6 +9242,19 @@ Grimoire's *Agent Hub* note, sections "Local access" and "Wake triggers" (2026-1
 - [x] Reminders for agents: `[hub.reminders]` (`enabled`, `field` default `owner`, `recipients` value → address, direct non-human addresses, `catch_up_window` default 24h); `worker.hub-delivery` posts due TaskNotes and inline reminders every 30 s as `reminders` with idempotency key `reminder:<occurrence id>`, skipping tasks completed or rescheduled first
 - [x] Service tokens for `[hub.remote]`: `vulcan mcp connections create-token <name> [--remote] [--wiki] [--profile] --expires <lifetime> [--dry-run]` makes a named grant with a static bearer token (`vst_<grant id>_<secret>`, shown once, SHA-256 hash kept and deleted on revocation, at most a year); named remotes accept it on the MCP endpoint, `/events` and `/hub/api` with the same per-request checks as OAuth grants; reports carry `kind`. A minimal, MCP-scoped form of Phase 17.5's opaque reference credentials
 
+### 9.45.6 Hub rethink: thread metadata (H1a)
+
+Contract in `docs/specs/hub-rethink.md` §4 and §9.3; the later slices (H1b onwards) are listed there.
+
+- [x] `[hub]` `triage_roles`, `thread_types`, `no_ask_types` and `[hub.projects]` (`names`, `from`, `table`), and `[hub.limits] meta_per_hour`
+- [x] `thread.meta_set` records folded latest-per-key with the per-key checks (starter, earlier poster, person, `as_triage`) into hub index schema 18; archived threads un-archive on a post by anyone but the archiver, without a record
+- [x] `post` and `ask` take `project` and `thread_type`; the writer checks projects (hints for unknown ones), refuses `incident` to agents outside triage, caps pins at three per project, rate-limits agents, and keeps `no_ask_types` threads free of asks
+- [x] Derived rows: shown project (a readable task's, else the thread's own), shown type (`ask`, `task`), starter and audience, waiting on, no owner; pinned threads first, archived ones filtered; `for_you` by addressing instead of "direct"
+- [x] Changes over `POST threads/<id>/meta`, remote hubs (`capabilities.meta`), the MCP `thread_set` tool (agent-hub skill v25) and `vulcan hub thread <id> --set KEY=VALUE [--dry-run]`; `--project` and `--archived` on the thread list
+- [x] Make task: `POST threads/<id>/make-task` writes a task note from the thread's title and project and links it
+- [x] Telegram cards and `/inbox` and the web app show `project · Type · starter → audience`; the web's Threads is grouped by project with the views Open, Waiting on me, No owner, All and Archived, a row menu (rename, set project, archive, pin), Make task, and a resolve control that says how many asks it withdraws
+- [x] A tapped answer keeps a resolved thread resolved; a typed reply reopens it
+
 ## Capability tracks and connector appendices
 
 The MDB, QRY, OBS, and KNP tracks preserve candidate implementation research and acceptance criteria without extending the Phase 9 completion gate. The SB appendix is a promoted connector-specific plan referenced by Phases 12 and 15. The WB track is the worldbuilding model and its rpg-engine properties sync, each block gated on an external deliverable. None forms a serial queue: schedule bounded slices through the numbered phase that owns their daemon, sync, UI, or runtime infrastructure.

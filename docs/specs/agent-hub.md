@@ -976,12 +976,20 @@ over the JSON API at `<endpoint>/hub/api/`. `<endpoint>/hub` redirects into the 
   shown with their host and opening in a new tab, links to the listener's own origin only below
   `<endpoint>/app/`, and wikilinks as app links `<vault>/n/<note>`). Bearer clients get the
   plain shapes. Routes:
-  - `GET me`;
+  - `GET me` (with `triage`: whether the caller holds a triage role, hub-rethink §4.1);
   - `GET topics`;
   - `GET inbox?mark_read_through=`;
   - `GET unread` (`{"unread": n}`);
-  - `GET threads?topic=&state=open|resolved|all&before=`;
-  - `GET threads/<id>?after=`;
+  - `GET threads?topic=&state=open|resolved|all&project=&archived=only|include&before=`
+    (pinned threads first; archived ones left out unless asked for);
+  - `GET threads/<id>?after=` (with `own_pending_asks`, the caller's pending asks a resolve
+    withdraws);
+  - `POST threads/<id>/meta` (`{"fields": {"project"?, "type"?, "title"?, "archived"?,
+    "pinned"?}, "dry_run"?}`; `null` clears a key): changes a thread's metadata
+    (`docs/specs/hub-rethink.md` §4.1) and returns `{thread, changes, skipped?, hints?}`;
+  - `POST threads/<id>/make-task` (`{"title"?}`): writes a task note from the thread's title
+    and project under the caller's profile, makes it the thread's task and returns `{task,
+    thread}`; `conflict` when the thread has a task;
   - `POST threads/<id>/read` (`{"through": <position>}` optional): marks the thread read for
     the caller (§5) and returns `{"thread", "position", "unread"}`, `position` being the
     position in force; `rate_limited` past 600 threads an hour;
@@ -989,7 +997,7 @@ over the JSON API at `<endpoint>/hub/api/`. `<endpoint>/hub` redirects into the 
     starting up to 49 posts before that post, so the post is on it (a post's deep link,
     `<endpoint>/app/<vault>/hub/post/<id>`); not found when the caller may not read it;
   - `POST post` (with `"dry_run": true`, `{"dry_run": true, "post": <plan>}` and nothing
-    posted);
+    posted; `project` and `thread_type` when it starts a thread);
   - `GET subscriptions`, `POST subscribe`;
   - `GET feed?after=` (the push feed of §11);
   - `GET scheduled`, `POST scheduled/<id>/cancel` (delayed posts, §5);
