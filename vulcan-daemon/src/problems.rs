@@ -407,7 +407,8 @@ impl ProblemTracker {
 
     /// The problems under `state_root`, or, when the file is missing or
     /// unreadable, problems seeded from the retained jobs: a seeded
-    /// attention state counts as notified, never as news. Problems of wikis
+    /// needs-you problem counts as notified, never as news, and a seeded
+    /// persisting one opens now, unnotified. Problems of wikis
     /// `registered` does not name are dropped.
     #[must_use]
     pub fn load(
@@ -469,9 +470,13 @@ impl ProblemTracker {
             }
             for failing in failing_causes(job, None, None) {
                 let id = ulid::Ulid::new().to_string();
+                // Only what needs someone was surely notified by the daemon
+                // that retained the job; a persisting problem starts its
+                // streak again, opened now.
+                let notified = failing.class == ProblemClass::NeedsYou;
                 self.problems.push(Problem {
-                    notified: Some(format!("{id}{SEEDED_SUFFIX}")),
-                    notified_unix_ms: Some(now_ms),
+                    notified: notified.then(|| format!("{id}{SEEDED_SUFFIX}")),
+                    notified_unix_ms: notified.then_some(now_ms),
                     ..new_problem(id, &wiki, job, &failing, now_ms)
                 });
             }
@@ -2391,5 +2396,61 @@ mod tests {
             .collect::<BTreeSet<_>>();
         assert!(causes.contains("capture-busy"), "{causes:?}");
         assert!(causes.contains("failure:repository"), "{causes:?}");
+    }
+
+    #[test]
+    fn a_seeded_persisting_problem_opens_unnotified_and_can_still_notify() {
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let retained = [
+            SupervisedSyncJob {
+                job: failed("old", SyncErrorCategory::Repository, true),
+                triggers: vec![SyncJobTrigger::Poll],
+                watch: None,
+            },
+            SupervisedSyncJob {
+                job: job(
+                    "beta",
+                    "stuck",
+                    SyncJobState::Failed,
+                    Some(SyncError::new(
+                        SyncErrorCategory::Authentication,
+                        "denied",
+                        false,
+                    )),
+                ),
+                triggers: vec![SyncJobTrigger::Poll],
+                watch: None,
+            },
+        ];
+        let mut tracker = ProblemTracker::load(
+            temporary.path(),
+            NoticePolicy::default(),
+            "m",
+            &retained,
+            None,
+            10 * MIN,
+        );
+        let persisting = tracker
+            .problems()
+            .iter()
+            .find(|problem| problem.wiki_id == "alpha")
+            .expect("seeded");
+        assert_eq!(persisting.notified, None);
+        assert_eq!(persisting.opened_unix_ms, 10 * MIN);
+        let needs_you = tracker
+            .problems()
+            .iter()
+            .find(|problem| problem.wiki_id == "beta")
+            .expect("seeded");
+        assert!(needs_you.seeded());
+        let notices = tracker.observe_job(
+            &failed("again", SyncErrorCategory::Repository, true),
+            None,
+            false,
+            None,
+            30 * MIN,
+        );
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert_eq!(notices[0].kind, NoticeKind::Opened);
     }
 }
