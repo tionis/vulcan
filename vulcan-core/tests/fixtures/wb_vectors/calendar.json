@@ -56,6 +56,162 @@
     },
     "none": {
       "model": "none"
+    },
+    "mond": {
+      "model": "cycle",
+      "year_zero": true,
+      "format_positive": "{y} n. A.",
+      "format_negative": "{y} v. A.",
+      "format_zero": "0 A.",
+      "approx_prefix": "ca. ",
+      "days_per_year": 366,
+      "months": [
+        {
+          "code": "m1",
+          "name": "Erstmond",
+          "days": 30
+        },
+        {
+          "code": "m2",
+          "name": "Saatmond",
+          "days": 30
+        },
+        {
+          "code": "m3",
+          "name": "Blütenmond",
+          "days": 30
+        },
+        {
+          "code": "m4",
+          "name": "Weidemond",
+          "days": 30
+        },
+        {
+          "code": "m5",
+          "name": "Heumond",
+          "days": 30
+        },
+        {
+          "code": "m6",
+          "name": "Sonnmond",
+          "days": 30
+        },
+        {
+          "code": "m7",
+          "name": "Erntemond",
+          "days": 30
+        },
+        {
+          "code": "m8",
+          "name": "Weinmond",
+          "days": 30
+        },
+        {
+          "code": "m9",
+          "name": "Nebelmond",
+          "days": 30
+        },
+        {
+          "code": "m10",
+          "name": "Reifmond",
+          "days": 30
+        },
+        {
+          "code": "m11",
+          "name": "Frostmond",
+          "days": 30
+        },
+        {
+          "code": "m12",
+          "name": "Dunkelmond",
+          "days": 30
+        }
+      ],
+      "intercalary": [
+        {
+          "code": "mitt",
+          "name": "Mittsommerfest",
+          "after_month": "m6",
+          "days": 1
+        },
+        {
+          "code": "fuenf",
+          "name": "Die Fünf Tage",
+          "after_month": "m12",
+          "days": 5
+        },
+        {
+          "code": "stern",
+          "name": "Sternennacht",
+          "after_month": "m12",
+          "days": 1,
+          "leap": true
+        }
+      ],
+      "leap": [
+        {
+          "every": 4,
+          "except_every": 100,
+          "unless_every": 400
+        }
+      ]
+    },
+    "quart": {
+      "model": "cycle",
+      "epoch": 1000,
+      "year_zero": false,
+      "format_positive": "Jahr {y}",
+      "format_negative": "Jahr {y} v. G.",
+      "format_day": "{month} {d}, {year}",
+      "months": [
+        {
+          "code": "a",
+          "name": "Saat",
+          "days": 90
+        },
+        {
+          "code": "b",
+          "name": "Glut",
+          "days": 91
+        },
+        {
+          "code": "c",
+          "name": "Ernte",
+          "days": 92
+        },
+        {
+          "code": "d",
+          "name": "Eis",
+          "days": 92
+        }
+      ],
+      "leap": [
+        {
+          "every": 4,
+          "except_every": 100,
+          "unless_every": 400,
+          "add_days": 1,
+          "after_month": "b"
+        }
+      ]
+    },
+    "zwielicht": {
+      "model": "cycle",
+      "year_zero": "unknown",
+      "format_positive": "{y} n. R.",
+      "format_negative": "{y} v. R.",
+      "months": [
+        {
+          "code": "x",
+          "name": "Hell",
+          "days": 180
+        },
+        {
+          "code": "y",
+          "name": "Dunkel",
+          "days": 185
+        }
+      ]
     }
   },
   "cases": [
@@ -670,6 +826,304 @@
       }
     },
     {
+      "name": "parse mond: 1. Erstmond 280 n. A.",
+      "op": "parse",
+      "calendar": "mond",
+      "display": "1. Erstmond 280 n. A.",
+      "expect": {
+        "kind": "exact",
+        "t": 280,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse mond: 15. Saatmond 280 n. A.",
+      "op": "parse",
+      "calendar": "mond",
+      "display": "15. Saatmond 280 n. A.",
+      "expect": {
+        "kind": "exact",
+        "t": 280.11989100817436,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse mond: Mittsommerfest 280 n. A.",
+      "op": "parse",
+      "calendar": "mond",
+      "display": "Mittsommerfest 280 n. A.",
+      "expect": {
+        "kind": "exact",
+        "t": 280.49046321525884,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse mond: 1. Erntemond 280 n. A.",
+      "op": "parse",
+      "calendar": "mond",
+      "display": "1. Erntemond 280 n. A.",
+      "expect": {
+        "kind": "exact",
+        "t": 280.4931880108992,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse mond: 3. Die Fünf Tage 281 n. A.",
+      "op": "parse",
+      "calendar": "mond",
+      "display": "3. Die Fünf Tage 281 n. A.",
+      "expect": {
+        "kind": "exact",
+        "t": 281.9918032786885,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse mond: Sternennacht 280 n. A.",
+      "op": "parse",
+      "calendar": "mond",
+      "display": "Sternennacht 280 n. A.",
+      "expect": {
+        "kind": "exact",
+        "t": 280.99727520435965,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse mond: Sternennacht 281 n. A.",
+      "op": "parse",
+      "calendar": "mond",
+      "display": "Sternennacht 281 n. A.",
+      "expect": {
+        "error": "calendar.range"
+      }
+    },
+    {
+      "name": "parse mond: Sternennacht 300 n. A.",
+      "op": "parse",
+      "calendar": "mond",
+      "display": "Sternennacht 300 n. A.",
+      "expect": {
+        "error": "calendar.range"
+      }
+    },
+    {
+      "name": "parse mond: Sternennacht 400 n. A.",
+      "op": "parse",
+      "calendar": "mond",
+      "display": "Sternennacht 400 n. A.",
+      "expect": {
+        "kind": "exact",
+        "t": 400.99727520435965,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse mond: Erstmond 280 n. A.",
+      "op": "parse",
+      "calendar": "mond",
+      "display": "Erstmond 280 n. A.",
+      "expect": {
+        "kind": "exact",
+        "t": 280,
+        "precision": "month"
+      }
+    },
+    {
+      "name": "parse mond: Die Fünf Tage 280 n. A.",
+      "op": "parse",
+      "calendar": "mond",
+      "display": "Die Fünf Tage 280 n. A.",
+      "expect": {
+        "kind": "exact",
+        "t": 280.98365122615803,
+        "precision": "month"
+      }
+    },
+    {
+      "name": "parse mond: 31. Erstmond 280 n. A.",
+      "op": "parse",
+      "calendar": "mond",
+      "display": "31. Erstmond 280 n. A.",
+      "expect": {
+        "error": "calendar.range"
+      }
+    },
+    {
+      "name": "parse mond: 1. Wintermond 280 n. A.",
+      "op": "parse",
+      "calendar": "mond",
+      "display": "1. Wintermond 280 n. A.",
+      "expect": {
+        "error": "calendar.syntax"
+      }
+    },
+    {
+      "name": "parse mond: 280 n. A.",
+      "op": "parse",
+      "calendar": "mond",
+      "display": "280 n. A.",
+      "expect": {
+        "kind": "exact",
+        "t": 280,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse mond: 0 A.",
+      "op": "parse",
+      "calendar": "mond",
+      "display": "0 A.",
+      "expect": {
+        "kind": "exact",
+        "t": 0,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse mond: ca. 15. Saatmond 280 n. A.",
+      "op": "parse",
+      "calendar": "mond",
+      "display": "ca. 15. Saatmond 280 n. A.",
+      "expect": {
+        "kind": "approx",
+        "t": 280.11989100817436,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse mond: 1. Erstmond 280 n. A. – 15. Saatmond 280 n. A.",
+      "op": "parse",
+      "calendar": "mond",
+      "display": "1. Erstmond 280 n. A. – 15. Saatmond 280 n. A.",
+      "expect": {
+        "kind": "range",
+        "min": 280,
+        "max": 280.11989100817436,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse mond: 1. Erstmond 3 v. A.",
+      "op": "parse",
+      "calendar": "mond",
+      "display": "1. Erstmond 3 v. A.",
+      "expect": {
+        "kind": "exact",
+        "t": -3,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse mond: 30. Dunkelmond 3 v. A.",
+      "op": "parse",
+      "calendar": "mond",
+      "display": "30. Dunkelmond 3 v. A.",
+      "expect": {
+        "kind": "exact",
+        "t": -2.0163934426229506,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse quart: Saat 1, Jahr 1",
+      "op": "parse",
+      "calendar": "quart",
+      "display": "Saat 1, Jahr 1",
+      "expect": {
+        "kind": "exact",
+        "t": 1001,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse quart: Glut 92, Jahr 4",
+      "op": "parse",
+      "calendar": "quart",
+      "display": "Glut 92, Jahr 4",
+      "expect": {
+        "kind": "exact",
+        "t": 1004.4945355191256,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse quart: Glut 92, Jahr 5",
+      "op": "parse",
+      "calendar": "quart",
+      "display": "Glut 92, Jahr 5",
+      "expect": {
+        "error": "calendar.range"
+      }
+    },
+    {
+      "name": "parse quart: Glut 92, Jahr 100",
+      "op": "parse",
+      "calendar": "quart",
+      "display": "Glut 92, Jahr 100",
+      "expect": {
+        "error": "calendar.range"
+      }
+    },
+    {
+      "name": "parse quart: Glut 92, Jahr 400",
+      "op": "parse",
+      "calendar": "quart",
+      "display": "Glut 92, Jahr 400",
+      "expect": {
+        "kind": "exact",
+        "t": 1400.4945355191257,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse quart: Eis 92, Jahr 1 v. G.",
+      "op": "parse",
+      "calendar": "quart",
+      "display": "Eis 92, Jahr 1 v. G.",
+      "expect": {
+        "kind": "exact",
+        "t": 1000.9972677595629,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse quart: Saat Jahr 3",
+      "op": "parse",
+      "calendar": "quart",
+      "display": "Saat Jahr 3",
+      "expect": {
+        "kind": "exact",
+        "t": 1003,
+        "precision": "month"
+      }
+    },
+    {
+      "name": "parse quart: Jahr 3",
+      "op": "parse",
+      "calendar": "quart",
+      "display": "Jahr 3",
+      "expect": {
+        "kind": "exact",
+        "t": 1003,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse zwielicht: 1. Dunkel 5 v. R.",
+      "op": "parse",
+      "calendar": "zwielicht",
+      "display": "1. Dunkel 5 v. R.",
+      "expect": {
+        "kind": "range",
+        "min": -4.506849315068493,
+        "max": -3.506849315068493,
+        "precision": "d"
+      }
+    },
+    {
       "name": "format greg: {kind:exact,t:2075.5,precision:d}",
       "op": "format",
       "calendar": "greg",
@@ -995,6 +1449,171 @@
         "max": -2500
       },
       "expect": null
+    },
+    {
+      "name": "format mond: {kind:exact,t:280,precision:d}",
+      "op": "format",
+      "calendar": "mond",
+      "value": {
+        "kind": "exact",
+        "t": 280,
+        "precision": "d"
+      },
+      "expect": "1. Erstmond 280 n. A."
+    },
+    {
+      "name": "format mond: {kind:exact,t:280.5,precision:d}",
+      "op": "format",
+      "calendar": "mond",
+      "value": {
+        "kind": "exact",
+        "t": 280.5,
+        "precision": "d"
+      },
+      "expect": "3. Erntemond 280 n. A."
+    },
+    {
+      "name": "format mond: {kind:exact,t:280.5,precision:month}",
+      "op": "format",
+      "calendar": "mond",
+      "value": {
+        "kind": "exact",
+        "t": 280.5,
+        "precision": "month"
+      },
+      "expect": "Erntemond 280 n. A."
+    },
+    {
+      "name": "format mond: {kind:exact,t:280.5,precision:a}",
+      "op": "format",
+      "calendar": "mond",
+      "value": {
+        "kind": "exact",
+        "t": 280.5,
+        "precision": "a"
+      },
+      "expect": "280 n. A."
+    },
+    {
+      "name": "format mond: {kind:exact,t:280.5,precision:h}",
+      "op": "format",
+      "calendar": "mond",
+      "value": {
+        "kind": "exact",
+        "t": 280.5,
+        "precision": "h"
+      },
+      "expect": null
+    },
+    {
+      "name": "format mond: {kind:exact,t:280.49046321525884,precision:month}",
+      "op": "format",
+      "calendar": "mond",
+      "value": {
+        "kind": "exact",
+        "t": 280.49046321525884,
+        "precision": "month"
+      },
+      "expect": "Mittsommerfest 280 n. A."
+    },
+    {
+      "name": "format mond: {kind:exact,t:280.991825613079,precision:d}",
+      "op": "format",
+      "calendar": "mond",
+      "value": {
+        "kind": "exact",
+        "t": 280.991825613079,
+        "precision": "d"
+      },
+      "expect": "4. Die Fünf Tage 280 n. A."
+    },
+    {
+      "name": "format mond: {kind:exact,t:280.991825613079,precision:month}",
+      "op": "format",
+      "calendar": "mond",
+      "value": {
+        "kind": "exact",
+        "t": 280.991825613079,
+        "precision": "month"
+      },
+      "expect": "Die Fünf Tage 280 n. A."
+    },
+    {
+      "name": "format mond: {kind:exact,t:280.99999,precision:d}",
+      "op": "format",
+      "calendar": "mond",
+      "value": {
+        "kind": "exact",
+        "t": 280.99999,
+        "precision": "d"
+      },
+      "expect": "Sternennacht 280 n. A."
+    },
+    {
+      "name": "format mond: {kind:exact,t:281.99999,precision:d}",
+      "op": "format",
+      "calendar": "mond",
+      "value": {
+        "kind": "exact",
+        "t": 281.99999,
+        "precision": "d"
+      },
+      "expect": "5. Die Fünf Tage 281 n. A."
+    },
+    {
+      "name": "format mond: {kind:approx,t:280,precision:d}",
+      "op": "format",
+      "calendar": "mond",
+      "value": {
+        "kind": "approx",
+        "t": 280,
+        "precision": "d"
+      },
+      "expect": "ca. 1. Erstmond 280 n. A."
+    },
+    {
+      "name": "format mond: {kind:range,min:280,max:280.11989100817436,precision:d}",
+      "op": "format",
+      "calendar": "mond",
+      "value": {
+        "kind": "range",
+        "min": 280,
+        "max": 280.11989100817436,
+        "precision": "d"
+      },
+      "expect": "1. Erstmond 280 n. A. – 15. Saatmond 280 n. A."
+    },
+    {
+      "name": "format mond: {kind:exact,t:-2.5}",
+      "op": "format",
+      "calendar": "mond",
+      "value": {
+        "kind": "exact",
+        "t": -2.5
+      },
+      "expect": "3. Erntemond 3 v. A."
+    },
+    {
+      "name": "format quart: {kind:exact,t:1004.5,precision:d}",
+      "op": "format",
+      "calendar": "quart",
+      "value": {
+        "kind": "exact",
+        "t": 1004.5,
+        "precision": "d"
+      },
+      "expect": "Ernte 2, Jahr 4"
+    },
+    {
+      "name": "format quart: {kind:exact,t:1000.5,precision:d}",
+      "op": "format",
+      "calendar": "quart",
+      "value": {
+        "kind": "exact",
+        "t": 1000.5,
+        "precision": "d"
+      },
+      "expect": "Ernte 2, Jahr 1 v. G."
     }
   ]
 }

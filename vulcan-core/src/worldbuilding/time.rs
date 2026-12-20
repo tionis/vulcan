@@ -2,6 +2,9 @@
 //! (A.2), resolution to bounds (A.3) and comparison (A.4).
 
 use super::js;
+
+mod cycle;
+pub use cycle::{Intercalary, LeapRule, Month};
 use regex::Regex;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -241,6 +244,26 @@ pub struct Calendar {
     /// Range separators (C16), by default `" – "` and `"–"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range_separators: Option<Vec<String>>,
+    /// `cycle`: the months (A.2.5).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub months: Vec<Month>,
+    /// `cycle`: intercalary periods.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub intercalary: Vec<Intercalary>,
+    /// `cycle`: leap rules.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leap: Vec<LeapRule>,
+    /// `cycle`: the length of a common year, a check only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days_per_year: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format_day: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format_month: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format_intercalary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format_intercalary_day: Option<String>,
 }
 
 /// Which bound a bound prefix gives (C16).
@@ -317,7 +340,7 @@ impl Calendar {
     pub fn parse(&self, display: &str) -> Result<TimeValue, CalendarError> {
         match self.model.as_str() {
             "none" => return Err(CalendarError::NotConvertible),
-            "gregorian" | "linear" => {}
+            "gregorian" | "linear" | "cycle" => {}
             _ => return Err(CalendarError::UnsupportedModel),
         }
         // A bound prefix, then an approximate prefix (A.2.1, C16).
@@ -415,6 +438,7 @@ impl Calendar {
                 let (t, precision) = gregorian::parse(body)?;
                 Ok(point_value(false, t, precision))
             }
+            "cycle" => self.parse_cycle(body),
             _ => self.parse_linear(false, body),
         }
     }
@@ -452,7 +476,7 @@ impl Calendar {
     #[must_use]
     pub fn format(&self, value: &TimeValue) -> Option<String> {
         let default_precision = match self.model.as_str() {
-            "gregorian" => Precision::D,
+            "gregorian" | "cycle" => Precision::D,
             "linear" => Precision::A,
             _ => return None,
         };
@@ -502,6 +526,7 @@ impl Calendar {
         match self.model.as_str() {
             "gregorian" => gregorian::format(t, precision),
             "linear" => self.format_linear(t, precision),
+            "cycle" => self.format_cycle(t, precision),
             _ => None,
         }
     }
@@ -1393,6 +1418,11 @@ impl TimeContext<'_> {
                     }
                 }
                 "linear" if precision == Precision::A => return t.floor() + 1.0,
+                "cycle" => {
+                    if let Some(next) = calendar.cycle_next_start(t, precision) {
+                        return next;
+                    }
+                }
                 _ => {}
             }
         }
@@ -1588,7 +1618,7 @@ mod tests {
     #[test]
     fn unsupported_models_are_reported() {
         let calendar = Calendar {
-            model: "cycle".to_string(),
+            model: "table".to_string(),
             ..Calendar::default()
         };
         assert_eq!(calendar.parse("x"), Err(CalendarError::UnsupportedModel));

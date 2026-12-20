@@ -40,6 +40,105 @@
   "calendars": {
     "greg": {
       "model": "gregorian"
+    },
+    "mond": {
+      "model": "cycle",
+      "year_zero": true,
+      "format_positive": "{y} n. A.",
+      "format_negative": "{y} v. A.",
+      "format_zero": "0 A.",
+      "approx_prefix": "ca. ",
+      "days_per_year": 366,
+      "months": [
+        {
+          "code": "m1",
+          "name": "Erstmond",
+          "days": 30
+        },
+        {
+          "code": "m2",
+          "name": "Saatmond",
+          "days": 30
+        },
+        {
+          "code": "m3",
+          "name": "Blütenmond",
+          "days": 30
+        },
+        {
+          "code": "m4",
+          "name": "Weidemond",
+          "days": 30
+        },
+        {
+          "code": "m5",
+          "name": "Heumond",
+          "days": 30
+        },
+        {
+          "code": "m6",
+          "name": "Sonnmond",
+          "days": 30
+        },
+        {
+          "code": "m7",
+          "name": "Erntemond",
+          "days": 30
+        },
+        {
+          "code": "m8",
+          "name": "Weinmond",
+          "days": 30
+        },
+        {
+          "code": "m9",
+          "name": "Nebelmond",
+          "days": 30
+        },
+        {
+          "code": "m10",
+          "name": "Reifmond",
+          "days": 30
+        },
+        {
+          "code": "m11",
+          "name": "Frostmond",
+          "days": 30
+        },
+        {
+          "code": "m12",
+          "name": "Dunkelmond",
+          "days": 30
+        }
+      ],
+      "intercalary": [
+        {
+          "code": "mitt",
+          "name": "Mittsommerfest",
+          "after_month": "m6",
+          "days": 1
+        },
+        {
+          "code": "fuenf",
+          "name": "Die Fünf Tage",
+          "after_month": "m12",
+          "days": 5
+        },
+        {
+          "code": "stern",
+          "name": "Sternennacht",
+          "after_month": "m12",
+          "days": 1,
+          "leap": true
+        }
+      ],
+      "leap": [
+        {
+          "every": 4,
+          "except_every": 100,
+          "unless_every": 400
+        }
+      ]
     }
   },
   "eras": {
@@ -692,6 +791,142 @@
         "hi": 4,
         "core": 3,
         "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "ygg: {kind:exact,t:280,precision:d,calendar:mond}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "exact",
+        "t": 280,
+        "precision": "d",
+        "calendar": "mond"
+      },
+      "expect": {
+        "lo": 280,
+        "hi": 280.00272479564035,
+        "core": 280,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "ygg: {kind:exact,t:280,precision:month,calendar:mond}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "exact",
+        "t": 280,
+        "precision": "month",
+        "calendar": "mond"
+      },
+      "expect": {
+        "lo": 280,
+        "hi": 280.0817438692098,
+        "core": 280,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "ygg: {kind:exact,t:280.49046321525884,precision:month,calendar:mond}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "exact",
+        "t": 280.49046321525884,
+        "precision": "month",
+        "calendar": "mond"
+      },
+      "expect": {
+        "lo": 280.49046321525884,
+        "hi": 280.4931880108992,
+        "core": 280.49046321525884,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "ygg: {kind:exact,t:281.9863387978142,precision:month,calendar:mond}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "exact",
+        "t": 281.9863387978142,
+        "precision": "month",
+        "calendar": "mond"
+      },
+      "expect": {
+        "lo": 281.9863387978142,
+        "hi": 282,
+        "core": 281.9863387978142,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "ygg: {kind:exact,t:281.9972677595628,precision:d,calendar:mond}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "exact",
+        "t": 281.9972677595628,
+        "precision": "d",
+        "calendar": "mond"
+      },
+      "expect": {
+        "lo": 281.9972677595628,
+        "hi": 282,
+        "core": 281.9972677595628,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "ygg: {kind:exact,t:280.99727520435965,precision:d,calendar:mond}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "exact",
+        "t": 280.99727520435965,
+        "precision": "d",
+        "calendar": "mond"
+      },
+      "expect": {
+        "lo": 280.99727520435965,
+        "hi": 281,
+        "core": 280.99727520435965,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "ygg: {kind:exact,t:280.3,precision:a,calendar:mond}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "exact",
+        "t": 280.3,
+        "precision": "a",
+        "calendar": "mond"
+      },
+      "expect": {
+        "lo": 280.3,
+        "hi": 281,
+        "core": 280.3,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "ygg: {kind:approx,t:280.11989100817436,precision:d,calendar:mond}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "approx",
+        "t": 280.11989100817436,
+        "precision": "d",
+        "calendar": "mond"
+      },
+      "expect": {
+        "lo": 270.11989100817436,
+        "hi": 290.1226158038147,
+        "core": 280.11989100817436,
+        "approximate": true,
         "open": false
       }
     }
