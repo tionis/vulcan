@@ -1,10 +1,11 @@
-# Hub agent: project overview, main chat, send-on, child grants, status
+# Hub agent: project overview, main chat, send-on, helpers, status
 
-Status: **draft, revision 4** (2026-12-20), after two adversarial review passes on the spec
-against the code at `91a85eb4` and Eric's decisions 11 to 14. Decided with Eric on 2026-12-19 from a design study that went through
-two review passes. Builds on [hub-rethink.md](hub-rethink.md) and amends it and
-[agent-hub.md](agent-hub.md) in the clauses listed in §11.1. Child grants (§7) need a security
-review before code. Appendix A maps the review's findings to the changes.
+Status: **draft, revision 5** (2026-12-20). Revision 4 followed two adversarial review passes
+on the spec against the code at `91a85eb4` and Eric's decisions 11 to 14; revision 5 drops child
+grants for helpers as sessions (§7, decision 15). Decided with Eric on 2026-12-19 from a design
+study that went through two review passes. Builds on [hub-rethink.md](hub-rethink.md) and amends
+it and [agent-hub.md](agent-hub.md) in the clauses listed in §11.1. Appendix A maps the review's
+findings to the changes.
 
 This document specifies only what Vulcan provides. Which agent runs, where, on which model and
 under which budget is the deployment's business and is not specified here.
@@ -13,6 +14,12 @@ It assumes the operator read view (branch `hub-bugfixes-a932`, commits 72d39998 
 an operator reads every direct thread plus the topics their profile reads, read-only), which
 is under verification and lands on main
 before HA1.
+
+Three changes from the security audit of 2026-12-20, approved by Eric, are coming as code and
+are not specified here: **open thread reading** (recommendation 2: every own agent reads every
+thread, read-only, behind a hub setting), **configurable caps** (recommendation 6: the open-ask
+and timer caps become `[hub.limits]` settings) and **unredacted permission asks for readers**
+(recommendation 7: who may answer is unchanged). §3.2 and §7 depend on them.
 
 All examples in this document are invented.
 
@@ -29,8 +36,7 @@ of wiki work, and see what every agent is doing. Today:
   a standing conversation that also carried asks would swallow answers.
 - An agent cannot start a thread that the person, the agent and a helper can all post in: a
   direct thread has one addressee.
-- Helpers on one shared grant share its caps, read each other's threads and cannot be revoked
-  one by one.
+- Helpers on one shared grant share its caps and cannot be ended one by one from the hub.
 - What agents are doing is kept by hand in a note. The hub has no record for it.
 - A chat needs more than 12 agent posts an hour to a person, the limit for a whole grant.
 
@@ -47,9 +53,9 @@ of wiki work, and see what every agent is doing. Today:
    them.
 5. **Side questions are helper agents**, not the assistant. The assistant gets no write tools.
 6. **Start rules are conventions**, backed by the hub's stamped records, not by enforcement.
-7. **Send-on** ("Send my message to…") is built before child grants, so that a helper can be
-   started from the main chat with the person's own words.
-8. **Child grants** (HB) come before the assistant (H6).
+7. **Send-on** ("Send my message to…") is built, so that a helper can be started from the main
+   chat with the person's own words.
+8. *(Withdrawn 2026-12-20 with child grants; decision 15.)*
 9. **A project overview** is generated outside Vulcan. Vulcan provides the per-project figures
    (§4) and agent status (§8).
 10. The first deployment covers one vault.
@@ -57,12 +63,15 @@ of wiki work, and see what every agent is doing. Today:
     runs as a person who is an operator, on the hub host, and may name and link what it
     reads. There is no `overview` capability. Eric: "Isolation information from agents only
     hurts us."
-12. **`spawn` may confer more than the spawner holds** (2026-12-20). A template's profile may
-    be wider than the spawner's own; `vulcan doctor` lists such templates (§7.1).
+12. *(Withdrawn 2026-12-20 with child grants; decision 15.)*
 13. **Posts in a main chat are delivered at `silent`** (2026-12-20). They show without sound.
     Asks live in their own threads and keep their sound (§5.5).
 14. Until HA2, which agent works on what is not the hub's to report; a deployment's overview
     takes it from task notes (`claimedBy`) and from notes agents write (2026-12-20).
+15. **Helpers are sessions, not child grants** (2026-12-20, from the security audit of that
+    day, recommendation 4). A helper is a session label on a shared token, with its own thread,
+    ended by ending the session (§7). Child grants, the `spawn` tool and their security review
+    are dropped. Eric approved the audit: "Isolation information from agents only hurts us."
 
 ## 3. Model
 
@@ -72,17 +81,18 @@ of wiki work, and see what every agent is doing. Today:
 |---|---|
 | Coordinating agent | a grant holding a role (for example `@dispatcher`), named in `[hub] triage_roles` |
 | Helper templates | roles a person posts to (for example `@ask`, `@look`), each held by the coordinating agent's grant and by the template's grant |
-| Helper | a session of a template's grant; from HB a child grant that takes part in one thread |
+| Helper | a session of a template's grant or of the coordinating agent's grant, with a thread of its own (§7) |
 | Main chat | one thread per person and role, marked at its start (§5) |
-| Helper thread | an ordinary thread, started by the person's post to a template role, or from HB by the coordinating agent to the person |
+| Helper thread | an ordinary thread, started by the person's post to a template role, or by the helper to the person (§7.2) |
 
 The core names none of these roles. They are configuration.
 
 ### 3.2 What the hub enforces, unchanged
 
 - An ask to `human:<name>` is answered only by that person, on a surface bound to them.
-- A `permission` ask is Allow or Deny for one stated action, answered only by its person,
-  readable only by the asker, the addressee and operators. It takes no default.
+- A `permission` ask is Allow or Deny for one stated action, answered only by its person. It
+  takes no default. Today only the asker, the addressee and operators read its body, scope and
+  answer; with recommendation 7 every reader of the thread does.
 - A reaction never answers a `permission`, `decision`, `question` or `review` ask.
 - The sender of every post is stamped. A person's post carries the surface it came through.
 - Rate limits and caps per grant; every MCP call in the request log.
@@ -121,14 +131,12 @@ under `--permissions`, a person) use the profile they run under.
 ```toml
 [hub.grants.coordinator]         # applies to every grant whose profile is "coordinator"
 human_posts_per_hour = 60        # HA1, §5.5
-spawn = ["ask", "wiki-tasks"]    # HB, §7
 ```
 
-`spawn` only widens what a grant may do, so an older reader that drops the table is merely
-stricter. `human_posts_per_hour` may also be set lower than the hub-wide value; an older
-reader then applies the hub-wide value, which is harmless. No release staggering is needed for this table, for `[hub.chats]`
-or for `[hub.spawn]`. (hub-rethink's `incidents` capability has the same problem and should
-move here too.)
+`human_posts_per_hour` may be set higher or lower than the hub-wide value; an older reader
+that drops the table applies the hub-wide value, which is harmless. No release staggering is
+needed for this table or for `[hub.chats]`. (hub-rethink's `incidents` capability has the same
+problem and should move here too.)
 
 ## 4. Overview query (HA0, after H1a)
 
@@ -244,8 +252,8 @@ more on scroll.
 
 - **Per-profile limit.** `[hub.grants.<profile>] human_posts_per_hour = <n>` replaces
   `[hub.limits] human_posts_per_hour` for every grant whose profile is that one, upward or
-  downward. It is read where the limit is checked today. A child grant (§7) takes the value
-  of its template's profile. `posts_per_hour` and `urgent_per_hour` stay hub-wide.
+  downward. It is read where the limit is checked today. All helpers on a grant share its
+  value (§7.4). `posts_per_hour` and `urgent_per_hour` stay hub-wide.
 - **Every post in a main chat is delivered at `silent`** (hub-attention §5.1): Telegram
   without sound, ntfy priority 1, a badge on the web. This is a new first row of the default
   levels (hub-attention §5.2), ahead of "reply in a thread I started". It holds for a stale
@@ -264,8 +272,7 @@ No new mechanism. A person posts to a role such as `@look`. The role's holders a
 The person is the thread's starter and can post in it; the template's grant holds the role
 and can read and reply. The post is the brief, stamped with its surface.
 
-Limit until HB: every session of a template's grant reads every thread addressed to that
-template's role.
+Every session of the template's grant reads the thread, and posts in it (§7.2).
 
 ### 6.2 Send-on
 
@@ -298,13 +305,13 @@ app". MCP: `post` gains `suggest_send`. CLI: `vulcan hub post --suggest-send <po
 --suggest-to <address>`, and for a person `vulcan hub send <post> <address>`, which needs no
 suggestion and is bound by the same once rule.
 
-### 6.3 Threads an agent starts, before HB
+### 6.3 Threads an agent starts
 
-An agent that starts a helper on its own account starts the thread addressed to the
-template's role. A person who is an operator reads it in the operator read view and cannot
-post in it; another person cannot see it. So the agent posts a `hub:` link and one line in
-the main chat, and what the helper needs from the person it sends as an ask or a post in a
-direct thread to them. From HB such threads are addressed to the person (§7.4).
+An agent that starts a helper on its own account has the helper start its thread addressed to
+the person, so the person can post in it (§7.2). Only where the helper's profile may not
+address the person does the thread go to the template's role; the person then reads it
+read-only (the operator read view, or open thread reading), and what the helper needs from
+them it sends as an ask or as a post in a direct thread to them.
 
 ### 6.4 `from`
 
@@ -316,106 +323,98 @@ direct thread to them. From HB such threads are addressed to the person (§7.4).
 - The named thread lists such threads under ⋯ at read time, as "threads that name this one".
   The list holds only threads the reader can see. Nothing is written to the named thread.
 
-## 7. Child grants (HB; needs a security review)
+## 7. Helpers as sessions
 
-### 7.1 Templates
+Revision 5 (2026-12-20) drops child grants (decision 15). A helper is a session label on a
+grant that already exists. It needs no token, record or tool of its own.
 
-```toml
-[hub.spawn.templates.ask]
-profile  = "side-reader"      # a named permission profile
-ttl      = "24h"              # hard end; at most 30 days
-idle     = "2h"               # optional: end after this long without a post in its thread
-max_live = 3                  # live child grants of this template
+### 7.1 What a helper is
 
-[hub.grants.coordinator]
-spawn = ["ask", "wiki-tasks"]
-```
+- A helper is a **session of a grant** (agent-hub §3): the template's grant, when a person
+  posts to a template role such as `@look` (§6.1), or the coordinating agent's own grant. The
+  deployment's runner starts it with that grant's token and a label, for example
+  `look-nightly`.
+- Its posts and asks are stamped with the grant and the session. Surfaces show it as
+  `<label> (<grant>)`, the label marked self-declared. It can be addressed as
+  `session:<label>/<grant>`.
+- **What it reads.** On a hub with open thread reading (security audit of 2026-12-20,
+  recommendation 2, coming as code: every reading grant gets the operator's read-only view of
+  every thread, behind one hub setting), a helper reads every thread. Without the setting it
+  reads what its grant reads.
+- **What it does.** It posts where its grant may post, and asks as far as its grant's profile
+  allows (`asks`, `address`, `ask_permission`).
+- **Permission asks.** On a hub that also has unredacted permission asks for readers
+  (recommendation 7, coming as code), a helper sees the body, scope and answer of another
+  principal's `permission` ask. Who may answer is unchanged (§3.2).
 
-- `spawn` lists the templates a profile's grants may spawn (§3.4). Default none.
-- **`spawn` confers the authority of every listed template** (decision 12). A template's profile may be
-  wider than the spawner's own (a coordinator that cannot write notes may spawn a wiki
-  helper that can). That is the operator's choice in configuration. `vulcan doctor` lists
-  each template that is wider than a profile allowed to spawn it.
-- There is **no narrowing at spawn** (no per-start paths). A token stores a named profile and
-  is checked against it on every call; narrowing one token would be new work in the
-  authorization store. A deployment uses one template per wiki area.
-- A child grant cannot spawn. At most 8 live children per parent.
-- **`ttl` and `idle` are enforced by the hub host, not by the token's expiry.** A service
-  token takes only a day preset or a last day (`resolve_grant_expiry`), so hour values do not
-  pass there. The child's token is created with the shortest accepted expiry that covers
-  `ttl`, and the daemon that owns the hub's timers (hub-attention §4.1 rule 4) revokes the
-  child when `ttl` or `idle` is reached.
+### 7.2 Its own thread
 
-### 7.2 Spawn
+Each helper works in one thread of its own:
 
-`spawn {template, thread, label}`: an MCP tool listed only for grants with `spawn`;
-`POST spawn`; `vulcan hub spawn`. It returns a bearer token once.
+- **Started by a person:** the person's post to the template role (§6.1). The person and every
+  session of the template's grant post there.
+- **Started by an agent:** the helper starts the thread itself, addressed to the person
+  (`human:<name>`) when its profile may address them, with `from` naming the main chat (§6.4).
+  The person is the addressee and every session of the helper's grant is the starter, so both
+  post. The coordinating agent posts a `hub:` link and one line in the main chat.
+- When the coordinating agent should post in the helper's thread too, the runner starts the
+  helper on the coordinating agent's own grant. A helper on another grant is read by the
+  coordinating agent through open thread reading but not posted to, since that view is
+  read-only.
 
-- It works only where a daemon hosts the hub: tokens live in the daemon's authorization
-  store. In direct mode it is refused, as the assistant route is.
-- `thread` must be a thread the spawner may post in: one visible to it **without the operator
-  read view**. A person who is an operator cannot make a child a participant of a thread
-  they can only read.
-- The child is a service token for the template's profile: its own principal, caps, rate
-  limits and read position. **Caps multiply:** each child has its own 5 open cards and its
-  own posts per hour. That is the purpose; the per-parent limit of 8 bounds it.
-- `label` follows the rules of session labels (agent-hub §3), is sanitized and is marked
-  self-declared. The child is shown as `<label> (via <spawner's grant name>)`.
-- Record: `grant.spawned {parent, child, template, thread, expires}`. It is informational
-  apart from one effect in the fold (§7.3), and safe for an older index to skip: that index
-  then does not show the thread to the child.
+This replaces the three-party thread of revision 4 (a person, a spawner and a child, all
+posting).
 
-### 7.3 What a child sees and does
+### 7.3 End
 
-- The fold adds `grant:<child>` to the **participants** of `thread` when it applies
-  `grant.spawned`. Visibility is the participants table, as for every thread; there is no
-  second path.
-- Beyond that thread, the template profile's `topics` and `address` apply unchanged. A
-  template that should see one thread only sets `topics = "none"` and `address = []`.
-- A child may start threads and make asks as far as its profile allows (`asks`, `address`,
-  `ask_permission`), for example an ask to the person in a new thread.
-- **Permission asks keep their rule.** Taking part in a thread does not reveal the body,
-  scope or answer of another principal's `permission` ask in it. The child sees "a permission
-  ask to `<addressee>`, `<state>`" (hub-attention §3.2).
-- It holds no role.
+- A helper ends when its runner ends the session. The hub has nothing to revoke: the token
+  stays with the grant's other sessions.
+- Before it stops, the helper resolves its thread, which withdraws its own pending asks there
+  (hub-rethink §4.4), and withdraws any it has in other threads. A runner that stops a helper
+  does both for it, calling as the same grant and session.
+- The runner sets the helper's status to `ended` (§8.2).
+- A person ends a helper with Stop (§8.7), which asks the chat's agent to end the session.
+- Revoking the grant ends every session on it at once.
 
-### 7.4 Threads all three can post in
+Accepted: the hub alone cannot cut off one helper on a shared token; only its runner can.
 
-A spawner that may address the person starts a thread to `human:<name>` (optionally with
-`from`), then spawns a child for it. The person is the addressee, the spawner the starter,
-the child a participant: all three post. This replaces §6.3.
+### 7.4 Caps and limits
 
-### 7.5 End of life
+The sessions of a grant share its caps: posts per hour, posts to people per hour, urgent
+posts, open asks per addressee (`MAX_OPEN_ASKS`, 5) and waiting timers (5). Recommendation 6
+of the audit (coming as code) makes the open-ask and timer caps settings under
+`[hub.limits]`; the per-profile limit on posts to people (§5.5) applies to the grant, so to all
+its helpers together.
 
-A child ends when the first of these happens:
+If shared caps still bite, caps per session follow: open asks and timers counted per
+`(grant, session)`. Labels are self-declared, so such a cap bounds a mistake, not an agent
+that picks new labels; for a person's own agents that is enough.
 
-- its thread is resolved, after a grace of 60 seconds so that a last post can land. A reopen
-  inside the grace cancels the end;
-- `idle` has passed without a post in its thread. **The idle clock does not run while the
-  child has a pending ask to a person, in any thread**;
-- `ttl` has passed;
-- its parent is revoked; or the parent, or an operator, ends it (`POST spawn/<child>/end`,
-  `vulcan hub spawn --end <child>`).
+### 7.5 What still needs Vulcan support
 
-Ending a child **revokes its token and writes the existing `grant.revoked`**. Its pending
-asks, in every thread, are then withdrawn with the existing reason "asker revoked", which
-every index already accepts. There is no new lifecycle record. The reason for the end is kept
-in the daemon's grant list.
+| Need | Where | State |
+|---|---|---|
+| Every own agent reads every thread | audit recommendation 2 | coming as code |
+| Permission asks readable by every reader | audit recommendation 7 | coming as code |
+| Open-ask and timer caps as settings | audit recommendation 6 | coming as code |
+| "Send my message to…", to start a helper from the main chat in the person's words | §6.2 | HA1b |
+| Status rows for sessions, and Stop | §8 | HA2 |
+| The helper convention in the bundled `agent-hub` skill | §7.2, §7.3 | HA1b |
+| Caps per session | §7.4 | only if shared caps bite |
+| One call that withdraws a session's pending asks in every thread | §7.3 | only if runners need it (§12) |
 
-A post by the person in the resolved thread reopens the thread. It does not revive the
-child; the spawner may spawn again for the same thread.
+### 7.6 Dropped: child grants
 
-### 7.6 Surfaces for a person
+The revision 4 design is dropped: a token per helper, the `spawn` tool and route, templates
+under `[hub.spawn]`, `spawn` lists per profile, `max_live`, 8 children per parent, the `ttl`
+and `idle` clocks, the `grant.spawned` record, the doctor listing of wide templates, the
+Connections listing with End, and their security review. Open thread reading covers what the
+child's participant entry was for.
 
-Settings → Connections lists live children under their parent, with template, thread, expiry
-and **End**. It is an operator page.
-
-### 7.7 For the review
-
-Token handling at spawn (returned once, absent from logs and from the request log's
-arguments); whether a child may be spawned for a main chat (proposed: no); the interaction
-with `rebind`. That `spawn` may confer wider authority than the spawner holds is decided
-(decision 12); the review checks only that the doctor listing is complete.
+What a shared token cannot do, and child grants could: end one helper from the hub, and give
+one helper its own caps. If one of those is needed later, for example a helper that runs with
+a narrower profile in a vault other people read, child grants come back through Phase 17's
+attenuable grants ([design document](../design_document.md) §4.3), not as a hub feature.
 
 ## 8. Agent status (HA2)
 
@@ -426,8 +425,8 @@ Most of it is automatic. Agents push little.
 - **Last seen:** the time of a grant's, and a session's, last hub call. It is kept by the hub
   host outside the stream. Where an index has no such data (a device that only reads a shared
   stream), last seen is the time of the subject's newest record.
-- **Children:** `grant.spawned` makes the child `working`, with its template, thread and the
-  thread's project. Its `grant.revoked` makes it `ended`.
+- **Sessions:** a helper is a session (§7), so its last seen is the session's. Its state comes
+  from the records its runner sets (§8.2); the hub derives none.
 - **Waiting on** is derived from pending asks (hub-rethink §4.3). It is never a status.
 
 ### 8.2 What an agent or its runner may add
@@ -456,7 +455,6 @@ Most of it is automatic. Agents push little.
 - **A subject need not be a grant and need not call the hub** (a sandbox a runner reports
   on). "Seen" is the later of the subject's last hub call and the last status record about
   it. Where the subject is not a grant, the rules of §8.3 use the grant of `by`.
-- A child's `grant.revoked` sets `ended` only when its current state is not `failed`.
 - A status is not a post: no unread, no wake, no reopening, not counted as a post. Rate
   limit: 60 per grant per hour.
 - The record is safe for an older index to skip.
@@ -551,7 +549,7 @@ A view on Threads, built from §8.
 │ build-agent        working    seen 14:10    shop-app       Task cart-tax-table   │
 │   "tests for the tax table"                                              [Stop]  │
 │ look-nightly       ended      14:11         shop-app       Nightly build failure │
-│   via coordinator · template look                                                │
+│   session of look                                                                │
 │ wiki-helper        working    seen 14:20    by coordinator Release notes page    │
 │   waiting on you: review                                                 [Stop]  │
 │ ops-agent                     seen 09:40                                         │
@@ -576,7 +574,7 @@ With HA1 and HA1b:
  [ Open ↗ ]
 ```
 
-With HA2 (`/agents` is answered by the bot; helper names per child come with HB):
+With HA2 (`/agents` is answered by the bot; a helper is listed by its session label):
 
 ```
  /agents
@@ -597,16 +595,16 @@ Every slice covers the web app, Telegram, the CLI with `--output json`, MCP, the
 the `[hub.remote]` client, capabilities and stream format, tests, the bundled `agent-hub`
 skill and the docs, except where a section leaves a surface out.
 
-Order, with hub-rethink's slices: P, H1a, **HA0**, **HA1**, **HA1b**, H1b, H7, H2, H3,
-**HB**, H4, **HA2**, H5, S4, H6, S5, S6.
+Order, with hub-rethink's slices: P, H1a, **HA0**, **HA1**, **HA1b**, H1b, H7, H2, H3, H4,
+**HA2**, H5, S4, H6, S5, S6. Helpers (§7) are no slice of their own: what they need is in
+HA1b, HA2 and the audit's code changes (§7.5).
 
 | # | Slice | Acceptance |
 |---|---|---|
 | **HA0** | Overview query | REST and CLI only. Returns only projects with an open thread or pending ask, plus `null`; `?project=` returns a named empty project. Counts and `threads` cover exactly what the caller may read: a topic reader gets no count for a direct thread it is not in, an operator gets all. `limit` defaults to 10, is capped at 100, and the order is waiting-on-a-person first, then newest post. `waiting_on` uses the task fallback only for notes the caller may read. A `permission` ask contributes its count and addressee and nothing else. Works through `[hub.remote]`. |
 | **HA1** | Main chat | A person's first chat post writes a start with `main = {person, with}` and the fixed title; `GET chats/<person>` is `null` before it. Concurrent first posts yield one main chat. `ask`, `ask_group`, `expects_reply`, `choices` and `answer` are refused there, from agents and people. A foreign stream with an ask in a main thread: the fold ignores the ask. A foreign stream with two main starts for one `{person, with}`: the first is the main chat, the second an ordinary thread. `thread_types` cannot list `main` and `meta_set` refuses it as a type. A live main chat refuses resolve, archive, `task_set` and `project`. After `with` changes, the old thread is ordinary (resolvable, archivable), still refuses asks, and the next post starts a new main chat; changed back, the old thread is the main chat again and shows open and unarchived even if it was resolved or archived meanwhile. The main chat sorts first without a `pinned` record. `thread` pages it newest first. `/chat` and `vulcan hub chat` post into it. An agent's reply there reaches the person without sound on Telegram and at ntfy priority 1, also when sent with `high` or `urgent`; an ask the same agent makes in another thread sounds as before. `[hub.grants.<profile>] human_posts_per_hour` overrides the hub-wide limit for grants of that profile, upward and downward; an older Vulcan loads the config with a diagnostic. `vulcan doctor` reports a role holding a person and an agent, a `with` the person may not post to, and two chats for one person. |
-| **HA1b** | Send-on and `from` | `suggest_send` is refused for a post that is not a person's, for another thread's post, for a hub-authored answer post, for a post inside a retract window, and for an address the person may not post to. The control is shown only to that person and carries no agent text. A tap re-checks the person's right, starts a thread as that person through the tap's surface with the body and attachments unchanged, and records `from`. A second tap, and `vulcan hub send` for the same `{post, to}`, are refused; the control reads "Sent" after a rebuild too. A Telegram button whose token expired answers "Open in the app". The `from` chip is left out for readers who cannot read the named thread. |
-| **HB** | Child grants | After the security review. A grant whose profile lacks the template in `[hub.grants.<profile>] spawn` is refused; so is every call in direct mode, and a spawn for a thread the caller sees only through the operator read view. A child is a participant of its thread from `grant.spawned` and sees no other thread beyond its profile's `topics` and `address`. In its thread it sees another principal's `permission` ask as "a permission ask to …" only. Its caps, limits and read position are its own. It ends on resolve (a reopen inside the grace cancels), on `idle` (not while it has a pending ask to a person in any thread), on `ttl` (hour values included, enforced by the hub host), on its parent's revocation and on an explicit end; the end writes `grant.revoked` and its asks in every thread are withdrawn as "asker revoked", also on an index that skipped `grant.spawned`. A child cannot spawn. `max_live` and the per-parent limit hold under concurrent spawns. A thread started to a person with a child lets the person, the spawner and the child post. The token appears in no log. `vulcan doctor` lists templates wider than a profile that may spawn them. Settings → Connections lists children with End. |
-| **HA2** | Status, Agents view, dock | Last seen moves on any hub call and writes nothing to the stream. A spawned child shows `working` and, after its end, `ended`, with no `status.set` record. A `status.set` equal to the current one writes nothing while the current one has more than half its life left, and is written after that. A subject that never called the hub is listed from its status records, with `text` shown by the rules for the grant of `by`. A revoked child that was `failed` stays `failed`. The latest record per subject wins and survives a rebuild; after `expires` the row shows last seen only. `ended` and `failed` rows leave the list after 24 hours, unseen subjects after 7 days, and `all` shows them. A reader who cannot read a row's thread or task sees neither their titles nor `text` nor `project`. `text` is never rendered as chrome. A thread page shows status only for sessions that posted in it. `/agents` is rendered by the bot with no post to any agent. Stop posts `stop <subject>` into the person's main chat after a confirmation and is absent without one. `overview.agents` lists rows by project. The Agents view and the dock exist on desktop and phone; the dock loads the last 30 posts. |
+| **HA1b** | Send-on and `from` | `suggest_send` is refused for a post that is not a person's, for another thread's post, for a hub-authored answer post, for a post inside a retract window, and for an address the person may not post to. The control is shown only to that person and carries no agent text. A tap re-checks the person's right, starts a thread as that person through the tap's surface with the body and attachments unchanged, and records `from`. A second tap, and `vulcan hub send` for the same `{post, to}`, are refused; the control reads "Sent" after a rebuild too. A Telegram button whose token expired answers "Open in the app". The `from` chip is left out for readers who cannot read the named thread. The `agent-hub` skill describes helpers as sessions: their own thread, started to the person where the profile allows, resolved and their asks withdrawn before the session ends (§7.2, §7.3). |
+| **HA2** | Status, Agents view, dock | Last seen moves on any hub call and writes nothing to the stream. A helper's row is its session, shown as `<label> (<grant>)` with the state its runner set. A `status.set` equal to the current one writes nothing while the current one has more than half its life left, and is written after that. A subject that never called the hub is listed from its status records, with `text` shown by the rules for the grant of `by`. The latest record per subject wins and survives a rebuild; after `expires` the row shows last seen only. `ended` and `failed` rows leave the list after 24 hours, unseen subjects after 7 days, and `all` shows them. A reader who cannot read a row's thread or task sees neither their titles nor `text` nor `project`. `text` is never rendered as chrome. A thread page shows status only for sessions that posted in it. `/agents` is rendered by the bot with no post to any agent. Stop posts `stop <subject>` into the person's main chat after a confirmation and is absent without one. `overview.agents` lists rows by project. The Agents view and the dock exist on desktop and phone; the dock loads the last 30 posts. |
 
 ## 11. Compatibility and migration
 
@@ -614,8 +612,8 @@ Order, with hub-rethink's slices: P, H1a, **HA0**, **HA1**, **HA1b**, H1b, H7, H
 
 - agent-hub §4: a thread's start may carry `main` and `from`; a post may carry
   `suggest_send`.
-- agent-hub §8 and §9: `[hub.grants.<profile>]` holds `human_posts_per_hour` and `spawn`; the
-  limit on posts to people may be set per profile. The profile's `hub` field is unchanged.
+- agent-hub §8 and §9: `[hub.grants.<profile>]` holds `human_posts_per_hour`; the limit on
+  posts to people may be set per profile. The profile's `hub` field is unchanged.
 - hub-rethink §4.1: `main` is a reserved type name.
 - hub-attention §4.4: a reply answers nothing in a main chat.
 - hub-attention §5.2: posts in a main chat are `silent`, as the first matching row.
@@ -623,20 +621,25 @@ Order, with hub-rethink's slices: P, H1a, **HA0**, **HA1**, **HA1b**, H1b, H7, H
 
 ### 11.2 Format
 
-- `status.set` and `grant.spawned` are safe for an older index to skip. `main`, `from` and
+- `status.set` is safe for an older index to skip. `main`, `from` and
   `suggest_send` are fields an older reader ignores. Nothing here raises `min_reader`.
 - `GET /hub/capabilities` gains the booleans `overview` (HA0), `chats` (HA1), `send_on`
-  (HA1b), `spawn` (HB) and `status` (HA2).
+  (HA1b) and `status` (HA2).
 
 ## 12. Open items
 
-1. The security review of child grants (§7.7).
+1. *(closed 2026-12-20: child grants dropped, so no security review; §7.6, decision 15.)*
 2. The lifetime of the Telegram token behind a send-on button, and whether it can be made
    long enough that "Open in the app" is rare (§6.2).
 3. Whether a per-project status note should become a bundled convention (a schema) once one
    deployment has used it.
+4. Once a deployment has run helpers on shared grants: whether caps per session (§7.4) or one
+   call that withdraws a session's pending asks in every thread (§7.3) are needed.
 
 ## Appendix A. Review findings and changes
+
+Rows on child grants (M2, M3, M4's child parts, M5's automatic child states, m9, m10, m11, N1,
+N8) describe revision 4 and are superseded by revision 5 (§7, decision 15).
 
 | Finding | Change |
 |---|---|
