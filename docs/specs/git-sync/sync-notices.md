@@ -112,8 +112,9 @@ written atomically. This file **replaces** the three sources of truth today:
 - `reconcile_retained_jobs`.
 
 If the file is missing or unreadable, the daemon seeds it from retained jobs. A seeded
-attention state counts as already notified, never as news, so a restart never sends anything
-by itself. It gets a synthetic notice id (`<problem id>:seeded`), and its reminder clock starts
+`needs-you` problem counts as already notified, never as news, so a restart never sends anything
+by itself; a seeded `persisting` problem opens at seeding, unnotified, and notifies only once it
+lasts like any other. It gets a synthetic notice id (`<problem id>:seeded`), and its reminder clock starts
 at seeding.
 
 **Write order:**
@@ -210,7 +211,8 @@ its `notified`. Every other notice is about one wiki.
 - **Event version stays 1.** New fields are optional and additive:
   - `notice_id`, `class`, `cause`, `machine`, `opened_unix_seconds`, `failing_cycles`;
   - `duration_seconds` on fixed notices;
-  - `reminder` (N).
+  - `reminder` (N);
+  - `mirror_outcome` (`rejected` or `failed`) on mirror notices.
 
   Event names: `sync_failed`, `sync_conflicted`, `sync_paused`, `sync_branch_paused`, the
   mirror, deferral and identity events, and `sync_recovered` for fixed. The one new name is
@@ -307,7 +309,41 @@ outage on a laptop is not news, but every other cause eventually is.
 - A reminder's title keeps the few words: `<wiki> on <machine>: branch needs you, still stuck (3 days)`.
 - The fixed notice of a problem seeded at startup, or opened by a record an older daemon wrote, goes
   to every sync sink, since no record says which sinks received the opening.
-- Reminders are sent as one notice per problem, also for a grouped network outage.
-- `vulcan sync status` lists open problems in its human output only; its JSON stays the sync report.
+- The problems one notice opened (a grouped network outage) are reminded in one notice; every
+  other problem is reminded on its own. A reminder retires, on the sinks it goes to, the older
+  notices of its problems that those sinks have not received.
+- A notice that speaks for several wikis is retired, by a reminder or a fixed notice, only once
+  every wiki it names is settled (`settled_wikis` on its ledger record).
+- `vulcan sync status` lists open problems in its human output, and its JSON adds them as an
+  optional `problems` array.
 - ntfy sequence ids replace the `:` of a notice id with `_`.
-- With no sink configured, a notice is only logged, and counts as given so it is logged once.
+- With no sink configured, or with sinks of which none takes sync events, a notice is only
+  logged, and counts as given so it is logged once. So does a fixed notice when no sink received
+  the opening.
+- A fixed notice says the job state `succeeded`, whatever state the job that resolved the problem
+  ended in. Loading the notices ledger drops a record that fails validation, with a warning,
+  instead of refusing the whole file.
+- A fixed notice the ledger fails to record is not lost: the resolved problem waits in the
+  `fixed` list of `problems.json`, keeping its opening protected, and the notice is offered again
+  a minute later until the ledger takes it.
+- Evidence against a cause (§4): a job with a report (it ran its whole cycle) resolves `network`
+  and breaks the streak of every `persisting` cause it does not show, and a network failure,
+  which comes after capture, breaks a `capture-busy` streak. An unnotified problem is then
+  dropped; a notified one stays open with its streak reset, until sync works again. Failures
+  that alternate without a report (busy and repository) keep their streaks and surface.
+- `branch-paused` and `branch-deferred` resolve only on a lane that did its work: up to date,
+  fast-forwarded, merged, rebased, adopted, or skipped (nothing to pull). A failed lane says
+  nothing, and a pause and a deferral never resolve each other.
+- Problems seeded from retained jobs count as notified only when they are `needs-you`; seeded
+  `persisting` problems open at load, unnotified.
+- `mirror-config:<name>` uses the branch lane's check (made against the branch's real upstream)
+  when the lane ran, else the daemon's own check; a remote is missing only when Git lists the
+  remotes without it, and the problem notifies after two cycles. A `mirror:<name>` problem
+  resolves when `mirror-config:<name>` appears for the same name.
+- `mirror:<name>` notices carry `mirror_outcome`; a `rejected` mirror (commits of its own) reads
+  "has commits of its own" and is told to be reconciled by hand.
+- The fixed notice of a problem that never stopped sync (a mirror, a mirror configuration, a
+  shared identity) reads "<what>, resolved (after …)" instead of "syncing again".
+- With `network_mode = "ignore"`, network problems are not reminded, and startup retires
+  undelivered network reminders with the other network notices.
+- `problems.json` is written only when the problems changed.
