@@ -9244,7 +9244,7 @@ Grimoire's *Agent Hub* note, sections "Local access" and "Wake triggers" (2026-1
 
 ## Capability tracks and connector appendices
 
-The MDB, QRY, OBS, and KNP tracks preserve candidate implementation research and acceptance criteria without extending the Phase 9 completion gate. The SB appendix is a promoted connector-specific plan referenced by Phases 12 and 15. None forms a serial queue: schedule bounded slices through the numbered phase that owns their daemon, sync, UI, or runtime infrastructure.
+The MDB, QRY, OBS, and KNP tracks preserve candidate implementation research and acceptance criteria without extending the Phase 9 completion gate. The SB appendix is a promoted connector-specific plan referenced by Phases 12 and 15. The WB track is the worldbuilding model and its rpg-engine properties sync, each block gated on an external deliverable. None forms a serial queue: schedule bounded slices through the numbered phase that owns their daemon, sync, UI, or runtime infrastructure.
 
 ### MDB: mdbase typed Markdown collection interoperability (formerly 9.32)
 
@@ -9932,6 +9932,41 @@ The SilverBullet connector of 15.8. It reuses Outline's route surfaces: `[integr
 - **Collaborative semantic merge:** SilverBullet's server-side three-way merge and conflict copies are the compatibility baseline. CRDT or Automerge merging and live multi-user editing belong to Phase 14/16.
 - **Virtual remote-only spaces:** routes and the mirror require a materialized working tree.
 - **Replicating SilverBullet's object index or query store:** never import SilverBullet's derived index as Vulcan authority.
+
+### WB: Worldbuilding model and rpg-engine properties sync
+
+**Goal:** Implement the worldbuilding core model (spec v1, amended by RFC 0001, both accepted 2026-12-20) in Vulcan: validation, model computations and `vulcan wb` commands over an mdbase collection that loads the worldbuilding type pack, and typed-property sync with rpg-engine. The spec repository (`forge.tionis.dev/eric/worldbuilding-model`: `spec/core-model.md`, `rfcs/0001-rpg-engine-mapping.md`, and the VUL-* findings in `rfcs/0001-review.md`) is normative; saga's design handoff (§11) logs the decisions. Changes to the spec are Eric's call.
+
+**Done (foundation):** frontmatter written as Obsidian's `processFrontMatter` writes it (`vulcan-core/src/frontmatter_yaml.rs`, golden tests); mdbase list-valued `target_type`, item-located link diagnostics, Obsidian link resolution with `link_ambiguous_basename`; renaming invalid records; publication `forbid_queries`.
+
+**Placement (recommended by saga, open to Eric):** the frontmatter ↔ props conversion is the model's interchange form (spec 11.3), so it lives in `vulcan-core` next to the frontmatter writer; `vulcan-app/src/rpgengine/` keeps only transport (tokens, routes, the entity-id table). `vulcan wb ...` is a top-level command group; its validator also runs under `vulcan mdbase` checks for collections that load the pack.
+
+#### WB.1 Canonical props writer (next; blocked on the spec repo's props_hash fixture)
+
+- [ ] Props → frontmatter in canonical layout from JSON in stored key order (IX-7 byte-identical round trip), YAML dates written back unquoted, JavaScript number formatting.
+- [ ] Frontmatter → props from the raw YAML in source order (never from `NoteRecord.properties`): null as JSON null; references as `{"$id", "shown"?}`, `{"$page"}`, `{"$note"}`; attachments as `{"$file", "hash": "blake3:<hex>"}`; YAML dates as ISO strings; integer-like top-level keys are a pack error.
+- [ ] `props_hash` (sha256 of compact JSON in stored key order), pinned by the spec repo's shared fixture.
+
+#### WB.2 Model in the vault (blocked on the spec repo's type pack and fixtures)
+
+- [ ] Load the pack from the spec repo (`collection.links` object form); the spec repo's CI loads it in Vulcan.
+- [ ] Shared validator (spec §10): the JSON Schema shape layer, then the rule layer with the TS validator's diagnostic codes; null normalisation first (drop null keys at any depth before validating, never on write); drafts (`canon: idea`) downgrade incomplete-data errors; a note whose `schema` is newer than the pack gets one warning in place of shape errors.
+- [ ] Refresh `sort_derived` on era/relative time values during check; warn when stale.
+- [ ] `vulcan wb check` and `vulcan wb explain` over CLI and MCP; `vulcan bases eval` returning structured spatial and temporal results.
+- [ ] History checks: frozen codes changed after reaching table canon (Git); agent-profile writes that raise canon or add items without cites; player `.base` files (filtering on `audience/players`) whose formulas read GM notes.
+- [ ] Model computations bit-for-bit with the TS library (only + − × ÷ in spec order, no FMA, spec 5.3): calendar parse/format (none, linear, gregorian; then cycle; then table, era_prefixed), time resolution and three-valued comparison, correlations and piece selection, distances, `position()`, overlay assembly, explain. Start only behind the spec repo's golden vectors.
+
+#### WB.3 rpg-engine properties sync (blocked on rpg-engine's `properties` sync feature; RFC 0001 §§4, 9–12)
+
+- [ ] Tags: player-visible notes send only `audience/*` and the pack's `public_tags` prefixes; the rest stays local and merges back on pull.
+- [ ] References never wait for their target; forward `$id` is allowed (the server answers `props.forward` and re-checks later).
+- [ ] Push state keyed by entity id, not vault path; before a create, GET `entities/{id}` and rebind on a hit. Only a person-run push mints an id (spec 2.4); the daemon reports id-less notes. Entity routes require `owner_device`.
+- [ ] Routes: type-to-shelf map; pull filter (mode app only, or by page type); pull folders per page type and arc; unique pulled names; one entity-id → page-id table per server shared across routes and wikis; one token per world wiki and per campaign wiki.
+- [ ] Withdrawal never deletes: losing player visibility narrows; deleted, private or excluded notes narrow and become frozen tombstones; turning `canon: idea` or an SL form narrows first, then changes props, then moves to the GM shelf.
+- [ ] Pull renderer: props → frontmatter in canonical layout; App-led pulled notes are never edited in saga; audience tag derived from readers; a reference the note's audience may not hold is written as plain text with a diagnostic.
+- [ ] "Hand to app": push with mode app and an owner, then record the pull mapping at the note's existing path.
+- [ ] Shadowrun Outline cutover runbook (final pull, disable `shadowrun_logs` and its bindings, hand typed logs to the app, rebind pull-only, exclude the pull folders from the Outline publish profiles). Eric runs it; agents never run it live.
+
 ---
 
 ## New crates (Phases 10+)
