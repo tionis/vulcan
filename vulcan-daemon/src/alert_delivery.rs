@@ -745,6 +745,17 @@ fn tick(
                 .collect(),
         );
     }
+    release_due(&mut tracker, ledger, sink_ids, now);
+}
+
+/// Records the notices `tracker` has due at `now`. One no sink takes is
+/// logged once and counts as given.
+fn release_due(
+    tracker: &mut ProblemTracker,
+    ledger: Option<&Arc<Mutex<DeliveryLedger>>>,
+    sink_ids: &[String],
+    now: u64,
+) {
     for notice in tracker.due(now) {
         eprintln!("{}", notice.alert.log_line());
         let recorded = if ledger.is_some() {
@@ -757,11 +768,14 @@ fn tick(
         };
         match recorded {
             Ok(true) => tracker.commit(&notice, now),
+            // No sink takes it: logged once and counted as given. The desktop
+            // fallback only ever answers `Ok(true)`.
+            Ok(false) if ledger.is_some() => tracker.commit(&notice, now),
             Ok(false) => {}
             Err(_) => log_delivery_failure("dispatcher", "ledger_write", 1),
         }
     }
-    protect_openings(ledger, &tracker);
+    protect_openings(ledger, tracker);
 }
 
 /// Records again the openings `problems.json` holds as notified in the last
@@ -2312,6 +2326,48 @@ mod tests {
                 (second_id.clone(), "desktop".to_string()),
                 (second_id, "webhook:primary".to_string()),
             ]
+        );
+    }
+
+    #[test]
+    fn a_fix_no_sink_is_owed_is_given_once_by_the_tick() {
+        let temporary = tempdir().expect("temporary directory");
+        let (sender, _receiver) =
+            notices_sender(&temporary.path().join(NOTICES_FILE), &["webhook:primary"]);
+        let ledger = sender.ledger.clone();
+        let mut problems = ProblemTracker::in_memory(
+            crate::problems::NoticePolicy {
+                network_mode: crate::registry::NetworkNotificationMode::Immediate,
+                ..crate::problems::NoticePolicy::default()
+            },
+            "enterprise",
+        );
+        problems.observe_job(
+            &failed_job("alpha", "job-1", SyncErrorCategory::Network, true),
+            None,
+            false,
+            None,
+            0,
+        );
+        let window = crate::problems::NETWORK_GROUP_WINDOW_MS;
+        // The webhook was offline: the opening is recorded, never delivered.
+        release_due(&mut problems, ledger.as_ref(), &sender.sink_ids, window);
+        problems.observe_job(
+            &succeeded_job("alpha", "job-2"),
+            None,
+            false,
+            None,
+            2 * window,
+        );
+        release_due(&mut problems, ledger.as_ref(), &sender.sink_ids, 4 * window);
+        assert!(
+            ledger_of(&sender).pending(u64::MAX).is_empty(),
+            "the webhook never heard of it, so it hears no fix"
+        );
+        let later = 4 * window + 60 * 60 * 1000;
+        assert!(
+            problems.due(later).is_empty(),
+            "the fix is not offered again"
         );
     }
 
