@@ -9592,7 +9592,11 @@ fn service_tokens_are_created_once_and_managed_as_connections() {
 
     // A new connection takes over a revoked one's principal in the hub.
     fs::create_dir_all(vault.join(".vulcan")).unwrap();
-    fs::write(vault.join(".vulcan/config.toml"), "[hub]\nenabled = true\n").unwrap();
+    fs::write(
+        vault.join(".vulcan/config.toml"),
+        "[hub]\nenabled = true\n\n[hub.humans.eric]\ndelivery = [\"web\"]\n",
+    )
+    .unwrap();
     let token_id = |name: &str| {
         successful_process_json(&run(&[
             "--output",
@@ -9640,9 +9644,20 @@ fn service_tokens_are_created_once_and_managed_as_connections() {
     // The connection taken over with --revoke-old has read one of two
     // posts addressed to it: binding before revoking keeps that.
     seed_hub_reading(&vault, &active, "sprites-other");
+    // It also has an ask pending; the new connection has never called a
+    // hub tool, so the hub learns of it from the rebind.
+    let asked = seed_hub_ask(&vault, &active, "sprites-other");
     let bound = successful_process_json(&rebind(&active, &["--revoke-old"]));
     assert_eq!(bound["revoked"], active.as_str());
     assert_eq!(hub_unread(&vault, &next, "sprites-next"), 1);
+    let ask = vault_hub(&vault)
+        .ask_detail(
+            &hub_agent(&next, "sprites-next"),
+            &asked,
+            jiff::Timestamp::now(),
+        )
+        .expect("ask");
+    assert_eq!(ask.state, "pending", "{ask:?}");
     let shown = successful_process_json(&run(&[
         "--output",
         "json",
@@ -9749,6 +9764,23 @@ fn seed_hub_reading(vault: &Path, key: &str, name: &str) {
     hub.inbox(&reader, Some(page.next_position), 1, now)
         .expect("marked");
     assert_eq!(hub.unread(&reader, now).expect("unread"), 1);
+}
+
+/// A pending decision that grant `key` asks of Eric; its id.
+fn seed_hub_ask(vault: &Path, key: &str, name: &str) -> String {
+    let request = vulcan_app::hub::AskRequest {
+        to: Some("human:eric".parse().unwrap()),
+        kind: Some(vulcan_app::hub::AskType::Decision),
+        title: "Ship".to_string(),
+        body: "Ship today?".to_string(),
+        choices: vec!["Now".to_string(), "Later".to_string()],
+        ..vulcan_app::hub::AskRequest::default()
+    };
+    vault_hub(vault)
+        .ask(&hub_agent(key, name), &request, jiff::Timestamp::now())
+        .expect("asked")
+        .ask
+        .id
 }
 
 fn hub_unread(vault: &Path, key: &str, name: &str) -> u64 {

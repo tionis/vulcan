@@ -986,9 +986,16 @@ fn rebind_connection(
         .map_err(|error| CliError::operation(format!("agent hub: {error}")))?;
     if !dry_run {
         // Bind first: the hub drops a revoked grant's read positions, which
-        // binding carries over to the new connection.
+        // binding carries over to the new connection. Name the new
+        // connection too, so the hub knows it as active before the old one
+        // is revoked and keeps the old one's pending asks.
         let by = vulcan_app::hub::fixed_grant_name("cli");
-        hub.bind_principal(&id.to_string(), &old.to_string(), &by, now)
+        let name = new_report
+            .name
+            .clone()
+            .unwrap_or_else(|| vulcan_app::hub::unnamed_grant(&id.to_string()));
+        hub.note_grant_name(&id.to_string(), &name, now)
+            .and_then(|()| hub.bind_principal(&id.to_string(), &old.to_string(), &by, now))
             .map_err(|error| CliError::operation(format!("agent hub: {error}")))?;
         if old_report.revoked_at.is_none() {
             // Two active grants must not share a principal: a revocation
