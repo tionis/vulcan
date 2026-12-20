@@ -355,7 +355,7 @@ impl Calendar {
                 period.start + period.days
             }
             Precision::D => day + 1,
-            Precision::H | Precision::Min => return None,
+            Precision::H | Precision::Min | Precision::S => return None,
         };
         Some(if next_day >= concrete.length {
             next_year()

@@ -18,6 +18,10 @@
       "notation": {
         "model": "gregorian"
       }
+    },
+    "tage": {
+      "unit": "d",
+      "default_precision": "s"
     }
   },
   "calendars": {},
@@ -846,6 +850,26 @@
       },
       "expect": {
         "status": "no"
+      }
+    },
+    {
+      "name": "tage: [null, null) recur {every:1440,unit:min,phase:5,open_for:10} holds at {kind:exact,t:0.003472222222222222}",
+      "op": "holds",
+      "timeline": "tage",
+      "from": null,
+      "to": null,
+      "recur": {
+        "every": 1440,
+        "unit": "min",
+        "phase": 5,
+        "open_for": 10
+      },
+      "at": {
+        "kind": "exact",
+        "t": 0.003472222222222222
+      },
+      "expect": {
+        "status": "yes"
       }
     },
     {

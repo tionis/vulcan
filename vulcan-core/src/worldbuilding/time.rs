@@ -24,6 +24,8 @@ pub enum Precision {
     D,
     H,
     Min,
+    /// Seconds: a plain length only, never calendar arithmetic.
+    S,
 }
 
 impl Precision {
@@ -35,6 +37,7 @@ impl Precision {
             Self::D => "d",
             Self::H => "h",
             Self::Min => "min",
+            Self::S => "s",
         }
     }
 }
@@ -836,6 +839,8 @@ mod gregorian {
         let next_year = || timeline_value(year + 1, 0, 0);
         let year_minutes = year_length(year) * MINUTES_PER_DAY;
         Some(match precision {
+            // Seconds take the plain length (A.1.2).
+            Precision::S => return None,
             Precision::A => next_year(),
             Precision::Month if month == 12 => next_year(),
             Precision::Month => timeline_value(year, day_index_of(year, month + 1), 0),
