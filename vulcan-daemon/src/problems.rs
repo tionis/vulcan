@@ -285,8 +285,8 @@ impl NoticePolicy {
     #[must_use]
     pub fn from_config(config: &DaemonNotificationConfig) -> Self {
         Self {
-            transient_ms: 15 * MINUTE_MS,
-            reminders: true,
+            transient_ms: u64::from(config.transient_minutes) * MINUTE_MS,
+            reminders: config.reminders,
             network_mode: config.network_mode,
             network_failure_count: config.network_failure_count,
             network_failure_minutes: config.network_failure_minutes,
@@ -1520,6 +1520,31 @@ mod tests {
         );
         assert!(tracker.due(1_000 + REMINDER_INTERVAL_MS - 1).is_empty());
         assert_eq!(tracker.due(1_000 + REMINDER_INTERVAL_MS).len(), 1);
+    }
+
+    #[test]
+    fn transient_minutes_sets_how_long_a_persisting_problem_waits() {
+        let config = DaemonNotificationConfig {
+            transient_minutes: 30,
+            reminders: false,
+            ..DaemonNotificationConfig::default()
+        };
+        let policy = NoticePolicy::from_config(&config);
+        assert_eq!(policy.transient_ms, 30 * MIN);
+        assert!(!policy.reminders);
+        assert_eq!(NoticePolicy::default().transient_ms, 15 * MIN);
+        let mut tracker = ProblemTracker::in_memory(policy, "m");
+        for minute in [0, 10, 20] {
+            assert!(tracker
+                .observe_job(&busy(&minute.to_string()), None, false, None, minute * MIN)
+                .is_empty());
+        }
+        assert_eq!(
+            tracker
+                .observe_job(&busy("30"), None, false, None, 30 * MIN)
+                .len(),
+            1
+        );
     }
 
     #[test]

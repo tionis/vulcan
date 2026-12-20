@@ -14741,6 +14741,31 @@
                     ]
                   },
                   {
+                    "help": "Notify of a self-healing sync problem (busy tree, lost push race) once it lasts this many minutes over two failing cycles (1–1440, default 15)",
+                    "id": "transient_minutes",
+                    "long": "transient-minutes",
+                    "possible_values": [],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "TRANSIENT_MINUTES"
+                    ]
+                  },
+                  {
+                    "help": "Remind daily of notified sync problems still open (true or false, default true)",
+                    "id": "reminders",
+                    "long": "reminders",
+                    "possible_values": [
+                      "true",
+                      "false"
+                    ],
+                    "required": false,
+                    "short": null,
+                    "value_names": [
+                      "REMINDERS"
+                    ]
+                  },
+                  {
                     "help": "Validate and report without writing daemon configuration",
                     "id": "dry_run",
                     "long": "dry-run",

@@ -407,6 +407,10 @@ pub struct AlertDeliveryStatus {
     pub network_mode: NetworkNotificationMode,
     pub network_failure_count: u32,
     pub network_failure_minutes: u32,
+    /// How long a self-healing sync problem lasts before it notifies.
+    pub transient_minutes: u32,
+    /// Whether notified problems still open are reminded daily.
+    pub reminders: bool,
     pub configured_sinks: Vec<AlertSinkStatus>,
     pub retained_events: usize,
     pub pending_deliveries: Vec<PendingAlertDelivery>,
@@ -514,6 +518,8 @@ pub fn alert_delivery_status(
         network_mode: config.network_mode,
         network_failure_count: config.network_failure_count,
         network_failure_minutes: config.network_failure_minutes,
+        transient_minutes: config.transient_minutes,
+        reminders: config.reminders,
         configured_sinks: sinks
             .iter()
             .filter_map(|sink| match sink {
@@ -2439,6 +2445,8 @@ mod tests {
         assert_eq!(status.network_mode, NetworkNotificationMode::Duration);
         assert_eq!(status.network_failure_count, 3);
         assert_eq!(status.network_failure_minutes, 15);
+        assert_eq!(status.transient_minutes, 15);
+        assert!(status.reminders);
         assert!(!json.contains("secret-endpoint"));
         assert!(!json.contains("SECRET_TOKEN"));
 

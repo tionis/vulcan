@@ -351,6 +351,11 @@ fn print_alert_delivery_status(
         status.network_failure_count,
         status.network_failure_minutes,
     );
+    println!(
+        "Other sync problems: notify after {} min unless they need you at once; daily reminders {}",
+        status.transient_minutes,
+        if status.reminders { "on" } else { "off" },
+    );
     if status.configured_sinks.is_empty() {
         println!("Remote/command sinks: none");
     } else {
@@ -978,17 +983,23 @@ fn handle_notification_config(
             network_mode,
             network_count,
             network_minutes,
+            transient_minutes,
+            reminders,
             dry_run,
-        } => context.registry.set_desktop_notification_policy(
-            *desktop,
-            network_mode.map(|mode| match mode {
-                NetworkNotificationModeArg::Immediate => NetworkNotificationMode::Immediate,
-                NetworkNotificationModeArg::Ignore => NetworkNotificationMode::Ignore,
-                NetworkNotificationModeArg::Count => NetworkNotificationMode::Count,
-                NetworkNotificationModeArg::Duration => NetworkNotificationMode::Duration,
-            }),
-            *network_count,
-            *network_minutes,
+        } => context.registry.set_notification_policy(
+            vulcan_daemon::registry::NotificationPolicyChange {
+                desktop: *desktop,
+                network_mode: network_mode.map(|mode| match mode {
+                    NetworkNotificationModeArg::Immediate => NetworkNotificationMode::Immediate,
+                    NetworkNotificationModeArg::Ignore => NetworkNotificationMode::Ignore,
+                    NetworkNotificationModeArg::Count => NetworkNotificationMode::Count,
+                    NetworkNotificationModeArg::Duration => NetworkNotificationMode::Duration,
+                }),
+                network_failure_count: *network_count,
+                network_failure_minutes: *network_minutes,
+                transient_minutes: *transient_minutes,
+                reminders: *reminders,
+            },
             *dry_run,
         ),
         DaemonConfigCommand::SetNotificationWebhook {

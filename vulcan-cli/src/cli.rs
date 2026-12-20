@@ -5883,6 +5883,17 @@ pub enum DaemonConfigCommand {
         network_minutes: Option<u32>,
         #[arg(
             long,
+            help = "Notify of a self-healing sync problem (busy tree, lost push race) once it lasts this many minutes over two failing cycles (1–1440, default 15)"
+        )]
+        transient_minutes: Option<u32>,
+        #[arg(
+            long,
+            action = clap::ArgAction::Set,
+            help = "Remind daily of notified sync problems still open (true or false, default true)"
+        )]
+        reminders: Option<bool>,
+        #[arg(
+            long,
             help = "Validate and report without writing daemon configuration"
         )]
         dry_run: bool,

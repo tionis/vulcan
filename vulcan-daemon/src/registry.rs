@@ -447,6 +447,17 @@ pub struct DaemonNotificationConfig {
         skip_serializing_if = "is_default_network_failure_minutes"
     )]
     pub network_failure_minutes: u32,
+    /// How long a self-healing sync problem (a busy tree, a lost push race,
+    /// a flaky remote) must last, over at least two failing cycles, before
+    /// it notifies. Problems that need someone notify at once.
+    #[serde(
+        default = "default_transient_minutes",
+        skip_serializing_if = "is_default_transient_minutes"
+    )]
+    pub transient_minutes: u32,
+    /// Remind once a day of a notified sync problem still open.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub reminders: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub webhooks: Vec<DaemonWebhookNotificationConfig>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -479,6 +490,20 @@ const fn default_network_failure_count() -> u32 {
 const fn default_network_failure_minutes() -> u32 {
     15
 }
+const fn default_transient_minutes() -> u32 {
+    15
+}
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde skip_serializing_if requires &u32.
+const fn is_default_transient_minutes(value: &u32) -> bool {
+    *value == 15
+}
+const fn default_true() -> bool {
+    true
+}
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde skip_serializing_if requires &bool.
+const fn is_true(value: &bool) -> bool {
+    *value
+}
 #[allow(clippy::trivially_copy_pass_by_ref)] // serde skip_serializing_if requires &u32.
 const fn is_default_network_failure_count(value: &u32) -> bool {
     *value == 3
@@ -495,10 +520,23 @@ impl Default for DaemonNotificationConfig {
             network_mode: default_network_mode(),
             network_failure_count: default_network_failure_count(),
             network_failure_minutes: default_network_failure_minutes(),
+            transient_minutes: default_transient_minutes(),
+            reminders: true,
             webhooks: Vec::new(),
             commands: Vec::new(),
         }
     }
+}
+
+/// A change to the notification policy; `None` keeps a setting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NotificationPolicyChange {
+    pub desktop: Option<bool>,
+    pub network_mode: Option<NetworkNotificationMode>,
+    pub network_failure_count: Option<u32>,
+    pub network_failure_minutes: Option<u32>,
+    pub transient_minutes: Option<u32>,
+    pub reminders: Option<bool>,
 }
 
 impl DaemonNotificationConfig {
@@ -507,6 +545,8 @@ impl DaemonNotificationConfig {
             && is_default_network_mode(&self.network_mode)
             && is_default_network_failure_count(&self.network_failure_count)
             && is_default_network_failure_minutes(&self.network_failure_minutes)
+            && is_default_transient_minutes(&self.transient_minutes)
+            && self.reminders
             && self.webhooks.is_empty()
             && self.commands.is_empty()
     }
@@ -1796,20 +1836,44 @@ impl WikiRegistry {
         minutes: Option<u32>,
         dry_run: bool,
     ) -> Result<DaemonConfig, RegistryError> {
+        self.set_notification_policy(
+            NotificationPolicyChange {
+                desktop: enabled,
+                network_mode: mode,
+                network_failure_count: count,
+                network_failure_minutes: minutes,
+                ..NotificationPolicyChange::default()
+            },
+            dry_run,
+        )
+    }
+
+    pub fn set_notification_policy(
+        &self,
+        change: NotificationPolicyChange,
+        dry_run: bool,
+    ) -> Result<DaemonConfig, RegistryError> {
         self.mutate(dry_run, |config| {
-            if let Some(enabled) = enabled {
-                config.notifications.desktop = enabled;
+            let notifications = &mut config.notifications;
+            if let Some(enabled) = change.desktop {
+                notifications.desktop = enabled;
             }
-            if let Some(mode) = mode {
-                config.notifications.network_mode = mode;
+            if let Some(mode) = change.network_mode {
+                notifications.network_mode = mode;
             }
-            if let Some(count) = count {
-                config.notifications.network_failure_count = count;
+            if let Some(count) = change.network_failure_count {
+                notifications.network_failure_count = count;
             }
-            if let Some(minutes) = minutes {
-                config.notifications.network_failure_minutes = minutes;
+            if let Some(minutes) = change.network_failure_minutes {
+                notifications.network_failure_minutes = minutes;
             }
-            validate_notification_config(&config.notifications)?;
+            if let Some(minutes) = change.transient_minutes {
+                notifications.transient_minutes = minutes;
+            }
+            if let Some(reminders) = change.reminders {
+                notifications.reminders = reminders;
+            }
+            validate_notification_config(notifications)?;
             Ok(config.clone())
         })
     }
@@ -2223,6 +2287,12 @@ fn validate_notification_config(config: &DaemonNotificationConfig) -> Result<(),
     if !(1..=1440).contains(&config.network_failure_minutes) {
         return Err(RegistryError::InvalidDaemonSetting(
             "network notification duration must be between 1 and 1440 minutes".to_string(),
+        ));
+    }
+    if !(1..=1440).contains(&config.transient_minutes) {
+        return Err(RegistryError::InvalidDaemonSetting(
+            "transient sync problems must last between 1 and 1440 minutes before they notify"
+                .to_string(),
         ));
     }
     if config.webhooks.len() + config.commands.len() > 16 {
@@ -3827,6 +3897,57 @@ profile = "files_only"
         assert!(registry
             .set_desktop_notification_policy(Some(true), None, None, Some(1441), true)
             .is_err());
+    }
+
+    #[test]
+    fn notice_policy_defaults_round_trip_and_validate() {
+        let config: DaemonConfig =
+            toml::from_str("bind = \"127.0.0.1:3210\"\n").expect("daemon config");
+        assert_eq!(config.notifications.transient_minutes, 15);
+        assert!(config.notifications.reminders);
+
+        let temporary = tempdir().expect("temporary directory");
+        let registry = WikiRegistry::at(temporary.path().join("daemon.toml"));
+        let applied = registry
+            .set_notification_policy(
+                NotificationPolicyChange {
+                    transient_minutes: Some(30),
+                    reminders: Some(false),
+                    ..NotificationPolicyChange::default()
+                },
+                false,
+            )
+            .expect("apply");
+        assert_eq!(applied.notifications.transient_minutes, 30);
+        assert!(!applied.notifications.reminders);
+        let saved = fs::read_to_string(temporary.path().join("daemon.toml")).expect("saved");
+        assert!(saved.contains("transient_minutes = 30"), "{saved}");
+        assert!(saved.contains("reminders = false"), "{saved}");
+        let reloaded = registry.load().expect("reload");
+        assert_eq!(reloaded.notifications, applied.notifications);
+        for minutes in [0, 1441] {
+            assert!(registry
+                .set_notification_policy(
+                    NotificationPolicyChange {
+                        transient_minutes: Some(minutes),
+                        ..NotificationPolicyChange::default()
+                    },
+                    true,
+                )
+                .is_err());
+        }
+        // Back to the defaults, nothing is written out.
+        let defaults = registry
+            .set_notification_policy(
+                NotificationPolicyChange {
+                    transient_minutes: Some(15),
+                    reminders: Some(true),
+                    ..NotificationPolicyChange::default()
+                },
+                false,
+            )
+            .expect("defaults");
+        assert_eq!(defaults.notifications, DaemonNotificationConfig::default());
     }
 
     #[test]

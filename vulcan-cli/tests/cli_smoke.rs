@@ -10782,6 +10782,31 @@ fn daemon_config_cli_persists_only_non_secret_agent_settings() {
     );
     assert_eq!(notifications["notifications"]["desktop"], true);
     assert_eq!(notifications["notifications"]["network_mode"], "count");
+    let notice_policy = parse_stdout_json(
+        &daemon(&[
+            "set-notifications",
+            "--transient-minutes",
+            "20",
+            "--reminders",
+            "false",
+        ])
+        .success(),
+    );
+    assert_eq!(notice_policy["notifications"]["transient_minutes"], 20);
+    assert_eq!(notice_policy["notifications"]["reminders"], false);
+    assert_eq!(
+        notice_policy["notifications"]["network_mode"], "count",
+        "unnamed settings are kept"
+    );
+    daemon(&["set-notifications", "--transient-minutes", "0"]).failure();
+    daemon(&[
+        "set-notifications",
+        "--transient-minutes",
+        "15",
+        "--reminders",
+        "true",
+    ])
+    .success();
     daemon(&[
         "set-notification-webhook",
         "phone",

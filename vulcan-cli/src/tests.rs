@@ -2962,6 +2962,8 @@ fn parses_daemon_desktop_notification_configuration() {
                         network_mode,
                         network_count,
                         network_minutes,
+                        transient_minutes,
+                        reminders,
                         dry_run,
                     },
             },
@@ -2973,6 +2975,8 @@ fn parses_daemon_desktop_notification_configuration() {
     assert!(network_mode.is_none());
     assert!(network_count.is_none());
     assert!(network_minutes.is_none());
+    assert!(transient_minutes.is_none());
+    assert!(reminders.is_none());
     assert!(dry_run);
 }
 
@@ -2991,6 +2995,10 @@ fn parses_daemon_native_network_notification_policy() {
         "4",
         "--network-minutes",
         "10",
+        "--transient-minutes",
+        "30",
+        "--reminders",
+        "false",
         "--dry-run",
     ])
     .expect("native notification policy parses");
@@ -3003,6 +3011,8 @@ fn parses_daemon_native_network_notification_policy() {
                         network_mode,
                         network_count,
                         network_minutes,
+                        transient_minutes,
+                        reminders,
                         dry_run,
                     },
             },
@@ -3017,6 +3027,8 @@ fn parses_daemon_native_network_notification_policy() {
     );
     assert_eq!(network_count, Some(4));
     assert_eq!(network_minutes, Some(10));
+    assert_eq!(transient_minutes, Some(30));
+    assert_eq!(reminders, Some(false));
     assert!(dry_run);
     let policy_only = Cli::try_parse_from([
         "vulcan",
