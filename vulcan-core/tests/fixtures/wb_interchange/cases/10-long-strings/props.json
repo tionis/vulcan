@@ -1,0 +1,26 @@
+{
+  "type": "event",
+  "canon": "personal",
+  "universe": "Chronicles",
+  "time_display": "ca. 412 n. A. (nach den Ostmärker Chroniken; andere Quellen nennen 409 oder 415 n. A., umstritten)",
+  "span": {
+    "from": {
+      "kind": "approx",
+      "t": 412,
+      "display": "ca. 412 n. A., im Winter nach der großen Flut, als die Brücke von Falhil zum ersten Mal einstürzte"
+    }
+  },
+  "relations": [
+    {
+      "kind": "caused_by",
+      "target": {
+        "$id": "0193f3a0-1c2e-7b3a-9f00-0000000000a2"
+      },
+      "cites": {
+        "$id": "0193f3a0-1c2e-7b3a-9f00-0000000000f2"
+      },
+      "note": "Diese Notiz ist absichtlich länger als achtzig Zeichen, damit kein Writer sie auf mehrere Zeilen umbricht.",
+      "key": "k9z"
+    }
+  ]
+}

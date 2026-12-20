@@ -1,0 +1,12 @@
+{
+  "type": "location",
+  "code_leading_zero": "010",
+  "code_no": "NO",
+  "word_true": "true",
+  "word_null": "null",
+  "iso_date": "2026-11-14",
+  "colon_inside": "Ort: Nord",
+  "starts_with_hash": "#7",
+  "starts_with_bracket": "[Karte](Karte.md)",
+  "plain_with_spaces": "Die Graue Stadt"
+}

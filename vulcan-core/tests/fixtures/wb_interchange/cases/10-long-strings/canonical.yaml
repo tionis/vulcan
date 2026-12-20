@@ -1,0 +1,15 @@
+type: event
+canon: personal
+universe: Chronicles
+time_display: ca. 412 n. A. (nach den Ostmärker Chroniken; andere Quellen nennen 409 oder 415 n. A., umstritten)
+span:
+  from:
+    kind: approx
+    t: 412
+    display: ca. 412 n. A., im Winter nach der großen Flut, als die Brücke von Falhil zum ersten Mal einstürzte
+relations:
+  - kind: caused_by
+    target: "[[Hralf]]"
+    cites: "[[Session 12]]"
+    note: Diese Notiz ist absichtlich länger als achtzig Zeichen, damit kein Writer sie auf mehrere Zeilen umbricht.
+    key: k9z

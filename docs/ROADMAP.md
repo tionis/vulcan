@@ -9941,11 +9941,11 @@ The SilverBullet connector of 15.8. It reuses Outline's route surfaces: `[integr
 
 **Placement (recommended by saga, open to Eric):** the frontmatter ↔ props conversion is the model's interchange form (spec 11.3), so it lives in `vulcan-core` next to the frontmatter writer; `vulcan-app/src/rpgengine/` keeps only transport (tokens, routes, the entity-id table). `vulcan wb ...` is a top-level command group; its validator also runs under `vulcan mdbase` checks for collections that load the pack.
 
-#### WB.1 Canonical props writer (next; unblocked: fixture `fixtures/interchange/` in the spec repo, layout confirmed against Vulcan's writer at aa5e6a0)
+#### WB.1 Canonical props writer (done: `vulcan-core/src/interchange_props.rs`, golden tests `vulcan-core/tests/wb_interchange.rs` over the spec repo's `fixtures/interchange` at aa5e6a0)
 
-- [ ] Props → frontmatter in canonical layout from JSON in stored key order (IX-7 byte-identical round trip), YAML dates written back unquoted, JavaScript number formatting.
-- [ ] Frontmatter → props from the raw YAML in source order (never from `NoteRecord.properties`): null as JSON null; references as `{"$id", "shown"?}`, `{"$page"}`, `{"$note"}`; attachments as `{"$file", "hash": "blake3:<hex>"}`; YAML dates as ISO strings; integer-like top-level keys are a pack error.
-- [ ] `props_hash` (sha256 of compact JSON in stored key order), pinned by the spec repo's shared fixture.
+- [x] Props → frontmatter in canonical layout from JSON in stored key order (IX-7 byte-identical round trip), YAML dates written back unquoted, JavaScript number formatting.
+- [x] Frontmatter → props from the raw YAML in source order (never from `NoteRecord.properties`): null as JSON null; references as `{"$id", "shown"?}`, `{"$page"}`, `{"$note"}`; attachments as `{"$file", "hash": "blake3:<hex>"}`; YAML dates as ISO strings; integer-like top-level keys are a pack error.
+- [x] `props_hash` (sha256 of compact JSON in stored key order), pinned by the spec repo's shared fixture.
 
 #### WB.2 Model in the vault (blocked on the spec repo's type pack and fixtures)
 

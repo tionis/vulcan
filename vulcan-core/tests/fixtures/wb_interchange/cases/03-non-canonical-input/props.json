@@ -1,0 +1,26 @@
+{
+  "type": "npc",
+  "name": "Baalthasar",
+  "canon": "table",
+  "eras": [
+    "ERA-60",
+    "ERA-70"
+  ],
+  "span": {
+    "from": {
+      "kind": "approx",
+      "t": 280
+    },
+    "to": {
+      "kind": "open"
+    }
+  },
+  "placements": [
+    {
+      "within": {
+        "$id": "0193f3a0-1c2e-7b3a-9f00-0000000000b2"
+      },
+      "key": "k1a"
+    }
+  ]
+}

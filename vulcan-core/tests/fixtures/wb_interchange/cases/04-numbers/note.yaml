@@ -1,0 +1,9 @@
+type: event
+whole_float: 3.0
+negative: -212
+fraction: 0.1
+date_in_year: 2075.8082191780823
+large: 1e21
+small: 1e-7
+year_zero: 0
+as_text: "2075.5"

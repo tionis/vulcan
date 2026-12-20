@@ -1,0 +1,45 @@
+{
+  "id": "0193f3a0-1c2e-7b3a-9f00-0000000000a1",
+  "type": "npc",
+  "schema": 1,
+  "canon": "table",
+  "universe": "Chronicles",
+  "tags": [
+    "audience/players"
+  ],
+  "world": {
+    "$id": "0193f3a0-1c2e-7b3a-9f00-0000000000b1"
+  },
+  "span": {
+    "from": {
+      "kind": "approx",
+      "t": 280
+    },
+    "to": {
+      "kind": "open"
+    }
+  },
+  "time_display": "ca. 280 n. A. – Gegenwart",
+  "status": "active",
+  "eras": [
+    "ERA-60",
+    "ERA-70"
+  ],
+  "placements": [
+    {
+      "within": {
+        "$id": "0193f3a0-1c2e-7b3a-9f00-0000000000b2"
+      },
+      "key": "k1a"
+    }
+  ],
+  "relations": [
+    {
+      "kind": "member_of",
+      "target": {
+        "$id": "0193f3a0-1c2e-7b3a-9f00-0000000000c1"
+      },
+      "key": "k2b"
+    }
+  ]
+}

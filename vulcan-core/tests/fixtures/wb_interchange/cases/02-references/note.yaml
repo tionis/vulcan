@@ -1,0 +1,23 @@
+type: npc
+canon: table
+universe: Chronicles
+name: Baalthasar
+portrait: "[[baalthasar.png]]"
+placements:
+  - within: "[[Laselion|die Hauptstadt]]"
+    key: k1a
+  - within: "[[Falhil]]"
+    from:
+      kind: approx
+      t: 310
+    key: k1b
+relations:
+  - kind: member_of
+    target: "[[Thaumatek]]"
+    cites:
+      - "[[Ostmärker Chroniken]]"
+      - "[[Privatnotiz zu Baalthasar]]"
+    key: k2b
+rules_page: "[[Magieregeln]]"
+prose: siehe [[Laselion]] im Norden
+not_a_reference: "[[Maps/Karte A]]"

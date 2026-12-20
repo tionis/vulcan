@@ -1,0 +1,51 @@
+{
+  "type": "npc",
+  "canon": "table",
+  "universe": "Chronicles",
+  "name": "Baalthasar",
+  "portrait": {
+    "$file": "baalthasar.png",
+    "hash": "blake3:6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
+  },
+  "placements": [
+    {
+      "within": {
+        "$id": "0193f3a0-1c2e-7b3a-9f00-0000000000b2",
+        "shown": "die Hauptstadt"
+      },
+      "key": "k1a"
+    },
+    {
+      "within": {
+        "$id": "0193f3a0-1c2e-7b3a-9f00-0000000000b3"
+      },
+      "from": {
+        "kind": "approx",
+        "t": 310
+      },
+      "key": "k1b"
+    }
+  ],
+  "relations": [
+    {
+      "kind": "member_of",
+      "target": {
+        "$id": "0193f3a0-1c2e-7b3a-9f00-0000000000c1"
+      },
+      "cites": [
+        {
+          "$id": "0193f3a0-1c2e-7b3a-9f00-0000000000d1"
+        },
+        {
+          "$note": "Privatnotiz zu Baalthasar"
+        }
+      ],
+      "key": "k2b"
+    }
+  ],
+  "rules_page": {
+    "$page": "pg-magieregeln"
+  },
+  "prose": "siehe [[Laselion]] im Norden",
+  "not_a_reference": "[[Maps/Karte A]]"
+}

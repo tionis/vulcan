@@ -177,7 +177,9 @@ fn stringify_pair(key: &str, value: &YamlValue, ctx: &Ctx) -> String {
 /// become strings, a repeated key keeps its first position and its last
 /// value, and integer-like keys come first in ascending order
 /// (`Object.keys` order).
-fn javascript_object_entries(mapping: &yaml_serde::Mapping) -> Vec<(String, &YamlValue)> {
+pub(crate) fn javascript_object_entries(
+    mapping: &yaml_serde::Mapping,
+) -> Vec<(String, &YamlValue)> {
     let mut entries: Vec<(String, &YamlValue)> = Vec::with_capacity(mapping.len());
     for (key, value) in mapping {
         let key = javascript_key(key);
@@ -195,7 +197,7 @@ fn javascript_object_entries(mapping: &yaml_serde::Mapping) -> Vec<(String, &Yam
     indices
 }
 
-fn javascript_key(key: &YamlValue) -> String {
+pub(crate) fn javascript_key(key: &YamlValue) -> String {
     match key {
         YamlValue::Null => "null".to_string(),
         YamlValue::Bool(value) => value.to_string(),
@@ -208,7 +210,7 @@ fn javascript_key(key: &YamlValue) -> String {
 
 /// A canonical array index (`0` to `2^32 - 2`), which JavaScript orders
 /// before every other property key.
-fn array_index(key: &str) -> Option<u32> {
+pub(crate) fn array_index(key: &str) -> Option<u32> {
     if key.is_empty() || (key.len() > 1 && key.starts_with('0')) {
         return None;
     }
@@ -240,7 +242,7 @@ fn format_number(number: &yaml_serde::Number) -> String {
 }
 
 /// `Number.prototype.toString()` for a finite, non-negative-zero double.
-fn javascript_number_to_string(value: f64) -> String {
+pub(crate) fn javascript_number_to_string(value: f64) -> String {
     if value == 0.0 {
         return "0".to_string();
     }

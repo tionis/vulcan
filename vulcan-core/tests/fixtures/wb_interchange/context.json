@@ -1,0 +1,23 @@
+{
+  "notes": {
+    "Baalthasar": "0193f3a0-1c2e-7b3a-9f00-0000000000a1",
+    "Yggdrasil": "0193f3a0-1c2e-7b3a-9f00-0000000000b1",
+    "Laselion": "0193f3a0-1c2e-7b3a-9f00-0000000000b2",
+    "Falhil": "0193f3a0-1c2e-7b3a-9f00-0000000000b3",
+    "Thaumatek": "0193f3a0-1c2e-7b3a-9f00-0000000000c1",
+    "Hralf": "0193f3a0-1c2e-7b3a-9f00-0000000000a2",
+    "Ostmärker Chroniken": "0193f3a0-1c2e-7b3a-9f00-0000000000d1",
+    "Gregorianisch": "0193f3a0-1c2e-7b3a-9f00-0000000000e1",
+    "ACAB": "0193f3a0-1c2e-7b3a-9f00-0000000000f1",
+    "Renraku Arcology": "0193f3a0-1c2e-7b3a-9f00-0000000000b4",
+    "Session 12": "0193f3a0-1c2e-7b3a-9f00-0000000000f2"
+  },
+  "pages": {
+    "Magieregeln": "pg-magieregeln",
+    "Chasin’ the Wind": "pg-chasin-the-wind"
+  },
+  "files": {
+    "baalthasar.png": "blake3:6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85",
+    "ygg-karte.jpg": "blake3:af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+  }
+}

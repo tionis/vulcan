@@ -1,0 +1,28 @@
+{
+  "type": "session",
+  "canon": "table",
+  "universe": "Shadowrun",
+  "tags": [
+    "audience/players"
+  ],
+  "kind": "log",
+  "perspective": "player",
+  "campaign": {
+    "$id": "0193f3a0-1c2e-7b3a-9f00-0000000000f1"
+  },
+  "arc": "ctw",
+  "number": 12,
+  "date": "2026-11-14",
+  "author": "Anna",
+  "span": {
+    "from": {
+      "kind": "exact",
+      "t": 2075.8082191780823,
+      "precision": "d",
+      "calendar": {
+        "$id": "0193f3a0-1c2e-7b3a-9f00-0000000000e1"
+      },
+      "display": "23. Oktober 2075"
+    }
+  }
+}

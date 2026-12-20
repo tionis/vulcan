@@ -1,0 +1,8 @@
+type: npc
+# a comment that the canonical layout drops
+name: 'Baalthasar'
+canon: "table"
+eras: [ERA-60, ERA-70]
+span: {from: {kind: approx, t: 280}, to: {kind: open}}
+placements:
+  - {within: '[[Laselion]]', key: k1a}
