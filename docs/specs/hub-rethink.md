@@ -1,10 +1,11 @@
 # Hub rethink: routing by class, ask groups, context, the assistant
 
-Status: **draft, revision 3** (2026-12-19), after two adversarial review passes on the spec. Decided
+Status: **draft, revision 4** (2026-12-20). Revision 3 (2026-12-19) followed two adversarial
+review passes on the spec; revision 4 cuts the assistant's guards (§10.4, decision 17). Decided
 with Eric on 2026-12-19 from a design study that went through two review passes. Amends [agent-hub.md](agent-hub.md) and
 [hub-attention.md](hub-attention.md) in the clauses listed in §12.1; keeps the stream store,
 grants, permission profiles, asks and delivery plumbing. Ask groups (§6) need **their own spec
-review** before code. The assistant (§10) needs a security review before code.
+review** before code. The assistant (§10) needs no separate security review (§10.4).
 
 All examples in this document are invented.
 
@@ -67,6 +68,10 @@ Decisions 1 and 7 were recommended by Claude after Eric asked ("What would you r
 15. Thread search comes before the assistant.
 16. A clickable prototype is reviewed by Eric before the first slice. It is kept out of the
     repository when it holds real threads.
+17. **The assistant keeps four guards** (2026-12-20, from the security audit of that day,
+    recommendation 3): read-only, bound by the caller's profile, the provider host allow-list,
+    and output only to the caller (§10.4). The other seven guards and the separate security
+    review are dropped. Eric: "Isolation information from agents only hurts us."
 
 ## 3. Model: routing by class
 
@@ -501,87 +506,81 @@ stays Wiki · Needs me (n) · Work.
   token.
 - Operator pages sit under Settings in the plain table style.
 
-## 10. Assistant (H6; needs a security review)
+## 10. Assistant (H6)
 
 ### 10.1 What it does
 
-On a person's request it briefs them on one thread: what is asked, the options, the asking
-agent's recommendation and its own read. The person may then ask follow-up questions, for
-which it may read more of the wiki. It is read-only. It does not draft answers or replies in
-the first version; asked to, it declines.
+On request it briefs one thread: what is asked, the options, the asking agent's
+recommendation and its own read. The caller may then ask follow-up questions, for which it may
+read more of the wiki. It is read-only. It does not draft answers or replies in the first
+version; asked to, it declines.
 
 ### 10.2 Configuration
 
 - Device (`daemon.toml`, `[assistant]`): provider, model, key, an allow-list of provider
   hosts, a daily token budget per person.
-- Vault (`[assistant]`): `enabled` (default false); **`profile`, required, no default**: a
-  named permission profile; `exclude` (path globs). A vault can only narrow the device's
-  settings.
-- **Effective reads** = the person's profile (`HubCaller::for_person`) ∩ the assistant
-  profile, minus `exclude`. This holds for the bundle and for every tool. An operator's
-  authority does not widen it.
+- Vault (`[assistant]`): `enabled` (default false); `profile`, a named permission profile
+  (default the built-in `readonly`); `exclude` (path globs). A vault can only narrow the
+  device's settings.
+- **Effective reads** = the caller's profile ∩ the assistant profile, minus `exclude`: for a
+  person their profile (`HubCaller::for_person`), for a grant its own. This holds for the
+  bundle and for every tool. An operator's authority does not widen it.
 - The provider call is made in the daemon. `vulcan-core` stays synchronous.
 
 ### 10.3 What it reads
 
 **The first brief reads the bundle only.** The daemon assembles it; the model calls no tool:
-the thread's posts and asks as the person sees them, the context entries (notes, and Markdown
-or plain-text attachments), the linked task note. Each within the effective reads.
+the thread's posts and asks as the caller sees them, the context entries (notes, and Markdown
+or plain-text attachments), the linked task note. Each within the effective reads. On a hub
+with open thread reading and unredacted permission asks (security audit of 2026-12-20,
+recommendations 2 and 7, coming as code), "as the caller sees them" includes the body, scope
+and answer of a permission ask.
 
-**Follow-up questions may use tools.** They are the assistant's own, with their own schemas.
-They are not the MCP tools:
+**Follow-up questions may use tools:** the MCP read tools `note_get`, `note_outline` and
+`search`, run under the effective reads with `dataview_js = off` and nothing evaluated, and
+`search` in keyword mode only, so that no text goes to an embedding provider. No other tool is
+offered: no write, no hub call, no web fetch. `query` is not offered in the first version.
+Tool results and the bundle are passed to the model as delimited, labelled data.
 
-| Tool | Arguments | Behaviour |
-|---|---|---|
-| `note_get` | `note`, `section?`, `lines?` | raw Markdown. Never evaluated: no HTML mode, no Dataview, DataviewJS, Tasks or Bases evaluation, embeds not expanded. |
-| `note_outline` | `note` | headings and block ids |
-| `search` | `query`, `limit` ≤ 10 | keyword search only. No hybrid or vector mode, so no text goes to an embedding provider. |
+**Budget:** the device's daily token budget per person (a grant counts as one person). When
+it is reached the brief says so.
 
-- `query` is not offered in the first version.
-- Each tool result is cut at 8,000 tokens.
-- No other tool exists for it: no write, no hub call, no network, no web fetch, no file read
-  outside notes.
-- Tool results and the bundle are passed to the model as delimited, labelled data.
+### 10.4 Guards
 
-**Budgets:** the first brief at most 60,000 input tokens; each follow-up at most 6 tool calls
-and 40,000 input tokens; at most 5 follow-ups per brief; all configurable downward. The
-defaults are to be confirmed in the security review. When a budget is reached the brief says
-so.
+Revision 4 (2026-12-20) cuts the eleven guards of revision 3 to those that protect people
+other than the caller, plus read-only. Eric, approving the security audit: "Isolation
+information from agents only hurts us."
 
-### 10.4 Guards, each with its mechanism
+1. **Read-only.** The tool set of §10.3 is the whole set. *Test:* the brief's tool list holds
+   no write, hub or network tool, and a note with a `dataviewjs` block that writes a file is
+   returned as raw Markdown; no file is written and no script runs.
+2. **Bound by the caller's profile.** Every read, bundle and tools alike, goes through the
+   effective reads of §10.2. This protects notes the caller may not read, such as another
+   audience's pages in a vault people other than the owner read. *Test:* an excluded path and
+   a path outside the caller's profile are absent from the bundle and refused by every tool,
+   for an operator too.
+3. **Provider hosts** come from the device's allow-list; a vault setting cannot add one. No
+   other host is contacted (§10.3 excludes embedding search). This protects vault text,
+   including text about other people, from leaving for a host the device owner did not choose.
+   *Test:* a brief and a follow-up contact no host outside the list.
+4. **Output goes only to the caller.** The brief route returns to the calling session; nothing
+   is written to the stream or the vault. This protects readers whose profile is narrower than
+   the caller's from seeing what the caller's profile let the assistant read.
 
-1. **Output goes only to the person who asked.** The brief route returns to the calling
-   session; nothing is written to the stream or the vault.
-2. **Only a person starts a brief.** The route accepts only a signed-in web session of a
-   person the hub declares. Bearer tokens, `--as-human` and `[hub.remote]` are refused. There
-   is no MCP or CLI surface.
-3. **No side effects, no network.** The tool set of §10.3 is the whole set, implemented apart
-   from the MCP tools. *Required test:* a note with a `dataviewjs` block that writes a file is
-   in the bundle and is fetched by `note_get`; no file is written and no script runs.
-4. **Provider hosts** come from the device's allow-list; a vault setting cannot add one. No
-   other host is contacted (§10.3 excludes embedding search).
-5. **The rendered brief fetches nothing and leads nowhere unsafe.** It goes through the
-   sanitized fragment pipeline: no raw HTML, no images or embeds. External links show the host
-   only, without path or query, and are not clickable. App links are allowed only to note,
-   task and thread routes, without a query string; never to a composer or any route that takes
-   field values from the URL. No `GET` under `<endpoint>/app/` has a side effect (tested).
-6. **Sources are chrome.** The lines Sources, Not read, "changed since posted", tokens and
-   tool calls are built by the daemon from the bundle and its tool log, not written by the
-   model. Every note sent to the provider is listed. A source the asking agent could not read
-   is marked.
-7. **Every brief and every follow-up turn is logged** in the device's request log: person,
-   thread, notes read with hashes, model, tokens, tool calls, output hash.
-8. **No prefill.** The assistant never fills or changes an answer control. The ask, its scope
-   and its choices stay visible above the brief.
-9. **Permission asks get a description only.** The section "My read" is left out for a
-   `permission` ask, and the brief carries a fixed line asking the person to check the action
-   themselves.
-10. **Cache.** Only the first brief is cached. Key: principal, thread position, ask states,
-    the hashes of every note in the bundle, the effective profile and the exclude list. It is
-    stored in the daemon's state directory, readable by the daemon's user only, for 7 days,
-    and deleted when the person's session or grant is revoked. Follow-up turns are not cached.
-11. **Trace on the answer.** If a cached brief for this ask and this principal exists when
-    they answer, the answer record carries its output hash.
+What is kept without being a guard: the brief is rendered through the hub's existing sanitized
+fragment pipeline; the Sources line (every note sent to the provider) is built by the daemon
+from the bundle and its tool log, not written by the model; every brief and follow-up turn is
+logged in the device's request log; the assistant never fills or changes an answer control.
+
+Dropped from revision 3: the person-only start (any hub caller may ask for a brief), a tool set
+apart from the MCP tools, the link rules beyond the sanitizer, the daemon-built Not read and
+token lines, the missing "My read" on `permission` asks, the cache, and the brief hash on the
+answer record. Without a cache there is nothing to delete on revoke.
+
+**No separate security review.** Of the four guards, 2 and 4 protect other people, and 3
+protects vault text from leaving for an unchosen host. Each reuses an existing mechanism
+(permission profiles, the calling session) or adds one host list, and each has a test in H6's
+acceptance; the slice gets the adversarial review every slice gets (§11).
 
 Residual risk, stated plainly: a brief exists so that a person can decide without reading the
 sources, so a biased brief can bias a decision. The guards limit what the assistant can reach
@@ -593,10 +592,12 @@ and needs its own opt-in.
 ### 10.5 UX
 
 - `Brief me` on ask cards and the thread page. Never generated unasked.
-- Sections written by the model: Asked, Options, Agent recommends, My read (not for
-  `permission`). Sections built by the daemon: Sources, Not read, the footer.
-- Notes linked from posts but not in the bundle are listed under Not read with "add"; adding
-  one puts it into the bundle of a new brief.
+- Sections written by the model: Asked, Options, Agent recommends, My read. Sections built by
+  the daemon: Sources and the footer.
+- Notes linked from posts but not in the bundle are listed under the Sources line with "add";
+  adding one puts it into the bundle of a new brief.
+- REST and CLI (`vulcan hub brief <thread> --output json`) serve grants and scripts. No MCP
+  tool in the first version.
 
 ## 11. Slices
 
@@ -617,7 +618,7 @@ Order: P, H1a, H1b, H7, H2, H3, H4, H5, S4, H6, S5, S6.
 | **H4** | Read state and Watching | Opening a thread marks only that thread. Mark unread survives a `thread.read` of another thread and a Telegram mark-read of another thread, and ends at a later `position.set`. Web, SSE and the MCP block report the same row count for a person. The header number equals Needs me cards. Watching has three states on threads, projects and wiki pages. |
 | **H5** | Search, reactions, references, move-following | A topic reader searching a word that occurs only in a permission ask's body, or in an answer inside its retract window, gets no hit, snippet or count. A reaction on a post with a pending non-`ack` ask is refused; a person's 👍 wakes the sender with the fixed text; an agent's wakes nobody; a reaction is not a post for limits, reopening or S3's poster rule. `hub:` references resolve in notes and posts, pass doctor, and are redacted for non-readers and in publication. A deleted context note replaced by a same-named note shows "a different note now has this name"; a renamed one is followed. Markdown attachments render inline with nothing evaluated. |
 | S4 | Attention policy and defaults | As hub-attention §4.3 and §5.3; `attention.muted` replaces the subscription `mute` flag. |
-| **H6** | Assistant | After the security review. Every guard of §10.4 has a test, including the DataviewJS test, the excluded-path test (bundle and tool), the profile intersection for an operator, a brief that renders with no network request, refusal of bearer callers, cache deletion on revoke, and Sources matching the tool log. |
+| **H6** | Assistant | Each of the four guards of §10.4 has its test: the tool list holds only the three read tools and a `dataviewjs` note comes back raw with no file written; an excluded path and a path outside the caller's profile are absent from the bundle and refused by every tool, for an operator too; no host outside the device's allow-list is contacted, and a vault setting cannot add one; the brief reaches only the calling session and writes nothing to the stream or the vault. A person and a grant can both ask for a brief, each under their own profile. The Sources line matches the tool log. The daily budget stops a brief with a notice. |
 | S5, S6 | Push; incidents | As hub-attention §8 and §6.3, with type `incident` in lists and the convention of §3 for fix approvals. |
 
 Later, unspecified: a board on Work, forge link chips, promoting a report to a forge issue,
@@ -669,8 +670,7 @@ Later, unspecified: a board on Work, forge link chips, promoting a report to a f
    it is always active, or a similar pattern. This is deployment, not hub code; it is recorded
    here because ask groups and the incident convention change what such an agent sends.
 4. The ask-group spec and its review (§6.5).
-5. The assistant's security review (§10), including budget defaults and whether a `permission`
-   brief should exist at all.
+5. *(closed 2026-12-20: no separate security review for the assistant; §10.4, decision 17.)*
 6. Whether Telegram reports reactions to the bot in the chats it serves (§8.1).
 7. §7.1 describes the read-state fix as reviewed; update it if the merged code differs.
 8. Whether the note history page can show a diff from a recorded commit (§5.2); until then the
