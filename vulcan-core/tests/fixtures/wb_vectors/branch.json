@@ -79,11 +79,49 @@
           }
         }
       ]
+    },
+    "nebel": {
+      "unit": "a",
+      "default_precision": "a",
+      "approx_margin": 5,
+      "branches": [
+        {
+          "code": "p",
+          "split": {
+            "kind": "approx",
+            "t": 1000
+          }
+        },
+        {
+          "code": "q",
+          "split": {
+            "kind": "approx",
+            "t": 1000
+          }
+        },
+        {
+          "code": "c",
+          "split": {
+            "kind": "approx",
+            "t": 1000
+          },
+          "parent_branch": "p"
+        },
+        {
+          "code": "d",
+          "split": {
+            "kind": "approx",
+            "t": 1000
+          },
+          "parent_branch": "p"
+        }
+      ]
     }
   },
   "calendars": {},
   "entities": {
     "Aldric": {
+      "type": "npc",
       "span": {
         "from": {
           "kind": "approx",
@@ -104,6 +142,7 @@
       }
     },
     "Brannoc": {
+      "type": "npc",
       "span": {
         "from": {
           "kind": "exact",
@@ -121,6 +160,7 @@
       }
     },
     "Cerys": {
+      "type": "npc",
       "span": {
         "from": {
           "kind": "exact",
@@ -138,6 +178,7 @@
       }
     },
     "Dunmor": {
+      "type": "npc",
       "span": {
         "from": {
           "kind": "exact",
@@ -150,6 +191,7 @@
       }
     },
     "Ysolde": {
+      "type": "npc",
       "span": {
         "from": {
           "kind": "exact",
@@ -161,6 +203,24 @@
             "to": {
               "kind": "exact",
               "t": 1101
+            }
+          }
+        ]
+      }
+    },
+    "Fenna": {
+      "type": "npc",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 0
+        },
+        "by_branch": [
+          {
+            "branch": "p",
+            "to": {
+              "kind": "exact",
+              "t": 999
             }
           }
         ]
@@ -460,6 +520,59 @@
       "branch": null,
       "expect": {
         "status": "yes"
+      }
+    },
+    {
+      "name": "nebel: Fenna exists at {kind:exact,t:1000}",
+      "op": "exists",
+      "timeline": "nebel",
+      "entity": "Fenna",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "branch": null,
+      "expect": {
+        "status": "by_branch",
+        "answers": {
+          "c": {
+            "status": "possibly"
+          },
+          "d": {
+            "status": "possibly"
+          },
+          "q": {
+            "status": "yes"
+          }
+        }
+      }
+    },
+    {
+      "name": "nebel: Fenna exists at {kind:exact,t:1000} in c",
+      "op": "exists",
+      "timeline": "nebel",
+      "entity": "Fenna",
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "branch": "c",
+      "expect": {
+        "status": "possibly"
+      }
+    },
+    {
+      "name": "nebel: Fenna exists at {kind:exact,t:1020} in c",
+      "op": "exists",
+      "timeline": "nebel",
+      "entity": "Fenna",
+      "at": {
+        "kind": "exact",
+        "t": 1020
+      },
+      "branch": "c",
+      "expect": {
+        "status": "no"
       }
     }
   ]
