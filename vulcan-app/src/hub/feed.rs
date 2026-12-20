@@ -22,7 +22,8 @@ pub struct FeedEvent {
     /// state, project, type, audience and starter, and `for_you`: whether
     /// its thread was addressed to the reader, it carries an ask they may
     /// answer, or they posted in the thread before, which a transport may
-    /// use to notify) or
+    /// use to notify; and `addressed`: only the first, which alone may
+    /// pass a mute) or
     /// `subscription.matched` (data: the matched vault changes).
     #[serde(rename = "type")]
     pub kind: String,
@@ -218,6 +219,7 @@ impl Hub {
             let mut data = serde_json::to_value(&item)
                 .map_err(|error| HubError::Internal(error.to_string()))?;
             data["for_you"] = Value::Bool(for_you);
+            data["addressed"] = Value::Bool(addressed);
             candidates.push((
                 position,
                 FeedEvent {

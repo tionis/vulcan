@@ -759,7 +759,8 @@ fn mute_sender(data: &serde_json::Value) -> String {
 /// Only posts for the person (`for_you`: in a thread addressed to them or a
 /// role they hold, or one they posted in) and high or urgent posts notify;
 /// in quiet hours only urgent ones do. A mute never holds back an urgent
-/// post or a question in a thread for the person.
+/// post or a question in a thread addressed to the person (or a role they
+/// hold); having posted in a muted thread does not pass the mute.
 fn delivery(event: &FeedEvent, vault: &str, mutes: &[HubMute], quiet: bool) -> Option<bool> {
     if event.kind != "post.created" {
         return Some(true);
@@ -775,7 +776,12 @@ fn delivery(event: &FeedEvent, vault: &str, mutes: &[HubMute], quiet: bool) -> O
         return Some(!urgent && (ask["type"] == "ack" || quiet));
     }
     let for_you = data["for_you"].as_bool() == Some(true);
-    let direct_question = data["expects_reply"].as_bool() == Some(true) && for_you;
+    // Older hubs send no `addressed`: a question without a topic was
+    // addressed then.
+    let addressed = data["addressed"]
+        .as_bool()
+        .unwrap_or_else(|| data["topic"].is_null());
+    let direct_question = data["expects_reply"].as_bool() == Some(true) && addressed;
     let thread = data["thread"].as_str().unwrap_or_default();
     let sender = mute_sender(data);
     let held = mutes.iter().any(|mute| {
@@ -1284,43 +1290,78 @@ mod tests {
     }
 
     #[test]
-    fn a_question_notifies_when_its_thread_is_for_the_person() {
-        let event = |for_you: bool, topic: Option<&str>| {
-            post(json!({
-                "id": "p8", "thread": "t8", "body": "Ship?", "expects_reply": true,
-                "sender": {"grant": "a"}, "thread_title": "T", "topic": topic,
-                "for_you": for_you,
-            }))
+    fn only_a_question_addressed_to_the_person_passes_a_mute() {
+        // `for_you` and `addressed` as a real hub's feed derives them.
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        std::fs::create_dir_all(root.join(".vulcan")).unwrap();
+        std::fs::write(
+            root.join(".vulcan/config.toml"),
+            "[hub]\nenabled = true\n\n[hub.topics.general]\ndescription = \"All.\"\n\n\
+             [hub.humans.eric]\n\n[hub.humans.bob]\n\n[hub.roles]\nowner = [\"human:eric\"]\n",
+        )
+        .unwrap();
+        let paths = vulcan_core::VaultPaths::new(root);
+        let hub =
+            vulcan_app::hub::Hub::open(&paths, &vulcan_core::load_vault_config(&paths).config.hub)
+                .unwrap();
+        let now = jiff::Timestamp::now();
+        let eric = vulcan_app::hub::HubCaller::human("eric");
+        let bob = vulcan_app::hub::HubCaller::human("bob");
+        let post = |caller: &vulcan_app::hub::HubCaller,
+                    to: Option<&str>,
+                    thread: Option<&str>,
+                    body: &str,
+                    ask: bool| {
+            hub.post(
+                caller,
+                &vulcan_app::hub::PostRequest {
+                    to: to.map(|to| to.parse().unwrap()),
+                    thread: thread.map(str::to_string),
+                    body: body.to_string(),
+                    expects_reply: ask,
+                    ..vulcan_app::hub::PostRequest::default()
+                },
+                now,
+            )
+            .unwrap()
+            .thread
+            .id
         };
-        let mute = HubMute {
+        // A question to @owner; and a topic thread eric posted in, then a
+        // question there.
+        let to_owner = post(&bob, Some("@owner"), None, "Ship?", true);
+        let in_topic = post(&bob, Some("topic:general"), None, "News", false);
+        post(&eric, None, Some(&in_topic), "Noted.", false);
+        post(&bob, None, Some(&in_topic), "Ship too?", true);
+        let feed = hub.feed(&eric, 0, 50, now).unwrap();
+        let last = |thread: &str| {
+            feed.events
+                .iter()
+                .rev()
+                .find(|event| event.data["thread"] == thread && event.data["expects_reply"] == true)
+                .unwrap()
+                .clone()
+        };
+        let (addressed, posted) = (last(&to_owner), last(&in_topic));
+        assert_eq!(posted.data["for_you"], true);
+        let mute = |thread: &str| HubMute {
             vault: "grimoire".to_string(),
             kind: "thread".to_string(),
-            value: "t8".to_string(),
+            value: thread.to_string(),
             label: "T".to_string(),
             until_ms: i64::MAX,
         };
-        // A question in a topic thread for the person (a role they hold)
-        // notifies, and a mute does not hold it.
+        // Both notify unmuted.
+        assert_eq!(delivery(&addressed, "grimoire", &[], false), Some(false));
+        assert_eq!(delivery(&posted, "grimoire", &[], false), Some(false));
+        // A mute holds the one eric only posted in, not the one to him.
         assert_eq!(
-            delivery(&event(true, Some("coordination")), "grimoire", &[], false),
+            delivery(&addressed, "grimoire", &[mute(&to_owner)], false),
             Some(false)
         );
         assert_eq!(
-            delivery(
-                &event(true, Some("coordination")),
-                "grimoire",
-                std::slice::from_ref(&mute),
-                false
-            ),
-            Some(false)
-        );
-        // One in a thread not for them arrives silently, and a mute holds it.
-        assert_eq!(
-            delivery(&event(false, None), "grimoire", &[], false),
-            Some(true)
-        );
-        assert_eq!(
-            delivery(&event(false, None), "grimoire", &[mute], false),
+            delivery(&posted, "grimoire", &[mute(&in_topic)], false),
             None
         );
     }

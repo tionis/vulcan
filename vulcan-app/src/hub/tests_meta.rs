@@ -1209,4 +1209,36 @@ fn the_feed_is_for_you_when_the_thread_is_addressed_to_you() {
         .unwrap();
     assert_eq!(event.data["audience"], "@owner");
     assert_eq!(event.data["thread_type"], "chat");
+    assert_eq!(event.data["addressed"], true);
+    // Having posted makes a later post for the reader, not addressed.
+    hub.post(
+        &eric,
+        &PostRequest {
+            thread: Some(in_topic.clone()),
+            body: "Noted.".to_string(),
+            ..PostRequest::default()
+        },
+        now(),
+    )
+    .unwrap();
+    let after = hub.feed(&eric, 0, 50, now()).unwrap().tail;
+    hub.post(
+        &alice,
+        &PostRequest {
+            thread: Some(in_topic.clone()),
+            body: "Ship it?".to_string(),
+            expects_reply: true,
+            ..PostRequest::default()
+        },
+        now(),
+    )
+    .unwrap();
+    let feed = hub.feed(&eric, after, 50, now()).unwrap();
+    let event = feed
+        .events
+        .iter()
+        .find(|event| event.data["thread"] == in_topic.as_str())
+        .unwrap();
+    assert_eq!(event.data["for_you"], true);
+    assert_eq!(event.data["addressed"], false);
 }
