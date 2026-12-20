@@ -7601,6 +7601,14 @@ fn registered_sync_status_surfaces_retained_unresolved_conflicts() {
     assert_eq!(report["conflicted"], 1);
     assert_eq!(report["incomplete"], 0);
     assert_eq!(report["items"][0]["retained_conflicts"], 1);
+    assert_eq!(report["problems"][0]["wiki_id"], "reader");
+    assert_eq!(report["problems"][0]["cause"], "branch-paused");
+    assert_eq!(report["problems"][0]["class"], "needs-you");
+    assert_eq!(report["problems"][0]["notified"], true);
+    assert_eq!(
+        report["problems"][0]["fix"],
+        "Fix: run `git pull --rebase && git push` in the wiki."
+    );
     assert_eq!(reports[1]["code"], "issues_detected");
 }
 

@@ -473,8 +473,10 @@ it with the repository. Never hand-edit a pointer to name a directory outside th
   neither repeats nor sends a notice. Notices read `<wiki> on <machine>: <what>` with what is
   wrong, that nothing is lost, whether it fixes itself, and the one fix; JSON events add
   `notice_id`, `class`, `cause`, `machine`, `opened_unix_seconds`, `failing_cycles`,
-  `duration_seconds`, and `reminder`. When a user asks about a notice, run `vulcan sync status
-  <wiki>`: it lists the wiki's open problems with their fix line, even with the daemon stopped.
+  `duration_seconds`, `reminder`, and on mirror notices `mirror_outcome`. When a user asks about
+  a notice, run `vulcan sync status <wiki>`: it lists the wiki's
+  open problems with their fix line, even with the daemon stopped (with `--output json`, in an
+  optional `problems` array).
   Tune with `vulcan daemon config set-notifications --transient-minutes <n> | --reminders
   true|false | --network-mode … --network-minutes <n> --dry-run`, apply, and restart the daemon;
   these settings apply to every sink (desktop, Telegram, webhooks, commands), and the journal and

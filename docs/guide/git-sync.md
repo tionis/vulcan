@@ -352,7 +352,8 @@ held-back cycles change nothing.
 
 Problems survive restarts (`~/.local/state/vulcan/daemon/problems.json`), so a restart neither
 repeats a notice nor sends one by itself. `vulcan sync status` lists a wiki's open problems with
-their fix line, also while the daemon is stopped. Change the timing with:
+their fix line, also while the daemon is stopped; with `--output json` they are in an optional
+`problems` array. Change the timing with:
 
 ```sh
 vulcan daemon config set-notifications --transient-minutes 30 --dry-run

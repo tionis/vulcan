@@ -241,7 +241,8 @@ outage on a laptop is not news, but every other cause eventually is.
 - Failure records carry the typed pause and its detail, so `sync failures` never prints a bare
   code.
 - `vulcan sync status` lists open problems with class, since when, whether notified, and the
-  fix line. The advice is then on the machine, too.
+  fix line, and its JSON adds them as an optional `problems` array (`wiki_id`, `cause`,
+  `class`, `opened_unix_ms`, `notified`, `what`, `fix`). The advice is then on the machine, too.
 
 ## 10. Out of scope
 

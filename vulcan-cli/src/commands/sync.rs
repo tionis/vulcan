@@ -118,10 +118,7 @@ pub(crate) fn handle_sync_command(
         if !options.dry_run {
             record_registered_failures(&report);
         }
-        print_registered_sync_report(cli.output, &report)?;
-        if status {
-            print_registered_open_problems(cli.output, &report);
-        }
+        print_registered_report_and_problems(cli.output, &report, status)?;
         if report.failed > 0 || report.conflicted > 0 || report.incomplete > 0 {
             return Err(CliError::issues(format!(
                 "{} registered sync operation(s) failed, {} remain conflicted, and {} inspections were incomplete",
@@ -147,53 +144,90 @@ pub(crate) fn handle_sync_command(
         record_direct_failure(paths, error);
     }
     let report = result.map_err(CliError::operation)?;
-    print_sync_report(cli.output, cli.verbosity(), &report)?;
-    if status {
-        print_direct_open_problems(cli.output, paths);
+    let problems = if status {
+        direct_open_problems(paths)
+    } else {
+        Vec::new()
+    };
+    if status && cli.output == OutputFormat::Json {
+        return print_json(&with_problems(&report, &problems)?);
     }
+    print_sync_report(cli.output, cli.verbosity(), &report)?;
+    print_open_problems(&problems);
     Ok(())
 }
 
-/// Lists the open problems the daemon keeps for `wikis`, read from its
-/// state directory so it works with the daemon stopped. Human output only;
-/// the JSON report stays the sync report.
-fn print_registered_open_problems(output: OutputFormat, report: &RegisteredSyncReport) {
-    let wikis = report
-        .items
-        .iter()
-        .map(|item| item.wiki_id.to_string())
-        .collect();
-    print_open_problems(output, &wikis);
+/// A registered sync report, and for `sync status` the daemon's open
+/// problems of its wikis.
+fn print_registered_report_and_problems(
+    output: OutputFormat,
+    report: &RegisteredSyncReport,
+    status: bool,
+) -> Result<(), CliError> {
+    let problems = if status {
+        read_open_problems(
+            &report
+                .items
+                .iter()
+                .map(|item| item.wiki_id.to_string())
+                .collect(),
+        )
+    } else {
+        Vec::new()
+    };
+    if status && output == OutputFormat::Json {
+        return print_json(&with_problems(report, &problems)?);
+    }
+    print_registered_sync_report(output, report)?;
+    print_open_problems(&problems);
+    Ok(())
 }
 
-fn print_direct_open_problems(output: OutputFormat, paths: &VaultPaths) {
-    if let Ok(Some(registration)) = crate::registered_directory_for_path(paths.vault_root()) {
-        print_open_problems(
-            output,
-            &std::iter::once(registration.id.to_string()).collect(),
+/// The JSON of a status report with the open problems added as an
+/// optional `problems` field, left out when there are none.
+fn with_problems<T: Serialize>(
+    report: &T,
+    problems: &[vulcan_daemon::problems::OpenProblem],
+) -> Result<serde_json::Value, CliError> {
+    let mut value = serde_json::to_value(report).map_err(CliError::operation)?;
+    if let (false, Some(object)) = (problems.is_empty(), value.as_object_mut()) {
+        object.insert(
+            "problems".to_string(),
+            serde_json::to_value(problems).map_err(CliError::operation)?,
         );
     }
+    Ok(value)
 }
 
-fn print_open_problems(output: OutputFormat, wikis: &std::collections::BTreeSet<String>) {
-    if output == OutputFormat::Json {
-        return;
+fn direct_open_problems(paths: &VaultPaths) -> Vec<vulcan_daemon::problems::OpenProblem> {
+    match crate::registered_directory_for_path(paths.vault_root()) {
+        Ok(Some(registration)) => {
+            read_open_problems(&std::iter::once(registration.id.to_string()).collect())
+        }
+        _ => Vec::new(),
     }
+}
+
+/// The open problems the daemon keeps for `wikis`, read from its state
+/// directory so it works with the daemon stopped.
+fn read_open_problems(
+    wikis: &std::collections::BTreeSet<String>,
+) -> Vec<vulcan_daemon::problems::OpenProblem> {
     let Some(state_root) = vulcan_core::vulcan_user_state_dir() else {
-        return;
+        return Vec::new();
     };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| {
             u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
         });
-    let problems = match vulcan_daemon::problems::open_problems(&state_root, Some(wikis), now) {
-        Ok(problems) => problems,
-        Err(error) => {
-            eprintln!("warning: could not read the daemon's sync problems: {error}");
-            return;
-        }
-    };
+    vulcan_daemon::problems::open_problems(&state_root, Some(wikis), now).unwrap_or_else(|error| {
+        eprintln!("warning: could not read the daemon's sync problems: {error}");
+        Vec::new()
+    })
+}
+
+fn print_open_problems(problems: &[vulcan_daemon::problems::OpenProblem]) {
     if problems.is_empty() {
         return;
     }
