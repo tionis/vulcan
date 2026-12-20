@@ -1293,7 +1293,13 @@ impl DeliveryLedger {
                         path.display()
                     )));
                 }
-                validate_ledger_state(&state, &path)?;
+                let dropped = drop_invalid_records(&mut state);
+                if dropped > 0 {
+                    eprintln!(
+                        "level=warning event=alert_ledger_records_dropped path={} count={dropped}; they failed validation",
+                        path.display()
+                    );
+                }
                 state.version = LEDGER_VERSION;
                 state
             }
@@ -1624,100 +1630,87 @@ impl DeliveryLedger {
     }
 }
 
-fn validate_ledger_state(
-    state: &DeliveryLedgerState,
-    path: &Path,
-) -> Result<(), AlertDeliveryError> {
-    let mut jobs = BTreeSet::new();
-    for wiki in state.route_cursors.keys() {
-        if WikiId::parse(wiki.clone()).is_err() {
-            return Err(invalid_ledger(path));
-        }
+/// Drops the records and route cursors that fail validation (and the later
+/// of two records with one key), so one bad record never makes the whole
+/// ledger unloadable; returns how many were dropped.
+fn drop_invalid_records(state: &mut DeliveryLedgerState) -> usize {
+    let before = state.records.len() + state.route_cursors.len();
+    state
+        .route_cursors
+        .retain(|wiki, _| WikiId::parse(wiki.clone()).is_ok());
+    let mut keys = BTreeSet::new();
+    state
+        .records
+        .retain(|record| valid_record(record) && keys.insert(record.event.key()));
+    before - state.records.len() - state.route_cursors.len()
+}
+
+fn valid_record(record: &DeliveryRecord) -> bool {
+    if record.targets.len() > MAX_TARGETS_PER_RECORD || !valid_targets(record) {
+        return false;
     }
-    for record in &state.records {
-        let alert = match &record.event {
-            DeliveryEvent::Sync(alert) => alert,
-            DeliveryEvent::Route(event) => {
-                if !valid_route_event(event)
-                    || !jobs.insert(record.event.key())
-                    || record.targets.len() > MAX_TARGETS_PER_RECORD
-                {
-                    return Err(invalid_ledger(path));
-                }
-                validate_targets(record, path)?;
-                continue;
-            }
-        };
-        let valid_job = !alert.job_id.is_empty()
-            && alert.job_id.len() <= 128
-            && alert
-                .job_id
+    let alert = match &record.event {
+        DeliveryEvent::Sync(alert) => alert,
+        DeliveryEvent::Route(event) => return valid_route_event(event),
+    };
+    let valid_job = !alert.job_id.is_empty()
+        && alert.job_id.len() <= 128
+        && alert
+            .job_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+    let valid_notice = alert.notice.notice_id.as_ref().is_none_or(|id| {
+        !id.is_empty()
+            && id.len() <= 64
+            && id
                 .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
-        let valid_notice = alert.notice.notice_id.as_ref().is_none_or(|id| {
-            !id.is_empty()
-                && id.len() <= 64
-                && id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b':' || byte == b'-')
-        });
-        let valid_event = matches!(
-            (alert.event.as_str(), alert.state, alert.severity),
-            (
-                "sync_failed",
-                vulcan_sync::SyncJobState::Failed,
-                crate::alerts::AlertSeverity::Error
-            ) | (
-                "sync_conflicted",
-                vulcan_sync::SyncJobState::Conflicted,
-                crate::alerts::AlertSeverity::Warning
-            ) | (
-                "sync_paused",
-                vulcan_sync::SyncJobState::Paused,
-                crate::alerts::AlertSeverity::Warning
-            )
-        ) || (
-            // Reason alerts accompany a job in any finished state.
-            matches!(
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b':' || byte == b'-')
+    });
+    let valid_event = matches!(
+        (alert.event.as_str(), alert.state, alert.severity),
+        (
+            "sync_failed",
+            vulcan_sync::SyncJobState::Failed,
+            crate::alerts::AlertSeverity::Error
+        ) | (
+            "sync_conflicted",
+            vulcan_sync::SyncJobState::Conflicted,
+            crate::alerts::AlertSeverity::Warning
+        ) | (
+            "sync_paused",
+            vulcan_sync::SyncJobState::Paused,
+            crate::alerts::AlertSeverity::Warning
+        )
+    ) || (
+        // Reason alerts accompany a job in any finished state.
+        matches!(
+            alert.event.as_str(),
+            "sync_branch_paused"
+                | "sync_mirror_behind"
+                | "sync_device_identity_shared"
+                | "sync_branch_deferred"
+        ) && alert.severity == crate::alerts::AlertSeverity::Warning
+    ) || (
+        // Problem notices carry the severity of their class, in any
+        // finished state.
+        alert.notice.notice_id.is_some()
+            && (matches!(
                 alert.event.as_str(),
-                "sync_branch_paused"
+                "sync_failed"
+                    | "sync_conflicted"
+                    | "sync_paused"
+                    | "sync_branch_paused"
                     | "sync_mirror_behind"
                     | "sync_device_identity_shared"
                     | "sync_branch_deferred"
-            ) && alert.severity == crate::alerts::AlertSeverity::Warning
-        ) || (
-            // Problem notices carry the severity of their class, in any
-            // finished state.
-            alert.notice.notice_id.is_some()
-                && (matches!(
-                    alert.event.as_str(),
-                    "sync_failed"
-                        | "sync_conflicted"
-                        | "sync_paused"
-                        | "sync_branch_paused"
-                        | "sync_mirror_behind"
-                        | "sync_device_identity_shared"
-                        | "sync_branch_deferred"
-                ) || alert.event == crate::alerts::SYNC_REMINDER)
-                && alert.severity != crate::alerts::AlertSeverity::Info
-        ) || (alert.event == crate::alerts::SYNC_RECOVERED
-            && alert.state == vulcan_sync::SyncJobState::Succeeded
-            && alert.severity == crate::alerts::AlertSeverity::Info);
-        let valid_wiki =
-            alert.wiki_id == "<unregistered>" || WikiId::parse(alert.wiki_id.clone()).is_ok();
-        if alert.version != 1
-            || !valid_job
-            || !valid_notice
-            || !valid_event
-            || !valid_wiki
-            || !jobs.insert(record.event.key())
-            || record.targets.len() > MAX_TARGETS_PER_RECORD
-        {
-            return Err(invalid_ledger(path));
-        }
-        validate_targets(record, path)?;
-    }
-    Ok(())
+            ) || alert.event == crate::alerts::SYNC_REMINDER)
+            && alert.severity != crate::alerts::AlertSeverity::Info
+    ) || (alert.event == crate::alerts::SYNC_RECOVERED
+        && alert.state == vulcan_sync::SyncJobState::Succeeded
+        && alert.severity == crate::alerts::AlertSeverity::Info);
+    let valid_wiki =
+        alert.wiki_id == "<unregistered>" || WikiId::parse(alert.wiki_id.clone()).is_ok();
+    alert.version == 1 && valid_job && valid_notice && valid_event && valid_wiki
 }
 
 fn valid_route_event(event: &RouteRunEvent) -> bool {
@@ -1745,37 +1738,24 @@ fn valid_route_event(event: &RouteRunEvent) -> bool {
             .is_none_or(|message| message.len() <= 4096)
 }
 
-fn validate_targets(record: &DeliveryRecord, path: &Path) -> Result<(), AlertDeliveryError> {
-    {
-        let mut targets = BTreeSet::new();
-        for target in &record.targets {
-            if target.sink_id.is_empty()
-                || target.sink_id.len() > 96
-                || !target
-                    .sink_id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'-' | b'_'))
-                || target.last_failure.as_ref().is_some_and(|reason| {
-                    reason.is_empty()
-                        || reason.len() > 64
-                        || !reason
-                            .bytes()
-                            .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
-                })
-                || !targets.insert(&target.sink_id)
-            {
-                return Err(invalid_ledger(path));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn invalid_ledger(path: &Path) -> AlertDeliveryError {
-    AlertDeliveryError::InvalidState(format!(
-        "alert delivery ledger `{}` contains invalid or duplicate records",
-        path.display()
-    ))
+fn valid_targets(record: &DeliveryRecord) -> bool {
+    let mut targets = BTreeSet::new();
+    record.targets.iter().all(|target| {
+        !target.sink_id.is_empty()
+            && target.sink_id.len() <= 96
+            && target
+                .sink_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'-' | b'_'))
+            && target.last_failure.as_ref().is_none_or(|reason| {
+                !reason.is_empty()
+                    && reason.len() <= 64
+                    && reason
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+            })
+            && targets.insert(&target.sink_id)
+    })
 }
 
 fn trim_completed_records(records: &mut Vec<DeliveryRecord>, protected: &BTreeSet<String>) {
@@ -1971,7 +1951,7 @@ mod tests {
     }
 
     #[test]
-    fn malformed_or_forged_ledger_state_is_rejected() {
+    fn malformed_ledgers_are_rejected_and_forged_records_dropped() {
         let temporary = tempdir().expect("temporary directory");
         let path = temporary.path().join("alerts.json");
         fs::write(&path, b"not json").expect("malformed ledger");
@@ -1989,11 +1969,16 @@ mod tests {
             targets: Vec::new(),
             recorded_unix_ms: None,
         });
+        state.records.push(DeliveryRecord {
+            event: DeliveryEvent::Sync(alert("job-2")),
+            targets: Vec::new(),
+            recorded_unix_ms: None,
+        });
         fs::write(&path, serde_json::to_vec(&state).expect("serialize")).expect("forged ledger");
-        assert!(matches!(
-            DeliveryLedger::load(path),
-            Err(AlertDeliveryError::InvalidState(_))
-        ));
+        // The forged record is dropped; the valid one beside it survives.
+        let loaded = DeliveryLedger::load(path).expect("the rest of the ledger loads");
+        assert_eq!(loaded.state.records.len(), 1);
+        assert_eq!(loaded.state.records[0].event.key(), "job-2");
     }
 
     #[cfg(unix)]
@@ -2219,6 +2204,10 @@ mod tests {
             .collect::<BTreeSet<_>>();
         assert_eq!(keys.len(), 3, "both notices of job-2 are kept: {keys:?}");
         assert_eq!(ledger.pending(u64::MAX).len(), 2);
+        // The fixed notice, recorded on a failed job, still loads after a
+        // restart.
+        let reloaded = DeliveryLedger::load_notices(ledger.path.clone()).expect("reload");
+        assert_eq!(reloaded.state.records.len(), 3);
     }
 
     #[test]
@@ -2742,7 +2731,7 @@ mod tests {
     }
 
     #[test]
-    fn forged_route_records_are_rejected() {
+    fn forged_route_records_are_dropped() {
         let temporary = tempdir().expect("temporary directory");
         let path = temporary.path().join("alerts.json");
         let mut state = DeliveryLedgerState::default();
@@ -2755,9 +2744,7 @@ mod tests {
             recorded_unix_ms: None,
         });
         fs::write(&path, serde_json::to_vec(&state).expect("serialize")).expect("forged");
-        assert!(matches!(
-            DeliveryLedger::load(path),
-            Err(AlertDeliveryError::InvalidState(_))
-        ));
+        let loaded = DeliveryLedger::load(path).expect("the ledger loads without it");
+        assert!(loaded.state.records.is_empty());
     }
 }

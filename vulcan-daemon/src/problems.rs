@@ -889,7 +889,13 @@ impl ProblemTracker {
             severity,
             job_id: problem.latest_job_id.clone(),
             wiki_id: problem.wiki_id.clone(),
-            state: problem.state,
+            // A fixed notice reports the state sync is in again, whatever
+            // the job that showed it ended in.
+            state: if fixed {
+                SyncJobState::Succeeded
+            } else {
+                problem.state
+            },
             category: if fixed { None } else { problem.category },
             retryable: !fixed && problem.retryable,
             reason: if fixed { None } else { cause.reason() },
