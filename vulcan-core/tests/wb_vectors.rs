@@ -1,0 +1,251 @@
+//! Golden vectors of the worldbuilding algorithms (spec repository
+//! `fixtures/vectors`, see `tests/fixtures/wb_vectors/SOURCE.md`). Numbers
+//! must match bit for bit, except sphere distances (relative 1e-12, or
+//! absolute 1e-9 when the expected distance is 0).
+
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+use vulcan_core::worldbuilding::correlate::{Correlation, TimeWorld};
+use vulcan_core::worldbuilding::distance::{Frame, FrameKind, Point};
+use vulcan_core::worldbuilding::time::{Calendar, Era, TimeContext, TimeValue, Timeline};
+
+fn load(file: &str) -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/wb_vectors")
+        .join(file);
+    serde_json::from_str(&fs::read_to_string(&path).expect("vector file")).expect("vector JSON")
+}
+
+fn field<T: for<'de> Deserialize<'de> + Default>(file: &Value, key: &str) -> T {
+    file.get(key).map_or_else(T::default, |value| {
+        serde_json::from_value(value.clone()).unwrap_or_else(|error| panic!("{key}: {error}"))
+    })
+}
+
+fn cases(file: &Value) -> &Vec<Value> {
+    file["cases"].as_array().expect("cases")
+}
+
+fn parse<T: for<'de> Deserialize<'de>>(value: &Value, what: &str) -> T {
+    serde_json::from_value(value.clone()).unwrap_or_else(|error| panic!("{what}: {error}"))
+}
+
+fn number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(number) => number.as_f64(),
+        Value::String(text) if text == "Infinity" => Some(f64::INFINITY),
+        Value::String(text) if text == "-Infinity" => Some(f64::NEG_INFINITY),
+        _ => None,
+    }
+}
+
+/// Compares an answer with its expectation; numbers bit for bit (±0 equal)
+/// unless `tolerance` gives a relative and an absolute-at-zero bound.
+fn same(actual: &Value, expected: &Value, tolerance: Option<(f64, f64)>) -> bool {
+    match (number(actual), number(expected)) {
+        (Some(actual), Some(expected)) => {
+            // Bit for bit, with +0 and -0 equal (JSON writes -0 as 0).
+            #[allow(clippy::float_cmp)]
+            if actual.to_bits() == expected.to_bits() || actual == expected {
+                return true;
+            }
+            match tolerance {
+                Some((_, absolute)) if expected == 0.0 => (actual - expected).abs() <= absolute,
+                Some((relative, _)) => ((actual - expected) / expected).abs() <= relative,
+                None => false,
+            }
+        }
+        _ => match (actual, expected) {
+            (Value::Array(actual), Value::Array(expected)) => {
+                actual.len() == expected.len()
+                    && actual
+                        .iter()
+                        .zip(expected)
+                        .all(|(a, e)| same(a, e, tolerance))
+            }
+            (Value::Object(actual), Value::Object(expected)) => {
+                actual.len() == expected.len()
+                    && expected
+                        .iter()
+                        .all(|(key, e)| actual.get(key).is_some_and(|a| same(a, e, tolerance)))
+            }
+            _ => actual == expected,
+        },
+    }
+}
+
+fn check(
+    group: &str,
+    case: &Value,
+    actual: &Value,
+    tolerance: Option<(f64, f64)>,
+) -> Option<String> {
+    let expected = &case["expect"];
+    (!same(actual, expected, tolerance)).then(|| {
+        format!(
+            "{group}: {}\n  expected {expected}\n  actual   {actual}",
+            case["name"]
+        )
+    })
+}
+
+fn assert_all(failures: &[String], count: usize) {
+    assert!(count > 0, "no cases ran");
+    assert!(
+        failures.is_empty(),
+        "{} of {count} cases differ:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn calendar_vectors() {
+    let file = load("calendar.json");
+    let calendars: BTreeMap<String, Calendar> = field(&file, "calendars");
+    let mut failures = Vec::new();
+    for case in cases(&file) {
+        let calendar = &calendars[case["calendar"].as_str().expect("calendar name")];
+        let actual = match case["op"].as_str() {
+            Some("parse") => match calendar.parse(case["display"].as_str().expect("display")) {
+                Ok(value) => serde_json::to_value(value).expect("serialize"),
+                Err(error) => serde_json::json!({ "error": error.code() }),
+            },
+            Some("format") => {
+                serde_json::json!(calendar.format(&parse::<TimeValue>(&case["value"], "value")))
+            }
+            other => panic!("unknown op {other:?}"),
+        };
+        failures.extend(check("calendar", case, &actual, None));
+    }
+    assert_all(&failures, cases(&file).len());
+}
+
+/// The shared context of the resolve and compare files.
+struct Contexts {
+    timelines: BTreeMap<String, Timeline>,
+    calendars: BTreeMap<String, Calendar>,
+    eras: BTreeMap<String, BTreeMap<String, Era>>,
+}
+
+impl Contexts {
+    fn new(file: &Value) -> Self {
+        Self {
+            timelines: field(file, "timelines"),
+            calendars: field(file, "calendars"),
+            eras: field(file, "eras"),
+        }
+    }
+
+    fn get(&self, timeline: &str) -> TimeContext<'_> {
+        static NONE: BTreeMap<String, Era> = BTreeMap::new();
+        TimeContext {
+            timeline: &self.timelines[timeline],
+            calendars: &self.calendars,
+            eras: self.eras.get(timeline).unwrap_or(&NONE),
+        }
+    }
+}
+
+#[test]
+fn resolve_vectors() {
+    let file = load("resolve.json");
+    let contexts = Contexts::new(&file);
+    let mut failures = Vec::new();
+    for case in cases(&file) {
+        let context = contexts.get(case["timeline"].as_str().expect("timeline"));
+        let resolution = context.resolve(&parse::<TimeValue>(&case["value"], "value"));
+        let actual = serde_json::to_value(resolution).expect("serialize");
+        failures.extend(check("resolve", case, &actual, None));
+    }
+    assert_all(&failures, cases(&file).len());
+}
+
+#[test]
+fn compare_vectors() {
+    let file = load("compare.json");
+    let contexts = Contexts::new(&file);
+    let mut failures = Vec::new();
+    for case in cases(&file) {
+        let context = contexts.get(case["timeline"].as_str().expect("timeline"));
+        let value = |key: &str| -> Option<TimeValue> {
+            (!case[key].is_null()).then(|| parse(&case[key], key))
+        };
+        let answer = match case["op"].as_str() {
+            Some("before") => context.before(&value("a").expect("a"), &value("b").expect("b")),
+            Some("holds") => context.holds(
+                value("from").as_ref(),
+                value("to").as_ref(),
+                &value("at").expect("at"),
+            ),
+            other => panic!("unknown op {other:?}"),
+        };
+        failures.extend(check(
+            "compare",
+            case,
+            &serde_json::to_value(answer).expect("serialize"),
+            None,
+        ));
+    }
+    assert_all(&failures, cases(&file).len());
+}
+
+#[test]
+fn correlate_vectors() {
+    let file = load("correlate.json");
+    let contexts = Contexts::new(&file);
+    let correlations: Vec<Correlation> = field(&file, "correlations");
+    let world = TimeWorld {
+        timelines: &contexts.timelines,
+        calendars: &contexts.calendars,
+        eras: &contexts.eras,
+        correlations: &correlations,
+    };
+    let mut failures = Vec::new();
+    for case in cases(&file) {
+        let (from, to) = (
+            case["from"].as_str().expect("from"),
+            case["to"].as_str().expect("to"),
+        );
+        let actual = match case["op"].as_str() {
+            Some("convert") => {
+                serde_json::to_value(world.convert(&parse(&case["value"], "value"), from, to))
+            }
+            Some("duration") => serde_json::to_value(world.duration(
+                case["duration"].as_f64().expect("duration"),
+                &parse(&case["at"], "at"),
+                from,
+                to,
+            )),
+            other => panic!("unknown op {other:?}"),
+        }
+        .expect("serialize");
+        failures.extend(check("correlate", case, &actual, None));
+    }
+    assert_all(&failures, cases(&file).len());
+}
+
+#[test]
+fn distance_vectors() {
+    let file = load("distance.json");
+    let frames: BTreeMap<String, Frame> = field(&file, "frames");
+    let mut failures = Vec::new();
+    for case in cases(&file) {
+        let frame = &frames[case["frame"].as_str().expect("frame")];
+        let answer = frame.distance(
+            &parse::<Point>(&case["p"], "p"),
+            &parse::<Point>(&case["q"], "q"),
+        );
+        let tolerance = (frame.frame_kind == FrameKind::Sphere).then_some((1e-12, 1e-9));
+        failures.extend(check(
+            "distance",
+            case,
+            &serde_json::to_value(answer).expect("serialize"),
+            tolerance,
+        ));
+    }
+    assert_all(&failures, cases(&file).len());
+}

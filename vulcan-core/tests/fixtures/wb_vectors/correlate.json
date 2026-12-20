@@ -1,0 +1,610 @@
+{
+  "group": "correlate",
+  "spec": "5.9; algorithms A.5",
+  "description": "Converting time values and durations between timelines through correlation pieces (affine, anchors, unknown) and the derived_from shorthand.",
+  "timelines": {
+    "earth": {
+      "unit": "a",
+      "default_precision": "a",
+      "notation": {
+        "model": "gregorian"
+      }
+    },
+    "ygg": {
+      "unit": "a",
+      "default_precision": "a"
+    },
+    "dream": {
+      "unit": "a",
+      "default_precision": "a"
+    },
+    "dream_linear": {
+      "unit": "a",
+      "default_precision": "a"
+    },
+    "mirror": {
+      "unit": "a",
+      "default_precision": "a"
+    },
+    "rate_only": {
+      "unit": "a",
+      "default_precision": "a"
+    },
+    "lost": {
+      "unit": "a",
+      "default_precision": "a"
+    },
+    "child": {
+      "unit": "a",
+      "derived_from": "earth",
+      "rate": 2,
+      "offset": -4000
+    }
+  },
+  "correlations": [
+    {
+      "a": "earth",
+      "b": "ygg",
+      "pieces": [
+        {
+          "key": "p1",
+          "on": "a",
+          "to": {
+            "kind": "exact",
+            "t": 1990
+          },
+          "mapping": "unknown",
+          "why": "deliberate"
+        },
+        {
+          "key": "p2",
+          "on": "a",
+          "from": {
+            "kind": "exact",
+            "t": 1990
+          },
+          "mapping": "affine",
+          "rate": 1,
+          "offset": -1025
+        }
+      ]
+    },
+    {
+      "a": "earth",
+      "b": "dream",
+      "pieces": [
+        {
+          "key": "q1",
+          "on": "a",
+          "mapping": "anchors",
+          "interpolate": "monotonic"
+        }
+      ],
+      "anchors": [
+        {
+          "a": 2000,
+          "b": 10
+        },
+        {
+          "a": 2010,
+          "b": 30
+        },
+        {
+          "a": 2020,
+          "b": 35
+        }
+      ]
+    },
+    {
+      "a": "earth",
+      "b": "dream_linear",
+      "pieces": [
+        {
+          "key": "r1",
+          "on": "a",
+          "mapping": "anchors",
+          "interpolate": "linear"
+        }
+      ],
+      "anchors": [
+        {
+          "a": 2000,
+          "b": 10
+        },
+        {
+          "a": 2010,
+          "b": 30
+        },
+        {
+          "a": 2020,
+          "b": 35
+        }
+      ]
+    },
+    {
+      "a": "earth",
+      "b": "mirror",
+      "pieces": [
+        {
+          "key": "m1",
+          "on": "a",
+          "mapping": "affine",
+          "rate": -1,
+          "offset": 4000
+        }
+      ]
+    },
+    {
+      "a": "earth",
+      "b": "rate_only",
+      "pieces": [
+        {
+          "key": "s1",
+          "on": "a",
+          "mapping": "affine",
+          "rate": 0.5,
+          "offset_why": "undecided"
+        }
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "earth → ygg: {kind:exact,t:2000}",
+      "op": "convert",
+      "from": "earth",
+      "to": "ygg",
+      "value": {
+        "kind": "exact",
+        "t": 2000
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "lo": 975,
+          "hi": 976,
+          "core": 975
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "ygg → earth: {kind:exact,t:975}",
+      "op": "convert",
+      "from": "ygg",
+      "to": "earth",
+      "value": {
+        "kind": "exact",
+        "t": 975
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "lo": 2000,
+          "hi": 2001,
+          "core": 2000
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "earth → ygg: {kind:exact,t:1980}",
+      "op": "convert",
+      "from": "earth",
+      "to": "ygg",
+      "value": {
+        "kind": "exact",
+        "t": 1980
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "deliberate"
+      }
+    },
+    {
+      "name": "earth → ygg: {kind:exact,t:1990}",
+      "op": "convert",
+      "from": "earth",
+      "to": "ygg",
+      "value": {
+        "kind": "exact",
+        "t": 1990
+      },
+      "expect": {
+        "status": "possibly",
+        "readings": [
+          {
+            "piece": "p1",
+            "status": "unknown",
+            "why": "deliberate"
+          },
+          {
+            "piece": "p2",
+            "status": "value",
+            "value": {
+              "lo": 965,
+              "hi": 966,
+              "core": 965
+            },
+            "approximate": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "ygg → earth: {kind:exact,t:900}",
+      "op": "convert",
+      "from": "ygg",
+      "to": "earth",
+      "value": {
+        "kind": "exact",
+        "t": 900
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "deliberate"
+      }
+    },
+    {
+      "name": "earth → ygg: {kind:approx,t:2000,pm:2}",
+      "op": "convert",
+      "from": "earth",
+      "to": "ygg",
+      "value": {
+        "kind": "approx",
+        "t": 2000,
+        "pm": 2
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "lo": 973,
+          "hi": 978,
+          "core": 975
+        },
+        "approximate": true
+      }
+    },
+    {
+      "name": "earth → ygg: {kind:exact,t:2000.5,precision:d}",
+      "op": "convert",
+      "from": "earth",
+      "to": "ygg",
+      "value": {
+        "kind": "exact",
+        "t": 2000.5,
+        "precision": "d"
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "lo": 975.5,
+          "hi": 975.5027322404371,
+          "core": 975.5
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "earth → dream: {kind:exact,t:2010}",
+      "op": "convert",
+      "from": "earth",
+      "to": "dream",
+      "value": {
+        "kind": "exact",
+        "t": 2010
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "lo": 30,
+          "hi": 35,
+          "core": 30
+        },
+        "approximate": true
+      }
+    },
+    {
+      "name": "earth → dream: {kind:exact,t:2005}",
+      "op": "convert",
+      "from": "earth",
+      "to": "dream",
+      "value": {
+        "kind": "exact",
+        "t": 2005
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "lo": 10,
+          "hi": 30,
+          "core": 20
+        },
+        "approximate": true
+      }
+    },
+    {
+      "name": "earth → dream: {kind:exact,t:2030}",
+      "op": "convert",
+      "from": "earth",
+      "to": "dream",
+      "value": {
+        "kind": "exact",
+        "t": 2030
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "missing"
+      }
+    },
+    {
+      "name": "dream → earth: {kind:exact,t:30}",
+      "op": "convert",
+      "from": "dream",
+      "to": "earth",
+      "value": {
+        "kind": "exact",
+        "t": 30
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "lo": 2010,
+          "hi": 2020,
+          "core": 2010
+        },
+        "approximate": true
+      }
+    },
+    {
+      "name": "earth → dream_linear: {kind:exact,t:2005}",
+      "op": "convert",
+      "from": "earth",
+      "to": "dream_linear",
+      "value": {
+        "kind": "exact",
+        "t": 2005
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "lo": 20,
+          "hi": 22,
+          "core": 20
+        },
+        "approximate": true
+      }
+    },
+    {
+      "name": "earth → mirror: {kind:exact,t:2000}",
+      "op": "convert",
+      "from": "earth",
+      "to": "mirror",
+      "value": {
+        "kind": "exact",
+        "t": 2000
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "lo": 1999,
+          "hi": 2000,
+          "core": 2000
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "mirror → earth: {kind:exact,t:2000}",
+      "op": "convert",
+      "from": "mirror",
+      "to": "earth",
+      "value": {
+        "kind": "exact",
+        "t": 2000
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "lo": 1999,
+          "hi": 2000,
+          "core": 2000
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "earth → child: {kind:exact,t:2000}",
+      "op": "convert",
+      "from": "earth",
+      "to": "child",
+      "value": {
+        "kind": "exact",
+        "t": 2000
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "lo": 0,
+          "hi": 2,
+          "core": 0
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "child → earth: {kind:exact,t:0}",
+      "op": "convert",
+      "from": "child",
+      "to": "earth",
+      "value": {
+        "kind": "exact",
+        "t": 0
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "lo": 2000,
+          "hi": 2000.5,
+          "core": 2000
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "earth → rate_only: {kind:exact,t:2000}",
+      "op": "convert",
+      "from": "earth",
+      "to": "rate_only",
+      "value": {
+        "kind": "exact",
+        "t": 2000
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "undecided"
+      }
+    },
+    {
+      "name": "earth → lost: {kind:exact,t:2000}",
+      "op": "convert",
+      "from": "earth",
+      "to": "lost",
+      "value": {
+        "kind": "exact",
+        "t": 2000
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "missing"
+      }
+    },
+    {
+      "name": "earth → earth: {kind:exact,t:2000}",
+      "op": "convert",
+      "from": "earth",
+      "to": "earth",
+      "value": {
+        "kind": "exact",
+        "t": 2000
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "lo": 2000,
+          "hi": 2001,
+          "core": 2000
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "earth → ygg: {kind:unknown,why:disputed}",
+      "op": "convert",
+      "from": "earth",
+      "to": "ygg",
+      "value": {
+        "kind": "unknown",
+        "why": "disputed"
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "disputed"
+      }
+    },
+    {
+      "name": "earth → rate_only: duration 10 at {kind:exact,t:2000}",
+      "op": "duration",
+      "from": "earth",
+      "to": "rate_only",
+      "duration": 10,
+      "at": {
+        "kind": "exact",
+        "t": 2000
+      },
+      "expect": {
+        "status": "value",
+        "value": 5,
+        "approximate": false
+      }
+    },
+    {
+      "name": "rate_only → earth: duration 10 at {kind:exact,t:1000}",
+      "op": "duration",
+      "from": "rate_only",
+      "to": "earth",
+      "duration": 10,
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "expect": {
+        "status": "value",
+        "value": 20,
+        "approximate": false
+      }
+    },
+    {
+      "name": "earth → mirror: duration 10 at {kind:exact,t:2000}",
+      "op": "duration",
+      "from": "earth",
+      "to": "mirror",
+      "duration": 10,
+      "at": {
+        "kind": "exact",
+        "t": 2000
+      },
+      "expect": {
+        "status": "value",
+        "value": 10,
+        "approximate": false
+      }
+    },
+    {
+      "name": "child → earth: duration 4 at {kind:exact,t:0}",
+      "op": "duration",
+      "from": "child",
+      "to": "earth",
+      "duration": 4,
+      "at": {
+        "kind": "exact",
+        "t": 0
+      },
+      "expect": {
+        "status": "value",
+        "value": 2,
+        "approximate": false
+      }
+    },
+    {
+      "name": "earth → ygg: duration 10 at {kind:exact,t:1980}",
+      "op": "duration",
+      "from": "earth",
+      "to": "ygg",
+      "duration": 10,
+      "at": {
+        "kind": "exact",
+        "t": 1980
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "deliberate"
+      }
+    },
+    {
+      "name": "earth → lost: duration 10 at {kind:exact,t:2000}",
+      "op": "duration",
+      "from": "earth",
+      "to": "lost",
+      "duration": 10,
+      "at": {
+        "kind": "exact",
+        "t": 2000
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "missing"
+      }
+    }
+  ]
+}

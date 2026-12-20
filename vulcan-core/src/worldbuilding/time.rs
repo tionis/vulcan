@@ -1,0 +1,1031 @@
+//! Time values: precision and unit lengths (algorithms A.1), calendars
+//! (A.2), resolution to bounds (A.3) and comparison (A.4).
+
+use super::js;
+use regex::Regex;
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::LazyLock;
+
+/// A precision code (A.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Precision {
+    A,
+    Month,
+    D,
+    H,
+    Min,
+}
+
+impl Precision {
+    #[must_use]
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::A => "a",
+            Self::Month => "month",
+            Self::D => "d",
+            Self::H => "h",
+            Self::Min => "min",
+        }
+    }
+}
+
+/// The seconds of a unit code in the table of A.1.2, or `None` for abstract
+/// units and `ordinal`.
+fn seconds(code: &str) -> Option<f64> {
+    Some(match code {
+        "a" => 31_557_600.0,
+        "month" => 2_629_800.0,
+        "d" => 86_400.0,
+        "h" => 3_600.0,
+        "min" => 60.0,
+        "s" => 1.0,
+        _ => return None,
+    })
+}
+
+/// `length(p, u)` (A.1.2): the length of precision `p` in timeline units `u`.
+fn length(precision: Option<Precision>, unit: &str) -> f64 {
+    let Some(precision) = precision else {
+        return 1.0;
+    };
+    if precision.code() == unit {
+        return 1.0;
+    }
+    match (seconds(precision.code()), seconds(unit)) {
+        (Some(p), Some(u)) => p / u,
+        _ => 1.0,
+    }
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if passes a reference.
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Which edge of an era a value means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EraEdge {
+    Start,
+    End,
+    #[default]
+    Within,
+}
+
+/// A time value (spec 5.4). Keys the computations do not read, such as
+/// `display`, are ignored. `calendar` names a calendar of the context.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TimeValue {
+    Exact {
+        #[serde(serialize_with = "js::number")]
+        t: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        precision: Option<Precision>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        calendar: Option<String>,
+    },
+    Approx {
+        #[serde(serialize_with = "js::number")]
+        t: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pm: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        precision: Option<Precision>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        calendar: Option<String>,
+    },
+    Range {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sort: Option<f64>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        approx: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        precision: Option<Precision>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        calendar: Option<String>,
+    },
+    Era {
+        era: String,
+        #[serde(default)]
+        edge: EraEdge,
+    },
+    Open,
+    Unknown {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+    },
+}
+
+/// `year_zero` of a linear calendar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum YearZero {
+    #[default]
+    Yes,
+    No,
+    Unknown,
+}
+
+impl<'de> Deserialize<'de> for YearZero {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Flag(bool),
+            Text(String),
+        }
+        match Raw::deserialize(deserializer)? {
+            Raw::Flag(true) => Ok(Self::Yes),
+            Raw::Flag(false) => Ok(Self::No),
+            Raw::Text(text) if text == "unknown" => Ok(Self::Unknown),
+            Raw::Text(text) => Err(serde::de::Error::custom(format!(
+                "year_zero must be true, false or \"unknown\", not {text:?}"
+            ))),
+        }
+    }
+}
+
+impl Serialize for YearZero {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Yes => serializer.serialize_bool(true),
+            Self::No => serializer.serialize_bool(false),
+            Self::Unknown => serializer.serialize_str("unknown"),
+        }
+    }
+}
+
+/// A calendar's rules (spec 5.3): its `model` and the keys of that model.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
+pub struct Calendar {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approx_prefix: Option<String>,
+    #[serde(default)]
+    pub year_zero: YearZero,
+    #[serde(default)]
+    pub epoch: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format_positive: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format_negative: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format_zero: Option<String>,
+}
+
+/// Why a display could not be parsed (A.2). [`CalendarError::code`] is the
+/// diagnostic code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalendarError {
+    Syntax,
+    Range,
+    NotConvertible,
+    UnsupportedModel,
+}
+
+impl CalendarError {
+    #[must_use]
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Syntax => "calendar.syntax",
+            Self::Range => "calendar.range",
+            Self::NotConvertible => "calendar.notConvertible",
+            Self::UnsupportedModel => "calendar.unsupportedModel",
+        }
+    }
+}
+
+impl fmt::Display for CalendarError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+impl std::error::Error for CalendarError {}
+
+impl Calendar {
+    /// `parse(display)` (A.2): a time value carrying `t` (or `min`/`max`)
+    /// and `precision`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`CalendarError`] the algorithms name.
+    pub fn parse(&self, display: &str) -> Result<TimeValue, CalendarError> {
+        let (approx, body) = match self.approx_prefix.as_deref() {
+            Some(prefix) if !prefix.is_empty() && display.starts_with(prefix) => {
+                (true, &display[prefix.len()..])
+            }
+            _ => (false, display),
+        };
+        match self.model.as_str() {
+            "none" => Err(CalendarError::NotConvertible),
+            "gregorian" => {
+                let (t, precision) = gregorian::parse(body)?;
+                Ok(point_value(approx, t, precision))
+            }
+            "linear" => self.parse_linear(approx, body),
+            _ => Err(CalendarError::UnsupportedModel),
+        }
+    }
+
+    /// `format(value)` (A.2): the display, or `None` when none can be
+    /// written.
+    #[must_use]
+    pub fn format(&self, value: &TimeValue) -> Option<String> {
+        let default_precision = match self.model.as_str() {
+            "gregorian" => Precision::D,
+            "linear" => Precision::A,
+            _ => return None,
+        };
+        let prefix = self.approx_prefix.as_deref().unwrap_or("");
+        match value {
+            TimeValue::Exact { t, precision, .. } => {
+                self.point(*t, precision.unwrap_or(default_precision))
+            }
+            TimeValue::Approx { t, precision, .. } => self
+                .point(*t, precision.unwrap_or(default_precision))
+                .map(|point| format!("{prefix}{point}")),
+            TimeValue::Range {
+                min: Some(min),
+                max: Some(max),
+                approx,
+                precision,
+                ..
+            } => {
+                let precision = precision.unwrap_or(default_precision);
+                let text = format!(
+                    "{} – {}",
+                    self.point(*min, precision)?,
+                    self.point(*max, precision)?
+                );
+                Some(if *approx {
+                    format!("{prefix}{text}")
+                } else {
+                    text
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn point(&self, t: f64, precision: Precision) -> Option<String> {
+        match self.model.as_str() {
+            "gregorian" => gregorian::format(t, precision),
+            "linear" => self.format_linear(t, precision),
+            _ => None,
+        }
+    }
+
+    fn positive_format(&self) -> &str {
+        self.format_positive.as_deref().unwrap_or("{y}")
+    }
+
+    fn negative_format(&self) -> &str {
+        self.format_negative.as_deref().unwrap_or("-{y}")
+    }
+
+    fn zero_format(&self) -> Option<String> {
+        match (&self.format_zero, self.year_zero) {
+            (Some(zero), _) => Some(zero.clone()),
+            (None, YearZero::No) => None,
+            (None, _) => Some(self.positive_format().replacen("{y}", "0", 1)),
+        }
+    }
+
+    fn parse_linear(&self, approx: bool, body: &str) -> Result<TimeValue, CalendarError> {
+        let epoch = self.epoch;
+        let zero = || match self.year_zero {
+            YearZero::No => Err(CalendarError::Range),
+            YearZero::Yes | YearZero::Unknown => Ok(point_value(approx, epoch, Precision::A)),
+        };
+        if self.zero_format().as_deref() == Some(body) {
+            return zero();
+        }
+        if let Some(n) = match_year(self.positive_format(), body)? {
+            if n == 0 {
+                return zero();
+            }
+            return Ok(point_value(approx, epoch + year_number(n), Precision::A));
+        }
+        if let Some(n) = match_year(self.negative_format(), body)? {
+            if n == 0 {
+                return Err(CalendarError::Range);
+            }
+            let n = year_number(n);
+            return Ok(match self.year_zero {
+                YearZero::Yes => point_value(approx, epoch - n, Precision::A),
+                YearZero::No => point_value(approx, epoch - n + 1.0, Precision::A),
+                YearZero::Unknown => TimeValue::Range {
+                    min: Some(epoch - n),
+                    max: Some(epoch - n + 1.0),
+                    sort: None,
+                    approx,
+                    precision: Some(Precision::A),
+                    calendar: None,
+                },
+            });
+        }
+        Err(CalendarError::Syntax)
+    }
+
+    fn format_linear(&self, t: f64, precision: Precision) -> Option<String> {
+        if precision != Precision::A || !t.is_finite() {
+            return None;
+        }
+        let k = t.floor() - self.epoch;
+        let write = |format: &str, n: f64| format.replacen("{y}", &whole_number(n), 1);
+        Some(if k > 0.0 {
+            write(self.positive_format(), k)
+        } else if k == 0.0 {
+            match (self.year_zero, self.zero_format()) {
+                (YearZero::No, _) => write(self.negative_format(), 1.0),
+                (_, Some(zero)) => zero,
+                (_, None) => write(self.positive_format(), 0.0),
+            }
+        } else if self.year_zero == YearZero::No {
+            write(self.negative_format(), 1.0 - k)
+        } else {
+            write(self.negative_format(), -k)
+        })
+    }
+}
+
+fn point_value(approx: bool, t: f64, precision: Precision) -> TimeValue {
+    if approx {
+        TimeValue::Approx {
+            t,
+            pm: None,
+            precision: Some(precision),
+            calendar: None,
+        }
+    } else {
+        TimeValue::Exact {
+            t,
+            precision: Some(precision),
+            calendar: None,
+        }
+    }
+}
+
+#[allow(clippy::cast_precision_loss)] // Year numbers are far below 2^53.
+fn year_number(n: u64) -> f64 {
+    n as f64
+}
+
+/// A whole number written without a fraction.
+fn whole_number(n: f64) -> String {
+    format!("{n:.0}")
+}
+
+/// Matches `body` against a format with one `{y}`; the year number, `None`
+/// when the format does not match.
+fn match_year(format: &str, body: &str) -> Result<Option<u64>, CalendarError> {
+    let Some((before, after)) = format.split_once("{y}") else {
+        return Ok(None);
+    };
+    let Some(digits) = body
+        .strip_prefix(before)
+        .and_then(|rest| rest.strip_suffix(after))
+    else {
+        return Ok(None);
+    };
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Ok(None);
+    }
+    digits
+        .parse::<u64>()
+        .map(Some)
+        .map_err(|_| CalendarError::Range)
+}
+
+/// The proleptic Gregorian calendar with astronomical year numbering on
+/// year-unit timelines (A.2.3).
+mod gregorian {
+    use super::{CalendarError, LazyLock, Precision, Regex};
+    use std::fmt::Write as _;
+
+    static FORM: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(-?\d{4,})(?:-(\d{2})(?:-(\d{2})(?:T(\d{2})(?::(\d{2}))?)?)?)?$")
+            .expect("gregorian pattern is valid")
+    });
+
+    const MINUTES_PER_DAY: i64 = 1440;
+
+    fn leap(year: i64) -> bool {
+        year.rem_euclid(4) == 0 && (year.rem_euclid(100) != 0 || year.rem_euclid(400) == 0)
+    }
+
+    fn year_length(year: i64) -> i64 {
+        if leap(year) {
+            366
+        } else {
+            365
+        }
+    }
+
+    fn month_length(year: i64, month: i64) -> i64 {
+        match month {
+            2 if leap(year) => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        }
+    }
+
+    /// `D(Y, m, d)`: the zero-based day index.
+    fn day_index(year: i64, month: i64, day: i64) -> i64 {
+        (1..month).map(|m| month_length(year, m)).sum::<i64>() + day - 1
+    }
+
+    /// `T(Y, D, minutes) = Y + (D × 1440 + minutes) ÷ (L(Y) × 1440)`, one
+    /// division of two integers.
+    #[allow(clippy::cast_precision_loss)] // Every operand is far below 2^53.
+    pub(super) fn timeline_value(year: i64, day: i64, minutes: i64) -> f64 {
+        let numerator = (day * MINUTES_PER_DAY + minutes) as f64;
+        let denominator = (year_length(year) * MINUTES_PER_DAY) as f64;
+        year as f64 + numerator / denominator
+    }
+
+    pub(super) fn parse(display: &str) -> Result<(f64, Precision), CalendarError> {
+        let captures = FORM.captures(display).ok_or(CalendarError::Syntax)?;
+        let number = |index: usize| {
+            captures
+                .get(index)
+                .map(|part| {
+                    part.as_str()
+                        .parse::<i64>()
+                        .map_err(|_| CalendarError::Range)
+                })
+                .transpose()
+        };
+        let year = number(1)?.ok_or(CalendarError::Syntax)?;
+        let (month, day, hour, minute) = (number(2)?, number(3)?, number(4)?, number(5)?);
+        if let Some(month) = month {
+            if !(1..=12).contains(&month) {
+                return Err(CalendarError::Range);
+            }
+            if let Some(day) = day {
+                if !(1..=month_length(year, month)).contains(&day) {
+                    return Err(CalendarError::Range);
+                }
+            }
+        }
+        if hour.is_some_and(|hour| hour > 23) || minute.is_some_and(|minute| minute > 59) {
+            return Err(CalendarError::Range);
+        }
+        Ok(match (month, day, hour, minute) {
+            (None, ..) => (timeline_value(year, 0, 0), Precision::A),
+            (Some(month), None, ..) => (
+                timeline_value(year, day_index(year, month, 1), 0),
+                Precision::Month,
+            ),
+            (Some(month), Some(day), None, _) => (
+                timeline_value(year, day_index(year, month, day), 0),
+                Precision::D,
+            ),
+            (Some(month), Some(day), Some(hour), None) => (
+                timeline_value(year, day_index(year, month, day), hour * 60),
+                Precision::H,
+            ),
+            (Some(month), Some(day), Some(hour), Some(minute)) => (
+                timeline_value(year, day_index(year, month, day), hour * 60 + minute),
+                Precision::Min,
+            ),
+        })
+    }
+
+    /// The decomposed parts of a timeline value.
+    struct Parts {
+        year: i64,
+        month: i64,
+        day: i64,
+        /// Zero-based day of the year.
+        day_index: i64,
+        /// Minute of the day.
+        minutes: i64,
+    }
+
+    /// Decompose (A.2.3); `None` for values too large to decompose.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    fn decompose(t: f64) -> Option<Parts> {
+        if !t.is_finite() || t.abs() > 1e15 {
+            return None;
+        }
+        let mut year = t.floor() as i64;
+        let minutes_in_year = (year_length(year) * MINUTES_PER_DAY) as f64;
+        let mut n = ((t - year as f64) * minutes_in_year).round() as i64;
+        if n >= year_length(year) * MINUTES_PER_DAY {
+            year += 1;
+            n = 0;
+        }
+        let day_index = n.div_euclid(MINUTES_PER_DAY);
+        let minutes = n - day_index * MINUTES_PER_DAY;
+        let mut month = 1;
+        let mut day = day_index;
+        while day >= month_length(year, month) {
+            day -= month_length(year, month);
+            month += 1;
+        }
+        Some(Parts {
+            year,
+            month,
+            day: day + 1,
+            day_index,
+            minutes,
+        })
+    }
+
+    pub(super) fn format(t: f64, precision: Precision) -> Option<String> {
+        let parts = decompose(t)?;
+        let sign = if parts.year < 0 { "-" } else { "" };
+        let mut out = format!("{sign}{:04}", parts.year.unsigned_abs());
+        if precision == Precision::A {
+            return Some(out);
+        }
+        let _ = write!(out, "-{:02}", parts.month);
+        if precision == Precision::Month {
+            return Some(out);
+        }
+        let _ = write!(out, "-{:02}", parts.day);
+        if precision == Precision::D {
+            return Some(out);
+        }
+        let _ = write!(out, "T{:02}", parts.minutes.div_euclid(60));
+        if precision == Precision::H {
+            return Some(out);
+        }
+        let _ = write!(out, ":{:02}", parts.minutes.rem_euclid(60));
+        Some(out)
+    }
+
+    /// The start of the next calendar unit (A.2.3); `None` when `t` cannot
+    /// be decomposed.
+    pub(super) fn next_start(t: f64, precision: Precision) -> Option<f64> {
+        let parts = decompose(t)?;
+        let Parts {
+            year,
+            month,
+            day_index,
+            minutes,
+            ..
+        } = parts;
+        let next_year = || timeline_value(year + 1, 0, 0);
+        let year_minutes = year_length(year) * MINUTES_PER_DAY;
+        Some(match precision {
+            Precision::A => next_year(),
+            Precision::Month if month == 12 => next_year(),
+            Precision::Month => timeline_value(year, day_index_of(year, month + 1), 0),
+            Precision::D if day_index + 1 == year_length(year) => next_year(),
+            Precision::D => timeline_value(year, day_index + 1, 0),
+            Precision::H => {
+                let k = day_index * MINUTES_PER_DAY + (minutes.div_euclid(60)) * 60 + 60;
+                if k >= year_minutes {
+                    next_year()
+                } else {
+                    timeline_value(year, 0, k)
+                }
+            }
+            Precision::Min => {
+                let k = day_index * MINUTES_PER_DAY + minutes + 1;
+                if k >= year_minutes {
+                    next_year()
+                } else {
+                    timeline_value(year, 0, k)
+                }
+            }
+        })
+    }
+
+    fn day_index_of(year: i64, month: i64) -> i64 {
+        day_index(year, month, 1)
+    }
+}
+
+/// A timeline (spec 5.2): its unit, defaults and inline notation.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
+pub struct Timeline {
+    #[serde(default)]
+    pub unit: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_precision: Option<Precision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub present: Option<f64>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub present_approx: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approx_margin: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notation: Option<Calendar>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derived_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<f64>,
+}
+
+/// A span: `from` and `to`, each optional.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
+pub struct Span {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<TimeValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<TimeValue>,
+}
+
+/// An era on a timeline (spec 5.5).
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
+pub struct Era {
+    #[serde(default)]
+    pub span: Span,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approx_margin: Option<f64>,
+}
+
+/// The bounds a value resolves to (A.3): `[lo, hi)` with its core.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Bounds {
+    #[serde(serialize_with = "js::number")]
+    pub lo: f64,
+    #[serde(serialize_with = "js::number")]
+    pub hi: f64,
+    #[serde(serialize_with = "js::optional_number")]
+    pub core: Option<f64>,
+    pub approximate: bool,
+    pub open: bool,
+}
+
+impl Bounds {
+    /// A missing edge: both bounds at `at` (±∞), no core.
+    fn edge(at: f64) -> Self {
+        Self {
+            lo: at,
+            hi: at,
+            core: None,
+            approximate: false,
+            open: false,
+        }
+    }
+}
+
+/// `resolve(v)` (A.3): bounds, or an unknown with its `why`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Resolution {
+    Bounds(Bounds),
+    Unknown(String),
+}
+
+impl Serialize for Resolution {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Bounds(bounds) => bounds.serialize(serializer),
+            Self::Unknown(why) => {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("unknown", why)?;
+                map.end()
+            }
+        }
+    }
+}
+
+/// A three-valued answer (A.4): `yes`, `no`, `possibly`, or `unknown` with
+/// its `why`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Comparison {
+    Yes,
+    No,
+    Possibly,
+    Unknown(String),
+}
+
+impl Serialize for Comparison {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let (status, why) = match self {
+            Self::Yes => ("yes", None),
+            Self::No => ("no", None),
+            Self::Possibly => ("possibly", None),
+            Self::Unknown(why) => ("unknown", Some(why)),
+        };
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("status", status)?;
+        if let Some(why) = why {
+            map.serialize_entry("why", why)?;
+        }
+        map.end()
+    }
+}
+
+/// `holds` over bounds (A.4): does `[from, to)` hold over `at`?
+pub(crate) fn holds_bounds(from: &Bounds, to: &Bounds, at: &Bounds) -> Comparison {
+    if from.hi <= at.lo && at.hi <= to.lo {
+        Comparison::Yes
+    } else if at.hi <= from.lo || to.hi <= at.lo {
+        Comparison::No
+    } else {
+        Comparison::Possibly
+    }
+}
+
+/// What a computation on one timeline needs: the timeline, the calendars
+/// values may name, and the timeline's eras.
+#[derive(Debug, Clone, Copy)]
+pub struct TimeContext<'a> {
+    pub timeline: &'a Timeline,
+    pub calendars: &'a BTreeMap<String, Calendar>,
+    pub eras: &'a BTreeMap<String, Era>,
+}
+
+impl TimeContext<'_> {
+    /// `resolve(v)` (A.3).
+    #[must_use]
+    pub fn resolve(&self, value: &TimeValue) -> Resolution {
+        self.resolve_with(value, true)
+    }
+
+    /// `before(a, b)` (A.4).
+    #[must_use]
+    pub fn before(&self, a: &TimeValue, b: &TimeValue) -> Comparison {
+        let a = match self.resolve(a) {
+            Resolution::Bounds(bounds) => bounds,
+            Resolution::Unknown(why) => return Comparison::Unknown(why),
+        };
+        let b = match self.resolve(b) {
+            Resolution::Bounds(bounds) => bounds,
+            Resolution::Unknown(why) => return Comparison::Unknown(why),
+        };
+        if a.hi <= b.lo {
+            Comparison::Yes
+        } else if a.lo >= b.hi {
+            Comparison::No
+        } else {
+            Comparison::Possibly
+        }
+    }
+
+    /// `holds(from, to, at)` (A.4): a missing `from` or `to` is open on its
+    /// side. Callers apply the closing rules of spec 6.4 first.
+    #[must_use]
+    pub fn holds(
+        &self,
+        from: Option<&TimeValue>,
+        to: Option<&TimeValue>,
+        at: &TimeValue,
+    ) -> Comparison {
+        let at = match self.resolve(at) {
+            Resolution::Bounds(bounds) => bounds,
+            Resolution::Unknown(why) => return Comparison::Unknown(why),
+        };
+        let (from, to) = self.window(from, to);
+        holds_bounds(&from, &to, &at)
+    }
+
+    /// The bounds of a validity's edges as `holds` reads them: a missing
+    /// edge at ±∞, an unknown edge anywhere.
+    pub(crate) fn window(
+        &self,
+        from: Option<&TimeValue>,
+        to: Option<&TimeValue>,
+    ) -> (Bounds, Bounds) {
+        let edge = |value: Option<&TimeValue>, missing: f64| match value
+            .map(|value| self.resolve(value))
+        {
+            None => Bounds::edge(missing),
+            Some(Resolution::Bounds(bounds)) => bounds,
+            Some(Resolution::Unknown(_)) => Bounds {
+                lo: f64::NEG_INFINITY,
+                hi: f64::INFINITY,
+                core: None,
+                approximate: false,
+                open: false,
+            },
+        };
+        (edge(from, f64::NEG_INFINITY), edge(to, f64::INFINITY))
+    }
+
+    fn calendar(&self, name: Option<&str>) -> Option<&Calendar> {
+        match name {
+            Some(name) => self.calendars.get(name),
+            None => self.timeline.notation.as_ref(),
+        }
+    }
+
+    /// `end(t, v)` (A.1.1).
+    fn end(&self, t: f64, precision: Option<Precision>, calendar: Option<&str>) -> f64 {
+        let precision = precision.or(self.timeline.default_precision);
+        if let (Some(calendar), Some(precision)) = (self.calendar(calendar), precision) {
+            match calendar.model.as_str() {
+                "gregorian" => {
+                    if let Some(next) = gregorian::next_start(t, precision) {
+                        return next;
+                    }
+                }
+                "linear" if precision == Precision::A => return t.floor() + 1.0,
+                _ => {}
+            }
+        }
+        t + length(precision, &self.timeline.unit)
+    }
+
+    fn resolve_with(&self, value: &TimeValue, era_margins: bool) -> Resolution {
+        match value {
+            TimeValue::Exact {
+                t,
+                precision,
+                calendar,
+            } => Resolution::Bounds(Bounds {
+                lo: *t,
+                hi: self.end(*t, *precision, calendar.as_deref()),
+                core: Some(*t),
+                approximate: false,
+                open: false,
+            }),
+            TimeValue::Approx {
+                t,
+                pm,
+                precision,
+                calendar,
+            } => {
+                let margin = self.margin(*t, *pm, era_margins);
+                Resolution::Bounds(Bounds {
+                    lo: t - margin,
+                    hi: self.end(*t, *precision, calendar.as_deref()) + margin,
+                    core: Some(*t),
+                    approximate: true,
+                    open: false,
+                })
+            }
+            TimeValue::Range {
+                min,
+                max,
+                sort,
+                approx,
+                precision,
+                calendar,
+            } => Resolution::Bounds(Bounds {
+                lo: min.unwrap_or(f64::NEG_INFINITY),
+                hi: max.map_or(f64::INFINITY, |max| {
+                    self.end(max, *precision, calendar.as_deref())
+                }),
+                core: sort.or(match (min, max) {
+                    (Some(min), Some(max)) => Some((min + max) / 2.0),
+                    (Some(bound), None) | (None, Some(bound)) => Some(*bound),
+                    (None, None) => None,
+                }),
+                approximate: *approx,
+                open: false,
+            }),
+            TimeValue::Era { era, edge } => self.resolve_era(era, *edge),
+            TimeValue::Open => {
+                let present = self.timeline.present;
+                Resolution::Bounds(Bounds {
+                    lo: present.unwrap_or(f64::INFINITY),
+                    hi: f64::INFINITY,
+                    core: present,
+                    approximate: self.timeline.present_approx,
+                    open: true,
+                })
+            }
+            TimeValue::Unknown { why } => {
+                Resolution::Unknown(why.clone().unwrap_or_else(|| "undecided".to_string()))
+            }
+        }
+    }
+
+    /// An era's edges, resolved without era margins (A.3.1); a missing edge
+    /// at ±∞.
+    fn era_edges(&self, era: &Era) -> (Resolution, Resolution) {
+        let edge = |value: Option<&TimeValue>, missing: f64| match value {
+            Some(value) => self.resolve_with(value, false),
+            None => Resolution::Bounds(Bounds::edge(missing)),
+        };
+        (
+            edge(era.span.from.as_ref(), f64::NEG_INFINITY),
+            edge(era.span.to.as_ref(), f64::INFINITY),
+        )
+    }
+
+    fn resolve_era(&self, name: &str, edge: EraEdge) -> Resolution {
+        let Some(era) = self.eras.get(name) else {
+            return Resolution::Unknown("missing".to_string());
+        };
+        let (from, to) = self.era_edges(era);
+        match edge {
+            EraEdge::Start => from,
+            EraEdge::End => to,
+            EraEdge::Within => {
+                let from = match from {
+                    Resolution::Bounds(bounds) => bounds,
+                    unknown @ Resolution::Unknown(_) => return unknown,
+                };
+                let to = match to {
+                    Resolution::Bounds(bounds) => bounds,
+                    unknown @ Resolution::Unknown(_) => return unknown,
+                };
+                let core = match (from.core, to.core) {
+                    (Some(start), Some(end)) if start.is_finite() && end.is_finite() => {
+                        Some((start + end) / 2.0)
+                    }
+                    _ => from.core,
+                };
+                Resolution::Bounds(Bounds {
+                    lo: from.lo,
+                    hi: to.hi,
+                    core,
+                    approximate: from.approximate || to.approximate,
+                    open: to.open,
+                })
+            }
+        }
+    }
+
+    /// The margin of an approximate value at `t` (A.3.1).
+    fn margin(&self, t: f64, pm: Option<f64>, era_margins: bool) -> f64 {
+        if let Some(pm) = pm {
+            return pm;
+        }
+        if era_margins {
+            // (width, margin) of the innermost era that certainly contains t.
+            let mut innermost: Option<(f64, f64)> = None;
+            for era in self.eras.values() {
+                let Some(margin) = era.approx_margin else {
+                    continue;
+                };
+                let (Resolution::Bounds(from), Resolution::Bounds(to)) = self.era_edges(era) else {
+                    continue;
+                };
+                if !(from.hi <= t && t < to.lo) {
+                    continue;
+                }
+                let width = to.lo - from.hi;
+                #[allow(clippy::float_cmp)] // A tie is an exact tie (A.3.1).
+                let better = innermost.is_none_or(|(best_width, best_margin)| {
+                    width < best_width || (width == best_width && margin < best_margin)
+                });
+                if better {
+                    innermost = Some((width, margin));
+                }
+            }
+            if let Some((_, margin)) = innermost {
+                return margin;
+            }
+        }
+        self.timeline.approx_margin.unwrap_or(0.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adjacent_gregorian_days_hand_over_bit_for_bit() {
+        let mut t = gregorian::timeline_value(2075, 0, 0);
+        for day in 1..365 {
+            let next = gregorian::next_start(t, Precision::D).expect("decomposable");
+            assert_eq!(
+                next.to_bits(),
+                gregorian::timeline_value(2075, day, 0).to_bits()
+            );
+            t = next;
+        }
+        assert_eq!(
+            gregorian::next_start(t, Precision::D).expect("decomposable"),
+            2076.0
+        );
+    }
+
+    #[test]
+    fn year_zero_accepts_booleans_and_unknown() {
+        let calendar: Calendar =
+            serde_json::from_str(r#"{"model":"linear","year_zero":"unknown"}"#).expect("calendar");
+        assert_eq!(calendar.year_zero, YearZero::Unknown);
+        assert!(
+            serde_json::from_str::<Calendar>(r#"{"model":"linear","year_zero":"maybe"}"#).is_err()
+        );
+    }
+
+    #[test]
+    fn unsupported_models_are_reported() {
+        let calendar = Calendar {
+            model: "cycle".to_string(),
+            ..Calendar::default()
+        };
+        assert_eq!(calendar.parse("x"), Err(CalendarError::UnsupportedModel));
+        assert_eq!(
+            calendar.format(&TimeValue::Exact {
+                t: 1.0,
+                precision: None,
+                calendar: None
+            }),
+            None
+        );
+    }
+}

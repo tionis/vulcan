@@ -1,0 +1,721 @@
+{
+  "group": "compare",
+  "spec": "5.4, 6.4; algorithms A.4",
+  "description": "Three-valued comparison of two time values (before) and whether a validity [from, to) holds at a time (holds).",
+  "timelines": {
+    "ygg": {
+      "unit": "a",
+      "default_precision": "a",
+      "present": 1000,
+      "approx_margin": 10,
+      "notation": {
+        "model": "linear"
+      }
+    },
+    "sr": {
+      "unit": "a",
+      "default_precision": "d",
+      "notation": {
+        "model": "gregorian"
+      }
+    }
+  },
+  "calendars": {},
+  "eras": {
+    "ygg": {
+      "ERA-60": {
+        "span": {
+          "from": {
+            "kind": "exact",
+            "t": 600
+          },
+          "to": {
+            "kind": "exact",
+            "t": 700
+          }
+        }
+      },
+      "ERA-70": {
+        "span": {
+          "from": {
+            "kind": "exact",
+            "t": 700
+          }
+        }
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "ygg: {kind:exact,t:280} before {kind:exact,t:281}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "exact",
+        "t": 280
+      },
+      "b": {
+        "kind": "exact",
+        "t": 281
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "ygg: {kind:exact,t:280} before {kind:exact,t:280}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "exact",
+        "t": 280
+      },
+      "b": {
+        "kind": "exact",
+        "t": 280
+      },
+      "expect": {
+        "status": "possibly"
+      }
+    },
+    {
+      "name": "ygg: {kind:exact,t:281} before {kind:exact,t:280}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "exact",
+        "t": 281
+      },
+      "b": {
+        "kind": "exact",
+        "t": 280
+      },
+      "expect": {
+        "status": "no"
+      }
+    },
+    {
+      "name": "ygg: {kind:approx,t:280} before {kind:exact,t:285}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "approx",
+        "t": 280
+      },
+      "b": {
+        "kind": "exact",
+        "t": 285
+      },
+      "expect": {
+        "status": "possibly"
+      }
+    },
+    {
+      "name": "ygg: {kind:approx,t:280} before {kind:exact,t:291}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "approx",
+        "t": 280
+      },
+      "b": {
+        "kind": "exact",
+        "t": 291
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "ygg: {kind:range,min:450,max:570} before {kind:exact,t:600}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "range",
+        "min": 450,
+        "max": 570
+      },
+      "b": {
+        "kind": "exact",
+        "t": 600
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "ygg: {kind:range,min:450,max:570} before {kind:exact,t:500}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "range",
+        "min": 450,
+        "max": 570
+      },
+      "b": {
+        "kind": "exact",
+        "t": 500
+      },
+      "expect": {
+        "status": "possibly"
+      }
+    },
+    {
+      "name": "ygg: {kind:range,max:570} before {kind:exact,t:571}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "range",
+        "max": 570
+      },
+      "b": {
+        "kind": "exact",
+        "t": 571
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "ygg: {kind:exact,t:650} before {kind:era,era:ERA-60}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "exact",
+        "t": 650
+      },
+      "b": {
+        "kind": "era",
+        "era": "ERA-60"
+      },
+      "expect": {
+        "status": "possibly"
+      }
+    },
+    {
+      "name": "ygg: {kind:era,era:ERA-60,edge:end} before {kind:era,era:ERA-70,edge:start}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "era",
+        "era": "ERA-60",
+        "edge": "end"
+      },
+      "b": {
+        "kind": "era",
+        "era": "ERA-70",
+        "edge": "start"
+      },
+      "expect": {
+        "status": "possibly"
+      }
+    },
+    {
+      "name": "ygg: {kind:exact,t:599} before {kind:era,era:ERA-60}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "exact",
+        "t": 599
+      },
+      "b": {
+        "kind": "era",
+        "era": "ERA-60"
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "ygg: {kind:exact,t:900} before {kind:open}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "exact",
+        "t": 900
+      },
+      "b": {
+        "kind": "open"
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "ygg: {kind:open} before {kind:exact,t:1200}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "open"
+      },
+      "b": {
+        "kind": "exact",
+        "t": 1200
+      },
+      "expect": {
+        "status": "possibly"
+      }
+    },
+    {
+      "name": "ygg: {kind:unknown,why:deliberate} before {kind:exact,t:1}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "unknown",
+        "why": "deliberate"
+      },
+      "b": {
+        "kind": "exact",
+        "t": 1
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "deliberate"
+      }
+    },
+    {
+      "name": "ygg: {kind:exact,t:1} before {kind:era,era:ERA-99}",
+      "op": "before",
+      "timeline": "ygg",
+      "a": {
+        "kind": "exact",
+        "t": 1
+      },
+      "b": {
+        "kind": "era",
+        "era": "ERA-99"
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "missing"
+      }
+    },
+    {
+      "name": "sr: {kind:exact,t:2075.4986301369863} before {kind:exact,t:2075.5013698630137}",
+      "op": "before",
+      "timeline": "sr",
+      "a": {
+        "kind": "exact",
+        "t": 2075.4986301369863
+      },
+      "b": {
+        "kind": "exact",
+        "t": 2075.5013698630137
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "sr: {kind:exact,t:2075.495890410959,precision:month} before {kind:exact,t:2075.5342465753424}",
+      "op": "before",
+      "timeline": "sr",
+      "a": {
+        "kind": "exact",
+        "t": 2075.495890410959,
+        "precision": "month"
+      },
+      "b": {
+        "kind": "exact",
+        "t": 2075.5342465753424
+      },
+      "expect": {
+        "status": "possibly"
+      }
+    },
+    {
+      "name": "ygg: [{kind:exact,t:280}, {kind:exact,t:512}) holds at {kind:exact,t:400}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": {
+        "kind": "exact",
+        "t": 280
+      },
+      "to": {
+        "kind": "exact",
+        "t": 512
+      },
+      "at": {
+        "kind": "exact",
+        "t": 400
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "ygg: [{kind:exact,t:280}, {kind:exact,t:512}) holds at {kind:exact,t:280}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": {
+        "kind": "exact",
+        "t": 280
+      },
+      "to": {
+        "kind": "exact",
+        "t": 512
+      },
+      "at": {
+        "kind": "exact",
+        "t": 280
+      },
+      "expect": {
+        "status": "possibly"
+      }
+    },
+    {
+      "name": "ygg: [{kind:exact,t:280}, {kind:exact,t:512}) holds at {kind:exact,t:279}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": {
+        "kind": "exact",
+        "t": 280
+      },
+      "to": {
+        "kind": "exact",
+        "t": 512
+      },
+      "at": {
+        "kind": "exact",
+        "t": 279
+      },
+      "expect": {
+        "status": "no"
+      }
+    },
+    {
+      "name": "ygg: [{kind:exact,t:280}, {kind:exact,t:512}) holds at {kind:exact,t:512}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": {
+        "kind": "exact",
+        "t": 280
+      },
+      "to": {
+        "kind": "exact",
+        "t": 512
+      },
+      "at": {
+        "kind": "exact",
+        "t": 512
+      },
+      "expect": {
+        "status": "possibly"
+      }
+    },
+    {
+      "name": "ygg: [{kind:exact,t:280}, {kind:exact,t:512}) holds at {kind:exact,t:513}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": {
+        "kind": "exact",
+        "t": 280
+      },
+      "to": {
+        "kind": "exact",
+        "t": 512
+      },
+      "at": {
+        "kind": "exact",
+        "t": 513
+      },
+      "expect": {
+        "status": "no"
+      }
+    },
+    {
+      "name": "ygg: [{kind:exact,t:512}, null) holds at {kind:exact,t:513}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": {
+        "kind": "exact",
+        "t": 512
+      },
+      "to": null,
+      "at": {
+        "kind": "exact",
+        "t": 513
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "ygg: [null, {kind:exact,t:512}) holds at {kind:exact,t:-5000}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": null,
+      "to": {
+        "kind": "exact",
+        "t": 512
+      },
+      "at": {
+        "kind": "exact",
+        "t": -5000
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "ygg: [{kind:approx,t:280}, {kind:exact,t:512}) holds at {kind:exact,t:285}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": {
+        "kind": "approx",
+        "t": 280
+      },
+      "to": {
+        "kind": "exact",
+        "t": 512
+      },
+      "at": {
+        "kind": "exact",
+        "t": 285
+      },
+      "expect": {
+        "status": "possibly"
+      }
+    },
+    {
+      "name": "ygg: [{kind:exact,t:280}, {kind:open}) holds at {kind:exact,t:900}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": {
+        "kind": "exact",
+        "t": 280
+      },
+      "to": {
+        "kind": "open"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 900
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "ygg: [{kind:exact,t:280}, {kind:open}) holds at {kind:exact,t:1000}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": {
+        "kind": "exact",
+        "t": 280
+      },
+      "to": {
+        "kind": "open"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1000
+      },
+      "expect": {
+        "status": "possibly"
+      }
+    },
+    {
+      "name": "ygg: [{kind:exact,t:280}, {kind:open}) holds at {kind:exact,t:1050}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": {
+        "kind": "exact",
+        "t": 280
+      },
+      "to": {
+        "kind": "open"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1050
+      },
+      "expect": {
+        "status": "possibly"
+      }
+    },
+    {
+      "name": "ygg: [{kind:exact,t:280}, {kind:unknown,why:undecided}) holds at {kind:exact,t:300}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": {
+        "kind": "exact",
+        "t": 280
+      },
+      "to": {
+        "kind": "unknown",
+        "why": "undecided"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 300
+      },
+      "expect": {
+        "status": "possibly"
+      }
+    },
+    {
+      "name": "ygg: [{kind:exact,t:280}, {kind:unknown,why:undecided}) holds at {kind:exact,t:200}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": {
+        "kind": "exact",
+        "t": 280
+      },
+      "to": {
+        "kind": "unknown",
+        "why": "undecided"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 200
+      },
+      "expect": {
+        "status": "no"
+      }
+    },
+    {
+      "name": "ygg: [{kind:exact,t:280}, {kind:exact,t:512}) holds at {kind:range,min:300,max:600}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": {
+        "kind": "exact",
+        "t": 280
+      },
+      "to": {
+        "kind": "exact",
+        "t": 512
+      },
+      "at": {
+        "kind": "range",
+        "min": 300,
+        "max": 600
+      },
+      "expect": {
+        "status": "possibly"
+      }
+    },
+    {
+      "name": "ygg: [{kind:exact,t:280}, {kind:exact,t:512}) holds at {kind:era,era:ERA-60}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": {
+        "kind": "exact",
+        "t": 280
+      },
+      "to": {
+        "kind": "exact",
+        "t": 512
+      },
+      "at": {
+        "kind": "era",
+        "era": "ERA-60"
+      },
+      "expect": {
+        "status": "no"
+      }
+    },
+    {
+      "name": "ygg: [{kind:exact,t:280}, {kind:exact,t:512}) holds at {kind:unknown,why:disputed}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": {
+        "kind": "exact",
+        "t": 280
+      },
+      "to": {
+        "kind": "exact",
+        "t": 512
+      },
+      "at": {
+        "kind": "unknown",
+        "why": "disputed"
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "disputed"
+      }
+    },
+    {
+      "name": "sr: [{kind:exact,t:2075.4986301369863}, {kind:exact,t:2075.5068493150684}) holds at {kind:exact,t:2075.5013698630137}",
+      "op": "holds",
+      "timeline": "sr",
+      "from": {
+        "kind": "exact",
+        "t": 2075.4986301369863
+      },
+      "to": {
+        "kind": "exact",
+        "t": 2075.5068493150684
+      },
+      "at": {
+        "kind": "exact",
+        "t": 2075.5013698630137
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "sr: [{kind:exact,t:2075.4986301369863}, {kind:exact,t:2075.5068493150684}) holds at {kind:exact,t:2075.5068493150684}",
+      "op": "holds",
+      "timeline": "sr",
+      "from": {
+        "kind": "exact",
+        "t": 2075.4986301369863
+      },
+      "to": {
+        "kind": "exact",
+        "t": 2075.5068493150684
+      },
+      "at": {
+        "kind": "exact",
+        "t": 2075.5068493150684
+      },
+      "expect": {
+        "status": "possibly"
+      }
+    },
+    {
+      "name": "sr: [{kind:exact,t:2075.4986301369863}, {kind:exact,t:2075.5068493150684}) holds at {kind:exact,t:2075.5095890410958}",
+      "op": "holds",
+      "timeline": "sr",
+      "from": {
+        "kind": "exact",
+        "t": 2075.4986301369863
+      },
+      "to": {
+        "kind": "exact",
+        "t": 2075.5068493150684
+      },
+      "at": {
+        "kind": "exact",
+        "t": 2075.5095890410958
+      },
+      "expect": {
+        "status": "no"
+      }
+    },
+    {
+      "name": "sr: [{kind:exact,t:2075.4986301369863}, {kind:exact,t:2075.5068493150684}) holds at {kind:exact,t:2075.5027397260274,precision:min}",
+      "op": "holds",
+      "timeline": "sr",
+      "from": {
+        "kind": "exact",
+        "t": 2075.4986301369863
+      },
+      "to": {
+        "kind": "exact",
+        "t": 2075.5068493150684
+      },
+      "at": {
+        "kind": "exact",
+        "t": 2075.5027397260274,
+        "precision": "min"
+      },
+      "expect": {
+        "status": "yes"
+      }
+    }
+  ]
+}

@@ -9947,14 +9947,15 @@ The SilverBullet connector of 15.8. It reuses Outline's route surfaces: `[integr
 - [x] Frontmatter → props from the raw YAML in source order (never from `NoteRecord.properties`): null as JSON null; references as `{"$id", "shown"?}`, `{"$page"}`, `{"$note"}`; attachments as `{"$file", "hash": "blake3:<hex>"}`; YAML dates as ISO strings; integer-like top-level keys are a pack error.
 - [x] `props_hash` (sha256 of compact JSON in stored key order), pinned by the spec repo's shared fixture.
 
-#### WB.2 Model in the vault (blocked on the spec repo's type pack and fixtures)
+#### WB.2 Model in the vault (type pack draft 1 and algorithms draft 1 are in the spec repo; rule codes in its `spec/diagnostics.md`, draft)
 
 - [ ] Load the pack from the spec repo (`collection.links` object form); the spec repo's CI loads it in Vulcan.
 - [ ] Shared validator (spec §10): the JSON Schema shape layer, then the rule layer with the TS validator's diagnostic codes; null normalisation first (drop null keys at any depth before validating, never on write); drafts (`canon: idea`) downgrade incomplete-data errors; a note whose `schema` is newer than the pack gets one warning in place of shape errors.
 - [ ] Refresh `sort_derived` on era/relative time values during check; warn when stale.
 - [ ] `vulcan wb check` and `vulcan wb explain` over CLI and MCP; `vulcan bases eval` returning structured spatial and temporal results.
 - [ ] History checks: frozen codes changed after reaching table canon (Git); agent-profile writes that raise canon or add items without cites; player `.base` files (filtering on `audience/players`) whose formulas read GM notes.
-- [ ] Model computations bit-for-bit with the TS library (only + − × ÷ in spec order, no FMA, spec 5.3): calendar parse/format (none, linear, gregorian; then cycle; then table, era_prefixed), time resolution and three-valued comparison, correlations and piece selection, distances, `position()`, overlay assembly, explain. Start only behind the spec repo's golden vectors.
+- [x] Model computations, algorithms draft 1 (`vulcan-core/src/worldbuilding/`, golden tests `vulcan-core/tests/wb_vectors.rs` over the spec repo's `fixtures/vectors` at 6a46266, all 186 cases bit for bit): calendar parse/format (`none`, `linear`, `gregorian`), resolution to bounds (exact, approx with era margins, range, era, open, unknown), `before` and `holds`, conversion and durations through affine, anchor and unknown pieces and `derived_from`, plane and sphere distances.
+- [ ] Remaining computations, as the spec repo adds vectors (algorithms C12): `relative` values, `recur`, branches, conversions through a third timeline, the `cycle`, `table` and `era_prefixed` calendar models, embeddings and path costs, `position()`, overlay assembly, explain.
 
 #### WB.3 rpg-engine properties sync (blocked on rpg-engine's `properties` sync feature; RFC 0001 §§4, 9–12)
 

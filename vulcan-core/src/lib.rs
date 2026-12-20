@@ -142,6 +142,7 @@ pub mod watch;
 pub mod web;
 pub mod wiki_package;
 pub(crate) mod work_counters;
+pub mod worldbuilding;
 pub mod write_lock;
 
 /// Moment.js 2.30.1, the version Obsidian exposes to scripts as `moment`

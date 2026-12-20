@@ -1,0 +1,699 @@
+{
+  "group": "resolve",
+  "spec": "5.3, 5.4; algorithms A.1, A.3",
+  "description": "Resolving one time value on its timeline to bounds {lo, hi, core, approximate, open}, or to {unknown}.",
+  "timelines": {
+    "ygg": {
+      "unit": "a",
+      "default_precision": "a",
+      "present": 1000,
+      "present_approx": true,
+      "approx_margin": 10,
+      "notation": {
+        "model": "linear",
+        "year_zero": true,
+        "format_positive": "{y} n. A.",
+        "format_negative": "{y} v. A.",
+        "format_zero": "0 A.",
+        "approx_prefix": "ca. "
+      }
+    },
+    "sr": {
+      "unit": "a",
+      "default_precision": "d",
+      "present": 2075.4986301369863,
+      "notation": {
+        "model": "gregorian"
+      }
+    },
+    "plain": {
+      "unit": "a"
+    },
+    "days": {
+      "unit": "d",
+      "default_precision": "d"
+    },
+    "ord": {
+      "unit": "ordinal"
+    }
+  },
+  "calendars": {
+    "greg": {
+      "model": "gregorian"
+    }
+  },
+  "eras": {
+    "ygg": {
+      "ERA-60": {
+        "span": {
+          "from": {
+            "kind": "exact",
+            "t": 600
+          },
+          "to": {
+            "kind": "exact",
+            "t": 700
+          }
+        },
+        "approx_margin": 2
+      },
+      "ERA-61": {
+        "span": {
+          "from": {
+            "kind": "exact",
+            "t": 640
+          },
+          "to": {
+            "kind": "exact",
+            "t": 660
+          }
+        },
+        "approx_margin": 1
+      },
+      "ERA-70": {
+        "span": {
+          "from": {
+            "kind": "exact",
+            "t": 700
+          }
+        }
+      },
+      "ERA-50": {
+        "span": {
+          "from": {
+            "kind": "approx",
+            "t": 400
+          },
+          "to": {
+            "kind": "approx",
+            "t": 600
+          }
+        }
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "ygg: {kind:exact,t:280}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "exact",
+        "t": 280
+      },
+      "expect": {
+        "lo": 280,
+        "hi": 281,
+        "core": 280,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "ygg: {kind:exact,t:280.5}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "exact",
+        "t": 280.5
+      },
+      "expect": {
+        "lo": 280.5,
+        "hi": 281,
+        "core": 280.5,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "ygg: {kind:exact,t:-12}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "exact",
+        "t": -12
+      },
+      "expect": {
+        "lo": -12,
+        "hi": -11,
+        "core": -12,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "ygg: {kind:approx,t:280}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "approx",
+        "t": 280
+      },
+      "expect": {
+        "lo": 270,
+        "hi": 291,
+        "core": 280,
+        "approximate": true,
+        "open": false
+      }
+    },
+    {
+      "name": "ygg: {kind:approx,t:280,pm:3}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "approx",
+        "t": 280,
+        "pm": 3
+      },
+      "expect": {
+        "lo": 277,
+        "hi": 284,
+        "core": 280,
+        "approximate": true,
+        "open": false
+      }
+    },
+    {
+      "name": "ygg: {kind:approx,t:605}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "approx",
+        "t": 605
+      },
+      "expect": {
+        "lo": 603,
+        "hi": 608,
+        "core": 605,
+        "approximate": true,
+        "open": false
+      }
+    },
+    {
+      "name": "ygg: {kind:approx,t:650}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "approx",
+        "t": 650
+      },
+      "expect": {
+        "lo": 649,
+        "hi": 652,
+        "core": 650,
+        "approximate": true,
+        "open": false
+      }
+    },
+    {
+      "name": "ygg: {kind:approx,t:702}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "approx",
+        "t": 702
+      },
+      "expect": {
+        "lo": 692,
+        "hi": 713,
+        "core": 702,
+        "approximate": true,
+        "open": false
+      }
+    },
+    {
+      "name": "ygg: {kind:range,min:450,max:570}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "range",
+        "min": 450,
+        "max": 570
+      },
+      "expect": {
+        "lo": 450,
+        "hi": 571,
+        "core": 510,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "ygg: {kind:range,max:570}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "range",
+        "max": 570
+      },
+      "expect": {
+        "lo": "-Infinity",
+        "hi": 571,
+        "core": 570,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "ygg: {kind:range,min:450,sort:500}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "range",
+        "min": 450,
+        "sort": 500
+      },
+      "expect": {
+        "lo": 450,
+        "hi": "Infinity",
+        "core": 500,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "ygg: {kind:range,min:450,max:570,approx:true}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "range",
+        "min": 450,
+        "max": 570,
+        "approx": true
+      },
+      "expect": {
+        "lo": 450,
+        "hi": 571,
+        "core": 510,
+        "approximate": true,
+        "open": false
+      }
+    },
+    {
+      "name": "ygg: {kind:era,era:ERA-60}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "era",
+        "era": "ERA-60"
+      },
+      "expect": {
+        "lo": 600,
+        "hi": 701,
+        "core": 650,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "ygg: {kind:era,era:ERA-60,edge:start}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "era",
+        "era": "ERA-60",
+        "edge": "start"
+      },
+      "expect": {
+        "lo": 600,
+        "hi": 601,
+        "core": 600,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "ygg: {kind:era,era:ERA-60,edge:end}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "era",
+        "era": "ERA-60",
+        "edge": "end"
+      },
+      "expect": {
+        "lo": 700,
+        "hi": 701,
+        "core": 700,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "ygg: {kind:era,era:ERA-70}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "era",
+        "era": "ERA-70"
+      },
+      "expect": {
+        "lo": 700,
+        "hi": "Infinity",
+        "core": 700,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "ygg: {kind:era,era:ERA-50}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "era",
+        "era": "ERA-50"
+      },
+      "expect": {
+        "lo": 390,
+        "hi": 611,
+        "core": 500,
+        "approximate": true,
+        "open": false
+      }
+    },
+    {
+      "name": "ygg: {kind:era,era:ERA-99}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "era",
+        "era": "ERA-99"
+      },
+      "expect": {
+        "unknown": "missing"
+      }
+    },
+    {
+      "name": "ygg: {kind:open}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "open"
+      },
+      "expect": {
+        "lo": 1000,
+        "hi": "Infinity",
+        "core": 1000,
+        "approximate": true,
+        "open": true
+      }
+    },
+    {
+      "name": "ygg: {kind:unknown,why:deliberate}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "unknown",
+        "why": "deliberate"
+      },
+      "expect": {
+        "unknown": "deliberate"
+      }
+    },
+    {
+      "name": "ygg: {kind:unknown}",
+      "timeline": "ygg",
+      "value": {
+        "kind": "unknown"
+      },
+      "expect": {
+        "unknown": "undecided"
+      }
+    },
+    {
+      "name": "sr: {kind:exact,t:2075.8082191780823}",
+      "timeline": "sr",
+      "value": {
+        "kind": "exact",
+        "t": 2075.8082191780823
+      },
+      "expect": {
+        "lo": 2075.8082191780823,
+        "hi": 2075.8109589041096,
+        "core": 2075.8082191780823,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "sr: {kind:exact,t:2075}",
+      "timeline": "sr",
+      "value": {
+        "kind": "exact",
+        "t": 2075
+      },
+      "expect": {
+        "lo": 2075,
+        "hi": 2075.0027397260274,
+        "core": 2075,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "sr: {kind:exact,t:2075.0849315068494,precision:month}",
+      "timeline": "sr",
+      "value": {
+        "kind": "exact",
+        "t": 2075.0849315068494,
+        "precision": "month"
+      },
+      "expect": {
+        "lo": 2075.0849315068494,
+        "hi": 2075.1616438356164,
+        "core": 2075.0849315068494,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "sr: {kind:exact,t:2075.9150684931506,precision:month}",
+      "timeline": "sr",
+      "value": {
+        "kind": "exact",
+        "t": 2075.9150684931506,
+        "precision": "month"
+      },
+      "expect": {
+        "lo": 2075.9150684931506,
+        "hi": 2076,
+        "core": 2075.9150684931506,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "sr: {kind:exact,t:2024.9972677595629}",
+      "timeline": "sr",
+      "value": {
+        "kind": "exact",
+        "t": 2024.9972677595629
+      },
+      "expect": {
+        "lo": 2024.9972677595629,
+        "hi": 2025,
+        "core": 2024.9972677595629,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "sr: {kind:exact,t:2075.5002283105023,precision:h}",
+      "timeline": "sr",
+      "value": {
+        "kind": "exact",
+        "t": 2075.5002283105023,
+        "precision": "h"
+      },
+      "expect": {
+        "lo": 2075.5002283105023,
+        "hi": 2075.5003424657534,
+        "core": 2075.5002283105023,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "sr: {kind:exact,t:2075.9999980974126,precision:min}",
+      "timeline": "sr",
+      "value": {
+        "kind": "exact",
+        "t": 2075.9999980974126,
+        "precision": "min"
+      },
+      "expect": {
+        "lo": 2075.9999980974126,
+        "hi": 2076,
+        "core": 2075.9999980974126,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "sr: {kind:exact,t:2075,precision:a}",
+      "timeline": "sr",
+      "value": {
+        "kind": "exact",
+        "t": 2075,
+        "precision": "a"
+      },
+      "expect": {
+        "lo": 2075,
+        "hi": 2076,
+        "core": 2075,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "sr: {kind:open}",
+      "timeline": "sr",
+      "value": {
+        "kind": "open"
+      },
+      "expect": {
+        "lo": 2075.4986301369863,
+        "hi": "Infinity",
+        "core": 2075.4986301369863,
+        "approximate": false,
+        "open": true
+      }
+    },
+    {
+      "name": "plain: {kind:exact,t:3}",
+      "timeline": "plain",
+      "value": {
+        "kind": "exact",
+        "t": 3
+      },
+      "expect": {
+        "lo": 3,
+        "hi": 4,
+        "core": 3,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "plain: {kind:exact,t:3,precision:month}",
+      "timeline": "plain",
+      "value": {
+        "kind": "exact",
+        "t": 3,
+        "precision": "month"
+      },
+      "expect": {
+        "lo": 3,
+        "hi": 3.0833333333333335,
+        "core": 3,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "plain: {kind:exact,t:3,precision:d}",
+      "timeline": "plain",
+      "value": {
+        "kind": "exact",
+        "t": 3,
+        "precision": "d"
+      },
+      "expect": {
+        "lo": 3,
+        "hi": 3.002737850787132,
+        "core": 3,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "plain: {kind:exact,t:2075,precision:d,calendar:greg}",
+      "timeline": "plain",
+      "value": {
+        "kind": "exact",
+        "t": 2075,
+        "precision": "d",
+        "calendar": "greg"
+      },
+      "expect": {
+        "lo": 2075,
+        "hi": 2075.0027397260274,
+        "core": 2075,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "plain: {kind:approx,t:3}",
+      "timeline": "plain",
+      "value": {
+        "kind": "approx",
+        "t": 3
+      },
+      "expect": {
+        "lo": 3,
+        "hi": 4,
+        "core": 3,
+        "approximate": true,
+        "open": false
+      }
+    },
+    {
+      "name": "plain: {kind:open}",
+      "timeline": "plain",
+      "value": {
+        "kind": "open"
+      },
+      "expect": {
+        "lo": "Infinity",
+        "hi": "Infinity",
+        "core": null,
+        "approximate": false,
+        "open": true
+      }
+    },
+    {
+      "name": "days: {kind:exact,t:10}",
+      "timeline": "days",
+      "value": {
+        "kind": "exact",
+        "t": 10
+      },
+      "expect": {
+        "lo": 10,
+        "hi": 11,
+        "core": 10,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "days: {kind:exact,t:10,precision:h}",
+      "timeline": "days",
+      "value": {
+        "kind": "exact",
+        "t": 10,
+        "precision": "h"
+      },
+      "expect": {
+        "lo": 10,
+        "hi": 10.041666666666666,
+        "core": 10,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "days: {kind:exact,t:10,precision:a}",
+      "timeline": "days",
+      "value": {
+        "kind": "exact",
+        "t": 10,
+        "precision": "a"
+      },
+      "expect": {
+        "lo": 10,
+        "hi": 375.25,
+        "core": 10,
+        "approximate": false,
+        "open": false
+      }
+    },
+    {
+      "name": "ord: {kind:exact,t:3}",
+      "timeline": "ord",
+      "value": {
+        "kind": "exact",
+        "t": 3
+      },
+      "expect": {
+        "lo": 3,
+        "hi": 4,
+        "core": 3,
+        "approximate": false,
+        "open": false
+      }
+    }
+  ]
+}

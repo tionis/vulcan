@@ -1,0 +1,766 @@
+{
+  "group": "calendar",
+  "spec": "5.3, 5.5; algorithms A.2",
+  "description": "Parsing display strings into time values and formatting time values back, for the models none, linear and gregorian.",
+  "calendars": {
+    "greg": {
+      "model": "gregorian"
+    },
+    "ygg": {
+      "model": "linear",
+      "year_zero": true,
+      "format_positive": "{y} n. A.",
+      "format_negative": "{y} v. A.",
+      "format_zero": "0 A.",
+      "approx_prefix": "ca. "
+    },
+    "ad": {
+      "model": "linear",
+      "year_zero": false,
+      "format_positive": "{y} AD",
+      "format_negative": "{y} BC"
+    },
+    "unsure": {
+      "model": "linear",
+      "year_zero": "unknown",
+      "format_positive": "{y} n. R.",
+      "format_negative": "{y} v. R."
+    },
+    "shifted": {
+      "model": "linear",
+      "epoch": 1000,
+      "format_positive": "Jahr {y}"
+    },
+    "plain": {
+      "model": "linear"
+    },
+    "none": {
+      "model": "none"
+    }
+  },
+  "cases": [
+    {
+      "name": "parse greg: 2075",
+      "op": "parse",
+      "calendar": "greg",
+      "display": "2075",
+      "expect": {
+        "kind": "exact",
+        "t": 2075,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse greg: 2075-07",
+      "op": "parse",
+      "calendar": "greg",
+      "display": "2075-07",
+      "expect": {
+        "kind": "exact",
+        "t": 2075.495890410959,
+        "precision": "month"
+      }
+    },
+    {
+      "name": "parse greg: 2075-07-02",
+      "op": "parse",
+      "calendar": "greg",
+      "display": "2075-07-02",
+      "expect": {
+        "kind": "exact",
+        "t": 2075.4986301369863,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse greg: 2075-10-23",
+      "op": "parse",
+      "calendar": "greg",
+      "display": "2075-10-23",
+      "expect": {
+        "kind": "exact",
+        "t": 2075.8082191780823,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse greg: 2075-07-02T14",
+      "op": "parse",
+      "calendar": "greg",
+      "display": "2075-07-02T14",
+      "expect": {
+        "kind": "exact",
+        "t": 2075.5002283105023,
+        "precision": "h"
+      }
+    },
+    {
+      "name": "parse greg: 2075-07-02T14:30",
+      "op": "parse",
+      "calendar": "greg",
+      "display": "2075-07-02T14:30",
+      "expect": {
+        "kind": "exact",
+        "t": 2075.500285388128,
+        "precision": "min"
+      }
+    },
+    {
+      "name": "parse greg: 2075-12-31T23:59",
+      "op": "parse",
+      "calendar": "greg",
+      "display": "2075-12-31T23:59",
+      "expect": {
+        "kind": "exact",
+        "t": 2075.9999980974126,
+        "precision": "min"
+      }
+    },
+    {
+      "name": "parse greg: 2075-01-01T00:00",
+      "op": "parse",
+      "calendar": "greg",
+      "display": "2075-01-01T00:00",
+      "expect": {
+        "kind": "exact",
+        "t": 2075,
+        "precision": "min"
+      }
+    },
+    {
+      "name": "parse greg: 2024-02-29",
+      "op": "parse",
+      "calendar": "greg",
+      "display": "2024-02-29",
+      "expect": {
+        "kind": "exact",
+        "t": 2024.1612021857923,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse greg: 2000-02-29",
+      "op": "parse",
+      "calendar": "greg",
+      "display": "2000-02-29",
+      "expect": {
+        "kind": "exact",
+        "t": 2000.1612021857923,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse greg: 2024-12-31",
+      "op": "parse",
+      "calendar": "greg",
+      "display": "2024-12-31",
+      "expect": {
+        "kind": "exact",
+        "t": 2024.9972677595629,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse greg: 1970-01-01",
+      "op": "parse",
+      "calendar": "greg",
+      "display": "1970-01-01",
+      "expect": {
+        "kind": "exact",
+        "t": 1970,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse greg: 0000-03-01",
+      "op": "parse",
+      "calendar": "greg",
+      "display": "0000-03-01",
+      "expect": {
+        "kind": "exact",
+        "t": 0.16393442622950818,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse greg: -0044-03-15",
+      "op": "parse",
+      "calendar": "greg",
+      "display": "-0044-03-15",
+      "expect": {
+        "kind": "exact",
+        "t": -43.797814207650276,
+        "precision": "d"
+      }
+    },
+    {
+      "name": "parse greg: 12000-06",
+      "op": "parse",
+      "calendar": "greg",
+      "display": "12000-06",
+      "expect": {
+        "kind": "exact",
+        "t": 12000.415300546449,
+        "precision": "month"
+      }
+    },
+    {
+      "name": "parse greg: 2023-02-29",
+      "op": "parse",
+      "calendar": "greg",
+      "display": "2023-02-29",
+      "expect": {
+        "error": "calendar.range"
+      }
+    },
+    {
+      "name": "parse greg: 2100-02-29",
+      "op": "parse",
+      "calendar": "greg",
+      "display": "2100-02-29",
+      "expect": {
+        "error": "calendar.range"
+      }
+    },
+    {
+      "name": "parse greg: 2075-13-01",
+      "op": "parse",
+      "calendar": "greg",
+      "display": "2075-13-01",
+      "expect": {
+        "error": "calendar.range"
+      }
+    },
+    {
+      "name": "parse greg: 2075-07-02T24",
+      "op": "parse",
+      "calendar": "greg",
+      "display": "2075-07-02T24",
+      "expect": {
+        "error": "calendar.range"
+      }
+    },
+    {
+      "name": "parse greg: 2075-07-02T23:60",
+      "op": "parse",
+      "calendar": "greg",
+      "display": "2075-07-02T23:60",
+      "expect": {
+        "error": "calendar.range"
+      }
+    },
+    {
+      "name": "parse greg: 2075-1-1",
+      "op": "parse",
+      "calendar": "greg",
+      "display": "2075-1-1",
+      "expect": {
+        "error": "calendar.syntax"
+      }
+    },
+    {
+      "name": "parse greg: 75-01-01",
+      "op": "parse",
+      "calendar": "greg",
+      "display": "75-01-01",
+      "expect": {
+        "error": "calendar.syntax"
+      }
+    },
+    {
+      "name": "parse greg: 2075-07-02 14:30",
+      "op": "parse",
+      "calendar": "greg",
+      "display": "2075-07-02 14:30",
+      "expect": {
+        "error": "calendar.syntax"
+      }
+    },
+    {
+      "name": "parse ygg: 280 n. A.",
+      "op": "parse",
+      "calendar": "ygg",
+      "display": "280 n. A.",
+      "expect": {
+        "kind": "exact",
+        "t": 280,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse ygg: ca. 280 n. A.",
+      "op": "parse",
+      "calendar": "ygg",
+      "display": "ca. 280 n. A.",
+      "expect": {
+        "kind": "approx",
+        "t": 280,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse ygg: 0 A.",
+      "op": "parse",
+      "calendar": "ygg",
+      "display": "0 A.",
+      "expect": {
+        "kind": "exact",
+        "t": 0,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse ygg: 12 v. A.",
+      "op": "parse",
+      "calendar": "ygg",
+      "display": "12 v. A.",
+      "expect": {
+        "kind": "exact",
+        "t": -12,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse ygg: ca. 3 v. A.",
+      "op": "parse",
+      "calendar": "ygg",
+      "display": "ca. 3 v. A.",
+      "expect": {
+        "kind": "approx",
+        "t": -3,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse ygg: 1000 n. A.",
+      "op": "parse",
+      "calendar": "ygg",
+      "display": "1000 n. A.",
+      "expect": {
+        "kind": "exact",
+        "t": 1000,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse ygg: 280 AD",
+      "op": "parse",
+      "calendar": "ygg",
+      "display": "280 AD",
+      "expect": {
+        "error": "calendar.syntax"
+      }
+    },
+    {
+      "name": "parse ygg: 0 v. A.",
+      "op": "parse",
+      "calendar": "ygg",
+      "display": "0 v. A.",
+      "expect": {
+        "error": "calendar.range"
+      }
+    },
+    {
+      "name": "parse ad: 1 AD",
+      "op": "parse",
+      "calendar": "ad",
+      "display": "1 AD",
+      "expect": {
+        "kind": "exact",
+        "t": 1,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse ad: 1 BC",
+      "op": "parse",
+      "calendar": "ad",
+      "display": "1 BC",
+      "expect": {
+        "kind": "exact",
+        "t": 0,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse ad: 44 BC",
+      "op": "parse",
+      "calendar": "ad",
+      "display": "44 BC",
+      "expect": {
+        "kind": "exact",
+        "t": -43,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse ad: 0 AD",
+      "op": "parse",
+      "calendar": "ad",
+      "display": "0 AD",
+      "expect": {
+        "error": "calendar.range"
+      }
+    },
+    {
+      "name": "parse unsure: 5 n. R.",
+      "op": "parse",
+      "calendar": "unsure",
+      "display": "5 n. R.",
+      "expect": {
+        "kind": "exact",
+        "t": 5,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse unsure: 5 v. R.",
+      "op": "parse",
+      "calendar": "unsure",
+      "display": "5 v. R.",
+      "expect": {
+        "kind": "range",
+        "min": -5,
+        "max": -4,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse shifted: Jahr 3",
+      "op": "parse",
+      "calendar": "shifted",
+      "display": "Jahr 3",
+      "expect": {
+        "kind": "exact",
+        "t": 1003,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse shifted: Jahr 0",
+      "op": "parse",
+      "calendar": "shifted",
+      "display": "Jahr 0",
+      "expect": {
+        "kind": "exact",
+        "t": 1000,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse plain: -12",
+      "op": "parse",
+      "calendar": "plain",
+      "display": "-12",
+      "expect": {
+        "kind": "exact",
+        "t": -12,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse plain: 0",
+      "op": "parse",
+      "calendar": "plain",
+      "display": "0",
+      "expect": {
+        "kind": "exact",
+        "t": 0,
+        "precision": "a"
+      }
+    },
+    {
+      "name": "parse none: im dritten Jahr der Dürre",
+      "op": "parse",
+      "calendar": "none",
+      "display": "im dritten Jahr der Dürre",
+      "expect": {
+        "error": "calendar.notConvertible"
+      }
+    },
+    {
+      "name": "format greg: {kind:exact,t:2075.5,precision:d}",
+      "op": "format",
+      "calendar": "greg",
+      "value": {
+        "kind": "exact",
+        "t": 2075.5,
+        "precision": "d"
+      },
+      "expect": "2075-07-02"
+    },
+    {
+      "name": "format greg: {kind:exact,t:2075.5,precision:min}",
+      "op": "format",
+      "calendar": "greg",
+      "value": {
+        "kind": "exact",
+        "t": 2075.5,
+        "precision": "min"
+      },
+      "expect": "2075-07-02T12:00"
+    },
+    {
+      "name": "format greg: {kind:exact,t:2075.5,precision:h}",
+      "op": "format",
+      "calendar": "greg",
+      "value": {
+        "kind": "exact",
+        "t": 2075.5,
+        "precision": "h"
+      },
+      "expect": "2075-07-02T12"
+    },
+    {
+      "name": "format greg: {kind:exact,t:2075.5,precision:month}",
+      "op": "format",
+      "calendar": "greg",
+      "value": {
+        "kind": "exact",
+        "t": 2075.5,
+        "precision": "month"
+      },
+      "expect": "2075-07"
+    },
+    {
+      "name": "format greg: {kind:exact,t:2075.5,precision:a}",
+      "op": "format",
+      "calendar": "greg",
+      "value": {
+        "kind": "exact",
+        "t": 2075.5,
+        "precision": "a"
+      },
+      "expect": "2075"
+    },
+    {
+      "name": "format greg: {kind:exact,t:2075.5}",
+      "op": "format",
+      "calendar": "greg",
+      "value": {
+        "kind": "exact",
+        "t": 2075.5
+      },
+      "expect": "2075-07-02"
+    },
+    {
+      "name": "format greg: {kind:exact,t:2075.8082191780823,precision:d}",
+      "op": "format",
+      "calendar": "greg",
+      "value": {
+        "kind": "exact",
+        "t": 2075.8082191780823,
+        "precision": "d"
+      },
+      "expect": "2075-10-23"
+    },
+    {
+      "name": "format greg: {kind:exact,t:2075.99999999999,precision:min}",
+      "op": "format",
+      "calendar": "greg",
+      "value": {
+        "kind": "exact",
+        "t": 2075.99999999999,
+        "precision": "min"
+      },
+      "expect": "2076-01-01T00:00"
+    },
+    {
+      "name": "format greg: {kind:exact,t:-43.5,precision:d}",
+      "op": "format",
+      "calendar": "greg",
+      "value": {
+        "kind": "exact",
+        "t": -43.5,
+        "precision": "d"
+      },
+      "expect": "-0044-07-02"
+    },
+    {
+      "name": "format greg: {kind:approx,t:2075.5,precision:d}",
+      "op": "format",
+      "calendar": "greg",
+      "value": {
+        "kind": "approx",
+        "t": 2075.5,
+        "precision": "d"
+      },
+      "expect": "2075-07-02"
+    },
+    {
+      "name": "format greg: {kind:range,min:2075,max:2076,precision:a}",
+      "op": "format",
+      "calendar": "greg",
+      "value": {
+        "kind": "range",
+        "min": 2075,
+        "max": 2076,
+        "precision": "a"
+      },
+      "expect": "2075 – 2076"
+    },
+    {
+      "name": "format greg: {kind:range,min:2075}",
+      "op": "format",
+      "calendar": "greg",
+      "value": {
+        "kind": "range",
+        "min": 2075
+      },
+      "expect": null
+    },
+    {
+      "name": "format greg: {kind:unknown,why:undecided}",
+      "op": "format",
+      "calendar": "greg",
+      "value": {
+        "kind": "unknown",
+        "why": "undecided"
+      },
+      "expect": null
+    },
+    {
+      "name": "format ygg: {kind:exact,t:280}",
+      "op": "format",
+      "calendar": "ygg",
+      "value": {
+        "kind": "exact",
+        "t": 280
+      },
+      "expect": "280 n. A."
+    },
+    {
+      "name": "format ygg: {kind:exact,t:280.7}",
+      "op": "format",
+      "calendar": "ygg",
+      "value": {
+        "kind": "exact",
+        "t": 280.7
+      },
+      "expect": "280 n. A."
+    },
+    {
+      "name": "format ygg: {kind:approx,t:280}",
+      "op": "format",
+      "calendar": "ygg",
+      "value": {
+        "kind": "approx",
+        "t": 280
+      },
+      "expect": "ca. 280 n. A."
+    },
+    {
+      "name": "format ygg: {kind:exact,t:0}",
+      "op": "format",
+      "calendar": "ygg",
+      "value": {
+        "kind": "exact",
+        "t": 0
+      },
+      "expect": "0 A."
+    },
+    {
+      "name": "format ygg: {kind:exact,t:-12}",
+      "op": "format",
+      "calendar": "ygg",
+      "value": {
+        "kind": "exact",
+        "t": -12
+      },
+      "expect": "12 v. A."
+    },
+    {
+      "name": "format ygg: {kind:exact,t:-0.25}",
+      "op": "format",
+      "calendar": "ygg",
+      "value": {
+        "kind": "exact",
+        "t": -0.25
+      },
+      "expect": "1 v. A."
+    },
+    {
+      "name": "format ygg: {kind:exact,t:280,precision:d}",
+      "op": "format",
+      "calendar": "ygg",
+      "value": {
+        "kind": "exact",
+        "t": 280,
+        "precision": "d"
+      },
+      "expect": null
+    },
+    {
+      "name": "format ygg: {kind:range,min:450,max:570,approx:true}",
+      "op": "format",
+      "calendar": "ygg",
+      "value": {
+        "kind": "range",
+        "min": 450,
+        "max": 570,
+        "approx": true
+      },
+      "expect": "ca. 450 n. A. – 570 n. A."
+    },
+    {
+      "name": "format ad: {kind:exact,t:1}",
+      "op": "format",
+      "calendar": "ad",
+      "value": {
+        "kind": "exact",
+        "t": 1
+      },
+      "expect": "1 AD"
+    },
+    {
+      "name": "format ad: {kind:exact,t:0}",
+      "op": "format",
+      "calendar": "ad",
+      "value": {
+        "kind": "exact",
+        "t": 0
+      },
+      "expect": "1 BC"
+    },
+    {
+      "name": "format ad: {kind:exact,t:-43}",
+      "op": "format",
+      "calendar": "ad",
+      "value": {
+        "kind": "exact",
+        "t": -43
+      },
+      "expect": "44 BC"
+    },
+    {
+      "name": "format unsure: {kind:exact,t:-5}",
+      "op": "format",
+      "calendar": "unsure",
+      "value": {
+        "kind": "exact",
+        "t": -5
+      },
+      "expect": "5 v. R."
+    },
+    {
+      "name": "format shifted: {kind:exact,t:1003}",
+      "op": "format",
+      "calendar": "shifted",
+      "value": {
+        "kind": "exact",
+        "t": 1003
+      },
+      "expect": "Jahr 3"
+    },
+    {
+      "name": "format none: {kind:exact,t:3}",
+      "op": "format",
+      "calendar": "none",
+      "value": {
+        "kind": "exact",
+        "t": 3
+      },
+      "expect": null
+    }
+  ]
+}

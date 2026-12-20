@@ -1,0 +1,319 @@
+{
+  "group": "distance",
+  "spec": "6.1, 6.7; algorithms A.6",
+  "description": "Measured distance between two positions in one frame.",
+  "tolerance": "plane: exact (bit for bit); sphere: relative 1e-12, or absolute 1e-9 in the frame's unit when the expected distance is 0",
+  "frames": {
+    "map": {
+      "frame_kind": "plane",
+      "x_min": 0,
+      "x_max": 1000,
+      "y_min": 0,
+      "y_max": 500,
+      "unit": "km"
+    },
+    "torus": {
+      "frame_kind": "plane",
+      "x_min": 0,
+      "x_max": 1000,
+      "y_min": 0,
+      "y_max": 500,
+      "wrap_x": true,
+      "wrap_y": true,
+      "unit": "km"
+    },
+    "sketch": {
+      "frame_kind": "plane",
+      "unit": "league",
+      "to_scale": false
+    },
+    "earth": {
+      "frame_kind": "sphere",
+      "radius": 6371.0088,
+      "unit": "km"
+    },
+    "dyson": {
+      "frame_kind": "sphere",
+      "radius": 150000000,
+      "unit": "km",
+      "surface": "inner"
+    },
+    "gates": {
+      "frame_kind": "graph",
+      "complete": true
+    }
+  },
+  "cases": [
+    {
+      "name": "map: {x:0,y:0} – {x:300,y:400}",
+      "frame": "map",
+      "p": {
+        "x": 0,
+        "y": 0
+      },
+      "q": {
+        "x": 300,
+        "y": 400
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "distance": 500,
+          "unit": "km"
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "map: {x:12.5,y:7.25} – {x:12.5,y:7.25}",
+      "frame": "map",
+      "p": {
+        "x": 12.5,
+        "y": 7.25
+      },
+      "q": {
+        "x": 12.5,
+        "y": 7.25
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "distance": 0,
+          "unit": "km"
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "map: {x:0.1,y:0.2} – {x:0.3,y:0.7}",
+      "frame": "map",
+      "p": {
+        "x": 0.1,
+        "y": 0.2
+      },
+      "q": {
+        "x": 0.3,
+        "y": 0.7
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "distance": 0.5385164807134504,
+          "unit": "km"
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "torus: {x:10,y:10} – {x:990,y:490}",
+      "frame": "torus",
+      "p": {
+        "x": 10,
+        "y": 10
+      },
+      "q": {
+        "x": 990,
+        "y": 490
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "distance": 28.284271247461902,
+          "unit": "km"
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "torus: {x:100,y:100} – {x:400,y:200}",
+      "frame": "torus",
+      "p": {
+        "x": 100,
+        "y": 100
+      },
+      "q": {
+        "x": 400,
+        "y": 200
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "distance": 316.22776601683796,
+          "unit": "km"
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "sketch: {x:0,y:0} – {x:3,y:4}",
+      "frame": "sketch",
+      "p": {
+        "x": 0,
+        "y": 0
+      },
+      "q": {
+        "x": 3,
+        "y": 4
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "distance": 5,
+          "unit": "league"
+        },
+        "approximate": false,
+        "indicative": true
+      }
+    },
+    {
+      "name": "earth: {lat:52.52,lon:13.405} – {lat:48.8566,lon:2.3522}",
+      "frame": "earth",
+      "p": {
+        "lat": 52.52,
+        "lon": 13.405
+      },
+      "q": {
+        "lat": 48.8566,
+        "lon": 2.3522
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "distance": 877.4645379215086,
+          "unit": "km"
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "earth: {lat:0,lon:0} – {lat:0,lon:180}",
+      "frame": "earth",
+      "p": {
+        "lat": 0,
+        "lon": 0
+      },
+      "q": {
+        "lat": 0,
+        "lon": 180
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "distance": 20015.114442035923,
+          "unit": "km"
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "earth: {lat:90,lon:0} – {lat:-90,lon:0}",
+      "frame": "earth",
+      "p": {
+        "lat": 90,
+        "lon": 0
+      },
+      "q": {
+        "lat": -90,
+        "lon": 0
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "distance": 20015.114442035923,
+          "unit": "km"
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "earth: {lat:10,lon:170} – {lat:10,lon:-170}",
+      "frame": "earth",
+      "p": {
+        "lat": 10,
+        "lon": 170
+      },
+      "q": {
+        "lat": 10,
+        "lon": -170
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "distance": 2189.776265946998,
+          "unit": "km"
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "earth: {lat:45,lon:45} – {lat:45,lon:45}",
+      "frame": "earth",
+      "p": {
+        "lat": 45,
+        "lon": 45
+      },
+      "q": {
+        "lat": 45,
+        "lon": 45
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "distance": 0,
+          "unit": "km"
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "dyson: {lat:0,lon:0} – {lat:0,lon:180}",
+      "frame": "dyson",
+      "p": {
+        "lat": 0,
+        "lon": 0
+      },
+      "q": {
+        "lat": 0,
+        "lon": 180
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "distance": 300000000,
+          "unit": "km"
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "dyson: {lat:0,lon:0} – {lat:0,lon:90}",
+      "frame": "dyson",
+      "p": {
+        "lat": 0,
+        "lon": 0
+      },
+      "q": {
+        "lat": 0,
+        "lon": 90
+      },
+      "expect": {
+        "status": "value",
+        "value": {
+          "distance": 212132034.35596424,
+          "unit": "km"
+        },
+        "approximate": false
+      }
+    },
+    {
+      "name": "gates: {} – {}",
+      "frame": "gates",
+      "p": {},
+      "q": {},
+      "expect": {
+        "status": "not_applicable",
+        "reason": "graph frame: no metric"
+      }
+    }
+  ]
+}
