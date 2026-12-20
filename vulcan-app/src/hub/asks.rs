@@ -210,6 +210,13 @@ pub struct AskRequest {
     pub origin: Option<AskOrigin>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
+    /// The project of the thread the ask starts (`docs/specs/hub-rethink.md`
+    /// §4.2); not with `thread`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// The type of the thread the ask starts; not with `thread`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_type: Option<String>,
 }
 
 /// What a post answering an ask says, written with its `ask.answered`.
@@ -412,15 +419,24 @@ pub struct AskOutcome {
     pub post: Option<PostView>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub replayed: bool,
+    /// Advice for the caller, such as an unknown project's valid names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hints: Vec<String>,
 }
 
 /// What the hub supports (`GET /hub/capabilities`, §9.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // independent feature flags
 pub struct HubCapabilities {
     pub format: u32,
     pub asks: bool,
     pub defaults: bool,
     pub incidents: bool,
+    /// Thread metadata: `thread_set`, and `project` and `thread_type` on
+    /// posts and asks (`docs/specs/hub-rethink.md` §4). Absent from hubs
+    /// before it.
+    #[serde(default)]
+    pub meta: bool,
 }
 
 impl HubCapabilities {
@@ -432,6 +448,7 @@ impl HubCapabilities {
             asks: true,
             defaults: false,
             incidents: false,
+            meta: true,
         }
     }
 }
@@ -1694,6 +1711,8 @@ impl Hub {
             priority: request.priority,
             idempotency_key: request.idempotency_key.clone(),
             ask: Some(request.clone()),
+            project: request.project.clone(),
+            thread_type: request.thread_type.clone(),
             ..PostRequest::default()
         };
         let outcome = self.post(caller, &post, now)?;
@@ -1704,6 +1723,7 @@ impl Hub {
             ask: self.ask_view(&connection, caller, &row, now)?,
             post: Some(outcome.post),
             replayed: outcome.replayed,
+            hints: outcome.hints,
         })
     }
 
@@ -2071,6 +2091,7 @@ impl Hub {
                     ask: self.ask_view(&connection, caller, &row, now)?,
                     post: Some(outcome.post),
                     replayed: true,
+                    hints: Vec::new(),
                 });
             }
             super::PreparedPost::New {
@@ -2109,6 +2130,7 @@ impl Hub {
             ask: self.ask_view(&connection, caller, &current, now)?,
             post: posts.pop(),
             replayed: false,
+            hints: Vec::new(),
         })
     }
 
@@ -2409,6 +2431,7 @@ impl Hub {
             ask: self.ask_view(&connection, caller, &current, now)?,
             post,
             replayed: false,
+            hints: Vec::new(),
         })
     }
 
@@ -2618,6 +2641,7 @@ impl Hub {
             thread,
             replayed: outcome.replayed,
             not_before: None,
+            hints: Vec::new(),
         })
     }
 
@@ -2690,6 +2714,7 @@ impl Hub {
         connection: &Connection,
         now: jiff::Timestamp,
         host: bool,
+        no_ask_types: &[String],
     ) -> Result<Vec<HubRecord>, HubError> {
         let mut records = Vec::new();
         let at = format_time(now);
@@ -2787,7 +2812,7 @@ impl Hub {
                 records.push(record);
             }
         }
-        records.extend(Self::migration_records(connection, now)?);
+        records.extend(Self::migration_records(connection, now, no_ask_types)?);
         Ok(records)
     }
 
@@ -2798,6 +2823,7 @@ impl Hub {
     fn migration_records(
         connection: &Connection,
         now: jiff::Timestamp,
+        no_ask_types: &[String],
     ) -> Result<Vec<HubRecord>, HubError> {
         // Posts are looked at once: those after the last migration. Only
         // an older version writes `expects_reply` posts without asks, and
@@ -2810,7 +2836,11 @@ impl Hub {
                 .map_err(|error| HubError::Internal(error.to_string()))?,
         );
         // Not a person's own post in a thread started for them: that would
-        // be an ask to themselves, which nobody may answer.
+        // be an ask to themselves, which nobody may answer. Not in a thread
+        // whose type makes no asks (`[hub] no_ask_types`, hub-rethink §12.2):
+        // the setting is read here and at post time, never by the fold.
+        let skipped_types = serde_json::to_string(no_ask_types)
+            .map_err(|error| HubError::Internal(error.to_string()))?;
         let mut statement = connection
             .prepare(
                 "SELECT p.id, p.choices, t.title, t.started_for, p.thread FROM posts p
@@ -2821,6 +2851,7 @@ impl Hub {
                    AND (t.started_for LIKE 'human:%' OR t.started_for LIKE '@%')
                    AND (p.sender_human IS NULL OR t.started_for <> 'human:' || p.sender_human)
                    AND NOT EXISTS (SELECT 1 FROM asks a WHERE a.id = p.id)
+                   AND IFNULL(t.type, 'chat') NOT IN (SELECT value FROM json_each(?3))
                    AND NOT EXISTS (SELECT 1 FROM posts q WHERE q.thread = p.thread
                        AND q.seq > p.seq
                        AND (q.sender_key <> p.sender_key
@@ -2828,7 +2859,7 @@ impl Hub {
             )
             .map_err(sql)?;
         let rows = statement
-            .query_map(params![after, horizon], |row| {
+            .query_map(params![after, horizon, skipped_types], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,

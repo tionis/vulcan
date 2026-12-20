@@ -953,6 +953,8 @@ impl PostArgs {
             ask: None,
             ask_answer: None,
             composed: false,
+            project: None,
+            thread_type: None,
             extra_participants: Vec::new(),
             idempotency_key: self.idempotency_key,
             not_before: self.not_before,

@@ -1894,7 +1894,7 @@ fn a_withdrawal_behind_a_racing_lease_is_not_repeated() {
     // renewal reaches the stream first.
     let due = {
         let connection = hub.connection(later(4)).unwrap();
-        Hub::due_ask_records(&connection, later(4), true).unwrap()
+        Hub::due_ask_records(&connection, later(4), true, &[]).unwrap()
     };
     assert_eq!(due.len(), 1);
     hub.feed(&channel, 0, 10, later(4)).unwrap();

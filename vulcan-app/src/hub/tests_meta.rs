@@ -289,3 +289,491 @@ fn the_start_carries_project_type_and_starter() {
     .unwrap();
     assert_eq!(record.event().unwrap(), None);
 }
+
+fn meta_config() -> HubConfig {
+    let mut config = config();
+    config.roles.insert(
+        "triage".to_string(),
+        vec!["grant:triager".to_string()].into(),
+    );
+    config.roles.insert(
+        "operator".to_string(),
+        vec!["human:eric".to_string()].into(),
+    );
+    config.triage_roles = vec!["triage".to_string()];
+    config.projects.names = vec!["infra".to_string(), "Shop-App".to_string()];
+    config
+}
+
+fn set(
+    project: Option<&str>,
+    title: Option<&str>,
+    archived: Option<bool>,
+    pinned: Option<bool>,
+) -> ThreadMetaFields {
+    ThreadMetaFields {
+        project: project.map(|p| Some(p.to_string())),
+        thread_type: None,
+        title: title.map(|t| Some(t.to_string())),
+        archived,
+        pinned,
+    }
+}
+
+#[test]
+fn the_writer_checks_each_key_as_the_fold_does() {
+    let fixture = fixture(meta_config());
+    let hub = &fixture.hub;
+    let alice = writer("01ALICE", "alice");
+    let bob = writer("01BOB", "bob");
+    let carol = writer("01CAROL", "carol");
+    let triager = writer("01TRIAGE", "triager");
+    let id = hub
+        .post(&alice, &post("topic:coordination", "# Start\nHi"), now())
+        .unwrap()
+        .thread
+        .id;
+    hub.post(&bob, &reply(&id, "Me too."), now()).unwrap();
+
+    // A poster: the project is written, the rest skipped as not allowed.
+    let outcome = hub
+        .set_thread_meta(
+            &bob,
+            &id,
+            &set(Some("INFRA"), Some("Bob's"), Some(true), Some(true)),
+            false,
+            now(),
+        )
+        .unwrap();
+    assert_eq!(outcome.changes.keys().collect::<Vec<_>>(), ["project"]);
+    assert_eq!(outcome.changes["project"], "infra");
+    assert_eq!(
+        outcome
+            .skipped
+            .iter()
+            .map(|s| s.key.as_str())
+            .collect::<Vec<_>>(),
+        ["title", "archived", "pinned"]
+    );
+    assert!(outcome.skipped.iter().all(|s| s.refused));
+
+    // Never posted: refused, naming the key.
+    let refused = hub
+        .set_thread_meta(
+            &carol,
+            &id,
+            &set(Some("infra"), None, None, None),
+            false,
+            now(),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(&refused, HubError::PermissionDenied(m) if m.contains("`project`")),
+        "{refused:?}"
+    );
+
+    // A triage-role grant and a person set everything.
+    let outcome = hub
+        .set_thread_meta(
+            &triager,
+            &id,
+            &set(None, Some("Triaged"), Some(true), Some(true)),
+            false,
+            now(),
+        )
+        .unwrap();
+    assert_eq!(outcome.changes.len(), 3, "{outcome:?}");
+    let outcome = hub
+        .set_thread_meta(
+            &HubCaller::human("anna"),
+            &id,
+            &set(Some("Shop-App"), None, Some(false), None),
+            false,
+            now(),
+        )
+        .unwrap();
+    assert_eq!(outcome.changes.len(), 2, "{outcome:?}");
+
+    // Keys that change nothing write nothing.
+    let records = hub.store().read(0, 500).unwrap().records.len();
+    let outcome = hub
+        .set_thread_meta(
+            &HubCaller::human("anna"),
+            &id,
+            &set(Some("shop-app"), None, None, Some(true)),
+            false,
+            now(),
+        )
+        .unwrap();
+    assert!(outcome.changes.is_empty());
+    assert_eq!(outcome.skipped.len(), 2);
+    assert_eq!(hub.store().read(0, 500).unwrap().records.len(), records);
+
+    let before = row(hub, &id, now());
+    assert_eq!(before.project.as_deref(), Some("Shop-App"));
+    assert_eq!(before.title, "Triaged");
+    hub.rebuild(now()).unwrap();
+    assert_eq!(row(hub, &id, now()), before);
+}
+
+#[test]
+fn people_and_triage_change_threads_they_only_read() {
+    let mut config = meta_config();
+    config.open_reading = true;
+    let fixture = fixture(config);
+    let hub = &fixture.hub;
+    let alice = writer("01ALICE", "alice");
+    let id = hub
+        .post(&alice, &post("grant:alice", "Note to self"), now())
+        .unwrap()
+        .thread
+        .id;
+    // An operator reads the direct thread only through the operator view.
+    let outcome = hub
+        .set_thread_meta(
+            &HubCaller::human("eric"),
+            &id,
+            &set(None, None, Some(true), None),
+            false,
+            now(),
+        )
+        .unwrap();
+    assert_eq!(outcome.changes.len(), 1);
+    // So does a triage grant on an open-reading hub; another agent may not.
+    hub.set_thread_meta(
+        &writer("01TRIAGE", "triager"),
+        &id,
+        &set(None, None, None, Some(true)),
+        false,
+        now(),
+    )
+    .unwrap();
+    let refused = hub
+        .set_thread_meta(
+            &writer("01BOB", "bob"),
+            &id,
+            &set(Some("infra"), None, None, None),
+            false,
+            now(),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(&refused, HubError::PermissionDenied(m) if m.contains("read-only")),
+        "{refused:?}"
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one hub, every way a thread starts
+fn posts_and_asks_start_threads_with_a_project_and_a_type() {
+    let fixture = fixture(meta_config());
+    let hub = &fixture.hub;
+    let alice = writer("01ALICE", "alice");
+    let started = hub
+        .post(
+            &alice,
+            &PostRequest {
+                project: Some(" shop-app ".to_string()),
+                thread_type: Some("Report".to_string()),
+                ..post("topic:coordination", "Cart total is off")
+            },
+            now(),
+        )
+        .unwrap();
+    assert!(started.hints.is_empty(), "{:?}", started.hints);
+    let thread = row(hub, &started.thread.id, now());
+    assert_eq!(thread.project.as_deref(), Some("Shop-App"));
+    assert_eq!(thread.thread_type.as_deref(), Some("report"));
+
+    // An unknown project is not stored; the result names the valid ones.
+    let unknown = hub
+        .post(
+            &alice,
+            &PostRequest {
+                project: Some("nope".to_string()),
+                ..post("topic:coordination", "Hello")
+            },
+            now(),
+        )
+        .unwrap();
+    assert_eq!(row(hub, &unknown.thread.id, now()).project, None);
+    assert_eq!(
+        unknown.hints,
+        ["not stored: unknown project `nope`; valid: infra, Shop-App"]
+    );
+    // A missing one gets the same advice.
+    let missing = hub
+        .post(&alice, &post("topic:coordination", "Hello"), now())
+        .unwrap();
+    assert!(missing.hints[0].starts_with("no project: give `project`"));
+
+    // A reply cannot set them; `thread_set` does.
+    let refused = hub
+        .post(
+            &alice,
+            &PostRequest {
+                project: Some("infra".to_string()),
+                ..reply(&started.thread.id, "More")
+            },
+            now(),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        refused,
+        HubError::Argument {
+            parameter: "project",
+            ..
+        }
+    ));
+
+    // Unknown types are refused; `incident` only for people and triage.
+    let unknown = hub
+        .post(
+            &alice,
+            &PostRequest {
+                thread_type: Some("bogus".to_string()),
+                ..post("topic:coordination", "Hello")
+            },
+            now(),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        unknown,
+        HubError::Argument {
+            parameter: "thread_type",
+            ..
+        }
+    ));
+    let incident = PostRequest {
+        project: Some("infra".to_string()),
+        thread_type: Some("incident".to_string()),
+        ..post("topic:coordination", "Disk pressure")
+    };
+    assert!(matches!(
+        hub.post(&alice, &incident, now()),
+        Err(HubError::PermissionDenied(_))
+    ));
+    hub.post(&writer("01TRIAGE", "triager"), &incident, now())
+        .unwrap();
+    hub.post(&HubCaller::human("eric"), &incident, now())
+        .unwrap();
+    // As a later change too.
+    let id = started.thread.id;
+    let refused = hub
+        .set_thread_meta(
+            &alice,
+            &id,
+            &ThreadMetaFields {
+                thread_type: Some(Some("incident".to_string())),
+                ..ThreadMetaFields::default()
+            },
+            false,
+            now(),
+        )
+        .unwrap_err();
+    assert!(matches!(refused, HubError::PermissionDenied(_)));
+
+    // An ask starts its thread the same way.
+    let asked = hub
+        .ask(
+            &writer("01ASKER", "asker"),
+            &AskRequest {
+                to: Some("human:eric".parse().unwrap()),
+                kind: Some(AskType::Question),
+                title: "Which port".to_string(),
+                project: Some("infra".to_string()),
+                thread_type: Some("handoff".to_string()),
+                ..AskRequest::default()
+            },
+            now(),
+        )
+        .unwrap();
+    let thread = row(hub, &asked.ask.thread, now());
+    assert_eq!(thread.project.as_deref(), Some("infra"));
+    assert_eq!(thread.thread_type.as_deref(), Some("handoff"));
+}
+
+#[test]
+fn a_project_takes_three_pins_and_a_dry_run_writes_nothing() {
+    let fixture = fixture(meta_config());
+    let hub = &fixture.hub;
+    let eric = HubCaller::human("eric");
+    let alice = writer("01ALICE", "alice");
+    let mut ids = Vec::new();
+    for index in 0..4 {
+        ids.push(
+            hub.post(
+                &alice,
+                &PostRequest {
+                    project: Some("infra".to_string()),
+                    ..post("topic:coordination", &format!("Thread {index}"))
+                },
+                now(),
+            )
+            .unwrap()
+            .thread
+            .id,
+        );
+    }
+    for id in &ids[..3] {
+        hub.set_thread_meta(&eric, id, &set(None, None, None, Some(true)), false, now())
+            .unwrap();
+    }
+    let refused = hub
+        .set_thread_meta(
+            &eric,
+            &ids[3],
+            &set(None, None, None, Some(true)),
+            false,
+            now(),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(&refused, HubError::PermissionDenied(m) if m.contains("3 pinned threads")),
+        "{refused:?}"
+    );
+    // Archiving a pinned thread frees its place.
+    hub.set_thread_meta(
+        &eric,
+        &ids[0],
+        &set(None, None, Some(true), None),
+        false,
+        now(),
+    )
+    .unwrap();
+    let records = hub.store().read(0, 500).unwrap().records.len();
+    let planned = hub
+        .set_thread_meta(
+            &eric,
+            &ids[3],
+            &set(None, Some("Renamed"), None, Some(true)),
+            true,
+            now(),
+        )
+        .unwrap();
+    assert!(planned.dry_run);
+    assert_eq!(planned.changes.len(), 2);
+    assert_eq!(hub.store().read(0, 500).unwrap().records.len(), records);
+    assert!(!row(hub, &ids[3], now()).pinned);
+}
+
+#[test]
+fn a_grant_s_thread_changes_are_rate_limited_and_a_person_s_are_not() {
+    let mut config = meta_config();
+    config.limits.meta_per_hour = 2;
+    let fixture = fixture(config);
+    let hub = &fixture.hub;
+    let alice = writer("01ALICE", "alice");
+    let id = hub
+        .post(&alice, &post("topic:coordination", "Hi"), now())
+        .unwrap()
+        .thread
+        .id;
+    for title in ["One", "Two"] {
+        hub.set_thread_meta(
+            &alice,
+            &id,
+            &set(None, Some(title), None, None),
+            false,
+            now(),
+        )
+        .unwrap();
+    }
+    let limited = hub
+        .set_thread_meta(
+            &alice,
+            &id,
+            &set(None, Some("Three"), None, None),
+            false,
+            now(),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(&limited, HubError::RateLimited { message, .. } if message.contains("meta_per_hour")),
+        "{limited:?}"
+    );
+    for title in ["A", "B", "C"] {
+        hub.set_thread_meta(
+            &HubCaller::human("eric"),
+            &id,
+            &set(None, Some(title), None, None),
+            false,
+            now(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn threads_of_no_ask_types_make_no_asks() {
+    let fixture = fixture(meta_config());
+    let hub = &fixture.hub;
+    let alice = writer("01ALICE", "alice");
+    // An expects_reply post starting a standup to a person makes no ask,
+    // nor does a later one in it.
+    let mut standup = PostRequest {
+        project: Some("infra".to_string()),
+        thread_type: Some("standup".to_string()),
+        ..post("human:eric", "Yesterday, today, blockers?")
+    };
+    standup.expects_reply = true;
+    let started = hub.post(&alice, &standup, now()).unwrap();
+    assert!(started.post.ask.is_none());
+    let mut again = reply(&started.thread.id, "Anything?");
+    again.expects_reply = true;
+    assert!(hub.post(&alice, &again, now()).unwrap().post.ask.is_none());
+
+    // The migration pass skips a `test` thread's old question too, and
+    // still turns a chat thread's into an ask.
+    let legacy = |thread_type: Option<&str>, body: &str| {
+        let mut question = PostRequest {
+            project: Some("infra".to_string()),
+            thread_type: thread_type.map(str::to_string),
+            ..post("human:eric", body)
+        };
+        question.expects_reply = true;
+        let mut records = match hub.prepare_post(&alice, &question, now()).unwrap() {
+            PreparedPost::New { records, .. } => records,
+            PreparedPost::Replay(_) => unreachable!(),
+        };
+        for record in &mut records {
+            if record.kind == TYPE_POST_CREATED {
+                record.data.as_object_mut().unwrap().remove("ask");
+            }
+        }
+        hub.store().append(&records).unwrap();
+        records
+            .iter()
+            .find(|record| record.kind == TYPE_POST_CREATED)
+            .unwrap()
+            .id
+            .clone()
+    };
+    let test_post = legacy(Some("test"), "Did the probe pass?");
+    let chat_post = legacy(None, "Ship it?");
+    assert!(hub
+        .ask_detail(&HubCaller::human("eric"), &test_post, later(1))
+        .is_err());
+    assert_eq!(
+        hub.ask_detail(&HubCaller::human("eric"), &chat_post, later(1))
+            .unwrap()
+            .state,
+        "pending"
+    );
+    // The fold never reads the setting: a hub that skips chat threads
+    // rebuilds the same asks.
+    let mut other_config = meta_config();
+    other_config.no_ask_types = Some(vec!["chat".to_string(), "test".to_string()]);
+    let other = Hub::with_store(
+        other_config,
+        hub.store_arc(),
+        HubIndex::at(fixture.directory.join("other.sqlite")),
+    );
+    assert_eq!(
+        other
+            .ask_detail(&HubCaller::human("eric"), &chat_post, later(2))
+            .unwrap()
+            .state,
+        "pending"
+    );
+}

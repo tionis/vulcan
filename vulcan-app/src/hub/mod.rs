@@ -421,6 +421,9 @@ pub struct PostPlan {
     /// When a delayed post would be delivered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_before: Option<String>,
+    /// Advice the post would get, such as an unknown project's names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hints: Vec<String>,
 }
 
 enum PreparedPost {
@@ -430,6 +433,7 @@ enum PreparedPost {
         post_id: String,
         thread_id: String,
         data: Box<PostData>,
+        hints: Vec<String>,
     },
 }
 
@@ -480,6 +484,14 @@ pub struct PostRequest {
     /// thread, or on the replied-to thread when it names another.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    /// The project of the thread this post starts
+    /// (`docs/specs/hub-rethink.md` §4.2); later changes use `thread_set`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// The type of the thread this post starts (`[hub] thread_types`);
+    /// none is `chat`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_type: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -610,6 +622,9 @@ pub struct PostOutcome {
     /// position (0) and is in no inbox.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_before: Option<String>,
+    /// Advice for the caller, such as an unknown project's valid names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hints: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -829,7 +844,12 @@ impl Hub {
         now: jiff::Timestamp,
         host: bool,
     ) -> Result<Connection, HubError> {
-        let mut due = Self::due_ask_records(&connection, now, host)?;
+        let mut due = Self::due_ask_records(
+            &connection,
+            now,
+            host,
+            &self.config.effective_no_ask_types(),
+        )?;
         due.extend(self.task_migration_records(&connection, now)?);
         let migrated_through: u64 = connection
             .query_row("SELECT IFNULL(MAX(seq), 0) FROM posts", [], |row| {
@@ -1192,6 +1212,7 @@ impl Hub {
             thread,
             replayed: false,
             not_before: Some(record.time.clone()),
+            hints: Vec::new(),
         })
     }
 
@@ -1284,6 +1305,7 @@ impl Hub {
                 records,
                 post_id,
                 thread_id,
+                hints,
                 ..
             } => {
                 self.append(&records, now)?;
@@ -1299,6 +1321,7 @@ impl Hub {
                     thread,
                     replayed: false,
                     not_before: None,
+                    hints,
                 })
             }
         }
@@ -1330,6 +1353,7 @@ impl Hub {
                     post: post.into(),
                     replayed: true,
                     not_before: None,
+                    hints: Vec::new(),
                 });
             }
         }
@@ -1351,6 +1375,7 @@ impl Hub {
             post,
             replayed: outcome.replayed,
             not_before: None,
+            hints: Vec::new(),
         })
     }
 
@@ -1474,10 +1499,15 @@ impl Hub {
                 reaches_human: false,
                 replay: true,
                 not_before: None,
+                hints: Vec::new(),
             },
             PreparedPost::New {
-                thread_id, data, ..
+                thread_id,
+                data,
+                hints,
+                ..
             } => PostPlan {
+                hints,
                 thread: thread_id,
                 starts_thread: data.start.is_some(),
                 kind: data.kind,
@@ -1549,6 +1579,7 @@ impl Hub {
                     thread,
                     replayed: true,
                     not_before: None,
+                    hints: Vec::new(),
                 })));
             }
         }
@@ -1577,6 +1608,20 @@ impl Hub {
         let mut participants = caller.own_participants();
         let mut thread_to: Option<Address> = request.to.clone();
         let mut thread_title: Option<String> = None;
+        let mut hints = Vec::new();
+        // The thread's type when this post is made, for `no_ask_types`.
+        let mut thread_type: Option<String> = None;
+        if request.thread.is_some() && (request.project.is_some() || request.thread_type.is_some())
+        {
+            return Err(HubError::argument(
+                if request.project.is_some() {
+                    "project"
+                } else {
+                    "thread_type"
+                },
+                "`project` and `thread_type` are set when a post starts a thread; change an existing thread's with `thread_set`",
+            ));
+        }
         let (thread_id, start, reaches_human) = match (&request.to, &request.thread) {
             (Some(to), None) => {
                 let (participant, reaches_human, topic) =
@@ -1591,6 +1636,24 @@ impl Hub {
                     .map(sanitize_title)
                     .filter(|title| !title.is_empty())
                     .unwrap_or_else(|| title_from_body(&request.body));
+                let meta = self.start_meta(
+                    caller,
+                    request.project.as_deref(),
+                    request.thread_type.as_deref(),
+                )?;
+                hints.extend(meta.hints);
+                thread_type.clone_from(&meta.thread_type);
+                if let (Some(project), Some(slug)) = (&meta.project, &task) {
+                    let shown = self
+                        .task_reader(caller)
+                        .and_then(|reader| reader.resolve(&slug.0, &format_time(now), now).project);
+                    if let Some(shown) = shown.filter(|shown| !shown.eq_ignore_ascii_case(project))
+                    {
+                        hints.push(format!(
+                            "stored; the thread shows its task's project `{shown}` to readers of the task note"
+                        ));
+                    }
+                }
                 (
                     Ulid::new().to_string(),
                     Some(ThreadStart {
@@ -1599,8 +1662,8 @@ impl Hub {
                         to: to.clone(),
                         task: task.as_ref().map(|(slug, _)| slug.clone()),
                         task_note: task.as_ref().and_then(|(_, note)| note.clone()),
-                        project: None,
-                        thread_type: None,
+                        project: meta.project,
+                        thread_type: meta.thread_type,
                     }),
                     reaches_human,
                 )
@@ -1627,6 +1690,7 @@ impl Hub {
                     .any(|address| address.starts_with("role:") || address.starts_with("human:"));
                 thread_to = thread.started_for.parse().ok();
                 thread_title = Some(thread.title.clone());
+                thread_type.clone_from(&thread.thread_type);
                 // A reply moves the reference only for those who could set
                 // it without one: checked before the post, which would make
                 // its sender a participant, and written before it so the
@@ -1680,6 +1744,7 @@ impl Hub {
                 .as_ref()
                 .map(|start| start.title.clone())
                 .or(thread_title),
+            thread_type.as_deref(),
             now,
         )?;
         participants.extend(request.extra_participants.iter().cloned());
@@ -1727,13 +1792,17 @@ impl Hub {
             post_id,
             thread_id,
             data: Box::new(data),
+            hints,
         })
     }
 
     /// The ask a post carries: the one it asks ([`Self::ask`]), or, for an
     /// `expects_reply` post to a person or role, a question (a
     /// decision when it offers choices) made from it without the `asks`
-    /// capability or the cap (§9.2).
+    /// capability or the cap (§9.2), unless the thread's type is one of
+    /// `[hub] no_ask_types` when the post is made
+    /// (`docs/specs/hub-rethink.md` §12.2).
+    #[allow(clippy::too_many_arguments)] // the post and the thread it lands in
     fn post_ask(
         &self,
         connection: &Connection,
@@ -1741,6 +1810,7 @@ impl Hub {
         request: &PostRequest,
         thread_to: Option<&Address>,
         title: Option<String>,
+        thread_type: Option<&str>,
         now: jiff::Timestamp,
     ) -> Result<Option<asks::AskSpec>, HubError> {
         if let Some(ask) = &request.ask {
@@ -1749,6 +1819,14 @@ impl Hub {
                 .map(Some);
         }
         if !request.expects_reply || request.answer.is_some() {
+            return Ok(None);
+        }
+        if self
+            .config
+            .effective_no_ask_types()
+            .iter()
+            .any(|name| Some(name.as_str()) == Some(thread_type.unwrap_or("chat")))
+        {
             return Ok(None);
         }
         let to = match thread_to {

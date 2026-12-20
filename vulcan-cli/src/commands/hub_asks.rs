@@ -103,6 +103,8 @@ fn ask_request(command: &HubCommand) -> Result<AskRequest, CliError> {
         priority: priority.as_deref().map_or(Priority::Normal, parse_priority),
         origin: None,
         idempotency_key: idempotency_key.clone(),
+        project: None,
+        thread_type: None,
     })
 }
 

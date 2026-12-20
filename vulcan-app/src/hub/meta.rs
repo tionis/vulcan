@@ -13,8 +13,11 @@ use vulcan_core::paths::{
 };
 use vulcan_core::{HubConfig, VaultPaths};
 
+use rusqlite::Connection;
+
+use super::record::{HubRecord, TYPE_THREAD_META_SET};
 use super::tasks::MAX_PROJECT_CHARS;
-use super::Hub;
+use super::{Hub, HubCaller, HubError};
 
 /// Data of a [`super::record::TYPE_THREAD_META_SET`] record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -288,12 +291,446 @@ fn read_project_keys(root: &Path, from: &str, table: Option<&str>) -> Result<Vec
     Ok(object.keys().cloned().collect())
 }
 
+/// The most pinned threads one project (or "no project") may have.
+pub const MAX_PINNED_PER_PROJECT: u64 = 3;
+
+/// A key `set_thread_meta` did not write, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedKey {
+    pub key: String,
+    pub reason: String,
+    /// Not allowed (as opposed to changing nothing): when every key is,
+    /// the call is refused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refused: bool,
+}
+
+/// What `thread_set` did (or, on a dry run, would do).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadMetaOutcome {
+    /// The thread as it is after the change (before it, on a dry run).
+    pub thread: super::ThreadView,
+    /// The keys written, with the values they get (`null` clears).
+    #[serde(default)]
+    pub changes: serde_json::Map<String, serde_json::Value>,
+    /// Keys left out: not allowed, refused, or already so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedKey>,
+    /// Advice for the caller, such as an unknown project's valid names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hints: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dry_run: bool,
+}
+
+/// A thread type and project a post starting a thread asks for, checked.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct StartMeta {
+    pub project: Option<String>,
+    pub thread_type: Option<String>,
+    pub hints: Vec<String>,
+}
+
 impl Hub {
     /// The hub's project names, read afresh (the `from` file may change).
     #[must_use]
     pub fn project_names(&self) -> ProjectNames {
         project_names(&self.config, self.vault.as_ref())
     }
+
+    /// Whether `caller` may triage: an operator, or a holder of a
+    /// `[hub] triage_roles` role (a person by name, a grant by its current
+    /// name, as for answers to a role).
+    pub(crate) fn is_triage(&self, caller: &HubCaller) -> bool {
+        if self.is_operator_caller(caller) {
+            return true;
+        }
+        let member = match &caller.human {
+            Some(human) => format!("human:{human}"),
+            None => format!("grant:{}", caller.grant_name),
+        };
+        self.config.holds_triage_role(&member)
+    }
+
+    /// Checks a thread type for `caller`: one of `[hub] thread_types`, and
+    /// `incident` only for a person or triage until incidents get their
+    /// own capability (S6).
+    pub(crate) fn check_thread_type(
+        &self,
+        caller: &HubCaller,
+        parameter: &'static str,
+        value: &str,
+    ) -> Result<String, HubError> {
+        let types = self.config.effective_thread_types();
+        let wanted = value.trim().to_lowercase();
+        if wanted == "main" || !types.contains(&wanted) {
+            return Err(HubError::argument(
+                parameter,
+                format!(
+                    "unknown thread type `{value}`; this hub has {}",
+                    types.join(", ")
+                ),
+            ));
+        }
+        if wanted == "incident" && caller.human.is_none() && !self.is_triage(caller) {
+            return Err(HubError::PermissionDenied(
+                "only a person or triage may mark a thread `incident` (agents get an incidents capability later)".to_string(),
+            ));
+        }
+        Ok(wanted)
+    }
+
+    /// The project and type a post starting a thread asks for: the type
+    /// checked ([`Self::check_thread_type`]), the project resolved against
+    /// the configured names, an unknown or missing one left out with a hint.
+    pub(crate) fn start_meta(
+        &self,
+        caller: &HubCaller,
+        project: Option<&str>,
+        thread_type: Option<&str>,
+    ) -> Result<StartMeta, HubError> {
+        let mut meta = StartMeta {
+            thread_type: thread_type
+                .map(|value| self.check_thread_type(caller, "thread_type", value))
+                .transpose()?,
+            ..StartMeta::default()
+        };
+        let names = self.project_names();
+        match project {
+            Some(value) => {
+                meta.project = names.resolve(value);
+                if meta.project.is_none() && names.configured {
+                    meta.hints.push(format!(
+                        "not stored: unknown project `{}`; valid: {}",
+                        super::sanitize_title(value),
+                        names.listing()
+                    ));
+                }
+            }
+            None if names.configured => meta.hints.push(format!(
+                "no project: give `project`, one of {}",
+                names.listing()
+            )),
+            None => {}
+        }
+        Ok(meta)
+    }
+
+    /// Sets thread metadata (`docs/specs/hub-rethink.md` §4.1) in a thread
+    /// `caller` may see, or, for a person or triage, may read. Each key is
+    /// checked as the fold will check it; keys that fail are skipped and
+    /// listed, and when every key fails the call is refused. Keys that
+    /// change nothing are dropped, and with none left nothing is written.
+    #[allow(clippy::too_many_lines)] // one check per key, read top to bottom
+    pub fn set_thread_meta(
+        &self,
+        caller: &HubCaller,
+        thread_id: &str,
+        fields: &ThreadMetaFields,
+        dry_run: bool,
+        now: jiff::Timestamp,
+    ) -> Result<ThreadMetaOutcome, HubError> {
+        if caller.access.access < vulcan_core::HubAccess::Post {
+            return Err(HubError::PermissionDenied(
+                "this connection may not post in the hub, so it cannot change a thread".to_string(),
+            ));
+        }
+        if fields.is_empty() {
+            return Err(HubError::argument(
+                "fields",
+                "give at least one of project, type, title, archived, pinned",
+            ));
+        }
+        let connection = self.connection(now)?;
+        let person = caller.human.is_some();
+        let triage = self.is_triage(caller);
+        // People and triage also change threads they only read (operator
+        // view, open reading); other agents only threads they take part in.
+        let thread = if person || triage {
+            self.readable_thread(&connection, caller, thread_id)?
+        } else {
+            self.visible_thread(&connection, caller, thread_id)?
+        };
+        let by = match &caller.human {
+            Some(human) => format!("human:{human}"),
+            None => Self::own_key_in(&connection, caller, &thread.id)?
+                .unwrap_or_else(|| caller.reader()),
+        };
+        let trusted = person || triage;
+        let poster = super::index::posted_as(&connection, &thread.id, &by, u64::MAX)?;
+        let starter = thread
+            .starter
+            .as_ref()
+            .is_some_and(|starter| match &starter.human {
+                Some(human) => by == format!("human:{human}"),
+                None => principal_key(&by) == format!("grant:{}", starter.grant_key),
+            });
+        let mut kept = ThreadMetaFields::default();
+        let mut skipped = Vec::new();
+        let mut hints = Vec::new();
+        let mut skip = |key: &str, reason: String| {
+            let refused = reason.starts_with("only ") || reason.contains("pinned threads already");
+            skipped.push(SkippedKey {
+                key: key.to_string(),
+                reason,
+                refused,
+            });
+        };
+        let denied = |key: &str| -> bool {
+            let allowed = trusted
+                || match meta_right(key) {
+                    MetaRight::Poster => poster,
+                    MetaRight::Starter => starter,
+                    MetaRight::Triage => false,
+                };
+            !allowed
+        };
+        if let Some(project) = &fields.project {
+            if denied("project") {
+                skip("project", "only the thread's starter, those who posted in it, people and triage set its project".to_string());
+            } else {
+                match project.as_deref() {
+                    None if thread.project.is_none() => {
+                        skip("project", "the thread has no project".to_string());
+                    }
+                    None => kept.project = Some(None),
+                    Some(value) => {
+                        let names = self.project_names();
+                        match names.resolve(value) {
+                            None if names.configured => hints.push(format!(
+                                "not stored: unknown project `{}`; valid: {}",
+                                super::sanitize_title(value),
+                                names.listing()
+                            )),
+                            None => skip("project", "the project is empty".to_string()),
+                            Some(name) if thread.project.as_deref() == Some(name.as_str()) => {
+                                skip(
+                                    "project",
+                                    "the thread is in that project already".to_string(),
+                                );
+                            }
+                            Some(name) => kept.project = Some(Some(name)),
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(thread_type) = &fields.thread_type {
+            if denied("type") {
+                skip("type", "only the thread's starter, those who posted in it, people and triage set its type".to_string());
+            } else {
+                match thread_type.as_deref() {
+                    None if thread.thread_type.is_none() => {
+                        skip("type", "the thread has no type (it is chat)".to_string());
+                    }
+                    None => kept.thread_type = Some(None),
+                    Some(value) => match self.check_thread_type(caller, "fields", value) {
+                        Err(HubError::PermissionDenied(reason)) => skip("type", reason),
+                        Err(error) => return Err(error),
+                        Ok(name) if thread.thread_type.as_deref() == Some(name.as_str()) => {
+                            skip("type", "the thread has that type already".to_string());
+                        }
+                        Ok(name) => kept.thread_type = Some(Some(name)),
+                    },
+                }
+            }
+        }
+        if let Some(title) = &fields.title {
+            if denied("title") {
+                skip(
+                    "title",
+                    "only the thread's starter, people and triage rename it".to_string(),
+                );
+            } else {
+                let wanted = match title.as_deref() {
+                    None => thread.title_start.clone(),
+                    Some(text) => Some(clean_title(text).ok_or_else(|| {
+                        HubError::argument("fields", "the title is empty after cleaning")
+                    })?),
+                };
+                if wanted.as_deref() == Some(thread.title.as_str()) {
+                    skip("title", "the thread has that title already".to_string());
+                } else {
+                    kept.title = Some(title.as_deref().and(wanted));
+                }
+            }
+        }
+        if let Some(archived) = fields.archived {
+            if denied("archived") {
+                skip(
+                    "archived",
+                    "only people and triage archive threads".to_string(),
+                );
+            } else if archived == thread.archived_by.is_some() {
+                skip(
+                    "archived",
+                    if archived {
+                        "the thread is archived already"
+                    } else {
+                        "the thread is not archived"
+                    }
+                    .to_string(),
+                );
+            } else {
+                kept.archived = Some(archived);
+            }
+        }
+        if let Some(pinned) = fields.pinned {
+            if denied("pinned") {
+                skip("pinned", "only people and triage pin threads".to_string());
+            } else if pinned == thread.pinned {
+                skip(
+                    "pinned",
+                    if pinned {
+                        "the thread is pinned already"
+                    } else {
+                        "the thread is not pinned"
+                    }
+                    .to_string(),
+                );
+            } else if pinned && pinned_in(&connection, &thread)? >= MAX_PINNED_PER_PROJECT {
+                skip(
+                    "pinned",
+                    format!(
+                        "{} has {MAX_PINNED_PER_PROJECT} pinned threads already; unpin one first",
+                        thread.project.as_deref().map_or_else(
+                            || "\"No project\"".to_string(),
+                            |p| format!("project `{p}`")
+                        )
+                    ),
+                );
+            } else {
+                kept.pinned = Some(pinned);
+            }
+        }
+        if kept.is_empty()
+            && hints.is_empty()
+            && !skipped.is_empty()
+            && skipped.iter().all(|skip| skip.refused)
+        {
+            return Err(HubError::PermissionDenied(
+                skipped
+                    .iter()
+                    .map(|skip| format!("`{}`: {}", skip.key, skip.reason))
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            ));
+        }
+        if let Some(Some(project)) = &kept.project {
+            if let Some(shown) = self.task_project(caller, &thread, now) {
+                if !shown.eq_ignore_ascii_case(project) {
+                    hints.push(format!(
+                        "stored; the thread shows its task's project `{shown}` to readers of the task note"
+                    ));
+                }
+            }
+        }
+        if !kept.is_empty() && caller.human.is_none() && !dry_run {
+            self.check_meta_rate(&connection, caller, now)?;
+        }
+        let changes = match serde_json::to_value(&kept) {
+            Ok(serde_json::Value::Object(map)) => map,
+            _ => serde_json::Map::new(),
+        };
+        drop(connection);
+        if !kept.is_empty() && !dry_run {
+            let record = HubRecord::new(
+                TYPE_THREAD_META_SET,
+                Some(thread.id.clone()),
+                &ThreadMetaSetData {
+                    thread: thread.id.clone(),
+                    by,
+                    fields: kept,
+                    as_triage: triage,
+                },
+                now,
+            )?;
+            self.append(&[record], now)?;
+        }
+        let connection = self.connection(now)?;
+        let mut view = self.shown_thread(&connection, caller, &thread.id, now)?;
+        view.read_only = self.read_only(&connection, caller, &thread.id)?;
+        Ok(ThreadMetaOutcome {
+            thread: view,
+            changes,
+            skipped,
+            hints,
+            dry_run,
+        })
+    }
+
+    /// The project of `thread`'s task note as `caller` reads it, if any.
+    fn task_project(
+        &self,
+        caller: &HubCaller,
+        thread: &super::index::IndexedThread,
+        now: jiff::Timestamp,
+    ) -> Option<String> {
+        let (slug, at) = thread.task.as_ref()?;
+        let reader = self.task_reader(caller)?;
+        reader.resolve(slug, at, now).project
+    }
+
+    /// `[hub.limits] meta_per_hour` for a grant: its records in this and
+    /// the last clock hour, as thread reads count.
+    fn check_meta_rate(
+        &self,
+        connection: &Connection,
+        caller: &HubCaller,
+        now: jiff::Timestamp,
+    ) -> Result<(), HubError> {
+        let limit = u64::from(self.config.limits.meta_per_hour);
+        let hour = super::index::read_hour(now);
+        let previous = super::index::read_hour(
+            now.checked_sub(jiff::SignedDuration::from_hours(1))
+                .unwrap_or(jiff::Timestamp::UNIX_EPOCH),
+        );
+        let (current, before): (u64, u64) = connection
+            .query_row(
+                "SELECT IFNULL(SUM(CASE WHEN hour = ?2 THEN count END), 0),
+                        IFNULL(SUM(CASE WHEN hour = ?3 THEN count END), 0)
+                 FROM meta_counts WHERE grant_key = ?1",
+                rusqlite::params![caller.grant_key, hour, previous],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(super::index::sql)?;
+        if current + before < limit {
+            return Ok(());
+        }
+        let start: jiff::Timestamp = format!("{hour}:00:00Z")
+            .parse()
+            .map_err(|error: jiff::Error| HubError::Internal(error.to_string()))?;
+        let hours = if current >= limit { 2 } else { 1 };
+        let retry = super::format_time(
+            start
+                .checked_add(jiff::SignedDuration::from_hours(hours))
+                .unwrap_or(now),
+        );
+        Err(HubError::RateLimited {
+            message: format!(
+                "grant `{}` reached its limit of {limit} thread changes in this and the last clock hour ([hub.limits] meta_per_hour); the next is allowed at {retry}",
+                caller.grant_name
+            ),
+            retry_after: retry,
+        })
+    }
+}
+
+/// Pinned, not archived threads in `thread`'s stored project ("no project"
+/// is a group of its own), `thread` itself left out.
+fn pinned_in(
+    connection: &Connection,
+    thread: &super::index::IndexedThread,
+) -> Result<u64, HubError> {
+    connection
+        .query_row(
+            "SELECT COUNT(*) FROM threads
+             WHERE pinned = 1 AND archived_seq IS NULL AND id <> ?1
+               AND ((?2 IS NULL AND project IS NULL) OR project = ?2)",
+            rusqlite::params![thread.id, thread.project],
+            |row| row.get(0),
+        )
+        .map_err(super::index::sql)
 }
 
 #[cfg(test)]

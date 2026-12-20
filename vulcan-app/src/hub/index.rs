@@ -247,6 +247,8 @@ pub struct IndexedThread {
     pub archived_by: Option<String>,
     /// Who started the thread; `None` for an index row without one.
     pub starter: Option<Sender>,
+    /// The title the thread started with, which a `null` title restores.
+    pub title_start: Option<String>,
 }
 
 pub struct HubIndex {
@@ -1236,6 +1238,7 @@ pub(super) fn thread_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Index
             .get::<_, Option<i64>>("archived_seq")?
             .and(row.get::<_, Option<String>>("archived_by")?),
         starter: serde_json::from_str(&row.get::<_, String>("starter_json")?).ok(),
+        title_start: row.get("title_start")?,
     })
 }
 
