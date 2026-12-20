@@ -595,21 +595,27 @@ pub fn spawn_best_effort_desktop_delivery(
     let (sender, receiver) = mpsc::sync_channel(32);
     let sink_ids = vec!["desktop".to_string()];
     let worker_sinks = sink_ids.clone();
-    let handle = thread::spawn(move || loop {
-        let alert = match receiver.recv_timeout(WORKER_POLL.min(STOP_POLL)) {
-            Ok(alert) => Some(alert),
-            Err(mpsc::RecvTimeoutError::Timeout) => None,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        };
-        if stop.is_cancelled() {
-            break;
-        }
-        if let Some(alert) = alert {
-            if let Err(error) = deliver_desktop(&alert) {
-                log_delivery_failure("desktop", delivery_io_reason(&error), 1);
+    let handle = thread::spawn(move || {
+        let mut last_tick = std::time::Instant::now();
+        loop {
+            let alert = match receiver.recv_timeout(STOP_POLL) {
+                Ok(alert) => Some(alert),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            };
+            if stop.is_cancelled() {
+                break;
+            }
+            if let Some(alert) = alert {
+                if let Err(error) = deliver_desktop(&alert) {
+                    log_delivery_failure("desktop", delivery_io_reason(&error), 1);
+                }
+            }
+            if last_tick.elapsed() >= WORKER_POLL {
+                last_tick = std::time::Instant::now();
+                tick(&tracker, None, &worker_sinks, &registry);
             }
         }
-        tick(&tracker, None, &worker_sinks, &registry);
     });
     (
         AlertDeliverySender {
