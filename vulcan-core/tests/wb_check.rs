@@ -122,9 +122,7 @@ fn the_chronicles_pilot_is_clean() {
 
 #[test]
 fn bad_pack_notes_report_their_shape_codes() {
-    // ok/Baalthasar names ERA-60, which ok/ does not define.
-    let era = "---\ntype: era\nschema: 1\ncanon: table\nuniverse: Chronicles\ncode: ERA-60\ntimeline: \"[[Zeitlinie]]\"\n---\n";
-    let diagnostics = run(&["ok", "bad"], &[("z/ERA-60.md", era)]);
+    let diagnostics = run(&["ok", "bad"], &[]);
     let expect: BTreeMap<String, String> = yaml_serde::from_str(
         &fs::read_to_string(fixture().join("expect.yaml")).expect("expect.yaml"),
     )
