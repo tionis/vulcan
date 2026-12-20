@@ -30,6 +30,10 @@
       "unit": "a",
       "default_precision": "a"
     },
+    "split": {
+      "unit": "a",
+      "default_precision": "a"
+    },
     "lost": {
       "unit": "a",
       "default_precision": "a"
@@ -131,6 +135,29 @@
           "mapping": "affine",
           "rate": -1,
           "offset": 4000
+        }
+      ]
+    },
+    {
+      "a": "earth",
+      "b": "split",
+      "pieces": [
+        {
+          "key": "w1",
+          "on": "b",
+          "mapping": "unknown",
+          "why": "disputed"
+        },
+        {
+          "key": "w2",
+          "on": "a",
+          "from": {
+            "kind": "exact",
+            "t": 2000
+          },
+          "mapping": "affine",
+          "rate": 1,
+          "offset": 0
         }
       ]
     },
@@ -513,6 +540,50 @@
       }
     },
     {
+      "name": "earth → split: {kind:exact,t:2010}",
+      "op": "convert",
+      "from": "earth",
+      "to": "split",
+      "value": {
+        "kind": "exact",
+        "t": 2010
+      },
+      "expect": {
+        "status": "possibly",
+        "readings": [
+          {
+            "piece": "w1",
+            "status": "unknown",
+            "why": "disputed"
+          },
+          {
+            "piece": "w2",
+            "status": "value",
+            "value": {
+              "lo": 2010,
+              "hi": 2011,
+              "core": 2010
+            },
+            "approximate": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "earth → split: {kind:exact,t:1990}",
+      "op": "convert",
+      "from": "earth",
+      "to": "split",
+      "value": {
+        "kind": "exact",
+        "t": 1990
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "disputed"
+      }
+    },
+    {
       "name": "earth → rate_only: duration 10 at {kind:exact,t:2000}",
       "op": "duration",
       "from": "earth",
@@ -604,6 +675,49 @@
       "expect": {
         "status": "unknown",
         "why": "missing"
+      }
+    },
+    {
+      "name": "ygg → ygg: duration 5 at {kind:exact,t:500}",
+      "op": "duration",
+      "from": "ygg",
+      "to": "ygg",
+      "duration": 5,
+      "at": {
+        "kind": "exact",
+        "t": 500
+      },
+      "expect": {
+        "status": "value",
+        "value": 5,
+        "approximate": false
+      }
+    },
+    {
+      "name": "earth → split: duration 3 at {kind:exact,t:2010}",
+      "op": "duration",
+      "from": "earth",
+      "to": "split",
+      "duration": 3,
+      "at": {
+        "kind": "exact",
+        "t": 2010
+      },
+      "expect": {
+        "status": "possibly",
+        "readings": [
+          {
+            "piece": "w1",
+            "status": "unknown",
+            "why": "disputed"
+          },
+          {
+            "piece": "w2",
+            "status": "value",
+            "value": 3,
+            "approximate": false
+          }
+        ]
       }
     }
   ]
