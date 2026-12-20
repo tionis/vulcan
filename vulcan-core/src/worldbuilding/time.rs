@@ -901,6 +901,7 @@ pub struct Timeline {
 
 /// A span: `from` and `to`, each optional, and their overrides on branches.
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
+#[serde(try_from = "RawSpan")]
 pub struct Span {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<TimeValue>,
@@ -908,6 +909,40 @@ pub struct Span {
     pub to: Option<TimeValue>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub by_branch: Vec<BranchOverride>,
+    /// The `timeline` written on `from`, the span's timeline (spec 5.2
+    /// step 1).
+    #[serde(skip)]
+    pub from_timeline: Option<String>,
+}
+
+/// A span as written, before `from`'s own `timeline` is taken apart.
+#[derive(Deserialize)]
+struct RawSpan {
+    #[serde(default)]
+    from: Option<serde_json::Value>,
+    #[serde(default)]
+    to: Option<TimeValue>,
+    #[serde(default)]
+    by_branch: Vec<BranchOverride>,
+}
+
+impl TryFrom<RawSpan> for Span {
+    type Error = serde_json::Error;
+
+    fn try_from(raw: RawSpan) -> Result<Self, Self::Error> {
+        let from_timeline = raw
+            .from
+            .as_ref()
+            .and_then(|from| from.get("timeline"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string);
+        Ok(Self {
+            from: raw.from.map(serde_json::from_value).transpose()?,
+            to: raw.to,
+            by_branch: raw.by_branch,
+            from_timeline,
+        })
+    }
 }
 
 /// A recurring validity (A.4.1, C24): windows of `open_for` every `every`,
@@ -1198,13 +1233,28 @@ impl TimeContext<'_> {
                 return Comparison::Unsupported(what);
             }
         }
-        let at = match resolved_at {
-            Resolution::Bounds(bounds) => bounds,
-            Resolution::Unknown(why) => return Comparison::Unknown(why),
-            Resolution::Unsupported(what) => return Comparison::Unsupported(what),
-        };
+        match resolved_at {
+            Resolution::Bounds(at) => self.holds_given(from, to, &at),
+            Resolution::Unknown(why) => Comparison::Unknown(why),
+            Resolution::Unsupported(what) => Comparison::Unsupported(what),
+        }
+    }
+
+    /// `holds` on resolved bounds of `at`.
+    #[must_use]
+    pub fn holds_given(
+        &self,
+        from: Option<&TimeValue>,
+        to: Option<&TimeValue>,
+        at: &Bounds,
+    ) -> Comparison {
+        for value in [from, to].into_iter().flatten() {
+            if let Resolution::Unsupported(what) = self.resolve(value) {
+                return Comparison::Unsupported(what);
+            }
+        }
         let (from, to) = self.window(from, to);
-        holds_bounds(&from, &to, &at)
+        holds_bounds(&from, &to, at)
     }
 
     /// `holds(from, to, at, recur)` (A.4.1, C24): the plain `holds` of
@@ -1691,6 +1741,27 @@ impl TimeContext<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn span_keeps_the_timeline_written_on_from() {
+        let span: Span = serde_json::from_value(serde_json::json!({
+            "from": {"kind": "exact", "t": 100, "timeline": "[[traum]]"},
+            "to": {"kind": "exact", "t": 200},
+        }))
+        .expect("span");
+        assert_eq!(span.from_timeline.as_deref(), Some("[[traum]]"));
+        assert!(
+            matches!(span.from, Some(TimeValue::Exact { t, .. }) if t.to_bits() == 100f64.to_bits())
+        );
+        // The timeline is not written back into the value.
+        assert_eq!(
+            serde_json::to_value(&span).expect("serialize")["from"],
+            serde_json::json!({"kind": "exact", "t": 100})
+        );
+        let plain: Span =
+            serde_json::from_value(serde_json::json!({"from": {"kind": "open"}})).expect("span");
+        assert_eq!(plain.from_timeline, None);
+    }
 
     #[test]
     fn adjacent_gregorian_days_hand_over_bit_for_bit() {

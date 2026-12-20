@@ -1,10 +1,14 @@
 //! Explain (algorithms A.9, C43–C47): an answer for an assembled entity
 //! with the items, rules and sources behind it.
 
+use super::correlate::TimeWorld;
 use super::overlay::{Assembly, Audience, Note, OverlayRules, SlotItem, View};
-use super::position::{canon_rank, Closed, PlaceAnswer, Placement, PositionContext, Source};
+use super::position::{
+    canon_rank, combine_status, Closed, PlaceAnswer, Placement, PositionContext, Source,
+};
 use super::time::{
-    reference_name, Comparison, Entity, Existence, Recur, Resolution, Span, TimeContext, TimeValue,
+    reference_name, Bounds, Comparison, Entity, Existence, Recur, Resolution, Span, TimeContext,
+    TimeValue,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -207,7 +211,18 @@ impl PositionContext<'_> {
             entities: &entities,
             ..self.time
         };
-        let context = PositionContext { time, ..*self };
+        // Conversions read the assembled entities and only the
+        // correlations the view may see (C50).
+        let world = TimeWorld {
+            entities: &entities,
+            audience: Some(view.audience),
+            ..self.world
+        };
+        let context = PositionContext {
+            time,
+            world,
+            ..*self
+        };
         let floor = view.canon_floor.as_deref().unwrap_or(match view.audience {
             Audience::Players => "idea",
             _ => "personal",
@@ -248,7 +263,27 @@ impl PositionContext<'_> {
         };
 
         match query.op.as_str() {
-            "exists" => walk.exists(&existence, &span, &suggestions, &warnings),
+            "exists" => {
+                // The answer is read on the span's timeline (C51).
+                let answer = match time.resolve(t) {
+                    Resolution::Bounds(q) => {
+                        let span_timeline = context.span_timeline(&name, &entity);
+                        let (_, readings) = context.on_timeline(span_timeline.as_deref(), &q);
+                        let answers: Vec<Existence> = readings
+                            .into_iter()
+                            .map(|(_, reading)| match reading {
+                                Ok((time, q)) => {
+                                    time.exists_given(&span, &q, query.branch.as_deref())
+                                }
+                                Err(why) => Existence::One(Comparison::Unknown(why)),
+                            })
+                            .collect();
+                        combine_existence(answers)
+                    }
+                    _ => existence,
+                };
+                walk.exists(&answer, &span, &suggestions, &warnings)
+            }
             "value" => {
                 let field = query.field.as_deref().unwrap_or("status");
                 let answer = time.value_at(&assembled, field, t);
@@ -332,6 +367,14 @@ impl Explainer<'_, '_> {
         &self.context.time
     }
 
+    /// The query's bounds on its own timeline, when it resolves.
+    fn q(&self) -> Option<Bounds> {
+        match self.time().resolve(self.t) {
+            Resolution::Bounds(q) => Some(q),
+            _ => None,
+        }
+    }
+
     fn timeline_of(&self, item: &Map<String, Value>, placement: bool) -> Value {
         let frame = if placement {
             item.get("frame").and_then(Value::as_str)
@@ -378,7 +421,19 @@ impl Explainer<'_, '_> {
         let Resolution::Bounds(q) = self.time().resolve(self.t) else {
             return self.plain_lines(&[], extra, "query_unknown");
         };
-        let selection = self.time().select_trace(closed, &q);
+        self.trace_slot_on(closed, extra, placement, self.time(), &q)
+    }
+
+    /// `trace_slot` on a timeline's context with the query bounds there.
+    fn trace_slot_on(
+        &self,
+        closed: &[Closed<'_, SlotItem>],
+        extra: Vec<Value>,
+        placement: bool,
+        time: &TimeContext<'_>,
+        q: &Bounds,
+    ) -> Traced {
+        let selection = time.select_trace(closed, q);
         let candidates = selection.candidates();
         let single = candidates.len() == 1 && candidates[0].1 == Comparison::Yes;
         let mut lines: Vec<Value> = selection
@@ -580,6 +635,8 @@ impl Explainer<'_, '_> {
         let mut trace_tracks = Map::new();
         let mut sources = Vec::new();
         let mut claims = Vec::new();
+        let mut conversions = Map::new();
+        let query_bounds = self.q();
         for track in tracks {
             let mine: Vec<Map<String, Value>> = items
                 .iter()
@@ -618,24 +675,30 @@ impl Explainer<'_, '_> {
                     .map(|removed| removed_line(removed, self.subject_source)),
             );
             let track_answer = answer.get(&track).cloned().unwrap_or(PlaceAnswer::Unplaced);
+            let mut timelines: Vec<Option<String>> = Vec::new();
+            for item in &on_line {
+                let placement: Placement =
+                    serde_json::from_value(Value::Object(item.clone())).unwrap_or_default();
+                let timeline = self
+                    .context
+                    .placement_timeline(&placement, self.name, self.entity);
+                if !timelines.contains(&timeline) {
+                    timelines.push(timeline);
+                }
+            }
             let traced = if !q_known {
                 self.plain_lines(&on_line, extra, "query_unknown")
             } else if track_answer == PlaceAnswer::NotExisting {
                 self.plain_lines(&on_line, extra, "not_existing")
-            } else if matches!(track_answer, PlaceAnswer::Unsupported(_)) {
+            } else if timelines.len() > 1 {
                 let mut lines: Vec<Value> = on_line
                     .iter()
                     .map(|item| {
-                        let placement: Placement =
-                            serde_json::from_value(Value::Object(item.clone())).unwrap_or_default();
-                        let other = self
-                            .context
-                            .other_timeline(&placement, self.name, self.entity);
                         json!({
                             "key": key_of(item),
                             "source": ref_of(item, self.subject_source),
                             "timeline": self.timeline_of(item, true),
-                            "outcome": if other { "other_timeline" } else { "not_read" },
+                            "outcome": "mixed_timelines",
                         })
                     })
                     .collect();
@@ -644,6 +707,67 @@ impl Explainer<'_, '_> {
                     lines,
                     sources: Vec::new(),
                     warnings: Vec::new(),
+                }
+            } else if let Some((Some(converted), readings)) = query_bounds.map(|q| {
+                self.context
+                    .on_timeline(timelines.first().and_then(Option::as_deref), &q)
+            }) {
+                // Read on the track's own timeline: one trace per reading of
+                // the converted t (C51).
+                conversions.insert(
+                    track.clone(),
+                    serde_json::to_value(converted).unwrap_or(Value::Null),
+                );
+                let readings: Vec<(Option<String>, TimeContext<'_>, Bounds)> = readings
+                    .into_iter()
+                    .filter_map(|(piece, reading)| reading.ok().map(|(time, q)| (piece, time, q)))
+                    .collect();
+                if readings.is_empty() {
+                    let mut lines: Vec<Value> = on_line
+                        .iter()
+                        .map(|item| {
+                            json!({
+                                "key": key_of(item),
+                                "source": ref_of(item, self.subject_source),
+                                "timeline": self.timeline_of(item, true),
+                                "outcome": "not_converted",
+                            })
+                        })
+                        .collect();
+                    lines.extend(extra);
+                    Traced {
+                        lines,
+                        sources: Vec::new(),
+                        warnings: Vec::new(),
+                    }
+                } else {
+                    let slot: Vec<SlotItem> =
+                        on_line.iter().map(|item| SlotItem::new(item, "")).collect();
+                    let refs: Vec<&SlotItem> = slot.iter().collect();
+                    let several = readings.len() > 1;
+                    let mut joined = Traced {
+                        lines: Vec::new(),
+                        sources: Vec::new(),
+                        warnings: Vec::new(),
+                    };
+                    for (piece, time, q) in readings {
+                        let closed = time.close_track(
+                            &refs,
+                            &self.entity.type_name,
+                            self.entity.span.to.as_ref(),
+                        );
+                        let part = self.trace_slot_on(&closed, Vec::new(), true, &time, &q);
+                        joined.lines.extend(part.lines.into_iter().map(|mut line| {
+                            if several {
+                                line["reading"] = json!(piece);
+                            }
+                            line
+                        }));
+                        joined.sources.extend(part.sources);
+                        joined.warnings.extend(part.warnings);
+                    }
+                    joined.lines.extend(extra);
+                    joined
                 }
             } else {
                 let slot: Vec<SlotItem> =
@@ -682,6 +806,10 @@ impl Explainer<'_, '_> {
                     .map(|(value, holds, source)| json!({"track": track, "value": value, "holds": holds, "source": source})),
             );
         }
+        let mut trace = json!({"tracks": trace_tracks});
+        if !conversions.is_empty() {
+            trace["conversions"] = Value::Object(conversions);
+        }
         let suggestions: Vec<Value> = suggestions
             .iter()
             .filter(|suggestion| suggestion["path"] == "placements")
@@ -693,7 +821,33 @@ impl Explainer<'_, '_> {
             "claims": claims,
             "suggestions": suggestions,
             "warnings": warnings,
-            "trace": {"tracks": trace_tracks},
+            "trace": trace,
         })
+    }
+}
+
+/// Readings of an existence answer (C51), by their status.
+fn combine_existence(answers: Vec<Existence>) -> Existence {
+    if answers.len() == 1 {
+        return answers.into_iter().next().expect("one answer");
+    }
+    let ones: Option<Vec<Comparison>> = answers
+        .iter()
+        .map(|answer| match answer {
+            Existence::One(answer) => Some(answer.clone()),
+            Existence::ByBranch(_) => None,
+        })
+        .collect();
+    match ones {
+        Some(ones) => Existence::One(combine_status(ones)),
+        // Equal statuses collapse to the first answer, as the reference
+        // compares only `status`.
+        None if answers
+            .iter()
+            .all(|answer| matches!(answer, Existence::ByBranch(_))) =>
+        {
+            answers.into_iter().next().expect("answers")
+        }
+        None => Existence::One(Comparison::Possibly),
     }
 }

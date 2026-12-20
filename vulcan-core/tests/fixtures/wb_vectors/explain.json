@@ -16,6 +16,24 @@
       "world": "[[Traumland]]"
     }
   },
+  "correlations": [
+    {
+      "a": "welt",
+      "b": "traum",
+      "tags": [
+        "audience/players"
+      ],
+      "pieces": [
+        {
+          "key": "wt",
+          "on": "a",
+          "mapping": "affine",
+          "rate": 1,
+          "offset": -900
+        }
+      ]
+    }
+  ],
   "default_timeline": "welt",
   "calendars": {},
   "merge": {
@@ -293,9 +311,80 @@
           "x": 5,
           "y": 5,
           "track": "traum",
+          "to": {
+            "kind": "exact",
+            "t": 50
+          },
           "key": "w2"
+        },
+        {
+          "frame": "[[Traumkarte]]",
+          "x": 50,
+          "y": 50,
+          "track": "traum",
+          "from": {
+            "kind": "exact",
+            "t": 50
+          },
+          "key": "w3"
         }
       ]
+    },
+    "Grenzgänger": {
+      "$note": "Grenzgänger",
+      "type": "npc",
+      "canon": "table",
+      "world": "[[Welt]]",
+      "tags": [
+        "audience/players"
+      ],
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 0
+        },
+        "to": {
+          "kind": "exact",
+          "t": 2000
+        }
+      },
+      "placements": [
+        {
+          "frame": "[[Karte]]",
+          "x": 1,
+          "y": 1,
+          "to": {
+            "kind": "exact",
+            "t": 950
+          },
+          "key": "m1"
+        },
+        {
+          "frame": "[[Traumkarte]]",
+          "x": 2,
+          "y": 2,
+          "from": {
+            "kind": "exact",
+            "t": 50
+          },
+          "key": "m2"
+        }
+      ]
+    },
+    "Traumwesen": {
+      "$note": "Traumwesen",
+      "type": "npc",
+      "canon": "table",
+      "timeline": "[[traum]]",
+      "tags": [
+        "audience/players"
+      ],
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 100
+        }
+      }
     },
     "Gründung Veyras": {
       "$note": "Gründung Veyras",
@@ -1328,13 +1417,13 @@
       }
     },
     {
-      "name": "explain where is Träumerin at {kind:exact,t:500} for players",
+      "name": "explain where is Träumerin at {kind:exact,t:920} for players",
       "op": "explain",
       "query": {
         "op": "position",
         "at": {
           "kind": "exact",
-          "t": 500
+          "t": 920
         }
       },
       "subject": "Träumerin",
@@ -1355,14 +1444,27 @@
             "approximate": false
           },
           "traum": {
-            "status": "unsupported",
-            "what": "timeline conversion"
+            "status": "value",
+            "value": {
+              "frame": "Traumkarte",
+              "x": 5,
+              "y": 5,
+              "within": []
+            },
+            "approximate": false
           }
         },
         "sources": [
           {
             "note": "Träumerin",
             "key": "w1",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          },
+          {
+            "note": "Träumerin",
+            "key": "w2",
             "canon": "table",
             "layer": "subject",
             "stance": "truth"
@@ -1406,9 +1508,364 @@
                   "timeline": "traum",
                   "step": 2
                 },
-                "outcome": "other_timeline"
+                "holds": "yes",
+                "closed": "stated",
+                "outcome": "chosen"
+              },
+              {
+                "key": "w3",
+                "source": {
+                  "note": "Träumerin",
+                  "key": "w3",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "traum",
+                  "step": 2
+                },
+                "holds": "no",
+                "closed": "existence_end",
+                "outcome": "not_valid"
               }
             ]
+          },
+          "conversions": {
+            "traum": {
+              "status": "value",
+              "value": {
+                "lo": 20,
+                "hi": 21,
+                "core": 20
+              },
+              "approximate": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "explain where is Träumerin at {kind:exact,t:960} for players",
+      "op": "explain",
+      "query": {
+        "op": "position",
+        "at": {
+          "kind": "exact",
+          "t": 960
+        }
+      },
+      "subject": "Träumerin",
+      "sls": [],
+      "view": {
+        "audience": "players"
+      },
+      "expect": {
+        "answer": {
+          "main": {
+            "status": "value",
+            "value": {
+              "frame": "Karte",
+              "x": 10,
+              "y": 10,
+              "within": []
+            },
+            "approximate": false
+          },
+          "traum": {
+            "status": "value",
+            "value": {
+              "frame": "Traumkarte",
+              "x": 50,
+              "y": 50,
+              "within": []
+            },
+            "approximate": false
+          }
+        },
+        "sources": [
+          {
+            "note": "Träumerin",
+            "key": "w1",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          },
+          {
+            "note": "Träumerin",
+            "key": "w3",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          }
+        ],
+        "claims": [],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "tracks": {
+            "main": [
+              {
+                "key": "w1",
+                "source": {
+                  "note": "Träumerin",
+                  "key": "w1",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 2
+                },
+                "holds": "yes",
+                "closed": "undated",
+                "outcome": "chosen"
+              }
+            ],
+            "traum": [
+              {
+                "key": "w2",
+                "source": {
+                  "note": "Träumerin",
+                  "key": "w2",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "traum",
+                  "step": 2
+                },
+                "holds": "no",
+                "closed": "stated",
+                "outcome": "not_valid"
+              },
+              {
+                "key": "w3",
+                "source": {
+                  "note": "Träumerin",
+                  "key": "w3",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "traum",
+                  "step": 2
+                },
+                "holds": "yes",
+                "closed": "existence_end",
+                "outcome": "chosen"
+              }
+            ]
+          },
+          "conversions": {
+            "traum": {
+              "status": "value",
+              "value": {
+                "lo": 60,
+                "hi": 61,
+                "core": 60
+              },
+              "approximate": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "explain where is Grenzgänger at {kind:exact,t:900} for players",
+      "op": "explain",
+      "query": {
+        "op": "position",
+        "at": {
+          "kind": "exact",
+          "t": 900
+        }
+      },
+      "subject": "Grenzgänger",
+      "sls": [],
+      "view": {
+        "audience": "players"
+      },
+      "expect": {
+        "answer": {
+          "main": {
+            "status": "unsupported",
+            "what": "mixed timelines in a track"
+          }
+        },
+        "sources": [],
+        "claims": [],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "tracks": {
+            "main": [
+              {
+                "key": "m1",
+                "source": {
+                  "note": "Grenzgänger",
+                  "key": "m1",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "welt",
+                  "step": 2
+                },
+                "outcome": "mixed_timelines"
+              },
+              {
+                "key": "m2",
+                "source": {
+                  "note": "Grenzgänger",
+                  "key": "m2",
+                  "canon": "table",
+                  "layer": "subject",
+                  "stance": "truth"
+                },
+                "timeline": {
+                  "timeline": "traum",
+                  "step": 2
+                },
+                "outcome": "mixed_timelines"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "explain does Traumwesen exist at {kind:exact,t:950} for players",
+      "op": "explain",
+      "query": {
+        "op": "exists",
+        "at": {
+          "kind": "exact",
+          "t": 950
+        }
+      },
+      "subject": "Traumwesen",
+      "sls": [],
+      "view": {
+        "audience": "players"
+      },
+      "expect": {
+        "answer": {
+          "status": "no"
+        },
+        "sources": [
+          {
+            "note": "Traumwesen",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          }
+        ],
+        "claims": [],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "timeline": {
+            "timeline": "traum",
+            "step": 3
+          },
+          "from": {
+            "value": {
+              "kind": "exact",
+              "t": 100
+            },
+            "source": {
+              "note": "Traumwesen",
+              "canon": "table",
+              "layer": "subject"
+            }
+          },
+          "to": null
+        }
+      }
+    },
+    {
+      "name": "explain does Traumwesen exist at {kind:exact,t:1050} for players",
+      "op": "explain",
+      "query": {
+        "op": "exists",
+        "at": {
+          "kind": "exact",
+          "t": 1050
+        }
+      },
+      "subject": "Traumwesen",
+      "sls": [],
+      "view": {
+        "audience": "players"
+      },
+      "expect": {
+        "answer": {
+          "status": "yes"
+        },
+        "sources": [
+          {
+            "note": "Traumwesen",
+            "canon": "table",
+            "layer": "subject",
+            "stance": "truth"
+          }
+        ],
+        "claims": [],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "timeline": {
+            "timeline": "traum",
+            "step": 3
+          },
+          "from": {
+            "value": {
+              "kind": "exact",
+              "t": 100
+            },
+            "source": {
+              "note": "Traumwesen",
+              "canon": "table",
+              "layer": "subject"
+            }
+          },
+          "to": null
+        }
+      }
+    },
+    {
+      "name": "explain where is Traumwesen at {kind:exact,t:950} for players",
+      "op": "explain",
+      "query": {
+        "op": "position",
+        "at": {
+          "kind": "exact",
+          "t": 950
+        }
+      },
+      "subject": "Traumwesen",
+      "sls": [],
+      "view": {
+        "audience": "players"
+      },
+      "expect": {
+        "answer": {
+          "main": {
+            "status": "not_existing"
+          }
+        },
+        "sources": [],
+        "claims": [],
+        "suggestions": [],
+        "warnings": [],
+        "trace": {
+          "tracks": {
+            "main": []
           }
         }
       }

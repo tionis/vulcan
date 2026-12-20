@@ -139,6 +139,26 @@ struct Contexts {
 }
 
 impl Contexts {
+    /// The timelines of the file without correlations, for every audience.
+    fn world(&self) -> TimeWorld<'_> {
+        self.world_with(&[], None)
+    }
+
+    fn world_with<'a>(
+        &'a self,
+        correlations: &'a [Correlation],
+        audience: Option<Audience>,
+    ) -> TimeWorld<'a> {
+        TimeWorld {
+            timelines: &self.timelines,
+            calendars: &self.calendars,
+            eras: &self.eras,
+            correlations,
+            entities: &self.entities,
+            audience,
+        }
+    }
+
     fn new(file: &Value) -> Self {
         Self {
             timelines: field(file, "timelines"),
@@ -193,7 +213,7 @@ fn time_vectors(name: &str) {
                 let position = PositionContext {
                     time: context,
                     frames: &frames,
-                    timelines: &contexts.timelines,
+                    world: contexts.world(),
                     default_timeline: None,
                 };
                 serde_json::to_value(position.position(
@@ -251,16 +271,11 @@ fn correlate_vectors() {
     let mut failures = Vec::new();
     for case in cases(&file) {
         // Cases with an audience use only the correlations it may read.
-        let world = TimeWorld {
-            timelines: &contexts.timelines,
-            calendars: &contexts.calendars,
-            eras: &contexts.eras,
-            correlations: &correlations,
-            entities: &contexts.entities,
-            audience: case
-                .get("audience")
+        let world = contexts.world_with(
+            &correlations,
+            case.get("audience")
                 .map(|audience| parse::<Audience>(audience, "audience")),
-        };
+        );
         let (from, to) = (
             case["from"].as_str().expect("from"),
             case["to"].as_str().expect("to"),
@@ -372,7 +387,7 @@ fn overlay_vectors() {
                     let position = PositionContext {
                         time: context,
                         frames: &frames,
-                        timelines: &contexts.timelines,
+                        world: contexts.world(),
                         default_timeline: None,
                     };
                     serde_json::to_value(position.position(subject_name, &at, None))
@@ -425,7 +440,7 @@ fn space_vectors() {
             place: PositionContext {
                 time: contexts.get(case["timeline"].as_str().expect("timeline")),
                 frames: &frames,
-                timelines: &contexts.timelines,
+                world: contexts.world(),
                 default_timeline: None,
             },
             frames: &raw_frames,
@@ -481,6 +496,7 @@ fn explain_vectors() {
     let source: Explain = serde_json::from_str(&text).expect("explain");
     let frames: BTreeMap<String, Frame> = field(&file, "frames");
     let contexts = Contexts::new(&file);
+    let correlations: Vec<Correlation> = field(&file, "correlations");
     let rules = OverlayRules {
         merge: &source.merge,
         temporal: &source.temporal,
@@ -499,7 +515,7 @@ fn explain_vectors() {
         let position = PositionContext {
             time: contexts.get("welt"),
             frames: &frames,
-            timelines: &contexts.timelines,
+            world: contexts.world_with(&correlations, None),
             default_timeline: source.default_timeline.as_deref(),
         };
         let actual = position.explain(&query, subject, &sls, &view, rules);

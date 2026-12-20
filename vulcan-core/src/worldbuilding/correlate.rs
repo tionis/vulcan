@@ -171,7 +171,7 @@ impl<T> Answer<T> {
 
     /// The readings of an answer: a value or unknown is one reading
     /// without a piece.
-    fn readings(self) -> Vec<(Option<String>, Answer<T>)> {
+    pub(crate) fn readings(self) -> Vec<(Option<String>, Answer<T>)> {
         match self {
             Self::Possibly { readings } => readings
                 .into_iter()
@@ -687,7 +687,7 @@ fn converted(bounds: &Bounds) -> Answer<Converted> {
 }
 
 /// A converted value as bounds for the next step.
-fn bounds_of(value: &Converted, approximate: bool) -> Bounds {
+pub(crate) fn bounds_of(value: &Converted, approximate: bool) -> Bounds {
     Bounds {
         lo: value.lo,
         hi: value.hi,

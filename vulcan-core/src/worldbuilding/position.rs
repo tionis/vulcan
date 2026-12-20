@@ -2,10 +2,11 @@
 //! track of its placements, on an entity already assembled and on one
 //! timeline.
 
+use super::correlate::{bounds_of, Answer, Converted, TimeWorld};
 use super::distance::{Frame, FrameKind};
 use super::time::{
     holds_bounds, reference_name, Bounds, Comparison, Entity, EraEdge, Line, Recur, Resolution,
-    TimeContext, TimeValue, Timeline, OPEN_END_TYPES,
+    TimeContext, TimeValue, OPEN_END_TYPES,
 };
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
@@ -235,8 +236,9 @@ fn missing() -> PlaceAnswer {
 pub struct PositionContext<'a> {
     pub time: TimeContext<'a>,
     pub frames: &'a Frames,
-    /// Every timeline, for the worlds they name (spec 5.2 step 4).
-    pub timelines: &'a BTreeMap<String, Timeline>,
+    /// Every timeline (for the worlds they name, spec 5.2 step 4) and the
+    /// correlations that convert between them (C51).
+    pub world: TimeWorld<'a>,
     /// The universe's `default_timeline` (spec 5.2 step 5).
     pub default_timeline: Option<&'a str>,
 }
@@ -251,7 +253,8 @@ pub struct ChosenTimeline {
 impl PositionContext<'_> {
     /// The timeline whose `world` is `world`.
     fn world_timeline(&self, world: &str) -> Option<String> {
-        self.timelines
+        self.world
+            .timelines
             .iter()
             .find(|(_, timeline)| timeline.world.as_deref().map(reference_name) == Some(world))
             .map(|(code, _)| code.clone())
@@ -297,8 +300,13 @@ impl PositionContext<'_> {
         }
     }
 
-    /// Whether a placement resolves on another timeline than the query's.
-    pub(crate) fn other_timeline(&self, item: &Placement, name: &str, entity: &Entity) -> bool {
+    /// The timeline a placement resolves on.
+    pub(crate) fn placement_timeline(
+        &self,
+        item: &Placement,
+        name: &str,
+        entity: &Entity,
+    ) -> Option<String> {
         self.item_timeline(
             item.timeline.as_deref(),
             item.frame.as_deref(),
@@ -306,8 +314,102 @@ impl PositionContext<'_> {
             entity,
         )
         .timeline
-        .as_deref()
-            != Some(self.time.code)
+    }
+
+    /// The timeline an entity's span resolves on: its `from`'s.
+    pub(crate) fn span_timeline(&self, name: &str, entity: &Entity) -> Option<String> {
+        self.item_timeline(entity.span.from_timeline.as_deref(), None, name, entity)
+            .timeline
+    }
+
+    /// The query `t` (resolved to `q` on the query's timeline) converted to
+    /// `timeline` (C51). Each reading of the conversion gives the context
+    /// of that timeline and the converted bounds, `Err(why)` when it has no
+    /// value; on the query's own timeline, the one reading is `q` itself.
+    pub(crate) fn on_timeline(
+        &self,
+        timeline: Option<&str>,
+        q: &Bounds,
+    ) -> (Option<Answer<Converted>>, Vec<TimelineReading<'_>>) {
+        let Some(timeline) = timeline.filter(|timeline| *timeline != self.time.code) else {
+            return (None, vec![(None, Ok((self.time, *q)))]);
+        };
+        let Some(context) = self.world.context(timeline) else {
+            let missing = Answer::Unknown {
+                why: "missing".to_string(),
+                via: None,
+            };
+            return (Some(missing), vec![(None, Err("missing".to_string()))]);
+        };
+        let converted = self.world.convert_bounds(q, self.time.code, timeline);
+        let readings = converted
+            .clone()
+            .readings()
+            .into_iter()
+            .map(|(piece, answer)| {
+                let reading = match answer {
+                    Answer::Value {
+                        value, approximate, ..
+                    } => Ok((context, bounds_of(&value, approximate))),
+                    Answer::Unknown { why, .. } => Err(why),
+                    Answer::Possibly { .. } => Err("missing".to_string()),
+                };
+                (piece, reading)
+            })
+            .collect();
+        (Some(converted), readings)
+    }
+}
+
+/// One reading of `t` on another timeline: its pieces and the timeline's
+/// context with the converted bounds, or why it has none.
+pub(crate) type TimelineReading<'c> = (Option<String>, Result<(TimeContext<'c>, Bounds), String>);
+
+/// Readings of an existence answer (C51): equal statuses collapse,
+/// unknown wins over possibly, anything else is possibly.
+pub(crate) fn combine_status(answers: Vec<Comparison>) -> Comparison {
+    let same = |left: &Comparison, right: &Comparison| {
+        std::mem::discriminant(left) == std::mem::discriminant(right)
+    };
+    let first = answers.first().cloned().unwrap_or(Comparison::Possibly);
+    if answers.iter().all(|answer| same(answer, &first)) {
+        return first;
+    }
+    if answers
+        .iter()
+        .all(|answer| matches!(answer, Comparison::Unknown(_) | Comparison::Possibly))
+    {
+        if let Some(unknown) = answers
+            .into_iter()
+            .find(|answer| matches!(answer, Comparison::Unknown(_)))
+        {
+            return unknown;
+        }
+    }
+    Comparison::Possibly
+}
+
+/// Readings of a place answer (C51): equal ones collapse, otherwise
+/// possibly with every value reading, for reason `correlation`.
+fn combine_places(answers: Vec<PlaceAnswer>) -> PlaceAnswer {
+    if answers.len() == 1 || answers.windows(2).all(|pair| pair[0] == pair[1]) {
+        return answers.into_iter().next().unwrap_or(PlaceAnswer::Unplaced);
+    }
+    let mut readings = Vec::new();
+    for answer in answers {
+        match answer {
+            PlaceAnswer::Value { value, .. } => readings.push(Reading {
+                value,
+                reason: "correlation".to_string(),
+            }),
+            PlaceAnswer::Possibly(inner) => readings.extend(inner),
+            _ => {}
+        }
+    }
+    if readings.is_empty() {
+        missing()
+    } else {
+        PlaceAnswer::Possibly(readings)
     }
 }
 
@@ -510,7 +612,19 @@ impl Walk<'_, '_> {
             tracks.push(MAIN);
         }
         let (from, to) = self.time().span_on_line(&self.entity.span, code, false);
-        if self.time().holds(from, to, self.t) == Comparison::No {
+        // Existence is read on the span's timeline (C51).
+        let span_timeline = self.context.span_timeline(self.name, self.entity);
+        let (_, readings) = self.context.on_timeline(span_timeline.as_deref(), &self.q);
+        let existence = combine_status(
+            readings
+                .into_iter()
+                .map(|(_, reading)| match reading {
+                    Ok((time, q)) => time.holds_given(from, to, &q),
+                    Err(why) => Comparison::Unknown(why),
+                })
+                .collect(),
+        );
+        if existence == Comparison::No {
             return Position(
                 tracks
                     .into_iter()
@@ -527,27 +641,41 @@ impl Walk<'_, '_> {
                         .copied()
                         .filter(|item| item.track() == track)
                         .collect();
-                    // Items on another timeline need a correlation chain,
-                    // which is left out for now (C20, C47).
-                    if in_track
-                        .iter()
-                        .any(|item| self.context.other_timeline(item, self.name, self.entity))
-                    {
+                    // A track is read on its items' timeline, with t
+                    // converted there (C51).
+                    let mut timelines: Vec<Option<String>> = Vec::new();
+                    for item in &in_track {
+                        let timeline =
+                            self.context
+                                .placement_timeline(item, self.name, self.entity);
+                        if !timelines.contains(&timeline) {
+                            timelines.push(timeline);
+                        }
+                    }
+                    if timelines.len() > 1 {
                         return (
                             track.to_string(),
-                            PlaceAnswer::Unsupported("timeline conversion".to_string()),
+                            PlaceAnswer::Unsupported("mixed timelines in a track".to_string()),
                         );
                     }
-                    let closed = self.time().close_track(
-                        &in_track,
-                        &self.entity.type_name,
-                        self.entity.span.to.as_ref(),
-                    );
-                    (
-                        track.to_string(),
-                        self.track_answer(&closed, code)
-                            .unwrap_or(PlaceAnswer::Unplaced),
-                    )
+                    let timeline = timelines.into_iter().next().flatten();
+                    let (_, readings) = self.context.on_timeline(timeline.as_deref(), &self.q);
+                    let answers = readings
+                        .into_iter()
+                        .map(|(_, reading)| match reading {
+                            Ok((time, q)) => {
+                                let closed = time.close_track(
+                                    &in_track,
+                                    &self.entity.type_name,
+                                    self.entity.span.to.as_ref(),
+                                );
+                                self.track_answer(&closed, code, &time, &q)
+                                    .unwrap_or(PlaceAnswer::Unplaced)
+                            }
+                            Err(why) => PlaceAnswer::Unknown(why),
+                        })
+                        .collect();
+                    (track.to_string(), combine_places(answers))
                 })
                 .collect(),
         )
@@ -558,8 +686,10 @@ impl Walk<'_, '_> {
         &self,
         closed: &[Closed<'_, Placement>],
         code: Option<&str>,
+        time: &TimeContext<'_>,
+        q: &Bounds,
     ) -> Option<PlaceAnswer> {
-        let candidates = self.time().select(closed, &self.q);
+        let candidates = time.select(closed, q);
         if candidates.is_empty() {
             return None;
         }
