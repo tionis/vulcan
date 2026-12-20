@@ -669,6 +669,90 @@ fn role_holders_see_threads_to_their_role_and_operators_read_every_thread() {
 }
 
 #[test]
+fn open_reading_gives_every_grant_the_operator_read_view() {
+    let mut config = config();
+    config
+        .humans
+        .insert("ana".to_string(), HubHumanConfig::default());
+    for open in [false, true] {
+        let mut config = config.clone();
+        config.open_reading = open;
+        let fixture = fixture(config);
+        let hub = &fixture.hub;
+        let claude = writer("01CLAUDE", "claude.ai");
+        let sprite = writer("01SPRITE", "sprite");
+        let reader = agent(
+            "01READER",
+            "reader",
+            &HubPermissionConfig::Access(HubAccess::Read),
+        );
+        let ana = HubCaller::human("ana");
+        hub.note_grant_name("01SPRITE", "sprite", now()).unwrap();
+        hub.note_grant_name("01CLAUDE", "claude.ai", now()).unwrap();
+        let eric = HubCaller::human("eric");
+        let direct = hub
+            .post(&eric, &post("grant:claude.ai", "Only for you."), now())
+            .unwrap();
+        let thread = direct.thread.id.clone();
+        let between = hub
+            .post(&claude, &post("grant:sprite", "Between us."), now())
+            .unwrap();
+
+        for other in [&sprite, &reader] {
+            let listed = hub
+                .threads(other, None, ThreadStateFilter::All, None, 10, now())
+                .unwrap();
+            assert_eq!(
+                listed.threads.iter().any(|item| item.id == thread),
+                open,
+                "open_reading = {open}"
+            );
+            let page = hub.thread(other, &thread, None, 10, now());
+            if open {
+                let page = page.unwrap();
+                assert!(page.read_only);
+                assert_eq!(page.posts.len(), 1);
+                assert!(
+                    hub.thread_tail(other, &thread, 10, now())
+                        .unwrap()
+                        .read_only
+                );
+                // Reading it marks nothing.
+                assert_eq!(
+                    hub.mark_thread_read(other, &thread, None, now())
+                        .unwrap()
+                        .position,
+                    0
+                );
+            } else {
+                assert!(page.is_err());
+            }
+        }
+        // Posting stays with the participants, and says why.
+        let refused = hub
+            .post(&sprite, &reply(&thread, "Me too."), now())
+            .unwrap_err();
+        if open {
+            assert!(
+                matches!(refused, HubError::PermissionDenied(ref message) if message.contains("read-only")),
+                "{refused:?}"
+            );
+        } else {
+            assert!(matches!(refused, HubError::Argument { .. }), "{refused:?}");
+        }
+        // The thread is in no other grant's inbox.
+        assert_eq!(hub.unread(&reader, now()).unwrap(), 0);
+        // A participant's own view is unchanged.
+        let own = hub
+            .thread(&sprite, &between.thread.id, None, 10, now())
+            .unwrap();
+        assert!(!own.read_only);
+        // People who are no operators keep their view.
+        assert!(hub.thread(&ana, &thread, None, 10, now()).is_err());
+    }
+}
+
+#[test]
 fn a_bounded_operator_keeps_the_topic_threads_he_takes_part_in() {
     let mut config = config();
     config.roles.insert(

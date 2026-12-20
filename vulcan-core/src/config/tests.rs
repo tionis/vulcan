@@ -3529,6 +3529,7 @@ fn hub_config_layers_and_keeps_its_store_device_local() {
         r#"
 [hub]
 enabled = true
+open_reading = true
 
 [hub.topics.coordination]
 description = "Cross-project coordination between agents."
@@ -3569,6 +3570,8 @@ token_env = "SECRET"
     let loaded = load_vault_config(&VaultPaths::new(vault_root));
     let hub = &loaded.config.hub;
     assert!(hub.enabled);
+    assert!(hub.open_reading);
+    assert!(!HubConfig::default().open_reading);
     assert_eq!(hub.topics.len(), 2);
     assert_eq!(hub.roles["owner"].holders, vec!["human:eric".to_string()]);
     assert_eq!(

@@ -247,6 +247,9 @@ Top-level vault configuration not covered by a more specific section.
 - `hub.limits.urgent_per_hour` — type: `integer`; target: `shared|local|device`; default: `2`
   Edit `hub.limits.urgent_per_hour` in `.vulcan/config.toml` or `.vulcan/config.local.toml`.
   Example: `vulcan config set hub.limits.urgent_per_hour <value>`
+- `hub.open_reading` — type: `boolean`; target: `shared|local|device`; default: `false`
+  Let every grant read every direct thread, read-only, as operators do (posting, answering, subscribing and the inbox stay as they were). For a hub whose agents are all the operator's own; leave it off where other people's agents connect.
+  Example: `vulcan config set hub.open_reading <value>`
 - `hub.reminders.catch_up_window` — type: `string`; target: `shared|local|device`; default: `24h`
   Missed reminders for agents older than this are not posted.
   Example: `vulcan config set hub.reminders.catch_up_window <value>`

@@ -2539,28 +2539,35 @@ impl Hub {
         (format!("(({topics}) OR {participant})"), values)
     }
 
+    /// Whether the caller reads every direct thread: an operator, or any
+    /// grant on a hub with `open_reading`.
+    pub(crate) fn reads_every_thread(&self, caller: &HubCaller) -> bool {
+        self.is_operator_caller(caller) || (self.config.open_reading && caller.human.is_none())
+    }
+
     /// `(condition on t, values)`: threads the caller may list and read.
-    /// Besides the threads it may see, an operator reads every direct
-    /// thread (and every thread of a topic its profile reads), but only
-    /// reads them: posting, answering, subscribing and the inbox follow
+    /// Besides the threads it may see, an operator (and, with
+    /// `open_reading`, every grant) reads every direct thread (and every
+    /// thread of a topic its profile reads), but only reads them: posting,
+    /// answering, subscribing and the inbox follow
     /// [`Self::visibility_filter`].
     fn readable_filter(&self, caller: &HubCaller) -> (String, Vec<SqlValue>) {
         let (visible, values) = self.visibility_filter(caller);
-        if self.is_operator_caller(caller) {
+        if self.reads_every_thread(caller) {
             return (format!("({visible} OR t.topic IS NULL)"), values);
         }
         (visible, values)
     }
 
     /// Whether the caller reads thread `thread_id` only through the
-    /// operator view.
+    /// operator view (or open reading).
     pub(crate) fn read_only(
         &self,
         connection: &Connection,
         caller: &HubCaller,
         thread_id: &str,
     ) -> Result<bool, HubError> {
-        if !self.is_operator_caller(caller) {
+        if !self.reads_every_thread(caller) {
             return Ok(false);
         }
         let (visible, mut values) = self.visibility_filter(caller);
@@ -2709,7 +2716,19 @@ impl Hub {
         thread_id: &str,
     ) -> Result<IndexedThread, HubError> {
         let filter = self.visibility_filter(caller);
-        Self::thread_in(connection, filter, thread_id)
+        Self::thread_in(connection, filter, thread_id).map_err(|error| {
+            // A thread the caller reads only through the operator view or
+            // open reading: say so instead of calling it missing.
+            if self.reads_every_thread(caller)
+                && Self::thread_in(connection, self.readable_filter(caller), thread_id).is_ok()
+            {
+                HubError::PermissionDenied(format!(
+                    "this connection reads thread `{thread_id}` read-only: it takes no part in it, so it may not post, answer or subscribe there; start a new thread to its participants instead"
+                ))
+            } else {
+                error
+            }
+        })
     }
 
     /// A thread the caller may read: [`Self::readable_filter`].
