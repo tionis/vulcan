@@ -637,6 +637,7 @@ Later, unspecified: a board on Work, forge link chips, promoting a report to a f
 - hub-attention §4.4: a reply answers no group item.
 - hub-attention §5.4: a person's 👍 or 👎 is a push wake (§8.1).
 - hub-attention §7.3: pages and the badge rule.
+- hub-attention §10 item 2: the dispatcher keeps no daily summary post (§3).
 
 ### 12.2 Format and migration
 
