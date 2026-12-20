@@ -106,6 +106,7 @@ pub mod mcp_task_ext;
 pub mod mcp_tasks;
 pub mod mcp_tool_exec;
 pub mod mcp_web;
+pub mod mcp_worldbuilding;
 pub mod mdbase;
 pub mod mdbase_conformance;
 pub mod metabind;

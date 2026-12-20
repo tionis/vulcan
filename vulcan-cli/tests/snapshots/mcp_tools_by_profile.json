@@ -11,6 +11,7 @@
       "graph_communities",
       "link_suggestions",
       "link_suggestion_resolve",
+      "wb_check",
       "task_query",
       "task_create",
       "task_set",
@@ -41,6 +42,7 @@
       "graph_communities",
       "link_suggestions",
       "link_suggestion_resolve",
+      "wb_check",
       "task_query",
       "task_create",
       "task_set",
@@ -91,6 +93,7 @@
       "daily",
       "graph_communities",
       "link_suggestions",
+      "wb_check",
       "task_query",
       "note_info",
       "config_get",
@@ -109,6 +112,7 @@
       "daily",
       "graph_communities",
       "link_suggestions",
+      "wb_check",
       "task_query",
       "note_info",
       "web_search",
@@ -788,6 +792,128 @@
       },
       "name": "link_suggestion_resolve",
       "title": "Accept Or Reject A Link Suggestion"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Run the worldbuilding rule layer over a typed-Markdown collection that carries the worldbuilding pack: timelines, calendars, eras, places, relations and SL notes. Returns diagnostics by code, note and item path, paged, filterable by severity and code family.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "description": "Return only this diagnostic code, or a family such as `time` for every `time.*` code.",
+            "type": "string"
+          },
+          "cursor": {
+            "description": "Opaque `page.next_cursor` from the previous page; omit for the first page.",
+            "type": "string"
+          },
+          "limit": {
+            "description": "Diagnostics per page (default 100, at most 500).",
+            "type": "integer"
+          },
+          "path": {
+            "description": "Collection-relative note to check alone; omit to check every readable note.",
+            "type": "string"
+          },
+          "severity": {
+            "description": "Return only diagnostics of this severity.",
+            "enum": [
+              "error",
+              "warning"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "wb_check",
+      "outputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "diagnostics": {
+            "description": "One page of the diagnostics that match `severity` and `code`.",
+            "items": {
+              "properties": {
+                "at": {
+                  "type": "string"
+                },
+                "code": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "related_paths": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "severity": {
+                  "enum": [
+                    "error",
+                    "warning"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "severity",
+                "path",
+                "message"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "errors": {
+            "description": "Errors among all diagnostics, before filtering.",
+            "type": "integer"
+          },
+          "notes": {
+            "description": "Model notes checked.",
+            "type": "integer"
+          },
+          "pack": {
+            "description": "The worldbuilding pack version.",
+            "type": "string"
+          },
+          "page": {
+            "type": "object"
+          },
+          "valid": {
+            "description": "No diagnostic of severity `error`.",
+            "type": "boolean"
+          },
+          "warnings": {
+            "description": "Warnings among all diagnostics, before filtering.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "valid",
+          "pack",
+          "notes",
+          "errors",
+          "warnings",
+          "diagnostics",
+          "page"
+        ],
+        "type": "object"
+      },
+      "title": "Check Worldbuilding Notes"
     },
     {
       "annotations": {
@@ -2745,6 +2871,7 @@
       "graph_communities",
       "link_suggestions",
       "link_suggestion_resolve",
+      "wb_check",
       "task_query",
       "task_create",
       "task_set",

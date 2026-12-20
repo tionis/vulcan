@@ -774,6 +774,21 @@ pub struct McpLinkSuggestionsArgs {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct McpWbCheckArgs {
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub severity: Option<String>,
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct McpLinkSuggestionResolveArgs {
     pub id: String,
     pub action: String,

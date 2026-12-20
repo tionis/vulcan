@@ -1008,6 +1008,84 @@ pub fn link_suggestions_input_schema() -> Value {
     )
 }
 
+pub fn wb_check_input_schema() -> Value {
+    schema_object(
+        vec![
+            (
+                "path",
+                schema_string("Collection-relative note to check alone; omit to check every readable note."),
+            ),
+            (
+                "severity",
+                schema_string_enum("Return only diagnostics of this severity.", &["error", "warning"]),
+            ),
+            (
+                "code",
+                schema_string("Return only this diagnostic code, or a family such as `time` for every `time.*` code."),
+            ),
+            (
+                "limit",
+                schema_integer("Diagnostics per page (default 100, at most 500)."),
+            ),
+            (
+                "cursor",
+                schema_string("Opaque `page.next_cursor` from the previous page; omit for the first page."),
+            ),
+        ],
+        &[],
+    )
+}
+
+pub fn wb_check_output_schema() -> Value {
+    output_object(
+        vec![
+            (
+                "valid",
+                serde_json::json!({"type": "boolean", "description": "No diagnostic of severity `error`."}),
+            ),
+            ("pack", schema_string("The worldbuilding pack version.")),
+            ("notes", schema_integer("Model notes checked.")),
+            (
+                "errors",
+                schema_integer("Errors among all diagnostics, before filtering."),
+            ),
+            (
+                "warnings",
+                schema_integer("Warnings among all diagnostics, before filtering."),
+            ),
+            (
+                "diagnostics",
+                schema_array(
+                    serde_json::json!({
+                        "type": "object",
+                        "properties": {
+                            "code": {"type": "string"},
+                            "severity": {"type": "string", "enum": ["error", "warning"]},
+                            "path": {"type": "string"},
+                            "at": {"type": "string"},
+                            "label": {"type": "string"},
+                            "message": {"type": "string"},
+                            "related_paths": {"type": "array", "items": {"type": "string"}}
+                        },
+                        "required": ["code", "severity", "path", "message"]
+                    }),
+                    "One page of the diagnostics that match `severity` and `code`.",
+                ),
+            ),
+            ("page", serde_json::json!({"type": "object"})),
+        ],
+        &[
+            "valid",
+            "pack",
+            "notes",
+            "errors",
+            "warnings",
+            "diagnostics",
+            "page",
+        ],
+    )
+}
+
 pub fn link_suggestion_resolve_input_schema() -> Value {
     schema_object(
         vec![

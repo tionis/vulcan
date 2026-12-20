@@ -1,9 +1,10 @@
 ---
 name: mdbase-collections
 description: Inspect, query, and safely edit an mdbase typed-Markdown collection (a folder with mdbase.yaml), including saved views and effective schemas.
-version: 6
+version: 7
 tools:
   - help
+  - wb_check
 metadata:
   vulcan:
     managed: true
@@ -51,7 +52,9 @@ the collection keep their normal Vulcan behavior; use the other skills for them.
    functional relations, ties between SL notes), with codes
    such as `audience.linkRule` or `time.fromAfterTo` and `item` paths like
    `placements[1].within`. Exit code 2 means errors; drafts (`canon: idea`) only warn about
-   missing data.
+   missing data. Over MCP the same check is the `wb_check` tool: pass `path` for one note,
+   `severity: "error"` or a code family such as `code: "time"` to narrow the list, and follow
+   `page.next_cursor`; `errors` and `warnings` always count every diagnostic.
 
 ## Guardrails
 

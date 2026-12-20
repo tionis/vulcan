@@ -24,8 +24,9 @@ use crate::mcp_schemas::{
     sync_doctor_input_schema, sync_status_input_schema, task_complete_input_schema,
     task_create_input_schema, task_log_input_schema, task_query_input_schema,
     task_reminder_add_input_schema, task_reminder_remove_input_schema,
-    task_reschedule_input_schema, task_set_input_schema, web_fetch_input_schema,
-    web_fetch_output_schema, web_search_input_schema, web_search_output_schema,
+    task_reschedule_input_schema, task_set_input_schema, wb_check_input_schema,
+    wb_check_output_schema, web_fetch_input_schema, web_fetch_output_schema,
+    web_search_input_schema, web_search_output_schema,
 };
 use crate::mcp_schemas::{
     empty_input_schema, file_get_input_schema, file_put_input_schema, operation_get_input_schema,
@@ -74,6 +75,7 @@ pub enum McpToolId {
     GraphCommunities,
     LinkSuggestions,
     LinkSuggestionResolve,
+    WbCheck,
     SyncStatus,
     SyncDoctor,
     SyncConflicts,
@@ -268,6 +270,18 @@ pub const MCP_TOOL_CATALOG: &[McpToolCatalogEntry] = &[
         input_schema: link_suggestion_resolve_input_schema,
         output_schema: None,
         examples: &["link_suggestion_resolve {\"id\":\"…\",\"action\":\"accept\"}"],
+    },
+    McpToolCatalogEntry {
+        id: McpToolId::WbCheck,
+        name: "wb_check",
+        title: "Check Worldbuilding Notes",
+        description: "Run the worldbuilding rule layer over a typed-Markdown collection that carries the worldbuilding pack: timelines, calendars, eras, places, relations and SL notes. Returns diagnostics by code, note and item path, paged, filterable by severity and code family.",
+        visibility: McpVisibilityRequirement::Read,
+        destructive: false,
+        annotations: mcp_annotations(true, false, true, false),
+        input_schema: wb_check_input_schema,
+        output_schema: Some(wb_check_output_schema),
+        examples: &["wb_check {\"severity\":\"error\"}", "vulcan wb check pilot/Askia.md"],
     },
     McpToolCatalogEntry {
         id: McpToolId::TaskQuery,

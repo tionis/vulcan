@@ -13,12 +13,12 @@ use crate::mcp_protocol::{
     McpNoteOutlineArgs, McpNotePatchArgs, McpNoteSetArgs, McpQueryArgs, McpSearchArgs,
     McpSyncConflictsArgs, McpSyncDoctorArgs, McpSyncTargetArgs, McpTaskCompleteArgs,
     McpTaskCreateArgs, McpTaskLogArgs, McpTaskQueryArgs, McpTaskReminderAddArgs,
-    McpTaskReminderRemoveArgs, McpTaskRescheduleArgs, McpTaskSetArgs, McpWebFetchArgs,
-    McpWebSearchArgs,
+    McpTaskReminderRemoveArgs, McpTaskRescheduleArgs, McpTaskSetArgs, McpWbCheckArgs,
+    McpWebFetchArgs, McpWebSearchArgs,
 };
 use crate::{
     browse, mcp_changesets, mcp_config, mcp_custom, mcp_files, mcp_git, mcp_graph, mcp_notes,
-    mcp_read_tools, mcp_scan, mcp_sync, mcp_tasks, mcp_web,
+    mcp_read_tools, mcp_scan, mcp_sync, mcp_tasks, mcp_web, mcp_worldbuilding,
 };
 
 /// Session-local state and host-supplied registry policy needed by one tool call.
@@ -210,6 +210,13 @@ impl McpToolExecution<'_> {
                     self.report(
                         tool.name,
                         &mcp_graph::link_suggestion_resolve(self.paths, self.guard, &args)?,
+                    )
+                }
+                McpToolId::WbCheck => {
+                    let args: McpWbCheckArgs = parse(arguments)?;
+                    self.value(
+                        tool.name,
+                        mcp_worldbuilding::wb_check(self.paths, self.guard, &args)?,
                     )
                 }
                 McpToolId::TaskQuery => {

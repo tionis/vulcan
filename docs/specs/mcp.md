@@ -227,6 +227,7 @@ skill command tools is listed with the first 64 by name and a diagnostic.
 | `graph_communities` | read | ro, idem | Computes without persisting; persisting stays an index job |
 | `link_suggestions` | read | ro, idem | Ranked suggestions; paging |
 | `link_suggestion_resolve` | write | – | Accept or reject one suggestion (split out of `suggest_links`, which wrote behind a read-only annotation) |
+| `wb_check` | read | ro, idem | The worldbuilding rule layer over a collection with the worldbuilding pack; diagnostics filtered by `severity` and code family, paged; only readable notes are checked |
 | `status` | read | ro, idem | Vault, index and server state; the caller's effective permissions; replaces `capabilities` |
 | `index_scan` | index | – | Task-capable |
 | `web_search` | network | ro, open | |
@@ -258,7 +259,7 @@ skill command tools is listed with the first 64 by name and a diagnostic.
 Removed: `capabilities`, `daily_show`, `daily_list`, `task_list`, `sync_plan`, `suggest_links`,
 `config_show`, `changeset_switch`, `tool_packs` and its `tool_pack_*` aliases.
 
-44 built-in tools; 12 under a read-only profile.
+45 built-in tools; 13 under a read-only profile.
 
 ## 7. Results
 
