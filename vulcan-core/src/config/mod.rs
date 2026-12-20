@@ -2548,6 +2548,49 @@ pub struct PublicationRulesConfig {
     /// with a gap.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub links_within_selection: bool,
+    /// Queries (query DSL) selecting notes that may never be published,
+    /// such as `from notes where canon = "idea"`. Every selected note one of
+    /// them matches is refused, with the rule's reason. The query DSL has no
+    /// `or`, so give one query per alternative.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forbid_queries: Vec<PublicationForbidQuery>,
+}
+
+/// One `forbid_queries` rule: a query, or a query with the reason a refusal
+/// gives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PublicationForbidQuery {
+    Query(String),
+    WithReason(PublicationForbidQueryRule),
+}
+
+/// The table form of a `forbid_queries` rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicationForbidQueryRule {
+    pub query: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl PublicationForbidQuery {
+    #[must_use]
+    pub fn query(&self) -> &str {
+        match self {
+            Self::Query(query) | Self::WithReason(PublicationForbidQueryRule { query, .. }) => {
+                query
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Self::Query(_) => None,
+            Self::WithReason(rule) => rule.reason.as_deref(),
+        }
+    }
 }
 
 impl PublicationRulesConfig {

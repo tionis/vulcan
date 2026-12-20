@@ -517,3 +517,82 @@ function on_pre_publish(event) {
     assert!(stderr.contains("the tavern is closed"), "{stderr}");
     assert!(requests.lock().expect("requests").is_empty());
 }
+
+#[test]
+fn forbid_queries_refuse_matching_notes_with_their_reason() {
+    let temp = TempDir::new().expect("temp dir");
+    let vault = fixture(&temp);
+    let config_path = vault.join(".vulcan/config.toml");
+    let config = fs::read_to_string(&config_path).expect("fixture config");
+    fs::write(
+        &config_path,
+        config.replacen(
+            "forbid_comments = true\n",
+            "forbid_comments = true\nforbid_queries = [\n  { query = 'from notes where canon = \"idea\"', reason = \"ideas are not canon yet\" },\n  'from notes where type matches \"-sl$\"',\n]\n",
+            1,
+        ),
+    )
+    .expect("write config");
+    let (base_url, requests) = mock_outline();
+    append_config(&vault, &outline_profile(&base_url));
+    fs::write(
+        vault.join("World/Idea.md"),
+        "---\ntags: [audience/players]\ncanon: idea\n---\n# Idea\n",
+    )
+    .expect("idea note");
+    fs::write(
+        vault.join("World/Lead.md"),
+        "---\ntags: [audience/players]\ntype: npc-sl\n---\n# Lead\n",
+    )
+    .expect("storyline note");
+    fs::write(
+        vault.join("World/Canon.md"),
+        "---\ntags: [audience/players]\ncanon: true\ntype: npc\n---\n# Canon\n",
+    )
+    .expect("canon note");
+
+    let refused = vulcan(&vault)
+        .args(["publish", "outline", "players", "--dry-run"])
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&refused.get_output().stderr).to_string();
+    assert!(
+        stderr.contains(
+            "World/Idea.md: ideas are not canon yet (forbid_queries `from notes where canon = \"idea\"`)"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "World/Lead.md: matches forbid_queries `from notes where type matches \"-sl$\"`"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("World/Canon.md"), "{stderr}");
+    assert!(requests.lock().expect("requests").is_empty());
+
+    let skipped = vulcan(&vault)
+        .args([
+            "--output",
+            "json",
+            "publish",
+            "outline",
+            "players",
+            "--dry-run",
+            "--skip-violations",
+        ])
+        .assert()
+        .success();
+    let report: Value = serde_json::from_slice(&skipped.get_output().stdout).expect("json");
+    assert_eq!(
+        report["gate"]["skipped"],
+        serde_json::json!(["World/Idea.md", "World/Lead.md"])
+    );
+    let rules = report["gate"]["violations"]
+        .as_array()
+        .expect("violations")
+        .iter()
+        .map(|violation| violation["rule"].as_str().expect("rule"))
+        .collect::<Vec<_>>();
+    assert_eq!(rules, vec!["forbidden_query", "forbidden_query"]);
+}

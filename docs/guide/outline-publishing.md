@@ -381,6 +381,12 @@ forbid_callouts = ["gm", "sl", "secret"]           # callout types, case-insensi
 forbid_comments = true                             # Obsidian %%comments%%
 embeds_within_selection = true                     # no embeds of notes outside the publication
 links_within_selection = false                     # set to refuse notes whose links would be redacted
+# Notes these queries match are never published; a refusal gives the reason.
+# The query DSL has no `or`: give one query per alternative.
+forbid_queries = [
+  { query = 'from notes where canon = "idea"', reason = "ideas are not canon yet" },
+  'from notes where type matches "-sl$"',          # without a reason the refusal names the query
+]
 
 [publish.outline.profiles.players]
 base_url = "https://outline.example.com"
@@ -415,6 +421,8 @@ With any violation the run is refused, nothing is mutated, and every offending n
 For Outline targets the gate also refuses raw links to documents under the profile's `base_url` (`https://outline.example.com/doc/...`): link the note instead, so the link is resolved and redacted as the audience requires.
 
 `vulcan doctor` reports the same rules under `audience` for every profile that declares them: for a profile with `require_tags`, the notes carrying one of those tags (readable or not, so an explicit note that also carries an audience tag shows up); otherwise the notes it can read; plus the notes any publication bound to the profile selects. Untagged or GM notes are not judged by the players' rules. `doctor --fail-on-issues` fails while any audience issue remains.
+
+`forbid_queries` refuses notes by their properties rather than their tags: each query runs over the whole vault, and every selected note it matches is a `forbidden_query` violation whose message is the rule's `reason` (or the query itself). Such notes are refused, not silently dropped, so `--skip-violations` is what leaves them out of a run.
 
 Keep one audience per note. Vulcan does not strip GM sections out of player notes; write the GM half as its own note and let `forbid_callouts` and `forbid_comments` catch leftovers.
 

@@ -177,6 +177,11 @@ fn merge_rules(target: &mut PublicationRulesConfig, extra: PublicationRulesConfi
             target.forbid_callouts.push(callout);
         }
     }
+    for rule in extra.forbid_queries {
+        if !target.forbid_queries.contains(&rule) {
+            target.forbid_queries.push(rule);
+        }
+    }
     target.forbid_comments |= extra.forbid_comments;
     target.embeds_within_selection |= extra.embeds_within_selection;
     target.links_within_selection |= extra.links_within_selection;
@@ -300,6 +305,8 @@ pub enum PublicationRule {
     MissingRequiredTag,
     ForbiddenTag,
     ForbiddenCallout,
+    /// A `forbid_queries` rule matches the note.
+    ForbiddenQuery,
     Comment,
     EmbedOutsideSelection,
     LinkOutsideSelection,
@@ -370,6 +377,43 @@ pub struct GateContext<'a> {
     pub links: Option<&'a BTreeMap<String, Vec<&'a ExportLinkRecord>>>,
     /// A remote's base URL: raw links to its documents are refused.
     pub remote_base_url: Option<&'a str>,
+    /// The notes `forbid_queries` rules match, each with its refusals (see
+    /// [`forbidden_query_matches`]).
+    pub forbidden: Option<&'a BTreeMap<String, Vec<String>>>,
+}
+
+/// The notes each of `rules`' `forbid_queries` matches, mapped to the
+/// refusal message of every rule that matches them. Queries run over the
+/// whole vault, so what they match does not depend on the audience.
+///
+/// # Errors
+///
+/// When a query does not parse or cannot run.
+pub fn forbidden_query_matches(
+    paths: &VaultPaths,
+    rules: &PublicationRulesConfig,
+) -> Result<BTreeMap<String, Vec<String>>, AppError> {
+    let mut forbidden = BTreeMap::<String, Vec<String>>::new();
+    for rule in &rules.forbid_queries {
+        let report = crate::export::execute_export_query(paths, Some(rule.query()), None, None)
+            .map_err(|error| {
+                AppError::operation(format!(
+                    "publication rule forbid_queries `{}`: {error}",
+                    rule.query()
+                ))
+            })?;
+        let message = match rule.reason() {
+            Some(reason) => format!("{reason} (forbid_queries `{}`)", rule.query()),
+            None => format!("matches forbid_queries `{}`", rule.query()),
+        };
+        for note in report.notes {
+            forbidden
+                .entry(note.document_path)
+                .or_default()
+                .push(message.clone());
+        }
+    }
+    Ok(forbidden)
 }
 
 /// Check `notes` against the audience's read rules and `rules`. Used by the
@@ -439,6 +483,14 @@ pub fn check_publication_rules(
                         format!("line {line}: a `[!{callout}]` callout"),
                     );
                 }
+            }
+        }
+        if let Some(messages) = context
+            .forbidden
+            .and_then(|forbidden| forbidden.get(note.path))
+        {
+            for message in messages {
+                push(PublicationRule::ForbiddenQuery, message.clone());
             }
         }
         if rules.forbid_comments && !parsed.comment_regions.is_empty() {
@@ -604,6 +656,7 @@ pub fn gate_publication_selection(
         })
         .collect::<Vec<_>>();
     let config = vulcan_core::load_vault_config(paths).config;
+    let forbidden = forbidden_query_matches(paths, audience.rules())?;
     let mut violations = check_publication_rules(
         &gate_notes,
         &|path| audience.can_read(path),
@@ -612,6 +665,7 @@ pub fn gate_publication_selection(
             selected: Some(&selected),
             links: Some(&grouped),
             remote_base_url: options.remote_base_url,
+            forbidden: Some(&forbidden),
         },
         &config,
     );
@@ -730,6 +784,7 @@ pub fn audience_diagnostics(
             .iter()
             .map(|(path, content)| GateNote { path, content })
             .collect::<Vec<_>>();
+        let forbidden = forbidden_query_matches(paths, rules)?;
         let violations = check_publication_rules(
             &gate_notes,
             &|path| readable.contains(path),
@@ -738,6 +793,7 @@ pub fn audience_diagnostics(
                 selected: Some(&judged),
                 links: Some(&grouped),
                 remote_base_url: None,
+                forbidden: Some(&forbidden),
             },
             &config,
         );
@@ -891,6 +947,7 @@ mod tests {
             forbid_comments: true,
             embeds_within_selection: true,
             links_within_selection: false,
+            forbid_queries: Vec::new(),
         }
     }
 
@@ -994,6 +1051,7 @@ mod tests {
                 selected: Some(&selected),
                 links: Some(&grouped),
                 remote_base_url: None,
+                forbidden: None,
             },
             &config,
         );
