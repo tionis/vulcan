@@ -254,6 +254,32 @@ impl HubClient {
         }
     }
 
+    /// Threads matching `query`: by project and archive as well.
+    pub fn thread_rows(&self, query: &super::ThreadQuery) -> Result<ThreadList, HubError> {
+        match self {
+            Self::Local { hub, caller } => hub.thread_rows(caller, query, jiff::Timestamp::now()),
+            Self::Remote { hub, session } => hub.thread_rows(session.as_deref(), query),
+        }
+    }
+
+    /// Changes a thread's project, type, title, archive or pin
+    /// (`docs/specs/hub-rethink.md` §4.1).
+    pub fn set_thread_meta(
+        &self,
+        thread: &str,
+        fields: &super::ThreadMetaFields,
+        dry_run: bool,
+    ) -> Result<super::ThreadMetaOutcome, HubError> {
+        match self {
+            Self::Local { hub, caller } => {
+                hub.set_thread_meta(caller, thread, fields, dry_run, jiff::Timestamp::now())
+            }
+            Self::Remote { hub, session } => {
+                hub.set_thread_meta(session.as_deref(), thread, fields, dry_run)
+            }
+        }
+    }
+
     pub fn post(&self, request: &PostRequest) -> Result<PostOutcome, HubError> {
         match self {
             Self::Local { hub, caller } => hub.post(caller, request, jiff::Timestamp::now()),

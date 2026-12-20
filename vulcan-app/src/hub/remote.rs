@@ -260,6 +260,9 @@ impl RemoteHub {
         session: Option<&str>,
         request: &PostRequest,
     ) -> Result<PostOutcome, HubError> {
+        if request.project.is_some() || request.thread_type.is_some() {
+            self.require_meta()?;
+        }
         self.send(
             "POST",
             "post",
@@ -296,12 +299,84 @@ impl RemoteHub {
         }
     }
 
+    /// Refuses thread metadata a remote hub too old to know it would refuse
+    /// with an unhelpful unknown-field error.
+    fn require_meta(&self) -> Result<(), HubError> {
+        match self.capabilities()? {
+            Some(capabilities) if capabilities.meta => Ok(()),
+            _ => Err(HubError::Invalid(
+                "the remote hub does not take thread projects, types or changes yet (no `meta` capability); update Vulcan there"
+                    .to_string(),
+            )),
+        }
+    }
+
+    /// Changes a thread's project, type, title, archive or pin.
+    pub fn set_thread_meta(
+        &self,
+        session: Option<&str>,
+        thread: &str,
+        fields: &super::ThreadMetaFields,
+        dry_run: bool,
+    ) -> Result<super::ThreadMetaOutcome, HubError> {
+        self.require_meta()?;
+        self.send(
+            "POST",
+            &format!("threads/{}/meta", escape(thread)),
+            &[],
+            session,
+            Body::Json(json!({ "fields": fields, "dry_run": dry_run })),
+        )
+    }
+
+    /// Threads matching `query` (`GET threads`). The project and archive
+    /// filters need a remote with the `meta` capability.
+    pub fn thread_rows(
+        &self,
+        session: Option<&str>,
+        thread_query: &super::ThreadQuery,
+    ) -> Result<ThreadList, HubError> {
+        let state = match thread_query.state {
+            ThreadStateFilter::Open => "open",
+            ThreadStateFilter::Resolved => "resolved",
+            ThreadStateFilter::All => "all",
+        };
+        let mut query = vec![
+            ("limit", thread_query.limit.to_string()),
+            ("state", state.to_string()),
+        ];
+        if let Some(topic) = &thread_query.topic {
+            query.push(("topic", topic.clone()));
+        }
+        if let Some(before) = thread_query.before {
+            query.push(("before", before.to_string()));
+        }
+        let archived = match thread_query.archived {
+            super::ArchivedFilter::Exclude => None,
+            super::ArchivedFilter::Only => Some("only"),
+            super::ArchivedFilter::Include => Some("include"),
+        };
+        if thread_query.project.is_some() || archived.is_some() {
+            self.require_meta()?;
+        }
+        if let Some(project) = &thread_query.project {
+            query.push(("project", project.clone()));
+        }
+        if let Some(archived) = archived {
+            query.push(("archived", archived.to_string()));
+        }
+        self.get("threads", &query, session)
+    }
+
     /// Asks something of a person, role or grant.
     pub fn ask(
         &self,
         session: Option<&str>,
         request: &super::AskRequest,
     ) -> Result<super::AskOutcome, HubError> {
+        if request.project.is_some() || request.thread_type.is_some() {
+            self.require_meta()?;
+        }
         let body =
             serde_json::to_value(request).map_err(|error| HubError::Internal(error.to_string()))?;
         self.send("POST", "ask", &[], session, Body::Json(body))
@@ -616,6 +691,14 @@ fn post_body(request: &PostRequest, dry_run: bool) -> Value {
         "idempotency_key": request.idempotency_key,
         "not_before": request.not_before,
     });
+    // Sent only when set, so a hub without the `meta` capability never
+    // sees them.
+    if let Some(project) = &request.project {
+        body["project"] = json!(project);
+    }
+    if let Some(thread_type) = &request.thread_type {
+        body["thread_type"] = json!(thread_type);
+    }
     if dry_run {
         body["dry_run"] = json!(true);
     }
@@ -672,6 +755,32 @@ mod tests {
                 .url("inbox", &[], None)
                 .ends_with("inbox?vault=grimoire"));
         }
+    }
+
+    #[test]
+    fn thread_metadata_is_sent_only_when_set() {
+        let plain = post_body(
+            &PostRequest {
+                to: Some("topic:general".parse().unwrap()),
+                body: "Hi".to_string(),
+                ..PostRequest::default()
+            },
+            false,
+        );
+        assert!(plain.get("project").is_none() && plain.get("thread_type").is_none());
+        let typed = post_body(
+            &PostRequest {
+                to: Some("topic:general".parse().unwrap()),
+                body: "Hi".to_string(),
+                project: Some("infra".to_string()),
+                thread_type: Some("report".to_string()),
+                ..PostRequest::default()
+            },
+            true,
+        );
+        assert_eq!(typed["project"], "infra");
+        assert_eq!(typed["thread_type"], "report");
+        assert_eq!(typed["dry_run"], true);
     }
 
     #[test]

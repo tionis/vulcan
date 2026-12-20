@@ -53,6 +53,7 @@ pub use blobs::{BlobDescriptor, BlobStore, LocalBlobStore};
 pub use client::HubClient;
 pub use feed::{FeedEvent, FeedPage};
 pub use index::{HubIndex, IndexedPost, IndexedThread};
+pub use meta::{ThreadMetaFields, ThreadMetaOutcome};
 use reads::ThreadReads;
 pub use reads::{ThreadRead, MAX_THREAD_READS_PER_HOUR};
 pub use record::{format_time, ChoiceAnswer, Priority, Sender};

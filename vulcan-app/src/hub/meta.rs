@@ -341,7 +341,8 @@ impl Hub {
     /// Whether `caller` may triage: an operator, or a holder of a
     /// `[hub] triage_roles` role (a person by name, a grant by its current
     /// name, as for answers to a role).
-    pub(crate) fn is_triage(&self, caller: &HubCaller) -> bool {
+    #[must_use]
+    pub fn is_triage(&self, caller: &HubCaller) -> bool {
         if self.is_operator_caller(caller) {
             return true;
         }

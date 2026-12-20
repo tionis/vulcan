@@ -103,6 +103,7 @@ pub fn handle_hub_api(
             "grant": caller.grant_name,
             "session": caller.session,
             "operator": caller.human.as_deref().is_some_and(|human| is_operator(hub.config(), human)),
+            "triage": hub.is_triage(caller),
         })),
         ("GET", "topics") => Ok(json!(hub.topics(caller))),
         ("GET", "roles") => Ok(json!(hub.roles(caller))),
@@ -114,19 +115,21 @@ pub fn handle_hub_api(
                 now,
             )
             .map(|page| to_value(&page)),
-        ("GET", "threads") => match query.state() {
-            Ok(state) => hub
-                .threads(
-                    caller,
-                    query.get("topic"),
-                    state,
-                    query.number("before"),
-                    query.limit(),
-                    now,
-                )
+        ("GET", "threads") => match query.thread_query() {
+            Ok(thread_query) => hub
+                .thread_rows(caller, &thread_query, now)
                 .map(|list| to_value(&list)),
             Err(response) => return response,
         },
+        ("POST", meta) if meta.starts_with("threads/") && meta.ends_with("/meta") => {
+            let thread = &meta["threads/".len()..meta.len() - "/meta".len()];
+            match parse::<ThreadMetaBody>(request.body) {
+                Ok(body) => hub
+                    .set_thread_meta(caller, thread, &body.fields, body.dry_run, now)
+                    .map(|outcome| to_value(&outcome)),
+                Err(response) => return response,
+            }
+        }
         ("GET", "addresses") => Ok(json!(hub.addresses(caller))),
         ("GET", "inbox/threads") => hub
             .inbox_threads(
@@ -617,6 +620,28 @@ impl Query {
             )),
         }
     }
+
+    /// `GET threads`: `topic`, `state`, `before`, `limit`, `project`
+    /// (`none` for threads without one) and `archived` (`only`, `include`).
+    fn thread_query(&self) -> Result<super::ThreadQuery, HubApiResponse> {
+        let archived = match self.get("archived") {
+            None => super::ArchivedFilter::Exclude,
+            Some(text) => text
+                .parse()
+                .map_err(|error: HubError| HubApiResponse::from_hub(&error))?,
+        };
+        Ok(super::ThreadQuery {
+            topic: self.get("topic").map(str::to_string),
+            state: self.state()?,
+            before: self.number("before"),
+            limit: self.limit(),
+            project: self
+                .get("project")
+                .filter(|project| !project.is_empty())
+                .map(str::to_string),
+            archived,
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -654,6 +679,22 @@ struct PostBody {
     not_before: Option<String>,
     #[serde(default)]
     task: Option<String>,
+    /// A new thread's project.
+    #[serde(default)]
+    project: Option<String>,
+    /// A new thread's type.
+    #[serde(default)]
+    thread_type: Option<String>,
+}
+
+/// `POST threads/<id>/meta` (`docs/specs/hub-rethink.md` §4.1): the keys
+/// to change, `null` to clear one.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThreadMetaBody {
+    fields: super::ThreadMetaFields,
+    #[serde(default)]
+    dry_run: bool,
 }
 
 /// `POST answer`: a person's tap on one of a question's choices.
@@ -691,8 +732,8 @@ impl PostBody {
             ask: None,
             ask_answer: None,
             composed: false,
-            project: None,
-            thread_type: None,
+            project: self.project,
+            thread_type: self.thread_type,
             extra_participants: Vec::new(),
             idempotency_key: self.idempotency_key,
             not_before: self.not_before,
@@ -829,6 +870,100 @@ mod tests {
             r#"{"through":"x"}"#,
         );
         assert_eq!(malformed.status, 400);
+    }
+
+    #[test]
+    fn threads_get_a_project_and_type_and_change_through_the_api() {
+        let (_temporary, paths) = vault(
+            "[hub]\nenabled = true\n\n[hub.topics.general]\ndescription = \"All.\"\n\n\
+             [hub.humans.eric]\n\n[hub.roles]\noperator = [\"human:eric\"]\n\n\
+             [hub.projects]\nnames = [\"infra\", \"shop\"]\n",
+        );
+        assert_eq!(call(&paths, "GET", "me", "", "").body["triage"], true);
+        assert_eq!(
+            call(&paths, "GET", "capabilities", "", "").body["meta"],
+            true
+        );
+        let posted = call(
+            &paths,
+            "POST",
+            "post",
+            "",
+            r#"{"to":"topic:general","title":"Disk","body":"Full.","project":"INFRA","thread_type":"report"}"#,
+        );
+        assert_eq!(posted.status, 200, "{}", posted.body);
+        assert_eq!(posted.body["thread"]["project"], "infra");
+        assert_eq!(posted.body["thread"]["type"], "report");
+        let id = posted.body["thread"]["id"].as_str().unwrap().to_string();
+        let other = call(
+            &paths,
+            "POST",
+            "post",
+            "",
+            r#"{"to":"topic:general","title":"Cart","body":"Broken.","project":"nope"}"#,
+        );
+        assert_eq!(other.status, 200, "{}", other.body);
+        assert!(other.body["hints"][0]
+            .as_str()
+            .unwrap()
+            .contains("unknown project"));
+        let other_id = other.body["thread"]["id"].as_str().unwrap().to_string();
+
+        let listed = call(&paths, "GET", "threads", "project=infra", "");
+        assert_eq!(listed.body["threads"].as_array().unwrap().len(), 1);
+        assert_eq!(listed.body["threads"][0]["id"], id.as_str());
+        let none = call(&paths, "GET", "threads", "project=none", "");
+        assert_eq!(none.body["threads"][0]["id"], other_id.as_str());
+
+        // A dry run reports the change; the call makes it.
+        let path = format!("threads/{other_id}/meta");
+        let dry = call(
+            &paths,
+            "POST",
+            &path,
+            "",
+            r#"{"fields":{"archived":true,"title":"Cart broken"},"dry_run":true}"#,
+        );
+        assert_eq!(dry.status, 200, "{}", dry.body);
+        assert_eq!(dry.body["dry_run"], true);
+        assert_eq!(dry.body["changes"]["title"], "Cart broken");
+        assert_eq!(
+            call(&paths, "GET", "threads", "", "").body["threads"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        let done = call(
+            &paths,
+            "POST",
+            &path,
+            "",
+            r#"{"fields":{"archived":true,"project":"shop"}}"#,
+        );
+        assert_eq!(done.status, 200, "{}", done.body);
+        assert_eq!(done.body["thread"]["archived"], true);
+        let open = call(&paths, "GET", "threads", "", "");
+        assert_eq!(open.body["threads"].as_array().unwrap().len(), 1);
+        let archived = call(&paths, "GET", "threads", "archived=only", "");
+        assert_eq!(archived.body["threads"][0]["id"], other_id.as_str());
+        assert_eq!(archived.body["threads"][0]["project"], "shop");
+        assert_eq!(
+            call(&paths, "GET", "threads", "archived=sometimes", "").status,
+            400
+        );
+        // `null` clears; unknown keys and empty changes are refused.
+        let cleared = call(&paths, "POST", &path, "", r#"{"fields":{"project":null}}"#);
+        assert_eq!(cleared.status, 200, "{}", cleared.body);
+        assert_eq!(cleared.body["changes"]["project"], Value::Null);
+        assert_eq!(
+            call(&paths, "POST", &path, "", r#"{"fields":{"owner":"x"}}"#).status,
+            400
+        );
+        assert_eq!(
+            call(&paths, "POST", &path, "", r#"{"fields":{}}"#).status,
+            400
+        );
     }
 
     #[test]
