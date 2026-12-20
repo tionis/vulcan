@@ -104,8 +104,24 @@ pub(super) fn ask_card(
             .plain(" ")
             .italic(&neutralized(&single_line(session)));
     }
+    message.mark("bold", header);
+    // Who → whom, as on every card (`docs/specs/hub-rethink.md` §4.3).
+    if !ask.audience.is_empty() {
+        let kind = vulcan_app::hub::type_label(&ask.thread_type);
+        let starter = ask
+            .starter
+            .as_ref()
+            .map(|starter| starter.human.as_deref().unwrap_or(&starter.grant));
+        message
+            .plain("\n")
+            .plain(&neutralized(&single_line(&vulcan_app::hub::thread_header(
+                ask.thread_project.as_deref(),
+                &kind,
+                starter,
+                &ask.audience,
+            ))));
+    }
     message
-        .mark("bold", header)
         .plain("\nThread: ")
         .plain(&card_title(&ask.thread_title));
     if let Some(scope) = &ask.scope {
@@ -803,6 +819,25 @@ mod tests {
             .unwrap()
         };
         assert!(settled_line(&ask("Deny"), "eric").starts_with("⛔ Deny · you, via telegram"));
+        // The card says who → whom.
+        let mut shown = ask("Allow");
+        shown.thread_project = Some("vulcan".to_string());
+        shown.thread_type = "incident".to_string();
+        shown.audience = "eric".to_string();
+        shown.starter = Some(shown.asker.clone());
+        let event = FeedEvent {
+            position: 2,
+            kind: "ask.settled".to_string(),
+            data: serde_json::json!({ "body": "" }),
+        };
+        let card = ask_card("grimoire", &event, &shown, "", &AppLinks::default());
+        assert!(
+            card.message
+                .text
+                .contains("\nvulcan · Incident · agent@host → eric\nThread: "),
+            "{}",
+            card.message.text
+        );
         assert!(settled_line(&ask("Allow"), "eric").starts_with("✅ Allow"));
     }
 }

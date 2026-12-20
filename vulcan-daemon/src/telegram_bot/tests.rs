@@ -2492,7 +2492,11 @@ fn people_post_read_and_answer_the_hub_with_commands_buttons_and_prompts() {
     fake.message(OWNER, "private", "/inbox");
     let sent = fake.wait_for("sendMessage", 5);
     let inbox = sent[4]["text"].as_str().unwrap();
-    assert!(inbox.contains("1. Release (direct): 1 unread"), "{inbox}");
+    // Who → whom, never "direct"; the question makes it an `ask` thread.
+    assert!(
+        inbox.contains("1. Release (ask · sprite → @owner): 1 unread"),
+        "{inbox}"
+    );
     assert!(inbox.contains("❓ Merge it?"), "{inbox}");
     let labels: Vec<_> = sent[4]["reply_markup"]["inline_keyboard"]
         .as_array()

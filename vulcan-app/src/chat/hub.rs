@@ -172,11 +172,8 @@ pub fn inbox_reply(vault: &str, threads: &InboxThreads) -> ChatReply {
     let mut buttons = Vec::new();
     for (index, entry) in threads.threads.iter().enumerate() {
         let number = index + 1;
-        let place = entry
-            .thread
-            .topic
-            .as_deref()
-            .map_or_else(|| "direct".to_string(), |topic| format!("#{topic}"));
+        // Who → whom (`docs/specs/hub-rethink.md` §4.3), never "direct".
+        let place = label(&entry.thread.header(), 120);
         let _ = write!(
             text,
             "\n\n{number}. {} ({place}): {} unread, last from {}",
@@ -410,6 +407,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // one reply, every part of it
     fn inbox_replies_offer_answers_reads_and_mark_read() {
         let post = |id: &str, body: &str| PostView {
             id: id.to_string(),
@@ -451,6 +449,11 @@ mod tests {
             task: None,
             task_slug: None,
             read_only: false,
+            thread_type: "chat".to_string(),
+            shown_type: "ask".to_string(),
+            audience: "@owner".to_string(),
+            project: Some("vulcan".to_string()),
+            starter: Some(post("p1", "").sender),
             ..ThreadView::default()
         };
         let threads = InboxThreads {
@@ -471,7 +474,9 @@ mod tests {
         };
         let reply = inbox_reply("grimoire", &threads);
         assert!(
-            reply.text.contains("1. Release (direct): 1 unread"),
+            reply
+                .text
+                .contains("1. Release (vulcan · ask · gandalf (claude-code@x) → @owner): 1 unread"),
             "{}",
             reply.text
         );

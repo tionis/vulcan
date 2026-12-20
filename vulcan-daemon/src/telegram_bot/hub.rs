@@ -756,10 +756,10 @@ fn mute_sender(data: &serde_json::Value) -> String {
 
 /// Whether and how a feed event is delivered (`docs/specs/chat-interface.md`
 /// §7): `None` when muted, otherwise whether it goes without a notification.
-/// Only posts for the person (in a direct thread or one they posted in) and
-/// high or urgent posts notify; in quiet hours only urgent ones do. A mute
-/// never holds back an urgent post or a question asked of the person
-/// directly.
+/// Only posts for the person (`for_you`: in a thread addressed to them or a
+/// role they hold, or one they posted in) and high or urgent posts notify;
+/// in quiet hours only urgent ones do. A mute never holds back an urgent
+/// post or a question in a thread for the person.
 fn delivery(event: &FeedEvent, vault: &str, mutes: &[HubMute], quiet: bool) -> Option<bool> {
     if event.kind != "post.created" {
         return Some(true);
@@ -774,7 +774,8 @@ fn delivery(event: &FeedEvent, vault: &str, mutes: &[HubMute], quiet: bool) -> O
     if ask["answerable"].as_bool() == Some(true) && ask["state"] == "pending" {
         return Some(!urgent && (ask["type"] == "ack" || quiet));
     }
-    let direct_question = data["expects_reply"].as_bool() == Some(true) && data["topic"].is_null();
+    let for_you = data["for_you"].as_bool() == Some(true);
+    let direct_question = data["expects_reply"].as_bool() == Some(true) && for_you;
     let thread = data["thread"].as_str().unwrap_or_default();
     let sender = mute_sender(data);
     let held = mutes.iter().any(|mute| {
@@ -785,7 +786,7 @@ fn delivery(event: &FeedEvent, vault: &str, mutes: &[HubMute], quiet: bool) -> O
     if held && !urgent && !direct_question {
         return None;
     }
-    let notify = data["for_you"].as_bool() == Some(true) || matches!(priority, "high" | "urgent");
+    let notify = for_you || matches!(priority, "high" | "urgent");
     Some(!notify || (quiet && !urgent))
 }
 
@@ -964,12 +965,14 @@ pub(super) fn hub_card(vault: &str, event: &FeedEvent, lead: &str, links: &AppLi
         .flatten()
         .all(|title| single_line(title).chars().count() <= CARD_TITLE_CHARS);
     message.plain(&format!(" · {}", single_line(vault)));
-    if let Some(project) = task["project"].as_str().filter(|_| linked) {
-        message.plain(&format!(" · {}", single_line(project)));
+    message.mark("bold", header).plain("\n");
+    // Who → whom (`docs/specs/hub-rethink.md` §4.3): the shown project (a
+    // readable task's, else the thread's own), the type, the starter and
+    // the audience; never "direct".
+    if let Some(line) = who_to_whom(data) {
+        message.plain(&neutralized(&line)).plain("\n");
     }
     message
-        .mark("bold", header)
-        .plain("\n")
         .plain("Thread: ")
         .plain(&card_title(thread_title))
         .plain("\n");
@@ -1019,6 +1022,26 @@ pub(super) fn hub_card(vault: &str, event: &FeedEvent, lead: &str, links: &AppLi
         message,
         whole: !cut && title_whole,
     }
+}
+
+/// `project · Type · starter → audience` for a feed post's thread, or
+/// `None` for data without an audience (older hubs).
+fn who_to_whom(data: &serde_json::Value) -> Option<String> {
+    let audience = data["audience"]
+        .as_str()
+        .filter(|audience| !audience.is_empty())?;
+    let kind = data["thread_type"].as_str().unwrap_or("chat");
+    let kind = vulcan_app::hub::type_label(kind);
+    let starter = &data["starter"];
+    let starter = starter["human"]
+        .as_str()
+        .or_else(|| starter["grant"].as_str());
+    Some(single_line(&vulcan_app::hub::thread_header(
+        data["thread_project"].as_str(),
+        &kind,
+        starter,
+        audience,
+    )))
 }
 
 const CHOICE_HINT: &str = "❓ Tap a choice below, or reply to this message to answer.";
@@ -1210,7 +1233,7 @@ mod tests {
         }));
         let card = hub_card("grimoire", &linked, "", &AppLinks::default());
         let first = card.message.text.lines().next().unwrap().to_string();
-        assert!(first.ends_with(" · grimoire · Storage"), "{first}");
+        assert!(first.ends_with(" · grimoire"), "{first}");
         assert!(card
             .message
             .text
@@ -1230,6 +1253,76 @@ mod tests {
             .next()
             .unwrap()
             .ends_with(" · grimoire"));
+    }
+
+    #[test]
+    fn cards_say_who_to_whom_and_never_direct() {
+        let event = post(json!({
+            "id": "p6", "thread": "t6", "body": "Disk full", "sender": {"grant": "hub-sprite"},
+            "thread_title": "Build host", "thread_project": "infra", "thread_type": "report",
+            "audience": "#coordination", "starter": {"display": "hub-sprite", "grant": "hub-sprite"},
+        }));
+        let card = hub_card("grimoire", &event, "", &AppLinks::default());
+        let second = card.message.text.lines().nth(1).unwrap().to_string();
+        // Neutralized, as every agent-written line is: no hashtag entity.
+        assert_eq!(
+            second,
+            "infra · Report · hub-sprite → #\u{200D}coordination"
+        );
+        let to_person = post(json!({
+            "id": "p7", "thread": "t7", "body": "A word?", "sender": {"grant": "a"},
+            "thread_title": "Hi", "thread_type": "chat", "audience": "eric",
+            "starter": {"display": "a", "grant": "a"},
+        }));
+        let card = hub_card("grimoire", &to_person, "", &AppLinks::default());
+        assert!(
+            card.message.text.contains("\nChat · a → eric\n"),
+            "{}",
+            card.message.text
+        );
+        assert!(!card.message.text.contains("direct"));
+    }
+
+    #[test]
+    fn a_question_notifies_when_its_thread_is_for_the_person() {
+        let event = |for_you: bool, topic: Option<&str>| {
+            post(json!({
+                "id": "p8", "thread": "t8", "body": "Ship?", "expects_reply": true,
+                "sender": {"grant": "a"}, "thread_title": "T", "topic": topic,
+                "for_you": for_you,
+            }))
+        };
+        let mute = HubMute {
+            vault: "grimoire".to_string(),
+            kind: "thread".to_string(),
+            value: "t8".to_string(),
+            label: "T".to_string(),
+            until_ms: i64::MAX,
+        };
+        // A question in a topic thread for the person (a role they hold)
+        // notifies, and a mute does not hold it.
+        assert_eq!(
+            delivery(&event(true, Some("coordination")), "grimoire", &[], false),
+            Some(false)
+        );
+        assert_eq!(
+            delivery(
+                &event(true, Some("coordination")),
+                "grimoire",
+                std::slice::from_ref(&mute),
+                false
+            ),
+            Some(false)
+        );
+        // One in a thread not for them arrives silently, and a mute holds it.
+        assert_eq!(
+            delivery(&event(false, None), "grimoire", &[], false),
+            Some(true)
+        );
+        assert_eq!(
+            delivery(&event(false, None), "grimoire", &[mute], false),
+            None
+        );
     }
 
     #[test]

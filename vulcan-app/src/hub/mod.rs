@@ -681,6 +681,15 @@ pub fn thread_header(
     parts.join(" · ")
 }
 
+/// A thread type as a label: `report` reads `Report`.
+#[must_use]
+pub fn type_label(thread_type: &str) -> String {
+    let mut chars = thread_type.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
 impl ThreadView {
     /// The thread's row header: `project · type · starter → audience`.
     #[must_use]
