@@ -819,6 +819,60 @@ fn a_pinned_thread_back_from_the_archive_into_a_full_project_loses_its_pin() {
 }
 
 #[test]
+fn skipped_keys_say_whether_they_were_refused() {
+    let fixture = fixture(meta_config());
+    let hub = &fixture.hub;
+    let alice = writer("01ALICE", "alice");
+    let thread = hub
+        .post(&alice, &post("topic:coordination", "Mine"), now())
+        .unwrap()
+        .thread
+        .id;
+    // The starter renames; pinning is not hers to do; the project it has
+    // already is no refusal.
+    hub.set_thread_meta(
+        &alice,
+        &thread,
+        &set(Some("infra"), None, None, None),
+        false,
+        now(),
+    )
+    .unwrap();
+    let outcome = hub
+        .set_thread_meta(
+            &alice,
+            &thread,
+            &set(Some("infra"), Some("Renamed"), None, Some(true)),
+            false,
+            now(),
+        )
+        .unwrap();
+    let flags: Vec<(&str, bool)> = outcome
+        .skipped
+        .iter()
+        .map(|skip| (skip.key.as_str(), skip.refused))
+        .collect();
+    assert_eq!(flags, [("project", false), ("pinned", true)]);
+    // `incident` is refused to an agent outside triage, whatever the wording.
+    let refused = hub
+        .set_thread_meta(
+            &alice,
+            &thread,
+            &ThreadMetaFields {
+                thread_type: Some(Some("incident".to_string())),
+                ..ThreadMetaFields::default()
+            },
+            false,
+            now(),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(refused, HubError::PermissionDenied(_)),
+        "{refused:?}"
+    );
+}
+
+#[test]
 fn a_grant_s_thread_changes_are_rate_limited_and_a_person_s_are_not() {
     let mut config = meta_config();
     config.limits.meta_per_hour = 2;

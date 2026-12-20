@@ -480,8 +480,8 @@ impl Hub {
         let mut kept = ThreadMetaFields::default();
         let mut skipped = Vec::new();
         let mut hints = Vec::new();
-        let mut skip = |key: &str, reason: String| {
-            let refused = reason.starts_with("only ") || reason.contains("pinned threads already");
+        // `refused`: not allowed (as opposed to changing nothing).
+        let mut skip = |key: &str, reason: String, refused: bool| {
             skipped.push(SkippedKey {
                 key: key.to_string(),
                 reason,
@@ -499,11 +499,11 @@ impl Hub {
         };
         if let Some(project) = &fields.project {
             if denied("project") {
-                skip("project", "only the thread's starter, those who posted in it, people and triage set its project".to_string());
+                skip("project", "only the thread's starter, those who posted in it, people and triage set its project".to_string(), true);
             } else {
                 match project.as_deref() {
                     None if thread.project.is_none() => {
-                        skip("project", "the thread has no project".to_string());
+                        skip("project", "the thread has no project".to_string(), false);
                     }
                     None => kept.project = Some(None),
                     Some(value) => {
@@ -514,11 +514,12 @@ impl Hub {
                                 super::sanitize_title(value),
                                 names.listing()
                             )),
-                            None => skip("project", "the project is empty".to_string()),
+                            None => skip("project", "the project is empty".to_string(), false),
                             Some(name) if thread.project.as_deref() == Some(name.as_str()) => {
                                 skip(
                                     "project",
                                     "the thread is in that project already".to_string(),
+                                    false,
                                 );
                             }
                             Some(name) => kept.project = Some(Some(name)),
@@ -529,18 +530,26 @@ impl Hub {
         }
         if let Some(thread_type) = &fields.thread_type {
             if denied("type") {
-                skip("type", "only the thread's starter, those who posted in it, people and triage set its type".to_string());
+                skip("type", "only the thread's starter, those who posted in it, people and triage set its type".to_string(), true);
             } else {
                 match thread_type.as_deref() {
                     None if thread.thread_type.is_none() => {
-                        skip("type", "the thread has no type (it is chat)".to_string());
+                        skip(
+                            "type",
+                            "the thread has no type (it is chat)".to_string(),
+                            false,
+                        );
                     }
                     None => kept.thread_type = Some(None),
                     Some(value) => match self.check_thread_type(caller, "fields", value) {
-                        Err(HubError::PermissionDenied(reason)) => skip("type", reason),
+                        Err(HubError::PermissionDenied(reason)) => skip("type", reason, true),
                         Err(error) => return Err(error),
                         Ok(name) if thread.thread_type.as_deref() == Some(name.as_str()) => {
-                            skip("type", "the thread has that type already".to_string());
+                            skip(
+                                "type",
+                                "the thread has that type already".to_string(),
+                                false,
+                            );
                         }
                         Ok(name) => kept.thread_type = Some(Some(name)),
                     },
@@ -552,6 +561,7 @@ impl Hub {
                 skip(
                     "title",
                     "only the thread's starter, people and triage rename it".to_string(),
+                    true,
                 );
             } else {
                 let wanted = match title.as_deref() {
@@ -561,7 +571,11 @@ impl Hub {
                     })?),
                 };
                 if wanted.as_deref() == Some(thread.title.as_str()) {
-                    skip("title", "the thread has that title already".to_string());
+                    skip(
+                        "title",
+                        "the thread has that title already".to_string(),
+                        false,
+                    );
                 } else {
                     kept.title = Some(title.as_deref().and(wanted));
                 }
@@ -572,6 +586,7 @@ impl Hub {
                 skip(
                     "archived",
                     "only people and triage archive threads".to_string(),
+                    true,
                 );
             } else if archived == thread.archived_by.is_some() {
                 skip(
@@ -582,6 +597,7 @@ impl Hub {
                         "the thread is not archived"
                     }
                     .to_string(),
+                    false,
                 );
             } else {
                 kept.archived = Some(archived);
@@ -589,7 +605,11 @@ impl Hub {
         }
         if let Some(pinned) = fields.pinned {
             if denied("pinned") {
-                skip("pinned", "only people and triage pin threads".to_string());
+                skip(
+                    "pinned",
+                    "only people and triage pin threads".to_string(),
+                    true,
+                );
             } else if pinned == thread.pinned {
                 skip(
                     "pinned",
@@ -599,6 +619,7 @@ impl Hub {
                         "the thread is not pinned"
                     }
                     .to_string(),
+                    false,
                 );
             } else {
                 kept.pinned = Some(pinned);
@@ -625,13 +646,13 @@ impl Hub {
             );
             if kept.pinned == Some(true) {
                 kept.pinned = None;
-                skip("pinned", reason);
+                skip("pinned", reason, true);
             } else if moved {
                 kept.project = None;
-                skip("project", reason);
+                skip("project", reason, true);
             } else {
                 kept.archived = None;
-                skip("archived", reason);
+                skip("archived", reason, true);
             }
         }
         if kept.is_empty()
