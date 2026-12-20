@@ -24,7 +24,7 @@ use super::{AskView, Hub, HubCaller, HubError, InboxItem, ThreadView, MAX_PAGE};
 /// it is shown as missing.
 pub const UNSYNCED_GRACE: jiff::SignedDuration = jiff::SignedDuration::from_hours(7 * 24);
 /// The longest project name a reference shows.
-pub const MAX_PROJECT_CHARS: usize = 24;
+pub const MAX_PROJECT_CHARS: usize = vulcan_core::config::PROJECT_NAME_MAX;
 
 /// What a reader may know of a task reference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

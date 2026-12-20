@@ -232,9 +232,15 @@ pub fn project_names(config: &HubConfig, vault: Option<&VaultPaths>) -> ProjectN
         ..ProjectNames::default()
     };
     let mut seen = BTreeSet::new();
+    let mut long = Vec::new();
+    // A name longer than a record holds is left out (the config check
+    // refuses it in `names`), so the writer never stores a name the fold
+    // would cut.
     let mut add = |name: &str, names: &mut Vec<String>| {
         let name = super::sanitize_title(name);
-        if !name.is_empty() && seen.insert(name.to_lowercase()) {
+        if name.chars().count() > MAX_PROJECT_CHARS {
+            long.push(name);
+        } else if !name.is_empty() && seen.insert(name.to_lowercase()) {
             names.push(name);
         }
     };
@@ -259,6 +265,11 @@ pub fn project_names(config: &HubConfig, vault: Option<&VaultPaths>) -> ProjectN
                 }
             }
         }
+    }
+    for name in long {
+        result.diagnostics.push(format!(
+            "hub.projects: `{name}` is longer than {MAX_PROJECT_CHARS} characters and is left out"
+        ));
     }
     result
 }
@@ -889,6 +900,24 @@ mod tests {
             Some("incident".to_string())
         );
         assert_eq!(clean_thread_type("main"), None);
+    }
+
+    #[test]
+    fn names_longer_than_a_record_holds_are_left_out_not_cut() {
+        let long = "a-project-name-of-25-char";
+        assert_eq!(long.chars().count(), 25);
+        let names = project_names(&config(&["infra", long], None, None), None);
+        assert_eq!(names.names, ["infra"]);
+        assert!(
+            names.diagnostics[0].contains(long),
+            "{:?}",
+            names.diagnostics
+        );
+        // So the writer stores no name the fold would cut: the cut form
+        // matches nothing either.
+        assert_eq!(names.resolve(long), None);
+        assert_eq!(names.resolve(&long[..24]), None);
+        assert_eq!(clean_project("infra"), Some("infra".to_string()));
     }
 
     #[test]

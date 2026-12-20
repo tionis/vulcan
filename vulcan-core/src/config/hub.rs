@@ -98,6 +98,9 @@ pub const DEFAULT_NO_ASK_TYPES: &[&str] = &["standup", "test"];
 pub const RESERVED_THREAD_TYPES: &[&str] = &["main", "ask", "task"];
 /// The longest thread type name.
 pub const THREAD_TYPE_MAX: usize = 24;
+/// The longest project name (characters): records hold no longer one, so
+/// a longer configured name is refused rather than cut.
+pub const PROJECT_NAME_MAX: usize = 24;
 
 /// `[hub.projects]`: project names, listed and/or read from a vault file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -560,6 +563,10 @@ impl HubConfig {
             if name.trim().is_empty() || name.contains(['\n', '\r']) {
                 problems.push(format!(
                     "hub.projects.names: `{name}` is not a project name"
+                ));
+            } else if name.trim().chars().count() > PROJECT_NAME_MAX {
+                problems.push(format!(
+                    "hub.projects.names: `{name}` is longer than {PROJECT_NAME_MAX} characters"
                 ));
             }
         }
@@ -1088,6 +1095,21 @@ mod tests {
         assert_eq!(
             config.problems(),
             ["hub.projects.table needs hub.projects.from"]
+        );
+        // A name a record could not hold whole is refused, not cut.
+        let config = HubConfig {
+            projects: HubProjectsConfig {
+                names: vec!["a".repeat(24), "b".repeat(25)],
+                ..HubProjectsConfig::default()
+            },
+            ..HubConfig::default()
+        };
+        assert_eq!(
+            config.problems(),
+            [format!(
+                "hub.projects.names: `{}` is longer than 24 characters",
+                "b".repeat(25)
+            )]
         );
     }
 

@@ -62,8 +62,8 @@ pub use hub::{
     HubLimitsConfig, HubNameScopeConfig, HubPermissionConfig, HubPermissionRules,
     HubProjectsConfig, HubRemindersConfig, HubRemoteConfig, HubRoleConfig, HubScopeKeyword,
     HubStoreBackend, HubStoreConfig, HubTopicConfig, HubWebhooksConfig, DEFAULT_HUB_KINDS,
-    DEFAULT_NO_ASK_TYPES, DEFAULT_THREAD_TYPES, HUB_NAME_MAX, RESERVED_THREAD_TYPES,
-    THREAD_TYPE_MAX,
+    DEFAULT_NO_ASK_TYPES, DEFAULT_THREAD_TYPES, HUB_NAME_MAX, PROJECT_NAME_MAX,
+    RESERVED_THREAD_TYPES, THREAD_TYPE_MAX,
 };
 mod partial;
 mod sites;
