@@ -343,10 +343,11 @@ A notice reads like this:
 > Fix: add the remote (`git remote add crucible <url>` in the wiki), or remove it from
 > `sync.mirrors` in `.vulcan/config.local.toml`.
 
-A notified problem still open after a day is reminded once a day ("…, still stuck (3 days)"). When
-it clears, one notice says so ("… syncing again (after 2 h 10 min)", event `sync_recovered`,
-severity `info`), sent only where the first notice arrived; a problem nobody was told about
-clears silently. Each cause clears on its own evidence: a mirror problem stays open while other
+A notified problem still open after a day is reminded once a day ("…, still stuck (3 days)"),
+and a sink that missed the earlier notices gets only the newest. When it clears, one notice says
+so ("… syncing again (after 2 h 10 min)", or for a mirror or another part that never stopped
+sync, "…, resolved (after 2 h)"; event `sync_recovered`, severity `info`), sent only where the
+first notice arrived; a problem nobody was told about clears silently. Each cause clears on its own evidence: a mirror problem stays open while other
 cycles succeed, until that mirror is current or removed from `sync.mirrors`. Cancelled and
 held-back cycles change nothing.
 
@@ -446,8 +447,9 @@ The default `json` format POSTs the versioned event to a generic webhook, with a
 and `body` (the same text desktop and ntfy alerts show) beside the codes, which can route to an
 email service or another notification system. Besides `event`, `wiki_id`, and the latest
 `job_id`, a sync notice carries `notice_id`, `class` (`needs-you` or `persisting`), `cause`,
-`machine`, `opened_unix_seconds`, `failing_cycles`, `duration_seconds`, and on a reminder
-(`sync_reminder`) its number in `reminder`. URLs must use HTTPS (or loopback HTTP), may not embed
+`machine`, `opened_unix_seconds`, `failing_cycles`, `duration_seconds`, on a reminder
+(`sync_reminder`) its number in `reminder`, and on a mirror notice `mirror_outcome` (`rejected`
+when the mirror has commits of its own). URLs must use HTTPS (or loopback HTTP), may not embed
 credentials/query/fragment data, and redirects are not followed. The affected wiki's permission
 profile must allow network access to the endpoint.
 

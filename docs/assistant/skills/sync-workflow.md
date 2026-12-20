@@ -467,8 +467,8 @@ it with the repository. Never hand-edit a pointer to name a directory outside th
   `immediate`, or `ignore` instead), and network notices within 30 seconds are combined into one
   whose `wikis` lists them. A notified problem still open is reminded daily (`sync_reminder`;
   `--reminders false` turns that off; a paused wiki is not reminded), and when it clears one
-  `sync_recovered` notice ("syncing again (after 2 h)") goes to the sinks that received the
-  first; a problem nobody was told about clears silently. Each cause clears on its own evidence,
+  `sync_recovered` notice ("syncing again (after 2 h)", or "…, resolved" for a mirror or a
+  shared identity) goes to the sinks that received the first; a problem nobody was told about clears silently. Each cause clears on its own evidence,
   so a mirror problem stays open while other jobs succeed. Problems survive restarts, so a restart
   neither repeats nor sends a notice. Notices read `<wiki> on <machine>: <what>` with what is
   wrong, that nothing is lost, whether it fixes itself, and the one fix; JSON events add
