@@ -260,6 +260,8 @@ const NOTICES_FILE: &str = "notices.json";
 const MAX_LEDGER_BYTES: u64 = 1024 * 1024;
 const MAX_RECORDS: usize = 512;
 const MAX_TARGETS_PER_RECORD: usize = 17;
+/// How many wikis one grouped notice may name as settled.
+const MAX_SETTLED_WIKIS: usize = 512;
 const RETRY_BASE_MS: u64 = 30_000;
 const RETRY_MAX_MS: u64 = 3_600_000;
 const DELIVERY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -1248,6 +1250,11 @@ struct DeliveryRecord {
     /// When the event was queued; absent in records older ledgers kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recorded_unix_ms: Option<u64>,
+    /// For a notice that speaks for several wikis, those whose problem a
+    /// later notice already settled; once it covers them all, the notice
+    /// is no longer owed to a sink that has not received it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    settled_wikis: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1323,69 +1330,31 @@ impl DeliveryLedger {
         Self::load(path)
     }
 
-    /// Records a sync notice. An opening or a reminder goes to every sink in
-    /// `sink_ids`. A fixed notice first retires, per sink, what its problems
-    /// still owe that sink (an opening, reminders), then goes only to the
-    /// sinks that received the opening, or to every sink when the opening
-    /// predates this ledger (seeded or recorded by an older daemon).
-    /// `Ok(false)` when no sink is left to receive it.
+    /// Records a sync notice. An opening goes to every sink in `sink_ids`.
+    /// A reminder goes there too, after retiring, on those sinks, what its
+    /// problems still owe them (the opening, older reminders). A fixed
+    /// notice first retires, per sink, what its problems still owe that
+    /// sink, then goes only to the sinks that received the opening, or to
+    /// every sink when the opening predates this ledger (seeded or
+    /// recorded by an older daemon). A notice that speaks for several
+    /// wikis is retired only once all of them are settled. `Ok(false)`
+    /// when no sink is left to receive it.
     fn record_notice(
         &mut self,
         notice: &PendingNotice,
         sink_ids: &[String],
     ) -> Result<bool, AlertDeliveryError> {
-        if notice.kind != NoticeKind::Fixed {
+        if notice.kind == NoticeKind::Opened {
             self.record(DeliveryEvent::Sync(notice.alert.clone()), sink_ids)?;
             return Ok(true);
         }
         let previous = self.state.clone();
-        let mut reached = BTreeSet::new();
-        let mut everywhere = false;
-        for member in &notice.members {
-            let prefix = format!("{}:", member.problem_id);
-            let opening = member.opening.as_deref();
-            let mut found = false;
-            for record in &mut self.state.records {
-                let key = record.event.key();
-                if !key.starts_with(&prefix) || key.ends_with(":fixed") {
-                    continue;
-                }
-                if Some(key.as_str()) == opening {
-                    found = true;
-                    reached.extend(
-                        record
-                            .targets
-                            .iter()
-                            .filter(|target| target.delivered)
-                            .map(|target| target.sink_id.clone()),
-                    );
-                }
-                record.targets.retain(|target| target.delivered);
-            }
-            let grouped = opening.is_some_and(|id| !id.starts_with(&prefix));
-            if grouped {
-                if let Some(record) = self
-                    .state
-                    .records
-                    .iter_mut()
-                    .find(|record| Some(record.event.key().as_str()) == opening)
-                {
-                    found = true;
-                    reached.extend(
-                        record
-                            .targets
-                            .iter()
-                            .filter(|target| target.delivered)
-                            .map(|target| target.sink_id.clone()),
-                    );
-                    record.targets.retain(|target| target.delivered);
-                }
-            }
-            if !found || opening.is_none_or(|id| id.ends_with(SEEDED_SUFFIX)) {
-                everywhere = true;
-            }
-        }
+        let (reached, everywhere) = self.settle_owed(notice, sink_ids);
         self.save_or_restore(previous)?;
+        if matches!(notice.kind, NoticeKind::Reminder(_)) {
+            self.record(DeliveryEvent::Sync(notice.alert.clone()), sink_ids)?;
+            return Ok(true);
+        }
         let targets = sink_ids
             .iter()
             .filter(|sink| everywhere || reached.contains(*sink))
@@ -1396,6 +1365,72 @@ impl DeliveryLedger {
         }
         self.record(DeliveryEvent::Sync(notice.alert.clone()), &targets)?;
         Ok(true)
+    }
+
+    /// Retires what the problems of a reminder or a fixed notice still owe
+    /// (on `sink_ids` for a reminder, everywhere for a fixed notice), and
+    /// returns the sinks that received their openings and whether one
+    /// opening is unknown here, so a fixed notice goes everywhere.
+    fn settle_owed(
+        &mut self,
+        notice: &PendingNotice,
+        sink_ids: &[String],
+    ) -> (BTreeSet<String>, bool) {
+        let fixed = notice.kind == NoticeKind::Fixed;
+        let settled = notice
+            .members
+            .iter()
+            .map(|member| member.wiki_id.clone())
+            .collect::<Vec<_>>();
+        let mut reached = BTreeSet::new();
+        let mut everywhere = false;
+        for member in &notice.members {
+            let prefix = format!("{}:", member.problem_id);
+            let opening = member.opening.as_deref();
+            let mut found = false;
+            for record in &mut self.state.records {
+                let key = record.event.key();
+                let own = key.starts_with(&prefix) && !key.ends_with(":fixed");
+                let is_opening = Some(key.as_str()) == opening;
+                if !own && !is_opening {
+                    continue;
+                }
+                if is_opening {
+                    found = true;
+                    reached.extend(
+                        record
+                            .targets
+                            .iter()
+                            .filter(|target| target.delivered)
+                            .map(|target| target.sink_id.clone()),
+                    );
+                }
+                let DeliveryEvent::Sync(alert) = &record.event else {
+                    continue;
+                };
+                let wikis = alert.wikis();
+                if wikis.len() > 1 {
+                    for wiki in &settled {
+                        if wikis.contains(&wiki.as_str()) && !record.settled_wikis.contains(wiki) {
+                            record.settled_wikis.push(wiki.clone());
+                        }
+                    }
+                    if !wikis
+                        .iter()
+                        .all(|wiki| record.settled_wikis.iter().any(|done| done == wiki))
+                    {
+                        continue;
+                    }
+                }
+                record.targets.retain(|target| {
+                    target.delivered || !(fixed || sink_ids.contains(&target.sink_id))
+                });
+            }
+            if !found || opening.is_none_or(|id| id.ends_with(SEEDED_SUFFIX)) {
+                everywhere = true;
+            }
+        }
+        (reached, everywhere)
     }
 
     /// Records the finished runs of `wiki_id` newer than its cursor for
@@ -1492,6 +1527,7 @@ impl DeliveryLedger {
             ));
         }
         self.state.records.push(DeliveryRecord {
+            settled_wikis: Vec::new(),
             event,
             recorded_unix_ms: unix_time_ms().ok(),
             targets: sink_ids
@@ -1648,7 +1684,14 @@ fn drop_invalid_records(state: &mut DeliveryLedgerState) -> usize {
 }
 
 fn valid_record(record: &DeliveryRecord) -> bool {
-    if record.targets.len() > MAX_TARGETS_PER_RECORD || !valid_targets(record) {
+    if record.targets.len() > MAX_TARGETS_PER_RECORD
+        || !valid_targets(record)
+        || record.settled_wikis.len() > MAX_SETTLED_WIKIS
+        || record
+            .settled_wikis
+            .iter()
+            .any(|wiki| WikiId::parse(wiki.clone()).is_err())
+    {
         return false;
     }
     let alert = match &record.event {
@@ -1970,11 +2013,13 @@ mod tests {
             }),
             targets: Vec::new(),
             recorded_unix_ms: None,
+            settled_wikis: Vec::new(),
         });
         state.records.push(DeliveryRecord {
             event: DeliveryEvent::Sync(alert("job-2")),
             targets: Vec::new(),
             recorded_unix_ms: None,
+            settled_wikis: Vec::new(),
         });
         fs::write(&path, serde_json::to_vec(&state).expect("serialize")).expect("forged ledger");
         // The forged record is dropped; the valid one beside it survives.
@@ -2219,6 +2264,99 @@ mod tests {
             "the webhook, down all along, hears neither"
         );
         assert!(ledger_of(&sender).protected.is_empty());
+    }
+
+    #[test]
+    fn a_reminder_replaces_what_a_sink_has_not_received_yet() {
+        let temporary = tempdir().expect("temporary directory");
+        let (sender, _receiver) = notices_sender(
+            &temporary.path().join(NOTICES_FILE),
+            &["desktop", "webhook:primary"],
+        );
+        let mut problems = tracker();
+        let job = failed_job("alpha", "job-1", SyncErrorCategory::Authentication, false);
+        let notices = problems.observe_job(&job, None, false, None, 0);
+        let opening = notices[0].id().to_string();
+        record_notices(&mut problems, notices, Some(&sender), 0);
+        ledger_of(&sender)
+            .mark_delivered(&opening, "desktop")
+            .expect("desktop got it");
+        let day = crate::problems::REMINDER_INTERVAL_MS;
+        let first = problems.due(day);
+        record_notices(&mut problems, first, Some(&sender), day);
+        let second = problems.due(2 * day);
+        let second_id = second[0].id().to_string();
+        record_notices(&mut problems, second, Some(&sender), 2 * day);
+        let mut pending = ledger_of(&sender)
+            .pending(u64::MAX)
+            .into_iter()
+            .map(|(key, sink, _)| (key, sink))
+            .collect::<Vec<_>>();
+        pending.sort();
+        // The webhook's opening and both sinks' first reminder are retired:
+        // only the newest reminder is owed where it was not received.
+        assert_eq!(
+            pending,
+            [
+                (second_id.clone(), "desktop".to_string()),
+                (second_id, "webhook:primary".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_grouped_opening_stays_owed_until_every_wiki_it_names_is_fixed() {
+        let temporary = tempdir().expect("temporary directory");
+        let (sender, _receiver) =
+            notices_sender(&temporary.path().join(NOTICES_FILE), &["webhook:primary"]);
+        let mut problems = ProblemTracker::in_memory(
+            crate::problems::NoticePolicy {
+                network_mode: crate::registry::NetworkNotificationMode::Immediate,
+                ..crate::problems::NoticePolicy::default()
+            },
+            "enterprise",
+        );
+        for wiki in ["alpha", "beta"] {
+            problems.observe_job(
+                &failed_job(wiki, "job-1", SyncErrorCategory::Network, true),
+                None,
+                false,
+                None,
+                0,
+            );
+        }
+        let window = crate::problems::NETWORK_GROUP_WINDOW_MS;
+        let opened = problems.due(window);
+        assert_eq!(opened.len(), 1);
+        let opening = opened[0].id().to_string();
+        record_notices(&mut problems, opened, Some(&sender), window);
+        let owed = |sender: &AlertDeliverySender| {
+            ledger_of(sender)
+                .pending(u64::MAX)
+                .into_iter()
+                .any(|(key, _, _)| key == opening)
+        };
+        problems.observe_job(
+            &succeeded_job("alpha", "job-2"),
+            None,
+            false,
+            None,
+            2 * window,
+        );
+        let alpha_fixed = problems.due(4 * window);
+        assert_eq!(alpha_fixed.len(), 1);
+        record_notices(&mut problems, alpha_fixed, Some(&sender), 4 * window);
+        assert!(owed(&sender), "beta is still broken");
+        problems.observe_job(
+            &succeeded_job("beta", "job-3"),
+            None,
+            false,
+            None,
+            5 * window,
+        );
+        let beta_fixed = problems.due(7 * window);
+        record_notices(&mut problems, beta_fixed, Some(&sender), 7 * window);
+        assert!(!owed(&sender), "both are fixed");
     }
 
     #[test]
@@ -2816,6 +2954,7 @@ mod tests {
             }),
             targets: Vec::new(),
             recorded_unix_ms: None,
+            settled_wikis: Vec::new(),
         });
         fs::write(&path, serde_json::to_vec(&state).expect("serialize")).expect("forged");
         let loaded = DeliveryLedger::load(path).expect("the ledger loads without it");

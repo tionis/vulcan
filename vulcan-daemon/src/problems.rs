@@ -731,11 +731,30 @@ impl ProblemTracker {
 
     /// The reminders due: a notified problem still open is reminded every
     /// [`REMINDER_INTERVAL_MS`] from its last notice, unless reminders are
-    /// off or its wiki is paused by request.
+    /// off or its wiki is paused by request. The problems one notice opened
+    /// (one network outage of several wikis) are reminded in one.
     fn reminders(&self, now_ms: u64) -> Vec<PendingNotice> {
         if !self.policy.reminders {
             return Vec::new();
         }
+        let mut by_opening: BTreeMap<String, Vec<PendingNotice>> = BTreeMap::new();
+        for notice in self.single_reminders(now_ms) {
+            let opening = notice.members[0].opening.clone().unwrap_or_default();
+            by_opening.entry(opening).or_default().push(notice);
+        }
+        by_opening
+            .into_values()
+            .map(|notices| {
+                if notices.len() == 1 {
+                    notices.into_iter().next().expect("one")
+                } else {
+                    PendingNotice::combine(notices)
+                }
+            })
+            .collect()
+    }
+
+    fn single_reminders(&self, now_ms: u64) -> Vec<PendingNotice> {
         self.problems
             .iter()
             .filter(|problem| !self.paused.contains(&problem.wiki_id))
@@ -1037,10 +1056,12 @@ impl ProblemTracker {
                 problem_id: problem.id.clone(),
                 wiki_id: problem.wiki_id.clone(),
                 cause: problem.cause.clone(),
-                opening: if fixed {
-                    problem.notified.clone()
-                } else {
+                // What the notice follows up on: the opening it fixes or
+                // reminds of.
+                opening: if kind == NoticeKind::Opened {
                     None
+                } else {
+                    problem.notified.clone()
                 },
             }],
         }
@@ -2609,5 +2630,26 @@ mod tests {
         let third =
             ProblemTracker::load(temporary.path(), NoticePolicy::default(), "m", &[], None, 0);
         assert!(third.protected_ids().is_empty());
+    }
+
+    #[test]
+    fn the_wikis_one_outage_notice_opened_are_reminded_in_one() {
+        let mut tracker = fresh();
+        for (offset, wiki) in ["games", "comics"].iter().enumerate() {
+            tracker.observe_job(&network(wiki, "1"), None, false, None, offset as u64 * 1000);
+        }
+        assert!(tracker.due(15 * MIN + 2_000).is_empty());
+        let opened = tracker.due(15 * MIN + 2_000 + NETWORK_GROUP_WINDOW_MS);
+        assert_eq!(opened.len(), 1);
+        tracker.commit(&opened[0], 20 * MIN);
+        let reminders = tracker.due(20 * MIN + REMINDER_INTERVAL_MS);
+        assert_eq!(reminders.len(), 1, "{reminders:?}");
+        assert_eq!(reminders[0].members.len(), 2);
+        assert_eq!(reminders[0].alert.wikis, ["comics", "games"]);
+        tracker.commit(&reminders[0], 20 * MIN + REMINDER_INTERVAL_MS);
+        assert!(tracker
+            .problems()
+            .iter()
+            .all(|problem| problem.reminders == 1));
     }
 }
