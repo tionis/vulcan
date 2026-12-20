@@ -389,6 +389,9 @@ pub struct ProblemTracker {
     problems: Vec<Problem>,
     /// Resolved problems whose fixed notice the ledger has not taken.
     fixed: Vec<Problem>,
+    /// What `problems.json` was last written or read as, so an unchanged
+    /// state is not written again.
+    persisted: Option<Vec<u8>>,
     /// Foreign bridges of each wiki's device backup in this daemon run.
     foreign_bridges: BTreeMap<String, u32>,
     /// Network notices waiting for [`NETWORK_GROUP_WINDOW_MS`], and since
@@ -410,6 +413,7 @@ impl ProblemTracker {
             machine: machine.into(),
             problems: Vec::new(),
             fixed: Vec::new(),
+            persisted: None,
             foreign_bridges: BTreeMap::new(),
             batch: Vec::new(),
             batch_since: None,
@@ -443,6 +447,7 @@ impl ProblemTracker {
             Ok(Some(file)) => {
                 tracker.problems = file.problems;
                 tracker.fixed = file.fixed;
+                tracker.persisted = tracker.serialized().ok();
             }
             Ok(None) => tracker.seed(retained, now_ms),
             Err(error) => {
@@ -1089,22 +1094,37 @@ impl ProblemTracker {
         }
     }
 
-    fn persist(&self) {
-        let Some(path) = &self.path else {
-            return;
-        };
-        let file = ProblemsFile {
+    fn serialized(&self) -> serde_json::Result<Vec<u8>> {
+        serde_json::to_vec_pretty(&ProblemsFile {
             version: PROBLEMS_VERSION,
             problems: self.problems.clone(),
             fixed: self.fixed.clone(),
+        })
+    }
+
+    /// Writes `problems.json`, unless it already holds what would be
+    /// written.
+    fn persist(&mut self) {
+        let Some(path) = self.path.clone() else {
+            return;
         };
-        let result = serde_json::to_vec_pretty(&file)
+        let result = self
+            .serialized()
             .map_err(std::io::Error::other)
             .and_then(|bytes| {
+                if self.persisted.as_ref() == Some(&bytes) {
+                    return Ok(());
+                }
                 if let Some(parent) = path.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
-                vulcan_core::durable::replace(path, &bytes, vulcan_core::durable::Durability::Full)
+                vulcan_core::durable::replace(
+                    &path,
+                    &bytes,
+                    vulcan_core::durable::Durability::Full,
+                )?;
+                self.persisted = Some(bytes);
+                Ok(())
             });
         if let Err(error) = result {
             eprintln!(
@@ -2763,5 +2783,27 @@ mod tests {
             .problems()
             .iter()
             .any(|problem| problem.cause == "mirror-config:crucible"));
+    }
+
+    #[test]
+    fn an_unchanged_state_is_not_written_again() {
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let path = temporary.path().join("daemon").join(PROBLEMS_FILE);
+        let mut tracker =
+            ProblemTracker::load(temporary.path(), NoticePolicy::default(), "m", &[], None, 0);
+        assert!(path.is_file(), "the first load writes the file");
+        std::fs::remove_file(&path).expect("remove");
+        tracker.observe_job(&succeeded("1"), None, false, None, MIN);
+        tracker.due(2 * MIN);
+        assert!(!path.exists(), "nothing changed, nothing written");
+        tracker.observe_job(&busy("2"), None, false, None, 3 * MIN);
+        assert!(path.is_file());
+        // A state read from the file counts as written.
+        drop(tracker);
+        let mut reloaded =
+            ProblemTracker::load(temporary.path(), NoticePolicy::default(), "m", &[], None, 0);
+        std::fs::remove_file(&path).expect("remove");
+        reloaded.due(4 * MIN);
+        assert!(!path.exists());
     }
 }
