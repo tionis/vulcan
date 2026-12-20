@@ -596,6 +596,8 @@ mod tests {
             "SharedCommits",
             "FastForwardOnly",
             "/home/",
+            "job-1",
+            "01J00000000000000000000000",
         ] {
             assert!(!text.contains(code), "`{code}` in {text}");
         }
@@ -637,6 +639,28 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("`vulcan sync failures <wiki>`"), "{text}");
+    }
+
+    #[test]
+    fn narrowing_for_a_reader_keeps_every_fix_line() {
+        let mut grouped = notice("network", true, None);
+        grouped.wikis = vec!["comics".to_string(), "games".to_string()];
+        grouped.wiki_id = "comics".to_string();
+        let narrowed = grouped.narrowed(&["games"]).expect("one wiki left");
+        let body = body(&narrowed).expect("body");
+        assert_eq!(
+            body.lines().last(),
+            Some("Check the network or the forge; details: `vulcan sync failures games`.")
+        );
+        let single = notice("branch-paused", false, None);
+        assert_eq!(
+            body_of(&single.narrowed(&["grimoire"]).expect("kept")),
+            body_of(&single)
+        );
+    }
+
+    fn body_of(alert: &SyncAlert) -> String {
+        body(alert).expect("body")
     }
 
     #[test]
