@@ -4122,6 +4122,11 @@ fn load_vault_config_uncached(paths: &VaultPaths) -> ConfigLoadResult {
         paths.config_file(),
         &mut loaded.diagnostics,
     );
+    clamp_hub_limits(
+        &mut loaded.config.hub,
+        paths.config_file(),
+        &mut loaded.diagnostics,
+    );
 
     loaded
 }
@@ -4458,7 +4463,24 @@ pub fn load_vault_config_with_overrides(
         paths.config_file(),
         &mut loaded.diagnostics,
     );
+    clamp_hub_limits(
+        &mut loaded.config.hub,
+        paths.config_file(),
+        &mut loaded.diagnostics,
+    );
     loaded
+}
+
+/// Brings `[hub.limits]` within bounds after every layer applied, with a
+/// diagnostic per value changed: one overshoot must not stop the hub.
+fn clamp_hub_limits(hub: &mut HubConfig, path: &Path, diagnostics: &mut Vec<ConfigDiagnostic>) {
+    for message in hub.limits.clamp() {
+        diagnostics.push(ConfigDiagnostic {
+            kind: ConfigDiagnosticKind::Message,
+            path: path.to_path_buf(),
+            message,
+        });
+    }
 }
 
 fn load_vault_config_base(paths: &VaultPaths) -> ConfigLoadResult {

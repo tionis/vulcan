@@ -374,7 +374,9 @@ thread"); anything a person should keep track of belongs in a task note with a r
   sees a chain of timers, each starting its own thread, so a delayed post that starts a thread
   for its own sender needs `not_before` at least `[hub.limits] min_timer_delay_minutes` ahead
   (5 by default, 1 to 1440), and a grant may have at most `pending_timers` such timers waiting
-  (5 by default, 1 to 100).
+  (5 by default, 1 to 100). `vulcan config set` refuses a bounded limit out of range; one
+  that reaches the config otherwise is clamped to its bound with a config diagnostic, never a
+  reason for the hub not to open.
 - `idempotency_key` covers both states: a repeat before release returns the scheduled post
   (`replayed`), after release the delivered one.
 - **Listing and calling off:** `GET scheduled` (`vulcan hub scheduled`) lists the caller's

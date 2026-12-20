@@ -755,7 +755,15 @@ impl Hub {
 
     /// A hub over an explicit store and index (tests, adapters).
     #[must_use]
-    pub fn with_store(config: HubConfig, store: Arc<dyn HubStreamStore>, index: HubIndex) -> Self {
+    pub fn with_store(
+        mut config: HubConfig,
+        store: Arc<dyn HubStreamStore>,
+        index: HubIndex,
+    ) -> Self {
+        // Limits out of range are clamped, never refused, so one overshoot
+        // cannot stop the hub. The config loader reports each as a config
+        // diagnostic; a config built otherwise is clamped here as well.
+        config.limits.clamp();
         Self {
             config,
             store,

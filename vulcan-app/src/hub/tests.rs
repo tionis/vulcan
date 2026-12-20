@@ -1958,6 +1958,36 @@ fn inbox_pages_interleave_posts_and_events_by_position() {
 }
 
 #[test]
+fn a_limit_out_of_range_is_clamped_and_never_stops_the_hub() {
+    let temporary = tempfile::tempdir().unwrap();
+    let paths = VaultPaths::new(temporary.path());
+    let mut config = config();
+    config.limits.posts_per_hour = 1000;
+    config.limits.open_asks = 0;
+    config.limits.pending_timers = 1000;
+    config.limits.min_timer_delay_minutes = 0;
+    let hub = Hub::open(&paths, &config).unwrap();
+    let limits = &hub.config().limits;
+    assert_eq!(
+        (
+            limits.open_asks,
+            limits.pending_timers,
+            limits.min_timer_delay_minutes
+        ),
+        (1, 100, 1)
+    );
+    // The clamped delay applies: under a minute is still refused.
+    let agent = writer("01LOOP", "looper");
+    let mut request = post("grant:looper", "Wake me.");
+    request.not_before = Some("30s".to_string());
+    let refused = hub.post(&agent, &request, now()).unwrap_err();
+    assert!(
+        refused.to_string().ends_with("at least 1 minute"),
+        "{refused}"
+    );
+}
+
+#[test]
 fn the_watcher_echo_of_a_synced_change_is_dropped() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path();

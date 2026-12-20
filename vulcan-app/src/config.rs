@@ -3478,7 +3478,34 @@ fn apply_config_operation_to_value(
     Ok(())
 }
 
+/// Refuses a bounded `[hub.limits]` value out of range, so `config set`
+/// never writes one the hub would have to clamp.
+fn validate_config_bounds(
+    descriptor: &ConfigDescriptor,
+    value: &TomlValue,
+) -> Result<(), AppError> {
+    let Some((min, max)) = descriptor
+        .key
+        .strip_prefix("hub.limits.")
+        .and_then(vulcan_core::HubLimitsConfig::bounds)
+    else {
+        return Ok(());
+    };
+    if value
+        .as_integer()
+        .is_some_and(|value| (i64::from(min)..=i64::from(max)).contains(&value))
+    {
+        Ok(())
+    } else {
+        Err(AppError::operation(format!(
+            "config key `{}` expects an integer between {min} and {max}",
+            descriptor.key
+        )))
+    }
+}
+
 fn validate_config_value(descriptor: &ConfigDescriptor, value: &TomlValue) -> Result<(), AppError> {
+    validate_config_bounds(descriptor, value)?;
     match descriptor.kind {
         ConfigValueKind::String => {
             if matches!(value, TomlValue::String(_) | TomlValue::Datetime(_)) {
@@ -4056,6 +4083,32 @@ read = { allow = ["folder:Projects/**"] }
         assert!(error
             .message()
             .contains("use `vulcan config show periodic.daily` instead"));
+    }
+
+    #[test]
+    fn config_set_refuses_hub_limits_out_of_their_bounds() {
+        let (_dir, paths) = test_paths();
+
+        for (key, value) in [
+            ("hub.limits.open_asks", "0"),
+            ("hub.limits.pending_timers", "101"),
+            ("hub.limits.min_timer_delay_minutes", "1441"),
+            ("hub.limits.open_asks", "\"many\""),
+        ] {
+            let error = plan_config_set_report(&paths, key, value, true)
+                .expect_err("an out-of-range limit should be refused");
+            assert!(
+                error.message().contains("expects an integer between 1 and"),
+                "{key} = {value}: {}",
+                error.message()
+            );
+        }
+        let planned = plan_config_set_report(&paths, "hub.limits.open_asks", "100", true)
+            .expect("the upper bound itself is allowed");
+        assert_eq!(planned.value, serde_json::json!(100));
+        // Unbounded limits keep accepting any integer.
+        plan_config_set_report(&paths, "hub.limits.posts_per_hour", "1000", true)
+            .expect("posts_per_hour has no bound");
     }
 
     #[test]

@@ -327,24 +327,37 @@ const fn default_agent_only_streak() -> u32 {
 }
 
 impl HubLimitsConfig {
-    /// Limits out of their bounds, as messages naming the key.
+    /// The bounds of a bounded `[hub.limits]` key, inclusive.
     #[must_use]
-    pub fn problems(&self) -> Vec<String> {
-        [
-            ("open_asks", self.open_asks, HUB_LIMIT_COUNT_MAX),
-            ("pending_timers", self.pending_timers, HUB_LIMIT_COUNT_MAX),
-            (
-                "min_timer_delay_minutes",
-                self.min_timer_delay_minutes,
-                HUB_TIMER_DELAY_MAX_MINUTES,
-            ),
-        ]
-        .into_iter()
-        .filter(|(_, value, max)| !(1..=*max).contains(value))
-        .map(|(key, value, max)| {
-            format!("hub.limits.{key} must be between 1 and {max}, not {value}")
-        })
-        .collect()
+    pub fn bounds(key: &str) -> Option<(u32, u32)> {
+        match key {
+            "open_asks" | "pending_timers" => Some((1, HUB_LIMIT_COUNT_MAX)),
+            "min_timer_delay_minutes" => Some((1, HUB_TIMER_DELAY_MAX_MINUTES)),
+            _ => None,
+        }
+    }
+
+    /// Brings the bounded limits within their bounds, so one value out of
+    /// range never stops the hub. Returns a message per value changed.
+    pub fn clamp(&mut self) -> Vec<String> {
+        let mut messages = Vec::new();
+        for (key, value) in [
+            ("open_asks", &mut self.open_asks),
+            ("pending_timers", &mut self.pending_timers),
+            ("min_timer_delay_minutes", &mut self.min_timer_delay_minutes),
+        ] {
+            let Some((min, max)) = Self::bounds(key) else {
+                continue;
+            };
+            let clamped = (*value).clamp(min, max);
+            if clamped != *value {
+                messages.push(format!(
+                    "hub.limits.{key} must be between {min} and {max}; {value} is used as {clamped}"
+                ));
+                *value = clamped;
+            }
+        }
+        messages
     }
 }
 
@@ -477,7 +490,6 @@ impl HubConfig {
                 ));
             }
         }
-        problems.extend(self.limits.problems());
         if self.reminders.field.trim().is_empty() {
             problems.push("hub.reminders.field must not be empty".to_string());
         }
@@ -792,7 +804,7 @@ mod tests {
     }
 
     #[test]
-    fn limits_default_to_the_old_caps_and_are_bounded() {
+    fn limits_default_to_the_old_caps_and_are_clamped_to_their_bounds() {
         let limits = HubLimitsConfig::default();
         assert_eq!(
             (
@@ -815,14 +827,22 @@ mod tests {
         config.limits.open_asks = 0;
         config.limits.pending_timers = 101;
         config.limits.min_timer_delay_minutes = 24 * 60 + 1;
-        let problems = config.problems();
-        assert!(problems.iter().any(|p| p.contains("hub.limits.open_asks")));
-        assert!(problems
-            .iter()
-            .any(|p| p.contains("hub.limits.pending_timers")));
-        assert!(problems
-            .iter()
-            .any(|p| p.contains("hub.limits.min_timer_delay_minutes")));
+        // Out of range is no config problem: the values are clamped.
+        assert!(config.problems().is_empty());
+        let messages = config.limits.clamp();
+        assert_eq!(messages.len(), 3, "{messages:?}");
+        assert!(messages[0].contains("hub.limits.open_asks"));
+        assert_eq!(
+            (
+                config.limits.open_asks,
+                config.limits.pending_timers,
+                config.limits.min_timer_delay_minutes
+            ),
+            (1, 100, 24 * 60)
+        );
+        assert!(config.limits.clamp().is_empty());
+        assert_eq!(HubLimitsConfig::bounds("open_asks"), Some((1, 100)));
+        assert_eq!(HubLimitsConfig::bounds("posts_per_hour"), None);
     }
 
     #[test]

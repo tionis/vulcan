@@ -3519,6 +3519,49 @@ url = "https://me:token@feeds.example.invalid/private.ics"
 }
 
 #[test]
+fn hub_limits_out_of_range_are_clamped_after_layering_with_a_diagnostic() {
+    let temp_dir = TempDir::new().expect("temp dir should be created");
+    let vault_root = temp_dir.path();
+    fs::create_dir_all(vault_root.join(".vulcan")).expect("vulcan dir should exist");
+    fs::write(
+        vault_root.join(".vulcan/config.toml"),
+        "[hub.limits]\nopen_asks = 0\npending_timers = 500\nmin_timer_delay_minutes = 0\n",
+    )
+    .expect("shared config should be written");
+    // The local layer fixes one of them; only the others are clamped.
+    fs::write(
+        vault_root.join(".vulcan/config.local.toml"),
+        "[hub.limits]\nmin_timer_delay_minutes = 10\n",
+    )
+    .expect("local config should be written");
+
+    let loaded = load_vault_config(&VaultPaths::new(vault_root));
+    let limits = &loaded.config.hub.limits;
+    assert_eq!(
+        (
+            limits.open_asks,
+            limits.pending_timers,
+            limits.min_timer_delay_minutes
+        ),
+        (1, 100, 10)
+    );
+    let clamped = loaded
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.message.starts_with("hub.limits."))
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        clamped,
+        [
+            "hub.limits.open_asks must be between 1 and 100; 0 is used as 1",
+            "hub.limits.pending_timers must be between 1 and 100; 500 is used as 100",
+        ]
+    );
+    assert!(loaded.config.hub.problems().is_empty());
+}
+
+#[test]
 #[allow(clippy::too_many_lines)] // one layered config, end to end
 fn hub_config_layers_and_keeps_its_store_device_local() {
     let temp_dir = TempDir::new().expect("temp dir should be created");
