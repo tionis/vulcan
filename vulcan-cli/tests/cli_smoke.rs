@@ -9539,27 +9539,36 @@ fn reapprove_restores_connections_a_widened_profile_voided() {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("--yes"));
     assert_eq!(approved(&token), narrow);
 
-    let done = successful_process_json(&run(&[
-        "--output",
-        "json",
-        "mcp",
-        "connections",
-        "reapprove",
-        "--all",
-        "--yes",
-    ]));
+    // Re-approving everything it may, it still fails while a connection
+    // was skipped, so a script notices the one left voided.
+    let all_yes = || {
+        run(&[
+            "--output",
+            "json",
+            "mcp",
+            "connections",
+            "reapprove",
+            "--all",
+            "--yes",
+        ])
+    };
+    let output = all_yes();
+    assert!(!output.status.success(), "{output:?}");
+    let human = run(&["mcp", "connections", "reapprove", "--all", "--yes"]);
+    assert!(!human.status.success(), "{human:?}");
+    assert!(
+        String::from_utf8_lossy(&human.stderr).contains("1 connection(s) skipped"),
+        "{human:?}"
+    );
+    let done: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON report");
     assert_eq!(done["reapproved"][0]["connection"]["id"], token);
+    assert_eq!(done["skipped"][0]["id"], oauth);
+    assert_eq!(done["failed"], serde_json::Value::Null);
     assert_ne!(approved(&token), narrow);
     assert_eq!(approved(&oauth), narrow);
-    let again = successful_process_json(&run(&[
-        "--output",
-        "json",
-        "mcp",
-        "connections",
-        "reapprove",
-        "--all",
-        "--yes",
-    ]));
+    let output = all_yes();
+    assert!(!output.status.success(), "{output:?}");
+    let again: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON report");
     assert_eq!(again["reapproved"], serde_json::json!([]));
 
     // The OAuth connection by its ID.
@@ -9577,6 +9586,7 @@ fn reapprove_restores_connections_a_widened_profile_voided() {
         "--dry-run",
     ]));
     assert_eq!(settled["skipped"], serde_json::json!([]), "{settled}");
+    assert!(all_yes().status.success(), "nothing skipped, nothing to do");
 
     // A revoked connection is never revived.
     assert!(run(&["mcp", "connections", "revoke", &token])

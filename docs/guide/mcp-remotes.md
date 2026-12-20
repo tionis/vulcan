@@ -146,10 +146,13 @@ permission policy is not a safe attenuation of the approved grant"): expansion n
 fresh consent. Consent can come from the device's operator instead of a new sign-in or
 token: `vulcan mcp connections reapprove <id>` (or `--all` for every voided service
 token) lists what each profile now allows beyond its approval and, after `[y/N]` in a
-terminal or with `--yes`, approves the profile as it is now. Review the list first:
+terminal or with `--yes`, approves exactly what it listed; a profile changed in between
+is refused ("the profile changed since the preview; run again"). Review the list first:
 whoever edited the vault's config, an agent included, may have made the change. It
 never passes the remote's ceiling and never revives a revoked or expired connection;
-OAuth connections are re-approved only one at a time, by ID. `remote remove` revokes connections by default; retained grants
+OAuth connections are re-approved only one at a time, by ID. `--all` exits non-zero
+when it skipped a connection (an OAuth one, one beyond the ceiling, one whose remote or
+vault is gone), and an error partway names the connections already re-approved. `remote remove` revokes connections by default; retained grants
 with `--preserve-grants` remain unusable without their original instance.
 Expired and revoked approvals stay listed for 30 days and are then dropped,
 together with their refresh-token families, the next time a client connects.

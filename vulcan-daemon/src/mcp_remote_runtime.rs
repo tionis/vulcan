@@ -586,17 +586,35 @@ impl NamedMcpRuntime {
         })
     }
 
-    /// Re-approves connection `id` at what its profile allows now, when that
-    /// is more than its consent approved: the device operator's explicit
-    /// consent (`vulcan mcp connections reapprove`), so widening a profile
-    /// does not force a new token. A connection that is not voided is left
-    /// as it is.
-    pub fn reapprove(&self, id: Ulid, now: u64, dry_run: bool) -> Result<GrantReapproval, String> {
-        let mut reapproval = self.reapproval(id, now)?;
+    /// Re-approves the connection `previewed` names at exactly what that
+    /// preview (from [`Self::reapproval`]) showed: the device operator's
+    /// explicit consent (`vulcan mcp connections reapprove`), so widening a
+    /// profile does not force a new token. Refused when the profile changed
+    /// since the preview, since the operator never saw what it allows now.
+    /// A connection that is not voided is left as it is.
+    pub fn reapprove(
+        &self,
+        previewed: &GrantReapproval,
+        now: u64,
+        dry_run: bool,
+    ) -> Result<GrantReapproval, String> {
+        let mut reapproval = self.reapproval(previewed.connection.id, now)?;
+        if reapproval.voided != previewed.voided || reapproval.permissions != previewed.permissions
+        {
+            return Err(format!(
+                "connection {}: the profile changed since the preview; run again",
+                previewed.connection.id
+            ));
+        }
         if reapproval.voided {
             reapproval.connection = self
                 .authorization_store
-                .reapprove_grant(id, &reapproval.permissions, now, dry_run)
+                .reapprove_grant(
+                    reapproval.connection.id,
+                    &previewed.permissions,
+                    now,
+                    dry_run,
+                )
                 .map_err(|error| error.to_string())?;
         }
         Ok(reapproval)
@@ -1327,8 +1345,11 @@ mod tests {
         };
         runtime.authorize_token(&token).expect("original approval");
         let now = 1_700_000_002;
-        let current = runtime.reapprove(grant_id, now, false).expect("current");
+        let current = runtime.reapproval(grant_id, now).expect("current");
         assert!(!current.voided && current.changes.is_empty());
+        runtime
+            .reapprove(&current, now, false)
+            .expect("nothing to re-approve");
 
         // Widening the profile voids the grant until it is re-approved.
         fs::write(
@@ -1337,8 +1358,10 @@ mod tests {
         )
         .expect("widen profile");
         assert!(runtime.authorize_token(&token).is_err());
-        let preview = runtime.reapprove(grant_id, now, true).expect("preview");
+        let preview = runtime.reapproval(grant_id, now).expect("preview");
         assert!(preview.voided);
+        let dry = runtime.reapprove(&preview, now, true).expect("dry run");
+        assert!(dry.voided);
         assert!(
             preview
                 .changes
@@ -1351,7 +1374,24 @@ mod tests {
             runtime.authorize_token(&token).is_err(),
             "a dry run changes nothing"
         );
-        let done = runtime.reapprove(grant_id, now, false).expect("reapproved");
+        // A profile changed after the preview is refused: the operator
+        // never saw what it allows now.
+        fs::write(
+            &config_file,
+            "[permissions.profiles.worker]\nread = \"all\"\nwrite = { allow = [\"folder:Inbox/**\"] }\n",
+        )
+        .expect("profile changed after the preview");
+        let error = runtime
+            .reapprove(&preview, now, false)
+            .expect_err("changed since the preview");
+        assert!(error.contains("changed since the preview"), "{error}");
+        assert!(runtime.authorize_token(&token).is_err());
+        fs::write(
+            &config_file,
+            "[permissions.profiles.worker]\nread = \"all\"\nwrite = \"all\"\n",
+        )
+        .expect("widen profile again");
+        let done = runtime.reapprove(&preview, now, false).expect("reapproved");
         assert!(done.voided);
         runtime.authorize_token(&token).expect("re-approved grant");
         assert!(!runtime.reapproval(grant_id, now).expect("current").voided);
@@ -1362,16 +1402,34 @@ mod tests {
             "[permissions.profiles.worker]\nread = \"all\"\nwrite = \"all\"\ngit = \"allow\"\n",
         )
         .expect("profile beyond the ceiling");
+        let error = runtime.reapproval(grant_id, now).expect_err("ceiling");
+        assert!(error.contains("ceiling"), "{error}");
         let error = runtime
-            .reapprove(grant_id, now, false)
+            .reapprove(&preview, now, false)
             .expect_err("ceiling");
         assert!(error.contains("ceiling"), "{error}");
+        fs::write(
+            &config_file,
+            "[permissions.profiles.worker]\nread = \"all\"\nwrite = \"all\"\n",
+        )
+        .expect("profile back within the ceiling");
+        // Nor an expired connection.
+        let expires_at = runtime
+            .authorization_store
+            .show_grant(grant_id)
+            .expect("grant")
+            .expires_at;
+        let error = runtime
+            .reapproval(grant_id, expires_at)
+            .expect_err("expired");
+        assert!(error.contains("revoked or expired"), "{error}");
         // Nor a revoked connection.
         runtime
             .authorization_store
             .revoke_grant(grant_id, now, false)
             .expect("revoke");
-        assert!(runtime.reapprove(grant_id, now, false).is_err());
+        let error = runtime.reapproval(grant_id, now).expect_err("revoked");
+        assert!(error.contains("revoked or expired"), "{error}");
     }
 
     #[test]

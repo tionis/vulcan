@@ -908,26 +908,75 @@ fn reapprove_connections(
     {
         return Err(CliError::operation("nothing was re-approved"));
     }
+    apply_reapprovals(human, args.dry_run, &runtimes, &voided, &skipped, now)
+}
+
+/// Re-approves each previewed connection, prints the report, and fails
+/// when one failed or, outside a dry run, one was skipped.
+fn apply_reapprovals(
+    human: bool,
+    dry_run: bool,
+    runtimes: &std::collections::BTreeMap<String, NamedMcpRuntime>,
+    voided: &[GrantReapproval],
+    skipped: &[SkippedReapproval],
+    now: u64,
+) -> Result<(), CliError> {
+    // Each connection is approved at exactly what was shown above; one whose
+    // profile changed since is refused. An error stops the run and names
+    // the connections already approved.
     let mut done = Vec::new();
+    let mut failed = None;
     for reapproval in voided {
         let key = reapproval.connection.remote_id.to_string();
-        done.push(
-            runtimes[&key]
-                .reapprove(reapproval.connection.id, now, args.dry_run)
-                .map_err(CliError::operation)?,
-        );
+        match runtimes[&key].reapprove(reapproval, now, dry_run) {
+            Ok(report) => done.push(report),
+            Err(error) => {
+                failed = Some((reapproval.connection.id, error));
+                break;
+            }
+        }
     }
     if !human {
-        return print_json(&serde_json::json!({
-            "dry_run": args.dry_run,
+        print_json(&serde_json::json!({
+            "dry_run": dry_run,
             "reapproved": done,
             "skipped": skipped,
+            "failed": failed.as_ref().map(|(id, error)| serde_json::json!({
+                "id": id,
+                "error": error,
+            })),
+        }))?;
+    } else if failed.is_none() {
+        match (done.len(), dry_run) {
+            (0, _) => println!("No connection needs re-approval."),
+            (count, true) => println!("Would re-approve {count} connection(s)."),
+            (count, false) => println!("Re-approved {count} connection(s)."),
+        }
+    }
+    // The JSON report names the failure and the skipped itself.
+    let partial = failed.is_some() || (!dry_run && !skipped.is_empty());
+    if !human && partial {
+        return Err(CliError::reported_failure());
+    }
+    if let Some((id, error)) = failed {
+        let approved = done
+            .iter()
+            .map(|report| report.connection.id.to_string())
+            .collect::<Vec<_>>();
+        return Err(CliError::operation(if dry_run || approved.is_empty() {
+            format!("re-approving {id} failed: {error}; nothing was re-approved")
+        } else {
+            format!(
+                "re-approving {id} failed: {error}; already re-approved: {}",
+                approved.join(", ")
+            )
         }));
     }
-    match (done.len(), args.dry_run) {
-        (0, _) => println!("No connection needs re-approval."),
-        (count, true) => println!("Would re-approve {count} connection(s)."),
-        (count, false) => println!("Re-approved {count} connection(s)."),
+    if !dry_run && !skipped.is_empty() {
+        return Err(CliError::operation(format!(
+            "{} connection(s) skipped and not re-approved; see the reasons above",
+            skipped.len()
+        )));
     }
     Ok(())
 }
