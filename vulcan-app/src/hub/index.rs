@@ -1073,11 +1073,16 @@ fn fold_post(
         Some(true) => "resolved",
         Some(false) | None => "open",
     };
+    // A hub-composed answer post (a tap) leaves the state as it is
+    // (`docs/specs/hub-rethink.md` §4.4); a person's typed reply that
+    // answers an ask reopens a resolved thread like any post.
+    let keeps_state = post.composed && post.ask_answer.is_some() && post.resolve.is_none();
     let updated = transaction
         .execute(
-            "UPDATE threads SET last_seq = ?2, updated_at = ?3, state = ?4, posts = posts + 1
+            "UPDATE threads SET last_seq = ?2, updated_at = ?3,
+                    state = CASE WHEN ?5 THEN state ELSE ?4 END, posts = posts + 1
              WHERE id = ?1",
-            params![post.thread, sequence, record.time, state],
+            params![post.thread, sequence, record.time, state, keeps_state],
         )
         .map_err(sql)?;
     if updated == 0 {

@@ -409,6 +409,12 @@ pub struct PostData {
     /// record it names, and only shown when that record applied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_answer: Option<super::asks::AskAnswerRef>,
+    /// The hub composed this answer post from a tap or an answer call, not
+    /// the person typing a reply: with `resolve` unset it leaves a resolved
+    /// thread resolved (`docs/specs/hub-rethink.md` §4.4). Readers before it
+    /// reopen the thread, as every post did.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub composed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
     /// Digest of the arguments an idempotency key was used with.

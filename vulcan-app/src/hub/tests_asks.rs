@@ -2279,3 +2279,76 @@ fn an_explicit_withdrawal_wakes_the_rest_but_not_its_maker() {
     assert!(lists(&frodo));
     assert!(lists(&watcher));
 }
+
+#[test]
+fn a_tapped_answer_keeps_a_resolved_thread_resolved_and_a_typed_one_reopens_it() {
+    let fixture = fixture(config());
+    let hub = &fixture.hub;
+    let mine = asker("01MINE");
+    let theirs = asker("01THEIRS");
+    let (thread, first) = thread_with_ask(hub, &mine, "Which port");
+    let second = hub
+        .ask(
+            &theirs,
+            &AskRequest {
+                thread: Some(thread.clone()),
+                ..ask_request("human:eric", AskType::Question, "Which host")
+            },
+            now(),
+        )
+        .unwrap()
+        .ask
+        .id;
+    // Eric answers the first; inside its retract window its asker resolves.
+    hub.answer_ask(&web(), &first, &say("8080"), seconds(1))
+        .unwrap();
+    hub.post(&mine, &resolving(&thread), seconds(2)).unwrap();
+    // An answer the hub composes (an answer call, a tap) does not reopen.
+    let tapped = hub
+        .answer_ask(&web(), &second, &say("build-01"), seconds(3))
+        .unwrap();
+    assert_eq!(
+        hub.thread(&web(), &thread, None, 10, seconds(3))
+            .unwrap()
+            .thread
+            .state,
+        "resolved"
+    );
+    assert!(tapped.post.is_some());
+    // The resolve is still found behind that answer post: taking the first
+    // answer back withdraws the ask, as the resolve asked.
+    hub.retract_answer(&web(), &first, seconds(4)).unwrap();
+    let after = hub.ask_detail(&mine, &first, seconds(5)).unwrap();
+    assert_eq!(after.state, "withdrawn");
+    assert_eq!(after.reason.as_deref(), Some("thread resolved"));
+
+    // A person's typed reply that answers an ask reopens the thread.
+    let (thread, _) = thread_with_ask(hub, &mine, "Which region");
+    hub.post(&mine, &resolving(&thread), seconds(6)).unwrap();
+    let other = hub
+        .ask(
+            &theirs,
+            &AskRequest {
+                thread: Some(thread.clone()),
+                ..ask_request("human:eric", AskType::Question, "Which zone")
+            },
+            seconds(7),
+        )
+        .unwrap();
+    assert_eq!(other.ask.thread, thread);
+    hub.post(&mine, &resolving(&thread), seconds(8)).unwrap();
+    let typed = hub
+        .post(&web(), &reply(&thread, "eu-west"), seconds(9))
+        .unwrap();
+    assert!(typed.post.ask_answer.is_some());
+    assert_eq!(typed.thread.state, "open");
+    // And a rebuild agrees.
+    hub.rebuild(seconds(10)).unwrap();
+    assert_eq!(
+        hub.thread(&web(), &thread, None, 10, seconds(10))
+            .unwrap()
+            .thread
+            .state,
+        "open"
+    );
+}

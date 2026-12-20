@@ -579,16 +579,20 @@ fn resolve_withdrawal(
 
 /// SQL for the sender (`sender_json`) of the post that resolved the
 /// thread of a pending ask `a` after it was asked, when the asker sent it:
-/// the thread is resolved, so its last post resolved it; it came after the
-/// ask; and its sender acts as the asker's principal (a person by name, a
-/// grant by its principal, so a rotated token counts), for a channel ask
-/// from the same session, so one session's resolve leaves another
-/// session's prompt alone. `NULL` otherwise.
+/// the thread is resolved, so the latest post that set its state resolved
+/// it (a hub-composed answer post after it leaves the state alone, §4.4);
+/// that post came after the ask; and its sender acts as the asker's
+/// principal (a person by name, a grant by its principal, so a rotated
+/// token counts), for a channel ask from the same session, so one
+/// session's resolve leaves another session's prompt alone. `NULL`
+/// otherwise.
 fn resolving_sender_sql() -> String {
     format!(
         "(SELECT r.sender_json FROM posts r JOIN threads rt ON rt.id = r.thread
           WHERE a.state = 'pending' AND r.thread = a.thread AND rt.state = 'resolved'
-            AND r.seq = rt.last_seq AND r.resolve = 1 AND r.seq > a.seq
+            AND r.seq = (SELECT MAX(q.seq) FROM posts q
+                         WHERE q.thread = a.thread AND q.resolve IS NOT NULL)
+            AND r.resolve = 1 AND r.seq > a.seq
             AND CASE WHEN a.asker_human IS NOT NULL THEN r.sender_human = a.asker_human
                 ELSE r.sender_human IS NULL
                      AND IFNULL((SELECT b.principal FROM principals b
@@ -750,6 +754,7 @@ pub(crate) fn fold_attached(
         answer: None,
         ask: None,
         ask_answer: None,
+        composed: false,
         idempotency_key: None,
         request_digest: None,
         reaches_human: false,
@@ -2048,6 +2053,7 @@ impl Hub {
             thread: Some(row.thread.clone()),
             reply_to: Some(row.id.clone()),
             body,
+            composed: true,
             ..PostRequest::default()
         });
         let mut request = request;

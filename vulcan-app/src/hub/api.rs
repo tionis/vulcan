@@ -690,6 +690,7 @@ impl PostBody {
             answer: None,
             ask: None,
             ask_answer: None,
+            composed: false,
             extra_participants: Vec::new(),
             idempotency_key: self.idempotency_key,
             not_before: self.not_before,

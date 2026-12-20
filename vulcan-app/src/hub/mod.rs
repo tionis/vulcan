@@ -462,6 +462,10 @@ pub struct PostRequest {
     /// Set by the hub only: the answer this post records.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ask_answer: Option<AskAnswerRef>,
+    /// Set by the hub only: the hub composed this answer post (a tap or an
+    /// answer call), so it does not reopen a resolved thread.
+    #[serde(skip)]
+    pub composed: bool,
     /// Set by the hub only: participants the post adds besides its sender
     /// (a forward brings in the new addressee).
     #[serde(skip)]
@@ -1710,6 +1714,7 @@ impl Hub {
             answer: request.answer.clone(),
             ask,
             ask_answer: request.ask_answer.clone(),
+            composed: request.composed && request.ask_answer.is_some(),
             idempotency_key: request.idempotency_key.clone(),
             request_digest: request.idempotency_key.as_ref().map(|_| digest.clone()),
             reaches_human,
