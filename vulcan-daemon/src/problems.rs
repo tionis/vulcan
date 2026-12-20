@@ -1342,16 +1342,20 @@ fn resolves(
         Cause::MirrorConfig(name) => mirror_config_issues(lane, mirrors)
             .is_some_and(|issues| !issues.iter().any(|issue| issue.remote.as_str() == name)),
         Cause::Mirror(name) => {
-            lane.is_some_and(|lane| {
-                lane.mirrors
-                    .iter()
-                    .any(|mirror| mirror.remote.as_str() == name && mirror.outcome.is_current())
-            }) || mirrors.is_some_and(|check| {
-                !check
-                    .configured
-                    .iter()
-                    .any(|remote| remote.as_str() == name)
-            })
+            // A mirror found not set up is that problem now, not this one.
+            mirror_config_issues(lane, mirrors)
+                .is_some_and(|issues| issues.iter().any(|issue| issue.remote.as_str() == name))
+                || lane.is_some_and(|lane| {
+                    lane.mirrors
+                        .iter()
+                        .any(|mirror| mirror.remote.as_str() == name && mirror.outcome.is_current())
+                })
+                || mirrors.is_some_and(|check| {
+                    !check
+                        .configured
+                        .iter()
+                        .any(|remote| remote.as_str() == name)
+                })
         }
         _ => false,
     }
@@ -2702,5 +2706,41 @@ mod tests {
             tracker.problems()[0].mirror_outcome,
             Some(GitMirrorOutcome::Rejected)
         );
+    }
+
+    #[test]
+    fn a_falling_behind_mirror_found_not_set_up_becomes_that_problem() {
+        let mut tracker = fresh();
+        let mut behind = lane(GitBranchSyncAction::UpToDate);
+        behind.mirrors = vec![mirror("crucible", GitMirrorOutcome::Failed)];
+        let fine = mirror_check(&["crucible"], &[]);
+        tracker.observe_job(&succeeded("1"), Some(&behind), false, Some(&fine), 0);
+        let opened = tracker.observe_job(
+            &succeeded("2"),
+            Some(&behind),
+            false,
+            Some(&fine),
+            duration_ms(MIRROR_BEHIND_ALERT),
+        );
+        assert_eq!(opened.len(), 1);
+        tracker.commit(&opened[0], duration_ms(MIRROR_BEHIND_ALERT));
+        let missing = mirror_check(&["crucible"], &["crucible"]);
+        let fixed = tracker.observe_job(
+            &busy("3"),
+            None,
+            false,
+            Some(&missing),
+            duration_ms(MIRROR_BEHIND_ALERT) + MIN,
+        );
+        assert_eq!(fixed.len(), 1, "{fixed:?}");
+        assert_eq!(fixed[0].kind, NoticeKind::Fixed);
+        assert_eq!(
+            fixed[0].alert.notice.cause.as_deref(),
+            Some("mirror:crucible")
+        );
+        assert!(tracker
+            .problems()
+            .iter()
+            .any(|problem| problem.cause == "mirror-config:crucible"));
     }
 }
