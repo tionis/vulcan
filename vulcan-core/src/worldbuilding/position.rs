@@ -4,12 +4,45 @@
 
 use super::distance::{Frame, FrameKind};
 use super::time::{
-    holds_bounds, reference_name, Bounds, Comparison, Entity, Line, Recur, Resolution, TimeContext,
-    TimeValue, OPEN_END_TYPES,
+    holds_bounds, reference_name, Bounds, Comparison, Entity, EraEdge, Line, Recur, Resolution,
+    TimeContext, TimeValue, OPEN_END_TYPES,
 };
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Where an assembled item comes from (A.8 step 3): its note, canon and
+/// layer (`subject` or `sl`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
+pub struct Source {
+    pub note: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canon: Option<String>,
+    pub layer: String,
+}
+
+/// The rank of a canon level (spec 8.3, rule 7).
+pub(crate) fn canon_rank(canon: &str) -> Option<u8> {
+    match canon {
+        "idea" => Some(0),
+        "personal" => Some(1),
+        "table" => Some(2),
+        _ => None,
+    }
+}
+
+/// An item with a validity, as tracks close and select it.
+pub(crate) trait Dated {
+    fn from(&self) -> Option<&TimeValue>;
+    fn to(&self) -> Option<&TimeValue>;
+    fn era(&self) -> Option<&str>;
+    fn recur(&self) -> Option<&Recur>;
+    fn source(&self) -> Option<&Source>;
+
+    fn is_dated(&self) -> bool {
+        self.from().is_some() || self.to().is_some() || self.era().is_some()
+    }
+}
 
 /// A placement item (spec 6.3) with the validity keys `position` reads.
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
@@ -44,13 +77,30 @@ pub struct Placement {
     pub retracted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidence: Option<String>,
+    /// Set by overlay assembly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Source>,
+}
+
+impl Dated for Placement {
+    fn from(&self) -> Option<&TimeValue> {
+        self.from.as_ref()
+    }
+    fn to(&self) -> Option<&TimeValue> {
+        self.to.as_ref()
+    }
+    fn era(&self) -> Option<&str> {
+        self.era.as_deref()
+    }
+    fn recur(&self) -> Option<&Recur> {
+        self.recur.as_ref()
+    }
+    fn source(&self) -> Option<&Source> {
+        self.source.as_ref()
+    }
 }
 
 impl Placement {
-    fn is_dated(&self) -> bool {
-        self.from.is_some() || self.to.is_some() || self.era.is_some()
-    }
-
     fn track(&self) -> &str {
         self.track.as_deref().unwrap_or(MAIN)
     }
@@ -186,10 +236,10 @@ pub struct PositionContext<'a> {
 }
 
 /// An item of a track with its closed validity `[F, T)`.
-struct Closed<'p> {
-    item: &'p Placement,
-    from: Bounds,
-    to: Bounds,
+pub(crate) struct Closed<'p, I> {
+    pub item: &'p I,
+    pub from: Bounds,
+    pub to: Bounds,
 }
 
 fn infinite_end() -> Bounds {
@@ -396,7 +446,11 @@ impl Walk<'_, '_> {
                         .copied()
                         .filter(|item| item.track() == track)
                         .collect();
-                    let closed = self.close(&in_track);
+                    let closed = self.time().close_track(
+                        &in_track,
+                        &self.entity.type_name,
+                        self.entity.span.to.as_ref(),
+                    );
                     (
                         track.to_string(),
                         self.track_answer(&closed, code)
@@ -407,113 +461,13 @@ impl Walk<'_, '_> {
         )
     }
 
-    /// The start of a dated item: its `from`, or its era's start.
-    fn start(&self, item: &Placement) -> Bounds {
-        match &item.era {
-            Some(era) => self.era_edge(era, super::time::EraEdge::Start),
-            None => self.time().window(item.from.as_ref(), None).0,
-        }
-    }
-
-    fn era_edge(&self, era: &str, edge: super::time::EraEdge) -> Bounds {
-        let value = TimeValue::Era {
-            era: era.to_string(),
-            edge,
-        };
-        self.time().window(Some(&value), None).0
-    }
-
-    /// Closes a track's items (spec 6.4, C27).
-    fn close<'p>(&self, items: &[&'p Placement]) -> Vec<Closed<'p>> {
-        let sort_key = |item: &Placement| match &item.from {
-            None => f64::NEG_INFINITY,
-            Some(from) => match self.time().resolve(from) {
-                Resolution::Bounds(bounds) => bounds.core.unwrap_or(bounds.lo),
-                _ => f64::NEG_INFINITY,
-            },
-        };
-        let mut dated: Vec<(&Placement, f64)> = items
-            .iter()
-            .filter(|item| item.is_dated() && item.recur.is_none())
-            .map(|item| (*item, sort_key(item)))
-            .collect();
-        dated.sort_by(|a, b| a.1.total_cmp(&b.1));
-        let span_to = self.entity.span.to.as_ref();
-        let mut closed = Vec::new();
-        for (index, (item, _)) in dated.iter().enumerate() {
-            let from = self.start(item);
-            let next = dated.get(index + 1).map(|(next, _)| self.start(next));
-            let to = if let Some(era) = &item.era {
-                self.era_edge(era, super::time::EraEdge::End)
-            } else if matches!(item.to, Some(TimeValue::Unknown { .. })) {
-                between(from.lo, next.map_or(f64::INFINITY, |next| next.hi))
-            } else if item.to.is_some() {
-                self.time().window(None, item.to.as_ref()).1
-            } else if let Some(next) = next {
-                next
-            } else if span_to.is_some() {
-                self.time().window(None, span_to).1
-            } else if OPEN_END_TYPES.contains(&self.entity.type_name.as_str())
-                || self.entity.type_name == "event"
-            {
-                infinite_end()
-            } else {
-                // An npc without an end: possibly, after the last stated bound.
-                between(from.hi, f64::INFINITY)
-            };
-            closed.push(Closed { item, from, to });
-        }
-        for item in items.iter().filter(|item| item.recur.is_some()) {
-            let to = if item.to.is_some() {
-                self.time().window(None, item.to.as_ref()).1
-            } else if span_to.is_some() {
-                self.time().window(None, span_to).1
-            } else {
-                infinite_end()
-            };
-            closed.push(Closed {
-                item,
-                from: self.time().window(item.from.as_ref(), None).0,
-                to,
-            });
-        }
-        for item in items
-            .iter()
-            .filter(|item| !item.is_dated() && item.recur.is_none())
-        {
-            closed.push(Closed {
-                item,
-                from: between(f64::NEG_INFINITY, f64::NEG_INFINITY),
-                to: infinite_end(),
-            });
-        }
-        closed
-    }
-
-    /// Selection (C29).
-    fn track_answer(&self, closed: &[Closed<'_>], code: Option<&str>) -> Option<PlaceAnswer> {
-        let status = |entry: &Closed<'_>| {
-            let base = holds_bounds(&entry.from, &entry.to, &self.q);
-            let Some(recur) = &entry.item.recur else {
-                return base;
-            };
-            match self.time().recur_window(recur, &self.q) {
-                None => Comparison::Possibly,
-                Some(windows) => match (base, windows) {
-                    (Comparison::No, _) | (_, Comparison::No) => Comparison::No,
-                    (Comparison::Yes, Comparison::Yes) => Comparison::Yes,
-                    _ => Comparison::Possibly,
-                },
-            }
-        };
-        let mut candidates: Vec<(&Closed<'_>, Comparison)> = closed
-            .iter()
-            .map(|entry| (entry, status(entry)))
-            .filter(|(_, answer)| *answer != Comparison::No)
-            .collect();
-        if candidates.iter().any(|(entry, _)| entry.item.is_dated()) {
-            candidates.retain(|(entry, _)| entry.item.is_dated());
-        }
+    /// Selection (C29) and the place answer of a track.
+    fn track_answer(
+        &self,
+        closed: &[Closed<'_, Placement>],
+        code: Option<&str>,
+    ) -> Option<PlaceAnswer> {
+        let candidates = self.time().select(closed, &self.q);
         if candidates.is_empty() {
             return None;
         }
@@ -524,11 +478,7 @@ impl Walk<'_, '_> {
         if places.len() == 1 && candidates[0].1 == Comparison::Yes {
             return places.into_iter().next();
         }
-        let yes = candidates
-            .iter()
-            .filter(|(_, answer)| *answer == Comparison::Yes)
-            .count();
-        let reason = if yes > 1 { "conflict" } else { "validity" };
+        let reason = conflict_or_validity(&candidates);
         let mut readings = Vec::new();
         for place in places {
             match place {
@@ -654,4 +604,169 @@ impl Walk<'_, '_> {
 /// The name a reference names, or the text itself.
 fn name_of(reference: &str) -> &str {
     reference_name(reference)
+}
+
+/// `conflict` when two or more candidates hold `yes`, else `validity`.
+pub(crate) fn conflict_or_validity<I>(candidates: &[(&Closed<'_, I>, Comparison)]) -> &'static str {
+    let yes = candidates
+        .iter()
+        .filter(|(_, answer)| *answer == Comparison::Yes)
+        .count();
+    if yes > 1 {
+        "conflict"
+    } else {
+        "validity"
+    }
+}
+
+impl TimeContext<'_> {
+    fn era_edge(&self, era: &str, edge: EraEdge) -> Bounds {
+        let value = TimeValue::Era {
+            era: era.to_string(),
+            edge,
+        };
+        self.window(Some(&value), None).0
+    }
+
+    /// The start of a dated item: its `from`, or its era's start.
+    fn start<I: Dated>(&self, item: &I) -> Bounds {
+        match item.era() {
+            Some(era) => self.era_edge(era, EraEdge::Start),
+            None => self.window(item.from(), None).0,
+        }
+    }
+
+    /// Closes a track's items (spec 6.4, C27) of an entity of `type_name`
+    /// whose existence ends at `span_to`.
+    pub(crate) fn close_track<'p, I: Dated>(
+        &self,
+        items: &[&'p I],
+        type_name: &str,
+        span_to: Option<&TimeValue>,
+    ) -> Vec<Closed<'p, I>> {
+        let sort_key = |item: &I| match item.from() {
+            None => f64::NEG_INFINITY,
+            Some(from) => match self.resolve(from) {
+                Resolution::Bounds(bounds) => bounds.core.unwrap_or(bounds.lo),
+                _ => f64::NEG_INFINITY,
+            },
+        };
+        let mut dated: Vec<(&'p I, f64)> = items
+            .iter()
+            .filter(|item| item.is_dated() && item.recur().is_none())
+            .map(|item| (*item, sort_key(item)))
+            .collect();
+        dated.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let mut closed = Vec::new();
+        for (index, &(item, _)) in dated.iter().enumerate() {
+            let from = self.start(item);
+            let next = dated.get(index + 1).map(|(next, _)| self.start(*next));
+            let to = if let Some(era) = item.era() {
+                self.era_edge(era, EraEdge::End)
+            } else if matches!(item.to(), Some(TimeValue::Unknown { .. })) {
+                between(from.lo, next.map_or(f64::INFINITY, |next| next.hi))
+            } else if item.to().is_some() {
+                self.window(None, item.to()).1
+            } else if let Some(next) = next {
+                next
+            } else if span_to.is_some() {
+                self.window(None, span_to).1
+            } else if OPEN_END_TYPES.contains(&type_name) || type_name == "event" {
+                infinite_end()
+            } else {
+                // An npc without an end: possibly, after the last stated bound.
+                between(from.hi, f64::INFINITY)
+            };
+            closed.push(Closed { item, from, to });
+        }
+        for &item in items.iter().filter(|item| item.recur().is_some()) {
+            let to = if item.to().is_some() {
+                self.window(None, item.to()).1
+            } else if span_to.is_some() {
+                self.window(None, span_to).1
+            } else {
+                infinite_end()
+            };
+            closed.push(Closed {
+                item,
+                from: self.window(item.from(), None).0,
+                to,
+            });
+        }
+        for &item in items
+            .iter()
+            .filter(|item| !item.is_dated() && item.recur().is_none())
+        {
+            closed.push(Closed {
+                item,
+                from: between(f64::NEG_INFINITY, f64::NEG_INFINITY),
+                to: infinite_end(),
+            });
+        }
+        closed
+    }
+
+    /// The candidates among a slot's closed items at `q` (A.7 step 6 with
+    /// the precedence of A.8): an SL item that holds `yes` drops subject
+    /// items, a dated item drops undated ones, and among items that hold
+    /// `yes` lower canon drops out.
+    pub(crate) fn select<'c, 'p, I: Dated>(
+        &self,
+        closed: &'c [Closed<'p, I>],
+        q: &Bounds,
+    ) -> Vec<(&'c Closed<'p, I>, Comparison)> {
+        let status = |entry: &Closed<'_, I>| {
+            let base = holds_bounds(&entry.from, &entry.to, q);
+            let Some(recur) = entry.item.recur() else {
+                return base;
+            };
+            match self.recur_window(recur, q) {
+                None => Comparison::Possibly,
+                Some(windows) => match (base, windows) {
+                    (Comparison::No, _) | (_, Comparison::No) => Comparison::No,
+                    (Comparison::Yes, Comparison::Yes) => Comparison::Yes,
+                    _ => Comparison::Possibly,
+                },
+            }
+        };
+        let is_sl = |entry: &Closed<'_, I>| {
+            entry
+                .item
+                .source()
+                .is_some_and(|source| source.layer == "sl")
+        };
+        let mut candidates: Vec<(&Closed<'p, I>, Comparison)> = closed
+            .iter()
+            .map(|entry| (entry, status(entry)))
+            .filter(|(_, answer)| *answer != Comparison::No)
+            .collect();
+        if candidates
+            .iter()
+            .any(|(entry, answer)| is_sl(entry) && *answer == Comparison::Yes)
+        {
+            candidates.retain(|(entry, _)| is_sl(entry));
+        }
+        if candidates.iter().any(|(entry, _)| entry.item.is_dated()) {
+            candidates.retain(|(entry, _)| entry.item.is_dated());
+        }
+        let rank = |entry: &Closed<'_, I>| {
+            entry
+                .item
+                .source()
+                .and_then(|source| source.canon.as_deref())
+                .and_then(canon_rank)
+        };
+        let ranked_yes: Vec<u8> = candidates
+            .iter()
+            .filter(|(_, answer)| *answer == Comparison::Yes)
+            .filter_map(|(entry, _)| rank(entry))
+            .collect();
+        if ranked_yes.len() > 1 {
+            let top = ranked_yes.iter().copied().max().unwrap_or(0);
+            candidates.retain(|(entry, answer)| {
+                !(*answer == Comparison::Yes && rank(entry).is_some_and(|rank| rank < top))
+            });
+        }
+        candidates
+    }
 }

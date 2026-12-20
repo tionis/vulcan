@@ -10,6 +10,7 @@ use std::fs;
 use std::path::Path;
 use vulcan_core::worldbuilding::correlate::{Correlation, TimeWorld};
 use vulcan_core::worldbuilding::distance::{Frame, FrameKind, Point};
+use vulcan_core::worldbuilding::overlay::{Assembly, Note, OverlayRules, View};
 use vulcan_core::worldbuilding::position::PositionContext;
 use vulcan_core::worldbuilding::time::{
     Calendar, Entity, Era, Recur, TimeContext, TimeValue, Timeline,
@@ -292,6 +293,90 @@ fn distance_vectors() {
             &serde_json::to_value(answer).expect("serialize"),
             tolerance,
         ));
+    }
+    assert_all(&failures, cases(&file).len());
+}
+
+#[test]
+fn overlay_vectors() {
+    #[derive(Deserialize)]
+    struct Overlay {
+        merge: BTreeMap<String, String>,
+        temporal: Vec<String>,
+        notes: BTreeMap<String, Note>,
+    }
+    let name = "overlay.json";
+    let file = load(name);
+    let text = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/wb_vectors")
+            .join(name),
+    )
+    .expect("overlay vectors");
+    // The notes keep their key order: suggestions follow it.
+    let overlay: Overlay = serde_json::from_str(&text).expect("overlay");
+    let frames: BTreeMap<String, Frame> = field(&file, "frames");
+    let mut contexts = Contexts::new(&file);
+    let rules = OverlayRules {
+        merge: &overlay.merge,
+        temporal: &overlay.temporal,
+    };
+    let mut failures = Vec::new();
+    for case in cases(&file) {
+        let subject_name = case["subject"].as_str().expect("subject");
+        let subject = &overlay.notes[subject_name];
+        let sls: Vec<&Note> = case["sls"]
+            .as_array()
+            .expect("sls")
+            .iter()
+            .map(|sl| &overlay.notes[sl.as_str().expect("sl")])
+            .collect();
+        let view: View = parse(&case["view"], "view");
+        let timeline = case["timeline"].as_str().expect("timeline");
+        let assembly = contexts.get(timeline).assemble(subject, &sls, &view, rules);
+        let actual = match case["op"].as_str() {
+            Some("assemble") => serde_json::to_value(&assembly).expect("serialize"),
+            op => {
+                // Slots are read from the assembled entity; other entities
+                // (containers) are their plain notes.
+                let mut entities: BTreeMap<String, Entity> = overlay
+                    .notes
+                    .iter()
+                    .map(|(name, note)| (name.clone(), parse(&note.to_value(), name)))
+                    .collect();
+                let assembled = match &assembly {
+                    Assembly::Visible { entity, .. } => {
+                        entities.insert(
+                            subject_name.to_string(),
+                            parse(&entity.to_value(), "entity"),
+                        );
+                        Some(entity)
+                    }
+                    Assembly::Hidden(_) => {
+                        entities.remove(subject_name);
+                        None
+                    }
+                };
+                contexts.entities = entities;
+                let context = contexts.get(timeline);
+                let at: TimeValue = parse(&case["at"], "at");
+                if op == Some("position") {
+                    let position = PositionContext {
+                        time: context,
+                        frames: &frames,
+                    };
+                    serde_json::to_value(position.position(subject_name, &at, None))
+                } else {
+                    let field = case["field"].as_str().expect("field");
+                    match assembled {
+                        Some(entity) => serde_json::to_value(context.value_at(entity, field, &at)),
+                        None => Ok(serde_json::json!({"status": "unknown", "why": "missing"})),
+                    }
+                }
+                .expect("serialize")
+            }
+        };
+        failures.extend(check(name, case, &actual, None));
     }
     assert_all(&failures, cases(&file).len());
 }

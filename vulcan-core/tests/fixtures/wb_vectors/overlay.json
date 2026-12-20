@@ -1,0 +1,1554 @@
+{
+  "group": "overlay",
+  "spec": "8.1, 8.3, 8.4; algorithms A.8",
+  "description": "Overlay assembly of SL notes over their subject per view, and the slots it feeds (position, a temporal field at t). Notes are their frontmatter plus `$note`, the note name. `merge` and `temporal` stand for the pack's x-worldbuilding declarations.",
+  "timelines": {
+    "welt": {
+      "unit": "a",
+      "default_precision": "a",
+      "present": 1000,
+      "approx_margin": 5
+    }
+  },
+  "calendars": {},
+  "merge": {
+    "name": "replace",
+    "portrait": "replace",
+    "summary": "replace",
+    "species": "replace",
+    "floruit": "replace",
+    "time_display": "replace",
+    "aliases": "union",
+    "tags": "ignore",
+    "canon": "ignore",
+    "id": "ignore",
+    "stage": "ignore",
+    "schema": "ignore",
+    "about": "ignore"
+  },
+  "temporal": [
+    "status",
+    "gm_disposition"
+  ],
+  "frames": {
+    "Karte": {
+      "frame_kind": "plane",
+      "unit": "km",
+      "x_min": 0,
+      "x_max": 1000,
+      "y_min": 0,
+      "y_max": 1000
+    }
+  },
+  "notes": {
+    "Hafenstadt": {
+      "$note": "Hafenstadt",
+      "type": "location",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "placements": [
+        {
+          "frame": "[[Karte]]",
+          "x": 120,
+          "y": 210,
+          "key": "h1"
+        }
+      ]
+    },
+    "Turm": {
+      "$note": "Turm",
+      "type": "location",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "placements": [
+        {
+          "frame": "[[Karte]]",
+          "x": 700,
+          "y": 300,
+          "key": "r1"
+        }
+      ]
+    },
+    "Mara": {
+      "$note": "Mara",
+      "type": "npc",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "name": "Mara die Fährfrau",
+      "summary": "Fährfrau am Nordhafen.",
+      "aliases": [
+        "Fährfrau"
+      ],
+      "status": "alive",
+      "gm_disposition": "freundlich",
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 950
+        }
+      },
+      "placements": [
+        {
+          "within": "[[Hafenstadt]]",
+          "from": {
+            "kind": "exact",
+            "t": 980
+          },
+          "key": "p1"
+        },
+        {
+          "within": "[[Turm]]",
+          "from": {
+            "kind": "exact",
+            "t": 960
+          },
+          "to": {
+            "kind": "exact",
+            "t": 970
+          },
+          "key": "p0"
+        }
+      ],
+      "relations": [
+        {
+          "kind": "member_of",
+          "target": "[[Fährgilde]]",
+          "key": "r1",
+          "cites": [
+            "[[Sitzung 3]]"
+          ]
+        },
+        {
+          "kind": "ally_of",
+          "target": "[[Hafenmeister]]",
+          "key": "r2"
+        }
+      ]
+    },
+    "Mara (SL)": {
+      "$note": "Mara (SL)",
+      "type": "npc-sl",
+      "about": "[[Mara]]",
+      "canon": "personal",
+      "tags": [
+        "audience/gm"
+      ],
+      "summary": "Fährfrau und Spionin des Ordens.",
+      "aliases": [
+        "Die Stimme"
+      ],
+      "status": "undercover",
+      "placements": [
+        {
+          "within": "[[Turm]]",
+          "key": "s1"
+        }
+      ],
+      "relations": [
+        {
+          "kind": "member_of",
+          "target": "[[Orden]]",
+          "key": "s2"
+        },
+        {
+          "retracts": "r2",
+          "key": "s3"
+        },
+        {
+          "annotates": "r1",
+          "cites": [
+            "[[Sitzung 3 (SL)]]"
+          ],
+          "note": "Beitritt war Tarnung.",
+          "key": "s4"
+        },
+        {
+          "retracts": "r9",
+          "key": "s5"
+        }
+      ]
+    },
+    "Mara (Idee)": {
+      "$note": "Mara (Idee)",
+      "type": "npc-sl",
+      "about": "[[Mara]]",
+      "canon": "idea",
+      "tags": [
+        "audience/gm"
+      ],
+      "summary": "Vielleicht die Tochter des Hafenmeisters?",
+      "placements": [
+        {
+          "within": "[[Hafenstadt]]",
+          "from": {
+            "kind": "exact",
+            "t": 1001
+          },
+          "key": "i1"
+        }
+      ]
+    },
+    "Mara (Tisch)": {
+      "$note": "Mara (Tisch)",
+      "type": "npc-sl",
+      "about": "[[Mara]]",
+      "canon": "table",
+      "tags": [
+        "audience/gm"
+      ],
+      "summary": "Fährfrau; die Gruppe weiß von ihrem Doppelleben.",
+      "gm_disposition": "misstrauisch"
+    },
+    "Mara (Plan)": {
+      "$note": "Mara (Plan)",
+      "type": "npc-sl",
+      "about": "[[Mara]]",
+      "canon": "personal",
+      "gm_status": "prepared",
+      "tags": [
+        "audience/gm"
+      ],
+      "status": "dead"
+    },
+    "Mara (privat)": {
+      "$note": "Mara (privat)",
+      "type": "npc-sl",
+      "about": "[[Mara]]",
+      "canon": "personal",
+      "portrait": "[[mara-alt.png]]"
+    },
+    "Brok": {
+      "$note": "Brok",
+      "type": "npc",
+      "canon": "table",
+      "tags": [
+        "audience/players"
+      ],
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 900
+        }
+      },
+      "placements": [
+        {
+          "within": "[[Hafenstadt]]",
+          "from": {
+            "kind": "exact",
+            "t": 900
+          },
+          "to": {
+            "kind": "exact",
+            "t": 990
+          },
+          "key": "b1"
+        }
+      ]
+    },
+    "Brok (SL)": {
+      "$note": "Brok (SL)",
+      "type": "npc-sl",
+      "about": "[[Brok]]",
+      "canon": "personal",
+      "tags": [
+        "audience/gm"
+      ],
+      "placements": [
+        {
+          "replaces": "b1",
+          "within": "[[Turm]]",
+          "key": "b2"
+        }
+      ],
+      "states": [
+        {
+          "status": "dead",
+          "from": {
+            "kind": "exact",
+            "t": 990
+          },
+          "key": "b3"
+        }
+      ]
+    },
+    "Geheimbund": {
+      "$note": "Geheimbund",
+      "type": "faction",
+      "canon": "personal",
+      "tags": [
+        "audience/gm"
+      ]
+    },
+    "Gerücht": {
+      "$note": "Gerücht",
+      "type": "event",
+      "canon": "idea",
+      "tags": [
+        "audience/gm"
+      ]
+    },
+    "Überfall": {
+      "$note": "Überfall",
+      "type": "event",
+      "canon": "personal",
+      "gm_status": "prepared",
+      "tags": [
+        "audience/gm"
+      ]
+    }
+  },
+  "cases": [
+    {
+      "name": "Mara for players over [Mara (SL), Mara (Idee), Mara (Tisch), Mara (Plan), Mara (privat)]",
+      "op": "assemble",
+      "timeline": "welt",
+      "subject": "Mara",
+      "sls": [
+        "Mara (SL)",
+        "Mara (Idee)",
+        "Mara (Tisch)",
+        "Mara (Plan)",
+        "Mara (privat)"
+      ],
+      "view": {
+        "audience": "players"
+      },
+      "expect": {
+        "visible": true,
+        "entity": {
+          "$note": "Mara",
+          "type": "npc",
+          "canon": "table",
+          "tags": [
+            "audience/players"
+          ],
+          "name": "Mara die Fährfrau",
+          "summary": "Fährfrau am Nordhafen.",
+          "aliases": [
+            "Fährfrau"
+          ],
+          "status": "alive",
+          "span": {
+            "from": {
+              "kind": "exact",
+              "t": 950
+            }
+          },
+          "placements": [
+            {
+              "within": "[[Hafenstadt]]",
+              "from": {
+                "kind": "exact",
+                "t": 980
+              },
+              "key": "p1",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "within": "[[Turm]]",
+              "from": {
+                "kind": "exact",
+                "t": 960
+              },
+              "to": {
+                "kind": "exact",
+                "t": 970
+              },
+              "key": "p0",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            }
+          ],
+          "relations": [
+            {
+              "kind": "member_of",
+              "target": "[[Fährgilde]]",
+              "key": "r1",
+              "cites": [
+                "[[Sitzung 3]]"
+              ],
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "kind": "ally_of",
+              "target": "[[Hafenmeister]]",
+              "key": "r2",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            }
+          ]
+        },
+        "suggestions": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Mara for gm over [Mara (SL), Mara (Idee), Mara (Tisch), Mara (Plan), Mara (privat)]",
+      "op": "assemble",
+      "timeline": "welt",
+      "subject": "Mara",
+      "sls": [
+        "Mara (SL)",
+        "Mara (Idee)",
+        "Mara (Tisch)",
+        "Mara (Plan)",
+        "Mara (privat)"
+      ],
+      "view": {
+        "audience": "gm"
+      },
+      "expect": {
+        "visible": true,
+        "entity": {
+          "$note": "Mara",
+          "type": "npc",
+          "canon": "table",
+          "tags": [
+            "audience/players"
+          ],
+          "name": "Mara die Fährfrau",
+          "summary": "Fährfrau; die Gruppe weiß von ihrem Doppelleben.",
+          "aliases": [
+            "Fährfrau",
+            "Die Stimme"
+          ],
+          "status": "alive",
+          "gm_disposition": "freundlich",
+          "span": {
+            "from": {
+              "kind": "exact",
+              "t": 950
+            }
+          },
+          "placements": [
+            {
+              "within": "[[Hafenstadt]]",
+              "from": {
+                "kind": "exact",
+                "t": 980
+              },
+              "key": "p1",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "within": "[[Turm]]",
+              "from": {
+                "kind": "exact",
+                "t": 960
+              },
+              "to": {
+                "kind": "exact",
+                "t": 970
+              },
+              "key": "p0",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "within": "[[Turm]]",
+              "key": "s1",
+              "source": {
+                "note": "Mara (SL)",
+                "canon": "personal",
+                "layer": "sl"
+              },
+              "from": {
+                "kind": "exact",
+                "t": 980
+              },
+              "implied_from": true
+            }
+          ],
+          "relations": [
+            {
+              "kind": "member_of",
+              "target": "[[Fährgilde]]",
+              "key": "r1",
+              "cites": [
+                "[[Sitzung 3]]",
+                "[[Sitzung 3 (SL)]]"
+              ],
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              },
+              "annotations": [
+                "Beitritt war Tarnung."
+              ]
+            },
+            {
+              "kind": "member_of",
+              "target": "[[Orden]]",
+              "key": "s2",
+              "source": {
+                "note": "Mara (SL)",
+                "canon": "personal",
+                "layer": "sl"
+              }
+            }
+          ],
+          "states": [
+            {
+              "status": "undercover",
+              "source": {
+                "note": "Mara (SL)",
+                "canon": "personal",
+                "layer": "sl"
+              }
+            },
+            {
+              "gm_disposition": "misstrauisch",
+              "source": {
+                "note": "Mara (Tisch)",
+                "canon": "table",
+                "layer": "sl"
+              }
+            }
+          ]
+        },
+        "suggestions": [
+          {
+            "path": "summary",
+            "value": "Vielleicht die Tochter des Hafenmeisters?",
+            "source": {
+              "note": "Mara (Idee)",
+              "canon": "idea",
+              "layer": "sl"
+            },
+            "reason": "idea"
+          },
+          {
+            "path": "placements",
+            "value": {
+              "within": "[[Hafenstadt]]",
+              "from": {
+                "kind": "exact",
+                "t": 1001
+              },
+              "key": "i1"
+            },
+            "source": {
+              "note": "Mara (Idee)",
+              "canon": "idea",
+              "layer": "sl"
+            },
+            "reason": "idea"
+          },
+          {
+            "path": "status",
+            "value": "dead",
+            "source": {
+              "note": "Mara (Plan)",
+              "canon": "personal",
+              "layer": "sl"
+            },
+            "reason": "prepared"
+          }
+        ],
+        "warnings": [
+          {
+            "code": "overlay.unknownKey",
+            "note": "Mara (SL)",
+            "path": "relations",
+            "key": "r9"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Mara for private over [Mara (SL), Mara (Tisch), Mara (privat)]",
+      "op": "assemble",
+      "timeline": "welt",
+      "subject": "Mara",
+      "sls": [
+        "Mara (SL)",
+        "Mara (Tisch)",
+        "Mara (privat)"
+      ],
+      "view": {
+        "audience": "private"
+      },
+      "expect": {
+        "visible": true,
+        "entity": {
+          "$note": "Mara",
+          "type": "npc",
+          "canon": "table",
+          "tags": [
+            "audience/players"
+          ],
+          "name": "Mara die Fährfrau",
+          "summary": "Fährfrau; die Gruppe weiß von ihrem Doppelleben.",
+          "aliases": [
+            "Fährfrau",
+            "Die Stimme"
+          ],
+          "status": "alive",
+          "gm_disposition": "freundlich",
+          "span": {
+            "from": {
+              "kind": "exact",
+              "t": 950
+            }
+          },
+          "placements": [
+            {
+              "within": "[[Hafenstadt]]",
+              "from": {
+                "kind": "exact",
+                "t": 980
+              },
+              "key": "p1",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "within": "[[Turm]]",
+              "from": {
+                "kind": "exact",
+                "t": 960
+              },
+              "to": {
+                "kind": "exact",
+                "t": 970
+              },
+              "key": "p0",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "within": "[[Turm]]",
+              "key": "s1",
+              "source": {
+                "note": "Mara (SL)",
+                "canon": "personal",
+                "layer": "sl"
+              },
+              "from": {
+                "kind": "exact",
+                "t": 980
+              },
+              "implied_from": true
+            }
+          ],
+          "relations": [
+            {
+              "kind": "member_of",
+              "target": "[[Fährgilde]]",
+              "key": "r1",
+              "cites": [
+                "[[Sitzung 3]]",
+                "[[Sitzung 3 (SL)]]"
+              ],
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              },
+              "annotations": [
+                "Beitritt war Tarnung."
+              ]
+            },
+            {
+              "kind": "member_of",
+              "target": "[[Orden]]",
+              "key": "s2",
+              "source": {
+                "note": "Mara (SL)",
+                "canon": "personal",
+                "layer": "sl"
+              }
+            }
+          ],
+          "states": [
+            {
+              "status": "undercover",
+              "source": {
+                "note": "Mara (SL)",
+                "canon": "personal",
+                "layer": "sl"
+              }
+            },
+            {
+              "gm_disposition": "misstrauisch",
+              "source": {
+                "note": "Mara (Tisch)",
+                "canon": "table",
+                "layer": "sl"
+              }
+            }
+          ],
+          "portrait": "[[mara-alt.png]]"
+        },
+        "suggestions": [],
+        "warnings": [
+          {
+            "code": "overlay.unknownKey",
+            "note": "Mara (SL)",
+            "path": "relations",
+            "key": "r9"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Mara for gm, floor table over [Mara (SL), Mara (Tisch)]",
+      "op": "assemble",
+      "timeline": "welt",
+      "subject": "Mara",
+      "sls": [
+        "Mara (SL)",
+        "Mara (Tisch)"
+      ],
+      "view": {
+        "audience": "gm",
+        "canon_floor": "table"
+      },
+      "expect": {
+        "visible": true,
+        "entity": {
+          "$note": "Mara",
+          "type": "npc",
+          "canon": "table",
+          "tags": [
+            "audience/players"
+          ],
+          "name": "Mara die Fährfrau",
+          "summary": "Fährfrau; die Gruppe weiß von ihrem Doppelleben.",
+          "aliases": [
+            "Fährfrau"
+          ],
+          "status": "alive",
+          "gm_disposition": "freundlich",
+          "span": {
+            "from": {
+              "kind": "exact",
+              "t": 950
+            }
+          },
+          "placements": [
+            {
+              "within": "[[Hafenstadt]]",
+              "from": {
+                "kind": "exact",
+                "t": 980
+              },
+              "key": "p1",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "within": "[[Turm]]",
+              "from": {
+                "kind": "exact",
+                "t": 960
+              },
+              "to": {
+                "kind": "exact",
+                "t": 970
+              },
+              "key": "p0",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            }
+          ],
+          "relations": [
+            {
+              "kind": "member_of",
+              "target": "[[Fährgilde]]",
+              "key": "r1",
+              "cites": [
+                "[[Sitzung 3]]"
+              ],
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            },
+            {
+              "kind": "ally_of",
+              "target": "[[Hafenmeister]]",
+              "key": "r2",
+              "source": {
+                "note": "Mara",
+                "canon": "table",
+                "layer": "subject"
+              }
+            }
+          ],
+          "states": [
+            {
+              "gm_disposition": "misstrauisch",
+              "source": {
+                "note": "Mara (Tisch)",
+                "canon": "table",
+                "layer": "sl"
+              }
+            }
+          ]
+        },
+        "suggestions": [
+          {
+            "path": "summary",
+            "value": "Fährfrau und Spionin des Ordens.",
+            "source": {
+              "note": "Mara (SL)",
+              "canon": "personal",
+              "layer": "sl"
+            },
+            "reason": "canon"
+          },
+          {
+            "path": "aliases",
+            "value": [
+              "Die Stimme"
+            ],
+            "source": {
+              "note": "Mara (SL)",
+              "canon": "personal",
+              "layer": "sl"
+            },
+            "reason": "canon"
+          },
+          {
+            "path": "status",
+            "value": "undercover",
+            "source": {
+              "note": "Mara (SL)",
+              "canon": "personal",
+              "layer": "sl"
+            },
+            "reason": "canon"
+          },
+          {
+            "path": "placements",
+            "value": {
+              "within": "[[Turm]]",
+              "key": "s1"
+            },
+            "source": {
+              "note": "Mara (SL)",
+              "canon": "personal",
+              "layer": "sl"
+            },
+            "reason": "canon"
+          },
+          {
+            "path": "relations",
+            "value": {
+              "kind": "member_of",
+              "target": "[[Orden]]",
+              "key": "s2"
+            },
+            "source": {
+              "note": "Mara (SL)",
+              "canon": "personal",
+              "layer": "sl"
+            },
+            "reason": "canon"
+          },
+          {
+            "path": "relations",
+            "value": {
+              "retracts": "r2",
+              "key": "s3"
+            },
+            "source": {
+              "note": "Mara (SL)",
+              "canon": "personal",
+              "layer": "sl"
+            },
+            "reason": "canon"
+          },
+          {
+            "path": "relations",
+            "value": {
+              "annotates": "r1",
+              "cites": [
+                "[[Sitzung 3 (SL)]]"
+              ],
+              "note": "Beitritt war Tarnung.",
+              "key": "s4"
+            },
+            "source": {
+              "note": "Mara (SL)",
+              "canon": "personal",
+              "layer": "sl"
+            },
+            "reason": "canon"
+          },
+          {
+            "path": "relations",
+            "value": {
+              "retracts": "r9",
+              "key": "s5"
+            },
+            "source": {
+              "note": "Mara (SL)",
+              "canon": "personal",
+              "layer": "sl"
+            },
+            "reason": "canon"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Brok for gm over [Brok (SL)]",
+      "op": "assemble",
+      "timeline": "welt",
+      "subject": "Brok",
+      "sls": [
+        "Brok (SL)"
+      ],
+      "view": {
+        "audience": "gm"
+      },
+      "expect": {
+        "visible": true,
+        "entity": {
+          "$note": "Brok",
+          "type": "npc",
+          "canon": "table",
+          "tags": [
+            "audience/players"
+          ],
+          "span": {
+            "from": {
+              "kind": "exact",
+              "t": 900
+            }
+          },
+          "placements": [
+            {
+              "within": "[[Turm]]",
+              "key": "b2",
+              "source": {
+                "note": "Brok (SL)",
+                "canon": "personal",
+                "layer": "sl"
+              },
+              "from": {
+                "kind": "exact",
+                "t": 900
+              },
+              "to": {
+                "kind": "exact",
+                "t": 990
+              }
+            }
+          ],
+          "states": [
+            {
+              "status": "dead",
+              "from": {
+                "kind": "exact",
+                "t": 990
+              },
+              "key": "b3",
+              "source": {
+                "note": "Brok (SL)",
+                "canon": "personal",
+                "layer": "sl"
+              }
+            }
+          ]
+        },
+        "suggestions": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Geheimbund for players over []",
+      "op": "assemble",
+      "timeline": "welt",
+      "subject": "Geheimbund",
+      "sls": [],
+      "view": {
+        "audience": "players"
+      },
+      "expect": {
+        "visible": false,
+        "reason": "audience"
+      }
+    },
+    {
+      "name": "Geheimbund for gm over []",
+      "op": "assemble",
+      "timeline": "welt",
+      "subject": "Geheimbund",
+      "sls": [],
+      "view": {
+        "audience": "gm"
+      },
+      "expect": {
+        "visible": true,
+        "entity": {
+          "$note": "Geheimbund",
+          "type": "faction",
+          "canon": "personal",
+          "tags": [
+            "audience/gm"
+          ]
+        },
+        "suggestions": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Geheimbund for gm, floor table over []",
+      "op": "assemble",
+      "timeline": "welt",
+      "subject": "Geheimbund",
+      "sls": [],
+      "view": {
+        "audience": "gm",
+        "canon_floor": "table"
+      },
+      "expect": {
+        "visible": false,
+        "reason": "canon"
+      }
+    },
+    {
+      "name": "Gerücht for gm over []",
+      "op": "assemble",
+      "timeline": "welt",
+      "subject": "Gerücht",
+      "sls": [],
+      "view": {
+        "audience": "gm"
+      },
+      "expect": {
+        "visible": false,
+        "reason": "canon"
+      }
+    },
+    {
+      "name": "Gerücht for gm, floor idea over []",
+      "op": "assemble",
+      "timeline": "welt",
+      "subject": "Gerücht",
+      "sls": [],
+      "view": {
+        "audience": "gm",
+        "canon_floor": "idea"
+      },
+      "expect": {
+        "visible": true,
+        "entity": {
+          "$note": "Gerücht",
+          "type": "event",
+          "canon": "idea",
+          "tags": [
+            "audience/gm"
+          ]
+        },
+        "suggestions": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Überfall for gm over []",
+      "op": "assemble",
+      "timeline": "welt",
+      "subject": "Überfall",
+      "sls": [],
+      "view": {
+        "audience": "gm"
+      },
+      "expect": {
+        "visible": false,
+        "reason": "prepared"
+      }
+    },
+    {
+      "name": "where is Mara at {kind:exact,t:965} for players",
+      "op": "position",
+      "timeline": "welt",
+      "subject": "Mara",
+      "sls": [
+        "Mara (SL)",
+        "Mara (Idee)"
+      ],
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 965
+      },
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 700,
+            "y": 300,
+            "within": [
+              "Turm"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "where is Mara at {kind:exact,t:990} for players",
+      "op": "position",
+      "timeline": "welt",
+      "subject": "Mara",
+      "sls": [
+        "Mara (SL)",
+        "Mara (Idee)"
+      ],
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 990
+      },
+      "expect": {
+        "main": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Karte",
+                "x": 120,
+                "y": 210,
+                "within": [
+                  "Hafenstadt"
+                ]
+              },
+              "reason": "validity"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "where is Mara at {kind:exact,t:965} for gm",
+      "op": "position",
+      "timeline": "welt",
+      "subject": "Mara",
+      "sls": [
+        "Mara (SL)",
+        "Mara (Idee)"
+      ],
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 965
+      },
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 700,
+            "y": 300,
+            "within": [
+              "Turm"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "where is Mara at {kind:exact,t:975} for gm",
+      "op": "position",
+      "timeline": "welt",
+      "subject": "Mara",
+      "sls": [
+        "Mara (SL)",
+        "Mara (Idee)"
+      ],
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 975
+      },
+      "expect": {
+        "main": {
+          "status": "unplaced"
+        }
+      }
+    },
+    {
+      "name": "where is Mara at {kind:exact,t:990} for gm",
+      "op": "position",
+      "timeline": "welt",
+      "subject": "Mara",
+      "sls": [
+        "Mara (SL)",
+        "Mara (Idee)"
+      ],
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 990
+      },
+      "expect": {
+        "main": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Karte",
+                "x": 700,
+                "y": 300,
+                "within": [
+                  "Turm"
+                ]
+              },
+              "reason": "validity"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "where is Mara at {kind:exact,t:1005} for gm",
+      "op": "position",
+      "timeline": "welt",
+      "subject": "Mara",
+      "sls": [
+        "Mara (SL)",
+        "Mara (Idee)"
+      ],
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1005
+      },
+      "expect": {
+        "main": {
+          "status": "possibly",
+          "readings": [
+            {
+              "value": {
+                "frame": "Karte",
+                "x": 700,
+                "y": 300,
+                "within": [
+                  "Turm"
+                ]
+              },
+              "reason": "validity"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "where is Brok at {kind:exact,t:950} for players",
+      "op": "position",
+      "timeline": "welt",
+      "subject": "Brok",
+      "sls": [
+        "Brok (SL)"
+      ],
+      "view": {
+        "audience": "players"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 950
+      },
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 120,
+            "y": 210,
+            "within": [
+              "Hafenstadt"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "where is Brok at {kind:exact,t:950} for gm",
+      "op": "position",
+      "timeline": "welt",
+      "subject": "Brok",
+      "sls": [
+        "Brok (SL)"
+      ],
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 950
+      },
+      "expect": {
+        "main": {
+          "status": "value",
+          "value": {
+            "frame": "Karte",
+            "x": 700,
+            "y": 300,
+            "within": [
+              "Turm"
+            ]
+          },
+          "approximate": false
+        }
+      }
+    },
+    {
+      "name": "where is Brok at {kind:exact,t:995} for gm",
+      "op": "position",
+      "timeline": "welt",
+      "subject": "Brok",
+      "sls": [
+        "Brok (SL)"
+      ],
+      "view": {
+        "audience": "gm"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 995
+      },
+      "expect": {
+        "main": {
+          "status": "unplaced"
+        }
+      }
+    },
+    {
+      "name": "status of Mara at {kind:exact,t:990} for players",
+      "op": "value",
+      "timeline": "welt",
+      "subject": "Mara",
+      "sls": [
+        "Mara (SL)",
+        "Mara (Plan)"
+      ],
+      "view": {
+        "audience": "players"
+      },
+      "field": "status",
+      "at": {
+        "kind": "exact",
+        "t": 990
+      },
+      "expect": {
+        "status": "value",
+        "value": "alive",
+        "approximate": false
+      }
+    },
+    {
+      "name": "status of Mara at {kind:exact,t:960} for gm",
+      "op": "value",
+      "timeline": "welt",
+      "subject": "Mara",
+      "sls": [
+        "Mara (SL)",
+        "Mara (Plan)"
+      ],
+      "view": {
+        "audience": "gm"
+      },
+      "field": "status",
+      "at": {
+        "kind": "exact",
+        "t": 960
+      },
+      "expect": {
+        "status": "value",
+        "value": "undercover",
+        "approximate": false
+      }
+    },
+    {
+      "name": "status of Mara at {kind:exact,t:990} for gm",
+      "op": "value",
+      "timeline": "welt",
+      "subject": "Mara",
+      "sls": [
+        "Mara (SL)",
+        "Mara (Plan)"
+      ],
+      "view": {
+        "audience": "gm"
+      },
+      "field": "status",
+      "at": {
+        "kind": "exact",
+        "t": 990
+      },
+      "expect": {
+        "status": "value",
+        "value": "undercover",
+        "approximate": false
+      }
+    },
+    {
+      "name": "gm_disposition of Mara at {kind:exact,t:990} for gm",
+      "op": "value",
+      "timeline": "welt",
+      "subject": "Mara",
+      "sls": [
+        "Mara (SL)",
+        "Mara (Tisch)"
+      ],
+      "view": {
+        "audience": "gm"
+      },
+      "field": "gm_disposition",
+      "at": {
+        "kind": "exact",
+        "t": 990
+      },
+      "expect": {
+        "status": "value",
+        "value": "misstrauisch",
+        "approximate": false
+      }
+    },
+    {
+      "name": "status of Mara at {kind:exact,t:900} for gm",
+      "op": "value",
+      "timeline": "welt",
+      "subject": "Mara",
+      "sls": [
+        "Mara (SL)"
+      ],
+      "view": {
+        "audience": "gm"
+      },
+      "field": "status",
+      "at": {
+        "kind": "exact",
+        "t": 900
+      },
+      "expect": {
+        "status": "not_existing"
+      }
+    },
+    {
+      "name": "status of Brok at {kind:exact,t:995} for players",
+      "op": "value",
+      "timeline": "welt",
+      "subject": "Brok",
+      "sls": [
+        "Brok (SL)"
+      ],
+      "view": {
+        "audience": "players"
+      },
+      "field": "status",
+      "at": {
+        "kind": "exact",
+        "t": 995
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "missing"
+      }
+    },
+    {
+      "name": "status of Brok at {kind:exact,t:995} for gm",
+      "op": "value",
+      "timeline": "welt",
+      "subject": "Brok",
+      "sls": [
+        "Brok (SL)"
+      ],
+      "view": {
+        "audience": "gm"
+      },
+      "field": "status",
+      "at": {
+        "kind": "exact",
+        "t": 995
+      },
+      "expect": {
+        "status": "value",
+        "value": "dead",
+        "approximate": false
+      }
+    },
+    {
+      "name": "status of Brok at {kind:exact,t:950} for gm",
+      "op": "value",
+      "timeline": "welt",
+      "subject": "Brok",
+      "sls": [
+        "Brok (SL)"
+      ],
+      "view": {
+        "audience": "gm"
+      },
+      "field": "status",
+      "at": {
+        "kind": "exact",
+        "t": 950
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "missing"
+      }
+    }
+  ]
+}
