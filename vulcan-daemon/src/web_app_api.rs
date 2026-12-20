@@ -347,13 +347,14 @@ fn web_api_response(response: WebApiResponse) -> McpHttpResponse {
 pub struct LiveTiming {
     /// How often it looks for changes.
     pub poll: std::time::Duration,
-    /// A comment line at least this often keeps proxies from closing it.
+    /// A comment line at least this often keeps proxies from closing it,
+    /// and is how a stream learns that its client left.
     pub keepalive: std::time::Duration,
 }
 
 pub const LIVE_TIMING: LiveTiming = LiveTiming {
     poll: std::time::Duration::from_secs(1),
-    keepalive: std::time::Duration::from_secs(15),
+    keepalive: std::time::Duration::from_secs(5),
 };
 
 /// Who reads, as far as the stream must notice a change: the person (if
@@ -416,6 +417,7 @@ fn live_hub_caller(
 }
 
 /// [`handle_web_app_live`] reading sync state from `sync`.
+#[allow(clippy::too_many_lines)] // one stream's whole life, in order
 pub(crate) fn handle_web_app_live_with<C: McpRequestCore>(
     context: &McpHttpDriver<'_, C>,
     request: &McpHttpRequest,
@@ -465,7 +467,9 @@ pub(crate) fn handle_web_app_live_with<C: McpRequestCore>(
     // A bearer connection follows the vault's files only.
     let mut sync_watch = human.is_some().then(SyncWatch::default);
     let detailed = guard.check_git().is_ok();
-    stream.start_event_stream()?;
+    if !stream.start_waiting_event_stream()? {
+        return Ok(());
+    }
     if resumed.is_some() {
         // Vault changes are not kept between connections: whatever the
         // client shows may be stale.
@@ -513,6 +517,11 @@ pub(crate) fn handle_web_app_live_with<C: McpRequestCore>(
         }
         if !keep_going(tick) {
             return Ok(());
+        }
+        // The first round replayed what the client missed; from here on
+        // the stream only waits.
+        if tick == 0 {
+            stream.leave_request_limit();
         }
         tick += 1;
         std::thread::sleep(timing.poll);

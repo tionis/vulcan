@@ -133,7 +133,11 @@ arrives with co-editing (§6), whose sync protocol is bidirectional and binary.
 - `presence` (§6): who has which note open, once co-editing exists.
 - `closed`: `{reason}`, when the session ends or the person's profile changes; the client
   reconnects and so re-reads under the new authority.
-- A comment line every 15 seconds keeps proxies from closing the stream.
+- A comment line every 5 seconds keeps proxies from closing the stream and lets the daemon
+  notice a client that left.
+- Waiting streams count against the daemon's stream limit (128), not its request limit (64);
+  a full stream limit answers 503 with `Retry-After: 5`, and the client opens the stream again
+  after 5 s, doubling with each failure up to a minute.
 
 The caller is authenticated like the API (§8): a signed-in person, or a bearer connection,
 which gets `vault.changed` only.

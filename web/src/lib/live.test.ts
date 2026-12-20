@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { changeEffect, notesMayChange, patchNotes, syncLabel, touches } from "./live";
+import { changeEffect, notesMayChange, patchNotes, reconnectDelay, syncLabel, touches } from "./live";
 
 const note = (path: string) => ({ path, filename: path, aliases: [] });
 
@@ -81,5 +81,14 @@ describe("sync status", () => {
     expect(touches(effect, "AGENTS.md", [])).toBe(true);
     expect(effect.deleted.has("old.md")).toBe(true);
     expect(changeEffect({ generation: 2, paths: [] }).membershipChanged).toBe(false);
+  });
+});
+
+describe("reconnecting", () => {
+  it("waits 5 s, doubling with each failure, at most a minute", () => {
+    expect([0, 1, 2, 3, 4, 5, 50].map(reconnectDelay)).toEqual([
+      5_000, 10_000, 20_000, 40_000, 60_000, 60_000, 60_000,
+    ]);
+    expect(reconnectDelay(-1)).toBe(5_000);
   });
 });

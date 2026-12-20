@@ -1,7 +1,7 @@
 ---
 name: mcp-setup
 description: Set up, debug, and operate Vulcan's MCP server for ChatGPT or other MCP clients, and the agent hub's delivery. Use when the user asks about MCP transport, OAuth/IndieAuth, which tools a connection sees, remote HTTPS setup, credential migration, ChatGPT Developer Mode, MCP tool/resource visibility, the MCP request log, or how agent-hub posts reach agents and people (SSE, Claude Code channel, web UI, Telegram, webhooks).
-version: 48
+version: 49
 tools:
   - mcp
   - describe
@@ -74,7 +74,7 @@ debugging, and which tools a connection sees (its permission profile).
 - `notifications/cancelled` targets an in-flight request ID in the same MCP session. A hosted write canceled before dispatch reports its durable operation ID with `dispatched: false`; an already dispatched write may still complete. For an indeterminate write, inspect its `structuredContent.operation_id` status path before retrying.
 - MCP list-change notifications follow the connection's read-path grant: prompt/resource change hints do not reveal edits outside it.
 - If an SSE stream closes, reconnect and relist the catalogs your grant can read. Vulcan closes a stream whose notification queue fills instead of retaining an unbounded backlog; do not assume every list-change hint was delivered during the disconnect. Revoking a connection grant closes its existing SSE streams and retires their sessions; reconnecting requires a new approval.
-- An HTTP 503 with `Retry-After: 1` means that listener is already handling 64 requests (open SSE streams count). Retry after the delay; do not reauthorize or broaden the grant for this transient transport condition.
+- An HTTP 503 with `Retry-After: 1` means that listener is already handling 64 requests; one with `Retry-After: 5` and `stream limit reached` means 128 event streams (hub events, `subscriptions/listen`, the GET stream, the web app's live stream) are already open. Retry after the delay; do not reauthorize or broaden the grant for this transient transport condition.
 - 2026-07-28 clients send every request with its own `_meta` and use no session: no `initialize`, no `Mcp-Session-Id`. Their `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers, when sent, must match the body (-32020 otherwise). They learn of tool, prompt and resource list changes with `subscriptions/listen`, which first acknowledges the notifications it will send (resource update subscriptions are not offered) and tags each with the subscription id. Over HTTP the listen POST answers with an event stream and closing it ends the subscription; over stdio the notifications share stdout and `notifications/cancelled` naming the listen request's id ends it. Sessions, `initialize` and GET streams below are for 2025-06-18 and 2025-11-25 clients.
 - An MCP session expires after 30 minutes without an authenticated request and each HTTP listener admits at most 256 sessions. If an old session ID returns 404, initialize a new session; a 503 with `Retry-After: 60` means the session registry is full, so close unused sessions or retry after the delay.
 - Send HTTP `initialize` as a JSON-RPC request with a string or number `id`, not as a notification. Invalid or response-shaped initialization returns 400/-32600 before a session is allocated; correct the request rather than retrying the same payload.

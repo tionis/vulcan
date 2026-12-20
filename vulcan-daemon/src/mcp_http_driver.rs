@@ -583,7 +583,9 @@ pub fn handle_hub_events<C: McpRequestCore>(
         }
         Some(Ok(page)) => page,
     };
-    stream.start_event_stream()?;
+    if !stream.start_waiting_event_stream()? {
+        return Ok(());
+    }
     let mut quiet = Duration::ZERO;
     loop {
         for event in &page.events {
@@ -593,6 +595,8 @@ pub fn handle_hub_events<C: McpRequestCore>(
         let more = page.has_more;
         cursor = Some(page.next);
         if !more {
+            // The backlog is out; from here on the stream only waits.
+            stream.leave_request_limit();
             thread::sleep(poll_interval);
             quiet = if sent {
                 Duration::ZERO
@@ -698,7 +702,10 @@ fn handle_mcp_http_listen_with_timing<C: McpRequestCore>(
         Ok(core) => core,
         Err(response) => return stream.respond(response),
     };
-    stream.start_event_stream()?;
+    if !stream.start_waiting_event_stream()? {
+        return Ok(());
+    }
+    stream.leave_request_limit();
     write_mcp_http_sse_event(stream, &subscription_acknowledged(&id, filter))?;
     let mut quiet = Duration::ZERO;
     loop {
@@ -1047,7 +1054,7 @@ pub fn handle_mcp_http_sse<C: McpRequestCore>(
     let retire = match end {
         McpSseEnd::RetireSession => true,
         McpSseEnd::AuthorityLapsed => !session.authority.is_granted(),
-        McpSseEnd::Disconnected => false,
+        McpSseEnd::Disconnected | McpSseEnd::Refused => false,
     };
     if retire {
         context.sessions.retire(session_id);
@@ -1875,6 +1882,8 @@ data: {"paths":[{"path":"Public/Open.md","change":"modified"}],"generation":1}"#
             |_| false,
         )
         .unwrap();
+        // Replaying what the client missed still counts as a request.
+        assert_eq!(connection.slots(), (true, true));
         let (_, _, body) = capture.response();
         assert!(body.starts_with("event: reset"), "{body}");
         assert!(
@@ -1962,6 +1971,9 @@ data: {"paths":[{"path":"Public/Open.md","change":"modified"}],"generation":1}"#
             &sync,
         )
         .unwrap();
+        // Past its first round the stream only waits: it holds a stream
+        // slot and no longer a request slot.
+        assert_eq!(connection.slots(), (false, true));
         let (status, _, body) = capture.response();
         assert_eq!(status, 200, "{body}");
         let events = body

@@ -21,7 +21,7 @@ use std::io::{self, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot, Semaphore};
+use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
 use vulcan_app::mcp_dispatch::jsonrpc_error;
 
 /// The whole request, headers and body, must arrive within this time; it also
@@ -29,6 +29,11 @@ use vulcan_app::mcp_dispatch::jsonrpc_error;
 const MCP_REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// Requests handled at once; more are refused with 503.
 const MAX_MCP_HTTP_REQUESTS: usize = 64;
+/// Streams waiting for events at once (live, hub events, listen); more are
+/// refused with 503. A stream leaves the request limit once it only waits,
+/// since one whose client left is noticed only when a write fails, and such
+/// streams would otherwise fill the request limit.
+const MAX_MCP_HTTP_STREAMS: usize = 128;
 /// Open connections, including idle keep-alive ones; more are closed at once.
 const MAX_MCP_HTTP_CONNECTIONS: usize = 256;
 /// How long a stopping listener lets running responses finish.
@@ -52,14 +57,24 @@ pub struct McpHttpListener {
     listener: TcpListener,
     address: SocketAddr,
     max_requests: usize,
+    max_streams: usize,
 }
 
 impl McpHttpListener {
     pub fn bind(address: SocketAddr) -> io::Result<Self> {
-        Self::bind_with_limit(address, MAX_MCP_HTTP_REQUESTS)
+        Self::bind_with_limits(address, MAX_MCP_HTTP_REQUESTS, MAX_MCP_HTTP_STREAMS)
     }
 
+    #[cfg(test)]
     fn bind_with_limit(address: SocketAddr, max_requests: usize) -> io::Result<Self> {
+        Self::bind_with_limits(address, max_requests, MAX_MCP_HTTP_STREAMS)
+    }
+
+    fn bind_with_limits(
+        address: SocketAddr,
+        max_requests: usize,
+        max_streams: usize,
+    ) -> io::Result<Self> {
         let listener = TcpListener::bind(address)?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
@@ -67,6 +82,7 @@ impl McpHttpListener {
             listener,
             address,
             max_requests,
+            max_streams,
         })
     }
 
@@ -113,6 +129,7 @@ impl McpHttpListener {
             handler: Box::new(handler),
             malformed: Box::new(malformed),
             requests: Arc::new(Semaphore::new(self.max_requests)),
+            streams: Arc::new(Semaphore::new(self.max_streams)),
         });
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -132,6 +149,7 @@ struct Shared {
     handler: Box<Handler>,
     malformed: Box<Malformed>,
     requests: Arc<Semaphore>,
+    streams: Arc<Semaphore>,
 }
 
 async fn accept_loop(
@@ -225,13 +243,12 @@ async fn handle(shared: Arc<Shared>, request: Request<hyper::body::Incoming>) ->
     let worker = Arc::clone(&shared);
     tokio::task::spawn_blocking(move || {
         let mut connection = McpHttpConnection {
+            permit: Some(permit),
+            stream_slot: None,
+            streams: Some(Arc::clone(&worker.streams)),
             head: Some(head_sender),
             body: Some(body_sender),
         };
-        // Declared after `connection`, so it is dropped first, also when the
-        // handler panics: the slot is free before an unanswered request's
-        // 500 goes out, and a client that retries at once is admitted.
-        let _permit = permit;
         (worker.handler)(&request, &mut connection);
     });
     match head_receiver.await {
@@ -357,6 +374,15 @@ enum Head {
 /// [`Self::start_stream`] and then write the body through [`Write`]. A write
 /// fails once the client has gone away.
 pub struct McpHttpConnection {
+    /// The request's slot under the request limit. Declared first, so it is
+    /// dropped first, also when the handler panics: the slot is free before
+    /// an unanswered request's 500 goes out, and a client that retries at
+    /// once is admitted.
+    permit: Option<OwnedSemaphorePermit>,
+    /// The slot under the stream limit, once the response waits for events.
+    stream_slot: Option<OwnedSemaphorePermit>,
+    /// The stream limit's slots; none in handler tests without one.
+    streams: Option<Arc<Semaphore>>,
     head: Option<oneshot::Sender<Head>>,
     body: Option<mpsc::Sender<Bytes>>,
 }
@@ -392,6 +418,49 @@ impl McpHttpConnection {
         )
     }
 
+    /// Start a `text/event-stream` response that stays open waiting for
+    /// events, under the stream limit; `false` when that limit is full and a
+    /// 503 went out instead. The request slot is still held: call
+    /// [`Self::leave_request_limit`] once the handler only waits.
+    pub fn start_waiting_event_stream(&mut self) -> io::Result<bool> {
+        if let Some(streams) = &self.streams {
+            let Ok(slot) = Arc::clone(streams).try_acquire_owned() else {
+                self.respond(McpHttpResponse {
+                    status: 503,
+                    content_type: Some("application/json"),
+                    body: br#"{"error":"stream limit reached","code":"unavailable"}"#.to_vec(),
+                    extra_headers: vec![("Retry-After".to_string(), "5".to_string())],
+                })?;
+                return Ok(false);
+            };
+            self.stream_slot = Some(slot);
+        }
+        self.start_event_stream()?;
+        Ok(true)
+    }
+
+    /// Give back the request slot of a waiting stream started with
+    /// [`Self::start_waiting_event_stream`], once its handler does no more
+    /// than wait and poll: such a stream is noticed gone only when a write
+    /// to it fails, at its next keepalive, so streams a client left behind
+    /// would fill the request limit and refuse every other request. The
+    /// stream limit still bounds them, and with it the handler threads.
+    pub fn leave_request_limit(&mut self) {
+        debug_assert!(
+            self.stream_slot.is_some() || self.streams.is_none(),
+            "only a waiting stream leaves the request limit"
+        );
+        if self.stream_slot.is_some() {
+            self.permit = None;
+        }
+    }
+
+    /// Which slots this response holds: (request limit, stream limit).
+    #[cfg(test)]
+    pub(crate) fn slots(&self) -> (bool, bool) {
+        (self.permit.is_some(), self.stream_slot.is_some())
+    }
+
     fn send_head(&mut self, head: Head) -> io::Result<()> {
         self.head
             .take()
@@ -410,6 +479,13 @@ impl McpHttpConnection {
         let (body, body_receiver) = mpsc::channel(1024);
         (
             Self {
+                permit: Some(
+                    Arc::new(Semaphore::new(1))
+                        .try_acquire_owned()
+                        .expect("a fresh slot"),
+                ),
+                stream_slot: None,
+                streams: Some(Arc::new(Semaphore::new(1))),
                 head: Some(head),
                 body: Some(body),
             },
@@ -690,6 +766,85 @@ mod tests {
         // free a moment after its response arrives.
         assert!(exchange_admitted(address).ends_with("\r\n\r\nR"));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+        stop.cancel();
+        runner.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_waiting_stream_that_left_the_limit_does_not_refuse_others() {
+        let listener = McpHttpListener::bind_with_limit("127.0.0.1:0".parse().unwrap(), 1).unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let runner_calls = Arc::clone(&calls);
+        let (release_sender, release_receiver) = std_mpsc::channel::<()>();
+        let release_receiver = Mutex::new(release_receiver);
+        let (address, stop, runner) = start(listener, move |_request, connection| {
+            if runner_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                assert!(connection.start_waiting_event_stream().unwrap());
+                connection.leave_request_limit();
+                connection.write_all(b"data: first\n\n").unwrap();
+                // The stream stays open while the next request comes in.
+                let _ = release_receiver
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5));
+                return;
+            }
+            connection.respond(ok("R")).unwrap();
+        });
+        let mut client = TcpStream::connect(address).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        client.write_all(TEST_REQUEST).unwrap();
+        let mut reader = BufReader::new(client);
+        let mut seen = String::new();
+        while !seen.contains("data: first") {
+            assert_ne!(reader.read_line(&mut seen).unwrap(), 0, "{seen}");
+        }
+        assert!(exchange(address, TEST_REQUEST).ends_with("\r\n\r\nR"));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        release_sender.send(()).unwrap();
+        drop(reader);
+        stop.cancel();
+        runner.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn waiting_streams_beyond_the_stream_limit_are_refused() {
+        let listener =
+            McpHttpListener::bind_with_limits("127.0.0.1:0".parse().unwrap(), 4, 1).unwrap();
+        let (release_sender, release_receiver) = std_mpsc::channel::<()>();
+        let release_receiver = Mutex::new(release_receiver);
+        let (address, stop, runner) = start(listener, move |_request, connection| {
+            if !connection.start_waiting_event_stream().unwrap() {
+                return;
+            }
+            connection.leave_request_limit();
+            connection.write_all(b"data: first\n\n").unwrap();
+            let _ = release_receiver
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5));
+        });
+        let mut client = TcpStream::connect(address).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        client.write_all(TEST_REQUEST).unwrap();
+        let mut reader = BufReader::new(client);
+        let mut seen = String::new();
+        while !seen.contains("data: first") {
+            assert_ne!(reader.read_line(&mut seen).unwrap(), 0, "{seen}");
+        }
+        let refused = exchange(address, TEST_REQUEST);
+        assert!(
+            refused.starts_with("HTTP/1.1 503 Service Unavailable"),
+            "{refused}"
+        );
+        assert!(refused.to_ascii_lowercase().contains("retry-after: 5\r\n"));
+        assert!(refused.contains("stream limit reached"), "{refused}");
+        release_sender.send(()).unwrap();
+        drop(reader);
         stop.cancel();
         runner.join().unwrap().unwrap();
     }

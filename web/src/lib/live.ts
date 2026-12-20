@@ -117,3 +117,12 @@ export function patchNotes(notes: readonly NoteIdentity[], effect: ChangeEffect)
   }
   return kept;
 }
+
+/**
+ * How long to wait before opening the live stream again after the server
+ * refused or ended it (a full stream limit answers 503): 5 s, doubling with
+ * each failure in a row, at most a minute.
+ */
+export function reconnectDelay(failures: number): number {
+  return Math.min(60_000, 5_000 * 2 ** Math.max(0, Math.min(failures, 4)));
+}

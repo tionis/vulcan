@@ -7,6 +7,7 @@ import {
   changeEffect,
   notesMayChange,
   patchNotes,
+  reconnectDelay,
   type ChangeEffect,
   type HubFeedEvent,
   type SyncStatus,
@@ -63,6 +64,8 @@ export const vault = $state<{
 });
 
 let source: EventSource | null = null;
+/** Live stream failures in a row, for the reconnect backoff. */
+let liveFailures = 0;
 
 /** Opens `id` through `site`: loads the site's notes and follows its live stream. */
 export function openVault(id: string, site: SiteInfo): void {
@@ -74,6 +77,7 @@ export function openVault(id: string, site: SiteInfo): void {
   }
   source?.close();
   source = null;
+  liveFailures = 0;
   Object.assign(vault, {
     id,
     site,
@@ -129,10 +133,29 @@ function connect(id: string, site: string): void {
   vault.live = "connecting";
   const current = () => source === events && showing(id, site);
   events.onopen = () => {
-    if (current()) vault.live = "open";
+    if (!current()) return;
+    vault.live = "open";
+    if (liveFailures > 0) {
+      // A new stream resumes nothing: what changed while there was none is
+      // read again, as after `reset`.
+      liveFailures = 0;
+      vault.lastChange = null;
+      vault.changes += 1;
+      void loadNotes(id, site);
+    }
   };
   events.onerror = () => {
-    if (current()) vault.live = events.readyState === EventSource.CLOSED ? "closed" : "connecting";
+    if (!current()) return;
+    if (events.readyState !== EventSource.CLOSED) {
+      vault.live = "connecting";
+      return;
+    }
+    // The browser gives up on an error response (a full stream limit
+    // answers 503); try again later.
+    vault.live = "closed";
+    setTimeout(() => {
+      if (current()) connect(id, site);
+    }, reconnectDelay(liveFailures++));
   };
   events.addEventListener("vault.changed", (event) => {
     if (!current()) return;

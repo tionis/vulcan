@@ -26,6 +26,8 @@ pub enum McpSseEnd {
     AuthorityLapsed,
     /// The session was already closed and its subscriber channel disconnected.
     Disconnected,
+    /// The stream limit was full; a 503 went out instead.
+    Refused,
 }
 
 pub fn serve_mcp_sse<C>(
@@ -33,7 +35,10 @@ pub fn serve_mcp_sse<C>(
     stream: &mut McpHttpConnection,
     authority_valid: impl FnMut() -> bool,
 ) -> io::Result<McpSseEnd> {
-    stream.start_event_stream()?;
+    if !stream.start_waiting_event_stream()? {
+        return Ok(McpSseEnd::Refused);
+    }
+    stream.leave_request_limit();
     let receiver = session.register_subscriber();
     run_mcp_sse(
         session,
@@ -128,6 +133,16 @@ mod tests {
         .unwrap();
         assert_eq!(end, McpSseEnd::AuthorityLapsed);
         assert!(output.is_empty());
+    }
+
+    #[test]
+    fn the_stream_waits_under_the_stream_limit_not_the_request_limit() {
+        let session = session(&["mcp"]);
+        let (mut connection, capture) = crate::mcp_transport::McpHttpConnection::for_test();
+        let end = serve_mcp_sse(&session, &mut connection, || false).unwrap();
+        assert_eq!(end, McpSseEnd::AuthorityLapsed);
+        assert_eq!(connection.slots(), (false, true));
+        assert_eq!(capture.response().0, 200);
     }
 
     #[test]
