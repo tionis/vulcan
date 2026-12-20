@@ -716,6 +716,274 @@
       "expect": {
         "status": "yes"
       }
+    },
+    {
+      "name": "ygg: [{kind:exact,t:100}, {kind:exact,t:200}) recur {every:7,unit:a,phase:3,open_for:1} holds at {kind:exact,t:115}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": {
+        "kind": "exact",
+        "t": 100
+      },
+      "to": {
+        "kind": "exact",
+        "t": 200
+      },
+      "recur": {
+        "every": 7,
+        "unit": "a",
+        "phase": 3,
+        "open_for": 1
+      },
+      "at": {
+        "kind": "exact",
+        "t": 115
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "ygg: [{kind:exact,t:100}, {kind:exact,t:200}) recur {every:7,unit:a,phase:3,open_for:1} holds at {kind:exact,t:116}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": {
+        "kind": "exact",
+        "t": 100
+      },
+      "to": {
+        "kind": "exact",
+        "t": 200
+      },
+      "recur": {
+        "every": 7,
+        "unit": "a",
+        "phase": 3,
+        "open_for": 1
+      },
+      "at": {
+        "kind": "exact",
+        "t": 116
+      },
+      "expect": {
+        "status": "no"
+      }
+    },
+    {
+      "name": "ygg: [{kind:exact,t:100}, {kind:exact,t:200}) recur {every:7,unit:a,phase:3,open_for:1} holds at {kind:exact,t:220}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": {
+        "kind": "exact",
+        "t": 100
+      },
+      "to": {
+        "kind": "exact",
+        "t": 200
+      },
+      "recur": {
+        "every": 7,
+        "unit": "a",
+        "phase": 3,
+        "open_for": 1
+      },
+      "at": {
+        "kind": "exact",
+        "t": 220
+      },
+      "expect": {
+        "status": "no"
+      }
+    },
+    {
+      "name": "ygg: [{kind:exact,t:100}, {kind:exact,t:200}) recur {every:7,unit:a,phase:3,open_for:1} holds at {kind:approx,t:115}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": {
+        "kind": "exact",
+        "t": 100
+      },
+      "to": {
+        "kind": "exact",
+        "t": 200
+      },
+      "recur": {
+        "every": 7,
+        "unit": "a",
+        "phase": 3,
+        "open_for": 1
+      },
+      "at": {
+        "kind": "approx",
+        "t": 115
+      },
+      "expect": {
+        "status": "possibly"
+      }
+    },
+    {
+      "name": "ygg: [{kind:exact,t:100}, {kind:exact,t:200}) recur {every:7,unit:a,phase:3,open_for:1} holds at {kind:range,min:116,max:120}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": {
+        "kind": "exact",
+        "t": 100
+      },
+      "to": {
+        "kind": "exact",
+        "t": 200
+      },
+      "recur": {
+        "every": 7,
+        "unit": "a",
+        "phase": 3,
+        "open_for": 1
+      },
+      "at": {
+        "kind": "range",
+        "min": 116,
+        "max": 120
+      },
+      "expect": {
+        "status": "no"
+      }
+    },
+    {
+      "name": "ygg: [{kind:exact,t:100}, null) recur {every:7,unit:a,phase:3} holds at {kind:exact,t:1004}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": {
+        "kind": "exact",
+        "t": 100
+      },
+      "to": null,
+      "recur": {
+        "every": 7,
+        "unit": "a",
+        "phase": 3
+      },
+      "at": {
+        "kind": "exact",
+        "t": 1004
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "ygg: [null, null) recur {every:7,unit:a,phase:3,open_for:1} holds at {kind:open}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": null,
+      "to": null,
+      "recur": {
+        "every": 7,
+        "unit": "a",
+        "phase": 3,
+        "open_for": 1
+      },
+      "at": {
+        "kind": "open"
+      },
+      "expect": {
+        "status": "possibly"
+      }
+    },
+    {
+      "name": "ygg: [null, null) recur {every:2,unit:a,open_for:2} holds at {kind:exact,t:5}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": null,
+      "to": null,
+      "recur": {
+        "every": 2,
+        "unit": "a",
+        "open_for": 2
+      },
+      "at": {
+        "kind": "exact",
+        "t": 5
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "sr: [null, null) recur {every:1,unit:a,open_for:0.25} holds at {kind:exact,t:2075.109589041096}",
+      "op": "holds",
+      "timeline": "sr",
+      "from": null,
+      "to": null,
+      "recur": {
+        "every": 1,
+        "unit": "a",
+        "open_for": 0.25
+      },
+      "at": {
+        "kind": "exact",
+        "t": 2075.109589041096
+      },
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "sr: [null, null) recur {every:1,unit:a,open_for:0.25} holds at {kind:exact,t:2075.4383561643835}",
+      "op": "holds",
+      "timeline": "sr",
+      "from": null,
+      "to": null,
+      "recur": {
+        "every": 1,
+        "unit": "a",
+        "open_for": 0.25
+      },
+      "at": {
+        "kind": "exact",
+        "t": 2075.4383561643835
+      },
+      "expect": {
+        "status": "no"
+      }
+    },
+    {
+      "name": "sr: [null, null) recur {every:7,unit:d,phase:3,open_for:1} holds at {kind:exact,t:2075.4986301369863}",
+      "op": "holds",
+      "timeline": "sr",
+      "from": null,
+      "to": null,
+      "recur": {
+        "every": 7,
+        "unit": "d",
+        "phase": 3,
+        "open_for": 1
+      },
+      "at": {
+        "kind": "exact",
+        "t": 2075.4986301369863
+      },
+      "expect": {
+        "status": "possibly"
+      }
+    },
+    {
+      "name": "ygg: [null, null) recur {every:7,unit:km} holds at {kind:exact,t:5}",
+      "op": "holds",
+      "timeline": "ygg",
+      "from": null,
+      "to": null,
+      "recur": {
+        "every": 7,
+        "unit": "km"
+      },
+      "at": {
+        "kind": "exact",
+        "t": 5
+      },
+      "expect": {
+        "status": "unknown",
+        "why": "missing"
+      }
     }
   ]
 }

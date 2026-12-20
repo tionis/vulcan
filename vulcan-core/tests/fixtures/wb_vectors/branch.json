@@ -1,0 +1,466 @@
+{
+  "group": "branch",
+  "spec": "5.8; algorithms A.4.2",
+  "description": "Existence in a timeline with in-world branches (split and merge windows, nested branches, fuzzy splits, branch unknown), asked with and without a branch.",
+  "timelines": {
+    "caer": {
+      "unit": "a",
+      "default_precision": "a",
+      "branches": [
+        {
+          "code": "kept",
+          "label": "Eidgehalten",
+          "split": {
+            "kind": "exact",
+            "t": 1033
+          },
+          "merge": {
+            "kind": "exact",
+            "t": 1061
+          }
+        },
+        {
+          "code": "broken",
+          "label": "Eidgebrochen",
+          "split": {
+            "kind": "exact",
+            "t": 1033
+          },
+          "merge": {
+            "kind": "exact",
+            "t": 1061
+          }
+        },
+        {
+          "code": "exile",
+          "label": "Exil",
+          "split": {
+            "kind": "exact",
+            "t": 1040
+          },
+          "merge": {
+            "kind": "exact",
+            "t": 1050
+          },
+          "parent_branch": "broken"
+        },
+        {
+          "code": "return",
+          "label": "Rückkehr",
+          "split": {
+            "kind": "exact",
+            "t": 1040
+          },
+          "merge": {
+            "kind": "exact",
+            "t": 1050
+          },
+          "parent_branch": "broken"
+        }
+      ]
+    },
+    "traum": {
+      "unit": "a",
+      "default_precision": "a",
+      "approx_margin": 5,
+      "branches": [
+        {
+          "code": "wach",
+          "split": {
+            "kind": "approx",
+            "t": 1100
+          }
+        },
+        {
+          "code": "traum",
+          "split": {
+            "kind": "approx",
+            "t": 1100
+          }
+        }
+      ]
+    }
+  },
+  "calendars": {},
+  "entities": {
+    "Aldric": {
+      "span": {
+        "from": {
+          "kind": "approx",
+          "t": 990
+        },
+        "to": {
+          "kind": "open"
+        },
+        "by_branch": [
+          {
+            "branch": "broken",
+            "to": {
+              "kind": "exact",
+              "t": 1050
+            }
+          }
+        ]
+      }
+    },
+    "Brannoc": {
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 1000
+        },
+        "by_branch": [
+          {
+            "branch": "exile",
+            "to": {
+              "kind": "exact",
+              "t": 1045
+            }
+          }
+        ]
+      }
+    },
+    "Cerys": {
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 1000
+        },
+        "by_branch": [
+          {
+            "branch": "unknown",
+            "to": {
+              "kind": "exact",
+              "t": 1035
+            }
+          }
+        ]
+      }
+    },
+    "Dunmor": {
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 900
+        },
+        "to": {
+          "kind": "exact",
+          "t": 2000
+        }
+      }
+    },
+    "Ysolde": {
+      "span": {
+        "from": {
+          "kind": "exact",
+          "t": 1000
+        },
+        "by_branch": [
+          {
+            "branch": "traum",
+            "to": {
+              "kind": "exact",
+              "t": 1101
+            }
+          }
+        ]
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "caer: Aldric exists at {kind:exact,t:1055}",
+      "op": "exists",
+      "timeline": "caer",
+      "entity": "Aldric",
+      "at": {
+        "kind": "exact",
+        "t": 1055
+      },
+      "branch": null,
+      "expect": {
+        "status": "by_branch",
+        "answers": {
+          "kept": {
+            "status": "yes"
+          },
+          "broken": {
+            "status": "no"
+          }
+        }
+      }
+    },
+    {
+      "name": "caer: Aldric exists at {kind:exact,t:1055} in kept",
+      "op": "exists",
+      "timeline": "caer",
+      "entity": "Aldric",
+      "at": {
+        "kind": "exact",
+        "t": 1055
+      },
+      "branch": "kept",
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "caer: Aldric exists at {kind:exact,t:1055} in broken",
+      "op": "exists",
+      "timeline": "caer",
+      "entity": "Aldric",
+      "at": {
+        "kind": "exact",
+        "t": 1055
+      },
+      "branch": "broken",
+      "expect": {
+        "status": "no"
+      }
+    },
+    {
+      "name": "caer: Aldric exists at {kind:exact,t:1045}",
+      "op": "exists",
+      "timeline": "caer",
+      "entity": "Aldric",
+      "at": {
+        "kind": "exact",
+        "t": 1045
+      },
+      "branch": null,
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "caer: Aldric exists at {kind:exact,t:1065}",
+      "op": "exists",
+      "timeline": "caer",
+      "entity": "Aldric",
+      "at": {
+        "kind": "exact",
+        "t": 1065
+      },
+      "branch": null,
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "caer: Aldric exists at {kind:exact,t:1065} in broken",
+      "op": "exists",
+      "timeline": "caer",
+      "entity": "Aldric",
+      "at": {
+        "kind": "exact",
+        "t": 1065
+      },
+      "branch": "broken",
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "caer: Aldric exists at {kind:exact,t:1020}",
+      "op": "exists",
+      "timeline": "caer",
+      "entity": "Aldric",
+      "at": {
+        "kind": "exact",
+        "t": 1020
+      },
+      "branch": null,
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "caer: Aldric exists at {kind:exact,t:1020} in broken",
+      "op": "exists",
+      "timeline": "caer",
+      "entity": "Aldric",
+      "at": {
+        "kind": "exact",
+        "t": 1020
+      },
+      "branch": "broken",
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "caer: Brannoc exists at {kind:exact,t:1047}",
+      "op": "exists",
+      "timeline": "caer",
+      "entity": "Brannoc",
+      "at": {
+        "kind": "exact",
+        "t": 1047
+      },
+      "branch": null,
+      "expect": {
+        "status": "by_branch",
+        "answers": {
+          "kept": {
+            "status": "yes"
+          },
+          "exile": {
+            "status": "no"
+          },
+          "return": {
+            "status": "yes"
+          }
+        }
+      }
+    },
+    {
+      "name": "caer: Brannoc exists at {kind:exact,t:1047} in broken",
+      "op": "exists",
+      "timeline": "caer",
+      "entity": "Brannoc",
+      "at": {
+        "kind": "exact",
+        "t": 1047
+      },
+      "branch": "broken",
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "caer: Brannoc exists at {kind:exact,t:1047} in exile",
+      "op": "exists",
+      "timeline": "caer",
+      "entity": "Brannoc",
+      "at": {
+        "kind": "exact",
+        "t": 1047
+      },
+      "branch": "exile",
+      "expect": {
+        "status": "no"
+      }
+    },
+    {
+      "name": "caer: Brannoc exists at {kind:exact,t:1055} in exile",
+      "op": "exists",
+      "timeline": "caer",
+      "entity": "Brannoc",
+      "at": {
+        "kind": "exact",
+        "t": 1055
+      },
+      "branch": "exile",
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "caer: Cerys exists at {kind:exact,t:1040}",
+      "op": "exists",
+      "timeline": "caer",
+      "entity": "Cerys",
+      "at": {
+        "kind": "exact",
+        "t": 1040
+      },
+      "branch": null,
+      "expect": {
+        "status": "possibly"
+      }
+    },
+    {
+      "name": "caer: Cerys exists at {kind:exact,t:1030}",
+      "op": "exists",
+      "timeline": "caer",
+      "entity": "Cerys",
+      "at": {
+        "kind": "exact",
+        "t": 1030
+      },
+      "branch": null,
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "caer: Dunmor exists at {kind:exact,t:1045}",
+      "op": "exists",
+      "timeline": "caer",
+      "entity": "Dunmor",
+      "at": {
+        "kind": "exact",
+        "t": 1045
+      },
+      "branch": null,
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "caer: Dunmor exists at {kind:exact,t:1045} in nowhere",
+      "op": "exists",
+      "timeline": "caer",
+      "entity": "Dunmor",
+      "at": {
+        "kind": "exact",
+        "t": 1045
+      },
+      "branch": "nowhere",
+      "expect": {
+        "status": "unknown",
+        "why": "missing"
+      }
+    },
+    {
+      "name": "traum: Ysolde exists at {kind:exact,t:1100}",
+      "op": "exists",
+      "timeline": "traum",
+      "entity": "Ysolde",
+      "at": {
+        "kind": "exact",
+        "t": 1100
+      },
+      "branch": null,
+      "expect": {
+        "status": "yes"
+      }
+    },
+    {
+      "name": "traum: Ysolde exists at {kind:exact,t:1120}",
+      "op": "exists",
+      "timeline": "traum",
+      "entity": "Ysolde",
+      "at": {
+        "kind": "exact",
+        "t": 1120
+      },
+      "branch": null,
+      "expect": {
+        "status": "by_branch",
+        "answers": {
+          "wach": {
+            "status": "yes"
+          },
+          "traum": {
+            "status": "no"
+          }
+        }
+      }
+    },
+    {
+      "name": "traum: Ysolde exists at {kind:exact,t:1050}",
+      "op": "exists",
+      "timeline": "traum",
+      "entity": "Ysolde",
+      "at": {
+        "kind": "exact",
+        "t": 1050
+      },
+      "branch": null,
+      "expect": {
+        "status": "yes"
+      }
+    }
+  ]
+}

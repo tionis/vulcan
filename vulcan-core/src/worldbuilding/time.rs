@@ -3,7 +3,9 @@
 
 use super::js;
 
+mod branch;
 mod cycle;
+pub use branch::{Branch, BranchOverride, Existence};
 pub use cycle::{Intercalary, LeapRule, Month};
 use regex::Regex;
 use serde::ser::SerializeMap;
@@ -157,7 +159,8 @@ pub enum Rel {
 /// the value's timeline).
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
 pub struct Entity {
-    #[serde(rename = "type")]
+    /// The note's type; empty when not given.
+    #[serde(rename = "type", default)]
     pub type_name: String,
     #[serde(default)]
     pub span: Span,
@@ -877,15 +880,32 @@ pub struct Timeline {
     pub rate: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<f64>,
+    /// Alternative lines of history (spec 5.8).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub branches: Vec<Branch>,
 }
 
-/// A span: `from` and `to`, each optional.
+/// A span: `from` and `to`, each optional, and their overrides on branches.
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
 pub struct Span {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<TimeValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<TimeValue>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by_branch: Vec<BranchOverride>,
+}
+
+/// A recurring validity (A.4.1, C24): windows of `open_for` every `every`,
+/// from `phase` on, all in `unit`.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct Recur {
+    pub every: f64,
+    pub unit: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_for: Option<f64>,
 }
 
 /// An era on a timeline (spec 5.5).
@@ -1064,6 +1084,23 @@ pub(crate) fn holds_bounds(from: &Bounds, to: &Bounds, at: &Bounds) -> Compariso
     }
 }
 
+/// Whether `q` lies in a window `[phase + n × every, + open_for)` (A.4.1).
+fn recurring_windows(every: f64, phase: f64, open_for: f64, q: &Bounds) -> Comparison {
+    if !q.lo.is_finite() || !q.hi.is_finite() {
+        return Comparison::Possibly;
+    }
+    let n = ((q.lo - phase) / every).floor();
+    let start = phase + n * every;
+    let end = start + open_for;
+    if start <= q.lo && q.hi <= end {
+        Comparison::Yes
+    } else if end <= q.lo && q.hi <= start + every {
+        Comparison::No
+    } else {
+        Comparison::Possibly
+    }
+}
+
 /// What a computation on one timeline needs: the timeline and its code,
 /// the calendars values may name, the timeline's eras, and the notes
 /// relative values may name.
@@ -1154,6 +1191,47 @@ impl TimeContext<'_> {
         };
         let (from, to) = self.window(from, to);
         holds_bounds(&from, &to, &at)
+    }
+
+    /// `holds(from, to, at, recur)` (A.4.1, C24): the plain `holds` of
+    /// `[from, to)` combined with the recurrence's windows.
+    #[must_use]
+    pub fn holds_recurring(
+        &self,
+        from: Option<&TimeValue>,
+        to: Option<&TimeValue>,
+        at: &TimeValue,
+        recur: &Recur,
+    ) -> Comparison {
+        let plain = self.holds(from, to, at);
+        if !matches!(
+            plain,
+            Comparison::Yes | Comparison::No | Comparison::Possibly
+        ) {
+            return plain;
+        }
+        let unit = Some(recur.unit.as_str());
+        let (Some(every), Some(phase), Some(open_for)) = (
+            self.offset(recur.every, unit),
+            self.offset(recur.phase.unwrap_or(0.0), unit),
+            self.offset(recur.open_for.unwrap_or(1.0), unit),
+        ) else {
+            return Comparison::Unknown("missing".to_string());
+        };
+        let windows = if open_for >= every {
+            Comparison::Yes
+        } else {
+            match self.resolve(at) {
+                Resolution::Bounds(q) => recurring_windows(every, phase, open_for, &q),
+                Resolution::Unknown(why) => return Comparison::Unknown(why),
+                Resolution::Unsupported(what) => return Comparison::Unsupported(what),
+            }
+        };
+        match (plain, windows) {
+            (Comparison::No, _) | (_, Comparison::No) => Comparison::No,
+            (Comparison::Yes, Comparison::Yes) => Comparison::Yes,
+            _ => Comparison::Possibly,
+        }
     }
 
     /// The bounds of a validity's edges as `holds` reads them: a missing

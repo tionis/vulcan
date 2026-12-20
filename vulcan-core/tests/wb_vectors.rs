@@ -10,7 +10,9 @@ use std::fs;
 use std::path::Path;
 use vulcan_core::worldbuilding::correlate::{Correlation, TimeWorld};
 use vulcan_core::worldbuilding::distance::{Frame, FrameKind, Point};
-use vulcan_core::worldbuilding::time::{Calendar, Entity, Era, TimeContext, TimeValue, Timeline};
+use vulcan_core::worldbuilding::time::{
+    Calendar, Entity, Era, Recur, TimeContext, TimeValue, Timeline,
+};
 
 fn load(file: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -172,11 +174,24 @@ fn time_vectors(name: &str) {
             Some("before") => serde_json::to_value(
                 context.before(&value("a").expect("a"), &value("b").expect("b")),
             ),
-            Some("holds") => serde_json::to_value(context.holds(
-                value("from").as_ref(),
-                value("to").as_ref(),
-                &value("at").expect("at"),
-            )),
+            Some("holds") => {
+                let (from, to, at) = (value("from"), value("to"), value("at").expect("at"));
+                let answer = if case["recur"].is_null() {
+                    context.holds(from.as_ref(), to.as_ref(), &at)
+                } else {
+                    let recur: Recur = parse(&case["recur"], "recur");
+                    context.holds_recurring(from.as_ref(), to.as_ref(), &at, &recur)
+                };
+                serde_json::to_value(answer)
+            }
+            Some("exists") => {
+                let entity = &contexts.entities[case["entity"].as_str().expect("entity")];
+                serde_json::to_value(context.exists(
+                    &entity.span,
+                    &value("at").expect("at"),
+                    case["branch"].as_str(),
+                ))
+            }
             other => panic!("unknown op {other:?}"),
         }
         .expect("serialize");
@@ -198,6 +213,11 @@ fn compare_vectors() {
 #[test]
 fn relative_vectors() {
     time_vectors("relative.json");
+}
+
+#[test]
+fn branch_vectors() {
+    time_vectors("branch.json");
 }
 
 #[test]
