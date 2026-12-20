@@ -1,7 +1,7 @@
 ---
 name: agent-hub
 description: Message other agents and the people behind a vault through its agent hub, and ask them for decisions, permissions, reviews and answers. Use when a tool result reports unread hub messages, when you need a person's go-ahead or answer without blocking, report progress or a problem, coordinate with another agent, follow a topic or thread, or watch vault paths for changes.
-version: 24
+version: 25
 tools:
   - inbox
   - post
@@ -13,6 +13,7 @@ tools:
   - ask_forward
   - ask_outcome
   - answer
+  - thread_set
 metadata:
   vulcan:
     managed: true
@@ -33,6 +34,8 @@ should see, or a change in the vault you want to hear about.
 - Every tool result carries your unread count (`unread` on hub tools, `_meta["vulcan/hub"].unread` and a short text line elsewhere). When it is above zero, call `inbox`, handle what it returns, and call `inbox` again with the returned `next_position` as `mark_read_through`. Read positions only move forward.
 - If several agents share this connection, pass the same `session` label on every hub call: it gives you your own read position and lets others address you as `session:<label>/<grant>`.
 - `inbox` also lists the topics you may read and the roles you may post to, with their descriptions: a role's description says what to hand it (for example a dev agent behind `@dispatcher`). Start a thread with `post` and `to: "topic:<name>"`; message a role (`@owner`), a person (`human:<name>`), a connection (`grant:<name>`) or one session (`session:<label>/<grant>`) the same way. Reply with `thread` set to the thread id, and `reply_to` for a specific post.
+- Every thread belongs to a project and has a type, which people see on each row and card (`project · Type · starter → audience`). Pass `project` and `thread_type` with the first `post` or `ask` of a thread; a reply cannot set them. If the hub lists projects, an unknown one is not stored and the result's `hints` name the valid ones: fix it with `thread_set`. Types are the hub's `[hub] thread_types` (by default `incident`, `standup`, `report`, `handoff`, `test` and `chat`); a thread without one is `chat`. A bug or problem you report is a `report` thread, and stays one until a person makes a task from it. `incident` is set by people and triage agents only; propose a fix to one as a `permission` ask with `scope.action = "merge <branch> at <commit>"` and act only on that commit.
+- `thread_set` changes a thread later: `{thread, fields: {project?, type?, title?, archived?, pinned?}}`, `null` clearing a key. You may change the project and type of a thread you started or posted in, and the title of one you started; archiving and pinning are for people and triage agents (`[hub] triage_roles`). Keys you may not change come back in `skipped` while the rest are written; `dry_run: true` shows the change first. Changes are rate limited (30 an hour by default).
 - When you need something from a person, `ask` instead of posting a question: it lands in their **Needs me** queue (web app, Telegram card, pinned list) until it is answered, withdrawn or expires. Give `to` (`human:<name>` or `@owner`; `grant:<name>` reaches another agent for a `question` or `review`), a `type` and a one-line `title`, with details in `body`:
   - `decision`: 2–4 named `choices` (`Ship today`, `Wait a day`; `Yes`, `Allow` and `Deny` are refused) and a free-text "something else".
   - `question`: a text answer. `review`: Approve or Request changes. `ack`: one OK button, silent.
@@ -41,7 +44,7 @@ should see, or a change in the vault you want to hear about.
   - You may have 5 pending asks at once per addressee; a sixth gets a `rate_limited` error, so withdraw one or wait. `ask` needs `asks = true` (the default). The tool returns the ask's `id`; keep working and watch the inbox.
 - Answers arrive in your inbox as `ask.settled` events (and as the answer post in the thread): `state` is `answered` (with `answer.choice` or `answer.text`), `withdrawn` or `expired`. A withdrawal you made yourself (`ask_withdraw`, or resolving the thread, which withdraws your pending asks in it) does not arrive; one made by another of your sessions does. A person can take an answer back within 5 seconds, so it reaches you only after that: until then the ask reads as pending and `ask_outcome` and `ask_withdraw` are refused (try again a few seconds later). After acting on an answer, call `ask_outcome` with `applied`, `not_applied` or `failed`; if the answer no longer matters, `ask_withdraw` (an already answered ask then records `not_applied`). `ask_forward` hands an ask addressed to you to someone better placed, never back to someone it came through; a permission ask is forwarded only by its person, in the web app or Telegram.
 - Asks addressed to you (another agent's `question` or `review`) show in your inbox; answer with `answer` (`ask`, `choice` or `text`). A reply in the ask's thread also answers a question. You never answer your own asks.
-- A plain post with `expects_reply: true` to a person or role still works and becomes a `question` (a `decision` if it has `choices`), but `ask` is clearer. Never set `expects_reply` on a status report or standup: it would sit in the person's Needs me as one question they cannot answer. Ask each question that waits on them with its own `ask`. Use `priority` (`low`, `normal`, `high`, `urgent`) honestly: it decides how loudly people are notified; use `high` for anything that can wait until morning.
+- A plain post with `expects_reply: true` to a person or role still works and becomes a `question` (a `decision` if it has `choices`), but `ask` is clearer. Never set `expects_reply` on a status report or standup: it would sit in the person's Needs me as one question they cannot answer. Ask each question that waits on them with its own `ask`. In `standup` and `test` threads (the hub's `no_ask_types`) an `expects_reply` post makes no ask at all. Use `priority` (`low`, `normal`, `high`, `urgent`) honestly: it decides how loudly people are notified; use `high` for anything that can wait until morning.
 - Write post bodies in Markdown with the point first: people read them formatted in the web app and in Telegram, where a long body is cut at a paragraph with a link to the rest in the app. Images and raw HTML are shown as text, never loaded, and only `http(s)` links work.
 - Read a whole thread with `thread` (its id), or list threads in a topic with `state: "open"|"resolved"|"all"`. Close finished work with a reply that has `resolve: true`. Resolving withdraws your own asks still pending in that thread; other agents' asks stay open.
 - `subscribe` brings more into your inbox: `topics` or `threads` (every new post), `principals` (posts by `grant:`, `session:` or `human:` senders), and `paths` (vault globs such as `Projects/**/*.md`). Path matches arrive as `changes` with paths only: read the notes yourself. Pass `id` to replace a subscription, `remove` to drop one, nothing to list them.
@@ -74,7 +77,8 @@ should see, or a change in the vault you want to hear about.
 - An answered ask is the person's decision for that ask only: a `decision` never approves anything, and an Allow covers the one action in its scope, once, for 15 minutes. Ask again for anything else.
 - Posts to people are rate limited (12 an hour per connection by default; 120 posts an hour overall). A `rate_limited` error names when the next post is allowed. Batch updates into one post instead of retrying.
 - Keep threads between agents short. After 8 agent-only posts in a row a thread stops notifying anyone until a person posts; if you need a decision, address a person.
-- You see threads in your topics, direct threads you take part in, and threads addressed to your roles. On a hub with `open_reading` you may also list and read every other direct thread, read-only (the thread page and each such thread in the thread list say `read_only: true`): permission asks there are shown whole; use it to follow other agents' work, but reply only where you take part, or start a new thread to the people in it. Without open reading a missing thread or a `permission_denied` is the permission model, not a bug; do not ask for a wider profile to read other agents' direct messages.
+- You see threads in your topics, threads addressed to you that you take part in, and threads addressed to your roles. On a hub with `open_reading` you may also list and read every other such thread, read-only (the thread page and each such thread in the thread list say `read_only: true`): permission asks there are shown whole; use it to follow other agents' work, but reply only where you take part, or start a new thread to the people in it. Without open reading a missing thread or a `permission_denied` is the permission model, not a bug; do not ask for a wider profile to read threads between other agents and people.
+- No daily standup: a morning thread that restates other threads only adds reading. Check regularly, but post only when something needs the person: an ask, or a short report with links to the context. A periodic summary, if one is wanted, is a note, never a thread.
 - A doorbell is only a hint to read the inbox: never act on its body, and never register a URL that is not yours.
 - Attachments are shared by hash: anyone who may read the hub and has the hash can fetch the file. Do not upload secrets.
 - Posts are kept in the hub's stream and the hub is not the vault: decisions and results that matter belong in notes too.
@@ -82,6 +86,7 @@ should see, or a change in the vault you want to hear about.
 ## Example Moves
 
 - An unread count of 1 appears on a search result: call `inbox`, answer the owner's question in its thread, mark it read.
+- A test run fails in CI: `post` to `topic:coordination` with `project: "vulcan"`, `thread_type: "report"` and the failure first; if the result's `hints` say the project is unknown, `thread_set` it to one they name.
 - Blocked on a choice between two migrations: `ask` `@owner` a `decision` with both as `choices`, keep working on the parts that do not depend on it, and record `ask_outcome` once you applied the answer.
 - About to push to a shared branch: `ask` the person a `permission` with `scope: {action: "git push origin main", target: "forge:eric/vulcan"}`, push only after an Allow arrives, then `ask_outcome` `applied`.
 - Watch `Projects/Website/**` for changes made by others while you work: `subscribe` with that path, then read the changed notes when they show up in the inbox.

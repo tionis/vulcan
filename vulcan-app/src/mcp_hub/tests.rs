@@ -75,7 +75,8 @@ fn hub_tools_are_listed_only_with_a_hub_and_hub_access() {
             "answer",
             "ask_withdraw",
             "ask_forward",
-            "ask_outcome"
+            "ask_outcome",
+            "thread_set"
         ]
     );
     assert_eq!(
@@ -578,4 +579,78 @@ fn agents_ask_answer_and_withdraw_through_the_tools() {
     )
     .unwrap()
     .is_err());
+}
+
+#[test]
+fn thread_set_changes_a_thread_and_post_starts_one_with_a_project() {
+    let hub = format!("{HUB}\n[hub.projects]\nnames = [\"infra\", \"shop\"]\n");
+    let (_temporary, paths) = vault(&hub);
+    let profile = PermissionProfile::writer();
+    let agent = client("01AGENT", "agent");
+    let other = client("01OTHER", "other");
+
+    let items = hub_tool_items(&paths, &profile);
+    let tool = items
+        .iter()
+        .find(|item| item["name"] == "thread_set")
+        .expect("thread_set is listed");
+    assert!(tool["description"].as_str().unwrap().contains("skipped"));
+    assert_eq!(tool["inputSchema"]["required"], json!(["thread", "fields"]));
+    let post_tool = items.iter().find(|item| item["name"] == "post").unwrap();
+    assert!(post_tool["inputSchema"]["properties"]["project"].is_object());
+    assert!(post_tool["inputSchema"]["properties"]["thread_type"].is_object());
+    let ask_tool = items.iter().find(|item| item["name"] == "ask").unwrap();
+    assert!(ask_tool["inputSchema"]["properties"]["thread_type"].is_object());
+    assert!(!ask_tool["description"].as_str().unwrap().contains("direct"));
+
+    // An unknown project is not stored, and the hint names valid ones.
+    let posted = call_ok(
+        &paths,
+        &profile,
+        &agent,
+        "post",
+        json!({"to": "topic:coordination", "body": "# Disk\nFull.", "project": "nope", "thread_type": "report"}),
+    );
+    assert_eq!(posted["thread"]["type"], "report");
+    assert!(posted["thread"].get("project").is_none());
+    let hint = posted["hints"][0].as_str().unwrap();
+    assert!(hint.contains("infra") && hint.contains("shop"), "{hint}");
+    let thread = posted["thread"]["id"].as_str().unwrap().to_string();
+
+    // The starter sets the project; pinning is for people and triage.
+    let set = call_ok(
+        &paths,
+        &profile,
+        &agent,
+        "thread_set",
+        json!({"thread": thread, "fields": {"project": "infra", "pinned": true}}),
+    );
+    assert_eq!(set["changes"]["project"], "infra");
+    assert_eq!(set["skipped"][0]["key"], "pinned");
+    assert_eq!(set["thread"]["project"], "infra");
+    assert!(set["unread"].is_number());
+
+    // Another agent that never posted in it changes nothing.
+    let refused = call_hub_tool(
+        &paths,
+        &profile,
+        "writer",
+        &other,
+        "thread_set",
+        &args(&json!({"thread": thread, "fields": {"type": "chat"}})),
+    )
+    .unwrap();
+    assert!(refused.is_err(), "{refused:?}");
+
+    // A reply may not set them.
+    let reply = call_hub_tool(
+        &paths,
+        &profile,
+        "writer",
+        &agent,
+        "post",
+        &args(&json!({"thread": thread, "body": "More.", "project": "shop"})),
+    )
+    .unwrap();
+    assert!(format!("{reply:?}").contains("thread_set"), "{reply:?}");
 }

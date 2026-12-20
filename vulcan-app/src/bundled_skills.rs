@@ -256,6 +256,10 @@ mod tests {
         let mcp = render_skill(skill.contents, SkillTarget::Mcp);
         assert!(mcp.contains("`mark_read_through`") && mcp.contains("`subscribe`"));
         assert!(!mcp.contains("vulcan hub inbox"));
+        // Threads carry a project and a type, set first and changed later.
+        assert!(mcp.contains("`thread_type`") && mcp.contains("`thread_set`"));
+        assert!(mcp.contains("- thread_set\n"), "listed among the tools");
+        assert!(!mcp.contains("direct thread"));
         let cli = render_skill(skill.contents, SkillTarget::Cli);
         assert!(cli.contains("vulcan hub inbox") && cli.contains("--mark-read-through"));
         assert!(!cli.contains("`content_base64`"));

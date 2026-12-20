@@ -30,6 +30,7 @@ pub const HUB_TOOL_NAMES: &[&str] = &[
     "ask_withdraw",
     "ask_forward",
     "ask_outcome",
+    "thread_set",
 ];
 
 /// The `_meta` key carrying the unread count on every tool result.
@@ -72,7 +73,7 @@ const HUB_TOOLS: &[HubTool] = &[
     HubTool {
         name: "post",
         title: "Post to Hub",
-        description: "Post a hub message: start a thread in a topic (`topic:<name>`), message a role (`@owner`), human, grant or session, or reply in a thread. To get something answered, use `ask` instead; a reply in a thread with a question addressed to you answers it.",
+        description: "Post a hub message: start a thread in a topic (`topic:<name>`), message a role (`@owner`), human, grant or session, or reply in a thread. When starting a thread, give its `project` and `thread_type`; change them later with `thread_set`. To get something answered, use `ask` instead; a reply in a thread with a question addressed to you answers it.",
         access: HubAccess::Post,
         annotations: McpToolAnnotations {
             read_only_hint: false,
@@ -132,7 +133,7 @@ const HUB_TOOLS: &[HubTool] = &[
     HubTool {
         name: "ask",
         title: "Ask in Hub",
-        description: "Ask a person, role or agent something you need answered and wait for the answer in your inbox: `permission` (Allow/Deny one stated action, to a person; give `scope.action`), `decision` (2–4 choices), `question` (a text answer), `review` (Approve/Changes requested) or `ack` (Seen). Starts a direct thread to `to` unless `thread` is given. A permission Allow is valid for 15 minutes: record `ask_outcome` once you acted. At most 5 of your asks may wait per addressee, unless the hub sets another `open_asks`.",
+        description: "Ask a person, role or agent something you need answered and wait for the answer in your inbox: `permission` (Allow/Deny one stated action, to a person; give `scope.action`), `decision` (2–4 choices), `question` (a text answer), `review` (Approve/Changes requested) or `ack` (Seen). Starts a thread for `to` (give its `project` and `thread_type`) unless `thread` is given. A permission Allow is valid for 15 minutes: record `ask_outcome` once you acted. At most 5 of your asks may wait per addressee, unless the hub sets another `open_asks`.",
         access: HubAccess::Post,
         annotations: McpToolAnnotations {
             read_only_hint: false,
@@ -203,6 +204,21 @@ const HUB_TOOLS: &[HubTool] = &[
         input_schema: ask_outcome_input_schema,
         output_schema: ask_output_schema,
         asks: true,
+    },
+    HubTool {
+        name: "thread_set",
+        title: "Set Hub Thread Fields",
+        description: "Change a thread's `project` or `type` (as its starter or an earlier poster), its `title` (as its starter), or archive or pin it (people and triage only); `null` clears a key. Keys you may not change are listed in `skipped` and the rest are written; `hints` name valid projects. `dry_run` shows the change without making it.",
+        access: HubAccess::Post,
+        annotations: McpToolAnnotations {
+            read_only_hint: false,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        },
+        input_schema: thread_set_input_schema,
+        output_schema: thread_set_output_schema,
+        asks: false,
     },
 ];
 
@@ -450,6 +466,15 @@ fn call(
             value
         }
         "thread" => thread_call(&hub, arguments)?,
+        "thread_set" => {
+            let args: ThreadSetArgs = parse(arguments)?;
+            let outcome = hub
+                .set_thread_meta(&args.thread, &args.fields, args.dry_run)
+                .map_err(hub_error)?;
+            let mut value = to_value(&outcome)?;
+            value["unread"] = json!(hub.unread().map_err(hub_error)?);
+            value
+        }
         "subscribe" => {
             let args: SubscribeArgs = parse(arguments)?;
             let request = crate::hub::SubscribeRequest {
@@ -875,6 +900,22 @@ struct PostArgs {
     not_before: Option<String>,
     #[serde(default)]
     task: Option<String>,
+    #[serde(default)]
+    project: Option<String>,
+    #[serde(default)]
+    thread_type: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThreadSetArgs {
+    thread: String,
+    fields: crate::hub::ThreadMetaFields,
+    #[serde(default)]
+    dry_run: bool,
+    /// Read from the raw arguments before the tool's own.
+    #[serde(default, rename = "session")]
+    _session: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -953,8 +994,8 @@ impl PostArgs {
             ask: None,
             ask_answer: None,
             composed: false,
-            project: None,
-            thread_type: None,
+            project: self.project,
+            thread_type: self.thread_type,
             extra_participants: Vec::new(),
             idempotency_key: self.idempotency_key,
             not_before: self.not_before,
@@ -1034,7 +1075,9 @@ fn post_input_schema() -> Value {
             "session": session_schema(),
             "idempotency_key": { "type": "string", "maxLength": 128, "description": "Repeating a post with the same key and arguments returns the first post." },
             "not_before": { "type": "string", "description": "Deliver later: an RFC 3339 time or a duration such as `2h` (at most 30 days). The post is written now and reaches inboxes, and wakes their owners, when due: a timer such as \"wake me in 2h about this thread\" (post to yourself: `grant:<your grant>`, or `session:<label>/<grant>` with a session label). Anything a person should track belongs in a task note with a reminder." },
-            "task": { "type": "string", "maxLength": vulcan_core::tasknotes::MAX_TASK_SLUG_CHARS, "description": "The slug of the task note this thread is about (its `id` property, else its file name): set when starting a thread, or on the thread you reply in. Readers who may not read the note see only \"a task note\"." }
+            "task": { "type": "string", "maxLength": vulcan_core::tasknotes::MAX_TASK_SLUG_CHARS, "description": "The slug of the task note this thread is about (its `id` property, else its file name): set when starting a thread, or on the thread you reply in. Readers who may not read the note see only \"a task note\"." },
+            "project": { "type": "string", "maxLength": 24, "description": "When starting a thread: the project it belongs to, one the hub lists if it configures projects (an unknown one is not stored and the result's `hints` name valid ones)." },
+            "thread_type": { "type": "string", "maxLength": 24, "description": "When starting a thread: what kind of thread it is, one of the hub's thread types (default `chat`; by default also `report`, `incident`, `handoff`, `standup` and `test`). `standup` and `test` threads never make asks." }
         },
         "required": ["body"],
         "additionalProperties": false
@@ -1110,7 +1153,17 @@ fn thread_schema() -> Value {
             "participants": { "type": "array", "items": { "type": "string" } },
             "created_at": { "type": "string" },
             "updated_at": { "type": "string" },
-            "last_position": { "type": "integer" }
+            "last_position": { "type": "integer" },
+            "project": { "type": "string", "description": "The project shown: a readable task's, else the thread's own." },
+            "project_own": { "type": "string" },
+            "type": { "type": "string", "description": "The thread's type (`chat` when unset)." },
+            "shown_type": { "type": "string", "description": "`ask` while an ask waits, `task` with a task, else `type`." },
+            "audience": { "type": "string", "description": "Whom it is for: `#topic`, `@role` or a name." },
+            "starter": sender_schema(),
+            "waiting_on": { "type": "string" },
+            "no_owner": { "type": "boolean" },
+            "pinned": { "type": "boolean" },
+            "archived": { "type": "boolean" }
         },
         "required": ["id", "title", "state", "participants"]
     })
@@ -1326,7 +1379,9 @@ fn ask_input_schema() -> Value {
             },
             "deadline": { "type": "string", "description": "RFC 3339 time or a duration such as `2h`; default 7 days, at most 30." },
             "notify": { "type": "string", "description": "Another address woken when the ask settles." },
-            "thread": { "type": "string", "description": "Ask in this thread instead of starting a direct one." },
+            "thread": { "type": "string", "description": "Ask in this thread instead of starting a new one for `to`." },
+            "project": { "type": "string", "maxLength": 24, "description": "When starting a thread: the project it belongs to, one the hub lists if it configures projects (an unknown one is not stored and the result's `hints` name valid ones)." },
+            "thread_type": { "type": "string", "maxLength": 24, "description": "When starting a thread: what kind of thread it is, one of the hub's thread types (default `chat`; by default also `report`, `incident`, `handoff`, `standup` and `test`). `standup` and `test` threads never make asks." },
             "priority": { "enum": ["normal", "high", "urgent"] },
             "idempotency_key": { "type": "string", "maxLength": 128 }
         },
@@ -1390,6 +1445,59 @@ fn ask_outcome_input_schema() -> Value {
     })
 }
 
+fn thread_set_input_schema() -> Value {
+    let nullable = |description: &str| json!({ "type": ["string", "null"], "maxLength": 120, "description": description });
+    json!({
+        "type": "object",
+        "properties": {
+            "session": session_schema(),
+            "thread": { "type": "string", "description": "The thread's id." },
+            "fields": {
+                "type": "object",
+                "description": "The keys to change; leave out what stays.",
+                "properties": {
+                    "project": nullable("A project the hub lists (any, if it lists none); null clears it."),
+                    "type": nullable("One of the hub's thread types; null makes it `chat`. `incident` is for people and triage."),
+                    "title": nullable("A new title; null restores the first one."),
+                    "archived": { "type": "boolean", "description": "People and triage only. An archived thread leaves the lists until someone but its archiver posts." },
+                    "pinned": { "type": "boolean", "description": "People and triage only; at most 3 per project." }
+                },
+                "additionalProperties": false,
+                "minProperties": 1
+            },
+            "dry_run": { "type": "boolean", "description": "Report the change without making it." }
+        },
+        "required": ["thread", "fields"],
+        "additionalProperties": false
+    })
+}
+
+fn thread_set_output_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "thread": thread_schema(),
+            "changes": { "type": "object", "description": "The keys written, with their new values." },
+            "skipped": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "key": { "type": "string" },
+                        "reason": { "type": "string" },
+                        "refused": { "type": "boolean" }
+                    },
+                    "required": ["key", "reason"]
+                }
+            },
+            "hints": { "type": "array", "items": { "type": "string" } },
+            "dry_run": { "type": "boolean" },
+            "unread": { "type": "integer" }
+        },
+        "required": ["thread", "changes", "unread"]
+    })
+}
+
 fn ask_output_schema() -> Value {
     json!({
         "type": "object",
@@ -1409,6 +1517,7 @@ fn ask_output_schema() -> Value {
             },
             "post": post_schema(),
             "replayed": { "type": "boolean" },
+            "hints": { "type": "array", "items": { "type": "string" } },
             "unread": { "type": "integer" }
         },
         "required": ["ask", "unread"]
@@ -1423,6 +1532,7 @@ fn post_output_schema() -> Value {
             "thread": thread_schema(),
             "replayed": { "type": "boolean" },
             "not_before": { "type": "string", "description": "When a delayed post will be delivered; until then its position is 0." },
+            "hints": { "type": "array", "items": { "type": "string" }, "description": "Advice such as an unknown project's valid names." },
             "unread": { "type": "integer" }
         },
         "required": ["post", "thread", "replayed", "unread"]
