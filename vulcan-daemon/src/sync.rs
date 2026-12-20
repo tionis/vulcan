@@ -1482,7 +1482,14 @@ mod tests {
         let remote_path = remote.to_str().expect("remote path");
         git(
             temporary.path(),
-            &["init", "--quiet", "--bare", remote_path],
+            &[
+                "-c",
+                "init.defaultBranch=main",
+                "init",
+                "--quiet",
+                "--bare",
+                remote_path,
+            ],
         );
         let vault = temporary.path().join("vault");
         fs::create_dir(&vault).expect("vault");
