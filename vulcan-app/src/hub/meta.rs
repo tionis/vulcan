@@ -600,19 +600,38 @@ impl Hub {
                     }
                     .to_string(),
                 );
-            } else if pinned && pinned_in(&connection, &thread)? >= MAX_PINNED_PER_PROJECT {
-                skip(
-                    "pinned",
-                    format!(
-                        "{} has {MAX_PINNED_PER_PROJECT} pinned threads already; unpin one first",
-                        thread.project.as_deref().map_or_else(
-                            || "\"No project\"".to_string(),
-                            |p| format!("project `{p}`")
-                        )
-                    ),
-                );
             } else {
                 kept.pinned = Some(pinned);
+            }
+        }
+        // The pin cap counts the project the thread ends up in: a pin and a
+        // move in one call, or a pinned thread moved, count the target's
+        // pins. An archived thread's pin counts once it comes back.
+        let target = match &kept.project {
+            Some(project) => project.clone(),
+            None => thread.project.clone(),
+        };
+        let pinned_after = kept.pinned.unwrap_or(thread.pinned);
+        let archived_after = kept.archived.unwrap_or(thread.archived_by.is_some());
+        let moved = kept.project.is_some();
+        if pinned_after
+            && !archived_after
+            && (kept.pinned == Some(true) || moved || kept.archived == Some(false))
+            && pinned_in(&connection, &thread.id, target.as_deref())? >= MAX_PINNED_PER_PROJECT
+        {
+            let reason = format!(
+                "{} has {MAX_PINNED_PER_PROJECT} pinned threads already; unpin one first",
+                project_label(target.as_deref())
+            );
+            if kept.pinned == Some(true) {
+                kept.pinned = None;
+                skip("pinned", reason);
+            } else if moved {
+                kept.project = None;
+                skip("project", reason);
+            } else {
+                kept.archived = None;
+                skip("archived", reason);
             }
         }
         if kept.is_empty()
@@ -847,19 +866,30 @@ pub(crate) fn task_shown_project(
 
 /// Pinned, not archived threads in `thread`'s stored project ("no project"
 /// is a group of its own), `thread` itself left out.
-fn pinned_in(
+/// The pinned, unarchived threads in `project` ("No project" for `None`)
+/// other than `thread`: what the pin cap counts.
+pub(super) fn pinned_in(
     connection: &Connection,
-    thread: &super::index::IndexedThread,
+    thread: &str,
+    project: Option<&str>,
 ) -> Result<u64, HubError> {
     connection
         .query_row(
             "SELECT COUNT(*) FROM threads
              WHERE pinned = 1 AND archived_seq IS NULL AND id <> ?1
                AND ((?2 IS NULL AND project IS NULL) OR project = ?2)",
-            rusqlite::params![thread.id, thread.project],
+            rusqlite::params![thread, project],
             |row| row.get(0),
         )
         .map_err(super::index::sql)
+}
+
+/// How a project reads in a refusal.
+fn project_label(project: Option<&str>) -> String {
+    project.map_or_else(
+        || "\"No project\"".to_string(),
+        |p| format!("project `{p}`"),
+    )
 }
 
 #[cfg(test)]

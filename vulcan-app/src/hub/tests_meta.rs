@@ -657,6 +657,167 @@ fn a_project_takes_three_pins_and_a_dry_run_writes_nothing() {
     assert!(!row(hub, &ids[3], now()).pinned);
 }
 
+/// Four threads of `alice` in `infra`, the first three pinned by eric, and
+/// one in Shop-App.
+fn full_infra(hub: &Hub) -> (Vec<String>, String) {
+    let eric = HubCaller::human("eric");
+    let alice = writer("01ALICE", "alice");
+    let start = |project: &str, title: &str| {
+        hub.post(
+            &alice,
+            &PostRequest {
+                project: Some(project.to_string()),
+                ..post("topic:coordination", title)
+            },
+            now(),
+        )
+        .unwrap()
+        .thread
+        .id
+    };
+    let ids: Vec<String> = (0..3)
+        .map(|i| start("infra", &format!("Pinned {i}")))
+        .collect();
+    for id in &ids {
+        hub.set_thread_meta(&eric, id, &set(None, None, None, Some(true)), false, now())
+            .unwrap();
+    }
+    (ids, start("Shop-App", "Elsewhere"))
+}
+
+#[test]
+fn a_pin_and_a_move_in_one_call_count_the_target_project() {
+    let fixture = fixture(meta_config());
+    let hub = &fixture.hub;
+    let eric = HubCaller::human("eric");
+    let (_, shop) = full_infra(hub);
+    let outcome = hub
+        .set_thread_meta(
+            &eric,
+            &shop,
+            &set(Some("infra"), None, None, Some(true)),
+            false,
+            now(),
+        )
+        .unwrap();
+    // The move goes through; the pin, into a full project, does not.
+    assert_eq!(outcome.changes.keys().collect::<Vec<_>>(), ["project"]);
+    assert_eq!(outcome.skipped[0].key, "pinned");
+    let thread = row(hub, &shop, now());
+    assert_eq!(thread.project.as_deref(), Some("infra"));
+    assert!(!thread.pinned);
+}
+
+#[test]
+fn a_pinned_thread_is_not_moved_into_a_full_project() {
+    let fixture = fixture(meta_config());
+    let hub = &fixture.hub;
+    let eric = HubCaller::human("eric");
+    let (_, shop) = full_infra(hub);
+    hub.set_thread_meta(
+        &eric,
+        &shop,
+        &set(None, None, None, Some(true)),
+        false,
+        now(),
+    )
+    .unwrap();
+    let refused = hub
+        .set_thread_meta(
+            &eric,
+            &shop,
+            &set(Some("infra"), None, None, None),
+            false,
+            now(),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(&refused, HubError::PermissionDenied(m) if m.contains("3 pinned threads")),
+        "{refused:?}"
+    );
+    assert_eq!(row(hub, &shop, now()).project.as_deref(), Some("Shop-App"));
+    // Unpinned, it moves.
+    hub.set_thread_meta(
+        &eric,
+        &shop,
+        &set(Some("infra"), None, None, Some(false)),
+        false,
+        now(),
+    )
+    .unwrap();
+    assert_eq!(row(hub, &shop, now()).project.as_deref(), Some("infra"));
+}
+
+#[test]
+fn a_pinned_thread_back_from_the_archive_into_a_full_project_loses_its_pin() {
+    let fixture = fixture(meta_config());
+    let hub = &fixture.hub;
+    let eric = HubCaller::human("eric");
+    let alice = writer("01ALICE", "alice");
+    let (ids, _) = full_infra(hub);
+    // Archive a pinned thread, and pin another in its place.
+    hub.set_thread_meta(
+        &eric,
+        &ids[0],
+        &set(None, None, Some(true), None),
+        false,
+        now(),
+    )
+    .unwrap();
+    let fourth = hub
+        .post(
+            &alice,
+            &PostRequest {
+                project: Some("infra".to_string()),
+                ..post("topic:coordination", "Fourth")
+            },
+            now(),
+        )
+        .unwrap()
+        .thread
+        .id;
+    hub.set_thread_meta(
+        &eric,
+        &fourth,
+        &set(None, None, None, Some(true)),
+        false,
+        now(),
+    )
+    .unwrap();
+    // Un-archiving it by hand is refused while the project is full.
+    let refused = hub
+        .set_thread_meta(
+            &eric,
+            &ids[0],
+            &set(None, None, Some(false), None),
+            false,
+            now(),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(refused, HubError::PermissionDenied(_)),
+        "{refused:?}"
+    );
+    // A post by someone else brings it back, unpinned, and a rebuild agrees.
+    hub.post(
+        &alice,
+        &PostRequest {
+            thread: Some(ids[0].clone()),
+            body: "Still happening".to_string(),
+            ..PostRequest::default()
+        },
+        now(),
+    )
+    .unwrap();
+    let thread = row(hub, &ids[0], now());
+    assert!(thread.archived_by.is_none());
+    assert!(!thread.pinned);
+    hub.rebuild(now()).unwrap();
+    let thread = row(hub, &ids[0], now());
+    assert!(thread.archived_by.is_none());
+    assert!(!thread.pinned);
+}
+
 #[test]
 fn a_grant_s_thread_changes_are_rate_limited_and_a_person_s_are_not() {
     let mut config = meta_config();

@@ -1390,6 +1390,31 @@ fn unarchive_on_post(
                 [thread],
             )
             .map_err(sql)?;
+        unpin_past_cap(transaction, thread)?;
+    }
+    Ok(())
+}
+
+/// A pinned thread that comes back from the archive into a project whose
+/// pins are full loses its pin, so the cap holds without a record and a
+/// rebuild agrees (stream order decides).
+fn unpin_past_cap(transaction: &Transaction<'_>, thread: &str) -> Result<(), HubError> {
+    let row: Option<(bool, Option<String>)> = transaction
+        .query_row(
+            "SELECT pinned, project FROM threads WHERE id = ?1 AND archived_seq IS NULL",
+            [thread],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(sql)?;
+    if let Some((true, project)) = row {
+        if super::meta::pinned_in(transaction, thread, project.as_deref())?
+            >= super::meta::MAX_PINNED_PER_PROJECT
+        {
+            transaction
+                .execute("UPDATE threads SET pinned = 0 WHERE id = ?1", [thread])
+                .map_err(sql)?;
+        }
     }
     Ok(())
 }
@@ -1535,6 +1560,9 @@ fn fold_thread_meta(
                     params![data.thread, archived, sequence, data.by],
                 )
                 .map_err(sql)?;
+            if !archived {
+                unpin_past_cap(transaction, &data.thread)?;
+            }
         }
     }
     if let Some(pinned) = fields.pinned {
